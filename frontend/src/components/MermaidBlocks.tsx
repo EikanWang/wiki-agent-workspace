@@ -25,8 +25,16 @@ async function draw(src: string): Promise<string | null> {
     svg = null;
   }
   document.getElementById(`dwaw-mermaid-${seq}`)?.remove(); // mermaid's scratch element after a failure
+  if (svg) svg = asXml(svg);
   drawn.set(src, svg);
   return svg;
+}
+
+/** Mermaid's SVG as well-formed XML: an <img> only shows XML, and labels can hold HTML such as a bare `<br>` (a line
+ * break in a label), which would leave the picture broken. */
+export function asXml(svg: string): string {
+  const el = new DOMParser().parseFromString(svg, "text/html").querySelector("svg");
+  return el ? new XMLSerializer().serializeToString(el) : svg;
 }
 
 function upgrade(code: HTMLElement) {

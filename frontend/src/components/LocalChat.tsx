@@ -10,9 +10,24 @@ import { usePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { utc8 } from "../time";
 import SessionPicker from "./SessionPicker";
+import type { LocalQuote } from "./LocalEditor";
 
 export interface LocalChatTarget { path: string; kind: "folder" | "file" }
 interface LocalChatItem { path: string; document_id: string; workspace_id: string; title: string; messages: number; updated_at: string | null }
+
+/** a selected part of a file, asked about */
+export interface LocalAsk extends LocalQuote { path: string; at: number }
+
+const linesOf = (q: LocalQuote) => (q.lines ? (q.lines[0] === q.lines[1] ? `line ${q.lines[0]}` : `lines ${q.lines[0]}–${q.lines[1]}`) : "");
+
+/** The message as sent: the selected part (quoted, with where it is) before the question. */
+export function withQuote(q: LocalAsk | null, text: string): string {
+  if (!q) return text;
+  const name = q.path.split("/").pop() || q.path;
+  const where = linesOf(q);
+  const quoted = q.text.replace(/\s+$/, "").split("\n").map((l) => `> ${l}`).join("\n");
+  return `About this part of \`${name}\`${where ? ` (${where})` : ""}:\n\n${quoted}\n\n${text}`;
+}
 
 const sessionLabel = (s: AgentSession) => `${s.provider} · ${s.display_name ?? "session"}${s.short_id ? ` #${s.short_id}` : ""}`;
 
@@ -22,9 +37,18 @@ const sessionLabel = (s: AgentSession) => `${s.provider} · ${s.display_name ?? 
  * chats about this path can be picked at the top (or a new one started). An existing agent session (of the app, or a
  * provider's such as a terminal conversation) can be picked to continue: the chat's next message goes to it.
  */
-export default function LocalChat({ target, sessions, onClose, onSessionsChanged }: {
+export default function LocalChat({ target, sessions, onClose, onSessionsChanged, ask, onAskTaken }: {
   target: LocalChatTarget; sessions: AgentSession[]; onClose: () => void; onSessionsChanged?: () => Promise<void>;
+  /** a selected part of a file to ask about: it goes with the next message */
+  ask?: LocalAsk | null; onAskTaken?: () => void;
 }) {
+  const [quote, setQuote] = useState<LocalAsk | null>(null);
+  useEffect(() => {
+    if (!ask) return;
+    setQuote(ask);
+    onAskTaken?.();
+    setTimeout(() => document.querySelector<HTMLTextAreaElement>(".local-chat .chat-composer textarea")?.focus(), 0);
+  }, [ask?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const [chats, setChats] = useState<LocalChatItem[]>([]);
   const [openPath, setOpenPath] = usePersistentState<string | null>(`local.chat.${target.path}`, null);
   const open = chats.find((c) => c.path === openPath) ?? null;
@@ -85,12 +109,13 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
   };
 
   const startNew = async () => {
-    const q = first.trim() || (firstPics.pictures.length ? picturesOnly(firstPics.pictures.length) : "");
-    if (!q) return;
+    const typed = first.trim() || (firstPics.pictures.length ? picturesOnly(firstPics.pictures.length) : "");
+    if (!typed) return;
+    const q = withQuote(quote, typed);
     setBusy(true);
     setErr(null);
     try {
-      const title = q.replace(/\s+/g, " ").slice(0, 60) + (q.length > 60 ? "…" : "");
+      const title = typed.replace(/\s+/g, " ").slice(0, 60) + (typed.length > 60 ? "…" : "");
       const c = await post<LocalChatItem>("/local/chats", { path: target.path, title });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
@@ -100,6 +125,7 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
       firstPics.clear();
       setFirstModel(null);
       setSession(null);
+      setQuote(null);
       await loadList();
       setOpenPath(c.path);
       setJobId(r.job_id);
@@ -123,6 +149,16 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
         <button className="icon-btn small" onClick={onClose} title="Close the chat" aria-label="Close the chat" data-testid="local-chat-close">×</button>
       </div>
       {err && <div className="banner warn small" role="alert">{err} <button className="icon-btn small" onClick={() => setErr(null)}>×</button></div>}
+      {quote && (
+        <div className="local-chat-quote" data-testid="local-chat-quote">
+          <div className="sel-head">
+            <span>Asking about {quote.path.split("/").pop()}{linesOf(quote) ? ` · ${linesOf(quote)}` : ""}</span>
+            <button className="icon-btn small" onClick={() => setQuote(null)} title="Don't attach the selection" data-testid="local-chat-quote-clear">×</button>
+          </div>
+          <div className="sel-quote">{quote.text}</div>
+          <div className="muted small">It goes with your {open ? "next message" : "first message"} — type the question below.</div>
+        </div>
+      )}
       {open && session && (
         <div className="banner small" data-testid="local-chat-session-next">
           <span>The next message continues the session <b>{sessionLabel(session)}</b> (with this conversation so far).</span>
@@ -169,14 +205,16 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
           liveJob={live}
           workspaceId={open.workspace_id}
           onStart={async (q, mc, images) => {
-            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images, session_id: session?.id },
+            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id },
               { idempotencyKey: newIdempotencyKey(), workspace: ws });
             setSession(null);
+            setQuote(null);
             await after(r.job_id);
           }}
           onSend={async (tid, text, mc, images) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images, session_id: session?.id }, { idempotencyKey: newIdempotencyKey() });
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: withQuote(quote, text), model_choice: mc ?? undefined, images, session_id: session?.id }, { idempotencyKey: newIdempotencyKey() });
             setSession(null);
+            setQuote(null);
             await after(r.job_id);
           }}
           onAction={async () => undefined}

@@ -1908,3 +1908,5 @@ body.uml-dragging, body.uml-dragging .uml-box { cursor: grabbing; user-select: n
 .local-machine-pick { width: 40px; padding: 0 2px; font-size: 12px; }
 .local-head > b { white-space: nowrap; }
 .chip.local-machine { margin-left: 6px; padding: 0 6px; font-size: 11px; }
+.local-ask-sel { position: absolute; z-index: 30; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); white-space: nowrap; }
+.local-chat-quote { margin: 6px 10px 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }

@@ -4271,6 +4271,14 @@ test("Local files: open a folder and a file, edit and save like a file manager; 
   // Markdown: a preview, Edit for the source
   await page.locator(`[data-testid="local-item"][data-path="${dir}/README.md"]`).click();
   await expect(page.getByTestId("local-md-body").locator("h1")).toHaveText("Local readme");
+  // selecting a part of the preview: ask the agent about it (found in the source: its line)
+  await page.getByTestId("local-md-body").locator("p").first().selectText();
+  await page.getByTestId("local-md-body").locator("p").first().dispatchEvent("mouseup");
+  await expect(page.getByTestId("local-ask-selection")).toContainText("line 3");
+  await page.getByTestId("local-ask-selection").click();
+  await expect(page.getByTestId("local-chat-quote")).toContainText("some text");
+  await page.getByTestId("local-chat-quote-clear").click();
+  await page.getByTestId("local-chat-close").click();
   await page.getByTestId("local-md-edit").click();
   await expect(page.getByTestId("local-monaco")).toBeVisible();
   // a file by its path (outside the folder)
@@ -4414,6 +4422,18 @@ test("Local files: chat with the agent about a folder or a file, next to the edi
   await expect(page.getByTestId("local-chat-session-next")).toHaveCount(0);
   await page.locator('[data-testid="local-chat-pick"]').selectOption("");
   await expect(page.getByTestId("local-chat-new")).toBeVisible();
+  // select a part of the file: ask about it (the quote, with its lines, goes with the message)
+  await page.locator('[data-testid="local-monaco"] .view-lines').click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Shift+End");
+  await page.getByTestId("local-ask-selection").click();
+  await expect(page.getByTestId("local-chat-quote")).toContainText("print('hi')");
+  await expect(page.getByTestId("local-chat-quote")).toContainText("line 1");
+  await page.getByTestId("local-chat-first").fill("What does it print?");
+  await page.getByTestId("local-chat-send").click();
+  await expect(done.last()).toContainText("What does it print?", { timeout: 20000 });
+  await expect(page.locator('[data-testid="local-chat"] [data-testid="message-user"]').last()).toContainText("About this part of `main.py` (line 1): > print('hi')");
+  await expect(page.getByTestId("local-chat-quote")).toHaveCount(0);
   // the folder's chat is still there; not in the wiki's Chats
   await root.hover();
   await root.getByTestId("local-chat-root").click();
@@ -4446,7 +4466,7 @@ test("Agent answers show images: linked PNG / SVG files, Markdown images and ```
   await root.hover();
   await root.getByTestId("local-chat-root").click();
   const svgBlock = '```svg\n<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="5" cx="5" cy="5"/></svg>\n```';
-  await page.getByTestId("local-chat-first").fill(`The plot: [plot](${dir}/plot.png), the chart \`${dir}/chart.svg\`, inline ![pic](${dir}/plot.png) and a missing [one](${dir}/none.png)\n\n${svgBlock}\n\n\`\`\`mermaid\nsequenceDiagram\n  Alice->>Bob: hello\n\`\`\``);
+  await page.getByTestId("local-chat-first").fill(`The plot: [plot](${dir}/plot.png), the chart \`${dir}/chart.svg\`, inline ![pic](${dir}/plot.png) and a missing [one](${dir}/none.png)\n\n${svgBlock}\n\n\`\`\`mermaid\nflowchart TD\n  A["Alice: two\\nlines"] -- Yes --> B{"Bob?"}\n\`\`\``);
   await page.getByTestId("local-chat-send").click();
   const done = page.locator('[data-testid="local-chat"] [data-testid="message-agent"][data-status="completed"]');
   await expect(done).toContainText("echo: The plot", { timeout: 20000 });
@@ -4477,6 +4497,8 @@ test("Agent answers show images: linked PNG / SVG files, Markdown images and ```
   // a ```mermaid block is drawn as a diagram (source folded below), and opens in the dialog too
   const mer = done.getByTestId("mermaid-diagram");
   await expect(mer.locator('img[src^="data:image/svg+xml"]')).toBeVisible({ timeout: 20000 });
+  // (a line break in a label is HTML in the SVG: the picture must still load)
+  await expect.poll(() => mer.locator("img").evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth > 0)).toBe(true);
   await expect(mer.locator("details summary")).toHaveText("Diagram source");
   expect(decodeURIComponent((await mer.locator("img").getAttribute("src"))!)).toContain("Alice");
   await mer.locator("img").click();

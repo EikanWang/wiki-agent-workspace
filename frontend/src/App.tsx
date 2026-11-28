@@ -39,7 +39,8 @@ import TerminalsPanel from "./components/TerminalsPanel";
 import { useGhAutoRefresh } from "./ghRefresh";
 import AgentMonitor, { AgentsPanel, Watch } from "./components/AgentMonitor";
 import LocalPanel from "./components/LocalPanel";
-import LocalChat, { LocalChatTarget } from "./components/LocalChat";
+import LocalChat, { LocalAsk, LocalChatTarget } from "./components/LocalChat";
+import type { LocalQuote } from "./components/LocalEditor";
 import { FoldStrip, Splitter, usePane } from "./components/Split";
 import { usePersistentState } from "./persist";
 import { ActivityButtons, orderOf } from "./components/ActivityOrder";
@@ -148,6 +149,13 @@ export default function App() {
     setView("local");
     setLocalChat({ path, kind });
     if (localChatPane.folded) localChatPane.setFolded(false);
+  };
+  // a selected part of a file: asked in the open chat when it is about that file or a folder holding it, else the file's
+  const [localAsk, setLocalAsk] = useState<LocalAsk | null>(null);
+  const askLocal = (path: string, q: LocalQuote) => {
+    if (!(localChat && (localChat.path === path || path.startsWith(localChat.path.replace(/\/+$/, "") + "/")))) chatLocal(path, "file");
+    else if (localChatPane.folded) localChatPane.setFolded(false);
+    setLocalAsk({ ...q, path, at: Date.now() });
   };
   // Agents dashboard: the monitored sessions
   const [watched, setWatchedState] = useState<Watch[]>([]);
@@ -1351,7 +1359,7 @@ export default function App() {
             <div className={`local-split ${localEditorFolded ? "editor-folded" : ""}`}>
               {localEditorFolded && <FoldStrip label="Files" onShow={() => setLocalEditorFolded(false)} testId="local-editor-unfold" />}
               <Suspense fallback={<div className="muted dev-hint">Loading the editor…</div>}>
-                <LocalEditor openRequest={localOpen} renamed={localRenamed} onActive={setLocalActive} onChat={(p) => chatLocal(p, "file")} />
+                <LocalEditor openRequest={localOpen} renamed={localRenamed} onActive={setLocalActive} onChat={(p) => chatLocal(p, "file")} onAsk={askLocal} />
               </Suspense>
               {localChat && (
                 <>
@@ -1359,7 +1367,8 @@ export default function App() {
                     other={{ label: "file editor", onFold: () => setLocalEditorFolded(true) }} />}
                   {!localChatPane.folded && (
                     <div className="local-chat-pane" style={{ width: localChatPane.size }}>
-                      <LocalChat key={localChat.path} target={localChat} sessions={sessions} onSessionsChanged={refreshSessions} onClose={() => setLocalChat(null)} />
+                      <LocalChat key={localChat.path} target={localChat} sessions={sessions} onSessionsChanged={refreshSessions} onClose={() => setLocalChat(null)}
+                        ask={localAsk} onAskTaken={() => setLocalAsk(null)} />
                     </div>
                   )}
                 </>

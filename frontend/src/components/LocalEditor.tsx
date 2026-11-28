@@ -15,13 +15,16 @@ import { onMachine, splitLocal } from "../localPath";
  * silently), clean tabs follow changes on disk; Markdown with a preview; images shown; other binaries downloadable.
  */
 
+/** a part of a file the user selected to ask the agent about (lines: 1-based, when known) */
+export interface LocalQuote { text: string; lines: [number, number] | null }
+
 interface Tab { path: string; dirty: boolean; kind: "text" | "image" | "binary"; stale: "changed" | "deleted" | null; readonly: boolean; note?: string }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
 const isDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches;
 const raw = (p: string) => `/api/v1/local/raw?path=${encodeURIComponent(p)}`;
 
-export default function LocalEditor({ openRequest, renamed, onActive, onChat }: {
+export default function LocalEditor({ openRequest, renamed, onActive, onChat, onAsk }: {
   /** a file to open (from the panel) */
   openRequest: { path: string; at: number } | null;
   /** a file / folder was renamed (new path) or deleted (null) */
@@ -29,7 +32,11 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat }: 
   onActive: (path: string | null) => void;
   /** chat with the agent about a file */
   onChat?: (path: string) => void;
+  /** ask the agent about a selected part of a file */
+  onAsk?: (path: string, quote: LocalQuote) => void;
 }) {
+  const root = useRef<HTMLDivElement>(null);
+  const [sel, setSel] = useState<(LocalQuote & { x: number; y: number }) | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const ed = useRef<M.editor.IStandaloneCodeEditor | null>(null);
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -192,6 +199,18 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat }: 
     e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { if (activeRef.current) void saveRef.current(activeRef.current); });
     const subs: M.IDisposable[] = [
       e.onDidChangeCursorPosition((ev) => setCursor({ line: ev.position.lineNumber, col: ev.position.column })),
+      e.onDidChangeCursorSelection((ev) => {
+        const m = e.getModel();
+        const r = ev.selection;
+        const text = m && !r.isEmpty() ? m.getValueInRange(r) : "";
+        const at = text.trim() ? e.getScrolledVisiblePosition(r.getEndPosition()) : null;
+        if (!at || !host.current || !root.current) { setSel(null); return; }
+        const h = host.current.getBoundingClientRect();
+        const o = root.current.getBoundingClientRect();
+        const last = r.endColumn === 1 && r.endLineNumber > r.startLineNumber ? r.endLineNumber - 1 : r.endLineNumber;
+        setSel({ text, lines: [r.startLineNumber, last], x: h.left - o.left + at.left, y: h.top - o.top + at.top + at.height + 4 });
+      }),
+      e.onDidScrollChange(() => setSel(null)),
       monaco.languages.registerDocumentSymbolProvider("*", {
         displayName: "local outline",
         provideDocumentSymbols: (m) => (m.uri.scheme === "file" && tabsRef.current.some((t) => t.path === pathOf(m.uri)) ? outline(m.getLanguageId(), m) : undefined),
@@ -246,7 +265,21 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat }: 
     return () => clearInterval(iv);
   }, [reload]);
 
+  useEffect(() => setSel(null), [active]);
   const tab = tabs.find((t) => t.path === active) ?? null;
+  const canAsk = !!onAsk && !!tab && !splitLocal(tab.path).machine;
+  // a selection in the Markdown preview: its lines when the text is found as is in the source
+  const previewSelection = () => {
+    const ws = window.getSelection();
+    const text = ws && !ws.isCollapsed ? ws.toString() : "";
+    if (!ws || !text.trim() || !root.current) { setSel(null); return; }
+    const r = ws.getRangeAt(0).getBoundingClientRect();
+    const o = root.current.getBoundingClientRect();
+    const i = mdText.indexOf(text.trim());
+    const lines: [number, number] | null = i < 0 ? null
+      : [mdText.slice(0, i).split("\n").length, mdText.slice(0, i + text.trim().length).split("\n").length];
+    setSel({ text, lines, x: r.right - o.left, y: r.bottom - o.top + 4 });
+  };
   const isMd = !!tab && tab.kind === "text" && ["markdown", "mdx"].includes(langFor(tab.path));
   const preview = isMd && mdPreview[tab!.path] !== false; // Markdown opens in preview
   const html = useMemo(() => {
@@ -256,7 +289,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat }: 
   }, [preview, mdText, tab]);
   const showEditor = !!tab && tab.kind === "text" && !preview;
   return (
-    <div className="local-editor webide" data-testid="local-editor"
+    <div className="local-editor webide" data-testid="local-editor" ref={root}
       onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); if (active) void save(active); } }}>
       <div className="webide-tabs" role="tablist">
         {tabs.map((t) => (
@@ -294,12 +327,19 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat }: 
       {err && <div className="banner warn small" role="alert">{err} <button className="icon-btn small" onClick={() => setErr(null)}>×</button></div>}
       <div className="webide-editor" ref={host} style={{ display: showEditor ? undefined : "none" }} data-testid="local-monaco" />
       {preview && (
-        <div className="webide-md-scroll local-md" onClick={(e) => {
+        <div className="webide-md-scroll local-md" onMouseUp={() => setTimeout(previewSelection, 0)} onScroll={() => setSel(null)} onClick={(e) => {
           const a = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
           if (a?.dataset.internal !== undefined) { e.preventDefault(); void openFile(onMachine(splitLocal(tab!.path).machine, "/" + a.dataset.internal)); }
         }}>
           <article className="markdown-body webide-md-body" dangerouslySetInnerHTML={{ __html: html }} data-testid="local-md-body" />
         </div>
+      )}
+      {canAsk && sel && (showEditor || preview) && (
+        <button className="btn small primary local-ask-sel" style={{ left: Math.max(8, Math.min(sel.x, (root.current?.clientWidth ?? 400) - 230)), top: sel.y }}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => { onAsk!(tab!.path, { text: sel.text, lines: sel.lines }); setSel(null); }}
+          title="Chat with the agent about the selected part of this file" data-testid="local-ask-selection">
+          💬 Ask about the selection{sel.lines ? ` (${sel.lines[0] === sel.lines[1] ? `line ${sel.lines[0]}` : `lines ${sel.lines[0]}–${sel.lines[1]}`})` : ""}
+        </button>
       )}
       {tab?.kind === "image" && (
         <div className="webide-viewer"><div className="image-view"><img src={raw(tab.path)} alt={tab.path} data-testid="local-image" /></div></div>
