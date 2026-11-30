@@ -209,6 +209,14 @@ async def fetch_arxiv(ctx: Any, src: dict[str, Any], first: bool, now: dt.dateti
         entries = parse_feed(await http_get(ctx, url))
         if not entries:
             break
+        if page == 0 and first:
+            # after a quiet stretch (weekends, holidays) the newest papers are older than the first days: their day still counts
+            newest = max((e["published"] for e in entries if e["published"]), default=None)
+            try:
+                if newest:
+                    since = min(since, dt.datetime.fromisoformat(newest.replace("Z", "+00:00")) - dt.timedelta(days=1))
+            except ValueError:
+                pass
         old = False
         for e in entries:
             m = re.search(r"abs/([^v\s]+?)(v(\d+))?$", e["guid"] or e["url"])

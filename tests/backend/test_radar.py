@@ -11,6 +11,7 @@ import json
 from backend.app.radar import digest as dg
 from backend.app.radar import scheduler
 from backend.app.radar import settings as st
+from backend.app.radar import sources as srcs
 from backend.app.radar import store
 
 NOW = dt.datetime.now(dt.timezone.utc)
@@ -162,6 +163,16 @@ async def test_fetch_keeps_what_is_new_once(running_app, tmp_path):
     assert sorted(x["title"] for x in new) == ["Big launch", "new/kernel"]
     assert "HTTP 503" in out2["sources"]["hn"]["error"] and "HTTP 503" in store.source_state(h.ctx)["hn"]["error"]
     assert store.source_state(h.ctx)["lab"]["error"] is None
+
+
+async def test_arxiv_first_fetch_after_a_quiet_stretch():
+    # no announcement for days (a weekend, a holiday): the first fetch still takes the newest papers' day, not nothing
+    feed = arxiv([("2611.00010", "Newest", "N.", ago(4.2)), ("2611.00011", "Same day", "S.", ago(4.6)), ("2611.00009", "Older", "O.", ago(6))])
+    ctx = type("Ctx", (), {"extra": {"radar_http": lambda url: feed}})()
+    src = {"id": "arxiv", "categories": ["cs.LG"]}
+    now = dt.datetime.now(dt.timezone.utc)
+    assert [x["id"] for x in await srcs.fetch_arxiv(ctx, src, True, now)] == ["arxiv:2611.00010", "arxiv:2611.00011"]
+    assert len(await srcs.fetch_arxiv(ctx, src, False, now)) == 3  # later fetches: the last week (what was seen is dropped later)
 
 
 async def test_digests_topics_marks_and_trends(running_app, tmp_path):
