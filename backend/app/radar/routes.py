@@ -120,6 +120,28 @@ def put_marks(body: MarksIn, ctx: AppContext = Depends(require_auth_mutating)):
     return {"changed": len(found)}
 
 
+class ReadIn(BaseModel):
+    id: str | None = Field(None, max_length=400)
+    url: str | None = Field(None, max_length=2000)
+    refresh: bool = False
+
+
+@router.post("/radar/read")
+async def read_item(body: ReadIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """An item (or a link of a digest) for the app's reader: a paper's PDF, a post / card / README as Markdown — the
+    document `.waw-radar/<name>` to open ({path, title, format, url}) — or, for a pull request, {pr: {repo, number}}."""
+    from . import reader
+
+    if not body.id and not body.url:
+        raise ApiError(400, "INVALID_REQUEST", "an item id or a link")
+    try:
+        return await reader.prepare(ctx, iid=body.id, url=body.url, refresh=body.refresh)
+    except ApiError:
+        raise
+    except Exception as e:  # noqa: BLE001 — the network: said to the user
+        raise ApiError(502, "READ_FAILED", f"could not get it: {str(e)[:300]}")
+
+
 @router.get("/radar/starred")
 def starred(ctx: AppContext = Depends(require_auth)):
     """The reading list: the starred items, newest star first."""

@@ -285,3 +285,96 @@ async def test_schedule(running_app, tmp_path):
     j = await wait(h.api, jid)
     assert j["status"] == "done", j
     assert scheduler.due(h.ctx, later)[2].startswith("done today")
+
+
+def a_pdf() -> bytes:
+    import io
+
+    from pypdf import PdfWriter
+
+    w = PdfWriter()
+    w.add_blank_page(width=200, height=200)
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+ARTICLE = ("<html><head><title>Recent post | Lab</title><meta property='og:title' content='Recent post'></head><body>"
+           "<nav><a href='/'>Home</a></nav><article><h1>Recent post</h1><p>" + "We trained a much better model with a new recipe. " * 12 +
+           "</p><h2>How</h2><ul><li>More <b>data</b></li><li>Less <a href='/x'>noise</a></li></ul><img src='/fig.png' alt='Figure 1'>"
+           "<pre><code class='language-python'>print(1)</code></pre><table><tr><th>Model</th><th>Score</th></tr><tr><td>A</td><td>1</td></tr></table>"
+           "</article><footer>© Lab</footer><script>evil()</script></body></html>")
+
+
+async def test_items_open_in_the_reader(running_app, tmp_path):
+    h, web, _, _ = await make(running_app, tmp_path)
+    api = h.api
+    web_for(web, [("Recent post", "https://lab.example/p/1", ago(1), "Recent.")])
+    day = (await dg.fetch_all(h.ctx))["day"]
+    web.pages["https://arxiv.org/pdf/2611.00001"] = a_pdf()
+    web.pages["https://lab.example/p/1"] = ARTICLE
+    web.pages["https://lab.example/thin"] = "<html><body><div id='app'></div></body></html>"
+    web.pages["https://lab.example/not.pdf"] = "<html>no</html>"
+    from backend.app.models import Job
+
+
+    # a paper: its PDF, the same copy from arXiv's item, Daily Papers' one or a digest's link; the item is marked read
+    r = await api.post("/api/v1/radar/read", json={"id": "arxiv:2611.00001"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"path": ".waw-radar/arxiv-2611.00001.pdf", "title": "Fast speculative decoding", "format": "pdf",
+                        "url": "https://arxiv.org/abs/2611.00001"}
+    assert (await api.post("/api/v1/radar/read", json={"id": "hf-paper:2611.00001"})).json()["path"] == ".waw-radar/arxiv-2611.00001.pdf"
+    assert (await api.post("/api/v1/radar/read", json={"url": "https://arxiv.org/abs/2611.00001v2"})).json()["path"] == ".waw-radar/arxiv-2611.00001.pdf"
+    assert web.calls.count("https://arxiv.org/pdf/2611.00001") == 1  # (fetched once)
+    assert store.marks(h.ctx)["arxiv:2611.00001"]["read"] and store.marks(h.ctx)["hf-paper:2611.00001"]["read"]
+    od = (await api.get("/api/v1/documents/open", params={"path": ".waw-radar/arxiv-2611.00001.pdf"})).json()
+    assert od["format"] == "pdf" and od["editable"] is False
+    raw = await api.get("/api/v1/raw", params={"path": ".waw-radar/arxiv-2611.00001.pdf"})
+    assert raw.status_code == 200 and raw.content.startswith(b"%PDF-")
+
+    # a post: its article as Markdown (no menus / scripts; links and pictures absolute), with where it is from
+    lab = next(x for x in store.items(h.ctx, day) if x["source"] == "lab")
+    r = await api.post("/api/v1/radar/read", json={"id": lab["id"]})
+    assert r.status_code == 200, r.text
+    post = r.json()
+    assert post["format"] == "markdown" and post["path"].startswith(".waw-radar/recent-post-") and post["title"] == "Recent post"
+    od = (await api.get("/api/v1/documents/open", params={"path": post["path"]})).json()
+    assert od["editable"] is False
+    text = (await api.get("/api/v1/raw", params={"path": post["path"]})).text
+    assert text.startswith("# Recent post\n\n> The Lab") and "[original](https://lab.example/p/1)" in text
+    assert "We trained a much better model" in text and "## How" in text and "- More **data**" in text and "[noise](https://lab.example/x)" in text
+    assert "![Figure 1](https://lab.example/fig.png)" in text and "```python\nprint(1)\n```" in text and "| Model | Score |" in text
+    assert "Home" not in text and "evil" not in text and "© Lab" not in text and text.count("Recent post") == 1
+    assert (await api.put(f"/api/v1/documents/{od['document_id']}/content", json={"text": "x", "base_sha256": od["sha256"]})).status_code == 400
+
+    # a discussion in the reader: the agent reads the copy, told what it is a copy of
+    t = await api.post(f"/api/v1/documents/{od['document_id']}/threads", json={"whole_document": True, "version_sha256": od["sha256"], "question": "Summarize"})
+    assert t.status_code == 201, t.text
+    await api.wait_job(t.json()["job_id"])
+    m = await api.post(f"/api/v1/threads/{t.json()['thread_id']}/messages", json={"text": "And the limits?"})
+    await api.wait_job(m.json()["job_id"])
+    with h.ctx.db.read() as s:
+        prompts = [s.get(Job, x).prompt for x in (t.json()["job_id"], m.json()["job_id"])]
+    copy = str(h.ctx.settings.snapshots_dir / "radar" / post["path"].split("/")[1])
+    assert f"Document path: {copy}" in prompts[0] and "The original: https://lab.example/p/1" in prompts[0] and "Never modify this file" in prompts[0]
+    assert "And the limits?" in prompts[1]
+    # the radar chat knows what was read
+    c = (await api.post("/api/v1/radar/chats", json={"title": "Reads"})).json()
+    oc = (await api.get(f"/api/v1/documents/open?path={c['path']}")).json()
+    r = await api.post(f"/api/v1/documents/{oc['document_id']}/threads", json={"whole_document": True, "version_sha256": oc["sha256"], "question": "What did I read?"})
+    await api.wait_job(r.json()["job_id"])
+    with h.ctx.db.read() as s:
+        assert "opened in the app's reader" in s.get(Job, r.json()["job_id"]).prompt and copy in s.get(Job, r.json()["job_id"]).prompt
+
+    # a pull request: the app's PR view; a page with no text: the copy says so; errors
+    assert (await api.post("/api/v1/radar/read", json={"url": "https://github.com/acme/proj/pull/7"})).json() == {"pr": {"repo": "acme/proj", "number": 7}}
+    thin = (await api.post("/api/v1/radar/read", json={"url": "https://lab.example/thin"})).json()
+    assert "little text" in (await api.get("/api/v1/raw", params={"path": thin["path"]})).text
+    for u, code in (("https://lab.example/not.pdf", "NOT_A_PDF"), ("https://lab.example/gone.pdf", "READ_FAILED")):
+        bad = await api.post("/api/v1/radar/read", json={"url": u})
+        assert bad.status_code == 502 and code in bad.text, bad.text
+    assert (await api.post("/api/v1/radar/read", json={"id": "nope"})).status_code == 404
+    assert (await api.post("/api/v1/radar/read", json={"url": "file:///etc/passwd"})).status_code == 400
+    assert (await api.post("/api/v1/radar/read", json={})).status_code == 400
+    for p in (".waw-radar/../secret.md", ".waw-radar/x/y.md", ".waw-radar/nothing.md"):
+        assert (await api.get("/api/v1/documents/open", params={"path": p})).status_code in (400, 404), p

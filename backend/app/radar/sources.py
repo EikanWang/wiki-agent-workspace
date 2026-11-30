@@ -84,6 +84,24 @@ async def http_get(ctx: Any, url: str) -> str:
     return r.text
 
 
+async def http_get_bytes(ctx: Any, url: str, limit: int = 60 * 1024 * 1024) -> bytes:
+    """A file (a paper's PDF); a fake web gives bytes (or text)."""
+    fake = ctx.extra.get("radar_http")
+    if fake is not None:
+        out = fake(url)
+        out = await out if asyncio.iscoroutine(out) else out
+        if isinstance(out, Exception):
+            raise out
+        return out if isinstance(out, bytes) else str(out).encode()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=20), follow_redirects=True, headers={"User-Agent": UA}) as c:
+        r = await c.get(url)
+    if r.status_code >= 400:
+        raise RuntimeError(f"{url}: HTTP {r.status_code}")
+    if len(r.content) > limit:
+        raise RuntimeError(f"{url}: larger than {limit // (1024 * 1024)} MB")
+    return r.content
+
+
 # ---------------------------------------------------------------------- RSS / Atom
 
 def _local(tag: str) -> str:

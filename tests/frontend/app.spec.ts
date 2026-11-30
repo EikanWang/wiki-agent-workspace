@@ -6263,6 +6263,22 @@ test("AI Radar: fetch & digest, topics, items (star / not interested / explain),
   await page.getByTestId("radar-nav-starred").click();
   await expect(page.getByTestId("radar-starred").getByTestId("radar-item")).toHaveCount(1);
   await expect(page.getByTestId("radar-starred")).toContainText("Introducing Model Y");
+  // read the post in the app's reader (a read-only copy, as Markdown), and discuss it with the agent there
+  await page.getByTestId("radar-starred").getByTestId("radar-open").click();
+  await expect(page.getByTestId("markdown-body")).toContainText("Model Y reasons better", { timeout: 15000 });
+  await expect(page.getByTestId("markdown-body")).not.toContainText("Menu");
+  await expect(page.getByTestId("doc-tab").filter({ hasText: "Introducing Model Y.md" })).toBeVisible();
+  await page.getByTestId("ask-whole-document").click();
+  await page.getByTestId("selection-question").fill("What is new in it?");
+  await page.getByTestId("selection-send").click();
+  if ((await page.getByTestId("mode-individual").count()) > 0) await page.getByTestId("mode-individual").click();
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("What is new in it?", { timeout: 20000 });
+  // a paper (from a digest's link): its PDF
+  await page.getByTestId("radar-nav-digest").click();
+  await page.getByTestId("radar-digest").getByRole("link", { name: "arXiv" }).click();
+  await expect(page.getByTestId("pdf-view")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("doc-tab").filter({ hasText: "Fast speculative decoding for everyone.pdf" })).toBeVisible();
+  await page.getByTestId("radar-nav-starred").click();
   // trends: the topics of the digests
   await page.getByTestId("radar-nav-trends").click();
   await expect(page.locator('[data-testid="radar-trend"][data-status="new"]')).toHaveCount(2);

@@ -1,3 +1,4 @@
+import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSession, ApiError, get, post, put } from "../api";
 import TrendChat from "./TrendChat";
@@ -42,6 +43,18 @@ const KIND_LABEL = Object.fromEntries(KINDS);
 const SCORE: Record<string, string> = { paper: "▲", model: "♥", dataset: "♥", space: "♥", repo: "★", community: "▲" };
 const TABS: [RadarTab, string][] = [["digest", "Digest"], ["items", "Items"], ["trends", "Trends"], ["starred", "Starred"], ["chat", "Chat"], ["settings", "Settings"]];
 const SEEN_KEY = "waw.radar.seenDigest";
+
+/** what the reader opens: AI Radar's copy of a paper / post (a read-only document), or a pull request */
+export type RadarRead = { path: string; title: string; format: string; url: string; pr?: undefined } | { pr: { repo: string; number: number }; path?: undefined };
+type OnRead = (r: RadarRead) => void | Promise<unknown>;
+
+/** gets the reader's copy (a paper's PDF can take a few seconds), then opens it */
+async function readIn(onRead: OnRead, what: { id?: string; url?: string }) {
+  const r = await post<RadarRead>("/radar/read", what);
+  radarChanged();
+  await onRead(r);
+}
+const plainClick = (e: React.MouseEvent) => e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
 
 /** tells every AI Radar part (the panel, the page, the activity badge) to load again */
 export const radarChanged = () => window.dispatchEvent(new Event("waw-radar-changed"));
@@ -147,7 +160,7 @@ export function RadarPanel({ nav, onNav }: { nav: RadarNav | null; onNav: (n: Ra
 }
 
 /** The page: what the sidebar chose. */
-export default function RadarView({ nav, onNav, sessions = [] }: { nav: RadarNav; onNav: (n: RadarNav) => void; sessions?: AgentSession[] }) {
+export default function RadarView({ nav, onNav, sessions = [], onRead }: { nav: RadarNav; onNav: (n: RadarNav) => void; sessions?: AgentSession[]; onRead: OnRead }) {
   const { ov, err, running } = useOverview();
   const job = ov?.jobs.filter((j) => j.status === "running").slice(-1)[0] ?? ov?.jobs.slice(-1)[0] ?? null;
   if (!ov) return <div className="muted pad">{err ?? "Loading…"}</div>;
@@ -163,10 +176,10 @@ export default function RadarView({ nav, onNav, sessions = [] }: { nav: RadarNav
       {running && job && <details className="small muted radar-log"><summary>Progress</summary><pre>{job.log.slice(-12).join("\n")}</pre></details>}
       {recentFail && <div className="banner warn small" role="alert">The last run failed: {recentFail.error}</div>}
       <div className="insights-body">
-        {nav.tab === "digest" && <DigestPage ov={ov} nav={nav} onNav={onNav} sessions={sessions} running={running} />}
-        {nav.tab === "items" && <ItemsPage ov={ov} nav={nav} onNav={onNav} sessions={sessions} />}
+        {nav.tab === "digest" && <DigestPage ov={ov} nav={nav} onNav={onNav} sessions={sessions} running={running} onRead={onRead} />}
+        {nav.tab === "items" && <ItemsPage ov={ov} nav={nav} onNav={onNav} sessions={sessions} onRead={onRead} />}
         {nav.tab === "trends" && <TrendsPage onNav={onNav} />}
-        {nav.tab === "starred" && <StarredPage sessions={sessions} />}
+        {nav.tab === "starred" && <StarredPage sessions={sessions} onRead={onRead} />}
         {nav.tab === "chat" && <TrendChat repo="AI Radar" base="/radar/chats" sessions={sessions}
           tabs={<div className="muted small pad-x">Conversations with the agent about everything AI Radar fetched and digested.</div>}
           intro={(ask) => (<>
@@ -187,7 +200,7 @@ export default function RadarView({ nav, onNav, sessions = [] }: { nav: RadarNav
 
 // ---------------------------------------------------------------------- digests
 
-function DigestPage({ ov, nav, onNav, sessions, running }: { ov: Overview; nav: RadarNav; onNav: (n: RadarNav) => void; sessions: AgentSession[]; running: boolean }) {
+function DigestPage({ ov, nav, onNav, sessions, running, onRead }: { ov: Overview; nav: RadarNav; onNav: (n: RadarNav) => void; sessions: AgentSession[]; running: boolean; onRead: OnRead }) {
   const weekly = !!nav.weekly;
   const list = weekly ? ov.weekly : ov.daily;
   const day = nav.day && (weekly || list.some((d) => d.day === nav.day)) ? nav.day : list[0]?.day ?? null;
@@ -222,7 +235,7 @@ function DigestPage({ ov, nav, onNav, sessions, running }: { ov: Overview; nav: 
     </>} main={
       <div className="insights-main">
         {exists && day
-          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} running={running} onDiscuss={disc.ask}
+          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} running={running} onDiscuss={disc.ask} onRead={onRead}
               onTopic={(t) => onNav({ tab: "items", day, topic: t })} onItems={() => onNav({ tab: "items", day })} />
           : <NoDigest ov={ov} weekly={weekly} running={running} thisWeek={thisWeek} lastWeek={lastWeek} />}
       </div>} />
@@ -254,11 +267,23 @@ function NoDigest({ ov, weekly, running, thisWeek, lastWeek }: { ov: Overview; w
   );
 }
 
-function DigestViewer({ kind, day, running, onDiscuss, onTopic, onItems }: { kind: "daily" | "weekly"; day: string; running: boolean; onDiscuss: (b: DiscussBody) => Promise<void>;
-  onTopic: (name: string) => void; onItems: () => void }) {
+function DigestViewer({ kind, day, running, onDiscuss, onTopic, onItems, onRead }: { kind: "daily" | "weekly"; day: string; running: boolean; onDiscuss: (b: DiscussBody) => Promise<void>;
+  onTopic: (name: string) => void; onItems: () => void; onRead: OnRead }) {
   const [d, setD] = useState<Digest | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState<string | null>(null);
+  // a link of the digest (a paper, a post, a model, a pull request) opens in the reader; Ctrl/⌘-click: the original
+  const openLink = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    const href = a?.getAttribute("href") ?? "";
+    if (!a || !/^https?:\/\//.test(href) || !plainClick(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setOpening(href);
+    setErr(null);
+    readIn(onRead, { url: href }).catch((x) => setErr(`${(x as ApiError).message} — Ctrl/⌘-click the link for the original`)).finally(() => setOpening(null));
+  };
   const textRef = useRef<HTMLDivElement>(null);
   const load = useCallback(() => get<Digest>(`/radar/digests/${kind}/${day}`).then(setD).catch((e) => setErr((e as ApiError).message)), [kind, day]);
   useEffect(() => {
@@ -291,7 +316,9 @@ function DigestViewer({ kind, day, running, onDiscuss, onTopic, onItems }: { kin
           ))}
         </div>
       )}
-      <div ref={textRef} className="insights-report-text radar-digest-text"><MarkdownView text={d.text.replace(/^# .*\n/, "")} className="insights-md" /></div>
+      {opening && <div className="muted small" data-testid="radar-opening">Opening {opening} in the reader…</div>}
+      <div ref={textRef} className="insights-report-text radar-digest-text" onClickCapture={openLink}
+        title="Links open in the reader, where you discuss any part with the agent (Ctrl/⌘-click: the original page)"><MarkdownView text={d.text.replace(/^# .*\n/, "")} className="insights-md" /></div>
       <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-sel"
         hint="A new discussion in the panel on the right, with the digest as its material"
         onAsk={async (part, question) => { await onDiscuss({ quote: part.quote, question }); }} />
@@ -306,7 +333,7 @@ async function mark(ids: string[], change: { star?: boolean; read?: boolean; hid
   if (ids.length) await put("/radar/marks", { ids, ...change });
 }
 
-function ItemsPage({ ov, nav, onNav, sessions }: { ov: Overview; nav: RadarNav; onNav: (n: RadarNav) => void; sessions: AgentSession[] }) {
+function ItemsPage({ ov, nav, onNav, sessions, onRead }: { ov: Overview; nav: RadarNav; onNav: (n: RadarNav) => void; sessions: AgentSession[]; onRead: OnRead }) {
   const day = nav.day ?? ov.days[0]?.day ?? ov.today;
   const [its, setIts] = useState<RadarItem[] | null>(null);
   const [digest, setDigest] = useState<Digest | null>(null);
@@ -430,7 +457,7 @@ function ItemsPage({ ov, nav, onNav, sessions }: { ov: Overview; nav: RadarNav; 
             {shown.slice(0, limit).map((x) => (
               <ItemRow key={x.id} it={x} sourceName={names[x.source] ?? x.source} selected={discItem === x.id} pick={rank.has(x.id) && (rank.get(x.id) ?? 1e6) < 1000}
                 onChange={(ch) => void change([x.id], ch)} onSelect={() => setDiscItem(x.id)}
-                onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} />
+                onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} onRead={onRead} />
             ))}
           </div>
           {shown.length > limit && <button className="btn small" onClick={() => setLimit((n) => n + 300)} data-testid="radar-more">Show more ({shown.length - limit})</button>}
@@ -439,9 +466,16 @@ function ItemsPage({ ov, nav, onNav, sessions }: { ov: Overview; nav: RadarNav; 
   );
 }
 
-function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain }: { it: RadarItem; sourceName: string; selected: boolean; pick?: boolean;
-  onChange: (ch: { star?: boolean; read?: boolean; hidden?: boolean }) => void; onSelect: () => void; onExplain: () => void }) {
+function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain, onRead }: { it: RadarItem; sourceName: string; selected: boolean; pick?: boolean;
+  onChange: (ch: { star?: boolean; read?: boolean; hidden?: boolean }) => void; onSelect: () => void; onExplain: () => void; onRead: OnRead }) {
   const [more, setMore] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const read = () => {
+    setOpening(true);
+    setErr(null);
+    readIn(onRead, { id: it.id }).catch((x) => setErr(`${(x as ApiError).message} — Ctrl/⌘-click the title for the original`)).finally(() => setOpening(false));
+  };
   const discussion = typeof it.extra?.discussion === "string" ? it.extra.discussion : null;
   const pdf = it.id.startsWith("arxiv:") || it.id.startsWith("hf-paper:") ? `https://arxiv.org/pdf/${it.id.split(":", 2)[1]}` : null;
   return (
@@ -453,7 +487,9 @@ function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain
       <div className="radar-item-main">
         <div className="radar-item-title">
           {pick && <span className="chip radar-pick" title="One of the digest's top stories">Top</span>}
-          <a href={it.url} target="_blank" rel="noreferrer" onClick={() => { if (!it.read) onChange({ read: true }); }} data-testid="radar-item-link">{it.title}</a>
+          <a href={it.url} target="_blank" rel="noreferrer" title="Open it in the reader (Ctrl/⌘-click: the original page)" onClick={(e) => {
+            if (plainClick(e)) { e.preventDefault(); read(); } else if (!it.read) onChange({ read: true });
+          }} data-testid="radar-item-link">{it.title}</a>
         </div>
         <div className="muted small radar-item-meta">
           <span className="chip">{KIND_LABEL[it.kind] ?? it.kind}</span> {sourceName}
@@ -465,8 +501,12 @@ function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain
           {pdf && <> · <a href={pdf} target="_blank" rel="noreferrer">PDF</a></>}
         </div>
         {it.summary && <div className={`small radar-item-summary ${more ? "open" : ""}`} onClick={() => setMore((m) => !m)} title={more ? "Fold" : "Show all of it"}>{it.summary}</div>}
+        {opening && <div className="muted small" data-testid="radar-opening">Opening it in the reader…</div>}
+        {err && <div className="error-text small" data-testid="radar-read-error">{err}</div>}
       </div>
       <div className="radar-item-actions">
+        <button className="btn small" disabled={opening} onClick={read} data-testid="radar-open"
+          title={it.url.includes("/pull/") ? "Open the pull request in the app's PR view, where you discuss it with the agent" : "Read it in the app's reader (a paper as its PDF, a post as text): select any part to discuss it with the agent"}>📖 Read</button>
         <button className="btn small" onClick={onExplain} title="Ask the agent to explain it (it reads the paper / the post): a discussion in the panel on the right" data-testid="radar-explain">💬 Explain</button>
         <button className="icon-btn small" onClick={() => onChange({ read: !it.read })} title={it.read ? "Mark unread" : "Mark read"} aria-pressed={!!it.read} data-testid="radar-read">{it.read ? "●" : "○"}</button>
         <button className="icon-btn small" onClick={() => onChange({ hidden: !it.hidden })} title={it.hidden ? "Interested after all" : "Not interested: hidden, and the next digests rank such things lower"}
@@ -476,7 +516,7 @@ function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain
   );
 }
 
-function StarredPage({ sessions }: { sessions: AgentSession[] }) {
+function StarredPage({ sessions, onRead }: { sessions: AgentSession[]; onRead: OnRead }) {
   const [rows, setRows] = useState<RadarItem[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [discItem, setDiscItem] = useState<string | null>(null);
@@ -504,7 +544,7 @@ function StarredPage({ sessions }: { sessions: AgentSession[] }) {
           {rows && rows.length === 0 && <div className="muted">Nothing starred yet: star (☆) the items worth coming back to.</div>}
           <div className="radar-list">
             {rows?.map((x) => <ItemRow key={x.id} it={{ ...x, star: x.star ?? true }} sourceName={x.source} selected={discItem === x.id}
-              onChange={(ch) => void change(x.id, ch)} onSelect={() => setDiscItem(x.id)} onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} />)}
+              onChange={(ch) => void change(x.id, ch)} onSelect={() => setDiscItem(x.id)} onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} onRead={onRead} />)}
           </div>
         </div>
       </div>

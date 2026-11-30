@@ -21,6 +21,7 @@ from .sessions import ModelChoiceIn, SessionService
 from .chats import action_message, build_chat_prompt, build_side_prompt, check_action, is_chat_path
 from .development import is_dev_path
 from .documents import is_pr_path
+from .radar.reader import is_radar_path
 from .textmodel import NO_TEXT_FORMATS, TextModel, build_text_model_from_html
 
 router = APIRouter()
@@ -507,6 +508,10 @@ class ThreadService:
             prompt = build_pr_prompt(question=body.question, quote=body.quote, copy_text=text, copy_path=cpath,
                                      wiki_root=str(self.docs.root), target=target, prior=None,
                                      extra=self._extra(doc.path), review=body.pr_review, learning=learning)
+        elif is_radar_path(doc.path):
+            prompt = build_prompt(question=body.question, quote=body.quote, document_path=self._radar_file(doc.path), sha256=sha, heading=heading,
+                                  prior=None, versions=None, whole_document=body.whole_document, target=target,
+                                  extra=self._radar_extra(doc.path), root=None, links=self._links(None))
         else:
             prompt = build_prompt(question=body.question, quote=body.quote, document_path=doc.path, sha256=sha, heading=heading,
                                   prior=None, versions=self.docs.list_versions(doc_id), whole_document=body.whole_document, target=target,
@@ -622,6 +627,11 @@ class ThreadService:
             text, cpath = _pr_copy(self.docs, doc.path)
             prompt = build_pr_prompt(question=body.text, quote=t.cur_quote, copy_text=text, copy_path=cpath, wiki_root=str(self.docs.root),
                                      target=json.loads(t.target_json) if t.target_json else None, prior=prior, extra=self._extra(doc.path))
+        elif is_radar_path(doc.path):
+            prompt = build_prompt(question=body.text, quote=t.cur_quote, document_path=self._radar_file(doc.path), sha256=sha, heading=t.cur_heading,
+                                  prior=prior, versions=None, whole_document=t.anchor_state in ("document", "page"),
+                                  target=json.loads(t.target_json) if t.target_json else None, extra=self._radar_extra(doc.path),
+                                  root=None, links=self._links(None))
         else:
             prompt = build_prompt(question=body.text, quote=t.cur_quote, document_path=doc.path, sha256=sha, heading=t.cur_heading,
                                   prior=prior, versions=self.docs.list_versions(doc.id), whole_document=t.anchor_state in ("document", "page"),
@@ -777,7 +787,7 @@ class ThreadService:
                 return {}
             p = self.docs.root / about["path"]
             return {"_skill_folders": [str(p if about["kind"] == "folder" else p.parent)]}
-        if is_dev_path(doc.path):
+        if is_dev_path(doc.path) or is_radar_path(doc.path):
             return {}
         return {"_skill_folders": [str((self.docs.root / doc.path).parent)]}
 
@@ -790,6 +800,18 @@ class ThreadService:
         from .refs import citation_rules
 
         return citation_rules(self.ctx, self.docs.root / doc_path if doc_path else None)
+
+    def _radar_file(self, doc_path: str) -> str:
+        """Where AI Radar's copy of a paper / post is (the agent reads that file)."""
+        from .radar.reader import snapshot_path
+
+        p = snapshot_path(self.docs.snapshots_dir, doc_path)
+        return str(p) if p else doc_path
+
+    def _radar_extra(self, doc_path: str) -> str:
+        from .radar.reader import discussion_extra
+
+        return discussion_extra(self.docs.snapshots_dir, doc_path)
 
     def _extra(self, doc_path: str) -> str | None:
         """Extra reference folders the user added for this wiki folder / this PR's repository."""

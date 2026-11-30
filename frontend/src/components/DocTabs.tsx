@@ -121,7 +121,9 @@ export default function DocTabs({
         const isActive = sameTab(t, active);
         const isPr = t.ws === PR_TABS;
         const isChat = !isPr && t.path.startsWith(".waw-chat/");
-        const name = isPr ? t.title ?? `#${t.path.split("#")[1]}` : isChat ? `Chat: ${t.title ?? fileName(t.path).replace(/-[0-9a-f]{6}\.md$/, "")}` : fileName(t.path);
+        const isRadar = !isPr && t.path.startsWith(".waw-radar/");
+        const name = isPr ? t.title ?? `#${t.path.split("#")[1]}` : isChat ? `Chat: ${t.title ?? fileName(t.path).replace(/-[0-9a-f]{6}\.md$/, "")}`
+          : isRadar && t.title ? `${t.title.length > 48 ? `${t.title.slice(0, 46)}…` : t.title}${fileName(t.path).endsWith(".pdf") ? ".pdf" : ".md"}` : fileName(t.path);
         const hint = isPr ? t.path.split("#")[0] : (paths.get(t.path) ?? 0) > 1 ? wsName(t.ws) : (names.get(name) ?? 0) > 1 ? parentName(t.path) || wsName(t.ws) : "";
         const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
         const kind = KIND_BY_EXT[ext] ?? "text";

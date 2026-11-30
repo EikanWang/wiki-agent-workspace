@@ -705,7 +705,11 @@ export default function App() {
   const [addMachine, setAddMachine] = useState(false);
   const currentMachine = machinesState.machines.find((m) => m.name === machineName) ?? machinesState.machines[0];
   // Document / Terminal / Chats / Diff belong to the wiki: opening one (Recent, a link) while in Agents goes back to it
+  const fromRadar = useRef(false); // a paper / post opened from AI Radar: its list stays in the sidebar
   useEffect(() => {
+    const keep = fromRadar.current && sidebarView === "radar" && view === "document";
+    fromRadar.current = false;
+    if (keep) return;
     if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     if (uiRestored && sidebarView === "terminal" && (view === "document" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1354,7 +1358,11 @@ export default function App() {
         )}
         {view === "radar" && authed && (
           <section className="center insights-center">
-            <RadarView nav={radarNav} onNav={setRadarNav} sessions={sessions} />
+            <RadarView nav={radarNav} onNav={setRadarNav} sessions={sessions} onRead={async (r) => {
+              fromRadar.current = true;
+              if (r.pr) { openPr(r.pr.repo, r.pr.number); return; }
+              if (await openDocument(r.path)) setDocTabs((tabs) => tabs.map((t) => (t.path === r.path ? { ...t, title: r.title } : t)));
+            }} />
           </section>
         )}
         {view === "machines" && authed && (

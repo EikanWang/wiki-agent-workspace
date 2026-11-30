@@ -46,6 +46,17 @@ def catalog(ctx: Any) -> str:
     return "\n".join(out)
 
 
+def _library(ctx: Any) -> list[str]:
+    """The papers / posts the user opened in the reader (their copies can be read: absolute paths)."""
+    from .reader import library_files
+
+    rows = library_files(ctx.settings.snapshots_dir)[:40]
+    if not rows:
+        return []
+    return ["What the user opened in the app's reader lately (newest first; the copies are at these absolute paths):\n" + "\n".join(
+        f"- {r.get('title') or r['url']} — {r['url']} — {r['file']}" for r in rows)]
+
+
 def build_prompt(ctx: Any, *, question: str, prior: list[dict[str, str]] | None, brief: str | None = None, quote: str | None = None,
                  main: list[dict[str, str]] | None = None) -> str:
     cfg = st.load(ctx)
@@ -61,6 +72,7 @@ def build_prompt(ctx: Any, *, question: str, prior: list[dict[str, str]] | None,
         "- digests/daily/<YYYY-MM-DD>.md — the day's digest (+ .json: its topics with the ids of their items, the top stories).\n"
         "- digests/weekly/<YYYY-MM-DD>.md — the digest of the week starting that Monday.",
         f"What exists now:\n{catalog(ctx)}",
+        *_library(ctx),
         f"The user's interests:\n{cfg['interests']}",
         f"Today is {store.today(ctx)} (days are UTC+{int(cfg['timezone_offset'])}).",
         "How to work: answer from these files — the digests first, the items for details (search them with grep / jq for a topic, "

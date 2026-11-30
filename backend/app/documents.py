@@ -294,6 +294,14 @@ class DocumentService:
             if p is None or not p.is_file():
                 raise not_found(f"{norm} not found", "FILE_NOT_FOUND")
             return norm, p.read_bytes()
+        from .radar.reader import is_radar_path, snapshot_path as radar_snapshot_path
+
+        if is_radar_path(rel):  # AI Radar's copy of a paper / post (never a file in the wiki)
+            norm = self.normalize_rel(rel)
+            p = radar_snapshot_path(self.snapshots_dir, norm)
+            if p is None or not p.is_file():
+                raise not_found(f"{norm} not found (open it from AI Radar again)", "FILE_NOT_FOUND")
+            return norm, p.read_bytes()
         from .development import is_dev_path
 
         if is_dev_path(rel):  # a PR Development workspace's agent conversation (never a file in the wiki)
@@ -435,7 +443,7 @@ class DocumentService:
             "document_id": doc.id,
             "path": norm,
             "format": fmt,
-            "editable": fmt in ("markdown", "text") and not is_pr_path(norm) and not norm.startswith(".waw-chat/"),
+            "editable": fmt in ("markdown", "text") and not is_pr_path(norm) and not norm.startswith((".waw-chat/", ".waw-radar/")),
             "text": text,
             "html": html if fmt in ("docx", "pptx", "visio", "text") else None,  # markdown is rendered client-side; others server-side
             "sha256": sha,
@@ -816,7 +824,7 @@ class DocumentService:
         hash, so the browser can offer reload / overwrite), for non-text formats, oversize content and locks."""
         doc = self.get_document(doc_id)
         fmt = document_format(Path(doc.path).name)
-        if fmt not in ("markdown", "text") or is_pr_path(doc.path) or doc.path.startswith(".waw-chat/"):
+        if fmt not in ("markdown", "text") or is_pr_path(doc.path) or doc.path.startswith((".waw-chat/", ".waw-radar/")):
             raise bad_request(f"{fmt} files cannot be edited as text" if not is_pr_path(doc.path) else "pull requests are read-only", "NOT_EDITABLE")
         _, data, current = self.current_content(doc)
         if current != base_sha256:
@@ -892,7 +900,16 @@ def raw_file(path: str = Query(...), ctx: AppContext = Depends(require_auth)):
     from fastapi.responses import Response as RawResponse
 
     svc = _svc(ctx)
-    norm, p = svc.resolve(path)
+    from .radar.reader import is_radar_path, snapshot_path as radar_snapshot_path
+
+    if is_radar_path(path):  # an AI Radar paper's PDF
+        norm = svc.normalize_rel(path)
+        rp = radar_snapshot_path(svc.snapshots_dir, norm)
+        if rp is None:
+            raise not_found("file not found", "FILE_NOT_FOUND")
+        p = rp
+    else:
+        norm, p = svc.resolve(path)
     if not p.is_file():
         raise not_found("file not found", "FILE_NOT_FOUND")
     if p.stat().st_size > svc.max_bytes:

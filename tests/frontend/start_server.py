@@ -405,6 +405,11 @@ def add_fake_review_queue(app) -> None:
         if url.startswith("https://hn.algolia.com/"):
             return {"hits": [{"objectID": "9", "title": "An open LLM beats the closed ones", "url": "https://x.example/llm", "points": 300,
                               "created_at": now.isoformat()}]}
+        if url.startswith("https://arxiv.org/pdf/"):  # a paper read in the reader
+            return b"%PDF-1.4\n%%EOF\n"
+        if url == "https://openai.example/y":
+            return ("<html><head><title>Introducing Model Y</title></head><body><nav>Menu</nav><article><h1>Introducing Model Y</h1>"
+                    + "<p>Model Y reasons better than any model before it, at half the cost.</p>" * 10 + "<h2>Results</h2><p>Strong.</p></article></body></html>")
         if "openai.com" in url:
             return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>OpenAI</title><item><title>Introducing Model Y</title>'
                     f"<link>https://openai.example/y</link><guid>https://openai.example/y</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
