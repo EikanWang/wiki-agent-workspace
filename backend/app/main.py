@@ -310,6 +310,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import github_hub
 
     api.include_router(github_hub.router)
+    from . import evidence
+
+    api.include_router(evidence.router)
     from . import gh_monitors
 
     api.include_router(gh_monitors.router)

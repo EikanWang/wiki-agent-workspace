@@ -25,7 +25,9 @@ from .targets import TargetError
 SNAPSHOT_MAX_AGE = 600  # seconds
 _snap: dict[str, float] = {}  # "<host>:<wiki ws id>" -> last sync
 
-KINDS = ("ask", "explain", "fix", "tests", "implement", "review", "ci", "verify", "perf")
+KINDS = ("ask", "explain", "fix", "tests", "implement", "review", "ci", "verify", "perf", "handoff")
+# turns that change code: they follow the shared evidence-handoff skill and end with a waw-handoff block
+HANDOFF_KINDS = ("fix", "tests", "implement", "review", "ci", "handoff")
 
 KIND_INSTRUCTIONS = {
     "perf": "Explain why the benchmark result changed against its baseline: compare the two commits (`git diff <baseline>..<candidate>` "
@@ -46,6 +48,8 @@ KIND_INSTRUCTIONS = {
     "ci": "Fix the pull request's failing CI: find the failing checks (`gh pr checks {n} --repo {repo}`) and their logs "
           "(`gh run view <run id> --repo {repo} --log-failed`), reproduce the failure locally when feasible, fix it, and run "
           "the relevant tests.",
+    "handoff": "Write the implementation handoff for the reviewer (see HANDOFF below) for the target commit "
+               "(default: HEAD; uncommitted changes: WORKTREE). Do not modify files.",
     "verify": "Verify the current changes of the branch (`git diff {base}...HEAD` and uncommitted changes) against the wiki: "
               "check each relevant requirement, convention and documented behavior, and report what is satisfied, what is "
               "missing or contradicted (with file/line references), and what the wiki does not cover. Do not modify files.",
@@ -166,7 +170,7 @@ def _context_text(c: dict[str, Any] | None) -> str | None:
 
 
 def build_dev_prompt(*, row: DevWorkspace, host_label: str, wiki: str | None, question: str, kind: str,
-                     context: dict[str, Any] | None, prior: list[dict[str, str]] | None) -> str:
+                     context: dict[str, Any] | None, prior: list[dict[str, str]] | None, evidence: str | None = None) -> str:
     cfg = settings_of(row)
     base = (row.base_ref or "").removeprefix("refs/waw/base/")
     p = [
@@ -206,6 +210,8 @@ def build_dev_prompt(*, row: DevWorkspace, host_label: str, wiki: str | None, qu
     instr = KIND_INSTRUCTIONS.get(kind, KIND_INSTRUCTIONS["ask"]).format(repo=row.github_repo or "<owner/repo>", n=row.pr_number or "<number>",
                                                                        base=base or "HEAD~1")
     p.append("Instructions: " + instr + " Do not ask for additional confirmation beyond your own configured permission rules.")
+    if evidence:  # the Implementation entry point of the shared evidence-handoff skill
+        p.append(evidence)
     return "\n\n".join(p)
 
 
@@ -317,8 +323,18 @@ async def dev_turn(ctx: AppContext, row: DevWorkspace, *, question: str, kind: s
             skill_map = {}
         extra["_remote"] = {"ssh_prefix": rex.ssh_prefix, "bins": rex.bins, "cwd": rex.cwd, "machine": t.name, "pre": rex.pre,
                             "skill_map": skill_map, "skill_dirs": list(skill_map.values())}
-    prompt = build_dev_prompt(row=row, host_label=t.label(), wiki=wiki, question=question, kind=kind if kind in KINDS else "ask",
-                              context=context, prior=prior)
+    kind = kind if kind in KINDS else "ask"
+    evidence_ctx = None
+    if kind in HANDOFF_KINDS:
+        from .. import evidence
+
+        rc, head, _ = await t.git(row.worktree_path, ["rev-parse", "HEAD"])
+        pr = f"{row.github_repo}#{row.pr_number}" if row.github_repo and row.pr_number else row.github_repo
+        evidence_ctx = evidence.implementation_context(kind, pr, head.strip() if rc == 0 else None,
+                                                       evidence.pending_handoff(ctx, row.id) is not None)
+        extra["_handoff"] = True
+    prompt = build_dev_prompt(row=row, host_label=t.label(), wiki=wiki, question=question, kind=kind,
+                              context=context, prior=prior, evidence=evidence_ctx)
     return prompt, extra
 
 

@@ -1071,7 +1071,10 @@ class DevService:
             raise ApiError(400, "GIT_COMMIT_FAILED", f"git commit failed: {(err or out).strip()[:500]}")
         _, head, _ = await t.git(row.worktree_path, ["rev-parse", "--short", "HEAD"])
         self._update(dev_id)
-        return {"commit": head.strip(), "files": len(sel)}
+        from ..evidence import bind_pending_handoff
+
+        handoff = await bind_pending_handoff(self.ctx, dev_id, t, row.worktree_path, row.github_repo, row.pr_number)
+        return {"commit": head.strip(), "files": len(sel), "handoff": handoff}
 
     async def _lease(self, row: Any, t: Any) -> str:
         """What the remote branch must still be for a force push: the commit last pushed (or fetched) from here, else

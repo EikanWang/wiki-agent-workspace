@@ -2189,14 +2189,16 @@ def _review_key(owner: str, repo: str, number: int) -> str:
 
 
 def register_agent_review(ctx: AppContext, doc_path: str, job_id: str, thread_id: str, message_id: str,
-                          lessons: list[dict[str, str]] | None = None) -> None:
-    """Called when an agent review starts (from the PR tab's discussion document .waw-github/<owner>/<repo>/<n>.md)."""
+                          lessons: list[dict[str, str]] | None = None, target_commit: str | None = None) -> None:
+    """Called when an agent review starts (from the PR tab's discussion document .waw-github/<owner>/<repo>/<n>.md);
+    target_commit: the PR head the review was asked for (its findings are pinned to it)."""
     parts = doc_path.split("/")
     owner, repo, number = parts[1], parts[2], int(parts[3].removesuffix(".md"))
     key = _review_key(owner, repo, number)
     runs = kv_get(ctx, key, [])
     runs.append({"job_id": job_id, "thread_id": thread_id, "message_id": message_id, "state": "running", "added": 0, "problem": None,
-                 "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "lessons": lessons or []})
+                 "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "lessons": lessons or [],
+                 "target_commit": target_commit, "round": None, "findings": 0})
     kv_put(ctx, key, runs[-10:])
 
 
@@ -2233,6 +2235,31 @@ def agent_review_states(ctx: AppContext) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _import_findings(ctx: AppContext, owner: str, repo: str, number: int, run: dict[str, Any], content: str) -> tuple[dict[str, Any] | None, str | None]:
+    """The structured findings of a finished agent review (a waw-review *object*) as the PR's next review round."""
+    from . import evidence
+
+    blocks = _BLOCK_RE.findall(content or "")
+    if not blocks:
+        return None, None
+    try:
+        raw = json.loads(blocks[-1])
+    except ValueError:
+        return None, None
+    if not isinstance(raw, dict) or not (raw.get("findings") or raw.get("schema_version") or raw.get("schemaVersion")):
+        return None, None  # the legacy contract (comments only)
+    full = f"{owner}/{repo}"
+    head = run.get("target_commit") or evidence._head_of(ctx, owner, repo, number)
+    try:
+        review, warnings = evidence.validate_review(raw, pr=f"{full}#{number}", target_commit=head)
+    except ApiError as exc:
+        return None, f"findings: {exc.message}"
+    h = evidence.handoff_for(ctx, full, review["target_commit"])
+    rnd = evidence.add_round(ctx, full, number, review, warnings, source="agent", job_id=run.get("job_id"),
+                             handoff_commit=h["commit"] if h else None)
+    return rnd, None
+
+
 def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
     """Turn finished agent reviews into proposed pending comments (once), and report their state."""
     from .db import new_id
@@ -2264,15 +2291,24 @@ def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) ->
                 r.update(state="failed", problem=exc.message)
                 continue
         drafts, bad = agent_drafts(items, files)
+        rnd, ev_problem = _import_findings(ctx, owner, repo, number, r, content)
         with ctx.db.write() as s:
             for d in drafts:
                 s.add(GithubPrDraft(id=new_id(), repo=f"{owner}/{repo}".lower(), number=number, origin="agent", decision="proposed",
                                     thread_id=r["thread_id"], original_body=d["body"], **{**d, "line_text": d["line_text"][:4000]}))
             m = s.get(Message, r["message_id"])
-            if m is not None and drafts:  # the JSON is for the app: the discussion shows what became of it
-                note = f"*{len(drafts)} suggested comment(s) were added to the diff (Files) — choose Apply or Discard for each.*"
-                m.content = _BLOCK_RE.sub(note, m.content or "")
-        r.update(state="done", added=len(drafts), problem=problem or ("; ".join(bad[:5]) if bad else None))
+            if m is not None and (drafts or rnd):  # the JSON is for the app: the discussion shows what became of it
+                notes = []
+                if rnd:
+                    notes.append(f"*Review round {rnd['id']}: {len(rnd['findings'])} finding(s) with evidence at "
+                                 f"{rnd['target_commit'][:12]} — see Agent findings in the Overview.*")
+                if drafts:
+                    notes.append(f"*{len(drafts)} suggested comment(s) were added to the diff (Files) — choose Apply or Discard for each.*")
+                m.content = _BLOCK_RE.sub(lambda _m: "\n\n".join(notes), m.content or "")
+        if rnd:
+            r.update(round=rnd["id"], findings=len(rnd["findings"]))
+        problem = problem or ("; ".join(bad[:5]) if bad else None)
+        r.update(state="done", added=len(drafts), problem="; ".join(x for x in (problem, ev_problem) if x) or None)
     if changed:
         kv_put(ctx, key, runs)
     return runs

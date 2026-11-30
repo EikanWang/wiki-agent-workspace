@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -33,7 +34,8 @@ PR_INLINE_CHARS = 60_000
 
 
 def build_pr_prompt(*, question: str, quote: str, copy_text: str, copy_path: str, wiki_root: str, target: dict[str, Any] | None,
-                    prior: list[dict[str, str]] | None, extra: str | None = None, review: bool = False, learning: str | None = None) -> str:
+                    prior: list[dict[str, str]] | None, extra: str | None = None, review: bool = False, learning: str | None = None,
+                    evidence: str | None = None) -> str:
     """Prompt for a discussion about a GitHub pull request (review hub)."""
     head = copy_text.split("\n", 1)[0].lstrip("# ").strip()
     parts = [
@@ -69,6 +71,8 @@ def build_pr_prompt(*, question: str, quote: str, copy_text: str, copy_path: str
         if learning:  # review learning: lessons, examples and track record from the user's earlier reviews
             parts.append("<<<REVIEW_LEARNING\n" + learning + "\nREVIEW_LEARNING>>>")
         parts.append(review_instructions())
+        if evidence:  # structured findings with evidence (evidence.review_context)
+            parts.append(evidence)
     parts += ["User message:", question,
               "Instructions: answer as a careful code reviewer (correctness, performance, tests, API and design). Do not modify any "
               "files and never comment on, approve, push to or otherwise change the pull request on GitHub — only answer."]
@@ -465,6 +469,7 @@ class ThreadService:
                     tt.target_json = json.dumps(target, ensure_ascii=False)
         dev_extra: dict[str, Any] = {}
         lessons_used: list[dict[str, str]] = []
+        review_head: str | None = None
         trend = self._trend(doc) or ("AI Radar" if self._radar(doc) else None)  # (an AI Radar chat works the same way)
         local = self._local(doc)
         if is_dev_path(doc.path):
@@ -500,14 +505,20 @@ class ThreadService:
         elif is_pr_path(doc.path):
             text, cpath = _pr_copy(self.docs, doc.path)
             learning = None
+            evidence_ctx = None
             if body.pr_review:
+                from . import evidence
                 from .review_learning import pr_paths, review_context
 
                 parts = doc.path.split("/")
                 learning, lessons_used = review_context(self.ctx, f"{parts[1]}/{parts[2]}", pr_paths(text))
+                pr_ref = await asyncio.to_thread(evidence.head_for_doc, self.ctx, doc.path)
+                if pr_ref:
+                    review_head = pr_ref[3]
+                    evidence_ctx = evidence.review_context(self.ctx, *pr_ref)
             prompt = build_pr_prompt(question=body.question, quote=body.quote, copy_text=text, copy_path=cpath,
                                      wiki_root=str(self.docs.root), target=target, prior=None,
-                                     extra=self._extra(doc.path), review=body.pr_review, learning=learning)
+                                     extra=self._extra(doc.path), review=body.pr_review, learning=learning, evidence=evidence_ctx)
         elif is_radar_path(doc.path):
             prompt = build_prompt(question=body.question, quote=body.quote, document_path=self._radar_file(doc.path), sha256=sha, heading=heading,
                                   prior=None, versions=None, whole_document=body.whole_document, target=target,
@@ -519,7 +530,8 @@ class ThreadService:
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
                    "attachments": attach, **self._skill_ctx(doc), **dev_extra}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
-        job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id)
+        job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
+                                        on_complete=self._handoff_hook(dev_extra, agent_msg_id))
         with self.ctx.db.write() as s:
             m = s.get(Message, agent_msg_id)
             if m:
@@ -527,7 +539,7 @@ class ThreadService:
         if body.pr_review and is_pr_path(doc.path):  # its comments become suggestions in the diff when it finishes
             from .github_hub import register_agent_review
 
-            register_agent_review(self.ctx, doc.path, job_id, thread_id, agent_msg_id, lessons_used)
+            register_agent_review(self.ctx, doc.path, job_id, thread_id, agent_msg_id, lessons_used, target_commit=review_head)
         return {"thread_id": thread_id, "job_id": job_id, "session_id": sess.id, "message_id": user_msg_id, "agent_message_id": agent_msg_id}
 
     # ------------------------------------------------------------------ reply
@@ -648,7 +660,8 @@ class ThreadService:
             # the agent's own conversation already holds this discussion: send just the new message
             prompt = followup_prompt(shown if is_chat_path(doc.path) or local or trend else body.text, doc.path)
             context["followup"] = True
-        job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id)
+        job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
+                                        on_complete=self._handoff_hook(dev_extra, agent_msg_id))
         with self.ctx.db.write() as s:
             m = s.get(Message, agent_msg_id)
             if m:
@@ -678,6 +691,37 @@ class ThreadService:
         except ValueError:
             return False
         return bool(sha) and prev.get("sha256") == sha
+
+    def _handoff_hook(self, dev_extra: dict[str, Any], agent_msg_id: str):
+        """After a code-changing PR Development turn: its waw-handoff block becomes a handoff (evidence.capture_dev_handoff)."""
+        dev_id = dev_extra.get("dev_id")
+        if not dev_id or not dev_extra.get("_handoff"):
+            return None
+        ctx = self.ctx
+
+        async def on_complete(_job_id: str) -> None:
+            from . import evidence
+
+            with ctx.db.read() as s:
+                m = s.get(Message, agent_msg_id)
+                status, content = (m.status, m.content or "") if m else ("failed", "")
+            if status != "completed":
+                return
+            res = await evidence.capture_dev_handoff(ctx, dev_id, content)
+            if res is None:
+                return
+            if res.get("problem"):
+                note = f"*Handoff not recorded: {res['problem']}.*"
+            elif res.get("state") == "bound":
+                note = f"*Handoff recorded for commit {res['commit'][:12]} — the reviewer's agent gets it.*"
+            else:
+                note = "*Handoff recorded: it is attached to the next commit you make from the app.*"
+            with ctx.db.write() as s:
+                m = s.get(Message, agent_msg_id)
+                if m is not None:
+                    m.content = (m.content or "").rstrip() + "\n\n" + note
+
+        return on_complete
 
     async def _dev_prompt(self, doc: Document, question: str, kind: str | None, context: dict[str, Any] | None,
                           prior: list[dict[str, str]] | None) -> tuple[str, dict[str, Any]]:

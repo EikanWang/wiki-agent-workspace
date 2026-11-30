@@ -6,6 +6,8 @@ opencode_version says otherwise (e.g. "1.18.3": `run` takes --dir and --variant,
 Prompt directives:
   [[fail:msg]]  [[auth]]  [[busy]]  [[sleep:N]]  [[edit:rel:::old:::new]]  [[write:rel:::content]]
   [[permission]]  [[noid]]  — otherwise replies "echo: <user message>".
+Scripted structured output: review_object.json (state dir) is an agent review's waw-review object (its "comments"
+come from the diff as usual); handoff.json is appended as a waw-handoff block to turns asked for a handoff.
 """
 import json
 import os
@@ -284,7 +286,10 @@ def main(argv):
         items = [{"path": path, "side": "RIGHT", "line": line, "severity": "nit", "category": "style", "body": "Agent: is this guard needed?"},
                  {"path": path, "side": "RIGHT", "line": 9999, "severity": "major", "category": "tests", "body": "Agent: consider a test."},
                  {"path": "not/in/pr.cpp", "side": "RIGHT", "line": 1, "body": "x"}]
-        text = "Overall the change looks fine.\n\n```waw-review\n" + json.dumps(items) + "\n```"
+        block = items
+        if (STATE / "review_object.json").exists():
+            block = {**json.loads((STATE / "review_object.json").read_text()), "comments": items}
+        text = "Overall the change looks fine.\n\n```waw-review\n" + json.dumps(block) + "\n```"
         emit({"type": "step_start", "sessionID": session, "part": {"type": "step-start"}})
         emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})
         emit({"type": "step_finish", "sessionID": session, "part": {"type": "step-finish", "reason": "stop"}})
@@ -318,6 +323,8 @@ def main(argv):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content.replace("\\n", "\n"))
         text = f"wrote {rel}"
+    if "fenced block tagged waw-handoff" in prompt and (STATE / "handoff.json").exists():
+        text += "\n\n```waw-handoff\n" + (STATE / "handoff.json").read_text() + "\n```"
     if "distill this whole conversation into a wiki page at `" in prompt:
         # a folder chat distilled into a page: the page holds the conversation's user questions
         import re as _re
