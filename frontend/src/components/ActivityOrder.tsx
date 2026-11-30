@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type React from "react";
 
 /** The views of the activity bar, in their default order. */
-export const ACTIVITIES = ["files", "local", "reviews", "development", "agents", "terminal", "insights", "machines"] as const;
+export const ACTIVITIES = ["files", "local", "reviews", "development", "agents", "terminal", "insights", "radar", "machines"] as const;
 export type Activity = (typeof ACTIVITIES)[number];
 
 /** `saved` (the user's order) made complete: unknown ids dropped, views it does not have yet added where they belong by default. */

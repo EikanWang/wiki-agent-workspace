@@ -268,12 +268,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .insights import scheduler as insights_scheduler
 
         insights_scheduler.start(ctx)  # the daily runs (off for each repository until turned on)
+        from .radar import scheduler as radar_scheduler
+
+        radar_scheduler.start(ctx)  # AI Radar's daily fetch and digest (off until turned on)
         search.start(ctx)  # the text of Word / PowerPoint / PDF files for the folder search
         try:
             yield
         finally:
             await search.stop(ctx)
             await insights_scheduler.stop()
+            await radar_scheduler.stop()
             await reg.stop_all()
             await ctx.extra["dev_editor"].shutdown()
             await ctx.extra["dev_tasks"].shutdown()
@@ -366,6 +370,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .insights import routes as insights_routes
 
     api.include_router(insights_routes.router)
+    from .radar import routes as radar_routes
+
+    api.include_router(radar_routes.router)
     app.include_router(api)
     app.include_router(dev_proxy.router)  # /dev-editor/<id>/… (the editor, through the app's login)
 

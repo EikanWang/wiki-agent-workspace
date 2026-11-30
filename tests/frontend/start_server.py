@@ -368,8 +368,50 @@ def add_fake_review_queue(app) -> None:
                                      "## Core Maintainers\n\n- Meta Dev ([metadev](https://github.com/metadev))\n"}}
     ctx.extra["gh_cache_prefetch"] = True  # the PR Review cache prefetches, as with the real gh (only GETs: nothing is posted)
     # Repo Insights' model: a fake that names what it was given (no network)
-    ctx.extra["insights_llm"] = lambda task, prompt, as_json: (
-        '{"score": 80, "justification": "fake"}' if as_json else f"# Fake {task}\n\n- covered {len(prompt)} characters\n- [issue #777](https://github.com/pytorch/pytorch/issues/777)")
+    def fake_llm(task, prompt, as_json):
+        if task == "AI Radar daily digest":  # names the day's items it was given, and topics with them
+            import json as _j
+
+            ids = re.findall(r"^- \[([^\]]+)\]", prompt, re.M)
+            meta = {"topics": [{"name": "Speculative decoding", "new": True, "items": [i for i in ids if i.startswith(("arxiv:", "hf-paper:"))]},
+                               {"name": "Open models", "new": True, "items": [i for i in ids if i.startswith("hf-model:")]}], "top": ids[:2]}
+            return (f"# AI Radar — fake\n\nIn short: {len(ids)} items.\n\n## Top stories\n\n- **Fast decoding** — a paper "
+                    "[arXiv](https://arxiv.org/abs/2611.11111)\n- **Model X** — a model\n\n```json\n" + _j.dumps(meta) + "\n```")
+        if task == "AI Radar weekly digest":
+            return "# AI Radar — week\n\n## The week in brief\n\nA fake week."
+        if as_json:
+            return '{"score": 80, "justification": "fake"}'
+        return f"# Fake {task}\n\n- covered {len(prompt)} characters\n- [issue #777](https://github.com/pytorch/pytorch/issues/777)"
+
+    ctx.extra["insights_llm"] = fake_llm
+
+    def radar_http(url):  # AI Radar's sources (no network): a paper, a model, a Hacker News story, one post per feed
+        import datetime as _dt
+
+        now = _dt.datetime.now(_dt.timezone.utc)
+        if url.startswith("https://export.arxiv.org/"):
+            return ('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/2611.11111v1</id>'
+                    f"<title>Fast speculative decoding for everyone</title><summary>We decode fast.</summary><published>{now.strftime('%Y-%m-%dT%H:%M:%SZ')}</published>"
+                    '<author><name>Ada Lovelace</name></author><link href="https://arxiv.org/abs/2611.11111v1" rel="alternate"/></entry>'
+                    '<entry><id>http://arxiv.org/abs/2611.22222v1</id><title>A study of tokenizers</title><summary>Tokens.</summary>'
+                    f"<published>{now.strftime('%Y-%m-%dT%H:%M:%SZ')}</published></entry></feed>")
+        if url.startswith("https://huggingface.co/api/daily_papers"):
+            return [{"paper": {"id": "2611.11111", "authors": [{"name": "Ada Lovelace"}], "upvotes": 42, "publishedAt": now.isoformat()},
+                     "title": "Fast speculative decoding for everyone", "summary": "We decode fast."}]
+        if url.startswith("https://huggingface.co/api/models"):
+            return [{"id": "lab/model-x", "likes": 500, "pipeline_tag": "text-generation", "createdAt": now.isoformat(), "tags": ["transformers"]}]
+        if url.startswith("https://huggingface.co/api/"):
+            return []
+        if url.startswith("https://hn.algolia.com/"):
+            return {"hits": [{"objectID": "9", "title": "An open LLM beats the closed ones", "url": "https://x.example/llm", "points": 300,
+                              "created_at": now.isoformat()}]}
+        if "openai.com" in url:
+            return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>OpenAI</title><item><title>Introducing Model Y</title>'
+                    f"<link>https://openai.example/y</link><guid>https://openai.example/y</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
+                    "<description>A new model.</description></item></channel></rss>")
+        return RuntimeError(f"{url}: HTTP 404")
+
+    ctx.extra["radar_http"] = radar_http
 
     async def rename_pr(request):  # a change on GitHub (the next fetch of the PR sees it)
         state["titles"][int(request.query_params["n"])] = request.query_params["title"]

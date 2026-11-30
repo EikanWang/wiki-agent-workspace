@@ -1910,3 +1910,51 @@ body.uml-dragging, body.uml-dragging .uml-box { cursor: grabbing; user-select: n
 .chip.local-machine { margin-left: 6px; padding: 0 6px; font-size: 11px; }
 .local-ask-sel { position: absolute; z-index: 30; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); white-space: nowrap; }
 .local-chat-quote { margin: 6px 10px 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+/* AI Radar */
+.radar-nav { display: flex; flex-direction: column; }
+.radar-nav .list-item { display: flex; justify-content: space-between; align-items: center; }
+.radar-run { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.radar-run .btn { align-self: flex-start; }
+.radar-log pre { margin: 4px 0 0; max-height: 160px; overflow: auto; }
+.radar-topics { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip.radar-topic { cursor: pointer; border: 1px solid var(--border); }
+.chip.radar-topic.new { background: var(--new-bg); color: var(--new); border-color: var(--new); }
+.radar-filters { gap: 4px; flex: none; overflow: visible; }
+.radar-filters .list-item { padding: 3px 8px; }
+.radar-filters select, .radar-filters input:not([type="checkbox"]) { width: 100%; }
+.radar-day-nav { align-items: center; gap: 6px; }
+.radar-list { display: flex; flex-direction: column; }
+.radar-item { display: flex; gap: 8px; align-items: flex-start; padding: 7px 6px; border-bottom: 1px solid var(--border); border-radius: 4px; }
+.radar-item:hover { background: var(--hover, rgba(127, 127, 127, 0.07)); }
+.radar-item.selected { box-shadow: inset 3px 0 0 var(--primary); background: var(--accent); }
+.radar-item.read .radar-item-title a { color: var(--muted); font-weight: 400; }
+.radar-item.hidden-item { opacity: 0.5; }
+.radar-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.radar-item-title a { font-weight: 600; text-decoration: none; }
+.radar-item-title a:hover { text-decoration: underline; }
+.radar-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+.radar-tag { padding: 0 4px; border-radius: 4px; background: var(--card); border: 1px solid var(--border); font-size: 11px; }
+.radar-item-summary { color: var(--fg); opacity: 0.85; cursor: pointer; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+.radar-item-summary.open { display: block; -webkit-line-clamp: unset; }
+.radar-item-actions { display: flex; gap: 2px; align-items: center; flex: none; opacity: 0.55; }
+.radar-item:hover .radar-item-actions, .radar-item.selected .radar-item-actions { opacity: 1; }
+.radar-star { font-size: 15px; color: var(--muted); }
+.radar-star.on { color: #e3a008; }
+.chip.radar-pick { background: var(--new-bg); color: var(--new); font-weight: 600; margin-right: 4px; }
+table.radar-trends, table.radar-sources { border-collapse: collapse; width: 100%; font-size: 13px; }
+.radar-trends th, .radar-trends td, .radar-sources th, .radar-sources td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.radar-trends th, .radar-sources th { font-weight: 600; color: var(--muted); font-size: 12px; }
+.chip.radar-status.new { background: var(--new-bg); color: var(--new); }
+.chip.radar-status.rising { color: var(--green); }
+.chip.radar-status.fading { color: var(--muted); }
+.radar-spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 20px; }
+.radar-spark > span { width: 6px; background: var(--primary); border-radius: 1px; }
+.radar-spark > span.zero { background: var(--border); }
+.radar-sources tr.off { opacity: 0.55; }
+.radar-src-what { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.radar-src-list input { min-width: 260px; }
+.radar-settings textarea { width: 100%; }
+.radar-add { flex-wrap: wrap; gap: 6px; align-items: center; }
+.radar-add-url { min-width: 280px; flex: 1; }
+.insights-settings.radar-settings .row input.insights-num, .radar-sources input.insights-num { width: 70px; flex: none; }
+.insights-settings.radar-settings .row input[type="time"] { width: 120px; flex: none; }

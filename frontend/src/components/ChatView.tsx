@@ -25,7 +25,7 @@ type Action = "distill" | "update";
  * includes the side questions.
  */
 export default function ChatView({ doc, folderName, threads, sessions, liveJob, sideLive = null, onStart, onSend, onAction, onRetry, onCancel, onPermission, onReviewChanges, onArchived, onWatchJob,
-  onSideAsk, onSideReply, onWatchSideJob, workspaceId, trend, local }: {
+  onSideAsk, onSideReply, onWatchSideJob, workspaceId, trend, local, radar }: {
   doc: OpenDocument;
   folderName: string;
   threads: Thread[];
@@ -53,8 +53,10 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   trend?: string;
   /** a chat about a folder / file of Local files (its absolute path): the agent works there, nothing to distill */
   local?: string;
+  /** an AI Radar chat (the agent reads the radar's items and digests) */
+  radar?: boolean;
 }) {
-  const offWiki = !!trend || !!local;
+  const offWiki = !!trend || !!local || !!radar;
   const thread = threads.find((t) => t.target?.kind !== "side") ?? null; // a chat is one conversation…
   const sides = thread ? threads.filter((t) => t.target?.kind === "side" && t.target.of === thread.id) : []; // …and its side questions
   const [sideOpen, setSideOpen] = usePersistentState("chat.sideOpen", true);
@@ -150,8 +152,10 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       <header className="chat-head">
         <div>
           <h2 className="chat-title" data-testid="chat-title">{title}</h2>
-          <div className="small" data-testid="chat-scope-label">{control ? "Control Center · Read-only" : local ? "Local files" : "Wiki"}</div>
+          <div className="small" data-testid="chat-scope-label">{control ? "Control Center · Read-only" : local ? "Local files" : radar ? "AI Radar" : "Wiki"}</div>
           {control ? <div className="muted small" data-testid="chat-enabled-sources">{(doc.chat_sources ?? []).map((source) => ({ reviews: "Reviews", insights: "Insights", agents: "Agent jobs" }[source] ?? source)).join(" · ")}</div>
+            : radar
+            ? <div className="muted small">Chat with the agent about <b>what is new in AI</b> — it reads AI Radar's fetched items and digests to answer.</div>
             : trend
             ? <div className="muted small">Chat with the agent about <b>{trend}</b> — it reads the daily summaries, reports and fetched issues / PRs to answer.</div>
             : local
@@ -176,6 +180,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       <div className="chat-main">
       <section className="chat-messages messages" ref={messagesRef}>
         {!thread && control && <div className="chat-empty muted">No messages yet.</div>}
+        {!thread && radar && <div className="chat-empty muted">Ask anything about what AI Radar has seen — a topic over a month, a lab's news, the papers on something.</div>}
         {!thread && trend && <div className="chat-empty muted">Ask anything about {trend}'s activity — e.g. summarize a period from its daily summaries and reports.</div>}
         {!thread && local && <div className="chat-empty muted">Ask anything about {local} — what it does, how it fits together, where something is; ask for a change and the agent edits the files.</div>}
         {!thread && !control && !offWiki && <div className="chat-empty muted">Ask anything about this wiki — questions across pages, comparisons, open issues. When the conversation is worth keeping, distill it into a page or fold it back into the pages it came from.</div>}
@@ -221,7 +226,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       <div className="chat-composer">
         <PictureStrip pics={pics} />
         <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={busy}
-          placeholder={`${thread ? "Continue the conversation" : `Ask about ${trend ?? (local ? local.split("/").pop() || local : folderName)}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
+          placeholder={`${thread ? "Continue the conversation" : `Ask about ${radar ? "AI news" : trend ?? (local ? local.split("/").pop() || local : folderName)}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, send, setText, () => setText(""))} data-testid="chat-input" autoFocus />
         <div className="chat-composer-bar">
           <ModelChoice value={modelChoice} onChange={setModelChoice} session={chatSession} />

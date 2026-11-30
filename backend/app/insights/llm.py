@@ -24,17 +24,18 @@ from . import settings as st
 log = logging.getLogger("waw.insights")
 
 
-async def complete(ctx: Any, task: str, prompt: str, *, as_json: bool = False, thinking: bool = False, repo: str | None = None) -> str:
-    """One answer, by whoever does the task (for `repo`: its own choice when it has one)."""
+async def complete(ctx: Any, task: str, prompt: str, *, as_json: bool = False, thinking: bool = False, repo: str | None = None,
+                   cfg: dict[str, Any] | None = None) -> str:
+    """One answer, by whoever does the task (for `repo`: its own choice when it has one; `cfg`: this choice instead)."""
     fake = ctx.extra.get("insights_llm")
     if fake is not None:
         out = fake(task, prompt, as_json)
         return await out if asyncio.iscoroutine(out) else out
-    cfg = st.task_cfg(ctx, task, repo)
+    cfg = cfg or st.task_cfg(ctx, task, repo)
     if cfg.get("mode") == "agent":
         from ..review_priority import run_turn
 
-        return await run_turn(ctx, cfg, prompt + ("\n\nReply with ONLY a JSON object." if as_json else ""), f"Insights: {task}")
+        return await run_turn(ctx, cfg, prompt + ("\n\nReply with ONLY a JSON object." if as_json else ""), f"{'' if task.startswith('AI Radar') else 'Insights: '}{task}")
     sec = st.secrets(ctx).get("llm") or {}
     key = sec.get("api_key")
     if not key:

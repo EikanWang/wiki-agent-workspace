@@ -5743,7 +5743,7 @@ test("activity bar: drag the icons into the order you like, or move them with th
   const order = () => page.getByTestId("activity-slot").evaluateAll((els) => els.map((e) => e.getAttribute("data-activity")));
   const initial = await order();
   expect(initial.slice(0, 2)).toEqual(["files", "local"]);
-  expect(initial.slice(-4)).toEqual(["agents", "terminal", "insights", "machines"]);
+  expect(initial.slice(-5)).toEqual(["agents", "terminal", "insights", "radar", "machines"]);
   // drag Agents onto the top half of Wiki: it goes first
   const wiki = page.locator('[data-activity="files"]');
   await page.locator('[data-activity="agents"]').dragTo(wiki, { targetPosition: { x: 18, y: 4 } });
@@ -6219,4 +6219,83 @@ test("Repo Insights: “(extends …)” opens the daily summary where the thing
   await expect(page.locator(".insights-first-seen-at")).not.toContainText("Mesh slicing");
   await page.getByTestId("insights-first-seen-back").click();
   await expect(page.getByTestId("insights-first-seen")).toHaveCount(0);
+});
+
+test("AI Radar: fetch & digest, topics, items (star / not interested / explain), trends, reading list, settings, weekly, chat", async ({ page }) => {
+  await login(page);
+  await page.getByTestId("activity-radar").click();
+  await expect(page.getByTestId("radar-panel")).toBeVisible();
+  await page.getByTestId("radar-nav-digest").click();
+  await expect(page.getByTestId("radar-no-digest")).toContainText("No digest for today yet");
+  await page.getByTestId("radar-first-run").click();
+  const digest = page.getByTestId("radar-digest");
+  await expect(digest).toContainText("Fast decoding", { timeout: 30000 });
+  await expect(digest).not.toContainText("```json");
+  await expect(page.getByTestId("radar-topic").first()).toContainText("🆕 Speculative decoding");
+  await expect(page.getByTestId("radar-day")).toHaveCount(1);
+  await expect(page.getByTestId("radar-day")).toContainText("📰 digest");
+  // a topic's items
+  await page.getByTestId("radar-topic").first().click();
+  await expect(page.getByTestId("radar-view")).toHaveAttribute("data-tab", "items");
+  await expect(page.getByTestId("radar-item")).toHaveCount(2); // the arXiv paper and its Daily Papers page
+  await page.getByTestId("radar-items").locator("..").getByRole("button", { name: "Every topic" }).click();
+  const items = page.getByTestId("radar-item");
+  await expect(items).toHaveCount(6); // 2 arXiv, a Daily Paper, a model, a Hacker News story, an OpenAI post
+  await page.locator('[data-testid="radar-kind"][data-kind="model"]').click();
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText("lab/model-x");
+  await page.locator('[data-testid="radar-kind"][data-kind=""]').click();
+  // star the OpenAI post; "not interested" in the HN story (hidden)
+  const post = items.filter({ hasText: "Introducing Model Y" });
+  await post.getByTestId("radar-star").click();
+  await expect(post.getByTestId("radar-star")).toHaveAttribute("aria-pressed", "true");
+  await items.filter({ hasText: "An open LLM" }).getByTestId("radar-hide").click();
+  await expect(items).toHaveCount(5);
+  await page.getByTestId("radar-filter-text").fill("tokenizers");
+  await expect(items).toHaveCount(1);
+  await page.getByTestId("radar-filter-text").fill("");
+  // explain an item: a discussion in the panel on the right
+  await items.filter({ hasText: "lab/model-x" }).getByTestId("radar-explain").click();
+  const disc = page.getByTestId("insights-disc");
+  await expect(disc.getByTestId("message-user").first()).toContainText("Explain this model", { timeout: 15000 });
+  await expect(disc.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 30000 });
+  // the reading list
+  await page.getByTestId("radar-nav-starred").click();
+  await expect(page.getByTestId("radar-starred").getByTestId("radar-item")).toHaveCount(1);
+  await expect(page.getByTestId("radar-starred")).toContainText("Introducing Model Y");
+  // trends: the topics of the digests
+  await page.getByTestId("radar-nav-trends").click();
+  await expect(page.locator('[data-testid="radar-trend"][data-status="new"]')).toHaveCount(2);
+  await expect(page.getByTestId("radar-trends")).toContainText("Speculative decoding");
+  // the digest, discussed as a whole
+  await page.getByTestId("radar-nav-digest").click();
+  await page.getByTestId("radar-digest-ask").click();
+  await expect(page.getByTestId("insights-disc").getByTestId("message-user").first()).toContainText("Which three things should I look at first", { timeout: 15000 });
+  // this week's digest
+  await page.getByTestId("radar-digest-weekly").click();
+  await page.getByTestId("radar-write-week").click();
+  await expect(page.getByTestId("radar-digest")).toContainText("A fake week", { timeout: 30000 });
+  // settings: a source of one's own; a source off
+  await page.getByTestId("radar-nav-settings").click();
+  await expect(page.getByTestId("radar-source")).not.toHaveCount(0);
+  await expect(page.locator('[data-testid="radar-source"][data-id="openai"]')).toContainText("1 new of 1");
+  await page.getByTestId("radar-add-name").fill("My Lab");
+  await page.getByTestId("radar-add-url").fill("https://mylab.example/feed.xml");
+  await page.getByTestId("radar-add-submit").click();
+  await expect(page.locator('[data-testid="radar-source"][data-id="my-lab"]')).toBeVisible();
+  await page.locator('[data-testid="radar-source"][data-id="hf-spaces"]').getByTestId("radar-source-on").check();
+  await expect(page.locator('[data-testid="radar-source"][data-id="hf-spaces"]')).not.toHaveClass(/off/);
+  await page.locator('[data-testid="radar-source"][data-id="my-lab"]').getByTestId("radar-source-delete").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.locator('[data-testid="radar-source"][data-id="my-lab"]')).toHaveCount(0);
+  // a radar chat (out of Chats)
+  await page.getByTestId("radar-nav-chat").click();
+  await expect(page.getByTestId("trend-chat-new-page")).toContainText("Chat about what is new in AI");
+  await page.getByTestId("trend-chat-first").fill("What is hot?");
+  await page.getByTestId("trend-chat-send").click();
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]')).toContainText("echo: What is hot?", { timeout: 20000 });
+  await expect(page.getByTestId("chat-scope-label")).toHaveText("AI Radar");
+  const listed = await (await page.request.get("/api/v1/chats")).json();
+  expect(listed.chats.map((c: { title: string }) => c.title)).not.toContain("What is hot?");
+  await page.getByTestId("activity-files").click();
 });

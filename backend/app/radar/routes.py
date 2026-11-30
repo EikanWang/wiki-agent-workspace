@@ -1,0 +1,325 @@
+"""/radar/* — AI Radar."""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from ..deps import AppContext, require_auth, require_auth_mutating
+from ..errors import ApiError
+from ..insights import pipeline as pl
+from ..insights import settings as insights_st
+from . import digest as dg
+from . import settings as st
+from . import store
+
+router = APIRouter()
+DISC = "@radar"  # the "repository" the radar's discussions are kept under (Repo Insights' discussion documents)
+
+
+def _day(v: str | None) -> str:
+    if not v or not store.DAY.match(v):
+        raise ApiError(400, "INVALID_DATE", "a day as YYYY-MM-DD")
+    try:
+        dt.date.fromisoformat(v)
+    except ValueError:
+        raise ApiError(400, "INVALID_DATE", "a day as YYYY-MM-DD")
+    return v
+
+
+def _public(j: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in j.items() if k != "on_done"}
+
+
+@router.get("/radar/settings")
+def get_settings(ctx: AppContext = Depends(require_auth)):
+    return {**st.load(ctx), "endpoint": insights_st.llm_public(ctx)}
+
+
+class SettingsIn(BaseModel):
+    data_dir: str | None = Field(None, max_length=4096)
+    interests: str | None = Field(None, max_length=4000)
+    sources: list[dict[str, Any]] | None = Field(None, max_length=200)
+    schedule: dict[str, Any] | None = None
+    timezone_offset: int | None = Field(None, ge=-12, le=14)
+    llm: dict[str, Any] | None = None
+
+
+@router.put("/radar/settings")
+def put_settings(body: SettingsIn, ctx: AppContext = Depends(require_auth_mutating)):
+    return {**st.save(ctx, {k: v for k, v in body.model_dump().items() if v is not None}), "endpoint": insights_st.llm_public(ctx)}
+
+
+@router.get("/radar/overview")
+def overview(ctx: AppContext = Depends(require_auth)):
+    """The days with items (and how many are unread), the digests, the sources' last fetch, what runs."""
+    from .scheduler import state
+
+    m = store.marks(ctx)
+    days = []
+    for d in store.days(ctx)[:120]:
+        its = store.items(ctx, d)
+        days.append({"day": d, "items": len(its), "unread": sum(1 for x in its if not (m.get(x["id"]) or {}).get("read"))})
+    return {"today": store.today(ctx), "days": days, "daily": store.digests(ctx, "daily")[:400], "weekly": store.digests(ctx, "weekly")[:200],
+            "sources": store.source_state(ctx), "starred": sum(1 for v in m.values() if v.get("star")),
+            "jobs": [_public(j) for j in pl.jobs("AI Radar")][-10:], "schedule": {**st.load(ctx)["schedule"], "held": state["held"]}}
+
+
+def _with_marks(ctx: AppContext, its: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    m = store.marks(ctx)
+    return [{**x, **{k: bool((m.get(x["id"]) or {}).get(k)) for k in ("star", "read", "hidden")}} for x in its]
+
+
+@router.get("/radar/items")
+def items(day: str | None = Query(None, max_length=10), ctx: AppContext = Depends(require_auth)):
+    """The items first seen on a day (default: the latest day that has some)."""
+    if day is None:
+        have = store.days(ctx)
+        day = have[0] if have else store.today(ctx)
+    day = _day(day)
+    return {"day": day, "items": _with_marks(ctx, store.items(ctx, day))}
+
+
+@router.get("/radar/item")
+def one_item(id: str = Query(..., max_length=400), ctx: AppContext = Depends(require_auth)):
+    it = store.item(ctx, id)
+    if it is None:
+        raise ApiError(404, "ITEM_NOT_FOUND", "no such item")
+    return _with_marks(ctx, [it])[0]
+
+
+class MarksIn(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=5000)
+    star: bool | None = None
+    read: bool | None = None
+    hidden: bool | None = None
+
+
+@router.put("/radar/marks")
+def put_marks(body: MarksIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Star / read / "not interested" items (each given as on or off)."""
+    change = {k: v for k, v in (("star", body.star), ("read", body.read), ("hidden", body.hidden)) if v is not None}
+    found = []
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    known = store.seen(ctx)
+    for i in dict.fromkeys(body.ids):
+        d = known.get(i)
+        if d and store.DAY.match(d):
+            by_day.setdefault(d, [])
+    for d in by_day:
+        by_day[d] = store.items(ctx, d)
+    ids = set(body.ids)
+    for rows in by_day.values():
+        found += [x for x in rows if x["id"] in ids]
+    if not found:
+        raise ApiError(404, "ITEM_NOT_FOUND", "no such item")
+    store.set_marks(ctx, found, change)
+    return {"changed": len(found)}
+
+
+@router.get("/radar/starred")
+def starred(ctx: AppContext = Depends(require_auth)):
+    """The reading list: the starred items, newest star first."""
+    rows = [{"id": k, **v} for k, v in store.marks(ctx).items() if v.get("star")]
+    rows.sort(key=lambda r: -(r.get("at") or 0))
+    return {"items": rows}
+
+
+@router.get("/radar/digests/{kind}/{day}")
+def get_digest(kind: str, day: str, ctx: AppContext = Depends(require_auth)):
+    if kind not in ("daily", "weekly"):
+        raise ApiError(400, "INVALID_KIND", "daily or weekly")
+    d = store.digest(ctx, kind, _day(day))
+    if d is None:
+        raise ApiError(404, "DIGEST_NOT_FOUND", "no such digest")
+    return d
+
+
+@router.get("/radar/trends")
+def get_trends(weeks: int = Query(8, ge=2, le=52), until: str | None = Query(None, max_length=10), ctx: AppContext = Depends(require_auth)):
+    return dg.trends(ctx, _day(until) if until else None, weeks)
+
+
+class RunIn(BaseModel):
+    fetch: bool = True
+    sources: list[str] | None = Field(None, max_length=200)  # only these (else every enabled one)
+    daily: str | None = Field(None, max_length=10)  # (after the fetch) the day's digest
+    weekly: str | None = Field(None, max_length=10)  # the digest of the week holding this day
+
+
+@router.post("/radar/run", status_code=202)
+async def run_now(body: RunIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Fetch now and / or write a day's or a week's digest."""
+    daily = _day(body.daily) if body.daily else None
+    weekly = dg.monday(_day(body.weekly)) if body.weekly else None
+    if not (body.fetch or daily or weekly):
+        raise ApiError(400, "NOTHING_TO_DO", "fetch, daily or weekly")
+    if any(j["status"] == "running" for j in pl.jobs("AI Radar")):
+        raise ApiError(409, "RADAR_BUSY", "AI Radar is already fetching or writing a digest")
+    if daily and not body.fetch and not store.items(ctx, daily):
+        dg.raise_empty(daily)
+    j = pl.new_job("radar", "AI Radar", fetch=body.fetch, daily=daily, weekly=weekly)
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if body.fetch:
+            pl.step(j, "fetching the sources")
+            out["fetch"] = await dg.fetch_all(ctx, j, body.sources)
+        if daily:
+            if store.items(ctx, daily):
+                out["daily"] = await dg.make_daily(ctx, daily, j)
+            else:
+                pl.step(j, f"nothing new on {daily}: no digest")
+        if weekly:
+            out["weekly"] = await dg.make_weekly(ctx, weekly, j)
+        return out
+
+    pl.start(ctx, j, go())
+    return _public(j)
+
+
+@router.get("/radar/jobs/{jid}")
+def get_job(jid: str, ctx: AppContext = Depends(require_auth)):
+    j = pl.job(jid)
+    if j is None or j["repo"] != "AI Radar":
+        raise ApiError(404, "JOB_NOT_FOUND", "no such job (the server restarted?)")
+    return _public(j)
+
+
+# ---------------------------------------------------------------------- discussions (next to a digest / an item)
+
+@router.get("/radar/discussion")
+def discussion(key: str = Query(..., max_length=600), ctx: AppContext = Depends(require_auth)):
+    from ..insights.chat import discussion_doc
+
+    return {"discussion": discussion_doc(ctx, DISC, key.strip())}
+
+
+class DiscussIn(BaseModel):
+    discussion: str = Field(..., max_length=600)  # digest:daily:<day> | digest:weekly:<monday> | item:<id>
+    workspace_id: str | None = Field(None, max_length=36)
+    quote: str = Field("", max_length=20_000)
+    question: str = Field("", max_length=8_000)
+    dirs: list[str] = Field(default_factory=list, max_length=30)
+
+
+def _material(ctx: AppContext, key: str) -> tuple[str, str, str]:
+    """(title, the material for the agent, the default question) of a discussion key."""
+    if key.startswith("digest:"):
+        _, kind, day = (key.split(":", 2) + ["", ""])[:3]
+        d = store.digest(ctx, kind, _day(day)) if kind in ("daily", "weekly") else None
+        if d is None:
+            raise ApiError(404, "DIGEST_NOT_FOUND", "no such digest")
+        label = day if kind == "daily" else f"week of {day}"
+        return (f"AI Radar · {label}", f"Material: the AI Radar digest of {label}:\n<<<DIGEST\n{d['text'][:300_000]}\nDIGEST>>>",
+                f"Here is the AI Radar digest of {label}. Which three things should I look at first, and why?")
+    if key.startswith("item:"):
+        it = store.item(ctx, key[5:])
+        if it is None:
+            raise ApiError(404, "ITEM_NOT_FOUND", "no such item")
+        lines = [f"Title: {it['title']}", f"Link: {it['url']}", f"Kind: {it['kind']} (from {it.get('source')})"]
+        if it.get("authors"):
+            lines.append("Authors: " + ", ".join(it["authors"]))
+        if it.get("published"):
+            lines.append(f"Published: {it['published']}")
+        for k, v in (it.get("extra") or {}).items():
+            if v:
+                lines.append(f"{k}: {v}")
+        if it.get("summary"):
+            lines.append(f"Summary: {it['summary']}")
+        read = ""
+        if it["id"].startswith(("arxiv:", "hf-paper:")):
+            aid = it["id"].split(":", 1)[1]
+            read = f" (the full paper: https://arxiv.org/html/{aid} or https://arxiv.org/pdf/{aid})"
+        q = (f"Explain this {it['kind']}: what it is, what is new in it (the method or the change), the results, the limits, and why "
+             f"it matters for my interests. Read the full text at its link{read} first.")
+        return f"AI Radar · {it['title'][:80]}", "Material: an AI Radar item:\n" + "\n".join(lines), q
+    raise ApiError(400, "INVALID_KEY", "digest:daily:<day>, digest:weekly:<day> or item:<id>")
+
+
+@router.post("/radar/discuss", status_code=201)
+async def discuss(body: DiscussIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """One more discussion with the agent about a digest or an item (a selected part of it, or all of it), in the
+    document its discussions share (shown next to it)."""
+    from dataclasses import replace
+
+    from ..annotations import ThreadCreateIn, ThreadService
+    from ..chats import new_chat
+    from ..github_hub import clean_dirs
+    from ..insights.chat import discussion_doc, mark_discussion
+    from ..kv import kv_get, kv_put
+
+    key = body.discussion.strip()
+    title, brief, q = _material(ctx, key)
+    if ctx.workspaces is None:
+        raise ApiError(409, "NO_WIKI", "no wiki folder is open")
+    shared = discussion_doc(ctx, DISC, key)
+    rt = ctx.workspaces.runtimes.get(shared["workspace_id"] if shared else body.workspace_id) if (shared or body.workspace_id) else ctx.workspaces.primary
+    if rt is None:
+        raise ApiError(404, "WORKSPACE_NOT_FOUND", "that wiki folder is not open")
+    if shared:
+        chat = shared
+    else:
+        chat = new_chat(rt.docs, title[:160])
+        mark_discussion(ctx, DISC, key, rt.id, chat["path"])
+    dirs = clean_dirs(body.dirs)
+    if dirs:
+        had = kv_get(ctx, f"context:chat:{rt.id}:{chat['path']}", []) or []
+        kv_put(ctx, f"context:chat:{rt.id}:{chat['path']}", list(dict.fromkeys([*had, *dirs])))
+    quote, asked = body.quote.strip(), body.question.strip()
+    if quote:
+        quoted = "\n".join("> " + line for line in quote.splitlines())
+        q = f"About this part of it:\n\n{quoted}\n\n" + (asked or "Explain it: what it is about, why it matters, and what I should look at, with the links.")
+    elif asked:
+        q = asked
+    sctx = replace(ctx, documents=rt.docs, locks=rt.locks, watcher=rt.watcher, workspace_id=rt.id, workspace_root=rt.root)
+    opened = rt.docs.open_document(chat["path"])
+    t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
+                                                                                   whole_document=True, chat_brief=brief))
+    return {"path": chat["path"], "document_id": chat["document_id"], "workspace_id": rt.id, "thread_id": t["thread_id"], "job_id": t["job_id"]}
+
+
+# ---------------------------------------------------------------------- radar chats (an agent on the radar's data)
+
+@router.get("/radar/chats")
+def chats(ctx: AppContext = Depends(require_auth)):
+    from ..chats import chat_snapshot_path, chat_title
+    from ..models import Document, Message, Thread
+    from .chat import listed
+
+    out: list[dict[str, Any]] = []
+    snaps = ctx.workspaces.primary.docs.snapshots_dir if ctx.workspaces else (ctx.documents.snapshots_dir if ctx.documents else None)
+    with ctx.db.read() as s:
+        for x in listed(ctx):
+            d = s.query(Document).filter_by(workspace_id=x["workspace_id"], path=x["path"]).one_or_none()
+            p = chat_snapshot_path(snaps, x["workspace_id"], x["path"]) if snaps else None
+            if d is None or d.hidden or p is None or not p.is_file():
+                continue
+            threads = s.query(Thread).filter_by(document_id=d.id).all()
+            n = s.query(Message).filter(Message.thread_id.in_([t.id for t in threads])).count() if threads else 0
+            times = [t.updated_at for t in threads if t.updated_at] + ([d.created_at] if d.created_at else [])
+            last = max(times) if times else None
+            out.append({"path": d.path, "document_id": d.id, "workspace_id": x["workspace_id"], "title": chat_title(p.read_text(encoding="utf-8")),
+                        "messages": n, "updated_at": (last if last.tzinfo else last.replace(tzinfo=dt.timezone.utc)).isoformat() if last else None})
+    out.sort(key=lambda c: c["updated_at"] or "", reverse=True)
+    return {"chats": out}
+
+
+class ChatIn(BaseModel):
+    title: str = Field("", max_length=200)
+
+
+@router.post("/radar/chats", status_code=201)
+def new_radar_chat(body: ChatIn, ctx: AppContext = Depends(require_auth_mutating)):
+    from ..chats import new_chat
+    from .chat import mark
+
+    if ctx.workspaces is None:
+        raise ApiError(409, "NO_WIKI", "no wiki folder is open")
+    rt = ctx.workspaces.primary
+    chat = new_chat(rt.docs, body.title.strip() or "AI Radar · chat")
+    mark(ctx, rt.id, chat["path"])
+    return {**chat, "workspace_id": rt.id}

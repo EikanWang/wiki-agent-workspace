@@ -20,7 +20,9 @@ const PENDING = ["queued", "running", "waiting_provider_permission", "waiting_fo
  */
 export function useInsightsDiscussion(repo: string, key: string | null, sessions: AgentSession[], start: (body: DiscussBody & { discussion: string }) => Promise<Started>,
   /** the panel's bar can also fold what is on its left (the report / summary) */
-  foldOther?: { label: string; onFold: () => void }) {
+  foldOther?: { label: string; onFold: () => void },
+  /** where the material's discussion document is looked up (default: the repository's) */
+  lookup?: string) {
   const [doc, setDoc] = useState<DiscussionDoc | null>(null);
   const docRef = useRef<DiscussionDoc | null>(null);
   docRef.current = doc;
@@ -50,7 +52,7 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
     setErr(null);
     if (!key) return;
     let alive = true;
-    get<{ discussion: DiscussionDoc | null }>(`/insights/repos/${repo}/discussion?key=${encodeURIComponent(key)}`)
+    get<{ discussion: DiscussionDoc | null }>(`${lookup ?? `/insights/repos/${repo}/discussion`}?key=${encodeURIComponent(key)}`)
       .then(async (r) => {
         if (!alive || !r.discussion) return;
         docRef.current = r.discussion;
@@ -59,7 +61,7 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
       })
       .catch((e) => { if (alive) setErr((e as ApiError).message); });
     return () => { alive = false; };
-  }, [repo, key, loadThreads]);
+  }, [repo, key, lookup, loadThreads]);
   const live = useJobStream(jobId, () => {
     setJobId(null);
     if (docRef.current) void loadThreads(docRef.current);

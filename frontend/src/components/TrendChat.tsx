@@ -19,7 +19,12 @@ const day = (offset: number) => new Date(Date.now() - offset * 86400_000).toISOS
  * the data folder and reads the daily summaries, reports, highlights and fetched issues / PRs). Left: the chats; right:
  * a new chat (with a period helper) or the conversation.
  */
-export default function TrendChat({ repo, tabs, sessions }: { repo: string; tabs: React.ReactNode; sessions: AgentSession[] }) {
+export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo: string; tabs: React.ReactNode; sessions: AgentSession[];
+  /** where the chats are listed and made (default: the repository's trend chats) */
+  base?: string;
+  /** the new chat page's heading and helpers instead of the repository's (`ask` adds a question to the composer) */
+  intro?: (ask: (text: string) => void) => React.ReactNode }) {
+  const chatsUrl = base ?? `/insights/repos/${repo}/chats`;
   const [chats, setChats] = useState<TrendChatItem[]>([]);
   const [openPath, setOpenPath] = usePersistentState<string | null>(`trend.chat.${repo}`, null);
   const open = chats.find((c) => c.path === openPath) ?? null;
@@ -38,13 +43,13 @@ export default function TrendChat({ repo, tabs, sessions }: { repo: string; tabs
 
   const loadList = useCallback(async () => {
     try {
-      setChats((await get<{ chats: TrendChatItem[] }>(`/insights/repos/${repo}/chats`)).chats);
+      setChats((await get<{ chats: TrendChatItem[] }>(chatsUrl)).chats);
     } catch (e) {
       setErr((e as ApiError).message);
     } finally {
       setLoaded(true);
     }
-  }, [repo]);
+  }, [chatsUrl]);
   useEffect(() => { void loadList(); }, [loadList]);
 
   const loadThreads = useCallback(async (d: OpenDocument, ws: string) => {
@@ -85,7 +90,7 @@ export default function TrendChat({ repo, tabs, sessions }: { repo: string; tabs
     setErr(null);
     try {
       const title = q.replace(/\s+/g, " ").slice(0, 60) + (q.length > 60 ? "…" : "");
-      const c = await post<TrendChatItem>(`/insights/repos/${repo}/chats`, { title });
+      const c = await post<TrendChatItem>(chatsUrl, { title });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
         { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls },
@@ -124,21 +129,23 @@ export default function TrendChat({ repo, tabs, sessions }: { repo: string; tabs
         {err && <div className="banner warn small" role="alert">{err}</div>}
         {!open && (
           <div className="chat-new" data-testid="trend-chat-new-page">
-            <h2>Chat about {repo}</h2>
-            <div className="muted small">
-              The agent reads this repository's Trend data — daily summaries, reports, XPU highlights and the fetched issues / pull
-              requests — to answer: summarize any period, compare weeks, follow a topic or a person, find what changed.
-            </div>
-            <div className="row trend-chat-period">
-              <span className="small">Period</span>
-              <input type="date" value={since} max={until} onChange={(e) => setSince(e.target.value)} data-testid="trend-chat-since" />
-              <span className="small">to</span>
-              <input type="date" value={until} min={since} onChange={(e) => setUntil(e.target.value)} data-testid="trend-chat-until" />
-              <button className="btn small" disabled={!since || !until || since > until} onClick={() => ask(periodAsk)} data-testid="trend-chat-period-ask">Summarize this period</button>
-              <span className="spacer" />
-              <button className="link-btn small" onClick={() => ask(`What were the most discussed topics in ${repo} over the last 30 days?`)}>Top topics, 30 days</button>
-              <button className="link-btn small" onClick={() => ask(`Which RFCs and design discussions in ${repo} are still open and active?`)}>Open RFCs</button>
-            </div>
+            {intro ? intro(ask) : (<>
+              <h2>Chat about {repo}</h2>
+              <div className="muted small">
+                The agent reads this repository's Trend data — daily summaries, reports, XPU highlights and the fetched issues / pull
+                requests — to answer: summarize any period, compare weeks, follow a topic or a person, find what changed.
+              </div>
+              <div className="row trend-chat-period">
+                <span className="small">Period</span>
+                <input type="date" value={since} max={until} onChange={(e) => setSince(e.target.value)} data-testid="trend-chat-since" />
+                <span className="small">to</span>
+                <input type="date" value={until} min={since} onChange={(e) => setUntil(e.target.value)} data-testid="trend-chat-until" />
+                <button className="btn small" disabled={!since || !until || since > until} onClick={() => ask(periodAsk)} data-testid="trend-chat-period-ask">Summarize this period</button>
+                <span className="spacer" />
+                <button className="link-btn small" onClick={() => ask(`What were the most discussed topics in ${repo} over the last 30 days?`)}>Top topics, 30 days</button>
+                <button className="link-btn small" onClick={() => ask(`Which RFCs and design discussions in ${repo} are still open and active?`)}>Open RFCs</button>
+              </div>
+            </>)}
             <div className="chat-composer">
               <PictureStrip pics={firstPics} />
               <textarea autoFocus rows={5} value={first} onChange={(e) => setFirst(e.target.value)} placeholder={`Ask anything about ${repo} (${COMPOSER_HINT}; ${PASTE_HINT})`}
@@ -156,7 +163,8 @@ export default function TrendChat({ repo, tabs, sessions }: { repo: string; tabs
             key={doc.document_id}
             doc={doc}
             folderName={repo}
-            trend={repo}
+            trend={base ? undefined : repo}
+            radar={!!base}
             threads={threads}
             sessions={sessions}
             liveJob={live}

@@ -1286,13 +1286,13 @@ function InsightsSettings() {
 
 /** The list ┃ material ┃ discussions columns of Repo Insights: the list is resizable and foldable, and every bar
  * can fold the panel on either side of it (like the other pages). */
-function useColumns() {
+export function useColumns() {
   const list = usePane("insights.list", 300, 180, 700);
   const [mainFolded, setMainFolded] = useState(false);
   return { list, mainFolded, setMainFolded };
 }
 
-function Columns({ cols, list, main, panel, mainLabel, panelShown }: {
+export function Columns({ cols, list, main, panel, mainLabel, panelShown }: {
   cols: ReturnType<typeof useColumns>; list: React.ReactNode; main: React.ReactNode; panel: React.ReactNode; mainLabel: string; panelShown: boolean;
 }) {
   const mainFolded = cols.mainFolded && (!cols.list.folded || panelShown);
