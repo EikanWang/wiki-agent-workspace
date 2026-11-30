@@ -366,6 +366,25 @@ async def test_items_open_in_the_reader(running_app, tmp_path):
     with h.ctx.db.read() as s:
         assert "opened in the app's reader" in s.get(Job, r.json()["job_id"]).prompt and copy in s.get(Job, r.json()["job_id"]).prompt
 
+    # a model card: its README, front matter off and its HTML (a benchmark table, badges) as Markdown
+    web.pages["https://huggingface.co/lab/model-x/raw/main/README.md"] = (
+        "---\r\nlicense: mit\r\n---\r\n\r\n# Model X\r\n\r\nSee <a href='https://x.org'><img src='badge.svg' alt='Badge'></a> here.\r\n\r\n"
+        "### Text Performance\r\n<style>.t td{font-size:15px}</style>\r\n<div style='margin:0'>\r\n<table class='t'><thead><tr><th></th><th>X</th><th>Y</th></tr></thead>\r\n\r\n"
+        "<tbody><tr><td colspan='3'>Coding</td></tr>\r\n<tr><td><div>Agentic coding</div><div>SWE-bench Pro</div></td><td><b>61.7</b></td>"
+        "<td><div><div>Pass@1</div><div>10.6</div></div><div><div>Score</div><div>27.3</div></div></td></tr></tbody></table></div>\r\n\r\n"
+        "1. Notes **stay** Markdown.\r\n")
+    card = (await api.post("/api/v1/radar/read", json={"id": "hf-model:lab/model-x"})).json()
+    text = (await api.get("/api/v1/raw", params={"path": card["path"]})).text
+    assert "license: mit" not in text and "<" not in text and "font-size" not in text
+    assert "See [![Badge](https://huggingface.co/lab/model-x/resolve/main/badge.svg)](https://x.org) here." in text
+    assert "| | X | Y |" in text.replace("|  |", "| |") and "| **Coding** |" in text
+    assert "| Agentic coding · SWE-bench Pro | **61.7** | Pass@1 10.6 · Score 27.3 |" in text and "1. Notes **stay** Markdown." in text
+    side = h.ctx.settings.snapshots_dir / "radar" / (card["path"].split("/")[1] + ".json")  # a copy by an older conversion: made again
+    side.write_text(json.dumps({k: v for k, v in json.loads(side.read_text()).items() if k != "v"}))
+    web.pages["https://huggingface.co/lab/model-x/raw/main/README.md"] = "# Model X\n\n" + "The new card. " * 20
+    await api.post("/api/v1/radar/read", json={"id": "hf-model:lab/model-x"})
+    assert "The new card." in (await api.get("/api/v1/raw", params={"path": card["path"]})).text
+
     # a pull request: the app's PR view; a page with no text: the copy says so; errors
     assert (await api.post("/api/v1/radar/read", json={"url": "https://github.com/acme/proj/pull/7"})).json() == {"pr": {"repo": "acme/proj", "number": 7}}
     thin = (await api.post("/api/v1/radar/read", json={"url": "https://lab.example/thin"})).json()

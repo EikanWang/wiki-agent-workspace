@@ -28,6 +28,7 @@ GH_RELEASE = re.compile(r"^https?://github\.com/([\w.-]+)/([\w.-]+)/releases/tag
 GH_REPO = re.compile(r"^https?://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?(?:[?#].*)?$", re.I)
 HF_CARD = re.compile(r"^https?://huggingface\.co/((?:datasets/|spaces/)?[\w.-]+/[\w.-]+)/?(?:[?#].*)?$", re.I)
 HF_NOT_CARD = ("papers/", "blog/", "docs/", "api/", "learn/", "collections/", "posts/", "organizations/")
+CONVERTER = 2  # a Markdown copy made by an older conversion is made again when opened
 MIN_TEXT = 400  # a page whose text is shorter was not read (a script-only page, a paywall): the copy says so
 
 
@@ -135,7 +136,8 @@ async def prepare(ctx: Any, *, iid: str | None = None, url: str | None = None, r
     else:
         name = f"{_slug(title or urlparse(link).netloc + urlparse(link).path)}-{_id(link)[:8]}.md"
         p = lib / name
-        if refresh or not p.is_file():
+        if refresh or not p.is_file() or meta(ctx.settings.snapshots_dir, PREFIX + name).get("v") != CONVERTER:
+            refresh = True
             text, found_title = await _markdown(ctx, it, link)
             title = title or found_title or link
             _atomic(p, text.encode("utf-8"))
@@ -144,7 +146,7 @@ async def prepare(ctx: Any, *, iid: str | None = None, url: str | None = None, r
     title = title or old.get("title") or (f"arXiv {aid}" if aid else link)
     info = {"title": title, "url": f"https://arxiv.org/abs/{aid}" if aid else link, "item": (it or {}).get("id") or old.get("item"),
             "source": (it or {}).get("source") or old.get("source"), "kind": (it or {}).get("kind") or old.get("kind"),
-            "arxiv": aid, "fetched_at": old.get("fetched_at") if old and not refresh else time.time()}
+            "arxiv": aid, "v": CONVERTER, "fetched_at": old.get("fetched_at") if old and not refresh else time.time()}
     _atomic(p.with_name(p.name + ".json"), json.dumps(info, ensure_ascii=False).encode("utf-8"))
     if it:
         store.set_marks(ctx, [it], {"read": True})
@@ -175,7 +177,48 @@ def _header(it: dict[str, Any] | None, link: str, title: str, ctx: Any) -> str:
 
 
 def _front_matter(md: str) -> str:
-    return re.sub(r"\A---\n.*?\n---\n", "", md, flags=re.S)
+    return re.sub(r"\A\ufeff?---[ \t]*\r?\n.*?\r?\n---[ \t]*\r?\n", "", md, flags=re.S)
+
+
+def _html_parts(md: str, base: str) -> str:
+    """The HTML in a README / card / release note (a benchmark table, centred logos, badges), as Markdown: the reader
+    shows Markdown with no raw HTML. HTML blocks next to each other (blank lines between) are one part; a paragraph
+    with HTML in it is turned as a whole. The Markdown around them is kept as it is."""
+    from lxml import html as lh
+    from markdown_it import MarkdownIt
+
+    lines = md.split("\n")
+    mdi = MarkdownIt("commonmark", {"html": True}).enable("table")
+    toks = mdi.parse(md)
+    spans: list[list[int]] = []
+    for i, t in enumerate(toks):
+        if t.level != 0 or not t.map:
+            continue
+        if t.type == "html_block" or (t.type == "paragraph_open" and i + 1 < len(toks)
+                                      and any(c.type == "html_inline" for c in (toks[i + 1].children or []))):
+            a, b = t.map
+            if spans and spans[-1][2] == "html" and t.type == "html_block" and all(not x.strip() for x in lines[spans[-1][1]:a]):
+                spans[-1][1] = b
+            else:
+                spans.append([a, b, "html" if t.type == "html_block" else "para"])
+    if not spans:
+        return md
+    out, at = [], 0
+    for a, b, kind in spans:
+        out.append("\n".join(lines[at:a]))
+        part = "\n".join(lines[a:b])
+        html = part if kind == "html" else mdi.render(part)
+        try:
+            el = lh.fragment_fromstring(html, create_parent="div")
+            for x in el.xpath(".//style|.//script|.//noscript|.//template|.//svg|.//iframe"):
+                x.drop_tree()
+            conv = re.sub(r"\n{3,}", "\n\n", _Md(base).block(el)).strip()
+        except Exception:  # noqa: BLE001 — (not HTML after all) kept as it was
+            conv = part
+        out.append("\n" + conv + "\n" if conv else "")
+        at = b
+    out.append("\n".join(lines[at:]))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
 
 async def _markdown(ctx: Any, it: dict[str, Any] | None, link: str) -> tuple[str, str | None]:
@@ -194,8 +237,7 @@ async def _markdown(ctx: Any, it: dict[str, Any] | None, link: str) -> tuple[str
             body = await _gh_readme(ctx, repo.group(1), repo.group(2))
         elif card and not card.group(1).lower().startswith(HF_NOT_CARD):
             page_title = card.group(1)
-            body = _front_matter(await http_get(ctx, f"https://huggingface.co/{card.group(1)}/raw/main/README.md"))
-            body = _absolute_md(body, f"https://huggingface.co/{card.group(1)}/resolve/main/")
+            body = _absolute_md(await http_get(ctx, f"https://huggingface.co/{card.group(1)}/raw/main/README.md"), f"https://huggingface.co/{card.group(1)}/resolve/main/")
     except Exception:  # noqa: BLE001 — the page itself is read next
         body = None
     err = None
@@ -214,7 +256,9 @@ async def _markdown(ctx: Any, it: dict[str, Any] | None, link: str) -> tuple[str
 
 
 def _absolute_md(md: str, base: str) -> str:
-    """Relative links and images of a README / card, made absolute (the copy is read elsewhere)."""
+    """A README / card / release note for the reader: no front matter, its HTML as Markdown, relative links and images
+    made absolute (the copy is read elsewhere)."""
+    md = _html_parts(_front_matter(md.replace("\r\n", "\n")), base)
     def fix(m: re.Match[str]) -> str:
         target = m.group(2)
         if re.match(r"^(?:[a-z][a-z0-9+.-]*:|#|/)", target, re.I):
@@ -397,7 +441,11 @@ class _Md:
     def table(self, el: Any) -> str:
         rows = []
         for tr in el.iter("tr"):
-            cells = [" ".join(self.inline(c).split()).replace("|", "\\|") for c in tr if isinstance(c.tag, str) and c.tag.lower() in ("td", "th")]
+            tds = [c for c in tr if isinstance(c.tag, str) and c.tag.lower() in ("td", "th")]
+            # a cell's blocks (a benchmark and its name, a metric and its value): one line, " · " between them
+            cells = [_cell(self.inline(c)) for c in tds]
+            if len(tds) == 1 and (tds[0].get("colspan") or "1") != "1" and cells[0]:
+                cells = [f"**{cells[0]}**"]  # a section of the table
             if cells:
                 rows.append(cells)
         if not rows:
@@ -406,6 +454,19 @@ class _Md:
         rows = [r + [""] * (n - len(r)) for r in rows]
         lines = ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * n] + ["| " + " | ".join(r) + " |" for r in rows[1:]]
         return "\n\n" + "\n".join(lines) + "\n\n"
+
+
+def _cell(t: str) -> str:
+    """A table cell's blocks on one line: " · " between them, a label and its number ("Pass@1 **20.4**") together."""
+    parts: list[str] = []
+    for x in (" ".join(x.split()) for x in re.split(r"\n\s*\n", t)):
+        if not x:
+            continue
+        if parts and re.fullmatch(r"\**[-+]?[\d.,]+%?\**", x) and not re.fullmatch(r"\**[-+]?[\d.,]+%?\**", parts[-1]):
+            parts[-1] += " " + x
+        else:
+            parts.append(x)
+    return " · ".join(parts).replace("|", "\\|")
 
 
 def _ws(t: str | None) -> str:
