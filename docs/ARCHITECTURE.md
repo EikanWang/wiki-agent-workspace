@@ -199,6 +199,12 @@ backend/app/
   office.py        OfficeRenderer: Layout view, LibreOffice headless → PDF, content-addressed cache, parallel
                    limit, timeout, private profiles; routes /office/render (status, starts work), /office/pdf
   anchors.py       anchor resolution algorithm (attached/moved/ambiguous/orphaned) + offset validation
+  evidence.py      Evidence-linked findings: validation of the structured review (`waw-review` object) and the
+                   implementation handoff (`waw-handoff`), review rounds keyed by stable finding ids (new / resolved
+                   / changed / outstanding), handoff storage and binding to commits, the prompt parts for both entry
+                   points, and source at a cited commit (local checkout → file cache → GitHub contents API).
+                   Decisions: docs/EVIDENCE_DECISIONS.md.
+  agent_skills/evidence-handoff/SKILL.md  The shared skill both agents get (inlined into their prompts).
   annotations.py   ThreadService: threads, messages, retry, reanchor, context relocation; prompt building;
                    /jobs routes (SSE, cancel, permission decisions)
   sessions.py      SessionService: app sessions, create/link provider sessions, model/variant; /agent-sessions,

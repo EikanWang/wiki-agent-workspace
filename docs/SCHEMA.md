@@ -158,7 +158,7 @@ cannot be deleted. Folder data belongs to `workspaces`, so a folder in two named
 JSON values by key. `github_hub_prefs`: Reviews panel preferences (hidden and watched repositories, priority
 requesters, whether PyTorch Meta maintainers count as priority). `context:repo:<owner>/<name>` and
 `local_repo:<owner>/<name>`: the connected local checkout (`{path, update, remote}`). `agent_review:<repo>#<n>`:
-agent review runs of a PR (job, message, state, suggestions added, lessons used). `review_learning`: review learning settings; `review_learning_state`: the distiller's last run (when, counts, errors per repository). `context:ws:<folder id>`: extra reference folders (JSON array of absolute server paths) named in the agent's prompt
+agent review runs of a PR (job, message, state, suggestions added, lessons used, reviewed commit, the round it made). `evidence_rounds:<repo>#<n>`: the PR's review rounds of evidence-linked findings (R1, R2, …; at most 20; see `backend/app/evidence.py`). `evidence_handoffs:<repo>`: implementation handoffs by full commit SHA (at most 50). `evidence_pending:<dev workspace id>`: a PR Development handoff for uncommitted changes, bound to the next commit. `review_learning`: review learning settings; `review_learning_state`: the distiller's last run (when, counts, errors per repository). `context:ws:<folder id>`: extra reference folders (JSON array of absolute server paths) named in the agent's prompt
 for that repository's PR tabs or that wiki folder's documents.
 
 | Column | Type | Meaning |

@@ -18,6 +18,7 @@ import ContextFolders from "./ContextFolders";
 import GhUser from "./GhUser";
 import CopyLink from "./CopyLink";
 import LocalRepo from "./LocalRepo";
+import AgentFindings from "./AgentFindings";
 import RefreshButton from "./RefreshButton";
 import { GhRefreshSelect, useGhAutoRefresh } from "../ghRefresh";
 import { LevelMenu } from "./ReviewPriority";
@@ -31,7 +32,7 @@ export interface PrData {
     author: string | null; created_at: string; updated_at: string; mergeable: string | null; additions: number; deletions: number;
     changed_files: number; base: string; head: string; review_decision: string | null; labels: { name: string; color: string | null }[];
     reviews: { author: string | null; state: string; submitted_at: string | null; url: string | null }[]; requested: (string | null)[];
-    ci: string | null; checks: Check[];
+    ci: string | null; checks: Check[]; head_sha?: string | null;
   };
   files: PrFile[];
   wiki_workspace_id: string | null;
@@ -417,6 +418,8 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
           <div className={`pr-overview-grid ${sidePane.folded ? "side-folded" : ""} ${mainFolded ? "main-folded" : ""}`} style={{ ["--pr-side" as string]: `${sidePane.size}px` }}>
             <div className="pr-main-col">
               <article className="markdown-body pr-description" dangerouslySetInnerHTML={{ __html: body }} data-testid="pr-description" />
+              <AgentFindings apiBase={apiBase} repo={p.repo} number={p.number} canAsk={docReady} onAsk={askAbout}
+                reloadKey={`${lastRun?.job_id ?? ""}:${lastRun?.state ?? ""}:${p.head_sha ?? ""}`} />
               <section className="pr-conversation" data-testid="pr-conversation">
                 <h3>Conversation</h3>
                 {review.older_hidden > 0 && <div className="muted small">{review.older_hidden} older item(s) are only on GitHub.</div>}

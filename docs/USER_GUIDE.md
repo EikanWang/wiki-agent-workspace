@@ -384,6 +384,33 @@ kept while the server runs: after a restart, PRs that had not started yet are no
     the review is submitted), edit it, or **Discuss with agent…** to ask about it first. Comments on lines outside
     the diff become comments on the file. The diff in the agent's prompt carries line numbers so its comments
     land on the right lines.
+  - **Agent findings (evidence-linked).** Besides line comments, an agent review reports *findings* for the
+    reviewed commit; they show in **Overview → Agent findings**, above the conversation. Each finding is one
+    sentence, its recommended action (**Block merge**, **Verify before merge** — with what to check and what would
+    change the recommendation — or **Optional improvement**) and how certain it is: **Observed** (seen in code,
+    a spec or a run, with evidence), **Inferred** (reasoned from observed facts) or **Needs verification**. A
+    finding is never shown as more certain than its weakest step, and a claim the agent marked observed without
+    evidence you can open is shown as *Needs verification* (the round's *corrections* list what the app changed).
+    Click a step (or the summary of a one-step finding) to open the **evidence panel** on the right: the cited
+    lines of each labeled snippet at the cited commit, highlighted with 5 lines around them (**Show more
+    context**), fetched only then; **← / →** (or the buttons) go through all the finding's snippets across
+    files, **Esc** closes it and puts you back where you were. On a narrow screen it covers the page; tap
+    outside to close. A finding about an external API shows its contract path — *code call → combination → the
+    clause's conclusion* — as **Violation** only when a cited clause of a named spec version explicitly
+    prohibits it; when a value at the boundary is unknown it says **Mapping needs verification**, when the clause
+    or version is unclear **Clause needs confirmation**. **Ask about this finding…** starts a discussion that
+    names the PR, the reviewed commit, the finding and the step you last opened.
+  - **Review rounds.** Each agent review with findings is a round (R1, R2, …) pinned to the commit it reviewed.
+    After the PR changes, the next round shows which findings are *new*, *resolved* (only with evidence or an
+    argument for that commit) and *changed* (with what they were); open findings it did not mention stay under
+    *Outstanding from earlier rounds*, still pointing at their revision. When the PR head moved past the round
+    shown, a banner says so. A revision that no longer exists (force push) gives an error in the panel; the
+    finding stays readable.
+  - **Implementation handoff.** A PR Development turn that changes code (and **Write handoff**, kind `handoff`)
+    asks the agent for a handoff: what changed, the key dependencies and their contracts, what it proved with
+    evidence and what it did not verify. It is attached to the next commit you make from the app (the commit
+    result says if the commit holds something else than the agent described) and the review of that commit gets
+    it; the reviewer re-checks it at the reviewed commit rather than trusting it.
   - **The agent learns from your reviews.** Each suggestion shows its severity (*blocker*, *major*, *minor*,
     *nit*) and kind. What you do with it is what the agent learns from: **Apply** it as written, edit it first
     (*edited ▸* shows what the agent wrote), or **Discard** it and click why — *Wrong*, *Nitpick*, *Not

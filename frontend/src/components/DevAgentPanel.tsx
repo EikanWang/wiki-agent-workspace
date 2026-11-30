@@ -17,6 +17,7 @@ export const DEV_KINDS: { id: string; label: string; hint: string; pr?: boolean 
   { id: "verify", label: "Verify against wiki", hint: "Check the branch's changes against the wiki's requirements; no changes" },
   { id: "review", label: "Address review comments", hint: "Read the PR's review comments and address them", pr: true },
   { id: "ci", label: "Fix failing CI", hint: "Find the failing checks' logs, reproduce and fix", pr: true },
+  { id: "handoff", label: "Write handoff", hint: "Hand off to the reviewer: changes, dependencies, what is proven and what is not (attached to the next commit)" },
 ];
 
 export interface FileRef { root: string; path: string }

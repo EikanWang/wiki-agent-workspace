@@ -6315,3 +6315,133 @@ test("AI Radar: fetch & digest, topics, items (star / not interested / explain),
   expect(listed.chats.map((c: { title: string }) => c.title)).not.toContain("What is hot?");
   await page.getByTestId("activity-files").click();
 });
+
+test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross-file, last selection wins, retry), contract mapping, review rounds, narrow screens", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  const info = await (await page.request.get("/fake-github/evidence-seed?rounds=1")).json();
+  await page.request.get("/fake-github/evidence-seed?slow=lib/helpers.py&secs=2.5");
+  await page.evaluate(() => localStorage.setItem("waw.reviews.drafts", "1")); // #102 is a draft
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-reviews").click();
+  await page.locator('[data-testid="review-pr"][data-number="102"] .review-pr-title').click();
+  const box = page.getByTestId("ev-findings");
+  await expect(box).toBeVisible({ timeout: 15000 });
+  // the default view: one-sentence summaries, numbered steps with their status, a recommended action; no source yet
+  await expect(page.getByTestId("ev-round-target")).toContainText(`Round R1 reviewed ${info.x.slice(0, 12)}`);
+  await expect(page.getByTestId("ev-round-target")).toContainText("with the implementation handoff for this commit");
+  await expect(box.getByTestId("ev-finding")).toHaveCount(7);
+  await expect(page.getByTestId("ev-source")).toHaveCount(0);
+  const bypass = box.locator('[data-finding="F-bypass-ab"]');
+  await expect(bypass.getByTestId("ev-action")).toHaveText("Block merge");
+  await expect(bypass.getByTestId("ev-step")).toHaveCount(4);
+  await expect(bypass.getByTestId("ev-conclusion")).toHaveText("Violation");
+  await expect(box.locator('[data-finding="F-plugin-unknown"]').getByTestId("ev-conclusion")).toHaveText("Mapping needs verification");
+  await expect(box.locator('[data-finding="F-plugin-unknown"]').getByTestId("ev-action")).toHaveText("Verify before merge");
+  await expect(box.locator('[data-finding="F-order"]').getByTestId("ev-action")).toHaveText("Optional improvement");
+  // an observed outcome and an inferred root cause are told apart; the finding is no more certain than its weakest step
+  const rt = box.locator('[data-finding="F-runtime"]');
+  await expect(rt.getByTestId("ev-step").getByTestId("ev-status")).toHaveText(["Observed", "Needs verification"]);
+  await expect(rt.locator(".ev-finding-top").getByTestId("ev-status")).toHaveText("Needs verification");
+  // the observed-without-evidence claim was downgraded, and the correction is listed
+  await expect(page.getByTestId("ev-warnings")).toContainText("correction(s)");
+
+  // rapid switches: the slow file's answer arrives after the later selection and does not replace it
+  const s1 = bypass.locator('[data-step="s1"]').getByTestId("ev-step-open");
+  await s1.focus();
+  await page.keyboard.press("Enter");
+  const panel = page.getByTestId("ev-panel");
+  await expect(panel).toBeVisible();
+  await expect(page.getByTestId("ev-loading")).toBeVisible();
+  await expect(panel.getByTestId("ev-choice")).toHaveText(["Sets A", "Branch condition"]);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("ev-path")).toHaveText(`lib/launch.py:${info.lines.fast_call[0]}`);
+  await expect(page.getByTestId("ev-line-hl")).toContainText("_forward(bits))");
+  await page.waitForTimeout(3000);
+  await expect(page.getByTestId("ev-path")).toHaveText(`lib/launch.py:${info.lines.fast_call[0]}`);
+  await expect(page.getByTestId("ev-line-hl")).toContainText("_forward(bits))");
+  await expect(page.getByTestId("ev-commit")).toHaveText(info.x.slice(0, 12));
+  // Escape closes; focus goes back to the step that opened the panel
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(s1).toBeFocused();
+
+  // a cross-file path: A omits the argument → B takes the fallback branch → C picks the device; 5 lines of context, more on request
+  const dev = box.locator('[data-finding="F-device"]');
+  await dev.locator('[data-step="A"]').getByTestId("ev-step-open").click();
+  await expect(page.getByTestId("ev-path")).toHaveText(/^lib\/caller\.py:/);
+  await page.getByTestId("ev-next").click();
+  await expect(page.getByTestId("ev-path")).toHaveText(/^lib\/device\.py:/);
+  await expect(page.getByTestId("ev-panel-step")).toContainText("B. run takes the fallback branch");
+  await expect(page.getByTestId("ev-line-hl")).toHaveText([/if device is None:/, /device = default_device\(\)/]);
+  const before = await page.getByTestId("ev-line").count();
+  expect(before).toBeLessThanOrEqual(10);
+  await expect(page.getByTestId("ev-source")).not.toContainText("<script>");
+  await page.getByTestId("ev-next").click();
+  await expect(page.getByTestId("ev-path")).toHaveText(/^lib\/config\.py:/);
+  await expect(page.getByTestId("ev-position")).toContainText("3 / 3 · 3 files");
+  const lines = await page.getByTestId("ev-line").count();
+  await page.getByTestId("ev-more").click();
+  await expect.poll(() => page.getByTestId("ev-line").count()).toBeGreaterThan(lines);
+  await page.getByTestId("ev-panel-close").click();
+  // a follow-up carries the PR, the reviewed commit, the finding and the step last opened
+  await expect(page.getByTestId("pr-wiki-select").or(page.getByTestId("pr-wiki-use"))).toBeVisible({ timeout: 15000 });
+  if (await page.getByTestId("pr-wiki-use").isVisible()) await page.getByTestId("pr-wiki-use").click();
+  await expect(page.getByTestId("pr-wiki-select")).toBeVisible({ timeout: 10000 });
+  await dev.getByTestId("ev-ask").click();
+  await expect(dev.getByTestId("ev-ask-scope")).toHaveText(`PR pytorch/pytorch#102 · reviewed commit ${info.x} · finding F-device · step C`);
+  await dev.getByTestId("ev-ask-text").fill("Is CPU intended here?");
+  await dev.getByTestId("ev-ask-send").click();
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("echo: Is CPU intended here?", { timeout: 25000 });
+  await expect(page.getByTestId("discussion-panel")).toContainText(`finding F-device step C at ${info.x.slice(0, 12)}`);
+
+  // a fetch that fails shows an error with Retry; the finding stays readable
+  await page.request.get("/fake-github/evidence-seed?fail=1");
+  await box.locator('[data-finding="F-order"] [data-step="s1"]').getByTestId("ev-step-open").click();
+  await expect(page.getByTestId("ev-error")).toBeVisible({ timeout: 10000 });
+  await page.request.get("/fake-github/evidence-seed?fail=0");
+  await page.getByTestId("ev-retry").click();
+  await expect(page.getByTestId("ev-line-hl").first()).toContainText("def names");
+  await page.keyboard.press("Escape");
+
+  // the PR is updated (Y fixes the bypass): round R2 shows what is new, resolved and changed; the rest stays outstanding
+  await page.request.get("/fake-github/evidence-seed");
+  await page.reload();
+  await expect(page.getByTestId("ev-round-target")).toContainText(`Round R2 reviewed ${info.y.slice(0, 12)}`, { timeout: 15000 });
+  await expect(page.getByTestId("ev-changes")).toContainText("1 new");
+  await expect(page.getByTestId("ev-changes")).toContainText("1 resolved");
+  await expect(page.getByTestId("ev-changes")).toContainText("1 changed");
+  const fixed = page.locator('[data-finding="F-bypass-ab"]');
+  await expect(fixed).toHaveAttribute("data-change", "resolved");
+  await expect(fixed.getByTestId("ev-resolved")).toContainText(`Resolved at ${info.y.slice(0, 12)}`);
+  await expect(page.locator('[data-finding="F-device"]').first().getByTestId("ev-changed")).toContainText("was Verify before merge");
+  await page.getByTestId("ev-outstanding").locator("> summary").click();
+  await expect(page.getByTestId("ev-outstanding").getByTestId("ev-finding")).toHaveCount(5);
+  await expect(page.getByTestId("ev-outstanding").locator('[data-finding="F-order"]').getByTestId("ev-carried")).toContainText(`From R1 at ${info.x.slice(0, 12)}`);
+  // the earlier round: pinned to X, the PR head is now Y
+  await page.getByTestId("ev-round-select").selectOption("R1");
+  await expect(page.getByTestId("ev-stale")).toContainText(`The PR head is now ${info.y.slice(0, 12)}`);
+  await page.getByTestId("ev-round-select").selectOption("R2");
+
+  // narrow screens: the panel is an overlay; a tap outside closes it
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('[data-finding="F-device"]').first().getByTestId("ev-summary").click();
+  await expect(page.getByTestId("ev-panel")).toBeVisible();
+  await expect(page.locator(".ev-backdrop")).toBeVisible();
+  await page.locator(".ev-backdrop").click({ position: { x: 5, y: 400 } });
+  await expect(page.getByTestId("ev-panel")).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // a revision that no longer exists: a clear error, the finding still shown
+  await page.request.get("/fake-github/evidence-seed?dead=1");
+  await page.reload();
+  const old = page.locator('[data-finding="F-old-rev"]');
+  await expect(old).toBeVisible({ timeout: 15000 });
+  await old.getByTestId("ev-summary").click();
+  await expect(page.getByTestId("ev-error")).toContainText("may have been removed");
+  await page.keyboard.press("Escape");
+});

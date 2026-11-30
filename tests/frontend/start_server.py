@@ -141,6 +141,8 @@ def add_fake_github(app) -> None:
 
 def add_fake_review_queue(app) -> None:
     """The GitHub review hub against canned data: the server's gh account is e2e-user (the fake GitHub sign-in)."""
+    from backend.app.errors import ApiError
+
     ctx = app.state.ctx
     ctx.extra["gh_owner"] = lambda: "e2e-user"
 
@@ -177,6 +179,10 @@ def add_fake_review_queue(app) -> None:
     posted: list = []  # what "GitHub" received (inspected by tests via /fake-github/posted)
     state = {
         "titles": {},  # PR number -> a new title on "GitHub" (the PR changed while the app had it cached)
+        "heads": {},  # PR number -> its head commit (default "abc"; #102 has the evidence repository's commits)
+        "evidence": None,  # the acceptance repository (tests/acceptance/evidence_repo.py) once seeded
+        "ev_slow": {},  # path -> seconds a contents fetch of it takes ("GitHub" is slow for it)
+        "ev_fail": False,  # contents fetches of the evidence repository fail (then recover: retry)
         "viewed": {},
         "threads": [{"id": "PRRT_bob", "isResolved": False, "isOutdated": False, "path": "c10/xpu/stub.cpp", "line": 11, "originalLine": 11,
                      "startLine": None, "diffSide": "RIGHT", "startDiffSide": None, "subjectType": "LINE", "resolvedBy": None,
@@ -279,7 +285,7 @@ def add_fake_review_queue(app) -> None:
                "state": "OPEN", "mergeable": "MERGEABLE",
                 "baseRefName": "main", "headRefName": f"fix-{n}",
                 "latestReviews": {"nodes": [{"author": {"login": "bob"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-08T00:00:00Z", "url": "u"}]},
-                "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+                "commits": {"nodes": [{"commit": {"oid": state["heads"].get(n, "abc"), "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
                     {"__typename": "CheckRun", "name": "xpu-test", "conclusion": "FAILURE", "status": "COMPLETED", "detailsUrl": None},
                     {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED", "detailsUrl": None}]}}}}]}}}}
         if "repo:" in variables.get("q", ""):
@@ -307,6 +313,22 @@ def add_fake_review_queue(app) -> None:
         if path.endswith("/requested_reviewers"):
             posted.append({"method": method, "path": path, "body": body})
             return {}
+        m = re.match(r"repos/pytorch/pytorch/contents/([^?]+)\?ref=([0-9a-f]{40})$", path) if method == "GET" and state["evidence"] else None
+        if m:  # a file of the evidence repository at a commit (PR #102's evidence)
+            import base64 as _b
+            import time as _t
+            from urllib.parse import unquote
+
+            fpath = unquote(m.group(1))
+            _t.sleep(state["ev_slow"].get(fpath, 0))
+            if state["ev_fail"]:
+                raise ApiError(502, "GH_ERROR", "gh: connection reset")
+            if m.group(2) == "e" * 40:
+                raise ApiError(502, "GH_ERROR", "gh: Resource not accessible by integration (HTTP 403)")
+            p = subprocess.run(["git", "-C", state["evidence"]["path"], "show", f"{m.group(2)}:{fpath}"], capture_output=True, text=True)
+            if p.returncode != 0:
+                raise ApiError(404, "GH_ERROR", "Not Found (HTTP 404)")
+            return {"size": len(p.stdout), "sha": "blob", "content": _b.b64encode(p.stdout.encode()).decode()}
         if method == "GET" and "/contents/c10/xpu/stub.cpp?ref=" in path:  # the file at the head: 40 lines around the hunk
             import base64 as _b
 
@@ -431,6 +453,51 @@ def add_fake_review_queue(app) -> None:
 
     app.router.routes.insert(0, _R("/fake-github/rename-pr", rename_pr))
     app.router.routes.insert(0, _R("/fake-github/forget-memory", forget_memory))
+
+    async def evidence_seed(request):
+        """PR #102 gets the acceptance repository's review rounds: R1 at X (with the handoff), R2 at Y (?rounds=1: R1 only).
+        ?slow=<path>&secs=N makes fetching that file slow; ?fail=1/0 makes the fetches fail / recover."""
+        from backend.app import evidence as ev
+
+        sys.path.insert(0, str(ROOT / "tests" / "acceptance"))
+        from evidence_repo import make_repo
+        from scripted import handoff_x, review_x, review_y
+
+        q = request.query_params
+        if "fail" in q:
+            state["ev_fail"] = q["fail"] == "1"
+            return _J({"ok": True})
+        if "slow" in q:
+            state["ev_slow"][q["slow"]] = float(q.get("secs", "2"))
+            return _J({"ok": True})
+        if state["evidence"] is None:
+            state["evidence"] = make_repo(Path(os.environ["FAKE_AGENT_STATE"]).parent / "evidence-repo")
+        info = state["evidence"]
+        from backend.app.kv import kv_put
+
+        kv_put(ctx, "evidence_rounds:pytorch/pytorch#102", None)
+        pr = "pytorch/pytorch#102"
+        h, w = ev.validate_handoff(handoff_x(info, pr), pr=pr)
+        ev.store_handoff(ctx, "pytorch/pytorch", info["x"], h, w, source="e2e", pr_number=102)
+        r, w = ev.validate_review(review_x(info, pr), pr=pr, target_commit=info["x"])
+        ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent", handoff_commit=info["x"])
+        state["heads"][102] = info["x"]
+        if q.get("rounds") != "1":
+            r, w = ev.validate_review(review_y(info, pr), pr=pr, target_commit=info["y"])
+            ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent")
+            state["heads"][102] = info["y"]
+        if q.get("dead") == "1":  # a later round citing a revision that is gone (force-pushed away)
+            dead = {"schemaVersion": 1, "targetCommit": info["y"], "findings": [{"id": "F-old-rev", "summary": "Cites a commit that no longer exists.",
+                    "status": "inferred", "action": "optional_improvement", "steps": [{"id": "s1", "text": "The old call site.", "status": "inferred",
+                    "evidence": [{"kind": "source", "label": "Old call", "commit": "d" * 40, "path": "lib/launch.py", "startLine": 1, "endLine": 1}]}]}]}
+            r, w = ev.validate_review(dead, pr=pr, target_commit=info["y"])
+            ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent")
+        from backend.app import github_hub as _gh
+
+        _gh._pr_cache.clear()
+        return _J({**info, "head": state["heads"][102]})
+
+    app.router.routes.insert(0, _R("/fake-github/evidence-seed", evidence_seed))
     ctx.extra["gh_pr_files"] = lambda o, r, n: [
         {"filename": "c10/xpu/stub.cpp", "status": "modified", "additions": 2, "deletions": 1,
          "patch": "@@ -10,3 +10,4 @@ void init() {\n   load();\n-  call();\n+  if (ok)\n+    call();\n }"},
