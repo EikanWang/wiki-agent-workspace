@@ -22,6 +22,34 @@ export function followPointer(e: React.MouseEvent<HTMLElement>, dir: "x" | "y") 
   else e.currentTarget.style.setProperty("--fold-at", `${Math.round(e.clientX - r.left)}px`);
 }
 
+/** Where a drag bar lies over a pane's scrollbar (the bar is a few px wider than its line, so it grips easily), the
+ * scrollbar wins: the bar lets the pointer through while it is over the scrollbar, which can then be dragged. */
+export function yieldToScrollbar(e: React.MouseEvent<HTMLElement>) {
+  const bar = e.currentTarget;
+  if (bar.style.pointerEvents === "none" || e.buttons) return;
+  const under = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el instanceof HTMLElement && !bar.contains(el) && onScrollbar(el, e.clientX, e.clientY));
+  if (!under) return;
+  bar.style.pointerEvents = "none";
+  const back = (ev: PointerEvent) => {
+    if (ev.buttons || onScrollbar(under as HTMLElement, ev.clientX, ev.clientY)) return; // (dragging the scrollbar, or still on it)
+    bar.style.pointerEvents = "";
+    window.removeEventListener("pointermove", back, true);
+  };
+  window.addEventListener("pointermove", back, true);
+}
+
+function onScrollbar(el: HTMLElement, x: number, y: number): boolean {
+  const r = el.getBoundingClientRect();
+  if (x < r.left || x > r.right || y < r.top || y > r.bottom) return false;
+  // the scrollbars: between the content box and the border (borders taken as the same on both sides)
+  const vw = el.offsetWidth - el.clientWidth - 2 * el.clientLeft;
+  const hh = el.offsetHeight - el.clientHeight - 2 * el.clientTop;
+  const left = r.left + el.clientLeft + el.clientWidth;
+  const top = r.top + el.clientTop + el.clientHeight;
+  return (vw > 0 && el.scrollHeight > el.clientHeight && x >= left && x <= left + vw)
+    || (hh > 0 && el.scrollWidth > el.clientWidth && y >= top && y <= top + hh);
+}
+
 export function usePane(key: string, def: number, min: number, max: number, defFolded = false): Pane {
   const read = (): { size: number; folded: boolean } => {
     try {
@@ -75,6 +103,7 @@ export function Splitter({ dir, side, pane, label, testId, className = "", style
     <div className={`splitter ${dir} ${pane.folded ? "folded" : ""} ${className}`} style={style} role="separator" aria-orientation={dir === "x" ? "vertical" : "horizontal"}
       title={`Drag to resize the ${label} · double-click: default size`} data-testid={testId}
       onMouseEnter={(e) => followPointer(e, dir)}
+      onMouseMove={yieldToScrollbar}
       onDoubleClick={(e) => { if ((e.target as HTMLElement).closest(".splitter-fold")) return; pane.reset(); }}
       onPointerDown={(e) => {
         if (e.button !== 0 || (e.target as HTMLElement).closest(".splitter-fold")) return;

@@ -1,4 +1,4 @@
-import { Splitter, followPointer, usePane } from "./Split";
+import { Splitter, followPointer, yieldToScrollbar, usePane } from "./Split";
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { AgentSession, ApiError, DevInfo, DevSettings, DevWorkspace, Thread, WorkspaceInfo, del, get, patch, post, subscribeGlobal } from "../api";
 import DevAgentPanel, { CodeAnchor, EditorFiles } from "./DevAgentPanel";
@@ -403,6 +403,7 @@ function BottomSplitter({ onHeight, onFold }: { onHeight: (h: number | null) => 
   return (
     <div className="dev-bottom-splitter" role="separator" aria-orientation="horizontal" title="Drag to resize · double-click: default height"
       onMouseEnter={(e) => followPointer(e, "y")}
+      onMouseMove={yieldToScrollbar}
       data-testid="dev-bottom-splitter"
       onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest(".splitter-fold")) onHeight(null); }}
       onPointerDown={(e) => {
