@@ -38,7 +38,9 @@ export interface Finding {
   id: string; summary: string; status: Status; action: Action; conditions: string[]; verify: { check: string; would_change: string };
   steps: Step[]; evidence: Evidence[]; state: "open" | "resolved"; dependencies: Dependency[]; coverage: { examined: string[]; gaps: string[] };
   change_note: string; contract?: Contract; first_round?: string;
-  resolution?: { argument: string; commit: string; evidence: Evidence[]; basis: string };
+  fix?: { options: string[]; constraints: string[] };
+  resolution?: { argument: string; commit: string; evidence: Evidence[]; basis: string; note?: string; covers?: string[]; test?: string;
+    unchecked?: { id: string; text: string }[] };
   was?: { state?: string; action?: Action; status?: Status; summary?: string | null };
   carried?: boolean; carried_from?: string; carried_commit?: string;
 }
@@ -298,8 +300,22 @@ function FindingCard({ f, round, change, repo, number, canAsk, onAsk, onOpen, ac
       {f.action === "verify_before_merge" && f.state !== "resolved" && (f.verify.check || f.verify.would_change) && (
         <div className="small ev-verify" data-testid="ev-verify"><b>Check:</b> {f.verify.check || "—"}{f.verify.would_change && <> <b>Would change the recommendation:</b> {f.verify.would_change}</>}</div>
       )}
+      {f.state !== "resolved" && (f.fix?.options.length ?? 0) > 0 && (
+        <div className="small ev-fix" data-testid="ev-fix"><b>Fix:</b>{f.fix!.options.length === 1 ? <> {f.fix!.options[0]}</> : <ul>{f.fix!.options.map((o, i) => <li key={i}>{o}</li>)}</ul>}
+          {f.fix!.constraints.length > 0 && <div><b>Constraints:</b> {f.fix!.constraints.join("; ")}</div>}</div>
+      )}
       {f.change_note && <div className="small muted">{f.change_note}</div>}
-      {f.state === "resolved" && f.resolution && <div className="small ev-resolution" data-testid="ev-resolution">Resolved ({f.resolution.basis}): {f.resolution.argument}</div>}
+      {f.state === "resolved" && f.resolution && (
+        <div className="small ev-resolution" data-testid="ev-resolution">
+          Resolved ({f.resolution.basis}): {f.resolution.argument}
+          {f.resolution.note && <div className="muted">{f.resolution.note}</div>}
+          {(f.resolution.covers?.length ?? 0) > 0 && <div>Rechecked: {f.resolution.covers!.join(", ")}</div>}
+          <div data-testid="ev-resolution-test">{f.resolution.test ? <>Covered by: {f.resolution.test}</> : <span className="muted">No test covers the fix.</span>}</div>
+          {(f.resolution.unchecked?.length ?? 0) > 0 && (
+            <div className="ev-unchecked" data-testid="ev-resolution-unchecked"><b>Not rechecked:</b> {f.resolution.unchecked!.map((u) => `${u.id}. ${u.text}`).join(" · ")}</div>
+          )}
+        </div>
+      )}
       {f.contract && <ContractPath c={f.contract} items={items} onOpen={onOpen} />}
       {f.steps.length > 1 && (
         <ol className="ev-steps" data-testid="ev-steps">

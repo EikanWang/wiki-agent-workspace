@@ -16,6 +16,7 @@ import re
 import logging
 import shutil  # noqa: F401 - (tests replace shutil.which here; gh_limits uses the same module)
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2434,6 +2435,10 @@ def _import_findings(ctx: AppContext, owner: str, repo: str, number: int, run: d
         review, warnings = evidence.validate_review(raw, pr=f"{full}#{number}", target_commit=head)
     except ApiError as exc:
         return None, f"findings: {exc.message}"
+    if run.get("job_id"):  # one round per review, however often it is imported
+        same = [x for x in evidence.rounds_of(ctx, full, number) if x.get("job_id") == run["job_id"]]
+        if same:
+            return same[-1], None
     h = evidence.handoff_for(ctx, full, review["target_commit"])
     rnd = evidence.add_round(ctx, full, number, review, warnings, source="agent", job_id=run.get("job_id"),
                              handoff_commit=h["commit"] if h else None)
@@ -2464,8 +2469,21 @@ def add_agent_drafts(ctx: AppContext, owner: str, repo: str, number: int, items:
     return drafts, bad, replaced
 
 
+_import_locks: dict[str, threading.Lock] = {}
+_import_locks_guard = threading.Lock()
+
+
 def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
-    """Turn finished agent reviews into proposed pending comments (once), and report their state."""
+    """Turn finished agent reviews into proposed pending comments (once), and report their state. Several requests
+    import at once (the PR, its comments, its findings), so one at a time per PR."""
+    name = f"{owner}/{repo}#{number}".lower()
+    with _import_locks_guard:
+        lock = _import_locks.setdefault(name, threading.Lock())
+    with lock:
+        return _import_agent_reviews(ctx, owner, repo, number)
+
+
+def _import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
     from .models import Message
 
     key = _review_key(owner, repo, number)

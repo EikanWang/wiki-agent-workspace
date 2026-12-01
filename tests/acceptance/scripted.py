@@ -47,6 +47,8 @@ def finding_bypass(info: dict[str, Any]) -> dict[str, Any]:
         "summary": "Calling submit_fast sends A+B without C to flaglink.submit, which FlagLink 1.2 §3.3 prohibits.",
         "status": "observed", "action": "block_merge",
         "conditions": ["submit_fast skips the _harden wrapper that adds C"],
+        "fix": {"options": ["Route submit_fast through _harden, as submit_safe does."],
+                "constraints": ["C must be set at the flaglink.submit boundary, not earlier: _forward passes the bits unchanged."]},
         "steps": [
             {"id": "s1", "text": "_tune(fast=True) sets A and B.", "status": "observed",
              "evidence": [src(info, "Sets A", "lib/helpers.py", "tune_a", "A is the initial bit."),
@@ -134,7 +136,8 @@ def review_y(info: dict[str, Any], pr: str) -> dict[str, Any]:
         "schemaVersion": 1, "pr": pr, "targetCommit": y, "previousRound": "R1", "summary": "The bypass is fixed.",
         "findings": [
             {**finding_bypass(info), "state": "resolved", "status": "observed",
-             "resolution": {"argument": "submit_fast now calls _harden, which adds C.", "commit": y,
+             "resolution": {"argument": "submit_fast now calls _harden, which adds C.", "commit": y, "covers": ["s1", "s2", "s3", "s4"],
+                            "test": "",
                             "evidence": [{"kind": "source", "label": "Fixed call", "commit": y, "path": "lib/launch.py",
                                           "startLine": info["lines"]["fast_call_y"][0], "endLine": info["lines"]["fast_call_y"][1],
                                           "supports": "submit_fast uses _harden at Y."}]},

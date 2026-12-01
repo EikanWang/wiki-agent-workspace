@@ -462,9 +462,16 @@ def validate_finding(raw: Any, where: str, warn: _Warn, commit: str | None) -> d
     verify = {"check": _text(vraw.get("check") or vraw.get("what"), 600), "would_change": _text(vraw.get("would_change") or vraw.get("result"), 600)} if isinstance(vraw, dict) else {"check": "", "would_change": ""}
     if action == "verify_before_merge" and not verify["check"]:
         warn(w, "verify before merge without saying what to check")
+    fraw = raw.get("fix") or raw.get("fixes") or raw.get("remedy") or {}
+    if isinstance(fraw, (str, list)):
+        fraw = {"options": fraw}
+    fix = {"options": _texts(fraw.get("options") or fraw.get("fixes"), 4), "constraints": _texts(fraw.get("constraints") or fraw.get("pitfalls"), 4)} \
+        if isinstance(fraw, dict) else {"options": [], "constraints": []}
+    if action == "block_merge" and not fix["options"]:
+        warn(w, "block merge without a concrete fix")
     out: dict[str, Any] = {
         "id": fid, "summary": summary, "status": status, "action": action, "conditions": _texts(raw.get("conditions") or raw.get("decisive_conditions"), 8),
-        "verify": verify, "steps": steps, "evidence": evidence, "state": "open",
+        "verify": verify, "fix": fix, "steps": steps, "evidence": evidence, "state": "open",
         "dependencies": _dependencies(raw.get("dependencies") or raw.get("key_dependencies"), f"{w} dependency", warn, commit),
         "coverage": _coverage(raw.get("coverage")), "change_note": _text(raw.get("change_note") or raw.get("change"), 600),
     }
@@ -492,7 +499,9 @@ def validate_finding(raw: Any, where: str, warn: _Warn, commit: str | None) -> d
         elif rev or (len(argument) >= 20 and out.get("action") != "block_merge"):
             out["state"] = "resolved"
             out["resolution"] = {"argument": argument, "commit": rcommit, "evidence": rev,
-                                 "basis": "evidence" if rev else "static argument"}
+                                 "basis": "evidence" if rev else "static argument",
+                                 "covers": _texts(res.get("covers") or res.get("rechecked"), 12),
+                                 "test": _text(res.get("test") or res.get("tested_by"), 400)}
         elif len(argument) >= 20:
             warn(w, BLOCKER_NEEDS_EVIDENCE)
         else:
@@ -601,6 +610,25 @@ def _judgment(f: dict[str, Any]) -> dict[str, Any]:
     return {"state": f.get("state"), "action": f.get("action"), "status": f.get("status")}
 
 
+def resolution_against(f: dict[str, Any], before: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """A finding resolved in this round, against its open version: it keeps describing the problem (the summary and
+    the causal steps it was resolved from), and its resolution lists the earlier steps it did not recheck."""
+    res = dict(f.get("resolution") or {})
+    if before.get("summary") and before["summary"] != f.get("summary"):
+        res.setdefault("note", f.get("summary"))
+        f = {**f, "summary": before["summary"]}
+    old = [s for s in before.get("steps") or [] if s.get("id")]
+    if old:
+        covers = {str(c).strip().lower() for c in res.get("covers") or []}
+        res["unchecked"] = [{"id": s["id"], "text": s.get("text") or ""} for s in old if s["id"].lower() not in covers]
+        f = {**f, "resolved_steps": old}
+    f = {**f, "resolution": res}
+    if res.get("unchecked") and before.get("action") == "block_merge":
+        ids = ", ".join(s["id"] for s in res["unchecked"])
+        return f, f"finding {f['id']}: resolved without rechecking step(s) {ids} of the blocker"
+    return f, None
+
+
 def add_round(ctx: AppContext, repo: str, number: int, review: dict[str, Any], warnings: list[str], *,
               source: str, job_id: str | None = None, handoff_commit: str | None = None) -> dict[str, Any]:
     """Store a review round. Findings keep their ids across rounds: new / resolved / changed are worked out against
@@ -626,6 +654,9 @@ def add_round(ctx: AppContext, repo: str, number: int, review: dict[str, Any], w
         elif f["state"] == "resolved" and before.get("state") != "resolved":
             changes["resolved"].append(f["id"])
             f["was"] = _judgment(before)
+            f, note = resolution_against(f, before)
+            if note:
+                warnings = [*warnings, note]
         elif f["state"] != "resolved" and before.get("state") == "resolved":
             changes["reopened"].append(f["id"])
             f["was"] = _judgment(before)
@@ -794,6 +825,14 @@ def finding_comment(f: dict[str, Any]) -> str:
         text += f"\n\nCould you check this before merging? {check}" + (f" {change}" if change else "")
     elif f.get("action") == "block_merge":
         text += "\n\nI think this needs a fix before it can be merged."
+        opts = (f.get("fix") or {}).get("options") or []
+        if len(opts) == 1:
+            text += f" {opts[0]}"
+        elif opts:
+            text += " Either:\n" + "\n".join(f"- {o}" for o in opts)
+    cons = (f.get("fix") or {}).get("constraints") or []
+    if cons and f.get("action") == "block_merge":
+        text += "\n\n" + " ".join(cons)
     elif f.get("action") == "optional_improvement":
         text += "\n\nNot blocking, just something to consider."
     return text
@@ -824,6 +863,11 @@ def structured_comment(f: dict[str, Any], commit: str) -> str:
     v = f.get("verify") or {}
     if f.get("action") == "verify_before_merge" and (v.get("check") or v.get("would_change")):
         lines += ["", f"To check: {v.get('check') or '—'}" + (f" (would change the recommendation: {v['would_change']})" if v.get("would_change") else "")]
+    fx = f.get("fix") or {}
+    if f.get("state") != "resolved" and fx.get("options"):
+        lines += ["", "Fix: " + (fx["options"][0] if len(fx["options"]) == 1 else "either " + "; or ".join(fx["options"]))]
+        if fx.get("constraints"):
+            lines.append("Constraints: " + "; ".join(fx["constraints"]))
     lines += ["", f"<sub>Finding {f.get('id')} at {commit[:12]}</sub>"]
     return "\n".join(lines)
 
@@ -944,6 +988,7 @@ A finding:
   "action": "block_merge" | "verify_before_merge" | "optional_improvement",
   "conditions": ["<decisive condition, short>", ...],
   "verify": {{"check": "<what to check>", "would_change": "<which result would change the recommendation>"}}  (for verify_before_merge),
+  "fix": {{"options": ["<a concrete fix: what to change, where>", ...], "constraints": ["<what a fix must respect, e.g. a value that is silently ignored>", ...]}}  (required for block_merge; useful for the others),
   "steps": [{{"id": "s1", "text": "<one verifiable claim, one sentence>", "status": "...", "claim": "static" | "runtime_outcome" | "root_cause", "evidence": [<evidence>, ...]}}, ...]  (causal order: only the chain that establishes the finding; a possible further consequence you could not check goes in coverage.gaps, not in a step),
   "dependencies": [{{"name": "...", "kind": "internal" | "external", "relies_on": "<semantics the caller relies on>", "contract": "<where it is stated>", "version": "...", "assumption": "<behavior relied on beyond the contract>", "enforced_by": "<type / boundary validation / test>", "finding": "contract_gap" | "contract_violation" | "ok", "impact": "...", "status": "...", "evidence": [...]}}],
   "contract": {{"api": "<dependency API>", "call": "<code call at the boundary>", "combination": "<final fields/flags/order>",
@@ -952,9 +997,17 @@ A finding:
                "entries": [{{"field": "<boundary field>", "value": "<final value, or null if unknown>", "spec_term": "<specification term>", "status": "...", "evidence": [<source refs, pinned to the commit>]}}],
                "conclusion": "violation" | "allowed" | "mapping_needs_verification" | "clause_needs_confirmation", "observed_behavior": "<acceptance/rejection seen with one implementation version, if any>"}}  (only for API contract findings),
   "coverage": {{"examined": ["<entry points / configurations / revisions you examined>"], "gaps": ["<what could still change the conclusion>"]}},
-  "state": "open" | "resolved", "resolution": {{"argument": "<static argument>", "commit": "{sha}", "evidence": [<evidence at this commit>]}}  (resolved only with support at this commit; a block_merge finding only with evidence at this commit),
+  "state": "open" | "resolved", "resolution": {{"argument": "<static argument>", "commit": "{sha}", "evidence": [<evidence at this commit>], "covers": ["<ids of the earlier steps / failure modes you rechecked at this commit>"], "test": "<the test that now covers it, or empty if none>"}}  (resolved only with support at this commit; a block_merge finding only with evidence at this commit, after rechecking every failure mode of its earlier steps; keep the summary describing the problem — what fixed it goes in the resolution),
   "change_note": "<what changed since the earlier round, if anything>"}}
 {EVIDENCE_FORMAT}
+SIBLINGS. When a change looks wrong, check how the sibling implementations of the same thing do it (other backends, devices,
+subclasses, the code path it replaced): one that does it right shows the intended contract and usually the fix. Cite it as
+source evidence and say what differs.
+FIXES. A block_merge comment names the fix (the options and their constraints), not only the problem.
+ACTION. Choose it from what the steps establish, not from whether you could run the code: when the code shows a
+reachable path to undefined behaviour, memory corruption, a wrong result, or a regression from a clean error to a
+crash, that blocks merge even if shown only statically (the consequence you could not run, e.g. "likely a segfault",
+goes in coverage.gaps). Use verify_before_merge when a decisive step itself is uncertain.
 {COMMENT_STYLE if styles is None else comment_style_text(styles)}"""
 
 
@@ -974,7 +1027,10 @@ The worktree HEAD is {head or 'unknown'}."""
 
 
 def _brief_finding(f: dict[str, Any]) -> str:
-    return f"- {f['id']} [{f.get('state')}, {f.get('action')}, {f.get('status')}] {f['summary']}"
+    line = f"- {f['id']} [{f.get('state')}, {f.get('action')}, {f.get('status')}] {f['summary']}"
+    if f.get("state") != "resolved":  # the failure modes to recheck before resolving it ("covers")
+        line += "".join(f"\n    {st.get('id')}: {(st.get('text') or '')[:300]}" for st in (f.get("steps") or [])[:8])
+    return line
 
 
 def review_context(ctx: AppContext, owner: str, repo: str, number: int, head: str | None) -> str:

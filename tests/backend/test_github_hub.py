@@ -851,6 +851,14 @@ async def test_local_checkout_fetches_the_pr_and_is_the_agents_reference(running
     with h.ctx.db.read() as s:
         prompt = s.query(Job).order_by(Job.created_at.desc()).first().prompt
     assert f"checked out locally at {local}" in prompt and f"git -C {local} show refs/waw/pr/7:<path>" in prompt and "read-only" in prompt
+    # not fetched in this run of the app (e.g. after a restart): the earlier ref, or how to fetch it; never the working tree
+    from backend.app import local_repos
+
+    local_repos._sync.pop("pytorch/pytorch#7", None)
+    text = local_repos.local_repo_prompt(h.ctx, "pytorch/pytorch", 7)
+    assert f"`refs/waw/pr/7` at {pr_sha[:12]}" in text and "+refs/pull/7/head:refs/waw/pr/7" in text and "working tree is not the PR" in text
+    text = local_repos.local_repo_prompt(h.ctx, "pytorch/pytorch", 8)
+    assert "not fetched there yet" in text and "+refs/pull/8/head:refs/waw/pr/8" in text
     # with update off and local changes, nothing in the working tree moves
     (up / "gemm.cpp").write_text("old\nnewer main\nmain again\n")
     g(up, "commit", "-qam", "main again")

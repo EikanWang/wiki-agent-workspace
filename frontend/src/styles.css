@@ -2003,6 +2003,8 @@ button.ev-summary:focus-visible, .ev-step-btn:focus-visible, button.ev-map-part:
 .ev-map-part.plain { text-decoration: none; cursor: default; }
 .ev-conditions { display: flex; gap: 6px; flex-wrap: wrap; }
 .ev-condition { border: 1px dashed var(--border); border-radius: 4px; padding: 0 6px; }
+.ev-fix ul { margin: 2px 0 2px 18px; padding: 0; }
+.ev-unchecked { color: var(--warn, #b26a00); }
 .ev-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 3px; }
 .ev-step.selected .ev-step-btn { font-weight: 600; }
 .ev-step.active { background: var(--hl-active); border-radius: 3px; }

@@ -180,6 +180,11 @@ async def test_handoff_review_rounds_and_source(running_app, workspace, fake_env
     # line comments still become suggested drafts (legacy path); findings become round R1
     c = (await api.get(f"{BASE}/comments")).json()
     assert c["agent_reviews"][-1]["round"] == "R1" and c["agent_reviews"][-1]["findings"] == 7
+    # importing the same review again (several requests import at once) never adds a second round
+    run = c["agent_reviews"][-1]
+    raw = json.dumps({**review_x(repo, PR), "comments": []})
+    again, _ = github_hub._import_findings(h.ctx, "pytorch", "pytorch", 7, run, f"```waw-review\n{raw}\n```")
+    assert again["id"] == "R1" and len(evidence.rounds_of(h.ctx, "pytorch/pytorch", 7)) == 1
     assert any(x["origin"] == "agent" for x in c["drafts"])
     # every finding of the round is reported by exactly one comment: the agent's (linked), else a general comment
     by_f: dict = {}
@@ -490,3 +495,32 @@ async def test_comment_styles_are_editable(running_app, workspace, fake_env, rep
     assert "Write each comment's body this way: Blunt: one line, then a suggestion block." in prompt and "skip nitpicks" not in prompt
     got = (await api.put("/api/v1/github/comment-styles", json={"default": "", "reset": True})).json()
     assert not got["custom"] and len(got["styles"]) == 5 and not got["default"]["custom"]
+
+
+def test_fix_and_resolution_against_the_open_finding():
+    warn = evidence._Warn()
+    sha = "a" * 40
+    src = [{"kind": "source", "path": "a.cpp", "start_line": 3, "end_line": 4, "commit": sha, "supports": "x"}]
+    # a blocker names its fix (options and constraints); the comment carries it
+    raw = {"id": "F-swap", "summary": "getDeviceAllocator(kCUDA) ignores a swapped-in allocator.", "action": "block_merge", "status": "observed",
+           "steps": [{"id": "s1", "text": "The registry slot is written once.", "status": "observed", "evidence": src}],
+           "fix": {"options": ["Keep CUDACachingAllocator::get() for CUDA.", "Call SetAllocator(kCUDA, a, 1) in changeCurrentAllocator."],
+                   "constraints": ["The priority must be at least 1: 0 is ignored."]}}
+    f = evidence.validate_finding(raw, "f", warn, sha)
+    assert f["fix"]["options"][1].startswith("Call SetAllocator") and not any("concrete fix" in w for w in warn.items)
+    body = evidence.finding_comment(f)
+    assert "Either:\n- Keep" in body and "0 is ignored" in body
+    assert "Fix: either Keep" in evidence.structured_comment(f, sha) and "Constraints: The priority" in evidence.structured_comment(f, sha)
+    evidence.validate_finding({**raw, "fix": None}, "f", warn, sha)
+    assert any("block merge without a concrete fix" in w for w in warn.items)
+    # resolving it: the problem's summary stays; the earlier steps not rechecked are listed (and warned for a blocker)
+    before = {**f, "steps": [{"id": "s1", "text": "Slot written once."}, {"id": "s2", "text": "Receive side reads an empty vector."}]}
+    res = evidence.validate_finding({"id": "F-swap", "summary": "getDeviceAllocator(kCUDA) used to ignore it.", "action": "block_merge",
+                                     "state": "resolved", "resolution": {"argument": "changeCurrentAllocator now registers it.", "commit": sha,
+                                                                         "evidence": src, "covers": ["s1"], "test": ""}}, "f", warn, sha)
+    assert res["state"] == "resolved" and res["resolution"]["covers"] == ["s1"]
+    out, note = evidence.resolution_against(res, before)
+    assert out["summary"] == f["summary"] and out["resolution"]["note"] == "getDeviceAllocator(kCUDA) used to ignore it."
+    assert out["resolution"]["unchecked"] == [{"id": "s2", "text": "Receive side reads an empty vector."}] and "s2" in note
+    out, note = evidence.resolution_against({**res, "resolution": {**res["resolution"], "covers": ["S1", "s2"]}}, before)
+    assert out["resolution"]["unchecked"] == [] and note is None

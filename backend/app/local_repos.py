@@ -156,7 +156,18 @@ def local_repo_prompt(ctx: AppContext, repo: str, number: int) -> str | None:
         if s.get("merge_base"):
             text += f", and see the whole change with `git -C {path} diff {s['merge_base'][:12]} {s['ref']}`"
         text += f". The working tree shows {'the base branch' if s.get('base_updated') else 'whatever is checked out there'}."
-    return text
+        return text
+    # not fetched in this run of the app (still running, failed, or the app restarted): never let the working tree pass for the PR
+    ref = f"refs/waw/pr/{number}"
+    src = link.get("remote") or find_remote(path, repo) or f"https://github.com/{repo}.git"
+    fetch = f"`git -C {path} fetch --no-tags {src} +refs/pull/{number}/head:{ref}`"
+    code, out, _ = git(path, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], 10)
+    if code == 0 and out.strip():
+        text += (f" An earlier fetch of the PR is there as `{ref}` at {out.strip()[:12]}; if that is not the PR head commit named "
+                 f"in this prompt, fetch it again first with {fetch}. Read the PR's files with `git -C {path} show {ref}:<path>`.")
+    else:
+        text += f" The PR is not fetched there yet: fetch it first with {fetch}, then read its files with `git -C {path} show {ref}:<path>`."
+    return text + " The working tree is not the PR's code: it shows whatever is checked out there."
 
 
 # ---------------------------------------------------------------------- change summaries from the git log

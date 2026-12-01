@@ -120,7 +120,47 @@ requester present — each is marked **Decision** so it can be reviewed and reve
     disappear. This applies when the finding is Block merge in this round *or was in the earlier one* (lowering its
     action in the same round does not get around it). The prompt (`review_format`, the earlier-round note) and
     SKILL.md §8 say so, so the agent cites the fixing code or a test instead.
-* The review prompt gets the previous round's findings (id, state, action, status, summary) and is told to keep ids.
+* The review prompt gets the previous round's findings (id, state, action, status, summary; and the steps of the open
+  ones) and is told to keep ids.
+* **Decision — a resolved finding keeps describing the problem** (learned from pytorch#203765, where a resolved
+  blocker's summary was rewritten as "…used to return…"). In the round, a newly resolved finding keeps the summary
+  of its open version; the agent's new summary becomes `resolution.note`. The resolution lists the earlier steps
+  it **rechecked** (`covers`, step ids) and the **test** that now covers the fix (`test`, empty = none). The app
+  records the earlier steps it did not recheck as `resolution.unchecked` and, for a blocker, warns on the round.
+  It does not keep the blocker open for that: evidence at the commit is still the bar, and the window shows
+  "Not rechecked: …" and "No test covers the fix." next to it.
+* **Decision — one round per review.** Several requests import a finished review at once (the PR, its comments,
+  its findings). The import is serialized per PR, and a review (job id) that already has a round never gets
+  a second one (#203765 had R1 and R2 from the same review).
+
+## Fixes and siblings
+
+* **Decision — a Block merge finding names a fix**: `fix.options` (up to 4 concrete changes) and
+  `fix.constraints` (what a fix must respect, e.g. "priority 0 is silently ignored"). A blocker without one is
+  kept, with a warning. The default comment ends "I think this needs a fix before it can be merged." followed by
+  the option (or "Either:" and the list) and the constraints; the structured style and the findings window show
+  "Fix:" and "Constraints:" while the finding is open.
+* **Decision — compare with sibling implementations.** The review format and SKILL.md §8 tell the reviewer to check
+  how the other backends, devices, subclasses or the replaced code path do the same thing, and to cite one that does
+  it right as source evidence. On #203765 that is the strongest argument ("XPU's version does call SetAllocator").
+* **Local checkout, not fetched yet.** The fetch state of the PR head is kept in memory only. After a restart, or
+  while a fetch is still running, the review prompt used to say nothing about where the PR's code is, so the agent
+  could read the working tree as if it were the PR (#203765 on Nov 17 read an unrelated commit). Now it gets the
+  earlier `refs/waw/pr/<n>` if there is one (with its commit, to compare with the head), or the command to fetch it,
+  and always "the working tree is not the PR's code".
+* **Decision — the action follows what the steps establish**, not whether the agent could run the code: a reachable
+  path to undefined behaviour, memory corruption, a wrong result or a regression from a clean error to a crash blocks
+  merge even when shown statically (review format *ACTION*, SKILL.md §8).
+
+Checked against pytorch#203765 at `e7eb357` (the commit a GitHub reviewer called the swapped-allocator bug blocking),
+with the app's review prompt and the real agent (a script, since the app reviews only the current head):
+
+| | before (Nov 17) | with fix + siblings | + the action rule |
+|---|---|---|---|
+| finds the bug (registry slot vs `changeCurrentAllocator`, UB on receive) | yes | yes | yes |
+| Block merge | no ("major") | no (Verify before merge: not run on a GPU) | **yes** |
+| both fixes (keep `get()`, or `SetAllocator(kCUDA, …, 1)`) and the priority constraint | no | yes | yes |
+| compares with a sibling | — | the replaced `get()` path | the replaced `get()` path (not XPU's `SetAllocator`) |
 
 ## Handoff (Implementation → Review)
 

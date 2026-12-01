@@ -102,14 +102,21 @@ listed and marked `unverified`. Do not claim runtime results you did not obtain.
 - Read the handoff for the target commit (if any) and check how its evidence relates to the actual diff. Evidence
   from another revision is reused only with a reason why it still applies, keeping its original commit.
 - Independently propose counterexamples and prioritize the gaps that could change the merge decision (the bypass
-  path, the missing default, the other backend).
+  path, the missing default, the other backend). Compare with sibling implementations of the same thing (other
+  backends, devices, subclasses, the code path being replaced): one that does it right shows the intended contract
+  and usually the fix.
 - Recheck evidence from a different revision or with changed assumptions before raising a verification status.
 - For a PR without a handoff, establish the necessary evidence during review.
 - Give each finding a recommended action: `block_merge`, `verify_before_merge` (say what to check and which result
-  would change the recommendation) or `optional_improvement`.
+  would change the recommendation) or `optional_improvement`. A `block_merge` finding names a concrete fix: the
+  options, and the constraints a fix must respect (e.g. a value that is silently ignored). Choose the action from what
+  the steps establish, not from whether you could run it: a reachable path to undefined behaviour, a wrong result or
+  a regression from a clean error to a crash blocks merge even when shown statically.
 - Keep finding ids stable across review rounds. Mark a finding resolved only when evidence at the current revision
   or a clear static argument supports it. A Block merge finding needs evidence at the current revision (the code
-  that fixes it, or a test or run there); an argument alone leaves it open.
+  that fixes it, or a test or run there); an argument alone leaves it open. Before resolving one, recheck each failure
+  mode of its earlier steps at the current revision, say which you rechecked and whether a test now covers it. The
+  finding keeps describing the problem; what fixed it belongs in the resolution.
 - Communicate each open finding as a review comment the author can act on, one point per comment, on the diff line
   where the trigger is (a finding with no such line becomes a general comment). The reader switches among comment
   styles — default, conversational, concise, friendly, detailed, structured — so write the same point in each, as

@@ -6478,6 +6478,8 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   await expect(bypass.getByTestId("ev-action")).toHaveText("Block merge");
   await expect(bypass.getByTestId("ev-step")).toHaveCount(4);
   await expect(bypass.getByTestId("ev-conclusion")).toHaveText("Violation");
+  await expect(bypass.getByTestId("ev-fix")).toContainText("Route submit_fast through _harden");
+  await expect(bypass.getByTestId("ev-fix")).toContainText("Constraints:");
   await expect(box.locator('[data-finding="F-plugin-unknown"]').getByTestId("ev-conclusion")).toHaveText("Mapping needs verification");
   await expect(box.locator('[data-finding="F-plugin-unknown"]').getByTestId("ev-action")).toHaveText("Verify before merge");
   await expect(box.locator('[data-finding="F-order"]').getByTestId("ev-action")).toHaveText("Optional improvement");
@@ -6564,6 +6566,11 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   const fixed = box.locator('[data-finding="F-bypass-ab"]');
   await expect(fixed).toHaveAttribute("data-change", "resolved");
   await expect(fixed.getByTestId("ev-resolved")).toContainText(`Resolved at ${info.y.slice(0, 12)}`);
+  await expect(fixed.getByTestId("ev-summary")).toContainText("sends A+B without C"); // still the problem it was
+  await expect(fixed.getByTestId("ev-resolution")).toContainText("Rechecked: s1, s2, s3, s4");
+  await expect(fixed.getByTestId("ev-resolution-test")).toHaveText("No test covers the fix.");
+  await expect(fixed.getByTestId("ev-resolution-unchecked")).toHaveCount(0);
+  await expect(fixed.getByTestId("ev-fix")).toHaveCount(0);
   await expect(box.locator('[data-finding="F-device"]').first().getByTestId("ev-changed")).toContainText("was Verify before merge");
   await page.getByTestId("ev-outstanding").locator("> summary").click();
   await expect(page.getByTestId("ev-outstanding").getByTestId("ev-finding")).toHaveCount(5);
