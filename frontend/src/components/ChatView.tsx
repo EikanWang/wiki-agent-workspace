@@ -24,7 +24,7 @@ type Action = "distill" | "update";
  * own session; Individual / Flat like a document's discussions), so the chat keeps its focus; a distill / update
  * includes the side questions.
  */
-export default function ChatView({ doc, folderName, threads, sessions, liveJob, sideLive = null, onStart, onSend, onAction, onRetry, onCancel, onPermission, onReviewChanges, onArchived, onWatchJob,
+export default function ChatView({ doc, folderName, threads, sessions, liveJob, sideLive = null, onStart, onSend, onAction, onRetry, onCancel, onPermission, onReviewChanges, onArchived, onWatchJob, starred, onUpdate,
   onSideAsk, onSideReply, onWatchSideJob, workspaceId, trend, local, radar }: {
   doc: OpenDocument;
   folderName: string;
@@ -41,6 +41,9 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   onPermission: (jobId: string, requestId: string, decision: string) => Promise<void>;
   onReviewChanges: () => void;
   onArchived: () => void;
+  /** a folder chat: rename it (its title) or star it (listed apart, first) */
+  starred?: boolean;
+  onUpdate?: (change: { title?: string; starred?: boolean }) => Promise<void>;
   /** follow a running turn (e.g. one started elsewhere: a change summary, or after a reload) */
   onWatchJob?: (jobId: string) => void;
   /** a side question about `quote` (a part of the answer `messageId` of the chat `mainId`): its thread's id */
@@ -166,6 +169,12 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
         {!control && <SkillsChip workspace={workspaceId ?? getWorkspace()} docId={doc.document_id} />}
         {!control && !offWiki && <button className="btn small" onClick={onReviewChanges} title="Review the folder's uncommitted changes (what a distill / update wrote)" data-testid="chat-review-changes">Review changes</button>}
         {!control && <button className="btn small" onClick={() => setRefs("chat")} title="Extra folders on the server the agent reads for this chat" data-testid="chat-refs">Reference folders</button>}
+        {onUpdate && <>
+          <button className={`icon-btn session-star ${starred ? "on" : ""}`} aria-pressed={!!starred} disabled={busy} data-testid="chat-star"
+            title={starred ? "Unstar: back among the other chats" : "Star: list it apart, first"} onClick={() => void run(() => onUpdate({ starred: !starred }))}>{starred ? "★" : "☆"}</button>
+          <button className="icon-btn" disabled={busy} title="Rename this chat" aria-label="Rename this chat" data-testid="chat-rename"
+            onClick={() => { const t = window.prompt("Rename this chat:", title); if (t && t.trim() && t.trim() !== title) void run(() => onUpdate({ title: t.trim() })); }}>✎</button>
+        </>}
         <button className="btn small" onClick={archive} disabled={busy} data-testid="chat-archive">Archive</button>
       </header>
       {refs === "chat" && (

@@ -171,6 +171,7 @@ def list_chats(ctx: AppContext = Depends(require_auth)):
     docs = ctx.documents
     assert docs is not None
     out: list[dict[str, Any]] = []
+    starred = _starred_chats(ctx, docs.workspace_id)
     with docs.db.read() as s:
         rows = s.query(Document).filter(Document.workspace_id == docs.workspace_id, Document.path.like(f"{CHAT_PREFIX}%"),
                                         Document.hidden.is_(False)).all()
@@ -188,7 +189,7 @@ def list_chats(ctx: AppContext = Depends(require_auth)):
             last = max(times) if times else None
             out.append({"path": d.path, "document_id": d.id, "title": chat_title(p.read_text(encoding="utf-8")), "messages": n,
                         "updated_at": last.isoformat() if last else None, "about": chat_about(ctx, docs.workspace_id, d.path),
-                        "scope": chat_scope(ctx, docs.workspace_id, d.path),
+                        "scope": chat_scope(ctx, docs.workspace_id, d.path), "starred": d.path in starred,
                         "sources": control_settings(ctx, docs.workspace_id, d.path).get("sources", [])})
     out.sort(key=lambda x: x["updated_at"] or "", reverse=True)
     return {"chats": out}
@@ -203,6 +204,54 @@ async def chat_context(path: str = Query(..., max_length=4096), ctx: AppContext 
     if not is_chat_path(norm) or chat_scope(ctx, ctx.workspace_id, norm) != "control_center":
         raise bad_request("Application context is only available to Control Center chats", "INVALID_SCOPE")
     return await snapshot(ctx, norm)
+
+
+def _starred_key(workspace_id: str) -> str:
+    return f"chat_starred:{workspace_id}"
+
+
+def _starred_chats(ctx: AppContext, workspace_id: str) -> set[str]:
+    from .kv import kv_get
+
+    v = kv_get(ctx, _starred_key(workspace_id), [])
+    return {x for x in v if isinstance(x, str)} if isinstance(v, list) else set()
+
+
+class ChatUpdateIn(BaseModel):
+    path: str = Field(..., max_length=4096)
+    title: str | None = Field(None, max_length=200)
+    starred: bool | None = None
+
+
+@router.patch("/chats")
+def update_chat(body: ChatUpdateIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Rename a chat (its title, the first line of its stub) and/or star it: starred chats are listed apart, first."""
+    from .kv import kv_put
+    from .models import Document
+
+    docs = ctx.documents
+    assert docs is not None
+    norm = docs.normalize_rel(body.path)
+    if not is_chat_path(norm):
+        raise bad_request("not a chat", "INVALID_PATH")
+    with docs.db.read() as s:
+        if s.query(Document).filter_by(workspace_id=docs.workspace_id, path=norm).one_or_none() is None:
+            raise not_found("chat not found", "FILE_NOT_FOUND")
+    if not can_read_chat(ctx, docs.workspace_id, norm):
+        raise ApiError(403, "CHAT_SCOPE_FORBIDDEN", "This Control Center conversation belongs to a different login")
+    p = chat_snapshot_path(docs.snapshots_dir, docs.workspace_id, norm)
+    if p is None or not p.is_file():
+        raise not_found("chat not found", "FILE_NOT_FOUND")
+    title = " ".join((body.title or "").split())
+    if body.title is not None:
+        if not title:
+            raise bad_request("a chat needs a title", "INVALID_TITLE")
+        rest = p.read_text(encoding="utf-8").split("\n", 1)
+        p.write_text(f"# {title}\n" + (rest[1] if len(rest) > 1 else ""), encoding="utf-8")
+    if body.starred is not None:
+        keys = [k for k in _starred_chats(ctx, docs.workspace_id) if k != norm]
+        kv_put(ctx, _starred_key(docs.workspace_id), sorted(keys + ([norm] if body.starred else [])))
+    return {"path": norm, "title": chat_title(p.read_text(encoding="utf-8")), "starred": norm in _starred_chats(ctx, docs.workspace_id)}
 
 
 @router.delete("/chats")

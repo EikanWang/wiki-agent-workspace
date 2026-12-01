@@ -1,6 +1,6 @@
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { useCallback, useEffect, useState } from "react";
-import { AgentSession, ApiError, OpenDocument, Thread, WorkspaceInfo, getIn, newIdempotencyKey, post } from "../api";
+import { AgentSession, ApiError, OpenDocument, Thread, WorkspaceInfo, getIn, newIdempotencyKey, patch, post } from "../api";
 import { wholeDocument } from "../textmodel";
 import ChatView from "./ChatView";
 import { useJobStream } from "./DiscussionPanel";
@@ -8,7 +8,7 @@ import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 
-interface ChatItem { path: string; title: string; messages: number; updated_at: string | null; about?: { path: string; kind: string } | null; scope?: "wiki" | "control_center" }
+interface ChatItem { path: string; title: string; messages: number; updated_at: string | null; about?: { path: string; kind: string } | null; scope?: "wiki" | "control_center"; starred?: boolean }
 /** path null: a new chat (nothing sent yet); about: a sub-folder or file of the project the new chat is about */
 export interface ChatTarget { ws: string; path: string | null; about?: string | null }
 
@@ -58,6 +58,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects.map((w) => w.id).join(",")]);
 
+  const [docVersion, setDocVersion] = useState(0);
   const loadThreads = useCallback(async (d: OpenDocument, id: string) => {
     const r = await getIn<{ threads: Thread[] }>(id, `/documents/${d.document_id}/threads`);
     setThreads(r.threads);
@@ -68,6 +69,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
     setErr(null);
     if (!ws || !target?.path) return;
     let alive = true;
+    void docVersion; // (a rename reloads the chat)
     getIn<OpenDocument>(ws, `/documents/open?path=${encodeURIComponent(target.path)}`)
       .then(async (d) => {
         if (!alive) return;
@@ -76,7 +78,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
       })
       .catch((e) => alive && setErr((e as ApiError).message));
     return () => { alive = false; };
-  }, [ws, target?.path, loadThreads]);
+  }, [ws, target?.path, loadThreads, docVersion]);
 
   const live = useJobStream(jobId, () => {
     if (doc && ws) {
@@ -137,7 +139,15 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
         <label className="small">Chat{" "}
           <select value={target?.path ?? ""} onChange={(e) => ws && onTarget({ ws, path: e.target.value || null })} data-testid="chat-history">
             <option value="">＋ New chat</option>
-            {(ws ? lists[ws] ?? [] : []).map((c) => <option key={c.path} value={c.path}>{c.scope === "control_center" ? "[Control Center] " : ""}{c.about ? `[${c.about.path}] ` : ""}{c.title} ({c.messages})</option>)}
+            {(() => {
+              const all = ws ? lists[ws] ?? [] : [];
+              const opt = (c: ChatItem) => <option key={c.path} value={c.path}>{c.scope === "control_center" ? "[Control Center] " : ""}{c.about ? `[${c.about.path}] ` : ""}{c.title} ({c.messages})</option>;
+              const starred = all.filter((c) => c.starred);
+              return starred.length ? <>
+                <optgroup label="★ Starred">{starred.map(opt)}</optgroup>
+                <optgroup label="Other chats">{all.filter((c) => !c.starred).map(opt)}</optgroup>
+              </> : all.map(opt);
+            })()}
           </select>
         </label>
         {target?.path && <button className="btn small" onClick={() => ws && onTarget({ ws, path: null })} data-testid="chats-new">＋ New chat</button>}
@@ -205,6 +215,12 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
               void loadList(ws);
             }}
             onWatchJob={(j) => setJobId(j)}
+            starred={!!(lists[ws] ?? []).find((c) => c.path === doc.path)?.starred}
+            onUpdate={async (change) => {
+              await patch("/chats", { path: doc.path, ...change }, { workspace: ws });
+              await loadList(ws);
+              if (change.title !== undefined) setDocVersion((v) => v + 1);
+            }}
             sideLive={sideLive}
             onSideAsk={async (mainId, messageId, quote, question, images) => {
               const r = await post<{ job_id: string; thread_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, quote, question,

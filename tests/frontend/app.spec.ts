@@ -3320,6 +3320,19 @@ test("folder chat: talk with a project directly on the Chats page, then distill 
     await expect(page.getByTestId("chat-view")).toBeVisible();
     await page.reload();
     await expect(page.getByTestId("chat-view")).toBeVisible({ timeout: 15000 });
+    // rename it and star it: the Chat menu lists starred chats apart, first
+    page.once("dialog", (d) => void d.accept("Graph capture notes"));
+    await page.getByTestId("chat-rename").click();
+    await expect(page.getByTestId("chat-title")).toHaveText("Graph capture notes");
+    await expect(page.getByTestId("chat-history").locator("optgroup")).toHaveCount(0);
+    await page.getByTestId("chat-star").click();
+    await expect(page.getByTestId("chat-star")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("chat-history").locator('optgroup[label="★ Starred"] option')).toHaveText(["Graph capture notes (6)"]);
+    await page.reload();
+    await expect(page.getByTestId("chat-star")).toHaveAttribute("aria-pressed", "true", { timeout: 15000 });
+    await expect(page.getByTestId("chat-title")).toHaveText("Graph capture notes");
+    await page.getByTestId("chat-star").click();
+    await expect(page.getByTestId("chat-history").locator("optgroup")).toHaveCount(0);
     await page.getByTestId("chat-archive").click();
     await page.getByTestId("confirm-ok").click();
     await expect(page.getByTestId("chat-new-page")).toBeVisible();
@@ -5042,8 +5055,11 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await page.getByTestId("selection-question").fill("monitor question");
   await page.getByTestId("selection-send").click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("monitor question", { timeout: 20000 });
-  await selectText(page, "forms a graph"); // a second session (starred below)
-  await page.getByTestId("ask-current-selection").click();
+  await expect(async () => { // a second session (starred below); the page settles after the answer first
+    await selectText(page, "forms a graph");
+    await page.getByTestId("ask-current-selection").click({ timeout: 3000 });
+    await expect(page.getByTestId("selection-session")).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 30000 });
   await page.getByTestId("selection-session").selectOption("new");
   await page.getByTestId("selection-question").fill("starred question");
   await page.getByTestId("selection-send").click();

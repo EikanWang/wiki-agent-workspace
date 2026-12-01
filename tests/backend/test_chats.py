@@ -315,3 +315,32 @@ async def test_side_questions_about_a_part_of_an_answer_have_their_own_session_a
     doc = (await api.get("/api/v1/documents/open?path=docs/guide.md")).json()
     r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**side_body, "version_sha256": doc["sha256"]})
     assert r.json()["error"]["code"] == "INVALID_SIDE_QUESTION"
+
+
+async def test_rename_and_star_chats(running_app, workspace):
+    h = await running_app()
+    api = h.api
+    c, d = await start_chat(api, "Capture questions")
+    other, _ = await start_chat(api, "Second")
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"], "question": "q1"})
+    await api.wait_job(r.json()["job_id"])
+    thread = r.json()["thread_id"]
+    # rename: its title (the stub's first line); star: listed as starred; one at a time, or both
+    r = (await api.patch("/api/v1/chats", json={"path": c["path"], "title": "  Dynamo   graphs ", "starred": True})).json()
+    assert r == {"path": c["path"], "title": "Dynamo graphs", "starred": True}
+    chats = {x["path"]: x for x in (await api.get("/api/v1/chats")).json()["chats"]}
+    assert chats[c["path"]]["title"] == "Dynamo graphs" and chats[c["path"]]["starred"] is True and chats[other["path"]]["starred"] is False
+    d2 = (await api.get(f"/api/v1/documents/open?path={c['path']}")).json()
+    assert d2["text"].startswith("# Dynamo graphs\n") and "open conversation" in d2["text"]
+    assert (await api.patch("/api/v1/chats", json={"path": c["path"], "starred": False})).json()["title"] == "Dynamo graphs"
+    assert (await api.get("/api/v1/chats")).json()["chats"][0]["starred"] is False
+    # the conversation goes on after a rename: the same thread, and a new one on the renamed text
+    r = await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "q2"})
+    assert r.status_code == 201, r.text
+    assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "completed"
+    r = await api.post(f"/api/v1/documents/{d2['document_id']}/threads", json={"whole_document": True, "version_sha256": d2["sha256"], "question": "q3"})
+    assert r.status_code == 201, r.text
+    # an empty title, a non-chat path, an unknown chat
+    assert (await api.patch("/api/v1/chats", json={"path": c["path"], "title": "  "})).json()["error"]["code"] == "INVALID_TITLE"
+    assert (await api.patch("/api/v1/chats", json={"path": "docs/guide.md", "starred": True})).json()["error"]["code"] == "INVALID_PATH"
+    assert (await api.patch("/api/v1/chats", json={"path": ".waw-chat/nope-000000.md", "starred": True})).status_code == 404
