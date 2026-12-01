@@ -9,7 +9,9 @@ let seq = 0;
 
 function load() {
   mermaidMod ??= import("mermaid").then((m) => {
-    m.default.initialize({ startOnLoad: false, securityLevel: "strict", theme: "default", flowchart: { htmlLabels: false } });
+    // Global htmlLabels (flowchart.htmlLabels is deprecated and only partly honoured in Mermaid 11): HTML labels are
+    // <foreignObject>s sized in the page, which clip their text once the SVG is shown as an <img>.
+    m.default.initialize({ startOnLoad: false, securityLevel: "strict", theme: "default", htmlLabels: false });
     return m.default;
   });
   return mermaidMod;

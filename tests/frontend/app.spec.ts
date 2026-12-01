@@ -4500,7 +4500,10 @@ test("Agent answers show images: linked PNG / SVG files, Markdown images and ```
   // (a line break in a label is HTML in the SVG: the picture must still load)
   await expect.poll(() => mer.locator("img").evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth > 0)).toBe(true);
   await expect(mer.locator("details summary")).toHaveText("Diagram source");
-  expect(decodeURIComponent((await mer.locator("img").getAttribute("src"))!)).toContain("Alice");
+  const merSvg = decodeURIComponent((await mer.locator("img").getAttribute("src"))!);
+  expect(merSvg).toContain("Alice");
+  // labels are SVG text: an HTML label (<foreignObject>) is sized in the page and clipped inside the <img>
+  expect(merSvg).not.toContain("<foreignObject");
   await mer.locator("img").click();
   await expect(page.getByTestId("svg-lightbox")).toBeVisible();
   await page.keyboard.press("Escape");
