@@ -944,7 +944,7 @@ A finding:
   "action": "block_merge" | "verify_before_merge" | "optional_improvement",
   "conditions": ["<decisive condition, short>", ...],
   "verify": {{"check": "<what to check>", "would_change": "<which result would change the recommendation>"}}  (for verify_before_merge),
-  "steps": [{{"id": "s1", "text": "<one verifiable claim, one sentence>", "status": "...", "claim": "static" | "runtime_outcome" | "root_cause", "evidence": [<evidence>, ...]}}, ...]  (causal order),
+  "steps": [{{"id": "s1", "text": "<one verifiable claim, one sentence>", "status": "...", "claim": "static" | "runtime_outcome" | "root_cause", "evidence": [<evidence>, ...]}}, ...]  (causal order: only the chain that establishes the finding; a possible further consequence you could not check goes in coverage.gaps, not in a step),
   "dependencies": [{{"name": "...", "kind": "internal" | "external", "relies_on": "<semantics the caller relies on>", "contract": "<where it is stated>", "version": "...", "assumption": "<behavior relied on beyond the contract>", "enforced_by": "<type / boundary validation / test>", "finding": "contract_gap" | "contract_violation" | "ok", "impact": "...", "status": "...", "evidence": [...]}}],
   "contract": {{"api": "<dependency API>", "call": "<code call at the boundary>", "combination": "<final fields/flags/order>",
                "spec": {{"name": "...", "version": "...", "clause": "...", "url": "...", "prohibits": true|false, "ref": <spec evidence>}},

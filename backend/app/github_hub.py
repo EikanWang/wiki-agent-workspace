@@ -2375,7 +2375,7 @@ def register_agent_review(ctx: AppContext, doc_path: str, job_id: str, thread_id
     parts = doc_path.split("/")
     owner, repo, number = parts[1], parts[2], int(parts[3].removesuffix(".md"))
     key = _review_key(owner, repo, number)
-    runs = kv_get(ctx, key, [])
+    runs = kv_get(ctx, key, []) or []
     runs.append({"job_id": job_id, "thread_id": thread_id, "message_id": message_id, "state": "running", "added": 0, "problem": None,
                  "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "lessons": lessons or [],
                  "target_commit": target_commit, "round": None, "findings": 0})
@@ -2469,7 +2469,7 @@ def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) ->
     from .models import Message
 
     key = _review_key(owner, repo, number)
-    runs = kv_get(ctx, key, [])
+    runs = kv_get(ctx, key, []) or []
     changed = False
     for r in runs:
         if r["state"] != "running":

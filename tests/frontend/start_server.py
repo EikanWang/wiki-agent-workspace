@@ -506,6 +506,46 @@ def add_fake_review_queue(app) -> None:
         _gh._pr_cache.clear()
         return _J({**info, "head": state["heads"][102]})
 
+    async def evidence_scenario(request):
+        """The in-app real-agent run (tests/acceptance/in_app.spec.ts): PR #102 is the acceptance repository at a head,
+        with nothing reviewed yet. ?fresh=1 forgets rounds, handoffs, comments and agent reviews of #102 (head X);
+        &handoff=scripted stores the handoff that leaves the bypass unverified (no proof); ?head=y moves the PR to Y.
+        `checkout` is a clone to connect as the local checkout: its origin is github.com/pytorch/pytorch, served from the
+        acceptance repository, which offers only what GitHub would (main and refs/pull/102/head), so the agent cannot
+        see Y while it reviews X."""
+        from backend.app import evidence as ev
+        from backend.app import github_hub as _gh
+        from backend.app.models import GithubPrDraft, KvSetting
+
+        sys.path.insert(0, str(ROOT / "tests" / "acceptance"))
+        from evidence_repo import make_repo
+        from scripted import handoff_x
+
+        q = request.query_params
+        if state["evidence"] is None:
+            state["evidence"] = make_repo(Path(os.environ["FAKE_AGENT_STATE"]).parent / "evidence-repo")
+        info = state["evidence"]
+        origin, checkout = info["path"], str(Path(info["path"]).parent / "checkout")
+        git = lambda *a, cwd=origin: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+        if not Path(checkout).exists():
+            git("clone", "-q", "--single-branch", "-b", "main", origin, checkout)
+            git("remote", "set-url", "origin", "https://github.com/pytorch/pytorch.git", cwd=checkout)
+            git("config", f"url.{origin}.insteadOf", "https://github.com/pytorch/pytorch.git", cwd=checkout)
+        head = info["y"] if q.get("head") == "y" else info["x"]
+        if q.get("fresh") == "1":
+            with ctx.db.write() as s:  # gone, as on a server that never saw them
+                s.query(KvSetting).filter(KvSetting.key.in_(["evidence_rounds:pytorch/pytorch#102", "evidence_handoffs:pytorch/pytorch",
+                                                             _gh._review_key("pytorch", "pytorch", 102)])).delete()
+                s.query(GithubPrDraft).filter_by(repo="pytorch/pytorch", number=102).delete()
+            if q.get("handoff") == "scripted":
+                h, w = ev.validate_handoff(handoff_x(info, "pytorch/pytorch#102"), pr="pytorch/pytorch#102")
+                ev.store_handoff(ctx, "pytorch/pytorch", info["x"], h, w, source="scripted (bypass unverified)", pr_number=102)
+        git("update-ref", "refs/pull/102/head", head)
+        state["heads"][102] = head
+        _gh._pr_cache.clear()
+        return _J({**info, "head": head, "checkout": checkout})
+
+    app.router.routes.insert(0, _R("/fake-github/evidence-scenario", evidence_scenario))
     app.router.routes.insert(0, _R("/fake-github/evidence-seed", evidence_seed))
     def pr_files(o, r, n):
         info = state["evidence"]
@@ -545,6 +585,8 @@ def main() -> None:
     ws = tmp / "wiki"
     make_workspace(ws)
     settings = make_settings(tmp, ws)
+    if os.environ.get("WAW_REAL_AGENT"):  # the in-app real-agent run: the real opencode (its configured model), not the fake
+        settings.providers["opencode"].bin = shutil.which("opencode") or str(Path.home() / ".opencode" / "bin" / "opencode")
     settings.port = int(os.environ.get("WAW_E2E_PORT", "8799"))
     # Repo Insights: some history in the folder (as copied from the earlier jobs)
     ins = settings.state_dir / "insights"

@@ -432,7 +432,9 @@ function AnchorBadge({ state }: { state: string }) {
 export function MessageView({ m, session, live, onRetry, onCancel, onPermission, sessions }: { m: Message; session: AgentSession | undefined; live: LiveJob | null; onRetry: (sid: string | null) => Promise<void>; onCancel: (jobId: string) => Promise<void>; onPermission: (jobId: string, requestId: string, decision: string) => Promise<void>; sessions: AgentSession[] }) {
   const [retrySession, setRetrySession] = useState<string>("__same__");
   const status = live ? live.status : m.status;
-  const content = hideReviewBlock(stripAnsi(live && live.text ? live.text : m.content));
+  // once the turn is stored, its text wins: the app may add notes after the stream ends (e.g. "Handoff recorded")
+  const stored = m.status === "completed" && (m.content ?? "").length >= (live?.text.length ?? 0);
+  const content = hideReviewBlock(stripAnsi(live && live.text && !stored ? live.text : m.content));
   const isAgent = m.role === "agent";
   const failed = status === "failed" || status === "cancelled" || status === "interrupted";
   return (

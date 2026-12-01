@@ -13,6 +13,7 @@ frontend/dist/
 frontend/test-results/
 frontend/playwright-report/
 tests/frontend/node_modules
+tests/acceptance/node_modules
 
 # Local configuration and secrets (the real config lives in ~/.config/wiki-agent-workspace/)
 config.toml

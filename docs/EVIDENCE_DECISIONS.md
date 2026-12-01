@@ -226,12 +226,48 @@ The prompts, answers and rounds are in the output folder (`*.prompt.md`, `*.answ
 `results.json`). Not run: the agents through the running app against a real GitHub PR. That would need a real
 repository and PR; the app path is covered by the scripted agents.
 
+## In-app real-agent run (2026-12-01)
+
+Decided: the real-agent acceptance run goes **through the app** (browser → server → the installed `opencode`, its
+default model), not a script beside it, and the reviewer's independence is checked with **controlled handoffs**
+(option c). `tests/acceptance/in_app.spec.ts` with `frontend/playwright.in-app.config.ts` (port 8813; the e2e server
+with `WAW_REAL_AGENT=1`, which swaps the fake opencode for the real one). `/fake-github/evidence-scenario` makes PR
+pytorch/pytorch#102 the acceptance repository: `fresh=1` forgets its rounds, handoffs, agent reviews and comments,
+`handoff=scripted` stores a handoff that leaves the bypass unverified (no proof), `head=y` moves the PR to Y. The
+test connects a clone as the local checkout whose origin (github.com/pytorch/pytorch, via `insteadOf`) offers only
+`main` and `refs/pull/102/head`, so the agent cannot see Y while it reviews X. Every review is an Agent review from
+the PR tab in a **new** agent session; the handoff is written with *Write handoff* in PR Development.
+
+| Scenario | Agent | Result |
+|---|---|---|
+| 1. Handoff leaving the bypass unverified → review at X | ~1.3 min | bypass found with **its own** source evidence (`lib/helpers.py` at X, not reused from the handoff), §3.3 cited, Observed, *Violation*, **Block merge**; a step opens the cited lines at X; Details on its comment opens the finding |
+| 2. No handoff → review at X | ~1.2 min | the same, independently |
+| 3. Real Implementation Agent's handoff, then review at X | ~1.3 + 1.3 min | the handoff is recorded for X (source `dev:…`); the agent **proved** the violation (ran `submit_fast`: flags 3) instead of leaving it unverified; the review gets it and reports the same Block merge violation |
+| 4. PR moved to Y → review | ~1.3 min | same finding id, **resolved at Y** (`ev-resolved`) |
+
+Fixed on the way:
+* A cleared agent-review record (`null` in kv) crashed starting a review: `register_agent_review` and its sibling
+  now treat it as empty.
+* PR Development hid the *Handoff recorded* note: a finished message kept showing the streamed text, not the stored
+  one (to which the app adds the note). A completed message now shows its stored text (`MessageView`).
+* One review put an unchecked consequence ("a real server may misbehave") as a causal step, so the app correctly
+  lowered the finding to unverified (weakest step). The review format now says steps are only the chain that
+  establishes the finding; unchecked consequences go in `coverage.gaps`. The next run reported it Observed.
+* A run failed once on the provider ("Authentication failed"), a transient outside the app.
+
+Run: `ln -s ../../frontend/node_modules tests/acceptance/node_modules` (once), then
+`cd frontend; npm run build; npx playwright test -c playwright.in-app.config.ts`. Results, answers and screenshots go
+to `/tmp/opencode/in-app-run/`. It creates real opencode sessions (titles `Wiki: .waw-github/...`, `Dev: ...`) in the
+test's temporary wiki directories; delete them afterwards.
+
 ## Open questions
 
-1. **kv vs a table** for rounds and handoffs (fine at ≤ 20 rounds per PR; not queryable across PRs).
-2. **Commit scope of the source endpoint**: any commit of the repository is readable by the owner. Restrict to
-   commits reachable from the PR's history? (Would break specs/base references and force-pushed old rounds.)
-3. **Resolution by argument alone** (≥ 20 characters at the round's commit) — accept, or always require evidence?
+1. ~~**kv vs a table** for rounds and handoffs~~ — **decided: kv** (fine at ≤ 20 rounds per PR; not queryable
+   across PRs).
+2. ~~**Commit scope of the source endpoint**~~ — **decided: any commit of the repository** (specs, the base and
+   force-pushed old rounds must open), as built.
+3. ~~**Resolution by argument alone**~~ — **decided: the middle ground** (a Block merge finding needs evidence; see
+   *resolved needs support*).
 4. **Handoff for commits made outside the app** (pushed from a terminal): not bound automatically; the pending
    handoff stays until the next app commit or the next handoff replaces it.
 5. **Severity vs action**: line-comment suggestions keep *blocker/major/minor/nit*; findings use the three

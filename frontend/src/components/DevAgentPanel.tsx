@@ -87,6 +87,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   }, [dev.id, dev.wiki_workspace_id]);
   const live: LiveJob | null = useJobStream(jobId, () => {
     void onReload();
+    window.setTimeout(() => void onReload(), 4000); // the handoff note is added just after the turn completes
     onTurnFinished();
   });
   const pending = threads.flatMap((t) => t.messages).find((m) => m.role === "agent" && m.job_id && ["queued", "running", "waiting_provider_permission", "waiting_for_session"].includes(m.status));
