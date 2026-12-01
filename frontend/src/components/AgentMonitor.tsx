@@ -13,11 +13,11 @@ import { COMPOSER_HINT, composerKeyDown } from "./keys";
 
 export type Provider = "opencode" | "codex" | "claude";
 export interface Watch { provider: Provider; id: string; label?: string; machine?: string }
-interface Found { provider: Provider; id: string; machine?: string | null; title: string | null; directory: string | null; folder: string; folder_name: string; updated_at: string | null; watched: boolean; auto: boolean; excluded: boolean; label?: string | null }
+interface Found { provider: Provider; id: string; machine?: string | null; title: string | null; directory: string | null; folder: string; folder_name: string; updated_at: string | null; watched: boolean; auto: boolean; excluded: boolean; label?: string | null; starred?: boolean }
 interface AutoCfg { folders: string[] | null; days: number; exclude: string[] }
 interface Status { state: "working" | "needs_input" | "error" | "stalled" | "idle" | "missing"; level: "alarm" | "error" | "warning" | "busy" | "ok"; reason: string; last_text: string; updated_at: string | null; messages: number }
 export interface MonItem {
-  provider: Provider; id: string; machine?: string | null; label: string | null; title: string | null; directory: string | null; folder: string | null; folder_name: string | null;
+  provider: Provider; id: string; machine?: string | null; label: string | null; starred?: boolean; title: string | null; directory: string | null; folder: string | null; folder_name: string | null;
   model: string | null; found: boolean; status: Status; app_job: { job_id: string; status: string } | null;
   send: { state: string; started_at: string; rc: number | null; busy_warning: boolean } | null;
 }
@@ -29,6 +29,28 @@ const keyOf = (x: { provider: string; id: string; machine?: string | null }) => 
 const watchOf = (x: { provider: Provider; id: string; machine?: string | null }): Watch => ({ provider: x.provider, id: x.id, ...(x.machine ? { machine: x.machine } : {}) });
 /** The `?machine=` of a session's routes. */
 const onMachine = (x: { machine?: string | null }, sep = "?") => (x.machine ? `${sep}machine=${encodeURIComponent(x.machine)}` : "");
+
+// starred sessions are listed apart from the casual ones (their own group, first), on the page and in the sidebar
+const STARRED = "\u0000starred";
+const STAR_EVENT = "waw-session-star";
+async function setStar(x: { provider: Provider; id: string; machine?: string | null }, on: boolean): Promise<void> {
+  await put(`/monitor/session/${x.provider}/${encodeURIComponent(x.id)}/star${onMachine(x)}`, { starred: on });
+  window.dispatchEvent(new CustomEvent(STAR_EVENT, { detail: { key: keyOf(x), on } }));
+}
+function useStarEvents(apply: (key: string, on: boolean) => void) {
+  useEffect(() => {
+    const h = (e: Event) => { const d = (e as CustomEvent<{ key: string; on: boolean }>).detail; apply(d.key, d.on); };
+    window.addEventListener(STAR_EVENT, h);
+    return () => window.removeEventListener(STAR_EVENT, h);
+  }, [apply]);
+}
+function StarButton({ on, onToggle, testId }: { on: boolean; onToggle: () => void; testId: string }) {
+  return (
+    <button className={`icon-btn small session-star ${on ? "on" : ""}`} aria-pressed={on} data-testid={testId}
+      title={on ? "Unstar: back among the other sessions" : "Star: list it apart, first (also first in the session pickers)"}
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggle(); }}>{on ? "★" : "☆"}</button>
+  );
+}
 interface RemoteError { machine: string; error: string }
 const ago = (iso: string | null) => {
   if (!iso) return "";
@@ -220,12 +242,18 @@ export function AgentsPanel({ workspaces, watched, onWatched, onAutoChanged }: {
   const q = filter.trim().toLowerCase();
   const byFolder = useMemo(() => {
     const m = new Map<string, Found[]>();
+    const starred = (found ?? []).filter((s) => s.starred);
+    if (starred.length) m.set(STARRED, []);
     for (const s of found ?? []) {
-      if (q && !`${s.title ?? ""} ${s.id} ${s.provider} ${s.directory ?? ""}`.toLowerCase().includes(q)) continue;
-      m.set(s.folder, [...(m.get(s.folder) ?? []), s]);
+      if (q && !`${s.label ?? ""} ${s.title ?? ""} ${s.id} ${s.provider} ${s.directory ?? ""}`.toLowerCase().includes(q)) continue;
+      const k = s.starred ? STARRED : s.folder;
+      m.set(k, [...(m.get(k) ?? []), s]);
     }
+    if (m.get(STARRED)?.length === 0) m.delete(STARRED);
     return m;
   }, [found, q]);
+  const applyStar = useCallback((key: string, on: boolean) => setFound((f) => f && f.map((y) => (keyOf(y) === key ? { ...y, starred: on } : y))), []);
+  useStarEvents(applyStar);
   return (
     <div className="agents-panel" data-testid="agents-panel">
       <div className="local-head"><b>Agents</b><span className="spacer" />
@@ -285,18 +313,19 @@ export function AgentsPanel({ workspaces, watched, onWatched, onAutoChanged }: {
         {busy && !found && <div className="muted small">Looking for sessions…</div>}
         {found && byFolder.size === 0 && <div className="muted small">No OpenCode, Codex or Claude Code sessions in these folders.</div>}
         {[...byFolder.entries()].map(([folder, list]) => (
-          <div key={folder} className="agents-group">
-            <label className="agents-check small agents-group-head" title={`${folder}\nSelect all: monitor every session of this folder`}>
+          <div key={folder} className={`agents-group ${folder === STARRED ? "agents-starred" : ""}`} data-testid={folder === STARRED ? "mon-found-starred" : undefined}>
+            <label className="agents-check small agents-group-head" title={folder === STARRED ? "Your starred sessions" : `${folder}\nSelect all: monitor every session of this folder`}>
               <input type="checkbox" checked={list.every(monitored)} ref={(el) => { if (el) el.indeterminate = !list.every(monitored) && list.some(monitored); }}
                 onChange={(e) => setAllOf(list, e.target.checked)} data-testid="mon-found-folder" />
-              <b>{list[0].folder_name}</b> <span className="muted">({list.length})</span>
+              <b>{folder === STARRED ? "★ Starred" : list[0].folder_name}</b> <span className="muted">({list.length})</span>
             </label>
             {(more[folder] ? list : list.slice(0, 30)).map((s) => (
               <label key={keyOf(s)} className="agents-check small agents-session" title={`${s.directory ?? ""}\n${s.id}`}>
                 <input type="checkbox" checked={monitored(s)} onChange={() => toggle(s)} data-testid="mon-found" data-key={keyOf(s)} data-auto={s.auto ? "1" : "0"} />
                 <span className={`mon-prov ${s.provider}`}>{s.provider === "opencode" ? "OC" : s.provider === "codex" ? "CX" : "CL"}</span>
+                <StarButton on={!!s.starred} testId="mon-found-star" onToggle={() => void setStar(s, !s.starred).catch((e: ApiError) => setErr(e.message))} />
                 <span className="agents-session-name">{s.label || s.title || s.id}</span>
-                <span className="muted">{ago(s.updated_at)}</span>
+                <span className="muted">{folder === STARRED ? `${s.folder_name} · ` : ""}{ago(s.updated_at)}</span>
               </label>
             ))}
             {list.length > 30 && !more[folder] && <button className="link-btn small" onClick={() => setMore({ ...more, [folder]: true })}>{list.length - 30} more…</button>}
@@ -377,6 +406,7 @@ export default function AgentMonitor({ watched, onWatched, visible, onAlarms, au
     try {
       const r = await put<{ native: boolean }>(`/monitor/session/${i.provider}/${encodeURIComponent(i.id)}/label${onMachine(i)}`, { label: name });
       if (own && name.trim() && !r.native) setErr("OpenCode could not rename it (v1, or its server is not running): the new name is shown only here.");
+      window.dispatchEvent(new Event("waw-session-renamed"));
       await refresh();
     } catch (e) {
       setErr((e as ApiError).message);
@@ -406,9 +436,12 @@ export default function AgentMonitor({ watched, onWatched, visible, onAlarms, au
   const sorted = (items ?? []).slice().sort((a, b) => LEVEL_ORDER[a.status.level] - LEVEL_ORDER[b.status.level] || (b.status.updated_at ?? "").localeCompare(a.status.updated_at ?? ""));
   const groups = useMemo(() => {
     const m = new Map<string, MonItem[]>();
-    for (const i of sorted) { const f = i.folder_name ?? i.directory ?? "other"; m.set(f, [...(m.get(f) ?? []), i]); }
+    if (sorted.some((i) => i.starred)) m.set(STARRED, []);
+    for (const i of sorted) { const f = i.starred ? STARRED : i.folder_name ?? i.directory ?? "other"; m.set(f, [...(m.get(f) ?? []), i]); }
     return [...m.entries()];
   }, [sorted]);
+  const applyStar = useCallback((key: string, on: boolean) => setItems((xs) => xs && xs.map((y) => (keyOf(y) === key ? { ...y, starred: on } : y))), []);
+  useStarEvents(applyStar);
   const pickedItems = sorted.filter((i) => picked.has(keyOf(i)));
   const staged = sorted.find((i) => keyOf(i) === stage) ?? null;
   const count = (l: string) => (items ?? []).filter((i) => i.status.level === l).length;
@@ -449,18 +482,19 @@ export default function AgentMonitor({ watched, onWatched, visible, onAlarms, au
           {groups.map(([folder, list]) => {
             const all = list.every((i) => picked.has(keyOf(i)));
             return (
-              <div key={folder} className="mon-group" data-testid="mon-group">
+              <div key={folder} className={`mon-group ${folder === STARRED ? "mon-starred" : ""}`} data-testid="mon-group" data-starred={folder === STARRED ? "1" : undefined}>
                 <label className="mon-group-head small">
                   <input type="checkbox" checked={all} ref={(el) => { if (el) el.indeterminate = !all && list.some((i) => picked.has(keyOf(i))); }}
                     onChange={() => pick(list, !all)} title="Select all sessions of this folder" data-testid="mon-select-folder" />
-                  <b>{folder}</b> <span className="muted">({list.length})</span>
+                  <b>{folder === STARRED ? "★ Starred" : folder}</b> <span className="muted">({list.length})</span>
                 </label>
                 <div className={staged ? "mon-group-list" : "dash-grid"}>
                   {list.map((i) => (
-                    <div key={keyOf(i)} className="mon-card-wrap">
+                    <div key={keyOf(i)} className="mon-card-wrap" data-testid="mon-card-wrap" data-key={keyOf(i)}>
                       <input type="checkbox" className="mon-pick" checked={picked.has(keyOf(i))} onChange={() => pick([i], !picked.has(keyOf(i)))} aria-label="Select" data-testid="mon-pick" />
                       <MonCard item={i} compact={!!staged} active={keyOf(i) === stage} onOpen={() => setStage(keyOf(i) === stage ? null : keyOf(i))} />
                       <span className="mon-card-actions">
+                        <StarButton on={!!i.starred} testId="mon-star" onToggle={() => void setStar(i, !i.starred).catch((e: ApiError) => setErr(e.message))} />
                         <button className="icon-btn small" title="Rename (OpenCode: its own title; others: the name shown here)" onClick={() => void renameItem(i)} data-testid="mon-rename">✎</button>
                         <button className="icon-btn small" title="Delete this session" onClick={() => void removeItems([i])} data-testid="mon-delete">🗑</button>
                       </span>

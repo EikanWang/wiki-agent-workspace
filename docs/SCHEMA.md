@@ -218,6 +218,7 @@ only ever sent back to the same `provider`.
 | `origin` | `app` \| `linked` \| `preview` | Created by the app, linked from the provider's list/by id, or an isolated preview session. |
 | `model` | TEXT, nullable | Model override for app-driven turns in this session (`opencode run --model`, `codex exec -m`); NULL = provider default. Changed via `PUT /agent-sessions/{id}/model`; past messages are unaffected. |
 | `variant` | TEXT, nullable | Reasoning effort / variant passed with the model (OpenCode `--model …#variant`, `model_reasoning_effort`). |
+| `starred` | BOOLEAN, default false | Starred by the user (migration `0027_session_starred`): listed first, apart from the other sessions, in the session pickers. Set from Agents (`PUT /monitor/session/{provider}/{id}/star`, which keeps kv `monitor_starred` for every provider's sessions) for each record of that native session; renaming there also sets `display_name`. Neither changes `updated_at`. |
 | `created_at`, `updated_at` | DATETIME | Lifecycle. |
 
 ## `threads` — a discussion anchored to a passage

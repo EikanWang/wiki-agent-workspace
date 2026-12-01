@@ -24,7 +24,7 @@ def session_dict(s: AgentSession) -> dict[str, Any]:
     return {
         "id": s.id, "provider": s.provider, "native_id": s.native_id, "workspace_id": s.workspace_id,
         "display_name": s.display_name, "status": s.status, "origin": s.origin,
-        "model": s.model, "variant": s.variant,
+        "model": s.model, "variant": s.variant, "starred": bool(s.starred),
         "short_id": (s.native_id[-8:] if s.native_id else None),
         "created_at": iso(s.created_at), "updated_at": iso(s.updated_at),
     }

@@ -5042,6 +5042,12 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await page.getByTestId("selection-question").fill("monitor question");
   await page.getByTestId("selection-send").click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("monitor question", { timeout: 20000 });
+  await selectText(page, "forms a graph"); // a second session (starred below)
+  await page.getByTestId("ask-current-selection").click();
+  await page.getByTestId("selection-session").selectOption("new");
+  await page.getByTestId("selection-question").fill("starred question");
+  await page.getByTestId("selection-send").click();
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("starred question", { timeout: 20000 });
   // every question and answer shows its date and time in UTC+8
   const stamp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\+8$/;
   const now8 = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10); // today's date in UTC+8
@@ -5078,6 +5084,36 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await page.getByTestId("mon-manual-label").fill("my codex run");
   await page.getByTestId("mon-manual-add").click();
   await expect(page.locator('[data-testid="mon-card"][data-state="missing"]')).toContainText("my codex run", { timeout: 15000 });
+  // star the app's session: its own group, first (page and sidebar list); first in the session pickers too
+  const appSessions = (await (await page.request.get("/api/v1/agent-sessions")).json()).sessions as { id: string; native_id: string | null }[];
+  const newest = appSessions.filter((x) => x.native_id).sort((a, b) => ((a as { created_at?: string }).created_at ?? "").localeCompare((b as { created_at?: string }).created_at ?? "")).pop()!;
+  const native = newest.native_id!;
+  const mine = page.locator(`[data-testid="mon-card-wrap"][data-key="opencode:${native}"]`);
+  await expect(mine).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('[data-testid="mon-group"][data-starred="1"]')).toHaveCount(0);
+  await mine.hover();
+  await mine.getByTestId("mon-star").click();
+  const starredGroup = page.locator('[data-testid="mon-group"]').first();
+  await expect(starredGroup).toHaveAttribute("data-starred", "1");
+  await expect(starredGroup).toContainText("★ Starred");
+  await expect(starredGroup.locator(`[data-testid="mon-card"][data-key="opencode:${native}"]`)).toBeVisible();
+  await page.getByTestId("mon-list-toggle").click();
+  await expect(page.getByTestId("mon-found-starred").locator(`[data-testid="mon-found"][data-key="opencode:${native}"]`)).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("mon-found-starred").getByTestId("mon-found-star")).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("mon-list-toggle").click();
+  await page.getByTestId("view-document").click();
+  await selectText(page, "forms a graph");
+  await page.getByTestId("ask-current-selection").click();
+  const starredOpts = page.getByTestId("selection-session").locator('optgroup[label="★ Starred"] option');
+  await expect(starredOpts).toHaveCount(1);
+  await expect(starredOpts.first()).toHaveAttribute("value", newest.id);
+  await expect(page.getByTestId("selection-session").locator('optgroup[label="Other sessions"]')).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("activity-agents").click();
+  await expect(page.getByTestId("agent-monitor")).toBeVisible();
+  await mine.hover();
+  await mine.getByTestId("mon-star").click(); // unstarred: back in its folder
+  await expect(page.locator('[data-testid="mon-group"][data-starred="1"]')).toHaveCount(0);
   // on stage: the conversation takes most of the page; continue it
   await page.locator('[data-testid="mon-card"]:not([data-state="missing"])').first().click();
   const stage = page.getByTestId("mon-stage");

@@ -446,6 +446,7 @@ export interface AgentSession {
   display_name: string | null;
   status: string;
   origin: string;
+  starred?: boolean;
   model: string | null;
   variant: string | null;
   short_id: string | null;

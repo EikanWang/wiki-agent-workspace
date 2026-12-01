@@ -1179,6 +1179,9 @@ body.resizing-v iframe { pointer-events: none; }
 .agents-group { margin-top: 6px; }
 .agents-session { padding-left: 16px; }
 .agents-session-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.session-star { color: var(--muted); padding: 0 2px; }
+.session-star.on { color: #d4a017; }
+.agents-starred, .mon-starred { padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .agents-center { min-height: 0; overflow: auto; }
 .agent-dashboard { padding: 10px 16px 30px; display: flex; flex-direction: column; gap: 8px; }
 .dash-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

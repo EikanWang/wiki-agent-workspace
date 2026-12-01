@@ -198,6 +198,7 @@ class AgentSession(Base):
     # NULL = the provider's configured default. `variant` = reasoning effort / variant where supported.
     model: Mapped[str | None] = mapped_column(Text, nullable=True)
     variant: Mapped[str | None] = mapped_column(Text, nullable=True)
+    starred: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)  # the user's; listed apart from casual ones
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 

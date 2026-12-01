@@ -221,6 +221,22 @@ async def test_rename_and_delete_sessions(running_app, settings, homes, tmp_path
     assert st["cx-del"]["label"] == "my run"
     await api.put("/api/v1/monitor/session/codex/cx-del/label", json={"label": ""})
     assert {i["id"]: i for i in (await api.get("/api/v1/monitor/status")).json()["items"]}["cx-del"]["label"] is None
+    # star: any session; listed apart (status, discover); the app's own record of it agrees (the session pickers)
+    from backend.app.sessions import SessionService
+
+    row = SessionService(h.ctx).create_local("opencode", "Wiki: docs/guide.md", native_id=oc, status="ready")
+    for k, on in ((f"opencode/{oc}", True), ("codex/cx-del", True), ("codex/cx-del", False)):
+        assert (await api.put(f"/api/v1/monitor/session/{k}/star", json={"starred": on})).json() == {"starred": on}
+    st = {i["id"]: i for i in (await api.get("/api/v1/monitor/status")).json()["items"]}
+    assert st[oc]["starred"] is True and st["cx-del"]["starred"] is False and st["cl-del"]["starred"] is False
+    d = {x["id"]: x for x in (await api.get("/api/v1/monitor/discover", params={"folders": str(proj)})).json()["sessions"]}
+    assert d[oc]["starred"] is True and d["cx-del"]["starred"] is False
+    mine = (await api.get(f"/api/v1/agent-sessions/{row.id}")).json()
+    assert mine["starred"] is True and mine["updated_at"] == iso_of(row)
+    # a rename shows in the pickers too
+    await api.put(f"/api/v1/monitor/session/opencode/{oc}/label", json={"label": "Dynamo deep dive"})
+    assert (await api.get(f"/api/v1/agent-sessions/{row.id}")).json()["display_name"] == "Dynamo deep dive"
+    assert (await api.put("/api/v1/monitor/session/nope/x1/star", json={"starred": True})).status_code == 404
     # delete: each provider's own way; gone from the monitor
     r = (await api.post("/api/v1/monitor/delete", json={"sessions": [{"provider": "codex", "id": "cx-del"}, {"provider": "claude", "id": "cl-del"},
                                                                     {"provider": "opencode", "id": oc}, {"provider": "codex", "id": "nope-1"}]})).json()
@@ -368,3 +384,9 @@ async def test_pasted_pictures_are_copied_to_the_machine(monkeypatch, tmp_path):
     assert Path(out[0]).read_bytes() == b"\x89PNG one" and Path(out[1]).read_bytes() == b"\xff\xd8 two"
     assert all(str(tmp_path / ".cache/wiki-agent-workspace/attachments") in p for p in out)
     assert await monitor._remote_images(None, "box", []) == [] and len(calls) == 2
+
+
+def iso_of(row):
+    from backend.app.db import iso
+
+    return iso(row.updated_at)

@@ -1,3 +1,4 @@
+import { SessionOptions } from "./SessionOptions";
 import RefreshButton from "./RefreshButton";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { CopyLinesButton, linesText, sideOf, useCopyLines } from "../diffCopy";
@@ -358,9 +359,9 @@ export default function DiffReview({
           <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)}>
             <option value="__default__">{defaultProvider ? `Document session (${defaultProvider})` : "No agent provider configured"}</option>
             <option value="new">New session</option>
-            {sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority").map((s) => (
+            <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
               <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)}</option>
-            ))}
+            )} />
           </select>
           <button className="btn primary small" disabled={busy || !question.trim() || !file.commentable || pics.pictures.length > 0} onClick={() => void send("review")} data-testid="diff-comment-stash" title={pics.pictures.length ? "Pictures can only be sent with \"Ask now\"" : "Stash this comment in the pending review; submit all comments at once later"}>Add to review</button>
           <button className="btn small" disabled={busy || (!question.trim() && !pics.pictures.length) || !file.commentable} onClick={() => void send("now")} data-testid="diff-comment-send" title="Start a discussion for this comment right away">Ask now</button>
@@ -860,9 +861,9 @@ function ReviewTray({ review, last, lastJob, summary, onSummary, sessions, onCha
           <div className="row">
             <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)}>
               <option value="__default__">Document sessions (default)</option>
-              {sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority").map((s) => (
+              <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
                 <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)}</option>
-              ))}
+              )} />
             </select>
             <button className="btn primary" disabled={busy || !!running} onClick={() => void submit()} data-testid="review-submit">
               Submit review ({review.comments.length})

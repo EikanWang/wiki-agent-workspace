@@ -697,6 +697,7 @@ async def _item(ctx: AppContext, w: dict[str, Any], listing: dict[str, dict[str,
     else:
         folder = _under(snap.directory, _local(list(folders)))
     return {"provider": w["provider"], "id": w["id"], "machine": machine, "label": w.get("label") or _labels(ctx).get(key) or None,
+            "starred": key in _starred(ctx),
             "title": snap.title, "directory": snap.directory,
             "folder": folder, "folder_name": folders.get(folder or ""), "model": snap.model, "found": snap.found,
             "status": st, "app_job": app, "send": send and {k: v for k, v in send.items() if k != "output"}}
@@ -878,6 +879,7 @@ async def discover(folders: str = Query("", max_length=40_000), ctx: AppContext 
     since = time.time() - cfg["days"] * 86400 if cfg["days"] > 0 else float("inf")
     rows = await _discover(ctx, wanted)
     labels = _labels(ctx)
+    starred = _starred(ctx)
     out = []
     for x in rows:
         k = _wkey(x)
@@ -888,7 +890,8 @@ async def discover(folders: str = Query("", max_length=40_000), ctx: AppContext 
             in_folder = x["folder"] in auto_folders or _under(x.get("directory"), _local(list(auto_folders))) is not None
         in_auto = in_folder and (x.get("updated") or 0) >= since
         out.append({**{kk: v for kk, v in x.items() if kk != "updated"}, "watched": k in watched,
-                    "auto": in_auto and k not in excl, "excluded": in_auto and k in excl, "label": labels.get(k)})
+                    "auto": in_auto and k not in excl, "excluded": in_auto and k in excl, "label": labels.get(k),
+                    "starred": k in starred})
     return {"sessions": out[:1500], "providers": {p: bool(_bin(ctx, p)) for p in PROVIDERS},
             "remote_errors": _errors_for(set(_by_machine(wanted)))}
 
@@ -1209,6 +1212,43 @@ async def open_terminal(provider: str, sid: str, machine: str | None = MachineQ,
 # ---------------------------------------------------------------------- rename / delete
 
 LABELS_KEY = "monitor_labels"
+STARRED_KEY = "monitor_starred"  # keys (mkey) of the sessions the user starred: listed apart from the casual ones
+
+
+def _starred(ctx: AppContext) -> set[str]:
+    v = kv_get(ctx, STARRED_KEY, [])
+    return {k for k in v if isinstance(k, str)} if isinstance(v, list) else set()
+
+
+def _app_sessions(ctx: AppContext, provider: str, sid: str, machine: str | None, **values: Any) -> None:
+    """The app's own records of this native session (every folder), so the session pickers agree with Agents."""
+    if machine or not values:
+        return
+    from .models import AgentSession
+
+    with ctx.db.write() as s:
+        s.query(AgentSession).filter_by(provider=provider, native_id=sid).update(
+            {**{getattr(AgentSession, k): v for k, v in values.items()}, AgentSession.updated_at: AgentSession.updated_at},
+            synchronize_session=False)
+
+
+class StarIn(BaseModel):
+    starred: bool
+
+
+@router.put("/monitor/session/{provider}/{sid}/star")
+def star(provider: str, sid: str, body: StarIn, machine: str | None = MachineQ, ctx: AppContext = Depends(require_auth_mutating)):
+    """Star a session (any provider, in the app or not): Agents lists starred sessions apart, first; the app's own
+    sessions also come first in the session pickers."""
+    if provider not in PROVIDERS:
+        raise not_found("unknown provider", "PROVIDER_UNKNOWN")
+    key = mkey(provider, sid, machine)
+    keys = [k for k in kv_get(ctx, STARRED_KEY, []) or [] if isinstance(k, str) and k != key]
+    if body.starred:
+        keys.insert(0, key)
+    kv_put(ctx, STARRED_KEY, keys[:2000])
+    _app_sessions(ctx, provider, sid, machine, starred=body.starred)
+    return {"starred": body.starred}
 
 
 def _labels(ctx: AppContext) -> dict[str, str]:
@@ -1262,6 +1302,8 @@ async def rename(provider: str, sid: str, body: LabelIn, machine: str | None = M
             w.pop("label", None)
     kv_put(ctx, "monitor_sessions", watched)
     _cache.pop(key, None)
+    if name:  # the app's own record shows the same name in the session pickers
+        _app_sessions(ctx, provider, sid, machine, display_name=name)
     return {"label": labels.get(key), "title": name if native else None, "native": native}
 
 

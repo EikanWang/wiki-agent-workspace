@@ -296,6 +296,12 @@ export default function App() {
   useEffect(() => {
     if (authed) void refreshSessions();
   }, [authed, refreshSessions]);
+  useEffect(() => { // starred or renamed in Agents: the session pickers follow
+    const h = () => void refreshSessions();
+    window.addEventListener("waw-session-star", h);
+    window.addEventListener("waw-session-renamed", h);
+    return () => { window.removeEventListener("waw-session-star", h); window.removeEventListener("waw-session-renamed", h); };
+  }, [refreshSessions]);
 
   useEffect(() => {
     if (activeTerminal) localStorage.setItem("waw.activeTerminal", activeTerminal);
