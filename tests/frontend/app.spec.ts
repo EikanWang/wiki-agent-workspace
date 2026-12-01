@@ -6316,6 +6316,63 @@ test("AI Radar: fetch & digest, topics, items (star / not interested / explain),
   await page.getByTestId("activity-files").click();
 });
 
+test("deleting agent comments: of one PR (undecided or all) and of several selected PRs; the style menu says why a style is off", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.request.get("/fake-github/evidence-seed?rounds=1");
+  await page.evaluate(() => localStorage.setItem("waw.reviews.drafts", "1")); // #102 is a draft
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-reviews").click();
+  await page.locator('[data-testid="review-pr"][data-number="102"] .review-pr-title').click();
+  await page.getByTestId("pr-tab-files").click();
+  const drafts = page.locator('[data-testid="pr-draft"][data-finding]');
+  await expect(drafts.first()).toBeVisible({ timeout: 15000 });
+  const n = await drafts.count();
+  // the comments have the other styles: all can be chosen, and nothing explains otherwise
+  await expect(page.getByTestId("pr-comment-style").locator("option:disabled")).toHaveCount(0);
+  await expect(page.getByTestId("pr-comment-style-none")).toHaveCount(0);
+  // apply one, then delete the undecided ones: the applied one stays; cancelling does nothing
+  const kept = page.locator('[data-testid="pr-draft"][data-finding="F-bypass-ab"]');
+  await kept.getByTestId("pr-draft-accepted").click();
+  await expect(kept).toHaveAttribute("data-decision", "accepted");
+  await page.getByTestId("pr-delete-agent-comments-files").click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("Nothing on GitHub changes");
+  await page.getByTestId("confirm-cancel").click();
+  await expect(drafts).toHaveCount(n);
+  await page.getByTestId("pr-delete-agent-comments-files").click();
+  await page.getByTestId("confirm-undecided").click();
+  await expect(drafts).toHaveCount(1);
+  await expect(kept).toBeVisible();
+  // all: the applied one goes too; with no styled comment left the menu is still there, its styles off, and says why
+  await page.getByTestId("pr-delete-agent-comments-files").click();
+  await page.getByTestId("confirm-all").click();
+  await expect(page.locator('[data-testid="pr-draft"]')).toHaveCount(0);
+  await expect(page.getByTestId("pr-comment-style")).toBeVisible();
+  const options = await page.getByTestId("pr-comment-style").locator("option").count();
+  await expect(page.getByTestId("pr-comment-style").locator("option:disabled")).toHaveCount(options - 1); // all but Default
+  await expect(page.getByTestId("pr-comment-style-none")).toHaveCount(0); // no agent comment: nothing to explain
+  await expect(page.getByTestId("pr-comment-style").locator("option:disabled").first()).toHaveAttribute("title", /the next Agent review writes it/);
+  await expect(page.getByTestId("pr-delete-agent-comments-files")).toHaveCount(0);
+  // several PRs: select them in the review queue, delete their agent comments at once
+  await page.request.get("/fake-github/evidence-seed?rounds=1");
+  if (!(await page.getByTestId("reviews-panel").isVisible())) await page.getByTestId("activity-reviews").click();
+  await page.getByTestId("reviews-refresh").click();
+  const row = page.locator('[data-testid="review-pr"][data-number="102"]');
+  await expect(row.getByTestId("review-agent-waiting")).toBeVisible({ timeout: 15000 });
+  await row.hover();
+  await row.getByTestId("review-select").click();
+  await expect(page.getByTestId("reviews-selected-count")).toHaveText("1 selected");
+  await page.getByTestId("reviews-delete-agent-comments").click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("1 selected PR(s)");
+  await page.getByTestId("confirm-all").click();
+  await expect(page.getByTestId("reviews-batch-note")).toContainText(/Deleted [1-9]\d* agent comment\(s\) on 1 PR\(s\)\./);
+  await expect(page.locator('[data-testid="review-pr"][data-selected="1"]')).toHaveCount(0);
+  await expect(row.getByTestId("review-agent-waiting")).toHaveCount(0);
+});
+
 test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross-file, last selection wins, retry), contract mapping, review rounds, narrow screens", async ({ page }) => {
   await ensureGithubSignIn(page);
   await page.goto("/");

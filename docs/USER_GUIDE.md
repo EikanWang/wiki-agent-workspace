@@ -383,14 +383,21 @@ kept while the server runs: after a restart, PRs that had not started yet are no
     each choose **Apply** (published with your review), **Undecided** or **Discard** (not published, dropped when
     the review is submitted), edit it, or **Discuss with agent…** to ask about it first. Comments on lines outside
     the diff become comments on the file. The diff in the agent's prompt carries line numbers so its comments
-    land on the right lines.
+    land on the right lines. A new Agent review **replaces** your earlier undecided suggestions (the ones you
+    did not apply, discard or edit), except a comment on a finding that is still open and got no new comment.
+    **Delete agent comments** (in Files, and on the banner after a review) removes this PR's agent comments in
+    the app: the undecided ones, or all of them (applied and edited too). To do it for several PRs, select them in
+    the review queue and click **Delete agent comments** in the bar. Nothing on GitHub changes, and deleted
+    comments do not count as rejected suggestions in review learning.
   - **Agent findings (evidence-linked).** Besides line comments, an agent review reports *findings* for the
     reviewed commit. Each agent comment reports one finding and reads like a reviewer's note; the action and how
     certain the agent is are shown beside it (not posted). **Comment style** in the PR tab's header switches how all
     agent comments read and are published — Default, Conversational, Concise, Friendly, Detailed or Structured
     (action · status, steps, what to check); each comment's **Style** menu overrides it for that comment. **✎** next to it edits the styles themselves:
     rename them, change what each means (the instruction the agent follows), add or remove styles; the next agent
-    review writes them. The **Default** row is how `main` asks the agent to word a comment; change it, or use
+    review writes them. A style no comment has text in yet is shown but can't be chosen (comments from before
+    comment styles have only the Default text, marked *older comments: Default only*; the next Agent review writes
+    the others). The **Default** row is how `main` asks the agent to word a comment; change it, or use
     **As on main** to go back. Default gives the agent the same instructions as `main`, but an evidence review
     still writes fewer comments than `main` (one per finding; smaller points are often left out), and they can read a
     little more like questions. Comments

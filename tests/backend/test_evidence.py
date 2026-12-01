@@ -238,6 +238,7 @@ async def test_handoff_review_rounds_and_source(running_app, workspace, fake_env
         assert (r.status_code, r.json()["error"]["code"]) == (status, code), (params, r.text)
 
     # --- PR update: Y fixes the bypass; the review at Y gets the earlier round and the earlier handoff (not for Y)
+    assert (await api.patch(f"{BASE}/drafts/{by_f['F-bypass-ab'][0]['id']}", json={"decision": "accepted"})).status_code == 200  # applied: kept
     state["head"] = repo["y"]
     assert (await api.get(BASE, params={"refresh": "true"})).json()["pr"]["head_sha"] == repo["y"]
     before = {d["id"] for d in (await api.get(f"{BASE}/comments")).json()["drafts"]}
@@ -257,6 +258,10 @@ async def test_handoff_review_rounds_and_source(running_app, workspace, fake_env
     # general comments only for what this round changed: the new and the changed finding (outstanding ones were reported)
     added = [d for d in (await api.get(f"{BASE}/comments")).json()["drafts"] if d["id"] not in before]
     assert sorted(d["finding"] for d in added) == ["F-device", "F-new-test"] and all(d["subject"] == "pr" for d in added)
+    # they replace the earlier undecided suggestions, except those of findings still open that got no new comment
+    kept = {d["finding"] for d in (await api.get(f"{BASE}/comments")).json()["drafts"] if d["id"] in before}
+    assert kept == {"F-bypass-ab"} | set(ch["outstanding"]), kept
+    assert (await api.get(f"{BASE}/comments")).json()["agent_reviews"][-1]["replaced"] == len(before) - len(kept)
     dev2 = next(d for d in added if d["finding"] == "F-device")
     assert dev2["body"].endswith("I think this needs a fix before it can be merged.") and dev2["finding_info"]["action"] == "block_merge"
     # publishing: an applied general comment goes into the review's summary, not as a thread on a file

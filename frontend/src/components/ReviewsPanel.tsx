@@ -4,7 +4,7 @@ import GithubRate from "./GithubRate";
 import { ApiError, get, post, put } from "../api";
 import RefreshButton from "./RefreshButton";
 import MonitorsPanel from "./MonitorsPanel";
-import { confirmAction } from "./Confirm";
+import { chooseAction, confirmAction } from "./Confirm";
 import GhUser from "./GhUser";
 import { useRestoredScroll } from "../persist";
 import { GhRefreshSelect } from "../ghRefresh";
@@ -216,6 +216,25 @@ export async function savePrefs(change: Partial<HubPrefs> & Record<string, unkno
   await loadReviews(false);
 }
 
+/** Ask, then delete the agent's comments of these PRs in the app (the undecided ones, or all): how many were deleted,
+ * or null when cancelled. Nothing on GitHub changes; it is not counted as rejecting them (review learning). */
+export async function deleteAgentComments(prs: { repo: string; number: number }[], what: string): Promise<number | null> {
+  const scope = await chooseAction({
+    title: "Delete agent comments",
+    message: `Delete the agent's comments on ${what} in this app? Nothing on GitHub changes, and they are not counted as `
+      + "rejected suggestions in review learning. Undecided: the ones you have not applied, discarded or edited. All: those too.",
+    actions: [
+      { key: "undecided", label: "Delete undecided", hint: "Keep the comments you applied, discarded or edited" },
+      { key: "all", label: "Delete all", danger: true, hint: "Every agent comment, applied and edited ones too" },
+    ],
+  });
+  if (scope !== "undecided" && scope !== "all") return null;
+  let total = 0;
+  for (let i = 0; i < prs.length; i += 500) total += (await post<{ total: number }>("/github/agent-comments/delete", { prs: prs.slice(i, i + 500), scope })).total;
+  void loadReviews();
+  return total;
+}
+
 export function useReviews() {
   return useSyncExternalStore(
     (f) => {
@@ -325,6 +344,18 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
     for (const p of prs) { if (on) n.set(prKey(p), { repo: p.repo, number: p.number }); else n.delete(prKey(p)); }
     return n;
   });
+  const deleteSelected = async () => {
+    const prs = [...selected.values()];
+    try {
+      const n = await deleteAgentComments(prs, `${prs.length} selected PR(s)`);
+      if (n === null) return;
+      setBatchNote({ text: `Deleted ${n} agent comment(s) on ${prs.length} PR(s).` });
+      setSelected(new Map());
+      lastPick.current = null;
+    } catch (e) {
+      setBatchNote({ text: (e as ApiError).message, error: true });
+    }
+  };
   const startBatch = async () => {
     const prs = [...selected.values()];
     if (!prs.length) return;
@@ -645,6 +676,9 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
               <span className="small strong" data-testid="reviews-selected-count">{selected.size} selected</span>
               <button className="btn small primary" disabled={starting} onClick={() => void startBatch()} title={`The agent reviews each selected PR like its Agent review button (${batch?.concurrency ?? 2} at a time); its comments wait in the PR's Files tab for you to apply or discard. A repository without an agent wiki uses this wiki.`} data-testid="reviews-batch-review">
                 {starting ? "Starting…" : `🤖 Agent review ${selected.size}`}
+              </button>
+              <button className="btn small" disabled={starting} onClick={() => void deleteSelected()} title="Delete the agent's comments on the selected PRs (in this app; nothing on GitHub changes)" data-testid="reviews-delete-agent-comments">
+                Delete agent comments
               </button>
               <button className="link-btn small" onClick={() => { setSelected(new Map()); lastPick.current = null; }} data-testid="reviews-select-clear">Clear</button>
             </>

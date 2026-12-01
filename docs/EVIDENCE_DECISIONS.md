@@ -158,6 +158,21 @@ requester present — each is marked **Decision** so it can be reviewed and reve
   it on that comment's finding (scrolled to and marked; an outstanding one unfolds the outstanding list). Esc, ×
   or a click outside closes it and focus goes back to the button or comment. The evidence panel opens beside the
   window (over it under 900 px, where the window fills the screen).
+* **Decision — the style menu is always shown** (requested): a style no comment of the PR has text in is
+  disabled (its tooltip says the next Agent review writes it), and agent comments without any style get a short
+  note, *older comments: Default only*. Before, the menu was hidden
+  for such PRs, which looked broken.
+* **Decision — a new review replaces undecided suggestions** (requested): when an agent review brings comments, the
+  PR's earlier agent suggestions that are undecided and unedited are removed (`github_hub.drop_suggestions`;
+  the run records `replaced`, the discussion note says how many). Kept: applied, discarded and edited ones, your
+  own, and a comment on a finding that is still open in the new round and that no new comment reports (a later
+  round comments only on what changed). A review that brings no comment replaces nothing.
+* **Decision — delete agent comments, of one PR or several** (requested): `POST /github/agent-comments/delete`
+  `{"prs": [{"repo", "number"}], "scope": "undecided" | "all"}` → `{"removed": {"o/r#n": k}, "total"}` (≤ 500 PRs).
+  In the PR tab (Files, the review banner) and in the review queue's selection bar; one dialog asks *Delete
+  undecided* or *Delete all*. Only the app's drafts; nothing on GitHub. A finished review whose comments were not
+  brought in yet is closed (`done`, added 0) so they do not come back; a running one is left alone. Neither this
+  nor the replacement is a discard: nothing goes to review learning (a deletion of one comment still is).
 * Default view: summary, action, status, numbered steps with status badges; no source until a step is opened.
 * Evidence panel: right side (overlay with a backdrop under 900 px), rendered in a portal; snippet tabs per step;
   ←/→ (and `[`/`]`, `j`/`k`) through all of a finding's snippets across steps and files; Esc closes and focus goes

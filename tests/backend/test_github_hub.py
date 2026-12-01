@@ -690,6 +690,81 @@ async def test_agent_review_suggestions_apply_discard_and_publish(running_app, w
     assert (await api.get(f"{base}/comments")).json()["drafts"] == []
 
 
+async def test_a_new_agent_review_replaces_undecided_suggestions_and_deleting_agent_comments(running_app):
+    from backend.app.models import GithubPrDraft
+
+    h = await running_app()
+    as_github(h, "EikanWang")
+    h.ctx.extra["gh_owner"] = lambda: "EikanWang"
+    files = [{"path": "a.py", "unified": "@@ -1,1 +1,3 @@\n-x\n+y\n+z\n+w"}]
+    mk = {"r": 0}
+
+    def put(**kw):
+        mk["r"] += 1
+        d = {"id": f"d{mk['r']}", "repo": "pytorch/pytorch", "number": 9, "path": "a.py", "side": "RIGHT", "line": 1, "body": "b",
+             "origin": "agent", "decision": "proposed", "original_body": "b", **kw}
+        with h.ctx.db.write() as s:
+            s.add(GithubPrDraft(**d))
+        return d["id"]
+
+    still_open, resolved, renewed, plain = put(finding="F-open"), put(finding="F-res"), put(finding="F-new"), put()
+    applied, edited, mine = put(decision="accepted"), put(body="my words"), put(origin="user", decision="accepted", original_body=None)
+    # a later round: F-open is still open and gets no new comment (its earlier one stays), F-res is resolved, F-new is reported again
+    rnd = {"findings": [{"id": "F-open", "state": "open"}, {"id": "F-res", "state": "resolved"}, {"id": "F-new", "state": "open"}],
+           "previous_round": "R1", "changes": {}, "target_commit": "c" * 40}
+    drafts, bad, replaced = github_hub.add_agent_drafts(h.ctx, "pytorch", "pytorch", 9, [{"path": "a.py", "line": 2, "body": "again", "finding": "F-new"}],
+                                                        files, rnd, None)
+    assert (len(drafts), bad, replaced) == (1, [], 3)
+    with h.ctx.db.read() as s:
+        ids = {d.id for d in s.query(GithubPrDraft).filter_by(number=9)}
+    assert {still_open, applied, edited, mine} <= ids and not ids & {resolved, renewed, plain} and len(ids) == 5
+    # an empty review (or one that failed) replaces nothing
+    assert github_hub.add_agent_drafts(h.ctx, "pytorch", "pytorch", 9, [], files, None, None)[2] == 0
+    # delete agent comments, of one or several PRs: the undecided ones, or all (applied and edited too); yours stay
+    other = put(number=10)
+    url = "/api/v1/github/agent-comments/delete"
+    for bad in ({"prs": [], "scope": "all"}, {"prs": [{"repo": "x", "number": 1}]}, {"prs": [{"repo": "a/b", "number": 1}], "scope": "some"}):
+        assert (await h.api.post(url, json=bad)).status_code == 400, bad
+    r = await h.api.post(url, json={"prs": [{"repo": "pytorch/pytorch", "number": 9}]})
+    assert r.status_code == 200 and r.json() == {"removed": {"pytorch/pytorch#9": 2}, "total": 2}
+    with h.ctx.db.read() as s:
+        assert {d.id for d in s.query(GithubPrDraft).filter_by(number=9)} == {applied, edited, mine}
+    r = await h.api.post(url, json={"prs": [{"repo": "pytorch/pytorch", "number": 9}, {"repo": "pytorch/pytorch", "number": 10}], "scope": "all"})
+    assert r.json() == {"removed": {"pytorch/pytorch#9": 2, "pytorch/pytorch#10": 1}, "total": 3}
+    with h.ctx.db.read() as s:
+        assert {d.id for d in s.query(GithubPrDraft).filter(GithubPrDraft.number.in_([9, 10]))} == {mine} and other
+    from backend.app.models import ReviewCase
+
+    with h.ctx.db.read() as s:
+        assert s.query(ReviewCase).filter_by(number=9).count() == 0
+    as_github(h, "someone-else")
+    assert (await h.api.post(url, json={"prs": [{"repo": "pytorch/pytorch", "number": 9}]})).status_code in (401, 403)
+
+
+async def test_deleting_agent_comments_before_they_are_brought_in(running_app, workspace, fake_env):
+    github_hub.reset_cache()
+    h = await running_app()
+    as_github(h, "EikanWang")
+    h.ctx.extra["gh_owner"] = lambda: "EikanWang"
+    h.ctx.extra["gh_graphql"] = fake_pr_detail([], {})
+    h.ctx.extra["gh_pr_files"] = lambda o, r, n: [
+        {"filename": "aten/gemm.cpp", "status": "modified", "additions": 3, "deletions": 1, "patch": "@@ -1,2 +1,4 @@\n-old\n+fast\n+tiled\n+done"}]
+    api = h.api
+    assert (await api.get("/api/v1/github/pr/pytorch/pytorch/7")).status_code == 200
+    ws = (await api.get("/api/v1/workspaces")).json()["workspaces"][0]["id"]
+    await api.put("/api/v1/github/repo-wiki", json={"repo": "pytorch/pytorch", "workspace_id": ws})
+    d = (await api.get("/api/v1/documents/open?path=.waw-github/pytorch/pytorch/7.md")).json()
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": "Review this pull request.", "pr_review": True})
+    await api.wait_job(r.json()["job_id"])
+    assert github_hub.agent_review_states(h.ctx)["pytorch/pytorch#7"]["state"] == "waiting"  # finished, not brought in yet
+    r = await api.post("/api/v1/github/agent-comments/delete", json={"prs": [{"repo": "pytorch/pytorch", "number": 7}], "scope": "all"})
+    assert r.json()["total"] == 0
+    c = (await api.get("/api/v1/github/pr/pytorch/pytorch/7/comments")).json()
+    assert c["drafts"] == [] and c["agent_reviews"][-1]["state"] == "done" and "deleted" in c["agent_reviews"][-1]["problem"]
+    assert "pytorch/pytorch#7" not in github_hub.agent_review_states(h.ctx)
+
+
 def test_review_block_parsing_and_diff_lines():
     items, problem = github_hub.parse_review_block("x\n```waw-review\n[{\"path\": \"a\", \"line\": 2, \"body\": \"b\"}]\n```")
     assert problem is None and items[0]["path"] == "a"

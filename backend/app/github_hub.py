@@ -1496,6 +1496,70 @@ def edit_draft(owner: str, repo: str, number: int, draft_id: str, body: DraftEdi
         return _draft_dict(d)
 
 
+def drop_suggestions(s: Any, full: str, number: int, keep: Any = None) -> int:
+    """Remove the agent's undecided suggestions of a PR (not applied, discarded or edited; `keep(draft)` spares some).
+    Not a discard: nothing is recorded for review learning."""
+    from .models import GithubPrDraft
+
+    n = 0
+    for d in s.query(GithubPrDraft).filter_by(repo=full.lower(), number=number, origin="agent", decision="proposed").all():
+        if (d.original_body and d.original_body.strip() != (d.body or "").strip()) or (keep and keep(d)):
+            continue
+        s.delete(d)
+        n += 1
+    return n
+
+
+def delete_agent_comments(ctx: AppContext, full: str, number: int, scope: str) -> int:
+    """Delete the agent's comments of a PR in the app (nothing on GitHub): `undecided` (not applied, discarded or edited)
+    or `all`. A finished review whose comments were not brought in yet is closed, so they do not come back; a review
+    still running is left alone. Not a discard: nothing is recorded for review learning."""
+    from .models import GithubPrDraft, Message
+
+    with ctx.db.write() as s:
+        if scope == "all":
+            gone = s.query(GithubPrDraft).filter_by(repo=full.lower(), number=number, origin="agent").all()
+            for d in gone:
+                s.delete(d)
+            n = len(gone)
+        else:
+            n = drop_suggestions(s, full, number)
+        owner, repo = full.split("/", 1)
+        key = _review_key(owner, repo, number)
+        runs = kv_get(ctx, key, []) or []
+        closed = False
+        for r in runs:
+            m = s.get(Message, r.get("message_id")) if r.get("state") == "running" else None
+            if m is not None and m.status == "completed":
+                r.update(state="done", added=0, problem="its comments were deleted before they were brought in")
+                closed = True
+    if closed:
+        kv_put(ctx, key, runs)
+    return n
+
+
+class AgentCommentsDeleteIn(BaseModel):
+    prs: list[dict[str, Any]]  # [{"repo": "owner/name", "number": n}]
+    scope: str = "undecided"  # undecided | all
+
+
+@router.post("/github/agent-comments/delete")
+def delete_agent_comments_route(body: AgentCommentsDeleteIn, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    ctx, _ = auth
+    if body.scope not in ("undecided", "all"):
+        raise ApiError(400, "BAD_SCOPE", "scope is undecided or all")
+    if not body.prs or len(body.prs) > 500:
+        raise ApiError(400, "BAD_PRS", "1 to 500 pull requests")
+    prs = []
+    for p in body.prs:
+        repo, number = str(p.get("repo") or ""), p.get("number")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not isinstance(number, int) or number < 1:
+            raise ApiError(400, "BAD_PRS", f"not a pull request: {p}")
+        prs.append((repo, number))
+    removed = {f"{r}#{n}": delete_agent_comments(ctx, r, n, body.scope) for r, n in prs}
+    return {"removed": removed, "total": sum(removed.values())}
+
+
 @router.delete("/github/pr/{owner}/{repo}/{number}/drafts/{draft_id}")
 def delete_draft(owner: str, repo: str, number: int, draft_id: str, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
     from .models import GithubPrDraft
@@ -2379,7 +2443,8 @@ def _import_findings(ctx: AppContext, owner: str, repo: str, number: int, run: d
 def add_agent_drafts(ctx: AppContext, owner: str, repo: str, number: int, items: list[dict[str, Any]], files: list[dict[str, Any]],
                      rnd: dict[str, Any] | None, thread_id: str | None) -> tuple[list[dict[str, Any]], list[str]]:
     """The agent's comments as proposed drafts, each linked to the finding it reports; a finding of the round that no
-    comment reports gets a general comment."""
+    comment reports gets a general comment. They replace the earlier undecided suggestions (`replaced`), except one
+    whose finding is still open and that no new comment reports (a later round comments only on what changed)."""
     from .db import new_id
     from .models import GithubPrDraft
 
@@ -2388,12 +2453,15 @@ def add_agent_drafts(ctx: AppContext, owner: str, repo: str, number: int, items:
         from . import evidence
 
         drafts += evidence.finding_drafts(rnd, {d["finding"] for d in drafts if d.get("finding")})
+    open_ids = {f["id"] for f in rnd["findings"] if f.get("state") != "resolved"} if rnd else set()
+    reported = {d["finding"] for d in drafts if d.get("finding")}
     with ctx.db.write() as s:
+        replaced = drop_suggestions(s, f"{owner}/{repo}", number, lambda d: d.finding in open_ids and d.finding not in reported) if drafts else 0
         for d in drafts:
             s.add(GithubPrDraft(id=new_id(), repo=f"{owner}/{repo}".lower(), number=number, origin="agent", decision="proposed",
                                 thread_id=thread_id, original_body=d["body"],
                                 **{**d, "line_text": d["line_text"][:4000], "styles": json.dumps(d.get("styles") or {}) if d.get("styles") else None}))
-    return drafts, bad
+    return drafts, bad, replaced
 
 
 def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
@@ -2426,7 +2494,7 @@ def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) ->
                 r.update(state="failed", problem=exc.message)
                 continue
         rnd, ev_problem = _import_findings(ctx, owner, repo, number, r, content)
-        drafts, bad = add_agent_drafts(ctx, owner, repo, number, items, files, rnd, r["thread_id"])
+        drafts, bad, replaced = add_agent_drafts(ctx, owner, repo, number, items, files, rnd, r["thread_id"])
         with ctx.db.write() as s:
             m = s.get(Message, r["message_id"])
             if m is not None and (drafts or rnd):  # the JSON is for the app: the discussion shows what became of it
@@ -2435,12 +2503,13 @@ def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) ->
                     notes.append(f"*Review round {rnd['id']}: {len(rnd['findings'])} finding(s) with evidence at "
                                  f"{rnd['target_commit'][:12]} — open them with Agent findings in the PR tab, or Details on a comment.*")
                 if drafts:
-                    notes.append(f"*{len(drafts)} suggested comment(s) were added to the diff (Files; general ones in the Overview) — choose Apply or Discard for each.*")
+                    notes.append(f"*{len(drafts)} suggested comment(s) were added to the diff (Files; general ones in the Overview) — choose Apply or Discard for each."
+                                 + (f" They replace {replaced} earlier undecided suggestion(s).*" if replaced else "*"))
                 m.content = _replace_review_blocks(m.content or "", "\n\n".join(notes))
         if rnd:
             r.update(round=rnd["id"], findings=len(rnd["findings"]))
         problem = problem or ("; ".join(bad[:5]) if bad else None)
-        r.update(state="done", added=len(drafts), problem="; ".join(x for x in (problem, ev_problem) if x) or None)
+        r.update(state="done", added=len(drafts), replaced=replaced, problem="; ".join(x for x in (problem, ev_problem) if x) or None)
     if changed:
         kv_put(ctx, key, runs)
     return runs

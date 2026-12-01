@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirmAction } from "./Confirm";
 import { AgentSession, ApiError, WorkspaceInfo, get, post, put, subscribeGlobal } from "../api";
 import { renderGithubMarkdown } from "../markdown";
-import { loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
+import { deleteAgentComments, loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
 import DeferMenu, { deferLabel } from "./DeferMenu";
 import { usePersistentState, useRestoredScroll } from "../persist";
 import { SelectionAnchor, wholeDocument } from "../textmodel";
@@ -77,7 +77,7 @@ export function groupConversation(items: ConvItem[]): { items: ConvItem[]; threa
   return { items: out, threads };
 }
 interface ConvItem { kind: "review" | "comment"; id: number; author: string | null; state?: string; body: string; created_at: string | null; url: string | null; line_comments?: number; comments?: ConvLine[]; loaded?: number }
-interface AgentReviewRun { job_id: string; thread_id: string; state: "running" | "done" | "failed"; added: number; problem: string | null; started_at: string; lessons?: { id: string; text: string }[] }
+interface AgentReviewRun { job_id: string; thread_id: string; state: "running" | "done" | "failed"; added: number; replaced?: number; problem: string | null; started_at: string; lessons?: { id: string; text: string }[] }
 interface Review { threads: GhThread[]; conversation: ConvItem[]; drafts: GhDraft[]; pending_on_github: number | null; older_hidden: number; agent_reviews?: AgentReviewRun[] }
 
 const AGENT_REVIEW_QUESTION = "Review this pull request: correctness, performance, tests, API and design. Comment on the specific lines that need attention.";
@@ -135,6 +135,8 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const [styleDefs, setStyleDefs] = useState<StylesData | null>(null); // the comment styles you defined
   const [editStyles, setEditStyles] = useState(false);
   useEffect(() => { loadCommentStyles().then(setStyleDefs, () => setStyleDefs(null)); }, []);
+  const styledIds = new Set(review.drafts.flatMap((d) => Object.keys(d.styles ?? {}))); // styles some comment has text in
+  const agentDrafts = review.drafts.some((d) => d.origin === "agent");
   // a style you removed: the default again
   const activeStyle = commentStyle === "default" || !styleDefs || styleDefs.styles.some((d) => d.id === commentStyle) ? commentStyle : "default";
   const styleCtx = useMemo(() => ({ style: activeStyle, styles: styleDefs?.styles ?? [] }), [activeStyle, styleDefs]);
@@ -251,6 +253,18 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const accepted = review.drafts.filter((d) => (d.decision ?? "accepted") === "accepted").length;
   const undecided = review.drafts.filter((d) => d.decision === "proposed").length;
   // the Reviews list marks PRs whose agent suggestions wait for you: keep it current as you decide (cached queue)
+  const agentCount = review.drafts.filter((d) => d.origin === "agent").length;
+  const deleteAgent = async () => {
+    try {
+      if (await deleteAgentComments([{ repo, number }], "this PR") !== null) await loadComments();
+    } catch (e) {
+      setError((e as ApiError).message);
+    }
+  };
+  const deleteAgentBtn = (where: string) => agentCount > 0 && (
+    <button className="link-btn small" onClick={() => void deleteAgent()} title="Delete the agent's comments on this PR (in this app; nothing on GitHub changes), e.g. before a new Agent review"
+      data-testid={`pr-delete-agent-comments-${where}`}>Delete agent comments</button>
+  );
   const agentMark = `${undecided}:${lastRun?.state ?? ""}`;
   const prevMark = useRef<string | null>(null);
   useEffect(() => {
@@ -380,12 +394,19 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
             reloadKey={`${lastRun?.job_id ?? ""}:${lastRun?.state ?? ""}:${p.head_sha ?? ""}`} />
           {styleDefs && (
             <span className="small pr-comment-style" title="How the agent's comments read and are published (a comment's own style wins; your edits are published as written)">
-              {review.drafts.some((d) => Object.keys(d.styles ?? {}).length > 0) ? <label>Comment style{" "}
+              <label>Comment style{" "}
                 <select value={activeStyle} onChange={(e) => setCommentStyle(e.target.value)} data-testid="pr-comment-style">
-                  <option value="default" title={styleDefs?.default.instruction}>Default</option>
-                  {(styleDefs?.styles ?? []).map((d) => <option key={d.id} value={d.id} title={d.instruction}>{d.label}</option>)}
+                  <option value="default" title={styleDefs.default.instruction}>Default</option>
+                  {styleDefs.styles.map((d) => <option key={d.id} value={d.id} disabled={!styledIds.has(d.id)}
+                    title={styledIds.has(d.id) ? d.instruction : `No comment has this style yet: the next Agent review writes it. (${d.instruction})`}>{d.label}</option>)}
                 </select>
-              </label> : <span className="muted">Comment styles</span>}
+              </label>
+              {styledIds.size === 0 && agentDrafts && (
+                <span className="muted" data-testid="pr-comment-style-none"
+                  title="The agent writes the other styles during a review; comments from before comment styles have only the Default text">
+                  {" "}(older comments: Default only)
+                </span>
+              )}
               <button className="icon-btn" onClick={() => setEditStyles(true)} aria-label="Edit comment styles" title="Edit the comment styles the agent writes (what each one means)" data-testid="pr-comment-style-edit">✎</button>
             </span>
           )}
@@ -425,7 +446,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
       {error && <div className="banner warn" data-testid="pr-banner-error">{error} <button className="icon-btn" onClick={() => setError(null)} aria-label="Dismiss">×</button></div>}
       {lastRun && lastRun.state !== "running" && undecided > 0 && (
         <div className="banner" data-testid="pr-agent-review-done">
-          The agent suggested {lastRun.added} comment(s){undecided !== lastRun.added ? ` (${undecided} undecided)` : ""}: open <button className="link-btn" onClick={() => setTab("files")}>Files</button>{generalDrafts.length > 0 && <> (general comments: <button className="link-btn" onClick={() => setTab("overview")}>Overview</button>)</>} and choose <b>Apply</b> or <b>Discard</b> for each; only applied ones are published with your review. <b>Details</b> on a comment shows its finding and evidence.
+          The agent suggested {lastRun.added} comment(s){lastRun.replaced ? `, replacing ${lastRun.replaced} earlier undecided one(s)` : ""}{undecided !== lastRun.added ? ` (${undecided} undecided)` : ""}: open <button className="link-btn" onClick={() => setTab("files")}>Files</button>{generalDrafts.length > 0 && <> (general comments: <button className="link-btn" onClick={() => setTab("overview")}>Overview</button>)</>} and choose <b>Apply</b> or <b>Discard</b> for each; only applied ones are published with your review. <b>Details</b> on a comment shows its finding and evidence. {deleteAgentBtn("banner")}
           {lastRun.problem && <div className="muted small">Note: {lastRun.problem}</div>}
         </div>
       )}
@@ -542,6 +563,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
             <b> Finish review</b>; replies, resolving and Viewed go to GitHub at once.
             {accepted > 0 && <> · <b>{accepted} pending</b></>}
             {undecided > 0 && <> · <b data-testid="pr-undecided">{undecided} agent suggestion(s) to decide</b></>}
+            {agentCount > 0 && <> · {deleteAgentBtn("files")}</>}
             {generalDrafts.length > 0 && <> · <button className="link-btn" onClick={() => setTab("overview")} data-testid="pr-general-link">{generalDrafts.length} general comment(s) in the Overview</button></>}
           </div>
           <div className="pr-files-bar">
