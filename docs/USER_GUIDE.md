@@ -385,7 +385,19 @@ kept while the server runs: after a restart, PRs that had not started yet are no
     the diff become comments on the file. The diff in the agent's prompt carries line numbers so its comments
     land on the right lines.
   - **Agent findings (evidence-linked).** Besides line comments, an agent review reports *findings* for the
-    reviewed commit; they show in **Overview → Agent findings**, above the conversation. Each finding is one
+    reviewed commit. Each agent comment reports one finding and reads like a reviewer's note; the action and how
+    certain the agent is are shown beside it (not posted). **Comment style** in the PR tab's header switches how all
+    agent comments read and are published — Default, Conversational, Concise, Friendly, Detailed or Structured
+    (action · status, steps, what to check); each comment's **Style** menu overrides it for that comment. **✎** next to it edits the styles themselves:
+    rename them, change what each means (the instruction the agent follows), add or remove styles; the next agent
+    review writes them. The **Default** row is how `main` asks the agent to word a comment; change it, or use
+    **As on main** to go back. Default gives the agent the same instructions as `main`, but an evidence review
+    still writes fewer comments than `main` (one per finding; smaller points are often left out), and they can read a
+    little more like questions. Comments
+    you edited keep your text. A finding with no diff line to comment on becomes a **general
+    comment** in the **Overview** (above the conversation); applied general comments are published in your
+    review's summary. **Details** on a comment opens a window on its finding; **Agent findings (N)** in the PR
+    tab's header opens the same window with all of them (Esc or × closes it). Each finding is one
     sentence, its recommended action (**Block merge**, **Verify before merge** — with what to check and what would
     change the recommendation — or **Optional improvement**) and how certain it is: **Observed** (seen in code,
     a spec or a run, with evidence), **Inferred** (reasoned from observed facts) or **Needs verification**. A

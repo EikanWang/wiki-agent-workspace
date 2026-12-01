@@ -45,14 +45,13 @@ def run_agent(prompt: str, cwd: Path, out: Path, name: str, model: str | None) -
 
 
 def pr_copy(repo: Path, base: str, head: str) -> str:
-    diff = git(repo, "diff", f"{base}..{head}")
     files = git(repo, "diff", "--name-only", f"{base}..{head}").split("\n")
     parts = [f"# {PR}: Add fast and plugin submission paths", "", f"Head commit: {head}", "",
              "Adds `submit_fast` and `submit_plugin` next to `submit_safe`.", ""]
     for f in files:
         d = git(repo, "diff", f"{base}..{head}", "--", f)
         parts += [f"## {f}", "```diff", "\n".join(d.split("\n")[4:]) if d.startswith("diff --git") else d, "```", ""]
-    return "\n".join(parts) if diff else "\n".join(parts)
+    return "\n".join(parts)
 
 
 def review(info: dict, head: str, out: Path, name: str, model: str | None, wiki: Path) -> dict:

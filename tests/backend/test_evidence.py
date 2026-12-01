@@ -16,7 +16,7 @@ from backend.app.errors import ApiError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 from evidence_repo import make_repo  # noqa: E402
-from scripted import handoff_x, review_x, review_y  # noqa: E402
+from scripted import comments_x, handoff_x, review_x, review_y  # noqa: E402
 from test_github_hub import as_github, fake_pr_detail  # noqa: E402
 from test_development import dev_settings  # noqa: E402,F401
 
@@ -102,6 +102,15 @@ def test_validation_rules():
                                    "resolution": {"evidence": [{"path": "a.py", "start_line": 1, "commit": sha}]},
                                    "steps": [{"text": "s", "status": "inferred"}]}, "f", warn, sha)
     assert f["state"] == "resolved" and f["resolution"]["basis"] == "evidence"
+    # a static argument resolves a finding, except a Block merge one: that needs evidence at the reviewed commit
+    arg = {"argument": "submit_fast now calls _harden, which adds C."}
+    msgs: list[str] = []
+    f = evidence.validate_finding({"id": "F", "summary": "x.", "action": "block_merge", "state": "resolved", "resolution": arg,
+                                   "steps": [{"text": "s", "status": "inferred"}]}, "f", lambda w, m: msgs.append(m), sha)
+    assert f["state"] == "open" and "resolution" not in f and "Block merge finding is resolved only with evidence" in msgs[-1]
+    f = evidence.validate_finding({"id": "F", "summary": "x.", "action": "verify_before_merge", "state": "resolved", "resolution": arg,
+                                   "steps": [{"text": "s", "status": "inferred"}]}, "f", warn, sha)
+    assert f["state"] == "resolved" and f["resolution"]["basis"] == "static argument"
     # a bare list is the legacy contract; not a review at all is refused
     assert evidence.validate_review([{"path": "a"}], target_commit=sha)[0]["legacy"] is True
     with pytest.raises(ApiError):
@@ -162,14 +171,37 @@ async def test_handoff_review_rounds_and_source(running_app, workspace, fake_env
     assert r.json()["handoff"]["handoff"]["unverified_scope"] == ["submit_fast (bypass path) at X", "submit_fast keeps the combination allowed."]
 
     # --- review at X: the prompt carries the shared skill, the handoff for X and the structured format
-    started, prompt = await agent_review(api, h, fake_env, review_x(repo, PR))
+    bogus = {"path": "lib/launch.py", "side": "RIGHT", "line": 7, "finding": "F-nope", "body": "Names a finding that does not exist."}
+    started, prompt = await agent_review(api, h, fake_env, {**review_x(repo, PR), "comments": [*comments_x(repo), bogus]})
     assert "SHARED_SKILL evidence-handoff (Review entry point" in prompt and "Substitution check" in prompt
+    assert "Each comment reports one finding" in prompt and "Communicate each open finding as a review comment" in prompt
     assert f"IMPLEMENTATION HANDOFF for the reviewed commit {repo['x']}" in prompt and "submit_fast (bypass path) at X" in prompt
     assert f'"target_commit": "{repo["x"]}"' in prompt and "STRUCTURED FINDINGS" in prompt
     # line comments still become suggested drafts (legacy path); findings become round R1
     c = (await api.get(f"{BASE}/comments")).json()
     assert c["agent_reviews"][-1]["round"] == "R1" and c["agent_reviews"][-1]["findings"] == 7
     assert any(x["origin"] == "agent" for x in c["drafts"])
+    # every finding of the round is reported by exactly one comment: the agent's (linked), else a general comment
+    by_f: dict = {}
+    for d in c["drafts"]:
+        by_f.setdefault(d["finding"], []).append(d)
+    assert {k for k in by_f if k} == {f["id"] for f in review_x(repo, PR)["findings"]} and all(len(v) == 1 for k, v in by_f.items() if k)
+    assert by_f[None][0]["body"] == bogus["body"] and "F-nope" in c["agent_reviews"][-1]["problem"]
+    assert by_f["F-bypass-ab"][0]["path"] == "lib/launch.py" and "This sends A+B without C" in by_f["F-bypass-ab"][0]["body"]  # the default style
+    assert set(by_f["F-bypass-ab"][0]["styles"]) == {"conversational", "concise", "friendly", "detailed", "structured"}
+    assert "**Block merge** · Observed — `submit_fast`" in by_f["F-bypass-ab"][0]["styles"]["structured"]  # the agent's own
+    assert by_f["F-bypass-ab"][0]["finding_info"] == {"action": "block_merge", "status": "observed", "state": "open", "round": "R1"}
+    dev = by_f["F-device"][0]  # on a file the PR did not change: a general comment that says where
+    assert dev["subject"] == "pr" and dev["path"] == "" and dev["body"].startswith(f"`lib/caller.py:{repo['lines']['caller_omits'][0]}`: ")
+    assert dev["styles"]["concise"].startswith("`lib/caller.py:") and dev["styles"]["structured"].startswith("**Verify before merge** · Observed — predict()")
+    gen = by_f["F-runtime"][0]  # no comment from the agent: written by the app in the same style
+    assert gen["subject"] == "pr" and gen["decision"] == "proposed" and gen["origin"] == "agent"
+    # reads like a reviewer's comment: no labels, ids, hashes or evidence (those are in the app, next to it)
+    assert gen["body"] == ("test_rejects_a_b fails at X with ok:3, and the root cause is believed to be the missing C.\n\n"
+                           "Could you check this before merging? Confirm with a trace of the flags at submit.")
+    assert gen["finding_info"]["status"] == "unverified" and gen["finding_info"]["action"] == "verify_before_merge"
+    assert not any(x in d["body"] for d in c["drafts"] for x in ("Block merge", "Observed", "Needs verification", "F-", repo["x"][:12]))
+    assert gen["styles"]["structured"].startswith("**Verify before merge** · Needs verification — test_rejects_a_b fails")
     ev = (await api.get(f"{BASE}/evidence")).json()
     assert ev["head_sha"] == repo["x"] and len(ev["rounds"]) == 1 and ev["handoffs"][0]["commit"] == repo["x"]
     r1 = ev["rounds"][0]
@@ -208,7 +240,8 @@ async def test_handoff_review_rounds_and_source(running_app, workspace, fake_env
     # --- PR update: Y fixes the bypass; the review at Y gets the earlier round and the earlier handoff (not for Y)
     state["head"] = repo["y"]
     assert (await api.get(BASE, params={"refresh": "true"})).json()["pr"]["head_sha"] == repo["y"]
-    _, prompt = await agent_review(api, h, fake_env, review_y(repo, PR))
+    before = {d["id"] for d in (await api.get(f"{BASE}/comments")).json()["drafts"]}
+    _, prompt = await agent_review(api, h, fake_env, {**review_y(repo, PR), "comments": []})
     assert f"EARLIER REVIEW ROUND R1 (at commit {repo['x']})" in prompt and "- F-bypass-ab [open, block_merge, observed]" in prompt
     assert f"handoff of this PR is for an EARLIER commit {repo['x']}" in prompt
     ev = (await api.get(f"{BASE}/evidence")).json()
@@ -221,6 +254,44 @@ async def test_handoff_review_rounds_and_source(running_app, workspace, fake_env
     assert by["F-bypass-ab"]["state"] == "resolved" and by["F-bypass-ab"]["resolution"]["commit"] == repo["y"]
     assert by["F-bypass-ab"]["was"]["state"] == "open" and by["F-bypass-ab"]["first_round"] == "R1"
     assert by["F-device"]["was"]["action"] == "verify_before_merge" and by["F-device"]["action"] == "block_merge"
+    # general comments only for what this round changed: the new and the changed finding (outstanding ones were reported)
+    added = [d for d in (await api.get(f"{BASE}/comments")).json()["drafts"] if d["id"] not in before]
+    assert sorted(d["finding"] for d in added) == ["F-device", "F-new-test"] and all(d["subject"] == "pr" for d in added)
+    dev2 = next(d for d in added if d["finding"] == "F-device")
+    assert dev2["body"].endswith("I think this needs a fix before it can be merged.") and dev2["finding_info"]["action"] == "block_merge"
+    # publishing: an applied general comment goes into the review's summary, not as a thread on a file
+    calls: list = []
+    detail = h.ctx.extra["gh_graphql"]
+
+    def graphql(q, v):
+        if "mutation" in q:
+            calls.append((q.split("(")[0].split()[-1], v))
+            key = next(k for k in ("addPullRequestReviewThread", "submitPullRequestReview", "addPullRequestReview") if k in q)
+            return {key: {"pullRequestReview": {"id": "PRR_1", "url": "https://github.com/r/1"}, "thread": {"id": "T"}}}
+        return detail(q, v)
+
+    h.ctx.extra["gh_graphql"] = graphql
+    github_hub.reset_cache()
+    line = by_f["F-bypass-ab"][0]
+    for d in (line, added[0], added[1]):
+        assert (await api.patch(f"{BASE}/drafts/{d['id']}", json={"decision": "accepted"})).status_code == 200
+    # comment styles: the global one for the review, a comment's own choice wins, your edits are published as written
+    now = {d["id"]: d for d in (await api.get(f"{BASE}/comments")).json()["drafts"]}
+    dev = next(d for d in added if d["finding"] == "F-device")
+    assert now[dev["id"]]["styles"]["structured"].startswith("**Block merge** · Observed — predict() runs on the CPU")
+    assert "Skips `_harden`" in now[line["id"]]["styles"]["concise"]
+    edited = next(d for d in added if d["finding"] != "F-device")
+    assert (await api.patch(f"{BASE}/drafts/{edited['id']}", json={"body": "My own words."})).status_code == 200
+    assert (await api.patch(f"{BASE}/drafts/{line['id']}", json={"style": "concise"})).json()["style"] == "concise"
+    assert (await api.patch(f"{BASE}/drafts/{line['id']}", json={"style": "loud"})).status_code == 400
+    assert (await api.post(f"{BASE}/review", json={"event": "COMMENT", "style": "loud"})).status_code == 400
+    r = await api.post(f"{BASE}/review", json={"event": "COMMENT", "body": "Summary.", "style": "structured"})
+    assert r.status_code == 200, r.text
+    threads = [v for n, v in calls if "path" in v]
+    assert [t["path"] for t in threads] == ["lib/launch.py"] and threads[0]["body"] == now[line["id"]]["styles"]["concise"]
+    body = next(v for n, v in calls if "event" in v)["body"]
+    assert body.startswith("Summary.\n\n---\n\n") and now[dev["id"]]["styles"]["structured"] in body and "My own words." in body
+    h.ctx.extra["gh_graphql"] = detail
     # outstanding findings stay accessible, with the revision their evidence is pinned to
     assert by["F-order"]["carried"] is True and by["F-order"]["carried_commit"] == repo["x"]
     # old comments still reference the original revision, which still opens
@@ -236,6 +307,16 @@ async def test_handoff_review_rounds_and_source(running_app, workspace, fake_env
     assert r.status_code == 201 and r.json()["review"]["findings"][0]["state"] == "open"
     assert len((await api.get(f"{BASE}/evidence")).json()["rounds"]) == 2
     assert (await api.post(f"{BASE}/evidence/reviews", json={"review": [{"path": "x"}]})).status_code == 400
+    # a Block merge finding (F-device at R2) is not closed by a static argument, even when the agent also lowers its action
+    obj = {"schemaVersion": 1, "targetCommit": repo["y"], "findings": [
+        {"id": "F-device", "summary": "predict() runs on the CPU.", "action": "optional_improvement", "state": "resolved",
+         "resolution": {"argument": "predict() now passes the device it was given."}, "steps": [{"text": "x", "status": "inferred"}]}]}
+    r = await api.post(f"{BASE}/evidence/reviews", json={"review": obj})
+    assert r.status_code == 201, r.text
+    r3 = (await api.get(f"{BASE}/evidence")).json()["rounds"][-1]
+    dev3 = next(f for f in r3["findings"] if f["id"] == "F-device")
+    assert dev3["state"] == "open" and "resolution" not in dev3 and r3["changes"]["resolved"] == []
+    assert any("F-device" in w and "Block merge finding is resolved only with evidence" in w for w in r3["warnings"])
 
     # --- permissions: without the owner's GitHub sign-in, evidence and source are denied like the rest of the PR tab
     as_github(h, "someone-else")
@@ -364,3 +445,43 @@ async def test_dev_handoff_bound_to_the_next_commit(running_app, dev_settings, w
         return any("Handoff not recorded: the waw-handoff block is not valid JSON" in m["content"] for t in conv["threads"] for m in t["messages"])
 
     await wait_for(note)
+
+
+async def test_comment_styles_are_editable(running_app, workspace, fake_env, repo):
+    """You define the comment styles (what each means): the next agent review is asked for them, and only defined
+    styles (or the default) can be chosen."""
+    h = await running_app()
+    api = h.api
+    setup_pr(h, repo, repo["x"])
+    assert (await api.get(BASE)).status_code == 200
+    ws = (await api.get("/api/v1/workspaces")).json()["workspaces"][0]["id"]
+    await api.put("/api/v1/github/repo-wiki", json={"repo": "pytorch/pytorch", "workspace_id": ws})
+    got = (await api.get("/api/v1/github/comment-styles")).json()
+    assert [x["id"] for x in got["styles"]] == ["conversational", "concise", "friendly", "detailed", "structured"] and not got["custom"]
+    for bad in ([{"label": "", "instruction": "x"}], [{"id": "default", "label": "D", "instruction": "x"}],
+                [{"label": "A", "instruction": "x"}, {"label": "a", "instruction": "y"}], [{"label": "A", "instruction": ""}]):
+        assert (await api.put("/api/v1/github/comment-styles", json={"styles": bad})).status_code == 400, bad
+    mine = [{"id": "concise", "label": "Short", "instruction": "At most twelve words."},
+            {"label": "Mentoring", "instruction": "Explain it as a mentor would, ending with a question for the author."}]
+    got = (await api.put("/api/v1/github/comment-styles", json={"styles": mine})).json()
+    assert got["custom"] and got["styles"] == [{"id": "concise", "label": "Short", "instruction": "At most twelve words."},
+                                               {"id": "mentoring", "label": "Mentoring", "instruction": mine[1]["instruction"]}]
+    _, prompt = await agent_review(api, h, fake_env, {**review_x(repo, PR), "comments": [
+        {**comments_x(repo)[0], "styles": {"concise": "Skips `_harden`.", "mentoring": "What adds C on this path?", "friendly": "Old style."}}]})
+    assert '"concise" (Short): At most twelve words.' in prompt and '"mentoring" (Mentoring): Explain it as a mentor would' in prompt
+    assert '"friendly"' not in prompt and '"styles": {"concise": "...", "mentoring": "..."}' in prompt
+    d = next(x for x in (await api.get(f"{BASE}/comments")).json()["drafts"] if x["finding"] == "F-bypass-ab")
+    assert (await api.patch(f"{BASE}/drafts/{d['id']}", json={"style": "mentoring"})).json()["style"] == "mentoring"
+    assert (await api.patch(f"{BASE}/drafts/{d['id']}", json={"style": "friendly"})).status_code == 400  # removed
+    assert (await api.post(f"{BASE}/review", json={"event": "COMMENT", "style": "friendly"})).status_code == 400
+    assert "be specific, one point per comment, and skip nitpicks unless asked" in prompt  # Default: main's instructions
+    assert "the wording rules below are for the other styles, not for it" in prompt
+    # the Default style is yours to describe too ("" or main's text: main's again)
+    got = (await api.get("/api/v1/github/comment-styles")).json()["default"]
+    assert got == {"instruction": "Be specific, one point per comment, and skip nitpicks unless asked.", "builtin": got["builtin"], "custom": False}
+    got = (await api.put("/api/v1/github/comment-styles", json={"default": "Blunt: one line, then a suggestion block."})).json()
+    assert got["default"]["custom"] and got["default"]["instruction"] == "Blunt: one line, then a suggestion block." and got["custom"]  # styles kept
+    _, prompt = await agent_review(api, h, fake_env, {**review_x(repo, PR), "comments": comments_x(repo)[:1]})
+    assert "Write each comment's body this way: Blunt: one line, then a suggestion block." in prompt and "skip nitpicks" not in prompt
+    got = (await api.put("/api/v1/github/comment-styles", json={"default": "", "reset": True})).json()
+    assert not got["custom"] and len(got["styles"]) == 5 and not got["default"]["custom"]

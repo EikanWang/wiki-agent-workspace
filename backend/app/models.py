@@ -77,7 +77,7 @@ class GithubPrDraft(Base):
     repo: Mapped[str] = mapped_column(Text, nullable=False, index=True)  # owner/name, lower case
     number: Mapped[int] = mapped_column(Integer, nullable=False)
     path: Mapped[str] = mapped_column(Text, nullable=False)
-    subject: Mapped[str] = mapped_column(String(8), default="line", server_default="line")  # line | file (whole-file comment; line 0)
+    subject: Mapped[str] = mapped_column(String(8), default="line", server_default="line")  # line | file (whole-file comment; line 0) | pr (the review body; path "")
     side: Mapped[str] = mapped_column(String(5), nullable=False)  # LEFT (old) | RIGHT (new) — of the last line
     line: Mapped[int] = mapped_column(Integer, nullable=False)
     start_side: Mapped[str | None] = mapped_column(String(5), nullable=True)
@@ -94,6 +94,9 @@ class GithubPrDraft(Base):
     discard_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
     severity: Mapped[str | None] = mapped_column(String(8), nullable=True)  # blocker | major | minor | nit
     category: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    finding: Mapped[str | None] = mapped_column(String(64), nullable=True)  # the evidence-linked finding (agent review round)
+    styles: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON {style: text}: the comment in the other styles (agent)
+    style: Mapped[str | None] = mapped_column(String(16), nullable=True)  # the style chosen for this comment; None: the global one
 
 
 class ReviewCase(Base):

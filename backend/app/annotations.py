@@ -35,7 +35,7 @@ PR_INLINE_CHARS = 60_000
 
 def build_pr_prompt(*, question: str, quote: str, copy_text: str, copy_path: str, wiki_root: str, target: dict[str, Any] | None,
                     prior: list[dict[str, str]] | None, extra: str | None = None, review: bool = False, learning: str | None = None,
-                    evidence: str | None = None) -> str:
+                    evidence: str | None = None, default_style: str | None = None) -> str:
     """Prompt for a discussion about a GitHub pull request (review hub)."""
     head = copy_text.split("\n", 1)[0].lstrip("# ").strip()
     parts = [
@@ -70,7 +70,7 @@ def build_pr_prompt(*, question: str, quote: str, copy_text: str, copy_path: str
 
         if learning:  # review learning: lessons, examples and track record from the user's earlier reviews
             parts.append("<<<REVIEW_LEARNING\n" + learning + "\nREVIEW_LEARNING>>>")
-        parts.append(review_instructions())
+        parts.append(review_instructions(default_style))
         if evidence:  # structured findings with evidence (evidence.review_context)
             parts.append(evidence)
     parts += ["User message:", question,
@@ -506,19 +506,22 @@ class ThreadService:
             text, cpath = _pr_copy(self.docs, doc.path)
             learning = None
             evidence_ctx = None
+            default_style = None
             if body.pr_review:
                 from . import evidence
                 from .review_learning import pr_paths, review_context
 
                 parts = doc.path.split("/")
                 learning, lessons_used = review_context(self.ctx, f"{parts[1]}/{parts[2]}", pr_paths(text))
+                default_style = evidence.default_style(self.ctx)
                 pr_ref = await asyncio.to_thread(evidence.head_for_doc, self.ctx, doc.path)
                 if pr_ref:
                     review_head = pr_ref[3]
                     evidence_ctx = evidence.review_context(self.ctx, *pr_ref)
             prompt = build_pr_prompt(question=body.question, quote=body.quote, copy_text=text, copy_path=cpath,
                                      wiki_root=str(self.docs.root), target=target, prior=None,
-                                     extra=self._extra(doc.path), review=body.pr_review, learning=learning, evidence=evidence_ctx)
+                                     extra=self._extra(doc.path), review=body.pr_review, learning=learning, evidence=evidence_ctx,
+                                     default_style=default_style)
         elif is_radar_path(doc.path):
             prompt = build_prompt(question=body.question, quote=body.quote, document_path=self._radar_file(doc.path), sha256=sha, heading=heading,
                                   prior=None, versions=None, whole_document=body.whole_document, target=target,

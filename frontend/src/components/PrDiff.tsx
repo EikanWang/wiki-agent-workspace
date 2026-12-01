@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ACTION_LABEL, Action, STATUS_LABEL, Status } from "./AgentFindings";
 import { ApiError, del, get, patch, post } from "../api";
 import { writeClipboard } from "../clipboard";
 import { CopyLinesButton, linesText, sideOf, useCopyLines } from "../diffCopy";
@@ -20,9 +21,17 @@ export interface GhThread {
 }
 /** A comment written here, published with the next review. */
 export interface GhDraft {
-  id: string; path: string; subject: "line" | "file"; side: "LEFT" | "RIGHT"; line: number; start_side: string | null; start_line: number | null; line_text: string; body: string;
+  id: string; path: string; subject: "line" | "file" | "pr"; side: "LEFT" | "RIGHT"; line: number; start_side: string | null; start_line: number | null; line_text: string; body: string;
   /** agent: suggested by an agent review; published only once applied (decision accepted) */
   origin?: "user" | "agent"; decision?: "accepted" | "proposed" | "discarded"; thread_id?: string | null;
+  /** the evidence-linked finding the agent comment reports (its details open from the comment) */
+  finding?: string | null;
+  /** the same comment in the other comment styles (written by the agent; structured also from its finding) */
+  styles?: Partial<Record<CommentStyle, string>>;
+  /** the style chosen for this comment; null: the PR tab's global style */
+  style?: CommentStyle | null;
+  /** that finding's judgment in its latest round (shown next to the comment, not posted) */
+  finding_info?: { action: Action; status: Status; state: "open" | "resolved"; round: string } | null;
   /** review learning: what the agent first wrote (edited: you changed it), why you discarded it, its severity */
   original_body?: string | null; edited?: boolean; discard_reason?: string | null; severity?: "blocker" | "major" | "minor" | "nit" | null; category?: string | null;
 }
@@ -93,7 +102,7 @@ const ago = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "");
  * several) to write a review comment (published later with the review) or to ask the agent about those lines;
  * existing GitHub threads are shown at their lines and can be replied to.
  */
-export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, collapsedDefault, onChanged, onAsk, onError, onViewed, onDefinition }: {
+export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, collapsedDefault, onChanged, onAsk, onError, onViewed, onDefinition, onFinding }: {
   file: PrFile;
   layout: "unified" | "split";
   threads: GhThread[];
@@ -107,6 +116,8 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
   onError: (m: string) => void;
   /** Ctrl/⌘-click on a name in the code: go to its definition */
   onDefinition?: (symbol: string, path: string) => void;
+  /** Details on an agent comment: open the finding it reports */
+  onFinding?: (finding: string, from: HTMLElement) => void;
 }) {
   const [collapsed, setCollapsed] = useState(collapsedDefault || file.viewed === "VIEWED");
   useEffect(() => { if (file.viewed === "VIEWED") setCollapsed(true); }, [file.viewed]);
@@ -329,7 +340,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
         <tr key={`t${t.id}`} className="diff-comment-row"><td colSpan={colSpan}><ThreadBox thread={t} {...threadProps} /></td></tr>
       )),
       ...ds.map((d) => (
-        <tr key={`d${d.id}`} className="diff-comment-row"><td colSpan={colSpan}><DraftBox draft={d} apiBase={apiBase} onChanged={onChanged} onError={onError} canAsk={canAsk} onAsk={onAsk} /></td></tr>
+        <tr key={`d${d.id}`} className="diff-comment-row"><td colSpan={colSpan}><DraftBox draft={d} apiBase={apiBase} onChanged={onChanged} onError={onError} canAsk={canAsk} onAsk={onAsk} onFinding={onFinding} /></td></tr>
       )),
     ];
   };
@@ -341,7 +352,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
       const mine = (x: { side: string }) => x.side === want;
       return [
         ...threads.filter(mine).map((t) => <ThreadBox key={`t${t.id}`} thread={t} {...threadProps} />),
-        ...ds.filter(mine).map((d) => <DraftBox key={`d${d.id}`} draft={d} apiBase={apiBase} onChanged={onChanged} onError={onError} canAsk={canAsk} onAsk={onAsk} />),
+        ...ds.filter(mine).map((d) => <DraftBox key={`d${d.id}`} draft={d} apiBase={apiBase} onChanged={onChanged} onError={onError} canAsk={canAsk} onAsk={onAsk} onFinding={onFinding} />),
       ];
     };
     const left = items(L, "LEFT");
@@ -410,7 +421,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
       {!collapsed && (fileThreads.length > 0 || fileDrafts.length > 0 || fileComposer) && (
         <div className="pr-file-level pad" data-testid="pr-file-level">
           {fileThreads.map((t) => <ThreadBox key={t.id} thread={t} {...threadProps} />)}
-          {fileDrafts.map((d) => <DraftBox key={d.id} draft={d} apiBase={apiBase} onChanged={onChanged} onError={onError} canAsk={canAsk} onAsk={onAsk} />)}
+          {fileDrafts.map((d) => <DraftBox key={d.id} draft={d} apiBase={apiBase} onChanged={onChanged} onError={onError} canAsk={canAsk} onAsk={onAsk} onFinding={onFinding} />)}
           {fileComposer && (
             <div className="diff-composer" data-testid="pr-file-composer">
               <div className="muted small">The whole file: comment on it (published with your review), or ask the agent about its changes</div>
@@ -572,10 +583,31 @@ function ThreadBox({ thread, apiBase, onChanged, onError, canAsk, onAsk }: {
   );
 }
 
-function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, onAsk }: {
+/** How the agent's comments read (and are published): as the agent wrote them, or structured from their findings. */
+/** A comment style: "default" (as the agent writes review comments; fixed) or one you defined (Comment styles…). */
+export type CommentStyle = string;
+export interface StyleDef { id: string; label: string; instruction: string }
+export const DEFAULT_STYLE: StyleDef = { id: "default", label: "Default", instruction: "As the agent writes review comments by default" };
+/** The PR tab's style for all agent comments and the styles you defined. */
+export const CommentStyleContext = createContext<{ style: CommentStyle; styles: StyleDef[] }>({ style: "default", styles: [] });
+export const styleLabel = (id: CommentStyle, defs: StyleDef[]) => (id === "default" ? "Default" : defs.find((d) => d.id === id)?.label ?? id);
+/** The style a draft is shown and published in (its own choice wins), and its text in it: your edited text in every
+ * style, else the agent's text in that style, else its default body (`missing`). Same rule as the backend's draft_text. */
+export function draftText(d: GhDraft, global: CommentStyle): { style: CommentStyle; text: string; missing: boolean } {
+  const style = d.style ?? global;
+  if (d.edited || style === "default") return { style, text: d.body, missing: false };
+  const t = d.styles?.[style];
+  return { style, text: t || d.body, missing: !t };
+}
+
+export function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, onAsk, onFinding }: {
   draft: GhDraft; apiBase: string; onChanged: () => Promise<void>; onError: (m: string) => void;
   canAsk?: boolean; onAsk?: (quote: string, label: string, question: string, images?: string[]) => Promise<void>;
+  onFinding?: (finding: string, from: HTMLElement) => void;
 }) {
+  const { style: globalStyle, styles: defs } = useContext(CommentStyleContext);
+  const { style, text, missing } = draftText(draft, defs.some((d) => d.id === globalStyle) ? globalStyle : "default");
+  const styled = draft.origin === "agent" && Object.keys(draft.styles ?? {}).length > 0;
   const [edit, setEdit] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -595,20 +627,43 @@ function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, onAsk }:
   const save = () => run(async () => { await patch(`${apiBase}/drafts/${draft.id}`, { body: edit }); setEdit(null); await onChanged(); });
   const remove = () => run(async () => { await del(`${apiBase}/drafts/${draft.id}`); await onChanged(); });
   const decide = (d: "accepted" | "proposed" | "discarded") => run(async () => { await patch(`${apiBase}/drafts/${draft.id}`, { decision: d }); await onChanged(); });
+  const restyle = (v: string) => run(async () => { await patch(`${apiBase}/drafts/${draft.id}`, { style: v }); await onChanged(); });
   const because = (r: string) => run(async () => { await patch(`${apiBase}/drafts/${draft.id}`, { discard_reason: draft.discard_reason === r ? "" : r }); await onChanged(); });
-  const where = draft.subject === "file" ? draft.path : `${draft.path} ${draft.side === "LEFT" ? "L" : "R"}${draft.start_line ? `${draft.start_line}–` : ""}${draft.line}`;
+  const where = draft.subject === "pr" ? "the pull request" : draft.subject === "file" ? draft.path : `${draft.path} ${draft.side === "LEFT" ? "L" : "R"}${draft.start_line ? `${draft.start_line}–` : ""}${draft.line}`;
   const askPics = usePictures();
   const ask = () => onAsk && run(async () => {
     const q = (asking ?? "").trim() || (askPics.pictures.length ? picturesOnly(askPics.pictures.length) : "");
-    await onAsk(`${draft.line_text ? draft.line_text + "\n\n" : ""}Suggested review comment (by the agent): ${draft.body}`, `suggested comment on ${where}`, q, askPics.urls);
+    await onAsk(`${draft.line_text ? draft.line_text + "\n\n" : ""}Suggested review comment (by the agent): ${text}`, `suggested comment on ${where}`, q, askPics.urls);
     setAsking(null);
     askPics.clear();
   });
   return (
-    <div className={`gh-thread draft ${agent ? `agent ${decision}` : ""}`} data-testid="pr-draft" data-id={draft.id} data-origin={draft.origin ?? "user"} data-decision={decision}>
+    <div className={`gh-thread draft ${agent ? `agent ${decision}` : ""}`} data-testid="pr-draft" data-id={draft.id} data-origin={draft.origin ?? "user"} data-decision={decision} data-finding={draft.finding ?? undefined}>
       <div className="gh-comment-head small">
         {agent ? <span className="chip agent">Agent suggestion</span> : <span className="chip pending">Pending</span>}{" "}
+        {draft.subject === "pr" && <span className="chip" title="Not on a line: published as part of the review's summary">general comment</span>}{" "}
         {agent && draft.severity && <span className={`chip sev ${draft.severity}`} title={draft.category ? `${draft.severity} · ${draft.category}` : draft.severity} data-testid="pr-draft-severity">{draft.severity}{draft.category ? ` · ${draft.category}` : ""}</span>}{" "}
+        {agent && draft.finding_info && (
+          <span className="pr-draft-finding" title="The agent's judgment of the finding this comment reports (shown here only, not posted)" data-testid="pr-draft-finding">
+            <span className={`ev-action ${draft.finding_info.state === "resolved" ? "resolved" : draft.finding_info.action}`} data-testid="pr-draft-action">
+              {draft.finding_info.state === "resolved" ? "Resolved" : ACTION_LABEL[draft.finding_info.action] ?? draft.finding_info.action}</span>{" "}
+            <span className={`ev-status ${draft.finding_info.status}`} data-testid="pr-draft-status">{STATUS_LABEL[draft.finding_info.status] ?? draft.finding_info.status}</span>
+          </span>
+        )}{" "}
+        {agent && draft.finding && onFinding && (
+          <button className="btn small pr-draft-details" onClick={(e) => onFinding(draft.finding!, e.currentTarget)} aria-haspopup="dialog"
+            title={`The steps, evidence and review rounds of finding ${draft.finding}`} data-testid="pr-draft-details">Details</button>
+        )}{" "}
+        {styled && (
+          <select className="pr-draft-style small" value={draft.style ?? ""} disabled={busy || !!draft.edited} onChange={(e) => void restyle(e.target.value)}
+            aria-label="Style of this comment" data-testid="pr-draft-style"
+            title={draft.edited ? "You edited this comment: it is published as you wrote it" : "The style of this comment (else the PR tab's style)"}>
+            <option value="">Style: as the PR ({styleLabel(globalStyle, defs)})</option>
+            {[DEFAULT_STYLE, ...defs].map((d) => <option key={d.id} value={d.id} disabled={d.id !== "default" && !draft.styles?.[d.id]} title={d.instruction}>Style: {d.label}</option>)}
+            {draft.style && draft.style !== "default" && !defs.some((d) => d.id === draft.style) && <option value={draft.style}>Style: {draft.style} (removed)</option>}
+          </select>
+        )}{" "}
+        {styled && missing && <span className="muted small" data-testid="pr-draft-style-missing">(no {styleLabel(style, defs)} text: the default)</span>}{" "}
         {agent && draft.edited && <button className="chip chip-btn edited" onClick={() => setOriginal((v) => !v)} title="You edited the agent's text: show what it wrote" data-testid="pr-draft-edited">edited {original ? "▾" : "▸"}</button>}{" "}
         <span className="muted">{agent ? (decision === "accepted" ? "applied: published when you submit the review" : decision === "discarded" ? "discarded: not published" : "not published unless you apply it") : "published when you submit the review"}</span>
       </div>
@@ -632,14 +687,14 @@ function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, onAsk }:
       {agent && draft.edited && original && <div className="muted small pr-draft-original" data-testid="pr-draft-original">The agent wrote: {draft.original_body}</div>}
       {edit === null ? (
         <>
-          {!(agent && decision === "discarded") && <div className="markdown-body gh-comment-body" dangerouslySetInnerHTML={{ __html: md(draft.body, apiBase) }} />}
-          {agent && decision === "discarded" && <div className="muted small gh-discarded">{draft.body.slice(0, 120)}{draft.body.length > 120 ? "…" : ""}</div>}
+          {!(agent && decision === "discarded") && <div className="markdown-body gh-comment-body" dangerouslySetInnerHTML={{ __html: md(text, apiBase) }} />}
+          {agent && decision === "discarded" && <div className="muted small gh-discarded">{text.slice(0, 120)}{text.length > 120 ? "…" : ""}</div>}
           {asking === null && (
             <div className="row gh-thread-actions">
-              <button className="link-btn small" onClick={() => setEdit(draft.body)}>Edit</button>
+              <button className="link-btn small" onClick={() => setEdit(text)}>Edit</button>
               {agent && onAsk && <button className="link-btn small" disabled={!canAsk} onClick={() => setAsking("")} title="Discuss this suggestion with the agent" data-testid="pr-draft-ask">Discuss with agent…</button>}
               <button className="link-btn small danger" onClick={() => void remove()} data-testid="pr-draft-delete">Delete</button>
-              {decision !== "discarded" && <TeachBox apiBase={apiBase} body={draft.body} path={draft.path} line={draft.line || null} lineText={draft.line_text} onError={onError} />}
+              {decision !== "discarded" && <TeachBox apiBase={apiBase} body={text} path={draft.path} line={draft.line || null} lineText={draft.line_text} onError={onError} />}
             </div>
           )}
           {asking !== null && (
@@ -673,10 +728,11 @@ export function SubmitReview({ apiBase, drafts, undecided = 0, fromGithub = 0, o
   const [body, setBody] = useState("");
   const [event, setEvent] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("COMMENT");
   const [busy, setBusy] = useState(false);
+  const { style } = useContext(CommentStyleContext);
   const submit = async () => {
     setBusy(true);
     try {
-      const r = await post<{ url: string | null; learning?: { agent: number; missed: number } }>(`${apiBase}/review`, { event, body });
+      const r = await post<{ url: string | null; learning?: { agent: number; missed: number } }>(`${apiBase}/review`, { event, body, style });
       setOpen(false);
       setBody("");
       void loadReviews(false); // the Reviews list moves this PR at once (only the list reloads)

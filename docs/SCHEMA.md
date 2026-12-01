@@ -80,8 +80,8 @@ deleted. Kept when GitHub refuses the review.
 | --- | --- | --- |
 | `id` | UUID, PK | Draft id. |
 | `repo`, `number` | TEXT (owner/name, lower case), INTEGER | The pull request. |
-| `path` | TEXT | File in the PR. |
-| `subject` | `line` \| `file` | `file`: a comment on the whole file (`line` is 0). |
+| `path` | TEXT | File in the PR (`""` for `pr`). |
+| `subject` | `line` \| `file` \| `pr` | `file`: a comment on the whole file (`line` is 0). `pr`: a general comment (agent findings without a diff line to comment on), published as part of the review's summary. |
 | `side`, `line` | `LEFT` (old) \| `RIGHT` (new), INTEGER | Line the comment is on (the last line of a range). |
 | `start_side`, `start_line` | nullable | First line of a multi-line comment. |
 | `line_text` | TEXT | The commented diff lines, for display. |
@@ -93,6 +93,9 @@ deleted. Kept when GitHub refuses the review.
 | `original_body` | TEXT, nullable | Agent suggestions: what the agent first wrote (kept when you edit the comment). |
 | `discard_reason` | nullable: `wrong` \| `nitpick` \| `minor` \| `discussed` \| `scope` \| `other` | Why you discarded an agent suggestion (review learning). |
 | `severity`, `category` | nullable | Agent suggestions: `blocker` \| `major` \| `minor` \| `nit`, and a short category (correctness, performance, tests…). |
+| `finding` | TEXT, nullable | Agent suggestions: the id of the evidence-linked finding it reports (in the PR's review rounds, `evidence_rounds:<repo>#<n>`); its details open from the comment. |
+| `styles` | TEXT (JSON), nullable | Agent suggestions: the same comment in the other comment styles, `{"conversational"\|"concise"\|"friendly"\|"detailed"\|"structured": text}` (the default is `body`). |
+| `style` | TEXT, nullable | The comment style chosen for this comment; NULL: the PR tab's style. |
 
 ## `review_cases` — review learning: what happened to review comments
 

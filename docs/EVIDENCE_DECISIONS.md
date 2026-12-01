@@ -11,7 +11,7 @@ requester present — each is marked **Decision** so it can be reviewed and reve
 | Contract, validation, rounds, handoffs, source access, routes | `backend/app/evidence.py` |
 | Review entry point | `annotations.create_thread` (`pr_review`) → `evidence.review_context` → `build_pr_prompt(evidence=)`; import in `github_hub._import_findings` |
 | Implementation entry point | `development/agent.py` (`HANDOFF_KINDS`, kind `handoff`) → `evidence.implementation_context`; capture `annotations._handoff_hook`; binding in `DevService.commit` |
-| UI | `frontend/src/components/AgentFindings.tsx` (findings, rounds, evidence panel, follow-ups) in the PR **Overview**; **Write handoff** in PR Development's agent kinds |
+| UI | `frontend/src/components/AgentFindings.tsx` (findings, rounds, evidence panel, follow-ups): a window opened by **Agent findings (N)** in the PR tab's header or **Details** on an agent comment (`PrDiff.DraftBox`); **Write handoff** in PR Development's agent kinds |
 | Tests | `tests/backend/test_evidence.py`, `tests/frontend/app.spec.ts` (“evidence-linked agent findings…”), acceptance repository `tests/acceptance/evidence_repo.py`, scripted agents `tests/acceptance/scripted.py`, real agents `tests/acceptance/real_agents.py` |
 
 ## Data contract
@@ -19,7 +19,71 @@ requester present — each is marked **Decision** so it can be reviewed and reve
 * **Decision — one block, two shapes.** The review agent keeps writing its fenced `waw-review` block. A JSON
   **object** `{schema_version, pr, target_commit, summary, findings[], comments[]}` is the new contract; a bare
   **list** is the legacy one (line comments only) and still works unchanged. `comments` keep becoming suggested
-  line-comment drafts exactly as before; findings are kept apart (they are not GitHub comments).
+  line-comment drafts as before; findings are not GitHub comments, but each comment names the finding it reports.
+* **Decision — the comments are what the user reads; the findings are their details** (requested after trying
+  the first version, which showed findings as a separate section). Each comment carries `"finding": "<id>"`
+  (kept only when the round has that id, else dropped with a note in the run's problem). Stored in
+  `github_pr_drafts.finding` (migration `0026_draft_finding`). The finding's action and status are shown as badges
+  beside the comment in the app (`finding_info` in the comments response, from its latest round); the steps and
+  evidence open from **Details**.
+* **Decision — every open finding gets a comment.** A finding without a diff line (code the PR did not change, a
+  spec clause) becomes a **general comment** (`subject: "pr"`, path `""`): the agent writes it, or the app writes it
+  in plain prose (`evidence.finding_comment`: the summary, then what to check / “needs a fix” / “not blocking”) for each new / reopened / changed open finding no comment reports
+  (outstanding and unchanged ones were reported in their round). A comment on a file outside the PR that names a
+  finding becomes a general comment that says where. General comments are shown in the Overview, decided like the
+  others, and published as part of the review's summary (after your summary, separated by `---`).
+* **Decision — comment styles, written by the agent, switchable** (requested): **Default** (the comment's `body`,
+  written with the review instructions of `main`, unchanged — the comments still differ, see *Measured* below), **Conversational**, **Concise**, **Friendly**,
+  **Detailed** and **Structured**. The agent writes the same point in each style in one run (`"styles": {...}` on
+  each comment, `evidence.COMMENT_STYLE`, SKILL.md §8), stored in `github_pr_drafts.styles` (JSON). A style the
+  agent did not write falls back to the default text (marked in the app); *Structured* falls back to the app's
+  `evidence.structured_comment` from the finding. The app's own general comments (a finding no comment reports)
+  have a prose default (`evidence.finding_comment`) and the structured text.
+  * One style for all comments: **Comment style** in the PR tab's header, remembered in the browser
+    (`pr.commentStyle.v2`, all PRs, default *Default*).
+  * A comment's own style wins (its **Style** menu; `github_pr_drafts.style`, `PATCH …/drafts/{id}` `{"style"}`,
+    `""` follows the PR's again).
+  * **The styles are yours to define** (requested): **✎** next to *Comment style* opens an editor — each style's
+    name and description (the instruction the agent follows), add (up to 10), remove, reorder, or go back to the
+    built-in five. Stored in the kv table (`comment_styles`; built-ins `evidence.DEFAULT_COMMENT_STYLES`), routes
+    `GET/PUT /github/comment-styles`; `evidence.comment_style_text` builds the prompt's COMMENTS part from them.
+    *Default* is fixed (the `main` instructions). A change applies from the next agent review: texts already
+    written keep their style ids (renaming keeps the id); a removed style is no longer offered and its texts stay
+    hidden; a new style has no text until the next review (offered but disabled per comment).
+  * **Default uses `main`'s instructions, and is editable** (requested): with no change, the review prompt contains `main`'s
+    `review_instructions()` byte for byte (a test compares it), and the COMMENTS part says its wording rules (no
+    ids, labels or evidence dumps) are for the other styles, not for `body`. The Default row in the editor holds
+    the one sentence of `main`'s instructions that is about wording ("be specific, one point per comment, and skip
+    nitpicks unless asked", `github_hub.MAIN_COMMENT_STYLE`); your text replaces only that sentence, the rest of the
+    instructions (format, diff lines, summary) stay. Stored in kv `comment_style_default`; `PUT
+    /github/comment-styles {"default": ""}` (or `main`'s text) goes back to `main`'s. It also applies to agent
+    reviews without evidence. What still differs from `main` in an evidence review: the evidence context and
+    findings in the prompt, the `finding` link, and general comments for findings without a diff line.
+  * **Measured: the instructions match `main`, the comments do not** (pytorch/pytorch#196574, Dec 2026; the same
+    OpenCode agent and model as the PR's earlier agent reviews, the stored `main` prompt replayed vs. the same
+    prompt plus this branch's evidence context; 3 fresh sessions each, plus the earlier fresh `main` review):
+    | | `main` (4 runs) | branch (3 runs) |
+    |---|---|---|
+    | comments per review | 14 / 10 / 15 / 12 | 8 / 6 / 4 |
+    | same spots as another run (same file, ±12 lines) | 58 % between two `main` runs | 39 % with a `main` run |
+    | comments asking a question | 0 / 0 / 1 / 0 | 4 / 1 / 4 |
+    | median words per comment | 60–97 | 63–89 |
+    | ids, labels or hashes in the text | none | none |
+    So the review's *content* changes: the agent comments on its findings and drops most of `main`'s smaller
+    points. A style only governs wording, so no style text brings those back. And some tone of the other styles
+    leaks into Default ("Could you…?", "maybe…"). Accepted as is (the user's call); if it should change, the options
+    are a Default description written from `main`'s comments plus a coverage rule ("comment on everything you
+    would without the findings, minor points included"), or a two-step review (Default comments from `main`'s
+    exact prompt, then findings and styles in a second run). The run's files are not kept in the repository.
+  * **A review block tagged `json` is still read**: one of the three branch runs wrote its review in a
+    ```` ```json ```` block instead of ```` ```waw-review ````, which would have lost all its comments. When there is
+    no `waw-review` block, the app takes the last `json` block that holds a review (an object with `comments` or
+    `findings`, or a list of objects with a `body`; `github_hub._review_block`) and replaces it with the note in the
+    discussion as usual. Other `json` blocks (commands, examples) are left alone.
+  * Submitting sends the PR's style; the backend publishes each comment's text by the same rule
+    (`github_hub.draft_text`). A comment you edited is published as you wrote it, whatever the style.
+* **Decision — posted as shown**: what you see in the comment is what goes to GitHub; the badges and the evidence
+  stay in the app.
 * **Decision — camelCase accepted.** The table in `req.md` uses camelCase (`targetCommit`, `startLine`); the
   project uses snake_case. Both are accepted and stored as snake_case.
 * **Decision — forgiving validation with visible corrections.** An agent's output is never rejected for one bad
@@ -51,6 +115,11 @@ requester present — each is marked **Decision** so it can be reviewed and reve
   round and commit their evidence is pinned to — silence is not resolution.
 * **Decision — resolved needs support at the round's commit**: resolution evidence at that commit, or a static
   argument (≥ 20 characters). Evidence from another revision counts only when marked `reused` with a reason.
+  * **A Block merge finding needs evidence** (chosen: the middle ground). A static argument resolves other findings,
+    but a blocker stays open on one, with a warning on the round: one confident sentence must not make a blocker
+    disappear. This applies when the finding is Block merge in this round *or was in the earlier one* (lowering its
+    action in the same round does not get around it). The prompt (`review_format`, the earlier-round note) and
+    SKILL.md §8 say so, so the agent cites the fixing code or a test instead.
 * The review prompt gets the previous round's findings (id, state, action, status, summary) and is told to keep ids.
 
 ## Handoff (Implementation → Review)
@@ -83,8 +152,12 @@ requester present — each is marked **Decision** so it can be reviewed and reve
 
 ## UI
 
-* **Decision — place**: *Agent findings* in the PR **Overview**, above the conversation (the first thing a reviewer
-  reads); the line-comment suggestions stay in **Files**.
+* **Decision — place** (revised): the agent's comments stay where they were (**Files** at their lines; general
+  comments in the **Overview** above the conversation). The findings open in a **window**: **Agent findings (N)**
+  in the PR tab's header (N = open findings of the latest round) shows all of them; **Details** on a comment opens
+  it on that comment's finding (scrolled to and marked; an outstanding one unfolds the outstanding list). Esc, ×
+  or a click outside closes it and focus goes back to the button or comment. The evidence panel opens beside the
+  window (over it under 900 px, where the window fills the screen).
 * Default view: summary, action, status, numbered steps with status badges; no source until a step is opened.
 * Evidence panel: right side (overlay with a backdrop under 900 px), rendered in a portal; snippet tabs per step;
   ←/→ (and `[`/`]`, `j`/`k`) through all of a finding's snippets across steps and files; Esc closes and focus goes

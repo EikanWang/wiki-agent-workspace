@@ -694,6 +694,13 @@ def test_review_block_parsing_and_diff_lines():
     items, problem = github_hub.parse_review_block("x\n```waw-review\n[{\"path\": \"a\", \"line\": 2, \"body\": \"b\"}]\n```")
     assert problem is None and items[0]["path"] == "a"
     assert github_hub.parse_review_block("no block")[1] and github_hub.parse_review_block("```waw-review\nnot json\n```")[1]
+    # a review tagged json is still read (a real agent did that); other json blocks are not taken for one
+    tagged_json = "steps:\n```json\n{\"cmd\": \"ls\"}\n```\nreview:\n```json\n{\"comments\": [{\"path\": \"a\", \"line\": 2, \"body\": \"b\"}]}\n```"
+    items, problem = github_hub.parse_review_block(tagged_json)
+    assert problem is None and items[0]["body"] == "b"
+    assert github_hub.parse_review_block("```json\n{\"cmd\": \"ls\"}\n```")[1]
+    assert github_hub.parse_review_block("```json\n[1]\n```\n```waw-review\n[{\"body\": \"w\"}]\n```")[0][0]["body"] == "w"
+    assert github_hub._replace_review_blocks(tagged_json, "NOTE").endswith("review:\nNOTE") and "ls" in github_hub._replace_review_blocks(tagged_json, "NOTE")
     m = github_hub.diff_line_map("@@ -3,3 +3,3 @@\n ctx\n-gone\n+new\n tail")
     assert m == {("RIGHT", 3): " ctx", ("LEFT", 3): " ctx", ("LEFT", 4): "-gone", ("RIGHT", 4): "+new", ("RIGHT", 5): " tail", ("LEFT", 5): " tail"}
     drafts, bad = github_hub.agent_drafts([{"path": "f", "side": "RIGHT", "line": 5, "start_line": 3, "body": "range"},

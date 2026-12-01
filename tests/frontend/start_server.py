@@ -461,7 +461,7 @@ def add_fake_review_queue(app) -> None:
 
         sys.path.insert(0, str(ROOT / "tests" / "acceptance"))
         from evidence_repo import make_repo
-        from scripted import handoff_x, review_x, review_y
+        from scripted import comments_x, handoff_x, review_x, review_y
 
         q = request.query_params
         if "fail" in q:
@@ -475,30 +475,55 @@ def add_fake_review_queue(app) -> None:
         info = state["evidence"]
         from backend.app.kv import kv_put
 
+        from backend.app import github_hub as _gh
+        from backend.app.models import GithubPrDraft
+
         kv_put(ctx, "evidence_rounds:pytorch/pytorch#102", None)
+        with ctx.db.write() as s:  # the agent's comments of the earlier seeding
+            s.query(GithubPrDraft).filter_by(repo="pytorch/pytorch", number=102, origin="agent").delete()
         pr = "pytorch/pytorch#102"
+
+        def files_at(head):  # the PR's diff at that head (base..head of the acceptance repository), as the app reads it
+            state["heads"][102] = head
+            _gh._pr_cache.clear()
+            return [{"path": f["filename"], "unified": f["patch"]} for f in ctx.extra["gh_pr_files"]("pytorch", "pytorch", 102)]
+
         h, w = ev.validate_handoff(handoff_x(info, pr), pr=pr)
         ev.store_handoff(ctx, "pytorch/pytorch", info["x"], h, w, source="e2e", pr_number=102)
         r, w = ev.validate_review(review_x(info, pr), pr=pr, target_commit=info["x"])
-        ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent", handoff_commit=info["x"])
-        state["heads"][102] = info["x"]
+        rnd = ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent", handoff_commit=info["x"])
+        _gh.add_agent_drafts(ctx, "pytorch", "pytorch", 102, comments_x(info), files_at(info["x"]), rnd, None)
         if q.get("rounds") != "1":
             r, w = ev.validate_review(review_y(info, pr), pr=pr, target_commit=info["y"])
-            ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent")
-            state["heads"][102] = info["y"]
+            rnd = ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent")
+            _gh.add_agent_drafts(ctx, "pytorch", "pytorch", 102, [], files_at(info["y"]), rnd, None)
         if q.get("dead") == "1":  # a later round citing a revision that is gone (force-pushed away)
             dead = {"schemaVersion": 1, "targetCommit": info["y"], "findings": [{"id": "F-old-rev", "summary": "Cites a commit that no longer exists.",
                     "status": "inferred", "action": "optional_improvement", "steps": [{"id": "s1", "text": "The old call site.", "status": "inferred",
                     "evidence": [{"kind": "source", "label": "Old call", "commit": "d" * 40, "path": "lib/launch.py", "startLine": 1, "endLine": 1}]}]}]}
             r, w = ev.validate_review(dead, pr=pr, target_commit=info["y"])
             ev.add_round(ctx, "pytorch/pytorch", 102, r, w, source="agent")
-        from backend.app import github_hub as _gh
-
         _gh._pr_cache.clear()
         return _J({**info, "head": state["heads"][102]})
 
     app.router.routes.insert(0, _R("/fake-github/evidence-seed", evidence_seed))
-    ctx.extra["gh_pr_files"] = lambda o, r, n: [
+    def pr_files(o, r, n):
+        info = state["evidence"]
+        if n == 102 and info is not None:  # seeded: #102 is the acceptance repository's PR (base..head)
+            head = state["heads"][102]
+            git = lambda *a: subprocess.run(["git", *a], cwd=info["path"], check=True, capture_output=True, text=True).stdout  # noqa: E731
+            out = []
+            for name in git("diff", "--name-only", info["base"], head).split():
+                d = git("diff", "-U3", info["base"], head, "--", name)
+                patch = d[d.index("@@"):].rstrip("\n") if "@@" in d else ""
+                body = patch.split("\n")
+                out.append({"filename": name, "status": "added" if "\nnew file mode" in d else "modified",
+                            "additions": sum(1 for x in body if x.startswith("+")), "deletions": sum(1 for x in body if x.startswith("-")), "patch": patch})
+            return out
+        return default_files
+
+    ctx.extra["gh_pr_files"] = pr_files
+    default_files = [
         {"filename": "c10/xpu/stub.cpp", "status": "modified", "additions": 2, "deletions": 1,
          "patch": "@@ -10,3 +10,4 @@ void init() {\n   load();\n-  call();\n+  if (ok)\n+    call();\n }"},
         {"filename": "docs/xpu.md", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1,3 +1,4 @@\n # XPU\n----\n+XPU notes\n+++i counter\n end"}]
@@ -598,16 +623,18 @@ def main() -> None:
     # WAW_E2E_DIST: a build elsewhere (e.g. while a running service serves frontend/dist of the same checkout)
     settings.frontend_dist = Path(os.environ["WAW_E2E_DIST"]) if os.environ.get("WAW_E2E_DIST") else ROOT / "frontend" / "dist"
     # "Sign in with GitHub" against a fake GitHub served by this same server (routes below)
-    base = f"http://127.0.0.1:{settings.port}/fake-github"
+    # WAW_E2E_HOST: serve on all interfaces under this host name (a demo opened from another machine)
+    public = os.environ.get("WAW_E2E_HOST") or "127.0.0.1"
+    base = f"http://{public}:{settings.port}/fake-github"
     # GitHub starts unconfigured (no client id): the first click on the login page sets it up via the app manifest
     # flow. The server's owner is e2e-user (normally taken from `gh`).
     settings.github_allowed_users = ["e2e-user"]
     settings.github_oauth_base, settings.github_api_base = base, base
-    g = f"http://127.0.0.1:{settings.port}/fake-google"
+    g = f"http://{public}:{settings.port}/fake-google"
     settings.google_client_id, settings.google_client_secret = "e2e-google", "e2e-google-secret"
     settings.google_allowed_emails = ["e2e@example.com"]
     settings.google_auth_url, settings.google_token_url, settings.google_userinfo_url = f"{g}/auth", f"{g}/token", f"{g}/userinfo"
-    os.environ["NO_PROXY"] = ",".join(filter(None, [os.environ.get("NO_PROXY", ""), "127.0.0.1", "localhost"]))
+    os.environ["NO_PROXY"] = ",".join(filter(None, [os.environ.get("NO_PROXY", ""), "127.0.0.1", "localhost", public]))
     os.environ["no_proxy"] = os.environ["NO_PROXY"]
     app = create_app(settings)
     add_fake_github(app)
@@ -621,7 +648,7 @@ def main() -> None:
     # normally, so the cleanup below always happens.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        uvicorn.run(app, host="127.0.0.1", port=settings.port, log_level="info")
+        uvicorn.run(app, host="0.0.0.0" if public != "127.0.0.1" else "127.0.0.1", port=settings.port, log_level="info")
     finally:
         # test isolation: stop this run's own tmux server (all terminals the tests created) and drop the temp folder
         try:

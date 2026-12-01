@@ -81,7 +81,12 @@ export function StatusBadge({ status }: { status: Status }) {
   return <span className={`ev-status ${status}`} data-testid="ev-status" data-status={status}>{STATUS_LABEL[status] ?? status}</span>;
 }
 
-export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk, onAsk }: {
+/** What opens the findings window: the header button (all findings) or Details on an agent comment (one finding). */
+export interface FindingsRequest { finding: string | null; from: HTMLElement | null; at: number }
+
+/** The "Agent findings (N)" button of the PR tab and the window it opens: the review rounds and their findings, the
+ * evidence panel. The agent's comments stay as they are; their details open here (Details → that finding). */
+export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk, onAsk, request, onRequest }: {
   apiBase: string;
   repo: string;
   number: number;
@@ -89,6 +94,9 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
   reloadKey: string;
   canAsk: boolean;
   onAsk: (quote: string, label: string, question: string) => Promise<void>;
+  /** the window is open (on that finding) while set */
+  request: FindingsRequest | null;
+  onRequest: (r: FindingsRequest | null) => void;
 }) {
   const [data, setData] = useState<EvidenceData | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -96,7 +104,10 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
   const [panel, setPanel] = useState<{ finding: Finding; round: Round; index: number } | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const scrollBox = useRef<{ el: HTMLElement; top: number } | null>(null);
+  const win = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<Record<string, string>>({}); // finding id → the step last opened
+  const [showOutstanding, setShowOutstanding] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -109,94 +120,152 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
   useEffect(() => { void load(); }, [load, reloadKey]);
 
   const rounds = data?.rounds ?? [];
-  const round = rounds.find((r) => r.id === roundId) ?? rounds[rounds.length - 1] ?? null;
+  const latest = rounds[rounds.length - 1] ?? null;
+  const round = rounds.find((r) => r.id === roundId) ?? latest;
+  const isOpen = !!request;
+  const focus = request?.finding ?? null;
+
+  // opened on a finding (Details on a comment): the latest round, the finding scrolled to and marked
+  useEffect(() => {
+    if (!request) return;
+    setPanel(null);
+    if (request.finding) {
+      setRoundId(null);
+      if (latest?.changes.outstanding.includes(request.finding)) setShowOutstanding(true);
+    }
+    window.requestAnimationFrame(() => {
+      const card = request.finding ? body.current?.querySelector<HTMLElement>(`[data-testid="ev-finding"][data-finding="${CSS.escape(request.finding)}"]`) : null;
+      if (card) card.scrollIntoView({ block: "start" });
+      else if (body.current) body.current.scrollTop = 0;
+      (card ?? win.current)?.focus({ preventScroll: true });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.at]);
 
   const open = (finding: Finding, rnd: Round, index: number, from: HTMLElement | null) => {
     if (!panel) {
       trigger.current = from;
-      const box = from?.closest(".pr-body") as HTMLElement | null;
+      const box = from?.closest(".ev-window-body") as HTMLElement | null;
       scrollBox.current = box ? { el: box, top: box.scrollTop } : null;
     }
     const it = itemsOf(finding)[index];
     if (it?.step) setSelected((s) => ({ ...s, [finding.id]: it.step!.id }));
     setPanel({ finding, round: rnd, index });
   };
-  const close = useCallback(() => {
+  const closePanel = useCallback(() => {
     setPanel(null);
     const t = trigger.current;
     const sb = scrollBox.current;
     window.requestAnimationFrame(() => {
-      if (sb) sb.el.scrollTop = sb.top; // the reading position on the original comment
+      if (sb) sb.el.scrollTop = sb.top; // the reading position in the window
       t?.focus({ preventScroll: true });
     });
   }, []);
+  const closeWindow = useCallback(() => {
+    const from = request?.from;
+    setPanel(null);
+    onRequest(null);
+    window.requestAnimationFrame(() => from?.focus({ preventScroll: true })); // back to the comment or the button
+  }, [request, onRequest]);
 
-  if (err && !data) return <section className="ev-findings" data-testid="ev-findings"><h3>Agent findings</h3><div className="small del" data-testid="ev-load-error">{err} <button className="btn small" onClick={() => void load()}>Retry</button></div></section>;
-  if (!data || rounds.length === 0 || !round) return null;
-  const head = data.head_sha;
-  const byId = new Map(round.findings.map((f) => [f.id, f]));
-  const ch = round.changes;
-  const ordered = [...ch.new, ...ch.reopened, ...ch.changed, ...ch.resolved, ...ch.unchanged].map((id) => byId.get(id)).filter(Boolean) as Finding[];
-  const outstanding = ch.outstanding.map((id) => byId.get(id)).filter(Boolean) as Finding[];
-  const changeOf = (id: string) => (ch.new.includes(id) ? "new" : ch.resolved.includes(id) ? "resolved" : ch.changed.includes(id) ? "changed"
-    : ch.reopened.includes(id) ? "reopened" : ch.outstanding.includes(id) ? "outstanding" : null);
-  const handoff = data.handoffs.find((h) => sameCommit(h.commit, round.target_commit));
-
-  const card = (f: Finding) => (
-    <FindingCard key={f.id} f={f} round={round} change={round.previous_round ? changeOf(f.id) : null} repo={repo} number={number} canAsk={canAsk} onAsk={onAsk}
-      selectedStep={selected[f.id] ?? null} onOpen={(i, el) => open(f, round, i, el)} activeIndex={panel && panel.finding.id === f.id && panel.round.id === round.id ? panel.index : null} />
+  const openCount = latest ? latest.findings.filter((f) => f.state === "open").length : 0;
+  if (!data && !err) return null;
+  if (data && rounds.length === 0) return null;
+  const button = (
+    <button className={`btn small ev-open ${isOpen ? "toggle on" : ""}`} aria-haspopup="dialog" aria-expanded={isOpen} data-testid="ev-open"
+      onClick={(e) => (isOpen ? closeWindow() : onRequest({ finding: null, from: e.currentTarget, at: Date.now() }))}
+      title="The agent review's findings: steps, evidence at the reviewed commit, review rounds">
+      Agent findings{latest ? ` (${openCount})` : ""}
+    </button>
   );
-  return (
-    <section className="ev-findings" data-testid="ev-findings">
-      <div className="ev-findings-head">
-        <h3>Agent findings</h3>
-        {rounds.length > 1 && (
-          <label className="small muted">Round{" "}
-            <select value={round.id} onChange={(e) => { setRoundId(e.target.value); setPanel(null); }} data-testid="ev-round-select">
-              {rounds.map((r) => <option key={r.id} value={r.id}>{r.id} · {short(r.target_commit)}</option>)}
-            </select>
-          </label>
-        )}
-      </div>
-      <div className="small muted" data-testid="ev-round-target">
-        Round {round.id} reviewed <code data-testid="ev-target-commit">{short(round.target_commit)}</code>
-        {round.previous_round && <> · compared with {round.previous_round} at <code>{short(round.previous_commit)}</code></>}
-        {handoff ? <> · with the implementation handoff for this commit</> : round.handoff_commit ? null : <> · no implementation handoff</>}
-      </div>
-      {head && !sameCommit(head, round.target_commit) && (
-        <div className="banner warn small ev-stale" data-testid="ev-stale">The PR head is now <code>{short(head)}</code>; this round's evidence is pinned to <code>{short(round.target_commit)}</code>. Run Agent review for the new commit.</div>
-      )}
-      {round.previous_round && (
-        <div className="ev-changes small" data-testid="ev-changes">
-          {ch.new.length > 0 && <span className="chip ev-chg new">{ch.new.length} new</span>}
-          {ch.resolved.length > 0 && <span className="chip ev-chg resolved">{ch.resolved.length} resolved</span>}
-          {ch.changed.length > 0 && <span className="chip ev-chg changed">{ch.changed.length} changed</span>}
-          {ch.reopened.length > 0 && <span className="chip ev-chg changed">{ch.reopened.length} reopened</span>}
-          {ch.outstanding.length > 0 && <span className="chip">{ch.outstanding.length} outstanding</span>}
+  if (!isOpen) return button;
+
+  let content: React.ReactNode;
+  if (!round) {
+    content = <div className="small del" data-testid="ev-load-error">{err} <button className="btn small" onClick={() => void load()}>Retry</button></div>;
+  } else {
+    const head = data!.head_sha;
+    const byId = new Map(round.findings.map((f) => [f.id, f]));
+    const ch = round.changes;
+    const ordered = [...ch.new, ...ch.reopened, ...ch.changed, ...ch.resolved, ...ch.unchanged].map((id) => byId.get(id)).filter(Boolean) as Finding[];
+    const outstanding = ch.outstanding.map((id) => byId.get(id)).filter(Boolean) as Finding[];
+    const changeOf = (id: string) => (ch.new.includes(id) ? "new" : ch.resolved.includes(id) ? "resolved" : ch.changed.includes(id) ? "changed"
+      : ch.reopened.includes(id) ? "reopened" : ch.outstanding.includes(id) ? "outstanding" : null);
+    const handoff = data!.handoffs.find((h) => sameCommit(h.commit, round.target_commit));
+    const card = (f: Finding) => (
+      <FindingCard key={f.id} f={f} round={round} change={round.previous_round ? changeOf(f.id) : null} repo={repo} number={number} canAsk={canAsk} onAsk={onAsk}
+        focused={f.id === focus} selectedStep={selected[f.id] ?? null} onOpen={(i, el) => open(f, round, i, el)}
+        activeIndex={panel && panel.finding.id === f.id && panel.round.id === round.id ? panel.index : null} />
+    );
+    content = (
+      <>
+        <div className="small muted" data-testid="ev-round-target">
+          Round {round.id} reviewed <code data-testid="ev-target-commit">{short(round.target_commit)}</code>
+          {round.previous_round && <> · compared with {round.previous_round} at <code>{short(round.previous_commit)}</code></>}
+          {handoff ? <> · with the implementation handoff for this commit</> : round.handoff_commit ? null : <> · no implementation handoff</>}
         </div>
+        {head && !sameCommit(head, round.target_commit) && (
+          <div className="banner warn small ev-stale" data-testid="ev-stale">The PR head is now <code>{short(head)}</code>; this round's evidence is pinned to <code>{short(round.target_commit)}</code>. Run Agent review for the new commit.</div>
+        )}
+        {round.previous_round && (
+          <div className="ev-changes small" data-testid="ev-changes">
+            {ch.new.length > 0 && <span className="chip ev-chg new">{ch.new.length} new</span>}
+            {ch.resolved.length > 0 && <span className="chip ev-chg resolved">{ch.resolved.length} resolved</span>}
+            {ch.changed.length > 0 && <span className="chip ev-chg changed">{ch.changed.length} changed</span>}
+            {ch.reopened.length > 0 && <span className="chip ev-chg changed">{ch.reopened.length} reopened</span>}
+            {ch.outstanding.length > 0 && <span className="chip">{ch.outstanding.length} outstanding</span>}
+          </div>
+        )}
+        {round.summary && <div className="small ev-round-summary">{round.summary}</div>}
+        <div className="ev-list">{ordered.map(card)}</div>
+        {outstanding.length > 0 && (
+          <details className="ev-outstanding" data-testid="ev-outstanding" open={showOutstanding} onToggle={(e) => setShowOutstanding((e.currentTarget as HTMLDetailsElement).open)}>
+            <summary className="small">Outstanding from earlier rounds ({outstanding.length})</summary>
+            <div className="ev-list">{outstanding.map(card)}</div>
+          </details>
+        )}
+        {round.warnings.length > 0 && (
+          <details className="small muted ev-warnings" data-testid="ev-warnings">
+            <summary>{round.warnings.length} correction(s) to the agent's output</summary>
+            <ul>{round.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+          </details>
+        )}
+        {panel && <EvidencePanel apiBase={apiBase} finding={panel.finding} round={panel.round} index={panel.index} head={head}
+          onIndex={(i) => open(panel.finding, panel.round, i, null)} onClose={closePanel} />}
+      </>
+    );
+  }
+  return (
+    <>
+      {button}
+      {createPortal(
+        <>
+          <div className="ev-window-backdrop" onClick={closeWindow} aria-hidden />
+          <div className={`ev-window ${panel ? "with-panel" : ""}`} role="dialog" aria-modal="true" aria-label="Agent findings" tabIndex={-1} ref={win} data-testid="ev-findings"
+            onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeWindow(); } }}>
+            <div className="ev-window-head">
+              <h3>Agent findings</h3>
+              {rounds.length > 1 && round && (
+                <label className="small muted">Round{" "}
+                  <select value={round.id} onChange={(e) => { setRoundId(e.target.value); setPanel(null); }} data-testid="ev-round-select">
+                    {rounds.map((r) => <option key={r.id} value={r.id}>{r.id} · {short(r.target_commit)}</option>)}
+                  </select>
+                </label>
+              )}
+              <span className="spacer" />
+              <button className="icon-btn" onClick={closeWindow} aria-label="Close agent findings (Esc)" data-testid="ev-findings-close">×</button>
+            </div>
+            <div className="ev-window-body" ref={body}>{content}</div>
+          </div>
+        </>,
+        document.body,
       )}
-      {round.summary && <div className="small ev-round-summary">{round.summary}</div>}
-      <div className="ev-list">{ordered.map(card)}</div>
-      {outstanding.length > 0 && (
-        <details className="ev-outstanding" data-testid="ev-outstanding">
-          <summary className="small">Outstanding from earlier rounds ({outstanding.length})</summary>
-          <div className="ev-list">{outstanding.map(card)}</div>
-        </details>
-      )}
-      {round.warnings.length > 0 && (
-        <details className="small muted ev-warnings" data-testid="ev-warnings">
-          <summary>{round.warnings.length} correction(s) to the agent's output</summary>
-          <ul>{round.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
-        </details>
-      )}
-      {panel && <EvidencePanel apiBase={apiBase} finding={panel.finding} round={panel.round} index={panel.index} head={head}
-        onIndex={(i) => open(panel.finding, panel.round, i, null)} onClose={close} />}
-    </section>
+    </>
   );
 }
 
-function FindingCard({ f, round, change, repo, number, canAsk, onAsk, onOpen, activeIndex, selectedStep }: {
-  f: Finding; round: Round; change: string | null; repo: string; number: number; canAsk: boolean;
+function FindingCard({ f, round, change, repo, number, canAsk, onAsk, onOpen, activeIndex, selectedStep, focused }: {
+  f: Finding; round: Round; change: string | null; repo: string; number: number; canAsk: boolean; focused: boolean;
   onAsk: (quote: string, label: string, question: string) => Promise<void>;
   onOpen: (index: number, el: HTMLElement) => void; activeIndex: number | null; selectedStep: string | null;
 }) {
@@ -206,7 +275,8 @@ function FindingCard({ f, round, change, repo, number, canAsk, onAsk, onOpen, ac
   const single = f.steps.length <= 1 && items.length > 0;
   const activeEv = activeIndex !== null ? items[activeIndex]?.ev : null;
   return (
-    <article className={`ev-finding ${f.state} action-${f.action}`} data-testid="ev-finding" data-finding={f.id} data-change={change ?? ""}>
+    <article className={`ev-finding ${f.state} action-${f.action} ${focused ? "focused" : ""}`} data-testid="ev-finding" data-finding={f.id} data-change={change ?? ""}
+      tabIndex={focused ? -1 : undefined} aria-current={focused || undefined}>
       <div className="ev-finding-top">
         <span className={`ev-action ${f.action}`} data-testid="ev-action">{f.state === "resolved" ? "Resolved" : ACTION_LABEL[f.action]}</span>
         <StatusBadge status={f.status} />
@@ -333,7 +403,7 @@ function FollowUp({ f, commit, repo, number, step, canAsk, onAsk }: {
     <div className="gh-reply-box">
       <div className="muted small" data-testid="ev-ask-scope">{scope}</div>
       <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} data-testid="ev-ask-text"
-        onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void send(); if (e.key === "Escape") setText(null); }}
+        onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void send(); if (e.key === "Escape") { e.stopPropagation(); setText(null); } }}
         placeholder="Ask the agent about this finding (Ctrl+Enter to send)" />
       {err && <div className="small del">{err}</div>}
       <div className="row">

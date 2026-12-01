@@ -10,7 +10,8 @@ Both agents follow the shared skill `agent_skills/evidence-handoff/SKILL.md`:
 
 Everything an agent writes goes through `validate_review` / `validate_handoff`: unknown values are normalized, claims
 whose evidence is missing keep their text with a weaker status, a violation needs both mapping and clause evidence,
-a resolution needs support at the round's commit. What was changed is reported as `warnings`.
+a resolution needs support at the round's commit (for a Block merge finding: evidence, not only a static argument).
+What was changed is reported as `warnings`.
 
 Storage (kv_settings): `evidence_rounds:<owner>/<repo>#<n>` (review rounds, newest last) and
 `evidence_handoffs:<owner>/<repo>` (handoffs by commit), `evidence_pending:<dev id>` (a handoff waiting for its commit).
@@ -407,7 +408,7 @@ def _dependencies(raw: Any, where: str, warn: _Warn, commit: str | None) -> list
 
 
 def _coverage(raw: Any) -> dict[str, list[str]]:
-    if isinstance(raw, list) or isinstance(raw, str):
+    if isinstance(raw, (list, str)):
         return {"examined": _texts(raw), "gaps": []}
     if not isinstance(raw, dict):
         return {"examined": [], "gaps": []}
@@ -420,6 +421,10 @@ def _coverage(raw: Any) -> dict[str, list[str]]:
 def _finding_id(raw: dict[str, Any], summary: str) -> str:
     fid = re.sub(r"[^A-Za-z0-9_.:-]", "-", _text(raw.get("id"), 60)).strip("-")
     return fid or "F-" + hashlib.sha1(summary.encode()).hexdigest()[:8]
+
+
+BLOCKER_NEEDS_EVIDENCE = ("a Block merge finding is resolved only with evidence at the reviewed commit (a static argument is not "
+                          "enough): stays open")
 
 
 def validate_finding(raw: Any, where: str, warn: _Warn, commit: str | None) -> dict[str, Any] | None:
@@ -484,10 +489,12 @@ def validate_finding(raw: Any, where: str, warn: _Warn, commit: str | None) -> d
             rev = [e for e in rev if e not in stale]
         if not same_commit(rcommit, commit):
             warn(w, "the resolution is not for the reviewed commit: stays open")
-        elif rev or len(argument) >= 20:
+        elif rev or (len(argument) >= 20 and out.get("action") != "block_merge"):
             out["state"] = "resolved"
             out["resolution"] = {"argument": argument, "commit": rcommit, "evidence": rev,
                                  "basis": "evidence" if rev else "static argument"}
+        elif len(argument) >= 20:
+            warn(w, BLOCKER_NEEDS_EVIDENCE)
         else:
             warn(w, "marked resolved without evidence or a clear static argument for the current revision: stays open")
     return out
@@ -610,6 +617,10 @@ def add_round(ctx: AppContext, repo: str, number: int, review: dict[str, Any], w
     for f in review["findings"]:
         before = last.get(f["id"])
         f = {**f, "first_round": (before or {}).get("first_round") or None}
+        if (f["state"] == "resolved" and (f.get("resolution") or {}).get("basis") == "static argument"
+                and (before or {}).get("action") == "block_merge"):  # a blocker stays open on a static argument, even downgraded
+            f = {**{k: v for k, v in f.items() if k != "resolution"}, "state": "open"}
+            warnings = [*warnings, f"finding {f['id']}: {BLOCKER_NEEDS_EVIDENCE} (it was Block merge)"]
         if before is None:
             changes["new"].append(f["id"])
         elif f["state"] == "resolved" and before.get("state") != "resolved":
@@ -773,12 +784,159 @@ EVIDENCE_FORMAT = """Evidence items (one per inspectable fact; "supports": one s
 Line numbers are one-based and inclusive; the repository is the pull request's. Status of a claim: "observed" | "inferred" | "unverified"."""
 
 
-def review_format(target_commit: str | None, pr: str) -> str:
+def finding_comment(f: dict[str, Any]) -> str:
+    """A review comment for a finding, written the way a reviewer would say it: what happens and why it matters, and
+    what to check. The action, status, steps and evidence are not part of it; the app shows them next to it (Details)."""
+    text = (f.get("summary") or "").strip()
+    v = f.get("verify") or {}
+    check, change = (v.get("check") or "").strip(), (v.get("would_change") or "").strip()
+    if f.get("action") == "verify_before_merge" and check:
+        text += f"\n\nCould you check this before merging? {check}" + (f" {change}" if change else "")
+    elif f.get("action") == "block_merge":
+        text += "\n\nI think this needs a fix before it can be merged."
+    elif f.get("action") == "optional_improvement":
+        text += "\n\nNot blocking, just something to consider."
+    return text
+
+
+ACTION_TEXT = {"block_merge": "Block merge", "verify_before_merge": "Verify before merge", "optional_improvement": "Optional improvement"}
+STATUS_TEXT = {"observed": "Observed", "inferred": "Inferred", "unverified": "Needs verification"}
+CONCLUSION_TEXT = {"violation": "Violation", "allowed": "Allowed", "mapping_needs_verification": "Mapping needs verification",
+                   "clause_needs_confirmation": "Clause needs confirmation"}
+
+
+def structured_comment(f: dict[str, Any], commit: str) -> str:
+    """The same finding as a structured comment (the other comment style): the action and status, the one-sentence
+    finding, its steps, the contract, what to check; the evidence itself stays in the app."""
+    head = "Resolved" if f.get("state") == "resolved" else ACTION_TEXT.get(f.get("action") or "", "Verify before merge")
+    lines = [f"**{head}** · {STATUS_TEXT.get(f.get('status') or '', 'Needs verification')} — {f.get('summary') or ''}"]
+    steps = f.get("steps") or []
+    if len(steps) > 1:
+        lines.append("")
+        lines += [f"{i}. {s.get('text') or ''}" + (f" ({STATUS_TEXT[s['status']]})" if s.get("status") in ("inferred", "unverified") else "")
+                  for i, s in enumerate(steps, 1)]
+    c = f.get("contract")
+    if c:
+        spec = c.get("spec") or {}
+        ref = " ".join(x for x in (spec.get("name"), spec.get("version"), spec.get("clause")) if x)
+        lines += ["", f"Contract: `{c.get('call') or c.get('api') or ''}` → {c.get('combination') or '?'}"
+                  + (f" — {ref}" if ref else "") + f": **{CONCLUSION_TEXT.get(c.get('conclusion') or '', '')}**"]
+    v = f.get("verify") or {}
+    if f.get("action") == "verify_before_merge" and (v.get("check") or v.get("would_change")):
+        lines += ["", f"To check: {v.get('check') or '—'}" + (f" (would change the recommendation: {v['would_change']})" if v.get("would_change") else "")]
+    lines += ["", f"<sub>Finding {f.get('id')} at {commit[:12]}</sub>"]
+    return "\n".join(lines)
+
+
+def finding_details(ctx: AppContext, repo: str, number: int) -> dict[str, dict[str, Any]]:
+    """Each finding of the PR in its latest round: its judgment (shown beside its comment) and its structured comment."""
+    out: dict[str, dict[str, Any]] = {}
+    for rnd in rounds_of(ctx, repo, number):
+        for f in rnd.get("findings") or []:
+            out[f["id"]] = {"info": {"action": f.get("action"), "status": f.get("status"), "state": f.get("state"), "round": rnd.get("id")},
+                            "structured": structured_comment(f, f.get("carried_commit") or rnd.get("target_commit") or "")}
+    return out
+
+
+def finding_drafts(rnd: dict[str, Any], linked: set[str]) -> list[dict[str, Any]]:
+    """General comment drafts for the round's open findings that no comment of the agent reports (a finding without a
+    diff line to comment on) — new, reopened or changed ones only: an unchanged finding was reported before."""
+    ch = rnd.get("changes") or {}
+    fresh = set(ch.get("new") or []) | set(ch.get("reopened") or []) | set(ch.get("changed") or [])
+    out = []
+    for f in rnd.get("findings") or []:
+        if f["id"] in linked or f.get("carried") or f.get("state") != "open" or (rnd.get("previous_round") and f["id"] not in fresh):
+            continue
+        out.append({"path": "", "subject": "pr", "side": "RIGHT", "line": 0, "start_side": None, "start_line": None, "line_text": "",
+                    "body": finding_comment(f), "severity": None, "category": None, "finding": f["id"],
+                    "styles": {"structured": structured_comment(f, rnd["target_commit"])}})
+    return out
+
+
+COMMENT_STYLES_KEY = "comment_styles"
+STYLE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")
+# the comment styles the agent writes besides the default (the review instructions' own style); editable in the app
+DEFAULT_COMMENT_STYLES: list[dict[str, str]] = [
+    {"id": "conversational", "label": "Conversational", "instruction": "Plain prose the way a careful human reviewer talks, e.g. \"`submit_fast` "
+     "sends A and B without C, which FlagLink 1.2 §3.3 doesn't allow; it skips `_harden`, the only place that adds C.\""},
+    {"id": "concise", "label": "Concise", "instruction": "One or two short sentences, straight to the point."},
+    {"id": "friendly", "label": "Friendly", "instruction": "A soft tone, phrased as suggestions and questions (\"What do you think about…?\", \"Could we…?\")."},
+    {"id": "detailed", "label": "Detailed", "instruction": "The reasoning step by step in prose, for an author who doesn't know this code well."},
+    {"id": "structured", "label": "Structured", "instruction": "\"**<Block merge | Verify before merge | Optional improvement>** · <Observed | "
+     "Inferred | Needs verification> — <the finding in one sentence>\", then the steps as a short numbered list and, for "
+     "verify_before_merge, \"To check: …\". The finding id may be named here."},
+]
+
+
+def comment_styles(ctx: AppContext) -> list[dict[str, str]]:
+    """The comment styles as you defined them (else the built-in ones); "default" is not among them (it is fixed)."""
+    v = kv_get(ctx, COMMENT_STYLES_KEY, None)
+    return v if isinstance(v, list) else [dict(x) for x in DEFAULT_COMMENT_STYLES]
+
+
+DEFAULT_STYLE_KEY = "comment_style_default"
+
+
+def default_style(ctx: AppContext) -> str | None:
+    """Your description of the Default comment style; None: main's (its review instructions, unchanged)."""
+    v = kv_get(ctx, DEFAULT_STYLE_KEY, None)
+    return v if isinstance(v, str) and v.strip() else None
+
+
+def style_ids(ctx: AppContext) -> set[str]:
+    return {"default", *(x["id"] for x in comment_styles(ctx))}
+
+
+def validate_styles(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list) or len(raw) > 10:
+        raise ApiError(400, "INVALID_STYLES", "styles must be a list of at most 10")
+    out: list[dict[str, str]] = []
+    for x in raw:
+        x = x if isinstance(x, dict) else {}
+        label, text = str(x.get("label") or "").strip(), str(x.get("instruction") or "").strip()
+        if not label or len(label) > 30:
+            raise ApiError(400, "INVALID_STYLES", f"style {len(out) + 1}: a name of 1–30 characters")
+        sid = str(x.get("id") or "").strip().lower() or re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:16] or f"style-{len(out) + 1}"
+        if not STYLE_ID.match(sid) or sid == "default":
+            raise ApiError(400, "INVALID_STYLES", f"style id {sid!r}: letters, digits and '-', at most 16, not 'default'")
+        if sid in {o["id"] for o in out}:
+            raise ApiError(400, "INVALID_STYLES", f"two styles have the id {sid!r}")
+        if not text or len(text) > 800:
+            raise ApiError(400, "INVALID_STYLES", f"style {sid!r}: a description of 1–800 characters")
+        out.append({"id": sid, "label": label, "instruction": text})
+    return out
+
+
+def comment_style_text(styles: list[dict[str, str]]) -> str:
+    """The prompt's COMMENTS part: the default body, the same point in each of your styles, the link to findings."""
+    keys = ", ".join(f'"{x["id"]}": "..."' for x in styles)
+    lines = ['COMMENTS. Each comment\'s "body" is written exactly as the review instructions above ask (the Default style);',
+             "the wording rules below are for the other styles, not for it."]
+    if styles:
+        lines += ['The user switches among comment styles, so also write the SAME point in each of these styles as "styles":']
+        lines += [f'  "{x["id"]}" ({x["label"]}): {x["instruction"]}' for x in styles]
+        lines += ["- In these styles: no finding ids, commit hashes or evidence dumps unless a style asks for them: the steps and",
+                  "  evidence stay in the finding; the app shows them next to the comment."]
+    lines += [
+        '- Each comment reports one finding: give its id as "finding": "<id>". Put it on the diff line where the trigger is.',
+        "- A finding with no diff line to comment on (a spec clause, code the PR did not change): a general comment",
+        '  {"subject": "pr", "finding": "<id>", "body": "...", "styles": {...}} without path or line.',
+        "- Every open finding gets a comment; a resolved finding needs none.",
+        'Example comment: {"path": "lib/a.py", "side": "RIGHT", "line": 12, "severity": "major", "category": "correctness",',
+        '  "finding": "F-x", "body": "..."' + (f', "styles": {{{keys}}}}}' if styles else "}"),
+    ]
+    return "\n".join(lines)
+
+
+COMMENT_STYLE = comment_style_text(DEFAULT_COMMENT_STYLES)
+
+
+def review_format(target_commit: str | None, pr: str, styles: list[dict[str, str]] | None = None) -> str:
     sha = target_commit or "<the PR head commit SHA>"
     return f"""STRUCTURED FINDINGS. Write the {"waw-review"} block as a JSON object (not a bare list):
 {{"schema_version": 1, "pr": "{pr}", "target_commit": "{sha}", "summary": "<one paragraph>",
   "findings": [<finding>, ...],
-  "comments": [<the line comments described above, unchanged format>]}}
+  "comments": [<the line comments described above, each with "finding": "<id>"; see COMMENTS below>]}}
 A finding:
 {{"id": "<stable id, e.g. F-bypass-ab; reuse the id of the same finding from earlier rounds>",
   "summary": "<ONE sentence: trigger + concrete user-visible consequence>",
@@ -794,9 +952,10 @@ A finding:
                "entries": [{{"field": "<boundary field>", "value": "<final value, or null if unknown>", "spec_term": "<specification term>", "status": "...", "evidence": [<source refs, pinned to the commit>]}}],
                "conclusion": "violation" | "allowed" | "mapping_needs_verification" | "clause_needs_confirmation", "observed_behavior": "<acceptance/rejection seen with one implementation version, if any>"}}  (only for API contract findings),
   "coverage": {{"examined": ["<entry points / configurations / revisions you examined>"], "gaps": ["<what could still change the conclusion>"]}},
-  "state": "open" | "resolved", "resolution": {{"argument": "<static argument>", "commit": "{sha}", "evidence": [<evidence at this commit>]}}  (resolved only with support at this commit),
+  "state": "open" | "resolved", "resolution": {{"argument": "<static argument>", "commit": "{sha}", "evidence": [<evidence at this commit>]}}  (resolved only with support at this commit; a block_merge finding only with evidence at this commit),
   "change_note": "<what changed since the earlier round, if anything>"}}
-{EVIDENCE_FORMAT}"""
+{EVIDENCE_FORMAT}
+{COMMENT_STYLE if styles is None else comment_style_text(styles)}"""
 
 
 def handoff_format(pr: str | None, head: str | None) -> str:
@@ -843,9 +1002,10 @@ def review_context(ctx: AppContext, owner: str, repo: str, number: int, head: st
     if rounds:
         last = rounds[-1]
         parts.append(f"EARLIER REVIEW ROUND {last['id']} (at commit {last['target_commit']}). Keep the ids of findings that are the same "
-                     "problem; recheck each open one at the new commit (resolved only with support at this commit); a finding you do "
+                     "problem; recheck each open one at the new commit (resolved only with support at this commit; a block_merge one only with "
+                     "evidence there); a finding you do "
                      "not mention stays outstanding:\n" + "\n".join(_brief_finding(f) for f in last["findings"][:40]))
-    parts.append(review_format(head, pr))
+    parts.append(review_format(head, pr, comment_styles(ctx)))
     return "\n\n".join(parts)
 
 
@@ -985,6 +1145,40 @@ def head_for_doc(ctx: AppContext, doc_path: str) -> tuple[str, str, int, str | N
     except ValueError:
         return None
     return parts[1], parts[2], number, _head_of(ctx, parts[1], parts[2], number, fetch=True)
+
+
+class StylesIn(BaseModel):
+    styles: list[dict[str, Any]] | None = None
+    reset: bool = False  # back to the built-in styles
+    default: str | None = None  # your Default style's description; "" (or main's): main's again
+
+
+@router.get("/github/comment-styles")
+def get_comment_styles(auth: tuple[AppContext, str] = Depends(_require_owner)):
+    """The comment styles the agent writes besides the default, as you defined them; `builtin` for a reset."""
+    from .github_hub import MAIN_COMMENT_STYLE
+
+    mine = default_style(auth[0])
+    main = MAIN_COMMENT_STYLE[0].upper() + MAIN_COMMENT_STYLE[1:] + "."
+    return {"styles": comment_styles(auth[0]), "builtin": DEFAULT_COMMENT_STYLES, "custom": kv_get(auth[0], COMMENT_STYLES_KEY, None) is not None,
+            "default": {"instruction": mine or main, "builtin": main, "custom": mine is not None}}
+
+
+@router.put("/github/comment-styles")
+def put_comment_styles(body: StylesIn, auth: tuple[AppContext, str] = Depends(_require_owner_mutating)):
+    """Edit, add, rename or remove comment styles (the next agent review writes them); reset: the built-in ones."""
+    from .github_hub import MAIN_COMMENT_STYLE
+
+    ctx, _ = auth
+    if body.reset or body.styles is not None:
+        kv_put(ctx, COMMENT_STYLES_KEY, None if body.reset else validate_styles(body.styles))
+    if body.default is not None:
+        d = body.default.strip()
+        if len(d) > 800:
+            raise ApiError(400, "INVALID_STYLES", "the Default style: a description of at most 800 characters")
+        main = d.rstrip(".").lower() == MAIN_COMMENT_STYLE
+        kv_put(ctx, DEFAULT_STYLE_KEY, None if not d or main else d)
+    return get_comment_styles(auth)
 
 
 @router.get("/github/pr/{owner}/{repo}/{number}/evidence")

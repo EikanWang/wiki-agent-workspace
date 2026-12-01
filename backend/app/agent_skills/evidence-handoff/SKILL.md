@@ -108,7 +108,14 @@ listed and marked `unverified`. Do not claim runtime results you did not obtain.
 - Give each finding a recommended action: `block_merge`, `verify_before_merge` (say what to check and which result
   would change the recommendation) or `optional_improvement`.
 - Keep finding ids stable across review rounds. Mark a finding resolved only when evidence at the current revision
-  or a clear static argument supports it.
+  or a clear static argument supports it. A Block merge finding needs evidence at the current revision (the code
+  that fixes it, or a test or run there); an argument alone leaves it open.
+- Communicate each open finding as a review comment the author can act on, one point per comment, on the diff line
+  where the trigger is (a finding with no such line becomes a general comment). The reader switches among comment
+  styles — default, conversational, concise, friendly, detailed, structured — so write the same point in each, as
+  the review format describes. The default text is written exactly as the review instructions ask. In the other
+  styles (except where a style asks for them), no labels, finding ids or evidence dumps: the action, status, steps and
+  evidence stay attached to the finding, and the reader opens them from the comment.
 
 ## 9. Human corrections
 

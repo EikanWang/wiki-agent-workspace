@@ -1238,12 +1238,51 @@ def _comment_dict(c: dict[str, Any]) -> dict[str, Any]:
             "diff_hunk": c.get("diff_hunk")}
 
 
+def _styles(raw: Any) -> dict[str, str]:
+    """The agent's {style id: text} for a comment, without the default (its body)."""
+    from .evidence import STYLE_ID
+
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: str(v).strip()[:20000] for k, v in raw.items() if isinstance(k, str) and STYLE_ID.match(k) and k != "default"
+            and isinstance(v, str) and v.strip()}
+
+
+def draft_text(d: dict[str, Any], style: str) -> str:
+    """What a draft says in a style (its own choice wins over the global one): your edited text in every style, else
+    the agent's text in that style, else its default body."""
+    s = d.get("style") or style
+    if d.get("edited") or s == "default":
+        return d["body"]
+    return (d.get("styles") or {}).get(s) or d["body"]
+
+
+def _with_finding_styles(ctx: AppContext, owner: str, repo: str, number: int, dd: list[dict[str, Any]]) -> None:
+    """Each agent comment's finding: its judgment (shown beside it) and, unless the agent wrote one, its structured text."""
+    if not any(d["finding"] for d in dd):
+        return
+    from . import evidence as ev
+
+    details = ev.finding_details(ctx, f"{owner}/{repo}", number)
+    for d in dd:
+        x = details.get(d["finding"] or "")
+        d["finding_info"] = x["info"] if x else None
+        if x and "structured" not in d["styles"]:
+            d["styles"] = {**d["styles"], "structured": x["structured"]}
+
+
 def _draft_dict(d: Any) -> dict[str, Any]:
     return {"id": d.id, "path": d.path, "subject": d.subject or "line", "side": d.side, "line": d.line, "start_side": d.start_side, "start_line": d.start_line,
             "line_text": d.line_text, "body": d.body, "created_at": d.created_at.isoformat() if d.created_at else None,
             "origin": d.origin or "user", "decision": d.decision or "accepted", "thread_id": d.thread_id,
             "original_body": d.original_body, "edited": bool(d.original_body) and d.original_body.strip() != (d.body or "").strip(),
-            "discard_reason": d.discard_reason, "severity": d.severity, "category": d.category}
+            "discard_reason": d.discard_reason, "severity": d.severity, "category": d.category, "finding": d.finding,
+            "styles": _styles(d.styles), "style": d.style}
 
 
 @router.get("/github/pr/{owner}/{repo}/{number}/comments")
@@ -1282,6 +1321,7 @@ async def pr_comments(owner: str, repo: str, number: int, cached: bool = Query(F
     with ctx.db.read() as s:
         drafts = s.query(GithubPrDraft).filter_by(repo=f"{owner}/{repo}".lower(), number=number).order_by(GithubPrDraft.created_at).all()
         dd = [_draft_dict(d) for d in drafts]
+    _with_finding_styles(ctx, owner, repo, number, dd)
     _remember_participants(f"{owner}/{repo}#{number}".lower(), [(c.get("author"), "commenter") for c in conv["items"]]
                            + [(c.get("author"), "commenter") for t in threads for c in t.get("comments") or []])
     # the agent reads the review discussion next to the PR copy
@@ -1417,6 +1457,7 @@ class DraftEditIn(BaseModel):
     body: str | None = None
     decision: str | None = None  # accepted (apply) | proposed | discarded — for agent suggestions
     discard_reason: str | None = None  # why an agent suggestion is discarded (review learning); "" clears it
+    style: str | None = None  # the style for this comment (an id of evidence.comment_styles, or "default"); "" follows the global one
 
 
 @router.patch("/github/pr/{owner}/{repo}/{number}/drafts/{draft_id}")
@@ -1440,6 +1481,12 @@ def edit_draft(owner: str, repo: str, number: int, draft_id: str, body: DraftEdi
             d.decision = body.decision
             if body.decision != "discarded":
                 d.discard_reason = None
+        if body.style is not None:
+            from .evidence import style_ids
+
+            if body.style and body.style not in style_ids(ctx):
+                raise ApiError(400, "INVALID_STYLE", "style must be one of " + ", ".join(sorted(style_ids(ctx))))
+            d.style = body.style or None
         if body.discard_reason is not None:
             from .review_learning import REASONS
 
@@ -1469,6 +1516,7 @@ def delete_draft(owner: str, repo: str, number: int, draft_id: str, auth: tuple[
 class SubmitIn(BaseModel):
     event: str = "COMMENT"  # COMMENT | APPROVE | REQUEST_CHANGES
     body: str = ""
+    style: str = "default"  # the agent comments' style (evidence.comment_styles, or "default"); a comment's own choice wins
 
 
 @router.post("/github/pr/{owner}/{repo}/{number}/review")
@@ -1485,12 +1533,20 @@ async def submit_review(owner: str, repo: str, number: int, body: SubmitIn, auth
         drafts = s.query(GithubPrDraft).filter_by(repo=f"{owner}/{repo}".lower(), number=number).order_by(GithubPrDraft.created_at).all()
         everything = [_draft_dict(d) for d in drafts]
     dd = [d for d in everything if d["decision"] == "accepted"]  # agent suggestions only once you chose Apply
+    from .evidence import style_ids
+
+    if body.style not in style_ids(ctx):
+        raise ApiError(400, "INVALID_STYLE", "style must be one of " + ", ".join(sorted(style_ids(ctx))))
+    _with_finding_styles(ctx, owner, repo, number, dd)
+    text = {d["id"]: draft_text(d, body.style) if d["origin"] == "agent" else d["body"] for d in dd}  # what is published
+    general = [text[d["id"]].strip() for d in dd if d["subject"] == "pr"]  # general comments: part of the review's summary
+    summary = "\n\n---\n\n".join(x for x in [body.body.strip(), *general] if x)
     discarded = [d["id"] for d in everything if d["decision"] == "discarded"]
     undecided = sum(1 for d in everything if d["decision"] == "proposed")
     graphql = _hooks(ctx)[0]
     conv = await asyncio.to_thread(fetch_conversation, graphql, owner, repo, number)
     pending, pending_n = conv["pending_review_id"], conv["pending_comments"]
-    if not dd and not pending_n and not body.body.strip() and body.event != "APPROVE":
+    if not dd and not pending_n and not summary and body.event != "APPROVE":
         raise ApiError(400, "EMPTY_REVIEW", "write a comment or a summary first")
     pr = await asyncio.to_thread(_pr_node, ctx, owner, repo, number)
 
@@ -1502,7 +1558,9 @@ async def submit_review(owner: str, repo: str, number: int, body: SubmitIn, auth
             created = True
         try:
             for d in dd:
-                v: dict[str, Any] = {"review": review, "path": d["path"], "body": d["body"]}
+                if d["subject"] == "pr":
+                    continue
+                v: dict[str, Any] = {"review": review, "path": d["path"], "body": text[d["id"]]}
                 if d["subject"] == "file":
                     v["subject"] = "FILE"
                 else:
@@ -1514,7 +1572,7 @@ async def submit_review(owner: str, repo: str, number: int, body: SubmitIn, auth
                 except ApiError as exc:
                     where = d["path"] if d["subject"] == "file" else f"{d['path']} line {d['line']}"
                     raise ApiError(exc.status, exc.code, f"{exc.message} (comment on {where})")
-            res = _mutate(graphql, M_SUBMIT, {"review": review, "event": body.event, "body": body.body.strip() or None}, "submitPullRequestReview")
+            res = _mutate(graphql, M_SUBMIT, {"review": review, "event": body.event, "body": summary or None}, "submitPullRequestReview")
             return (res.get("pullRequestReview") or {}).get("url")
         except ApiError:
             if created:  # leave nothing half-done on GitHub; the drafts stay here
@@ -2031,9 +2089,49 @@ async def pr_contributors(owner: str, repo: str, number: int, refresh: bool = Qu
 
 REVIEW_BLOCK = "waw-review"
 _BLOCK_RE = re.compile(r"```" + REVIEW_BLOCK + r"[ \t]*\n(.*?)\n```", re.S)
+_JSON_BLOCK_RE = re.compile(r"```json[ \t]*\n(.*?)\n```", re.S)
 
 
-def review_instructions() -> str:
+def _holds_review(raw: str) -> bool:
+    try:
+        v = json.loads(raw)
+    except ValueError:
+        return False
+    if isinstance(v, dict):
+        return bool(v.get("comments") or v.get("findings"))
+    return isinstance(v, list) and bool(v) and all(isinstance(x, dict) and "body" in x for x in v)
+
+
+def _review_block(text: str) -> re.Match[str] | None:
+    """The agent's last waw-review block; failing that, its last ```json block that holds a review (comments or
+    findings): an agent sometimes tags the block json, and the review should not be lost for that."""
+    found = list(_BLOCK_RE.finditer(text or ""))
+    if not found:
+        found = [m for m in _JSON_BLOCK_RE.finditer(text or "") if _holds_review(m.group(1))]
+    return found[-1] if found else None
+
+
+def _replace_review_blocks(text: str, repl: str) -> str:
+    if _BLOCK_RE.search(text):
+        return _BLOCK_RE.sub(lambda _m: repl, text)
+    m = _review_block(text)
+    return text if m is None else text[:m.start()] + repl + text[m.end():]
+
+
+# how main's review instructions ask the agent to write a comment (the Default comment style); editable in the app
+MAIN_COMMENT_STYLE = "be specific, one point per comment, and skip nitpicks unless asked"
+_MAIN_STYLE_SENTENCE = f"Only comment on lines that appear in the diff; {MAIN_COMMENT_STYLE}. "
+
+
+def review_instructions(style: str | None = None) -> str:
+    """The review request's instructions; style: your Default comment style (None: main's, the text is unchanged)."""
+    text = _review_instructions()
+    if style is None or style.strip().rstrip(".") == MAIN_COMMENT_STYLE:
+        return text
+    return text.replace(_MAIN_STYLE_SENTENCE, f"Only comment on lines that appear in the diff. Write each comment's body this way: {style.strip()} ", 1)
+
+
+def _review_instructions() -> str:
     return (
         "This is a code review request. In the pull request above each diff line starts with its line numbers: old file, "
         "new file, then `|` and the diff line (deleted lines have only an old number, added lines only a new one). "
@@ -2090,11 +2188,11 @@ def numbered_diffs(copy_text: str) -> str:
 
 def parse_review_block(text: str) -> tuple[list[dict[str, Any]], str | None]:
     """The agent's comments, or ([], problem)."""
-    blocks = _BLOCK_RE.findall(text or "")
-    if not blocks:
+    block = _review_block(text)
+    if block is None:
         return [], f"the answer has no {REVIEW_BLOCK} block"
     try:
-        items = json.loads(blocks[-1])
+        items = json.loads(block.group(1))
     except ValueError as exc:
         return [], f"the {REVIEW_BLOCK} block is not valid JSON ({exc})"
     if isinstance(items, dict):
@@ -2147,8 +2245,10 @@ def _draft_path(raw: str, by_path: dict[str, Any]) -> str:
     return ends[0] if len(ends) == 1 else p
 
 
-def agent_drafts(items: list[dict[str, Any]], files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Validated drafts for the agent's comments: on a diff line when possible, else on the file (line in the text)."""
+def agent_drafts(items: list[dict[str, Any]], files: list[dict[str, Any]], findings: set[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """Validated drafts for the agent's comments: on a diff line when possible, else on the file (line in the text);
+    `"subject": "pr"` (or no path, for a comment that reports a finding) is a general comment (the review's summary).
+    findings: the ids of the review round's findings — a comment's `finding` is kept only when it names one."""
     by_path = {f["path"]: f for f in files}
     out: list[dict[str, Any]] = []
     problems: list[str] = []
@@ -2157,7 +2257,26 @@ def agent_drafts(items: list[dict[str, Any]], files: list[dict[str, Any]]) -> tu
         body = str(x.get("body") or "").strip()
         if not body:
             continue
+        fid = str(x.get("finding") or "").strip()
+        if fid and fid not in (findings or set()):
+            if findings is not None:
+                problems.append(f"comment names finding {fid[:40]}, which the review does not have")
+            fid = ""
+        styles = _styles(x.get("styles"))
+        link = {"finding": fid or None, "styles": styles}
+        sev = str(x.get("severity") or "").strip().lower()
+        meta = {"severity": sev if sev in ("blocker", "major", "minor", "nit") else None,
+                "category": (re.sub(r"[^a-z0-9 _-]", "", str(x.get("category") or "").strip().lower())[:24] or None), **link}
+        if str(x.get("subject") or "").lower() == "pr" or (not path and fid):
+            out.append({"path": "", "subject": "pr", "side": "RIGHT", "line": 0, "start_side": None, "start_line": None,
+                        "line_text": "", "body": body, **meta})
+            continue
         f = by_path.get(path)
+        if f is None and fid:  # a finding on code the PR did not change: a general comment that says where
+            where = f"`{path}{':' + str(x.get('line')) if x.get('line') else ''}`: " if path else ""
+            out.append({"path": "", "subject": "pr", "side": "RIGHT", "line": 0, "start_side": None, "start_line": None,
+                        "line_text": "", "body": where + body, **meta, "styles": {k: where + v for k, v in styles.items()}})
+            continue
         if f is None:
             problems.append(f"{path or '?'}: not a file of this PR")
             continue
@@ -2167,9 +2286,6 @@ def agent_drafts(items: list[dict[str, Any]], files: list[dict[str, Any]]) -> tu
             start = int(x["start_line"]) if x.get("start_line") not in (None, "", 0) else None
         except (TypeError, ValueError):
             line, start = 0, None
-        sev = str(x.get("severity") or "").strip().lower()
-        meta = {"severity": sev if sev in ("blocker", "major", "minor", "nit") else None,
-                "category": (re.sub(r"[^a-z0-9 _-]", "", str(x.get("category") or "").strip().lower())[:24] or None)}
         lines = diff_line_map(f.get("unified") or "")
         if line and (side, line) in lines:
             if start is not None and (start >= line or any((side, n) not in lines for n in range(start, line))):
@@ -2180,7 +2296,7 @@ def agent_drafts(items: list[dict[str, Any]], files: list[dict[str, Any]]) -> tu
         else:
             where = f"Line {line}: " if line else ""
             out.append({"path": path, "subject": "file", "side": "RIGHT", "line": 0, "start_side": None, "start_line": None,
-                        "line_text": "", "body": where + body, **meta})
+                        "line_text": "", "body": where + body, **meta, "styles": {k: where + v for k, v in styles.items()}})
     return out, problems
 
 
@@ -2239,11 +2355,11 @@ def _import_findings(ctx: AppContext, owner: str, repo: str, number: int, run: d
     """The structured findings of a finished agent review (a waw-review *object*) as the PR's next review round."""
     from . import evidence
 
-    blocks = _BLOCK_RE.findall(content or "")
-    if not blocks:
+    block = _review_block(content)
+    if block is None:
         return None, None
     try:
-        raw = json.loads(blocks[-1])
+        raw = json.loads(block.group(1))
     except ValueError:
         return None, None
     if not isinstance(raw, dict) or not (raw.get("findings") or raw.get("schema_version") or raw.get("schemaVersion")):
@@ -2260,10 +2376,29 @@ def _import_findings(ctx: AppContext, owner: str, repo: str, number: int, run: d
     return rnd, None
 
 
+def add_agent_drafts(ctx: AppContext, owner: str, repo: str, number: int, items: list[dict[str, Any]], files: list[dict[str, Any]],
+                     rnd: dict[str, Any] | None, thread_id: str | None) -> tuple[list[dict[str, Any]], list[str]]:
+    """The agent's comments as proposed drafts, each linked to the finding it reports; a finding of the round that no
+    comment reports gets a general comment."""
+    from .db import new_id
+    from .models import GithubPrDraft
+
+    drafts, bad = agent_drafts(items, files, {f["id"] for f in rnd["findings"]} if rnd else None)
+    if rnd:
+        from . import evidence
+
+        drafts += evidence.finding_drafts(rnd, {d["finding"] for d in drafts if d.get("finding")})
+    with ctx.db.write() as s:
+        for d in drafts:
+            s.add(GithubPrDraft(id=new_id(), repo=f"{owner}/{repo}".lower(), number=number, origin="agent", decision="proposed",
+                                thread_id=thread_id, original_body=d["body"],
+                                **{**d, "line_text": d["line_text"][:4000], "styles": json.dumps(d.get("styles") or {}) if d.get("styles") else None}))
+    return drafts, bad
+
+
 def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
     """Turn finished agent reviews into proposed pending comments (once), and report their state."""
-    from .db import new_id
-    from .models import GithubPrDraft, Message
+    from .models import Message
 
     key = _review_key(owner, repo, number)
     runs = kv_get(ctx, key, [])
@@ -2290,21 +2425,18 @@ def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) ->
             except ApiError as exc:
                 r.update(state="failed", problem=exc.message)
                 continue
-        drafts, bad = agent_drafts(items, files)
         rnd, ev_problem = _import_findings(ctx, owner, repo, number, r, content)
+        drafts, bad = add_agent_drafts(ctx, owner, repo, number, items, files, rnd, r["thread_id"])
         with ctx.db.write() as s:
-            for d in drafts:
-                s.add(GithubPrDraft(id=new_id(), repo=f"{owner}/{repo}".lower(), number=number, origin="agent", decision="proposed",
-                                    thread_id=r["thread_id"], original_body=d["body"], **{**d, "line_text": d["line_text"][:4000]}))
             m = s.get(Message, r["message_id"])
             if m is not None and (drafts or rnd):  # the JSON is for the app: the discussion shows what became of it
                 notes = []
                 if rnd:
                     notes.append(f"*Review round {rnd['id']}: {len(rnd['findings'])} finding(s) with evidence at "
-                                 f"{rnd['target_commit'][:12]} — see Agent findings in the Overview.*")
+                                 f"{rnd['target_commit'][:12]} — open them with Agent findings in the PR tab, or Details on a comment.*")
                 if drafts:
-                    notes.append(f"*{len(drafts)} suggested comment(s) were added to the diff (Files) — choose Apply or Discard for each.*")
-                m.content = _BLOCK_RE.sub(lambda _m: "\n\n".join(notes), m.content or "")
+                    notes.append(f"*{len(drafts)} suggested comment(s) were added to the diff (Files; general ones in the Overview) — choose Apply or Discard for each.*")
+                m.content = _replace_review_blocks(m.content or "", "\n\n".join(notes))
         if rnd:
             r.update(round=rnd["id"], findings=len(rnd["findings"]))
         problem = problem or ("; ".join(bad[:5]) if bad else None)

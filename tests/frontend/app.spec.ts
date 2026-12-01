@@ -6328,6 +6328,88 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   await page.getByTestId("activity-reviews").click();
   await page.locator('[data-testid="review-pr"][data-number="102"] .review-pr-title').click();
+  // the agent's comments stay comments (in the skill's style); each one opens its finding's details in a window
+  await page.getByTestId("pr-tab-files").click();
+  const lineDraft = page.locator('[data-testid="pr-draft"][data-finding="F-bypass-ab"]');
+  await expect(lineDraft).toBeVisible({ timeout: 15000 });
+  const lineBody = lineDraft.locator(".gh-comment-body");
+  await expect(lineBody).toContainText("This sends A+B without C to flaglink.submit"); // the default style
+  await expect(lineDraft.getByTestId("pr-draft-action")).toHaveText("Block merge"); // the judgment is shown beside it
+  await expect(lineDraft.getByTestId("pr-draft-status")).toHaveText("Observed");
+  // comment styles, written by the agent: one for all comments (kept), and a comment's own choice wins
+  const style = page.getByTestId("pr-comment-style");
+  await style.selectOption("friendly");
+  await expect(lineBody).toContainText("Could we route this through _harden as well?");
+  const plugin = page.locator('[data-testid="pr-draft"][data-finding="F-plugin-unknown"]');
+  await expect(plugin.getByTestId("pr-draft-style-missing")).toContainText("no Friendly text"); // not written: the default
+  await style.selectOption("structured");
+  await expect(lineBody).toContainText("Block merge · Observed — submit_fast sends A+B without C");
+  await expect(plugin.locator(".gh-comment-body")).toContainText("Verify before merge · Needs verification —"); // from its finding
+  await page.reload();
+  await expect(page.getByTestId("pr-comment-style")).toHaveValue("structured", { timeout: 15000 });
+  await page.getByTestId("pr-tab-files").click();
+  await lineDraft.getByTestId("pr-draft-style").selectOption("concise");
+  await expect(lineBody).toContainText("Skips _harden, so A+B goes out without C");
+  await expect(plugin.locator(".gh-comment-body")).toContainText("Verify before merge"); // the others follow the PR's style
+  await lineDraft.getByTestId("pr-draft-style").selectOption("");
+  await page.getByTestId("pr-comment-style").selectOption("conversational");
+  await expect(lineBody).toContainText("submit_fast ends up sending A and B without C");
+  await page.getByTestId("pr-comment-style").selectOption("default");
+  // the styles themselves are yours to define: rename, describe, add (the next agent review writes them), reset
+  await page.getByTestId("pr-comment-style-edit").click();
+  const editor = page.getByTestId("cs-editor");
+  await expect(editor.getByTestId("cs-row")).toHaveCount(5);
+  await editor.locator('[data-style="concise"]').getByTestId("cs-label").fill("Short");
+  await editor.locator('[data-style="concise"]').getByTestId("cs-instruction").fill("At most twelve words.");
+  await editor.getByTestId("cs-add").click();
+  await editor.getByTestId("cs-row").last().getByTestId("cs-instruction").fill("Explain it as a mentor would.");
+  await editor.getByTestId("cs-save").click();
+  await expect(editor.getByTestId("cs-error")).toContainText("a name of 1–30 characters"); // the new one has no name yet
+  await editor.getByTestId("cs-row").last().getByTestId("cs-label").fill("Mentoring");
+  await editor.getByTestId("cs-save").click();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByTestId("pr-comment-style").locator("option")).toHaveText(["Default", "Conversational", "Short", "Friendly", "Detailed", "Structured", "Mentoring"]);
+  await page.getByTestId("pr-comment-style").selectOption("concise");
+  await expect(lineBody).toContainText("Skips _harden"); // the text the agent wrote earlier stays
+  await expect(lineDraft.getByTestId("pr-draft-style").locator('option[value="mentoring"]')).toBeDisabled(); // not written yet
+  await page.getByTestId("pr-comment-style").selectOption("default");
+  await page.getByTestId("pr-comment-style-edit").click();
+  const def = page.getByTestId("cs-default-instruction"); // Default: main's wording, yours to describe
+  await expect(def).toHaveValue("Be specific, one point per comment, and skip nitpicks unless asked.");
+  await def.fill("Blunt: one line, then a suggestion block.");
+  await page.getByTestId("cs-save").click();
+  await page.getByTestId("pr-comment-style-edit").click();
+  await expect(page.getByTestId("cs-default-instruction")).toHaveValue("Blunt: one line, then a suggestion block.");
+  await page.getByTestId("cs-reset").click();
+  await page.getByTestId("pr-comment-style-edit").click();
+  await expect(page.getByTestId("cs-default-instruction")).toHaveValue("Be specific, one point per comment, and skip nitpicks unless asked.");
+  await page.getByTestId("cs-close").click();
+  await expect(page.getByTestId("cs-editor")).toHaveCount(0);
+  await expect(page.getByTestId("pr-comment-style").locator("option")).toHaveCount(6);
+  await expect(page.locator('[data-testid="pr-file"][data-file="lib/launch.py"]').locator('[data-testid="pr-draft"]')).toHaveCount(2);
+  await expect(page.getByTestId("ev-findings")).toHaveCount(0); // closed until asked for
+  await lineDraft.getByTestId("pr-draft-details").click();
+  await expect(page.getByTestId("ev-findings")).toBeVisible();
+  await expect(page.locator('[data-testid="ev-finding"][data-finding="F-bypass-ab"]')).toHaveClass(/focused/);
+  await expect(page.locator('[data-testid="ev-finding"].focused')).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("ev-findings")).toHaveCount(0);
+  await expect(lineDraft.getByTestId("pr-draft-details")).toBeFocused();
+  // findings without a diff line: general comments in the Overview, written by the app in the same style
+  await page.getByTestId("pr-general-link").click();
+  const general = page.getByTestId("pr-general-drafts");
+  await expect(general.getByTestId("pr-draft")).toHaveCount(5); // F-device (on a file the PR did not change), F-order, F-runtime, F-flags-cache, F-claims-…
+  const rtDraft = general.locator('[data-finding="F-runtime"]');
+  await expect(rtDraft.locator(".gh-comment-body")).toHaveText(/^test_rejects_a_b fails at X with ok:3.*Could you check this before merging\? Confirm with a trace/s);
+  await expect(rtDraft.getByTestId("pr-draft-status")).toHaveText("Needs verification");
+  await expect(general.locator('[data-finding="F-device"]')).toContainText("lib/caller.py:");
+  await rtDraft.getByTestId("pr-draft-details").click();
+  await expect(page.locator('[data-testid="ev-finding"][data-finding="F-runtime"]')).toHaveClass(/focused/);
+  await page.getByTestId("ev-findings-close").click();
+  await expect(page.getByTestId("ev-findings")).toHaveCount(0);
+  // the header button opens every finding of the latest round
+  await expect(page.getByTestId("ev-open")).toHaveText("Agent findings (7)");
+  await page.getByTestId("ev-open").click();
   const box = page.getByTestId("ev-findings");
   await expect(box).toBeVisible({ timeout: 15000 });
   // the default view: one-sentence summaries, numbered steps with their status, a recommended action; no source yet
@@ -6389,9 +6471,11 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   await expect.poll(() => page.getByTestId("ev-line").count()).toBeGreaterThan(lines);
   await page.getByTestId("ev-panel-close").click();
   // a follow-up carries the PR, the reviewed commit, the finding and the step last opened
+  await page.getByTestId("ev-findings-close").click(); // (the agent's wiki is chosen in the PR tab)
   await expect(page.getByTestId("pr-wiki-select").or(page.getByTestId("pr-wiki-use"))).toBeVisible({ timeout: 15000 });
   if (await page.getByTestId("pr-wiki-use").isVisible()) await page.getByTestId("pr-wiki-use").click();
   await expect(page.getByTestId("pr-wiki-select")).toBeVisible({ timeout: 10000 });
+  await page.getByTestId("ev-open").click();
   await dev.getByTestId("ev-ask").click();
   await expect(dev.getByTestId("ev-ask-scope")).toHaveText(`PR pytorch/pytorch#102 · reviewed commit ${info.x} · finding F-device · step C`);
   await dev.getByTestId("ev-ask-text").fill("Is CPU intended here?");
@@ -6411,14 +6495,19 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   // the PR is updated (Y fixes the bypass): round R2 shows what is new, resolved and changed; the rest stays outstanding
   await page.request.get("/fake-github/evidence-seed");
   await page.reload();
+  // a comment of an outstanding finding opens it in the latest round (the outstanding list unfolds)
+  await page.locator('[data-testid="pr-general-drafts"] [data-finding="F-order"]').getByTestId("pr-draft-details").click({ timeout: 15000 });
+  await expect(page.getByTestId("ev-outstanding")).toHaveAttribute("open", "");
+  await expect(page.getByTestId("ev-outstanding").locator('[data-finding="F-order"]')).toHaveClass(/focused/);
   await expect(page.getByTestId("ev-round-target")).toContainText(`Round R2 reviewed ${info.y.slice(0, 12)}`, { timeout: 15000 });
+  await page.getByTestId("ev-outstanding").locator("> summary").click(); // folds again (as before)
   await expect(page.getByTestId("ev-changes")).toContainText("1 new");
   await expect(page.getByTestId("ev-changes")).toContainText("1 resolved");
   await expect(page.getByTestId("ev-changes")).toContainText("1 changed");
-  const fixed = page.locator('[data-finding="F-bypass-ab"]');
+  const fixed = box.locator('[data-finding="F-bypass-ab"]');
   await expect(fixed).toHaveAttribute("data-change", "resolved");
   await expect(fixed.getByTestId("ev-resolved")).toContainText(`Resolved at ${info.y.slice(0, 12)}`);
-  await expect(page.locator('[data-finding="F-device"]').first().getByTestId("ev-changed")).toContainText("was Verify before merge");
+  await expect(box.locator('[data-finding="F-device"]').first().getByTestId("ev-changed")).toContainText("was Verify before merge");
   await page.getByTestId("ev-outstanding").locator("> summary").click();
   await expect(page.getByTestId("ev-outstanding").getByTestId("ev-finding")).toHaveCount(5);
   await expect(page.getByTestId("ev-outstanding").locator('[data-finding="F-order"]').getByTestId("ev-carried")).toContainText(`From R1 at ${info.x.slice(0, 12)}`);
@@ -6429,7 +6518,7 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
 
   // narrow screens: the panel is an overlay; a tap outside closes it
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('[data-finding="F-device"]').first().getByTestId("ev-summary").click();
+  await box.locator('[data-finding="F-device"]').first().getByTestId("ev-summary").click();
   await expect(page.getByTestId("ev-panel")).toBeVisible();
   await expect(page.locator(".ev-backdrop")).toBeVisible();
   await page.locator(".ev-backdrop").click({ position: { x: 5, y: 400 } });
@@ -6439,7 +6528,8 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   // a revision that no longer exists: a clear error, the finding still shown
   await page.request.get("/fake-github/evidence-seed?dead=1");
   await page.reload();
-  const old = page.locator('[data-finding="F-old-rev"]');
+  await page.getByTestId("ev-open").click({ timeout: 15000 });
+  const old = box.locator('[data-finding="F-old-rev"]');
   await expect(old).toBeVisible({ timeout: 15000 });
   await old.getByTestId("ev-summary").click();
   await expect(page.getByTestId("ev-error")).toContainText("may have been removed");

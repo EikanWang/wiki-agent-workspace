@@ -147,3 +147,33 @@ def review_y(info: dict[str, Any], pr: str) -> dict[str, Any]:
              "action": "optional_improvement", "steps": [{"id": "s1", "text": "The test checks ok:7.", "status": "inferred", "evidence": []}]},
         ],
     }
+
+
+def comments_x(info: dict[str, Any]) -> list[dict[str, Any]]:
+    """The review's line comments at X, each reporting its finding, in every comment style; the other findings get a
+    general comment from the app."""
+    fast, plugin = info["lines"]["fast_call"][0], info["lines"]["plugin_call"][0]
+    return [
+        {"path": "lib/launch.py", "side": "RIGHT", "line": fast, "severity": "blocker", "category": "correctness", "finding": "F-bypass-ab",
+         "body": "This sends A+B without C to `flaglink.submit` (FlagLink 1.2 §3.3 prohibits it): the fast path skips `_harden`, the only place that adds C.",
+         "styles": {
+             "conversational": "`submit_fast` ends up sending A and B without C: `_tune(fast=True)` sets A and B, and only `_harden` adds C, "
+                               "which this path skips. FlagLink 1.2 §3.3 doesn't allow A+B without C, so this needs to go through `_harden` too.",
+             "concise": "Skips `_harden`, so A+B goes out without C (prohibited by FlagLink §3.3).",
+             "friendly": "Could we route this through `_harden` as well? As far as I can tell the fast path sends A and B without C, "
+                         "which FlagLink 1.2 §3.3 doesn't allow. What do you think?",
+             "detailed": "Let's follow the flags on this path. `_tune(fast=True)` sets A and B. `_forward` passes them on unchanged. "
+                         "C is only ever added by `_harden`, which `submit_safe` calls but `submit_fast` doesn't. So `flaglink.submit` "
+                         "receives A+B without C, and FlagLink 1.2 §3.3 says that combination must not be sent.",
+             "structured": "**Block merge** · Observed — `submit_fast` sends A+B without C, which FlagLink 1.2 §3.3 prohibits.\n\n"
+                           "1. `_tune(fast=True)` sets A and B.\n2. `_forward` adds nothing.\n3. Only `_harden` adds C, and this path skips it.\n"
+                           "4. §3.3: A+B without C MUST NOT be sent."}},
+        {"path": "lib/launch.py", "side": "RIGHT", "line": plugin, "severity": "major", "category": "correctness", "finding": "F-plugin-unknown",
+         "body": "The plugin's bits go to `flaglink.submit` unchecked, so a plugin could send a prohibited combination. Which bits do the shipped "
+                 "plugin configs set? Any A+B without C makes this a blocker.",
+         "styles": {"concise": "Plugin bits aren't validated before `flaglink.submit`; please check the shipped configs."}},
+        {"path": "lib/caller.py", "side": "RIGHT", "line": info["lines"]["caller_omits"][0], "finding": "F-device",
+         "body": "`predict()` doesn't pass a device here, so `run()` falls back to `default_device()`, which is the CPU even on an "
+                 "accelerator host. Is that intended?",
+         "styles": {"concise": "No device passed: `predict()` runs on the CPU. Intended?"}},
+    ]

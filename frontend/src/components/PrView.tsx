@@ -8,7 +8,7 @@ import { loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
 import DeferMenu, { deferLabel } from "./DeferMenu";
 import { usePersistentState, useRestoredScroll } from "../persist";
 import { SelectionAnchor, wholeDocument } from "../textmodel";
-import { GhDraft, GhThread, PrFile, PrFileDiff, SubmitReview } from "./PrDiff";
+import { CommentStyle, CommentStyleContext, DraftBox, GhDraft, GhThread, PrFile, PrFileDiff, SubmitReview } from "./PrDiff";
 import DefinitionPeek, { DefRequest } from "./DefinitionPeek";
 import { refreshLearningSummary } from "./ReviewLearning";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
@@ -18,7 +18,8 @@ import ContextFolders from "./ContextFolders";
 import GhUser from "./GhUser";
 import CopyLink from "./CopyLink";
 import LocalRepo from "./LocalRepo";
-import AgentFindings from "./AgentFindings";
+import AgentFindings, { FindingsRequest } from "./AgentFindings";
+import CommentStylesEditor, { StylesData, loadCommentStyles } from "./CommentStyles";
 import RefreshButton from "./RefreshButton";
 import { GhRefreshSelect, useGhAutoRefresh } from "../ghRefresh";
 import { LevelMenu } from "./ReviewPriority";
@@ -129,6 +130,14 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const [owner, name] = repo.split("/");
   const apiBase = `/github/pr/${owner}/${name}/${number}`;
   const [defReq, setDefReq] = useState<DefRequest | null>(null);
+  const [findingsReq, setFindingsReq] = useState<FindingsRequest | null>(null); // the Agent findings window (on a finding)
+  const [commentStyle, setCommentStyle] = usePersistentState<CommentStyle>("pr.commentStyle.v2", "default"); // how agent comments read and are published
+  const [styleDefs, setStyleDefs] = useState<StylesData | null>(null); // the comment styles you defined
+  const [editStyles, setEditStyles] = useState(false);
+  useEffect(() => { loadCommentStyles().then(setStyleDefs, () => setStyleDefs(null)); }, []);
+  // a style you removed: the default again
+  const activeStyle = commentStyle === "default" || !styleDefs || styleDefs.styles.some((d) => d.id === commentStyle) ? commentStyle : "default";
+  const styleCtx = useMemo(() => ({ style: activeStyle, styles: styleDefs?.styles ?? [] }), [activeStyle, styleDefs]);
   const closeDef = useCallback(() => setDefReq(null), []);
   const [loadedComments, setLoadedComments] = useState(false);
   const loadComments = async (cached = false) => {
@@ -282,7 +291,9 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
       setConvBusy(false);
     }
   };
-  const draftsFor = (path: string) => review.drafts.filter((d) => d.path === path);
+  const draftsFor = (path: string) => review.drafts.filter((d) => d.path === path && d.subject !== "pr");
+  const generalDrafts = review.drafts.filter((d) => d.subject === "pr"); // the agent's comments not on a line (findings without one)
+  const showFinding = (finding: string, from: HTMLElement) => setFindingsReq({ finding, from, at: Date.now() });
   /** ask the agent about something said on the PR (a comment, a review, a line comment with its code) */
   const askAbout = (quote: string, label: string, question: string, images?: string[]) =>
     onSend({ quote, prefix: "", suffix: "", start: 0, end: 0, heading: null, target: { kind: "text", page: null, unit: "page", label } }, question, null, null, images);
@@ -295,6 +306,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const failing = p.checks.filter((c) => STATE_CLASS[c.state] === "failure").length;
 
   return (
+    <CommentStyleContext.Provider value={styleCtx}>
     <div className="pr-view" data-testid="pr-view" ref={root} onClick={(e) => {
       // links to pull requests (#123, owner/repo#123, github.com/…/pull/123) open here; Ctrl/⌘/Shift-click: on GitHub
       const a = (e.target as HTMLElement).closest?.("a[data-pr]");
@@ -364,6 +376,20 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
             title={docReady ? "The agent reviews the PR; its line comments appear in Files as suggestions you apply or discard (nothing is posted until you finish the review)" : "Choose the agent's wiki first"} data-testid="pr-agent-review">
             {reviewing ? "Agent reviewing…" : "Agent review"}
           </button>
+          <AgentFindings apiBase={apiBase} repo={p.repo} number={p.number} canAsk={docReady} onAsk={askAbout} request={findingsReq} onRequest={setFindingsReq}
+            reloadKey={`${lastRun?.job_id ?? ""}:${lastRun?.state ?? ""}:${p.head_sha ?? ""}`} />
+          {styleDefs && (
+            <span className="small pr-comment-style" title="How the agent's comments read and are published (a comment's own style wins; your edits are published as written)">
+              {review.drafts.some((d) => Object.keys(d.styles ?? {}).length > 0) ? <label>Comment style{" "}
+                <select value={activeStyle} onChange={(e) => setCommentStyle(e.target.value)} data-testid="pr-comment-style">
+                  <option value="default" title={styleDefs?.default.instruction}>Default</option>
+                  {(styleDefs?.styles ?? []).map((d) => <option key={d.id} value={d.id} title={d.instruction}>{d.label}</option>)}
+                </select>
+              </label> : <span className="muted">Comment styles</span>}
+              <button className="icon-btn" onClick={() => setEditStyles(true)} aria-label="Edit comment styles" title="Edit the comment styles the agent writes (what each one means)" data-testid="pr-comment-style-edit">✎</button>
+            </span>
+          )}
+          {editStyles && styleDefs && <CommentStylesEditor data={styleDefs} onSaved={setStyleDefs} onClose={() => setEditStyles(false)} />}
           <PrStar repo={p.repo} number={p.number} />
           <PrDefer repo={p.repo} number={p.number} />
           <PrStateMenu apiBase={apiBase} state={p.state} draft={p.draft} number={p.number} onDone={() => load(true)} onError={setError} />
@@ -399,7 +425,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
       {error && <div className="banner warn" data-testid="pr-banner-error">{error} <button className="icon-btn" onClick={() => setError(null)} aria-label="Dismiss">×</button></div>}
       {lastRun && lastRun.state !== "running" && undecided > 0 && (
         <div className="banner" data-testid="pr-agent-review-done">
-          The agent suggested {lastRun.added} comment(s){undecided !== lastRun.added ? ` (${undecided} undecided)` : ""}: open <button className="link-btn" onClick={() => setTab("files")}>Files</button> and choose <b>Apply</b> or <b>Discard</b> for each; only applied ones are published with your review.
+          The agent suggested {lastRun.added} comment(s){undecided !== lastRun.added ? ` (${undecided} undecided)` : ""}: open <button className="link-btn" onClick={() => setTab("files")}>Files</button>{generalDrafts.length > 0 && <> (general comments: <button className="link-btn" onClick={() => setTab("overview")}>Overview</button>)</>} and choose <b>Apply</b> or <b>Discard</b> for each; only applied ones are published with your review. <b>Details</b> on a comment shows its finding and evidence.
           {lastRun.problem && <div className="muted small">Note: {lastRun.problem}</div>}
         </div>
       )}
@@ -418,8 +444,13 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
           <div className={`pr-overview-grid ${sidePane.folded ? "side-folded" : ""} ${mainFolded ? "main-folded" : ""}`} style={{ ["--pr-side" as string]: `${sidePane.size}px` }}>
             <div className="pr-main-col">
               <article className="markdown-body pr-description" dangerouslySetInnerHTML={{ __html: body }} data-testid="pr-description" />
-              <AgentFindings apiBase={apiBase} repo={p.repo} number={p.number} canAsk={docReady} onAsk={askAbout}
-                reloadKey={`${lastRun?.job_id ?? ""}:${lastRun?.state ?? ""}:${p.head_sha ?? ""}`} />
+              {generalDrafts.length > 0 && (
+                <section className="pr-general-drafts" data-testid="pr-general-drafts">
+                  <h3>General comments from the agent review</h3>
+                  <div className="muted small">Findings without a diff line to comment on. Applied ones are published in your review's summary.</div>
+                  {generalDrafts.map((d) => <DraftBox key={d.id} draft={d} apiBase={apiBase} onChanged={loadComments} onError={(m) => setError(m)} canAsk={docReady} onAsk={askAbout} onFinding={showFinding} />)}
+                </section>
+              )}
               <section className="pr-conversation" data-testid="pr-conversation">
                 <h3>Conversation</h3>
                 {review.older_hidden > 0 && <div className="muted small">{review.older_hidden} older item(s) are only on GitHub.</div>}
@@ -511,6 +542,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
             <b> Finish review</b>; replies, resolving and Viewed go to GitHub at once.
             {accepted > 0 && <> · <b>{accepted} pending</b></>}
             {undecided > 0 && <> · <b data-testid="pr-undecided">{undecided} agent suggestion(s) to decide</b></>}
+            {generalDrafts.length > 0 && <> · <button className="link-btn" onClick={() => setTab("overview")} data-testid="pr-general-link">{generalDrafts.length} general comment(s) in the Overview</button></>}
           </div>
           <div className="pr-files-bar">
             <span className="small" data-testid="pr-viewed-count"><b>{data.files.filter((f) => f.viewed === "VIEWED").length}</b> / {data.files.length} files viewed</span>
@@ -525,7 +557,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
               collapsedDefault={f.unified.split("\n").length > FOLD_LINES && !threadsFor(f.path).length && !draftsFor(f.path).length}
               onChanged={loadComments} onError={(m) => setError(m)} onViewed={(v) => setViewed(f.path, v)}
               onAsk={(quote, label, question, images) => onSend({ quote, prefix: "", suffix: "", start: 0, end: 0, heading: null, target: { kind: "text", page: null, unit: "page", label } }, question, null, null, images)}
-              onDefinition={(symbol, path) => setDefReq({ symbol, path, at: Date.now() })} />
+              onDefinition={(symbol, path) => setDefReq({ symbol, path, at: Date.now() })} onFinding={showFinding} />
           ))}
           <DefinitionPeek key={apiBase} apiBase={apiBase} request={defReq} onClose={closeDef} />
         </div>
@@ -541,6 +573,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
       {refs && <ContextFolders scope={`repo:${p.repo}`} title={`For ${p.repo} pull requests (besides the wiki).`} onClose={() => setRefs(false)} />}
       {wikiName && <div className="muted small pr-foot">The agent answers from the <b>{wikiName}</b> wiki. Discussions about this PR are in the panel on the right.</div>}
     </div>
+    </CommentStyleContext.Provider>
   );
 }
 

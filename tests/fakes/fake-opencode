@@ -7,7 +7,7 @@ Prompt directives:
   [[fail:msg]]  [[auth]]  [[busy]]  [[sleep:N]]  [[edit:rel:::old:::new]]  [[write:rel:::content]]
   [[permission]]  [[noid]]  — otherwise replies "echo: <user message>".
 Scripted structured output: review_object.json (state dir) is an agent review's waw-review object (its "comments"
-come from the diff as usual); handoff.json is appended as a waw-handoff block to turns asked for a handoff.
+come from the diff as usual unless it has its own); handoff.json is appended as a waw-handoff block to turns asked for a handoff.
 """
 import json
 import os
@@ -288,7 +288,8 @@ def main(argv):
                  {"path": "not/in/pr.cpp", "side": "RIGHT", "line": 1, "body": "x"}]
         block = items
         if (STATE / "review_object.json").exists():
-            block = {**json.loads((STATE / "review_object.json").read_text()), "comments": items}
+            obj = json.loads((STATE / "review_object.json").read_text())
+            block = {**obj, "comments": obj.get("comments", items)}  # its own comments (linked to findings), else the usual ones
         text = "Overall the change looks fine.\n\n```waw-review\n" + json.dumps(block) + "\n```"
         emit({"type": "step_start", "sessionID": session, "part": {"type": "step-start"}})
         emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})
