@@ -2481,7 +2481,12 @@ def import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) ->
             continue
         changed = True
         if status != "completed":
-            r.update(state="failed", problem=f"the agent's turn ended: {status}")
+            from .models import Job
+
+            with ctx.db.read() as s:
+                job = s.get(Job, r.get("job_id") or "")
+                why = (job.error_message or job.error_code or "") if job else ""
+            r.update(state="failed", problem=f"the agent's turn ended: {status}" + (f" ({why[:300]})" if why else ""))
             continue
         items, problem = parse_review_block(content)
         files: list[dict[str, Any]] = []
