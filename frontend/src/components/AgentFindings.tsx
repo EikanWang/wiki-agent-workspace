@@ -241,7 +241,7 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
       {createPortal(
         <>
           <div className="ev-window-backdrop" onClick={closeWindow} aria-hidden />
-          <div className={`ev-window ${panel ? "with-panel" : ""}`} role="dialog" aria-modal="true" aria-label="Agent findings" tabIndex={-1} ref={win} data-testid="ev-findings"
+          <div className="ev-window" role="dialog" aria-modal="true" aria-label="Agent findings" tabIndex={-1} ref={win} data-testid="ev-findings"
             onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeWindow(); } }}>
             <div className="ev-window-head">
               <h3>Agent findings</h3>

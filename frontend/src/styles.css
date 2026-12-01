@@ -1963,7 +1963,6 @@ table.radar-trends, table.radar-sources { border-collapse: collapse; width: 100%
 .ev-window-backdrop { position: fixed; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.3); }
 .ev-window { position: fixed; z-index: 56; top: 4vh; bottom: 4vh; left: 50%; transform: translateX(-50%); width: min(820px, 94vw); display: flex; flex-direction: column;
   background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.25); outline: none; }
-.ev-window.with-panel { left: 16px; transform: none; width: min(820px, calc(100vw - min(640px, 48vw) - 32px)); }
 .ev-window-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .ev-window-head h3 { margin: 0; }
 .ev-window-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -2039,6 +2038,6 @@ button.ev-summary:focus-visible, .ev-step-btn:focus-visible, button.ev-map-part:
 .ev-keys { margin-top: auto; }
 @media (max-width: 900px) {
   .ev-panel { width: 92vw; }
-  .ev-window, .ev-window.with-panel { inset: 0; transform: none; width: auto; border-radius: 0; }
+  .ev-window { inset: 0; transform: none; width: auto; border-radius: 0; }
   .ev-backdrop { display: block; position: fixed; inset: 0; z-index: 59; background: rgba(0, 0, 0, 0.35); }
 }
