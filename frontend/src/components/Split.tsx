@@ -22,32 +22,61 @@ export function followPointer(e: React.MouseEvent<HTMLElement>, dir: "x" | "y") 
   else e.currentTarget.style.setProperty("--fold-at", `${Math.round(e.clientX - r.left)}px`);
 }
 
-/** Where a drag bar lies over a pane's scrollbar (the bar is a few px wider than its line, so it grips easily), the
- * scrollbar wins: the bar lets the pointer through while it is over the scrollbar, which can then be dragged. */
-export function yieldToScrollbar(e: React.MouseEvent<HTMLElement>) {
+/** A drag bar never lies over a pane's scrollbar (the bar is a few px wider than its line, so it grips easily): where
+ * it would, it moves just past the scrollbar, away from that pane, so both can be used. Checked when the pointer
+ * comes near the bar; the shift stays until the scrollbar goes away. */
+export function clearScrollbar(e: React.MouseEvent<HTMLElement>) {
+  if (e.buttons) return;
   const bar = e.currentTarget;
-  if (bar.style.pointerEvents === "none" || e.buttons) return;
-  const under = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el instanceof HTMLElement && !bar.contains(el) && onScrollbar(el, e.clientX, e.clientY));
-  if (!under) return;
-  bar.style.pointerEvents = "none";
-  const back = (ev: PointerEvent) => {
-    if (ev.buttons || onScrollbar(under as HTMLElement, ev.clientX, ev.clientY)) return; // (dragging the scrollbar, or still on it)
-    bar.style.pointerEvents = "";
-    window.removeEventListener("pointermove", back, true);
-  };
-  window.addEventListener("pointermove", back, true);
+  const shift = Number(bar.dataset.shift || 0);
+  const r = bar.getBoundingClientRect();
+  const vertical = r.height >= r.width; // a bar between panes side by side (it meets vertical scrollbars)
+  const [lo, hi] = vertical ? [r.left - shift, r.right - shift] : [r.top - shift, r.bottom - shift];
+  let next = 0;
+  for (let t = lo; t <= hi; t += 2) {
+    const [x, y] = vertical ? [t, e.clientY] : [e.clientX, t];
+    for (const el of document.elementsFromPoint(x, y)) {
+      if (!(el instanceof HTMLElement) || bar.contains(el) || el.contains(bar)) continue;
+      const sb = scrollbarRange(el, vertical);
+      if (!sb || sb[1] <= lo || sb[0] >= hi) continue;
+      const er = el.getBoundingClientRect();
+      const away = vertical ? (er.left + er.right) / 2 < (lo + hi) / 2 : (er.top + er.bottom) / 2 < (lo + hi) / 2;
+      // just past the scrollbar, on the side away from its pane; if the bar is clipped there, on the pane's side
+      const options = away ? [sb[1] - lo, sb[0] - hi] : [sb[0] - hi, sb[1] - lo];
+      next = options.find((d) => reachable(bar, vertical, d, e)) ?? options[1];
+      break;
+    }
+    if (next) break;
+  }
+  if (next === shift) return;
+  bar.dataset.shift = String(next);
+  bar.style.translate = next ? (vertical ? `${next}px 0` : `0 ${next}px`) : "";
 }
 
-function onScrollbar(el: HTMLElement, x: number, y: number): boolean {
+/** Whether the bar, moved by d, can be grabbed there (not clipped by its pane or covered). */
+function reachable(bar: HTMLElement, vertical: boolean, d: number, e: React.MouseEvent<HTMLElement>): boolean {
+  const before = bar.style.translate;
+  bar.style.translate = vertical ? `${d}px 0` : `0 ${d}px`;
+  const r = bar.getBoundingClientRect();
+  const [x, y] = vertical ? [(r.left + r.right) / 2, e.clientY] : [e.clientX, (r.top + r.bottom) / 2];
+  const hit = document.elementFromPoint(x, y);
+  bar.style.translate = before;
+  return !!hit && bar.contains(hit);
+}
+
+/** The span of the element's vertical (or horizontal) scrollbar, if it shows one. */
+function scrollbarRange(el: HTMLElement, vertical: boolean): [number, number] | null {
   const r = el.getBoundingClientRect();
-  if (x < r.left || x > r.right || y < r.top || y > r.bottom) return false;
-  // the scrollbars: between the content box and the border (borders taken as the same on both sides)
-  const vw = el.offsetWidth - el.clientWidth - 2 * el.clientLeft;
-  const hh = el.offsetHeight - el.clientHeight - 2 * el.clientTop;
-  const left = r.left + el.clientLeft + el.clientWidth;
+  if (vertical) {
+    const w = el.offsetWidth - el.clientWidth - 2 * el.clientLeft;
+    if (w <= 0 || el.scrollHeight <= el.clientHeight) return null;
+    const left = r.left + el.clientLeft + el.clientWidth;
+    return [left, left + w];
+  }
+  const h = el.offsetHeight - el.clientHeight - 2 * el.clientTop;
+  if (h <= 0 || el.scrollWidth <= el.clientWidth) return null;
   const top = r.top + el.clientTop + el.clientHeight;
-  return (vw > 0 && el.scrollHeight > el.clientHeight && x >= left && x <= left + vw)
-    || (hh > 0 && el.scrollWidth > el.clientWidth && y >= top && y <= top + hh);
+  return [top, top + h];
 }
 
 export function usePane(key: string, def: number, min: number, max: number, defFolded = false): Pane {
@@ -103,7 +132,7 @@ export function Splitter({ dir, side, pane, label, testId, className = "", style
     <div className={`splitter ${dir} ${pane.folded ? "folded" : ""} ${className}`} style={style} role="separator" aria-orientation={dir === "x" ? "vertical" : "horizontal"}
       title={`Drag to resize the ${label} · double-click: default size`} data-testid={testId}
       onMouseEnter={(e) => followPointer(e, dir)}
-      onMouseMove={yieldToScrollbar}
+      onMouseMove={clearScrollbar}
       onDoubleClick={(e) => { if ((e.target as HTMLElement).closest(".splitter-fold")) return; pane.reset(); }}
       onPointerDown={(e) => {
         if (e.button !== 0 || (e.target as HTMLElement).closest(".splitter-fold")) return;

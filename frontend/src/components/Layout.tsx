@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { followPointer, yieldToScrollbar } from "./Split";
+import { followPointer, clearScrollbar } from "./Split";
 
 /** Vertical drag handle for resizing an adjacent panel. Calls onResize with the pointer's x delta. */
 export function Resizer({ onResize, onEnd, side, onFold, label = "panel", testId, other }: {
@@ -40,7 +40,7 @@ export function Resizer({ onResize, onEnd, side, onFold, label = "panel", testId
       aria-orientation="vertical"
       title="Drag to resize"
       onMouseEnter={(e) => followPointer(e, "x")}
-      onMouseMove={yieldToScrollbar}
+      onMouseMove={clearScrollbar}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement).closest(".splitter-fold")) return;
         dragging.current = true;
