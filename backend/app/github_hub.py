@@ -523,6 +523,25 @@ def classify_mentions(graphql: Callable[[str, dict], dict], owner: str, items: l
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _tasks: dict[str, asyncio.Task] = {}
 _errors: dict[str, dict[str, Any]] = {}
+_restored: set[str] = set()  # owners whose saved list was looked for since the server started
+
+
+def saved_key(owner: str) -> str:
+    return f"github_review_queue:{owner.lower()}"
+
+
+def _restore(ctx: AppContext, owner: str) -> bool:
+    """After a restart, the list saved by the last refresh (kv), shown while a new one is fetched — once: a list dropped
+    later (after an action that changes a PR) is fetched again, as before."""
+    if owner in _cache or owner in _restored:
+        return False
+    _restored.add(owner)
+    saved = kv_get(ctx, saved_key(owner), None)
+    if not isinstance(saved, dict) or not isinstance(saved.get("data"), dict) or not saved.get("at"):
+        return False
+    _cache[owner] = (float(saved["at"]), saved["data"])
+    log.info("review queue for %s: the list saved %d s ago, refreshing", owner, round(time.time() - float(saved["at"])))
+    return True
 
 
 WATCH_PRS = 40  # newest open PRs fetched per watched repository
@@ -655,6 +674,12 @@ async def _fetch(graphql: Callable[[str, dict], dict], owner: str) -> dict[str, 
     data["fetched_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     data["owner"] = owner
     _cache[owner] = (time.time(), data)
+    _restored.add(owner)
+    if ctx is not None:
+        try:
+            kv_put(ctx, saved_key(owner), {"at": _cache[owner][0], "data": data})  # shown at once after a restart
+        except Exception:  # noqa: BLE001 (the list in memory is what counts)
+            log.warning("review queue for %s: could not save the list", owner, exc_info=True)
     _errors.pop(owner, None)
     log.info("review queue for %s: %d PRs (%d hidden)", owner, len(data["items"]), data.get("hidden", 0))
     return data
@@ -697,7 +722,7 @@ def review_queue_data(ctx: AppContext, raw: dict[str, Any], prefs: dict[str, Any
 async def github_hub(request: Request, ctx: AppContext = Depends(require_auth)):
     """For the UI: is the Reviews area available to this browser? For the owner it also warms the queue."""
     st = await hub_status(ctx, request)
-    if st["available"] and st["owner"] not in _cache:
+    if st["available"] and (_restore(ctx, st["owner"]) or st["owner"] not in _cache):
         _start_refresh(_hooks(ctx)[0], st["owner"], load_prefs(ctx)["watched_repos"], ctx)
     return st
 
@@ -709,6 +734,7 @@ async def review_queue(refresh: bool = Query(False), auth: tuple[AppContext, str
     ctx, owner = auth
     graphql, _ = _hooks(ctx)
     prefs = load_prefs(ctx)
+    _restore(ctx, owner)
     hit = _cache.get(owner)
     if hit is None:
         task = _start_refresh(graphql, owner, prefs["watched_repos"], ctx)
@@ -765,6 +791,7 @@ def reset_cache() -> None:
     _ctxs.clear()
     _content_cache.clear()
     _cache.clear()
+    _restored.clear()
     _errors.clear()
     _tasks.clear()
     _pr_cache.clear()

@@ -697,7 +697,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
         </div>
       )}
       <div className="tree-body" data-testid="reviews-list" ref={listScroll}>
-        {!queue && loading && <div className="tree-loading">Loading review requests and mentions from GitHub… (the first load can take ~30 s)</div>}
+        {!queue && loading && <div className="tree-loading">Loading review requests and mentions from GitHub… (the very first load can take ~30 s; after that the last list shows at once while it refreshes)</div>}
         {error && <div className="tree-error" role="alert" data-testid="reviews-error">{error}</div>}
         {queue?.refresh_error && <div className="tree-error stale">Could not refresh ({queue.refresh_error.message}); showing the earlier list.</div>}
         {queue?.note && <div className="reviews-note small" data-testid="reviews-note">{queue.note}</div>}

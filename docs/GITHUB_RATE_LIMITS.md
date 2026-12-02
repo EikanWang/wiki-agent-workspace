@@ -96,7 +96,9 @@ through GitHub's own numbers (each sees what the others spent in the headers of 
   summaries, week / month blocks, the report id) are reused, so nothing is done twice and nothing is posted to GitHub (these
   jobs only read). An operation is resumed at most 5 times, then dropped as failed.
 - The daily scheduler catches up missed days on its own (up to a week).
-- The prefetch queue and the review list are not kept: they are rebuilt from the next list refresh.
+- The review list is saved after each refresh (kv `github_review_queue:<owner>`): after a restart the saved list shows at
+  once (marked refreshing) while a new one is fetched in the background. The prefetch queue is not kept: it is rebuilt
+  from the next list refresh.
 - PR files are fetched again only when the PR's head commit changed (a memo, seeded from the on-disk PR cache after a
   restart) — before, every PR open re-paged the files over REST.
 

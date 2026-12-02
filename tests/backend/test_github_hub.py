@@ -75,6 +75,39 @@ async def test_review_queue_owner_only_paginated_and_cached(running_app):
     r = (await api.get("/api/v1/github/reviews")).json()
     assert r["refreshing"] is False and r["age_seconds"] < 5 and len(calls) == 12
 
+    # a restart (nothing in memory): the list saved by the last refresh is shown at once while a new one loads
+    github_hub._cache.clear()
+    github_hub._restored.clear()
+    from backend.app.kv import kv_get, kv_put
+
+    saved = kv_get(h.ctx, github_hub.saved_key(owner), None)
+    kv_put(h.ctx, github_hub.saved_key(owner), {**saved, "at": saved["at"] - 3600})
+    gate = asyncio.Event()
+    slow = h.ctx.extra["gh_graphql"]
+
+    def held(q, v):
+        while not gate.is_set():
+            import time
+
+            time.sleep(0.01)
+        return slow(q, v)
+
+    h.ctx.extra["gh_graphql"] = held
+    r = (await api.get("/api/v1/github/reviews")).json()
+    assert r["refreshing"] is True and len(r["items"]) == 3 and r["age_seconds"] >= 3600 and len(calls) == 12
+    gate.set()
+    await asyncio.wait_for(github_hub._tasks[owner], 5)
+    r = (await api.get("/api/v1/github/reviews")).json()
+    assert r["refreshing"] is False and r["age_seconds"] < 5 and len(calls) == 18
+    assert kv_get(h.ctx, github_hub.saved_key(owner), None)["at"] > saved["at"]  # (saved again)
+    # dropped later (after an action on a PR): fetched again, waiting for it, as before
+    github_hub._cache.clear()
+    assert (await api.get("/api/v1/github/reviews")).json()["refreshing"] is False and len(calls) == 24
+    # another account's list is never shown
+    github_hub._cache.clear()
+    github_hub._restored.clear()
+    assert github_hub._restore(h.ctx, "someone-else") is False
+
 
 def _who(diffs=(), body=None, author="rajfirke", comments=(), reviews=(), total=None):
     edits = [{"diff": d, "editor": {"__typename": "Bot" if e.endswith("bot") else "User", "login": e}} for e, d in diffs]
