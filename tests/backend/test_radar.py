@@ -192,6 +192,41 @@ async def test_arxiv_first_fetch_after_a_quiet_stretch():
     assert len(await srcs.fetch_arxiv(ctx, src, False, now)) == 3  # later fetches: the last week (what was seen is dropped later)
 
 
+def _rss_item(aid: str, title: str, kind: str, cat: str) -> str:
+    return (f"<item><title>{title}</title><link>https://arxiv.org/abs/{aid}</link><description>arXiv:{aid}v1 Announce Type: {kind} \n"
+            f"Abstract: About {title}.</description><guid isPermaLink=\"false\">oai:arXiv.org:{aid}v1</guid><category>{cat}</category>"
+            f"<pubDate>Wed, 02 Dec 2026 00:00:00 -0500</pubDate><arxiv:announce_type>{kind}</arxiv:announce_type></item>")
+
+
+async def test_arxiv_falls_back_to_the_rss_feeds():
+    # the API refuses some networks (HTTP 403): the categories' RSS feeds give the day's new papers and cross-lists
+    feeds = {
+        "cs.LG": [("2612.00001", "Fresh", "new"), ("2612.00002", "Shared", "cross"), ("2611.00099", "Revised", "replace")],
+        "cs.CL": [("2612.00002", "Shared", "new"), ("2612.00003", "Words", "new")],
+    }
+    asked = []
+
+    def web(url):
+        asked.append(url)
+        if "export.arxiv.org" in url:
+            return RuntimeError(f"{url}: HTTP 403")
+        cat = url.rsplit("/", 1)[-1]
+        return ('<rss xmlns:arxiv="http://arxiv.org/schemas/atom" version="2.0"><channel>'
+                + "".join(_rss_item(a, t, k, cat) for a, t, k in feeds[cat]) + "</channel></rss>")
+
+    ctx = type("Ctx", (), {"extra": {"radar_http": web}})()
+    got = await srcs.fetch_arxiv(ctx, {"id": "arxiv", "categories": ["cs.LG", "cs.CL"]}, True, dt.datetime.now(dt.timezone.utc))
+    assert [x["id"] for x in got] == ["arxiv:2612.00001", "arxiv:2612.00002", "arxiv:2612.00003"]
+    assert got[0]["summary"] == "About Fresh." and got[0]["url"] == "https://arxiv.org/abs/2612.00001"
+    assert asked[1:] == ["https://rss.arxiv.org/rss/cs.LG", "https://rss.arxiv.org/rss/cs.CL"]
+    feeds.clear()  # (the feeds fail too: one error that says both)
+    try:
+        await srcs.fetch_arxiv(ctx, {"id": "arxiv", "categories": ["cs.LG"]}, True, dt.datetime.now(dt.timezone.utc))
+        raise AssertionError("no error")
+    except RuntimeError as e:
+        assert "the API failed" in str(e) and "RSS feeds" in str(e)
+
+
 async def test_digests_topics_marks_and_trends(running_app, tmp_path):
     from backend.app.models import Job
 
@@ -456,3 +491,12 @@ async def test_items_open_in_the_reader(running_app, tmp_path):
     assert (await api.post("/api/v1/radar/read", json={})).status_code == 400
     for p in (".waw-radar/../secret.md", ".waw-radar/x/y.md", ".waw-radar/nothing.md"):
         assert (await api.get("/api/v1/documents/open", params={"path": p})).status_code in (400, 404), p
+
+
+def test_a_report_period_ends_on_the_radars_day(monkeypatch):
+    # the radar's day can be ahead of UTC's (UTC+8 in the evening, UTC): a period going on ends on the radar's day
+    monkeypatch.setattr(store, "today", lambda ctx: "2026-12-03")
+    monkeypatch.setattr(rp.pl, "today", lambda: dt.date(2026, 12, 2))
+    assert rp.period(None, "week", "2026-12-03") == ("2026-11-30", "2026-12-03", "Week 49, 2026 (Nov 30 – Dec 6) (so far)")
+    assert rp.period(None, "month")[:2] == ("2026-12-01", "2026-12-03")
+    assert rp.period(None, "custom", since="2026-12-01", until="2026-12-03")[1] == "2026-12-03"

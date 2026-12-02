@@ -151,7 +151,7 @@ def parse_feed(text: str, base: str = "") -> list[dict[str, Any]]:
                     authors.append(name[:80])
         summary = _text(el, "description", "summary") or _text(el, "encoded", "content")
         out.append({"title": _clean(_text(el, "title"), 300), "url": url or guid, "summary": _clean(summary), "published": published,
-                    "authors": authors[:8], "guid": guid or url})
+                    "authors": authors[:8], "guid": guid or url, "announce": _text(el, "announce_type")})
     return [e for e in out if e["title"] and e["url"]]
 
 
@@ -216,6 +216,49 @@ async def fetch_page(ctx: Any, src: dict[str, Any], first: bool, now: dt.datetim
 # ---------------------------------------------------------------------- arXiv
 
 async def fetch_arxiv(ctx: Any, src: dict[str, Any], first: bool, now: dt.datetime) -> list[dict[str, Any]]:
+    """The newest submissions of the categories from the API; when the API refuses (it blocks some networks with a
+    403, or is down), the day's announcements from the categories' RSS feeds."""
+    try:
+        return await _arxiv_api(ctx, src, first, now)
+    except Exception as e:  # noqa: BLE001
+        log.info("arXiv API failed (%s): the RSS feeds instead", e)
+        try:
+            return await _arxiv_rss(ctx, src)
+        except Exception as e2:  # noqa: BLE001
+            raise RuntimeError(f"arXiv: the API failed ({e}) and so did the RSS feeds ({e2})") from e2
+
+
+def _arxiv_item(src: dict[str, Any], e: dict[str, Any], aid: str) -> dict[str, Any]:
+    summary = re.sub(r"^arXiv:\S+\s+Announce Type:\s*\S+\s*(Abstract:\s*)?", "", e["summary"])
+    return {"id": f"arxiv:{aid}", "source": src["id"], "kind": "paper", "title": e["title"], "url": f"https://arxiv.org/abs/{aid}",
+            "summary": summary, "authors": e["authors"], "published": e["published"], "score": None, "tags": []}
+
+
+async def _arxiv_rss(ctx: Any, src: dict[str, Any]) -> list[dict[str, Any]]:
+    """The latest announcement of each category (new papers and cross-lists, not replacements); one feed per category
+    (a combined feed times out)."""
+    out: dict[str, dict[str, Any]] = {}
+    errors = []
+    for i, cat in enumerate(src.get("categories") or ["cs.LG"]):
+        if i and ctx.extra.get("radar_http") is None:
+            await asyncio.sleep(1)
+        try:
+            entries = parse_feed(await http_get(ctx, f"https://rss.arxiv.org/rss/{cat}"))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{cat}: {e}")
+            continue
+        for e in entries:
+            if e.get("announce") and e["announce"] not in ("new", "cross"):
+                continue
+            m = re.search(r"abs/([^v\s]+?)(v(\d+))?$", e["url"]) or re.search(r"arXiv\.org:([^v\s]+?)(v(\d+))?$", e["guid"])
+            if m:
+                out.setdefault(m.group(1), _arxiv_item(src, e, m.group(1)))
+    if errors and not out:
+        raise RuntimeError("; ".join(errors))
+    return list(out.values())
+
+
+async def _arxiv_api(ctx: Any, src: dict[str, Any], first: bool, now: dt.datetime) -> list[dict[str, Any]]:
     """The newest submissions of the categories (newest first, until what is older than the last days)."""
     cats = src.get("categories") or ["cs.LG"]
     q = "+OR+".join(f"cat:{c}" for c in cats)
@@ -243,9 +286,7 @@ async def fetch_arxiv(ctx: Any, src: dict[str, Any], first: bool, now: dt.dateti
             if not _recent(e["published"], since):
                 old = True
                 continue
-            aid = m.group(1)
-            out.append({"id": f"arxiv:{aid}", "source": src["id"], "kind": "paper", "title": e["title"], "url": f"https://arxiv.org/abs/{aid}",
-                        "summary": e["summary"], "authors": e["authors"], "published": e["published"], "score": None, "tags": []})
+            out.append(_arxiv_item(src, e, m.group(1)))
         if old or len(entries) < 500:
             break
         if ctx.extra.get("radar_http") is None:

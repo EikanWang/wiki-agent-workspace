@@ -99,13 +99,7 @@ def period(ctx: Any, kind: str, value: str | None = None, since: str | None = No
     if kind != "custom" and not value:
         t = dt.date.fromisoformat(today)
         value = {"week": today, "month": t.strftime("%Y-%m"), "quarter": f"{t.year}-Q{(t.month - 1) // 3 + 1}", "year": str(t.year)}[kind]
-    a, b, label, _ = pl.calendar_period(kind, value, since, until)
-    if a > today:
-        raise ApiError(400, "INVALID_DATE", "that period has not started yet")
-    if b > today:
-        b = today
-        if "(so far)" not in label:
-            label += " (so far)"
+    a, b, label, _ = pl.calendar_period(kind, value, since, until, now=dt.date.fromisoformat(today))
     return a, b, label
 
 

@@ -40,12 +40,14 @@ KINDS = {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quart
 _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
 
-def calendar_period(period: str, value: str | None, since: str | None = None, until: str | None = None) -> tuple[str, str, str, str]:
+def calendar_period(period: str, value: str | None, since: str | None = None, until: str | None = None,
+                    now: dt.date | None = None) -> tuple[str, str, str, str]:
     """(since, until, label, kind) of a calendar period: a day (YYYY-MM-DD), the week (Mon–Sun) of a day, a month
-    (YYYY-MM), a quarter (YYYY-Qn), a year (YYYY), or given dates. A period still going ends today ("so far")."""
+    (YYYY-MM), a quarter (YYYY-Qn), a year (YYYY), or given dates. A period still going ends today ("so far"; `now`:
+    the caller's today, when its days are not UTC's)."""
     import re
 
-    t = today()
+    t = now or today()
     try:
         if period == "day":
             a = b = dt.date.fromisoformat(value or t.isoformat())
