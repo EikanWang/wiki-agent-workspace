@@ -8,6 +8,7 @@ from typing import Any
 
 from ..kv import kv_get, kv_put
 from . import digest as dg
+from . import reports as rp
 from . import settings as st
 from . import store
 
@@ -37,9 +38,12 @@ def catalog(ctx: Any) -> str:
     days = store.days(ctx)
     daily = [d["day"] for d in store.digests(ctx, "daily")]
     weekly = [d["day"] for d in store.digests(ctx, "weekly")]
+    reps = [r for r in rp.reports(ctx) if r.get("status") == "done"]
     out = [f"- Items: {f'{days[-1]} … {days[0]} ({len(days)} days)' if days else 'none yet'}.",
            f"- Daily digests: {f'{daily[-1]} … {daily[0]} ({len(daily)})' if daily else 'none yet'}.",
-           f"- Weekly digests (by their Monday): {', '.join(weekly[:30]) if weekly else 'none yet'}."]
+           "- Reports: " + ("; ".join(f"reports/{r['id']}.md = {r['label']}" for r in reps[:30]) if reps else "none yet") + "."]
+    if weekly:
+        out.append(f"- Weekly digests of before the reports (by their Monday): {', '.join(weekly[:30])}.")
     tr = [t for t in dg.trends(ctx)["topics"] if t["status"] != "steady"][:40]
     if tr:
         out.append("- Topics now (from the daily digests): " + "; ".join(f"{t['name']} ({t['status']})" for t in tr))
@@ -65,12 +69,13 @@ def build_prompt(ctx: Any, *, question: str, prior: list[dict[str, str]] | None,
         f"You are chatting with the user about what is new in AI / deep learning, using the AI Radar data folder that is your working "
         f"directory ({root}). This app fetches papers (arXiv, Hugging Face Daily Papers), trending models / datasets on Hugging Face, "
         "GitHub releases and new repositories, lab and engineering blogs and Hacker News every day, and writes a digest of each day "
-        "and week. Paths below are relative to it.",
+        "(only what is new that day) and reports of a week, a month, a quarter or a year (the technical trends and creative ideas). "
+        "Paths below are relative to it.",
         "Layout:\n"
         "- items/<YYYY-MM-DD>.json — the items first seen that day: a JSON list of {id, source, kind (paper, model, dataset, space, "
         "release, repo, blog, community), title, url, summary, authors, published, score (upvotes / likes / stars / points), tags}.\n"
         "- digests/daily/<YYYY-MM-DD>.md — the day's digest (+ .json: its topics with the ids of their items, the top stories).\n"
-        "- digests/weekly/<YYYY-MM-DD>.md — the digest of the week starting that Monday.",
+        "- reports/<id>.md — a report of a period (+ .json: its period, label and focus).",
         f"What exists now:\n{catalog(ctx)}",
         *_library(ctx),
         f"The user's interests:\n{cfg['interests']}",

@@ -6276,7 +6276,7 @@ test("Repo Insights: “(extends …)” opens the daily summary where the thing
   await expect(page.getByTestId("insights-first-seen")).toHaveCount(0);
 });
 
-test("AI Radar: fetch & digest, topics, items (star / not interested / explain), trends, reading list, settings, weekly, chat", async ({ page }) => {
+test("AI Radar: fetch & digest of what is new, topics, items (star / not interested / explain), trends, reading list, reports, settings, chat", async ({ page }) => {
   await login(page);
   await page.getByTestId("activity-radar").click();
   await expect(page.getByTestId("radar-panel")).toBeVisible();
@@ -6286,6 +6286,12 @@ test("AI Radar: fetch & digest, topics, items (star / not interested / explain),
   const digest = page.getByTestId("radar-digest");
   await expect(digest).toContainText("Fast decoding", { timeout: 30000 });
   await expect(digest).not.toContainText("```json");
+  // its new things: marked read one by one (a NEW badge) or all at once
+  await expect(digest.getByTestId("insights-new-unread")).toHaveText("🆕 2 of 2 unread");
+  await expect(page.getByTestId("radar-daily-unread")).toHaveText("🆕 2");
+  await digest.locator('.waw-new-badge[data-new-name="model x"]').click();
+  await expect(digest.getByTestId("insights-new-unread")).toHaveText("🆕 1 of 2 unread");
+  await expect(page.getByTestId("radar-daily-unread")).toHaveText("🆕 1");
   await expect(page.getByTestId("radar-topic").first()).toContainText("🆕 Speculative decoding");
   await expect(page.getByTestId("radar-day")).toHaveCount(1);
   await expect(page.getByTestId("radar-day")).toContainText("📰 digest");
@@ -6342,12 +6348,31 @@ test("AI Radar: fetch & digest, topics, items (star / not interested / explain),
   await page.getByTestId("radar-nav-digest").click();
   await page.getByTestId("radar-digest-ask").click();
   await expect(page.getByTestId("insights-disc").getByTestId("message-user").first()).toContainText("Which three things should I look at first", { timeout: 15000 });
-  // this week's digest
-  await page.getByTestId("radar-digest-weekly").click();
-  await page.getByTestId("radar-write-week").click();
-  await expect(page.getByTestId("radar-digest")).toContainText("A fake week", { timeout: 30000 });
-  // settings: a source of one's own; a source off
+  await expect(page.getByTestId("radar-digest-weekly")).toHaveCount(0); // (no weekly digests of before the reports)
+  // a report of this week: the trends and ideas, its new things to mark read
+  await page.getByTestId("radar-nav-reports").click();
+  await expect(page.getByTestId("radar-no-report")).toBeVisible();
+  await page.getByTestId("radar-focus").fill("decoding");
+  await page.getByTestId("radar-create-report").click();
+  const report = page.getByTestId("radar-report");
+  await expect(report).toHaveAttribute("data-status", "done", { timeout: 30000 });
+  await expect(report).toContainText("Technical trends");
+  await expect(report).toContainText("Focus: decoding");
+  await expect(report.getByTestId("radar-report-baseline")).toContainText("new vs everything before the period");
+  await expect(page.getByTestId("radar-report-item")).toHaveCount(1);
+  await expect(page.getByTestId("radar-reports-unread")).toHaveText("🆕 2");
+  await report.getByTestId("insights-new-all-read").click();
+  await expect(report.getByTestId("insights-new-unread")).toHaveText("🆕 0 of 2 unread");
+  await expect(page.getByTestId("radar-reports-unread")).toHaveCount(0);
+  await report.getByTestId("radar-report-ask").click();
+  await expect(page.getByTestId("insights-disc").getByTestId("message-user").first()).toContainText("Which of its trends and ideas matter most", { timeout: 15000 });
+  // settings: the scheduled reports; a source of one's own; a source off
   await page.getByTestId("radar-nav-settings").click();
+  await expect(page.getByTestId("radar-schedule-week")).toBeChecked();
+  await expect(page.getByTestId("radar-schedule-year")).not.toBeChecked();
+  await page.getByTestId("radar-schedule-year").check();
+  await expect(page.getByTestId("radar-schedule-year")).toBeChecked();
+  expect((await (await page.request.get("/api/v1/radar/settings")).json()).schedule.reports.year).toBe(true);
   await expect(page.getByTestId("radar-source")).not.toHaveCount(0);
   await expect(page.locator('[data-testid="radar-source"][data-id="openai"]')).toContainText("1 new of 1");
   await page.getByTestId("radar-add-name").fill("My Lab");

@@ -1,27 +1,38 @@
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AgentSession, ApiError, get, post, put } from "../api";
+import { AgentSession, ApiError, del, get, post, put } from "../api";
 import TrendChat from "./TrendChat";
 import { DiscussBody, Started, useInsightsDiscussion } from "./InsightsDiscussions";
-import { Columns, useColumns } from "./Insights";
+import { Columns, MONTHS, NewCount, NewThings, useColumns, weeksOf } from "./Insights";
 import SelectionAsk from "./SelectionAsk";
 import MarkdownView from "./MarkdownView";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { confirmAction } from "./Confirm";
 import { utc8 } from "../time";
 
-export type RadarTab = "digest" | "items" | "trends" | "starred" | "chat" | "settings";
-/** what AI Radar shows: a page, and (Digest / Items) the day or the week open */
-export interface RadarNav { tab: RadarTab; day?: string | null; weekly?: boolean; topic?: string | null }
+export type RadarTab = "reports" | "digest" | "items" | "trends" | "starred" | "chat" | "settings";
+/** what AI Radar shows: a page, and (Daily new / Items) the day or the week open, (Reports) the report open */
+export interface RadarNav { tab: RadarTab; day?: string | null; weekly?: boolean; topic?: string | null; report?: string | null }
 
 interface Topic { name: string; new: boolean; items: string[] }
-interface DigestMeta { day: string; kind: "daily" | "weekly"; made_at: number | null; items: number | null; topics: Topic[] }
-interface Digest extends DigestMeta { text: string; top?: string[]; days?: string[]; llm?: { mode: string; model?: string | null } }
+interface DigestMeta { day: string; kind: "daily" | "weekly"; made_at: number | null; items: number | null; topics: Topic[]; new?: number | null; new_names?: string[] }
+interface Digest extends DigestMeta {
+  text: string; top?: string[]; days?: string[]; llm?: { mode: string; model?: string | null };
+  known?: { label: string; days: number; unmarked: string[] }; check_line?: string;
+}
+type ReportKind = "week" | "month" | "quarter" | "year" | "custom";
+interface ReportMeta {
+  id: string; job_id: string; kind: ReportKind; since: string; until: string; label: string; focus: string; status: string; step?: string; error?: string;
+  created_at: string; scheduled: boolean; new?: number; new_names?: string[]; facts?: string[]; baseline?: { label: string; days: number };
+}
+interface Report extends ReportMeta { text: string }
+type ReadNew = Record<string, string[]>;
+type Schedule = { enabled: boolean; time: string; reports: Record<"week" | "month" | "quarter" | "year", boolean> };
 interface SourceState { at?: string; ok_at?: string; error?: string | null; new?: number; total?: number }
 interface Job { id: string; status: string; step: string; log: string[]; error: string | null; started_at: number; finished_at: number | null; result?: unknown }
 interface Overview {
-  today: string; days: { day: string; items: number; unread: number }[]; daily: DigestMeta[]; weekly: DigestMeta[];
-  sources: Record<string, SourceState>; starred: number; jobs: Job[]; schedule: { enabled: boolean; time: string; weekly: boolean; held: string | null };
+  today: string; days: { day: string; items: number; unread: number }[]; daily: DigestMeta[]; weekly: DigestMeta[]; reports: ReportMeta[]; read: ReadNew;
+  sources: Record<string, SourceState>; starred: number; jobs: Job[]; schedule: Schedule & { held: string | null };
 }
 export interface RadarItem {
   id: string; source: string; kind: string; title: string; url: string; summary?: string; authors?: string[]; published?: string | null;
@@ -33,7 +44,7 @@ interface Source {
 }
 interface LlmCfg { mode: "api" | "agent"; provider: string | null; model: string | null; variant: string | null }
 interface Settings {
-  data_dir: string; interests: string; sources: Source[]; schedule: { enabled: boolean; time: string; weekly: boolean };
+  data_dir: string; interests: string; sources: Source[]; schedule: Schedule;
   timezone_offset: number; llm: LlmCfg; endpoint: { base_url: string; model: string; has_key: boolean };
 }
 
@@ -41,7 +52,15 @@ const KINDS: [string, string][] = [["paper", "Papers"], ["model", "Models"], ["d
   ["repo", "New repos"], ["blog", "Labs & blogs"], ["community", "Community"]];
 const KIND_LABEL = Object.fromEntries(KINDS);
 const SCORE: Record<string, string> = { paper: "▲", model: "♥", dataset: "♥", space: "♥", repo: "★", community: "▲" };
-const TABS: [RadarTab, string][] = [["digest", "Digest"], ["items", "Items"], ["trends", "Trends"], ["starred", "Starred"], ["chat", "Chat"], ["settings", "Settings"]];
+const TABS: [RadarTab, string][] = [["reports", "Reports"], ["digest", "Daily new"], ["trends", "Trends"], ["items", "Items"], ["starred", "Starred"], ["chat", "Chat"], ["settings", "Settings"]];
+const REPORT_KINDS: [ReportKind, string][] = [["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"], ["custom", "Dates"]];
+/** how many of the new things marked in a digest ("d:<day>") or a report ("r:<id>") are not read yet */
+const unreadOf = (read: ReadNew, key: string, names?: string[]) => (names ?? []).filter((n) => !(read[key] ?? []).includes(n)).length;
+async function saveRead(key: string, names: string[], on: boolean): Promise<string[]> {
+  const r = await put<{ read: string[] }>("/radar/read-new", { key, names, read: on });
+  radarChanged();
+  return r.read;
+}
 const SEEN_KEY = "waw.radar.seenDigest";
 
 /** what the reader opens: AI Radar's copy of a paper / post (a read-only document), or a pull request */
@@ -107,7 +126,7 @@ export function useRadarFresh(on: boolean) {
   return !!latest && (!seen || latest > seen);
 }
 
-async function runRadar(body: { fetch: boolean; daily?: string | null; weekly?: string | null; sources?: string[] }) {
+async function runRadar(body: { fetch: boolean; daily?: string | null; sources?: string[] }) {
   await post("/radar/run", body);
   radarChanged();
 }
@@ -133,6 +152,8 @@ export function RadarPanel({ nav, onNav }: { nav: RadarNav | null; onNav: (n: Ra
             <span>{label}</span>
             {t === "starred" && ov && ov.starred > 0 && <span className="muted small">{ov.starred}</span>}
             {t === "items" && ov?.days[0] && <span className="muted small">{ov.days[0].unread} unread</span>}
+            {t === "reports" && ov && <NewCount n={ov.reports.reduce((n, r) => n + (r.new ?? 0), 0)} unread={ov.reports.reduce((n, r) => n + unreadOf(ov.read, `r:${r.id}`, r.new_names), 0)} testId="radar-reports-unread" />}
+            {t === "digest" && ov && <NewCount n={ov.daily.reduce((n, d) => n + (d.new ?? 0), 0)} unread={ov.daily.reduce((n, d) => n + unreadOf(ov.read, `d:${d.day}`, d.new_names), 0)} testId="radar-daily-unread" />}
           </button>
         ))}
       </div>
@@ -169,13 +190,14 @@ export default function RadarView({ nav, onNav, sessions = [], onRead }: { nav: 
     <div className="insights-view radar-view" data-testid="radar-view" data-tab={nav.tab}>
       <div className="insights-head">
         <h2>📡 AI Radar</h2>
-        <span className="muted small">{ov.days.length ? `items ${ov.days[ov.days.length - 1].day} … ${ov.days[0].day}` : "nothing fetched yet"} · {ov.daily.length} daily / {ov.weekly.length} weekly digests</span>
+        <span className="muted small">{ov.days.length ? `items ${ov.days[ov.days.length - 1].day} … ${ov.days[0].day}` : "nothing fetched yet"} · {ov.daily.length} daily digests · {ov.reports.length} reports</span>
         <span className="spacer" />
         {running && job && <span className="small" data-testid="radar-job">⏳ {job.step}</span>}
       </div>
       {running && job && <details className="small muted radar-log"><summary>Progress</summary><pre>{job.log.slice(-12).join("\n")}</pre></details>}
       {recentFail && <div className="banner warn small" role="alert">The last run failed: {recentFail.error}</div>}
       <div className="insights-body">
+        {nav.tab === "reports" && <ReportsPage ov={ov} nav={nav} onNav={onNav} sessions={sessions} onRead={onRead} />}
         {nav.tab === "digest" && <DigestPage ov={ov} nav={nav} onNav={onNav} sessions={sessions} running={running} onRead={onRead} />}
         {nav.tab === "items" && <ItemsPage ov={ov} nav={nav} onNav={onNav} sessions={sessions} onRead={onRead} />}
         {nav.tab === "trends" && <TrendsPage onNav={onNav} />}
@@ -184,7 +206,7 @@ export default function RadarView({ nav, onNav, sessions = [], onRead }: { nav: 
           tabs={<div className="muted small pad-x">Conversations with the agent about everything AI Radar fetched and digested.</div>}
           intro={(ask) => (<>
             <h2>Chat about what is new in AI</h2>
-            <div className="muted small">The agent reads AI Radar's data folder — every day's items (papers, models, releases, posts…) and the daily and weekly digests — and can open the papers and posts themselves.</div>
+            <div className="muted small">The agent reads AI Radar's data folder — every day's items (papers, models, releases, posts…), the daily digests of what is new and the reports — and can open the papers and posts themselves.</div>
             <div className="row trend-chat-period">
               <button className="link-btn small" onClick={() => ask("What were the main trends in AI over the last 30 days, with the key papers and releases?")}>Trends, 30 days</button>
               <button className="link-btn small" onClick={() => ask("Which new open models came out this week, and how do they compare?")}>New open models</button>
@@ -215,48 +237,46 @@ function DigestPage({ ov, nav, onNav, sessions, running, onRead }: { ov: Overvie
       radarChanged();
     }
   }, [exists, weekly, day]);
-  const thisWeek = mondayOf(ov.today);
-  const lastWeek = mondayOf(addDays(ov.today, -7));
   return (
     <Columns cols={cols} mainLabel="digest" panel={disc.panel} panelShown={disc.shown} list={<>
-      <span className="mode-switch insights-tabs" role="tablist">
-        <button role="tab" aria-selected={!weekly} className={!weekly ? "active" : ""} onClick={() => onNav({ tab: "digest" })} data-testid="radar-digest-daily">Daily ({ov.daily.length})</button>
-        <button role="tab" aria-selected={weekly} className={weekly ? "active" : ""} onClick={() => onNav({ tab: "digest", weekly: true })} data-testid="radar-digest-weekly">Weekly ({ov.weekly.length})</button>
-      </span>
+      {ov.weekly.length > 0 && (
+        <span className="mode-switch insights-tabs" role="tablist">
+          <button role="tab" aria-selected={!weekly} className={!weekly ? "active" : ""} onClick={() => onNav({ tab: "digest" })} data-testid="radar-digest-daily">Daily ({ov.daily.length})</button>
+          <button role="tab" aria-selected={weekly} className={weekly ? "active" : ""} onClick={() => onNav({ tab: "digest", weekly: true })}
+            title="The weekly digests written before the reports (Reports: a week, a month … now)" data-testid="radar-digest-weekly">Earlier weekly ({ov.weekly.length})</button>
+        </span>
+      )}
       <div className="insights-items" data-testid="radar-digest-list">
         {list.length === 0 && <div className="muted small pad">No {weekly ? "weekly" : "daily"} digest yet.</div>}
         {list.map((d) => (
           <button key={d.day} className={`list-item ${d.day === day ? "selected" : ""}`} onClick={() => onNav({ tab: "digest", day: d.day, weekly })} data-testid="radar-digest-item" data-day={d.day}>
             <span className="insights-item-main"><b>{weekly ? `Week of ${d.day}` : d.day}{!weekly && d.day === ov.today ? " · today" : ""}</b>
-              <span className="muted small">{d.items ?? 0} items{d.topics.length ? ` · ${d.topics.length} topics` : ""}{d.topics.some((t) => t.new) ? ` · 🆕 ${d.topics.filter((t) => t.new).length}` : ""}</span></span>
+              <span className="muted small">{d.items ?? 0} items{d.new != null ? ` · ${d.new} new` : ""}</span></span>
+            {!weekly && <NewCount n={d.new ?? undefined} unread={unreadOf(ov.read, `d:${d.day}`, d.new_names)} />}
           </button>
         ))}
       </div>
     </>} main={
       <div className="insights-main">
         {exists && day
-          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} running={running} onDiscuss={disc.ask} onRead={onRead}
+          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} read={ov.read[`d:${day}`] ?? []} running={running} onDiscuss={disc.ask} onRead={onRead}
               onTopic={(t) => onNav({ tab: "items", day, topic: t })} onItems={() => onNav({ tab: "items", day })} />
-          : <NoDigest ov={ov} weekly={weekly} running={running} thisWeek={thisWeek} lastWeek={lastWeek} />}
+          : <NoDigest ov={ov} weekly={weekly} running={running} />}
       </div>} />
   );
 }
 
-function NoDigest({ ov, weekly, running, thisWeek, lastWeek }: { ov: Overview; weekly: boolean; running: boolean; thisWeek: string; lastWeek: string }) {
+function NoDigest({ ov, weekly, running }: { ov: Overview; weekly: boolean; running: boolean }) {
   const [err, setErr] = useState<string | null>(null);
   const run = (b: Parameters<typeof runRadar>[0]) => runRadar(b).catch((e) => setErr((e as ApiError).message));
   const fetched = ov.days.some((d) => d.day === ov.today);
   return (
     <div className="insights-report" data-testid="radar-no-digest">
       {weekly ? (<>
-        <div>No weekly digest here yet. A week's digest is written from its daily digests.</div>
-        <div className="row">
-          <button className="btn small" disabled={running} onClick={() => void run({ fetch: false, weekly: lastWeek })} data-testid="radar-write-lastweek">Write last week's ({lastWeek})</button>
-          <button className="btn small" disabled={running} onClick={() => void run({ fetch: false, weekly: thisWeek })} data-testid="radar-write-week">Write this week's so far</button>
-        </div>
+        <div>No weekly digest here. A week, a month, a quarter or a year is summed up in Reports now.</div>
       </>) : (<>
         <div>No digest for today yet.</div>
-        <div className="muted small">AI Radar fetches papers (arXiv, Hugging Face Daily Papers), trending models and datasets, GitHub releases and new repositories, lab blogs and Hacker News, then the model writes a digest for your interests (Settings).</div>
+        <div className="muted small">AI Radar fetches papers (arXiv, Hugging Face Daily Papers), trending models and datasets, GitHub releases and new repositories, lab blogs and Hacker News, then the model writes a short digest of only what is new for your interests (Settings), checked against every earlier day.</div>
         <div className="row">
           <button className="btn small primary" disabled={running} onClick={() => void run({ fetch: true, daily: ov.today })} data-testid="radar-first-run">Fetch & write today's digest</button>
           {fetched && <button className="btn small" disabled={running} onClick={() => void run({ fetch: false, daily: ov.today })} data-testid="radar-write-today">Write it from what was fetched</button>}
@@ -267,23 +287,12 @@ function NoDigest({ ov, weekly, running, thisWeek, lastWeek }: { ov: Overview; w
   );
 }
 
-function DigestViewer({ kind, day, running, onDiscuss, onTopic, onItems, onRead }: { kind: "daily" | "weekly"; day: string; running: boolean; onDiscuss: (b: DiscussBody) => Promise<void>;
+function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, onRead }: { kind: "daily" | "weekly"; day: string; read: string[]; running: boolean; onDiscuss: (b: DiscussBody) => Promise<void>;
   onTopic: (name: string) => void; onItems: () => void; onRead: OnRead }) {
   const [d, setD] = useState<Digest | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [opening, setOpening] = useState<string | null>(null);
-  // a link of the digest (a paper, a post, a model, a pull request) opens in the reader; Ctrl/⌘-click: the original
-  const openLink = (e: React.MouseEvent) => {
-    const a = (e.target as HTMLElement).closest("a");
-    const href = a?.getAttribute("href") ?? "";
-    if (!a || !/^https?:\/\//.test(href) || !plainClick(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setOpening(href);
-    setErr(null);
-    readIn(onRead, { url: href }).catch((x) => setErr(`${(x as ApiError).message} — Ctrl/⌘-click the link for the original`)).finally(() => setOpening(null));
-  };
+  const { opening, openLink } = useOpenLink(onRead, setErr);
   const textRef = useRef<HTMLDivElement>(null);
   const load = useCallback(() => get<Digest>(`/radar/digests/${kind}/${day}`).then(setD).catch((e) => setErr((e as ApiError).message)), [kind, day]);
   useEffect(() => {
@@ -295,19 +304,26 @@ function DigestViewer({ kind, day, running, onDiscuss, onTopic, onItems, onRead 
   if (!d) return <div className="muted pad">{err ?? "Loading…"}</div>;
   const rewrite = async () => {
     if (!(await confirmAction({ title: "Write this digest again?", message: "The model writes it again from the same items (the current one is replaced).", confirmLabel: "Rewrite" }))) return;
-    try { await runRadar(kind === "daily" ? { fetch: false, daily: day } : { fetch: false, weekly: day }); } catch (e) { setErr((e as ApiError).message); }
+    try { await runRadar({ fetch: false, daily: day }); } catch (e) { setErr((e as ApiError).message); }
   };
   return (
     <div className="insights-report" data-testid="radar-digest" data-day={day} data-kind={kind}>
       <div className="row nowrap">
-        <b>{kind === "daily" ? `Daily digest · ${day}` : `Weekly digest · week of ${day}`}</b>
+        <b>{kind === "daily" ? `New on ${day}` : `Weekly digest · week of ${day}`}</b>
         <span className="muted small">{d.items ?? 0} items{d.made_at ? ` · written ${utc8(d.made_at * 1000, false)}` : ""}{d.llm?.mode === "agent" ? " · by the agent" : ""}</span>
         <span className="spacer" />
         <button className="btn small" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await onDiscuss({}); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } }}
           title="Ask the agent what to look at first: a new discussion in the panel on the right (or select a part: Discuss this)" data-testid="radar-digest-ask">Ask about all of it</button>
         {kind === "daily" && <button className="btn small" onClick={onItems} title="Every item of the day" data-testid="radar-digest-items">All items</button>}
-        <button className="btn small" disabled={running} onClick={() => void rewrite()} title="Write the digest again" data-testid="radar-digest-rewrite">Rewrite</button>
+        {kind === "daily" && <button className="btn small" disabled={running} onClick={() => void rewrite()} title="Write the digest again" data-testid="radar-digest-rewrite">Rewrite</button>}
       </div>
+      {d.known && (
+        <div className="row small">
+          <span className="chip new-vs" title={`What counts as new: the names already known lose their 🆕, the model checks the rest against the earlier digests' term registry${d.known.unmarked.length ? `\nNot new (known): ${d.known.unmarked.join("; ")}` : ""}`}
+            data-testid="radar-digest-baseline">🆕 new vs {d.known.label} ({d.known.days} day{d.known.days === 1 ? "" : "s"})</span>
+          {d.check_line && <span className="muted">{d.check_line}</span>}
+        </div>
+      )}
       {d.topics.length > 0 && (
         <div className="radar-topics" data-testid="radar-digest-topics">
           {d.topics.map((t) => (
@@ -318,10 +334,187 @@ function DigestViewer({ kind, day, running, onDiscuss, onTopic, onItems, onRead 
       )}
       {opening && <div className="muted small" data-testid="radar-opening">Opening {opening} in the reader…</div>}
       <div ref={textRef} className="insights-report-text radar-digest-text" onClickCapture={openLink}
-        title="Links open in the reader, where you discuss any part with the agent (Ctrl/⌘-click: the original page)"><MarkdownView text={d.text.replace(/^# .*\n/, "")} className="insights-md" /></div>
+        title="Links open in the reader, where you discuss any part with the agent (Ctrl/⌘-click: the original page)">
+        {kind === "daily"
+          ? <NewThings repo="AI Radar" readKey={`d:${day}`} text={d.text.replace(/^# .*\n/, "")} read={read} onRead={() => undefined} save={(names, on) => saveRead(`d:${day}`, names, on)} />
+          : <MarkdownView text={d.text.replace(/^# .*\n/, "")} className="insights-md" />}</div>
       <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-sel"
         hint="A new discussion in the panel on the right, with the digest as its material"
         onAsk={async (part, question) => { await onDiscuss({ quote: part.quote, question }); }} />
+      {err && <div className="error-text small">{err}</div>}
+    </div>
+  );
+}
+
+/** A link of a digest or a report (a paper, a post, a model, a pull request) opens in the reader; Ctrl/⌘-click: the original. */
+function useOpenLink(onRead: OnRead, setErr: (e: string | null) => void) {
+  const [opening, setOpening] = useState<string | null>(null);
+  const openLink = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    const href = a?.getAttribute("href") ?? "";
+    if (!a || !/^https?:\/\//.test(href) || !plainClick(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setOpening(href);
+    setErr(null);
+    readIn(onRead, { url: href }).catch((x) => setErr(`${(x as ApiError).message} — Ctrl/⌘-click the link for the original`)).finally(() => setOpening(null));
+  };
+  return { opening, openLink };
+}
+
+// ---------------------------------------------------------------------- reports
+
+function ReportsPage({ ov, nav, onNav, sessions, onRead }: { ov: Overview; nav: RadarNav; onNav: (n: RadarNav) => void; sessions: AgentSession[]; onRead: OnRead }) {
+  const open = nav.report && ov.reports.some((r) => r.id === nav.report) ? nav.report : null;
+  const cols = useColumns();
+  const disc = useInsightsDiscussion("@radar", open && ov.reports.find((r) => r.id === open)?.status === "done" ? `report:${open}` : null, sessions,
+    (body) => post<Started>("/radar/discuss", body), { label: "report", onFold: () => cols.setMainFolded(true) }, "/radar/discussion");
+  return (
+    <Columns cols={cols} mainLabel="report" panel={disc.panel} panelShown={disc.shown} list={<>
+      <RadarNewReport today={ov.today} onCreated={(id) => onNav({ tab: "reports", report: id })} />
+      <div className="insights-items" data-testid="radar-report-list">
+        {ov.reports.length === 0 && <div className="muted small pad">No report yet. A report sums up a period's technical trends and creative ideas from its daily digests; turn on the weekly / monthly … reports in Settings, or write one above.</div>}
+        {REPORT_KINDS.map(([k, label]) => {
+          const rows = ov.reports.filter((r) => r.kind === k);
+          if (!rows.length) return null;
+          return (
+            <div key={k}>
+              <div className="small strong pad-x">{label}</div>
+              {rows.map((r) => (
+                <button key={r.id} className={`list-item ${r.id === open ? "selected" : ""}`} onClick={() => onNav({ tab: "reports", report: r.id })} data-testid="radar-report-item" data-id={r.id}>
+                  <span className="insights-item-main"><b>{r.label}</b>
+                    <span className="muted small">{r.status === "done" ? `${r.new ?? 0} new` : r.status === "running" ? `⏳ ${r.step ?? "writing"}` : r.status}{r.scheduled ? " · scheduled" : ""}{r.focus ? ` · ${r.focus.slice(0, 40)}` : ""}</span></span>
+                  <NewCount n={r.new} unread={unreadOf(ov.read, `r:${r.id}`, r.new_names)} />
+                </button>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </>} main={
+      <div className="insights-main">
+        {open
+          ? <RadarReportViewer key={open} id={open} read={ov.read[`r:${open}`] ?? []} onDiscuss={disc.ask} onRead={onRead} onDeleted={() => onNav({ tab: "reports" })} />
+          : <div className="insights-report muted" data-testid="radar-no-report">Open a report, or write one for a week, a month, a quarter, a year or any dates: the technical trends (new, rising, fading, and why), the creative ideas, what was genuinely new and what is worth reading in full.</div>}
+      </div>} />
+  );
+}
+
+function RadarNewReport({ today, onCreated }: { today: string; onCreated: (id: string) => void }) {
+  const [period, setPeriod] = useState<ReportKind>("week");
+  const thisYear = Number(today.slice(0, 4));
+  const thisMonth = Number(today.slice(5, 7)) - 1;
+  const [year, setYear] = useState(thisYear);
+  const weekList = useMemo(() => weeksOf(year), [year]);
+  const [week, setWeek] = useState("");
+  const lastMonth = year === thisYear ? thisMonth : 11;
+  const [month, setMonth] = useState(thisMonth);
+  const lastQ = year === thisYear ? Math.floor(thisMonth / 3) + 1 : 4;
+  const [quarter, setQuarter] = useState(Math.floor(thisMonth / 3) + 1);
+  const years = Array.from({ length: 4 }, (_, i) => thisYear - i);
+  const [since, setSince] = useState(addDays(today, -30));
+  const [until, setUntil] = useState(today);
+  const [focus, setFocus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const create = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const value = period === "week" ? (week || weekList[0]?.[0]) : period === "month" ? `${year}-${String(Math.min(month, lastMonth) + 1).padStart(2, "0")}`
+        : period === "quarter" ? `${year}-Q${Math.min(quarter, lastQ)}` : String(year);
+      const r = await post<ReportMeta>("/radar/reports", period === "custom" ? { period, since, until, focus } : { period, value, focus });
+      radarChanged();
+      onCreated(r.id);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="insights-new" data-testid="radar-new-report">
+      <span className="mode-switch" role="tablist">
+        {REPORT_KINDS.map(([p, label]) => <button key={p} role="tab" aria-selected={period === p} className={period === p ? "active" : ""} onClick={() => setPeriod(p)} data-testid={`radar-period-${p}`}>{label}</button>)}
+      </span>
+      {period === "custom" && (
+        <span className="row nowrap small">from <input type="date" value={since} max={today} onChange={(e) => setSince(e.target.value)} data-testid="radar-since" /> to <input type="date" value={until} max={today} onChange={(e) => setUntil(e.target.value)} data-testid="radar-until" /></span>
+      )}
+      {period !== "custom" && (
+        <select value={year} onChange={(e) => { setYear(Number(e.target.value)); setWeek(""); }} title="Year" data-testid="radar-year">
+          {years.map((y) => <option key={y} value={y}>{y}</option>)}
+        </select>
+      )}
+      {period === "week" && (
+        <select value={week || weekList[0]?.[0] || ""} onChange={(e) => setWeek(e.target.value)} data-testid="radar-week">
+          {weekList.map(([m, l]) => <option key={m} value={m}>{l}</option>)}
+        </select>
+      )}
+      {period === "month" && (
+        <select value={Math.min(month, lastMonth)} onChange={(e) => setMonth(Number(e.target.value))} data-testid="radar-month">
+          {MONTHS.slice(0, lastMonth + 1).map((m, i) => <option key={m} value={i}>{m}</option>)}
+        </select>
+      )}
+      {period === "quarter" && (
+        <select value={Math.min(quarter, lastQ)} onChange={(e) => setQuarter(Number(e.target.value))} data-testid="radar-quarter">
+          {[1, 2, 3, 4].slice(0, lastQ).map((q) => <option key={q} value={q}>Q{q} ({MONTHS[3 * q - 3].slice(0, 3)} – {MONTHS[3 * q - 1].slice(0, 3)})</option>)}
+        </select>
+      )}
+      <input className="insights-focus" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="focus (optional), e.g. inference efficiency, agents" data-testid="radar-focus" />
+      <button className="btn small primary" disabled={busy} onClick={() => void create()} data-testid="radar-create-report">{busy ? "Starting…" : "Write report"}</button>
+      {err && <span className="error-text small" role="alert">{err}</span>}
+    </div>
+  );
+}
+
+function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted }: { id: string; read: string[]; onDiscuss: (b: DiscussBody) => Promise<void>; onRead: OnRead; onDeleted: () => void }) {
+  const [r, setR] = useState<Report | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const { opening, openLink } = useOpenLink(onRead, setErr);
+  const textRef = useRef<HTMLDivElement>(null);
+  const load = useCallback(() => get<Report>(`/radar/reports/${id}`).then(setR).catch((e) => setErr((e as ApiError).message)), [id]);
+  useEffect(() => {
+    void load();
+    const on = () => void load();
+    window.addEventListener("waw-radar-changed", on);
+    return () => window.removeEventListener("waw-radar-changed", on);
+  }, [load]);
+  useEffect(() => {
+    if (r?.status !== "running") return;
+    const t = setInterval(() => void load(), 2000);
+    return () => clearInterval(t);
+  }, [r?.status, load]);
+  if (!r) return <div className="muted pad">{err ?? "Loading…"}</div>;
+  const remove = async () => {
+    if (!(await confirmAction({ title: `Delete the report of ${r.label}?`, message: "Its discussions stay.", confirmLabel: "Delete" }))) return;
+    try { await del(`/radar/reports/${id}`); radarChanged(); onDeleted(); } catch (e) { setErr((e as ApiError).message); }
+  };
+  const text = r.text.replace(/^# .*\n/, "");
+  return (
+    <div className="insights-report" data-testid="radar-report" data-id={id} data-status={r.status}>
+      <div className="row nowrap">
+        <b>{r.text.match(/^# (.*)/)?.[1] ?? `AI Radar — ${r.label}`}</b>
+        <span className="muted small">{r.since} – {r.until}{r.scheduled ? " · scheduled" : ""}</span>
+        <span className="spacer" />
+        {r.status === "done" && <button className="btn small" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await onDiscuss({}); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } }}
+          title="Ask the agent about the report: a new discussion in the panel on the right (or select a part: Discuss this)" data-testid="radar-report-ask">Ask about it</button>}
+        {r.status !== "running" && <button className="btn small" onClick={() => void remove()} data-testid="radar-report-delete">Delete</button>}
+      </div>
+      {r.focus && <div className="small"><span className="muted">Focus:</span> {r.focus}</div>}
+      {r.baseline && r.status === "done" && <div className="row small"><span className="chip new-vs" data-testid="radar-report-baseline">🆕 new vs {r.baseline.label} ({r.baseline.days} day{r.baseline.days === 1 ? "" : "s"} with a digest)</span></div>}
+      {r.status === "running" && <div className="muted" data-testid="radar-report-running">⏳ {r.step ?? "writing the report"}…</div>}
+      {(r.status === "failed" || r.status === "interrupted") && <div className="error-text">The report {r.status === "failed" ? `failed: ${r.error ?? ""}` : "was interrupted (the server restarted): write it again"}</div>}
+      {opening && <div className="muted small" data-testid="radar-opening">Opening {opening} in the reader…</div>}
+      {r.status === "done" && (
+        <div ref={textRef} className="insights-report-text radar-digest-text radar-report-text" onClickCapture={openLink} title="Links open in the reader (Ctrl/⌘-click: the original page)">
+          <NewThings repo="AI Radar" readKey={`r:${id}`} text={text} read={read} onRead={() => undefined} save={(names, on) => saveRead(`r:${id}`, names, on)} />
+        </div>
+      )}
+      {r.status === "done" && <SelectionAsk container={textRef} within=".radar-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-report-sel"
+        hint="A new discussion in the panel on the right, with the report as its material"
+        onAsk={async (part, question) => { await onDiscuss({ quote: part.quote, question }); }} />}
+      {r.facts && r.facts.length > 0 && <details className="small muted"><summary>How it was made</summary><ul>{r.facts.map((f) => <li key={f}>{f}</li>)}</ul></details>}
       {err && <div className="error-text small">{err}</div>}
     </div>
   );
@@ -651,8 +844,18 @@ function RadarSettings({ ov }: { ov: Overview }) {
           <label><input type="checkbox" checked={s.schedule.enabled} onChange={(e) => void save({ schedule: { ...s.schedule, enabled: e.target.checked } })} data-testid="radar-schedule-on" /> Every day at</label>
           <input type="time" defaultValue={s.schedule.time} onBlur={(e) => { if (e.target.value && e.target.value !== s.schedule.time) void save({ schedule: { ...s.schedule, time: e.target.value } }); }} data-testid="radar-schedule-time" />
           <span>UTC+</span><input type="number" className="insights-num" defaultValue={s.timezone_offset} min={-12} max={14} onBlur={(e) => { if (Number(e.target.value) !== s.timezone_offset) void save({ timezone_offset: Number(e.target.value) }); }} />
-          <span className="muted">fetch every source and write the day's digest</span>
-          <label><input type="checkbox" checked={s.schedule.weekly} onChange={(e) => void save({ schedule: { ...s.schedule, weekly: e.target.checked } })} /> and on Mondays the digest of the week before</label>
+          <span className="muted">fetch every source and write the day's digest of what is new</span>
+        </div>
+        <div className="row small" data-testid="radar-schedule-reports">
+          <span>Then, once a period has ended, its report:</span>
+          {(["week", "month", "quarter", "year"] as const).map((k) => (
+            <label key={k}><input type="checkbox" checked={s.schedule.reports[k]} onChange={(e) => {
+                const schedule = { ...s.schedule, reports: { ...s.schedule.reports, [k]: e.target.checked } };
+                setS({ ...s, schedule }); // (shown at once; what the server saved comes back)
+                void save({ schedule });
+              }}
+              data-testid={`radar-schedule-${k}`} /> {k === "week" ? "weekly" : k === "month" ? "monthly" : k === "quarter" ? "quarterly" : "yearly"}</label>
+          ))}
         </div>
         {ov.schedule.held && <div className="muted small">{ov.schedule.held}</div>}
         <div className="small strong">Who writes the digests</div>
@@ -752,10 +955,5 @@ function addDays(day: string, n: number): string {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
-}
-
-function mondayOf(day: string): string {
-  const d = new Date(`${day}T00:00:00Z`);
-  return addDays(day, -((d.getUTCDay() + 6) % 7));
 }
 

@@ -397,10 +397,11 @@ def add_fake_review_queue(app) -> None:
             ids = re.findall(r"^- \[([^\]]+)\]", prompt, re.M)
             meta = {"topics": [{"name": "Speculative decoding", "new": True, "items": [i for i in ids if i.startswith(("arxiv:", "hf-paper:"))]},
                                {"name": "Open models", "new": True, "items": [i for i in ids if i.startswith("hf-model:")]}], "top": ids[:2]}
-            return (f"# AI Radar — fake\n\nIn short: {len(ids)} items.\n\n## Top stories\n\n- **Fast decoding** — a paper "
-                    "[arXiv](https://arxiv.org/abs/2611.11111)\n- **Model X** — a model\n\n```json\n" + _j.dumps(meta) + "\n```")
-        if task == "AI Radar weekly digest":
-            return "# AI Radar — week\n\n## The week in brief\n\nA fake week."
+            return (f"# AI Radar — fake\n\nIn short: {len(ids)} items.\n\n## 🆕 What's new\n\n- 🆕 **Fast decoding** (new technique): a paper "
+                    "[arXiv](https://arxiv.org/abs/2611.11111)\n- 🆕 **Model X** (new model): a model\n\n```json\n" + _j.dumps(meta) + "\n```")
+        if task == "AI Radar report":
+            return ("# AI Radar — a fake period: decoding\n\nIn short: a fake period.\n\n## 📈 Technical trends\n\n- 📈 rising **Faster decoding**: why.\n\n"
+                    "## 🆕 What's new\n\n- 🆕 **Fast decoding**: [arXiv](https://arxiv.org/abs/2611.11111)\n- 🆕 **Model X**: a model")
         if as_json:
             return '{"score": 80, "justification": "fake"}'
         return f"# Fake {task}\n\n- covered {len(prompt)} characters\n- [issue #777](https://github.com/pytorch/pytorch/issues/777)"

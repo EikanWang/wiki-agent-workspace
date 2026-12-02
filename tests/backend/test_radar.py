@@ -7,8 +7,10 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import re
 
 from backend.app.radar import digest as dg
+from backend.app.radar import reports as rp
 from backend.app.radar import scheduler
 from backend.app.radar import settings as st
 from backend.app.radar import sources as srcs
@@ -72,9 +74,21 @@ class Model:
 
     def __call__(self, task, prompt, as_json):
         self.calls.append((task, prompt))
-        if task == "AI Radar weekly digest":
-            return "# AI Radar — week\n\nThe week in brief."
-        return ("# AI Radar — today\n\nIn short: things.\n\n## Top stories\n**Fast decoding** [arXiv](https://arxiv.org/abs/2611.00001)\n\n"
+        if task == "AI Radar terms":  # what a digest is about
+            return json.dumps({"terms": [{"name": "Draft trees", "aliases": ["draft-tree decoding"], "kind": "technique", "area": "LLM inference",
+                                          "what": "drafting a tree of tokens"}] if "Draft trees" in prompt else []})
+        if task == "AI Radar check":  # "… v2" extends its closest entry; the rest is new
+            out = [{"id": int(m[1]), "verdict": "extension" if m[2].endswith("v2") and m[3] else "new", "match": int(m[3]) if m[3] else None,
+                    "confidence": 90, "why": "test"}
+                   for m in re.finditer(r"Candidate (\d+): (.+)\n  Sentence: .*\n  Closest entries:\n(?:  \[(\d+)\])?", prompt)]
+            return json.dumps({"results": out})
+        if task == "AI Radar report":
+            if prompt.startswith("Below are the AI Radar daily digests of"):
+                return "Notes: 🆕 **Speculative decoding** rose."
+            return ("# AI Radar — the period: decoding\n\nIn short: trends.\n\n## 📈 Technical trends\n- 📈 rising **Faster decoding**: why.\n\n"
+                    "## 🆕 What's new\n- 🆕 **Speculative decoding**: again.\n- 🆕 **Brand-new idea**: [x](https://x.org/llm)")
+        return ("# AI Radar — today\n\nIn short: things.\n\n## 🆕 What's new\n- 🆕 **Speculative decoding** (new technique): "
+                "fast [arXiv](https://arxiv.org/abs/2611.00001)\n- 🆕 **Draft trees v2** (new technique): deeper trees\n\n"
                 "```json\n" + json.dumps({"topics": self.topics, "top": ["arxiv:2611.00001", "made-up"]}) + "\n```")
 
 
@@ -123,7 +137,8 @@ async def test_settings_defaults_and_validation(running_app, tmp_path):
     s = (await api.get("/api/v1/radar/settings")).json()
     ids = [x["id"] for x in s["sources"]]
     assert {"arxiv", "hf-papers", "gh-releases", "hn", "openai", "anthropic"} <= set(ids) and all(x["builtin"] for x in s["sources"])
-    assert s["schedule"] == {"enabled": False, "time": "07:30", "weekly": True} and "endpoint" in s
+    reports = {"week": True, "month": True, "quarter": False, "year": False}
+    assert s["schedule"] == {"enabled": False, "time": "07:30", "reports": reports} and "endpoint" in s
     # a feed of one's own; a built-in one turned off; a built-in source lost from the list comes back
     mine = {"id": "my-feed", "name": "Mine", "type": "rss", "kind": "blog", "url": "https://me.example/rss"}
     r = (await api.put("/api/v1/radar/settings", json={"sources": [{**s["sources"][0], "enabled": False, "categories": ["cs.LG"]}, mine],
@@ -131,7 +146,9 @@ async def test_settings_defaults_and_validation(running_app, tmp_path):
     by = {x["id"]: x for x in r["sources"]}
     assert by["arxiv"]["enabled"] is False and by["arxiv"]["categories"] == ["cs.LG"] and by["arxiv"]["builtin"]
     assert by["my-feed"]["builtin"] is False and by["my-feed"]["url"] == "https://me.example/rss"
-    assert set(ids) <= set(by) and r["interests"] == "kernels" and r["schedule"] == {"enabled": True, "time": "06:00", "weekly": True}
+    assert set(ids) <= set(by) and r["interests"] == "kernels" and r["schedule"] == {"enabled": True, "time": "06:00", "reports": reports}
+    r = (await api.put("/api/v1/radar/settings", json={"schedule": {"reports": {"year": True, "week": False}}})).json()
+    assert r["schedule"] == {"enabled": True, "time": "06:00", "reports": {**reports, "year": True, "week": False}}
     for bad in ({"sources": [{"id": "x", "type": "arxiv"}]}, {"sources": [{"id": "x", "type": "rss", "url": "ftp://x"}]},
                 {"sources": [{"id": "Bad Id", "url": "https://x"}]}, {"sources": [mine, mine]}, {"schedule": {"time": "25:00"}},
                 {"sources": [{"id": "gh-releases", "repos": ["not a repo"]}]}, {"llm": {"mode": "magic"}}):
@@ -194,7 +211,8 @@ async def test_digests_topics_marks_and_trends(running_app, tmp_path):
     assert "[gh-release:acme/proj@v2.0] acme/proj v2.0" in prompt and "(Hugging Face Daily Papers; upvotes 42)" in prompt
     assert "New arXiv papers, by title only" not in prompt  # (its only paper is on Daily Papers)
     d = (await api.get(f"/api/v1/radar/digests/daily/{day}")).json()
-    assert d["text"].endswith("[arXiv](https://arxiv.org/abs/2611.00001)") and "```json" not in d["text"]
+    assert "🆕 **Draft trees v2**" in d["text"] and "```json" not in d["text"] and d["new"] == 2  # (nothing before it: all new)
+    assert "What is new is judged against" not in prompt and "Only first appearances count as new" in prompt
     assert d["topics"] == [{"name": "Speculative decoding", "new": True, "items": ["arxiv:2611.00001"]},
                            {"name": "Agents", "new": True, "items": ["gh-repo:new/agent"]}]  # (new: no earlier digest had it)
     assert d["top"] == ["arxiv:2611.00001"]
@@ -219,12 +237,19 @@ async def test_digests_topics_marks_and_trends(running_app, tmp_path):
 
     # an earlier day's digest: its topics are known, so today's are not new; the trend
     earlier = (dt.date.fromisoformat(day) - dt.timedelta(days=9)).isoformat()
-    store.save_digest(h.ctx, "daily", earlier, "# old", {"items": 3, "topics": [{"name": "agents", "new": True, "items": []},
+    store.save_digest(h.ctx, "daily", earlier, "# old\n\n- 🆕 **Speculative decoding**: first. Draft trees too.", {"items": 3, "topics": [{"name": "agents", "new": True, "items": []},
                                                                                  {"name": "Diffusion", "new": True, "items": []}]})
     store.save_digest(h.ctx, "daily", (dt.date.fromisoformat(day) - dt.timedelta(days=8)).isoformat(), "# old 2",
                       {"items": 3, "topics": [{"name": "Diffusion", "new": False, "items": []}]})
     j = await wait(api, (await api.post("/api/v1/radar/run", json={"fetch": False, "daily": day})).json()["id"])
-    assert "Known topics (from the digests of the last weeks, with on how many days they came up): Diffusion (2); agents (1)" in model.calls[-1][1]
+    prompt = next(p for t, p in reversed(model.calls) if t == "AI Radar daily digest")
+    assert "Known topics (from the digests of the last weeks, with on how many days they came up): Diffusion (2); agents (1)" in prompt
+    assert f"judged against everything before {day} (2 day(s) with a digest)" in prompt and "Speculative decoding" in prompt.split("already came up")[1]
+    d = (await api.get(f"/api/v1/radar/digests/daily/{day}")).json()
+    # known by name: its bullet is dropped from "What's new"; an extension of something known: ➕, not new
+    assert "Speculative decoding" not in d["text"]
+    assert "➕ **Draft trees v2** *(extends Draft trees)*" in d["text"] and d["new"] == 0 and d["check"]["counts"] == {"extension": 1}
+    assert d["known"]["unmarked"] == ["Speculative decoding"]
     topics = {t["name"]: t["new"] for t in (await api.get(f"/api/v1/radar/digests/daily/{day}")).json()["topics"]}
     assert topics == {"Speculative decoding": True, "Agents": False}
     tr = {t["name"].lower(): t for t in (await api.get("/api/v1/radar/trends", params={"weeks": 4})).json()["topics"]}
@@ -232,13 +257,38 @@ async def test_digests_topics_marks_and_trends(running_app, tmp_path):
     assert tr["diffusion"]["status"] == "fading" and tr["diffusion"]["counts"] == [0, 0, 2, 0]
     assert tr["agents"]["first"] == earlier and tr["agents"]["status"] == "steady"
 
-    # the week's digest from its daily digests
-    j = await wait(api, (await api.post("/api/v1/radar/run", json={"fetch": False, "weekly": day})).json()["id"])
+    # a report of the week: the trends and ideas from its daily digests, its new things judged against what came before
+    r = await api.post("/api/v1/radar/reports", json={"period": "week", "value": day, "focus": "decoding"})
+    assert r.status_code == 202, r.text
+    j = await wait(api, r.json()["job_id"])
     assert j["status"] == "done", j
-    task, prompt = model.calls[-1]
-    week = dg.monday(day)
-    assert task == "AI Radar weekly digest" and f"<<<DAILY {day}" in prompt and "new this week: Speculative decoding" in prompt
-    assert (await api.get(f"/api/v1/radar/digests/weekly/{week}")).json()["text"].startswith("# AI Radar — week")
+    task, prompt = next(c for c in reversed(model.calls) if c[0] == "AI Radar report")
+    assert f"<<<DAILY {day}" in prompt and "focus on: decoding" in prompt and "## 📈 Technical trends" in prompt
+    assert "first seen in the period: Speculative decoding (1)" in prompt and "already came up there" in prompt
+    rep = (await api.get(f"/api/v1/radar/reports/{r.json()['id']}")).json()
+    assert rep["status"] == "done" and rep["since"] == dg.monday(day) and rep["kind"] == "week" and rep["focus"] == "decoding"
+    assert "🆕 **Speculative decoding**" not in rep["text"] and "🆕 **Brand-new idea**" in rep["text"] and rep["new_names"] == ["brand-new idea"]
+    assert [x["id"] for x in (await api.get("/api/v1/radar/reports")).json()["reports"]] == [rep["id"]]
+    assert (await api.put("/api/v1/radar/read-new", json={"key": f"r:{rep['id']}", "names": ["Brand-new idea"]})).json()["read"] == ["brand-new idea"]
+    assert (await api.get("/api/v1/radar/overview")).json()["read"] == {f"r:{rep['id']}": ["brand-new idea"]}
+    assert (await api.put("/api/v1/radar/read-new", json={"key": "r:nope", "names": ["x"]})).status_code == 404
+    for bad in ({"period": "decade"}, {"period": "month", "value": "2026-13"}, {"period": "custom", "since": "2026-01-02"},
+                {"period": "year", "value": "2999"}):
+        assert (await api.post("/api/v1/radar/reports", json=bad)).status_code == 400, bad
+    # a long period: condensed month by month first
+    old = rp.ROOM
+    rp.ROOM = 10
+    try:
+        r = await api.post("/api/v1/radar/reports", json={"period": "custom", "since": earlier, "until": day})
+        assert (await wait(api, r.json()["job_id"]))["status"] == "done"
+    finally:
+        rp.ROOM = old
+    assert "<<<NOTES" in next(p for t, p in reversed(model.calls) if t == "AI Radar report" and "The material:" in p)
+    d3 = await api.post("/api/v1/radar/discuss", json={"discussion": f"report:{rep['id']}"})
+    assert d3.status_code == 201, d3.text
+    await api.wait_job(d3.json()["job_id"])
+    assert (await api.delete(f"/api/v1/radar/reports/{r.json()['id']}")).status_code == 200
+    assert (await api.get(f"/api/v1/radar/reports/{r.json()['id']}")).status_code == 404
 
     # a discussion next to the digest / an item (kept out of Chats); a radar chat works in the data folder
     key = f"digest:daily:{day}"
@@ -275,16 +325,25 @@ async def test_schedule(running_app, tmp_path):
     h, web, _, _model = await make(running_app, tmp_path)
     web_for(web, [("Recent post", "https://lab.example/p/1", ago(1), "Recent.")])
     at = dt.datetime(2026, 11, 30, 0, 0, tzinfo=dt.timezone.utc)  # 08:00 in UTC+8
-    assert scheduler.due(h.ctx, at)[2] == "the schedule is off"
-    st.save(h.ctx, {"schedule": {"enabled": True, "time": "09:00"}})
-    assert scheduler.due(h.ctx, at)[:2] == (None, None)
+    assert scheduler.due(h.ctx, at)[1] == "the schedule is off"
+    st.save(h.ctx, {"schedule": {"enabled": True, "time": "09:00", "reports": {"quarter": True}}})
+    assert scheduler.due(h.ctx, at) == (None, "next run today at 09:00")
     later = at + dt.timedelta(hours=2)
-    day, week, _ = scheduler.due(h.ctx, later)
-    assert day == "2026-11-30" and week == "2026-11-23"  # (a Monday: and the week before, which has no digest yet)
+    assert scheduler.due(h.ctx, later)[0] == "2026-11-30"
+    store.save_digest(h.ctx, "daily", "2026-11-25", "# old\n\n- 🆕 **Old trick**: x", {"items": 1, "topics": []})
+    assert scheduler.reports_due(h.ctx, later) == []  # (the day's run first)
     jid = scheduler.tick(h.ctx, later)
     j = await wait(h.api, jid)
     assert j["status"] == "done", j
-    assert scheduler.due(h.ctx, later)[2].startswith("done today")
+    assert scheduler.due(h.ctx, later)[1].startswith("done today")
+    # then the reports of the periods that have ended and have digests: the week before (the month and quarter before have none)
+    assert [x[:3] for x in scheduler.reports_due(h.ctx, later)] == [("week", "2026-11-23", "2026-11-29")]
+    jid = scheduler.tick(h.ctx, later)
+    assert (await wait(h.api, jid))["status"] == "done"
+    assert scheduler.reports_due(h.ctx, later) == [] and scheduler.tick(h.ctx, later) is None
+    m = rp.reports(h.ctx)[0]
+    assert m["scheduled"] and m["label"].startswith("Week 48, 2026") and m["status"] == "done"
+    assert rp.previous("quarter", "2026-01-01") == "2025-Q4" and rp.previous("month", "2026-03-01") == "2026-02" and rp.previous("year", "2026-01-01") == "2025"
 
 
 def a_pdf() -> bytes:

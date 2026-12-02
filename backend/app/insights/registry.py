@@ -135,9 +135,10 @@ def _as_json(raw: str) -> Any:
 
 
 async def check(ctx: Any, repo: str, text: str, reg: list[dict[str, Any]], what: str, baseline: str, concurrency: int = 4,
-                ) -> tuple[str, dict[str, Any]]:
+                task: str = "check", cfg: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """The model's verdict on each new thing of `text`; repeats (confidence ≥ REPEAT_MIN) and duplicates lose their
-    mark, extensions are marked "➕ **name** *(extends …)*" (not counted as new). Returns the text and the check."""
+    mark, extensions are marked "➕ **name** *(extends …)*" (not counted as new). Returns the text and the check.
+    (`task` / `cfg`: who answers, for callers other than Repo Insights, e.g. AI Radar.)"""
     cands = candidates(text)
     if not cands or not reg:
         return text, {}
@@ -153,7 +154,8 @@ async def check(ctx: Any, repo: str, text: str, reg: list[dict[str, Any]], what:
         async with sem:
             for _ in range(2):
                 try:
-                    res = _as_json(await llm.complete(ctx, "check", head + names + "\n\n".join(blocks), as_json=True, repo=repo))["results"]
+                    res = _as_json(await llm.complete(ctx, task, head + names + "\n\n".join(blocks), as_json=True, repo=None if cfg else repo,
+                                                      cfg=cfg))["results"]
                     break
                 except (ApiError, ValueError, KeyError, TypeError):
                     res = None

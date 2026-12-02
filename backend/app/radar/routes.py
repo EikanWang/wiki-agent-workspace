@@ -13,6 +13,7 @@ from ..errors import ApiError
 from ..insights import pipeline as pl
 from ..insights import settings as insights_st
 from . import digest as dg
+from . import reports as rp
 from . import settings as st
 from . import store
 
@@ -55,7 +56,8 @@ def put_settings(body: SettingsIn, ctx: AppContext = Depends(require_auth_mutati
 
 @router.get("/radar/overview")
 def overview(ctx: AppContext = Depends(require_auth)):
-    """The days with items (and how many are unread), the digests, the sources' last fetch, what runs."""
+    """The days with items (and how many are unread), the digests, the reports, the new things read, the sources' last
+    fetch, what runs."""
     from .scheduler import state
 
     m = store.marks(ctx)
@@ -64,7 +66,7 @@ def overview(ctx: AppContext = Depends(require_auth)):
         its = store.items(ctx, d)
         days.append({"day": d, "items": len(its), "unread": sum(1 for x in its if not (m.get(x["id"]) or {}).get("read"))})
     return {"today": store.today(ctx), "days": days, "daily": store.digests(ctx, "daily")[:400], "weekly": store.digests(ctx, "weekly")[:200],
-            "sources": store.source_state(ctx), "starred": sum(1 for v in m.values() if v.get("star")),
+            "reports": rp.reports(ctx)[:400], "read": rp.read_new(ctx), "sources": store.source_state(ctx), "starred": sum(1 for v in m.values() if v.get("star")),
             "jobs": [_public(j) for j in pl.jobs("AI Radar")][-10:], "schedule": {**st.load(ctx)["schedule"], "held": state["held"]}}
 
 
@@ -169,21 +171,19 @@ class RunIn(BaseModel):
     fetch: bool = True
     sources: list[str] | None = Field(None, max_length=200)  # only these (else every enabled one)
     daily: str | None = Field(None, max_length=10)  # (after the fetch) the day's digest
-    weekly: str | None = Field(None, max_length=10)  # the digest of the week holding this day
 
 
 @router.post("/radar/run", status_code=202)
 async def run_now(body: RunIn, ctx: AppContext = Depends(require_auth_mutating)):
-    """Fetch now and / or write a day's or a week's digest."""
+    """Fetch now and / or write a day's digest."""
     daily = _day(body.daily) if body.daily else None
-    weekly = dg.monday(_day(body.weekly)) if body.weekly else None
-    if not (body.fetch or daily or weekly):
-        raise ApiError(400, "NOTHING_TO_DO", "fetch, daily or weekly")
-    if any(j["status"] == "running" for j in pl.jobs("AI Radar")):
+    if not (body.fetch or daily):
+        raise ApiError(400, "NOTHING_TO_DO", "fetch or daily")
+    if any(j["status"] == "running" and j["kind"] == "radar" for j in pl.jobs("AI Radar")):
         raise ApiError(409, "RADAR_BUSY", "AI Radar is already fetching or writing a digest")
     if daily and not body.fetch and not store.items(ctx, daily):
         dg.raise_empty(daily)
-    j = pl.new_job("radar", "AI Radar", fetch=body.fetch, daily=daily, weekly=weekly)
+    j = pl.new_job("radar", "AI Radar", fetch=body.fetch, daily=daily)
 
     async def go() -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -195,8 +195,6 @@ async def run_now(body: RunIn, ctx: AppContext = Depends(require_auth_mutating))
                 out["daily"] = await dg.make_daily(ctx, daily, j)
             else:
                 pl.step(j, f"nothing new on {daily}: no digest")
-        if weekly:
-            out["weekly"] = await dg.make_weekly(ctx, weekly, j)
         return out
 
     pl.start(ctx, j, go())
@@ -211,6 +209,65 @@ def get_job(jid: str, ctx: AppContext = Depends(require_auth)):
     return _public(j)
 
 
+# ---------------------------------------------------------------------- reports (a week, a month … or any dates)
+
+@router.get("/radar/reports")
+def list_reports(ctx: AppContext = Depends(require_auth)):
+    return {"reports": rp.reports(ctx), "read": rp.read_new(ctx)}
+
+
+class ReportIn(BaseModel):
+    period: str = Field(..., max_length=10)  # week | month | quarter | year | custom
+    value: str | None = Field(None, max_length=10)  # a day of the week, YYYY-MM, YYYY-Qn, YYYY (default: the current one)
+    since: str | None = Field(None, max_length=10)  # (custom)
+    until: str | None = Field(None, max_length=10)
+    focus: str = Field("", max_length=2000)
+
+
+@router.post("/radar/reports", status_code=202)
+async def new_report(body: ReportIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """A report of the period's technical trends, creative ideas and new things, from its daily digests."""
+    if body.period == "custom":
+        _day(body.since)
+        _day(body.until)
+    a, b, label = rp.period(ctx, body.period, body.value, body.since, body.until)
+    return rp.new(ctx, body.period, a, b, label, body.focus)
+
+
+@router.get("/radar/reports/{rid}")
+def get_report(rid: str, ctx: AppContext = Depends(require_auth)):
+    r = rp.report(ctx, rid)
+    if r is None:
+        raise ApiError(404, "REPORT_NOT_FOUND", "no such report")
+    return r
+
+
+@router.delete("/radar/reports/{rid}")
+def delete_report(rid: str, ctx: AppContext = Depends(require_auth_mutating)):
+    r = rp.report(ctx, rid)
+    if r is None:
+        raise ApiError(404, "REPORT_NOT_FOUND", "no such report")
+    if r.get("status") == "running":
+        raise ApiError(409, "REPORT_RUNNING", "the report is still being written")
+    rp.delete(ctx, rid)
+    return {"deleted": rid}
+
+
+class ReadNewIn(BaseModel):
+    key: str = Field(..., max_length=100)  # d:<day> (a daily digest) | r:<report id>
+    names: list[str] = Field(..., min_length=1, max_length=500)
+    read: bool = True
+
+
+@router.put("/radar/read-new")
+def read_new(body: ReadNewIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Marks new things of a digest or a report read (or unread again)."""
+    kind, _, ref = body.key.partition(":")
+    if not ((kind == "d" and store.digest(ctx, "daily", _day(ref))) or (kind == "r" and rp.report(ctx, ref))):
+        raise ApiError(404, "NOT_FOUND", "no such digest or report")
+    return {"key": body.key, "read": rp.mark_read(ctx, body.key, [n[:200] for n in body.names], body.read)}
+
+
 # ---------------------------------------------------------------------- discussions (next to a digest / an item)
 
 @router.get("/radar/discussion")
@@ -221,7 +278,7 @@ def discussion(key: str = Query(..., max_length=600), ctx: AppContext = Depends(
 
 
 class DiscussIn(BaseModel):
-    discussion: str = Field(..., max_length=600)  # digest:daily:<day> | digest:weekly:<monday> | item:<id>
+    discussion: str = Field(..., max_length=600)  # digest:daily:<day> | report:<id> | item:<id> (digest:weekly:<monday>: earlier)
     workspace_id: str | None = Field(None, max_length=36)
     quote: str = Field("", max_length=20_000)
     question: str = Field("", max_length=8_000)
@@ -238,6 +295,13 @@ def _material(ctx: AppContext, key: str) -> tuple[str, str, str]:
         label = day if kind == "daily" else f"week of {day}"
         return (f"AI Radar · {label}", f"Material: the AI Radar digest of {label}:\n<<<DIGEST\n{d['text'][:300_000]}\nDIGEST>>>",
                 f"Here is the AI Radar digest of {label}. Which three things should I look at first, and why?")
+    if key.startswith("report:"):
+        r = rp.report(ctx, key[7:])
+        if r is None or r.get("status") != "done":
+            raise ApiError(404, "REPORT_NOT_FOUND", "no such report")
+        return (f"AI Radar · {r['label']}", f"Material: the AI Radar report of {r['label']} ({r['since']} – {r['until']}):\n<<<REPORT\n"
+                f"{r['text'][:300_000]}\nREPORT>>>",
+                f"Here is the AI Radar report of {r['label']}. Which of its trends and ideas matter most for my interests, and what should I read first?")
     if key.startswith("item:"):
         it = store.item(ctx, key[5:])
         if it is None:
@@ -259,7 +323,7 @@ def _material(ctx: AppContext, key: str) -> tuple[str, str, str]:
         q = (f"Explain this {it['kind']}: what it is, what is new in it (the method or the change), the results, the limits, and why "
              f"it matters for my interests. Read the full text at its link{read} first.")
         return f"AI Radar · {it['title'][:80]}", "Material: an AI Radar item:\n" + "\n".join(lines), q
-    raise ApiError(400, "INVALID_KEY", "digest:daily:<day>, digest:weekly:<day> or item:<id>")
+    raise ApiError(400, "INVALID_KEY", "digest:daily:<day>, report:<id> or item:<id>")
 
 
 @router.post("/radar/discuss", status_code=201)

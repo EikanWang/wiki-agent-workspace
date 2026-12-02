@@ -70,6 +70,7 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
     _rss("the-gradient", "The Gradient", "https://thegradient.pub/rss/"),
 ]
 BUILTIN = {s["id"] for s in DEFAULT_SOURCES}
+REPORTS = {"week": True, "month": True, "quarter": False, "year": False}  # the scheduled reports (made once the period has ended)
 
 
 def defaults(state_dir: Path) -> dict[str, Any]:
@@ -77,8 +78,8 @@ def defaults(state_dir: Path) -> dict[str, Any]:
         "data_dir": str(Path(state_dir) / "radar"),
         "interests": DEFAULT_INTERESTS,
         "sources": [dict(s) for s in DEFAULT_SOURCES],
-        # the daily fetch and digest (and, after a Sunday, the week's digest): off until turned on
-        "schedule": {"enabled": False, "time": "07:30", "weekly": True},
+        # the daily fetch and digest of what is new, and (once a period has ended) its report: off until turned on
+        "schedule": {"enabled": False, "time": "07:30", "reports": dict(REPORTS)},
         "timezone_offset": 8,  # the schedule's time and the days are in UTC+8
         "llm": {"mode": "api", "provider": None, "model": None, "variant": None},
     }
@@ -88,7 +89,10 @@ def load(ctx: Any) -> dict[str, Any]:
     d = defaults(ctx.settings.state_dir)
     s = kv_get(ctx, KEY, {}) or {}
     out = {**d, **{k: v for k, v in s.items() if k in d}}
-    out["schedule"] = {**d["schedule"], **(s.get("schedule") or {})}
+    sc = s.get("schedule") or {}
+    rep = {**REPORTS, **({"week": sc["weekly"]} if "weekly" in sc else {}), **(sc.get("reports") or {})}  # ("weekly": before reports)
+    out["schedule"] = {"enabled": bool(sc.get("enabled", False)), "time": sc.get("time") or d["schedule"]["time"],
+                       "reports": {k: bool(rep[k]) for k in REPORTS}}
     out["llm"] = {**d["llm"], **(s.get("llm") or {})}
     saved = [x for x in s.get("sources") or [] if isinstance(x, dict) and x.get("id")]
     have = {x["id"] for x in saved}
@@ -174,8 +178,9 @@ def save(ctx: Any, patch: dict[str, Any]) -> dict[str, Any]:
         t = str(sc.get("time", cur["schedule"]["time"]))
         if not TIME.match(t):
             raise ApiError(400, "INVALID_TIME", "the time as HH:MM")
+        rep = sc.get("reports") or {}
         cur["schedule"] = {"enabled": bool(sc.get("enabled", cur["schedule"]["enabled"])), "time": t,
-                           "weekly": bool(sc.get("weekly", cur["schedule"]["weekly"]))}
+                           "reports": {k: bool(rep.get(k, cur["schedule"]["reports"][k])) for k in REPORTS}}
     if "timezone_offset" in patch:
         cur["timezone_offset"] = max(-12, min(14, int(patch["timezone_offset"])))
     if "llm" in patch:

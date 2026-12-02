@@ -143,7 +143,7 @@ def digests(ctx: Any, kind: str) -> list[dict[str, Any]]:
         if DAY.match(p.stem):
             meta = _read(p.with_suffix(".json"), {})
             out.append({"day": p.stem, "kind": kind, "made_at": meta.get("made_at"), "items": meta.get("items"),
-                        "topics": meta.get("topics") or []})
+                        "topics": meta.get("topics") or [], "new": meta.get("new"), "new_names": meta.get("new_names") or []})
     return sorted(out, key=lambda x: x["day"], reverse=True)
 
 

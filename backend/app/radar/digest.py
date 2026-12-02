@@ -1,5 +1,6 @@
-"""AI Radar's work: fetching every source (the new items of the day), the daily and weekly digests (written by the model
-for the user's interests, with the day's topics), and the topics' trend (new, rising, fading) across the digests."""
+"""AI Radar's work: fetching every source (the new items of the day), the daily digest of what is new (written by the
+model for the user's interests, judged against everything before the day, with the day's topics), and the topics'
+trend (new, rising, fading) across the digests. The reports of a week, month … are in `reports`."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 
 from ..insights import llm
 from ..insights import pipeline as pl
+from . import news
 from . import settings as st
 from . import sources as src_
 from . import store
@@ -128,7 +130,7 @@ TOPICS_JSON = ("After the digest, add a fenced ```json block (the app reads it a
                "is the same theme; new: true only for a theme no known topic covers. top: the ids of the top stories, in order.")
 
 
-def daily_prompt(ctx: Any, day: str, its: list[dict[str, Any]]) -> str:
+def daily_prompt(ctx: Any, day: str, its: list[dict[str, Any]], known_note: str = "") -> str:
     cfg = st.load(ctx)
     names = {s["id"]: s["name"] for s in cfg["sources"]}
     hidden = {k for k, v in store.marks(ctx).items() if v.get("hidden")}
@@ -139,7 +141,8 @@ def daily_prompt(ctx: Any, day: str, its: list[dict[str, Any]]) -> str:
     arxiv = [x for x in arxiv if x["id"].split(":", 1)[1] not in hf_ids][:ARXIV_TITLES_MAX]
     known = known_topics(ctx, day)
     parts = [
-        f"You write the daily AI Radar digest for {day}: what is new in AI / deep learning, for a reader who wants to stay current. "
+        f"You write the daily AI Radar digest for {day}: ONLY what is genuinely new in AI / deep learning today, for a reader who "
+        "follows the field and does not want to read about what they already know. "
         f"The reader's interests:\n{cfg['interests']}",
         "Below are the new items of the day from the sources the app watches, one per line as `[id] title <url> (source; signals)` "
         "with a summary under most. Signals: upvotes on Hugging Face Daily Papers (the community's pick of the day's papers), "
@@ -148,6 +151,8 @@ def daily_prompt(ctx: Any, day: str, its: list[dict[str, Any]]) -> str:
     fb = _feedback(ctx)
     if fb:
         parts.append(fb)
+    if known_note:
+        parts.append(known_note)
     if known:
         parts.append("Known topics (from the digests of the last weeks, with on how many days they came up): "
                      + "; ".join(f"{k} ({n})" for k, n in list(known.items())[:300]))
@@ -161,18 +166,21 @@ def daily_prompt(ctx: Any, day: str, its: list[dict[str, Any]]) -> str:
         parts.append(f"### New arXiv papers, by title only ({len(arxiv)}; pick the notable ones yourself)\n"
                      + "\n".join(f"- [{x['id']}] {x['title']} <{x['url']}>" for x in arxiv))
     parts.append(
-        "Write the digest in Markdown:\n"
-        f"# AI Radar — {day}\n"
-        "- One paragraph \"In short\": the 3–5 things that matter most today.\n"
-        "- `## Top stories`: the 5–10 most important things for this reader. Group what belongs together (a paper, its model, "
-        "its blog post, its Hacker News thread) into one story. Each: a bold title, two or three sentences on what it is and why it "
-        "matters, then its links as [source](url).\n"
-        "- Then one section per area that has something worth it (e.g. `## Papers`, `## Models & datasets`, `## Releases & tools`, "
-        "`## From the labs`, `## Community`): short bullets, each with its link. Notable arXiv papers go under Papers.\n"
-        "- `## 🆕 New topics`: the themes that appear today for the first time (none of the known topics), one bullet each with what "
-        "it is and its links; leave the section out when there is none.\n"
-        "Leave out what is minor, routine (small patch releases, minor updates) or off-topic for the reader. Use only the links given "
-        "above; never invent one. Prefer the paper's Hugging Face page when it has one.\n" + TOPICS_JSON)
+        "Write the digest in Markdown, short — no list of everything, no section per source or area:\n"
+        f"# AI Radar — {day}: <the day's main new things, in a few words>\n"
+        "- One short paragraph (2–3 sentences): what is genuinely new today and why it matters to this reader; say so plainly "
+        "when little is new.\n"
+        "- `## 🆕 What's new`: one bullet per new thing (at most 12, the most significant first): "
+        "\"🆕 **the new name** (new technique | new architecture | new model | new dataset | new benchmark | new tool | new idea | …): "
+        "what it is and what is new about it in one or two sentences, then its links as [source](url)\". Group what belongs "
+        "together (a paper, its model, its blog post, its Hacker News thread) into one bullet.\n"
+        "- `## 💡 Creative ideas`: 0–5 bullets on the most original or clever approaches of the day (an unusual trick, a surprising "
+        "result, a new way to use something known), even when small: what the idea is and why it is clever, with its link. "
+        "Leave the section out when there is none.\n"
+        + news.NEW_RULE +
+        "\nLeave out everything else: what is not new, minor, routine (patch releases, minor updates, leaderboards) or off-topic "
+        "for the reader. Use only the links given above; never invent one. Prefer the paper's Hugging Face page when it has one.\n"
+        + TOPICS_JSON)
     return "\n\n".join(parts)
 
 
@@ -209,20 +217,32 @@ def _who(ctx: Any) -> dict[str, Any]:
 
 
 async def make_daily(ctx: Any, day: str, j: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The day's digest of what is new: told what the earlier digests were about, then its new things checked against
+    them (the names known lose their mark; the model sorts the rest into repeat / extension / new)."""
+    from ..insights import registry
+    from ..insights import store as ins
+
     its = store.items(ctx, day)
     if not its:
         raise_empty(day)
+    before = (dt.date.fromisoformat(day) - dt.timedelta(days=1)).isoformat()
+    label = f"everything before {day}"
+    names, ndays, keys, reg = await news.baseline(ctx, "0001-01-01", before, j)
     pl.step(j, f"writing the digest of {day} ({len(its)} items)")
-    out = await llm.complete(ctx, "AI Radar daily digest", daily_prompt(ctx, day, its), cfg=_who(ctx))
+    out = await llm.complete(ctx, "AI Radar daily digest", daily_prompt(ctx, day, its, news.known_note(names, label, ndays)), cfg=_who(ctx))
     text, meta = split_meta(out)
+    text, chk, dropped = await news.judge(ctx, text, keys, reg, f"the daily digest of {day}", label, j)
     ids = {x["id"] for x in its}
     topics = _topics(meta, ids)
     known = {norm(k) for k in known_topics(ctx, day)}
     for t in topics:  # "new" is what no earlier digest had (whatever the model said)
         t["new"] = norm(t["name"]) not in known
+    new = ins.new_names(text)
     store.save_digest(ctx, "daily", day, text, {"items": len(its), "topics": topics, "top": [str(i) for i in meta.get("top") or [] if str(i) in ids][:20],
-                                               "llm": _who(ctx)})
-    return {"day": day, "topics": len(topics)}
+                                               "llm": _who(ctx), "new": len(new), "new_names": [ins.new_key(n) for n in new],
+                                               "known": {"label": label, "days": ndays, "unmarked": dropped[:100]},
+                                               **({"check": chk, "check_line": registry.summary(chk)} if chk else {})})
+    return {"day": day, "topics": len(topics), "new": len(new)}
 
 
 def raise_empty(day: str) -> None:
@@ -231,54 +251,8 @@ def raise_empty(day: str) -> None:
     raise ApiError(409, "NO_ITEMS", f"nothing was fetched on {day} (fetch first)")
 
 
-def weekly_prompt(ctx: Any, week: str, dailies: list[dict[str, Any]]) -> str:
-    cfg = st.load(ctx)
-    end = (dt.date.fromisoformat(week) + dt.timedelta(days=6)).isoformat()
-    tr = trends(ctx, end)
-    star = [v for v in store.marks(ctx).values() if v.get("star") and week <= (v.get("day") or "") <= end]
-    parts = [f"You write the weekly AI Radar digest for the week {week} – {end}: what happened in AI / deep learning that week, for a "
-             f"reader who wants to stay current. The reader's interests:\n{cfg['interests']}",
-             "The daily digests of the week (made from papers, models, datasets, releases, new repositories, lab blogs and Hacker News):"]
-    room = 300_000 // max(1, len(dailies))
-    parts += [f"<<<DAILY {d['day']}\n{d['text'][:room]}\nDAILY>>>" for d in dailies]
-    if tr["topics"]:
-        def fmt(rows: list[dict[str, Any]]) -> str:
-            return "; ".join(f"{t['name']} ({t['last']} days this week, {t['prev']} the week before)" for t in rows[:25]) or "none"
-        parts.append("Topics by the digests' counts: new this week: " + fmt([t for t in tr["topics"] if t["status"] == "new"])
-                     + "\nrising: " + fmt([t for t in tr["topics"] if t["status"] == "rising"])
-                     + "\nfading: " + fmt([t for t in tr["topics"] if t["status"] == "fading"]))
-    if star:
-        parts.append("The user starred these this week:\n" + "\n".join(f"- {v.get('title')} <{v.get('url')}>" for v in star[:40]))
-    parts.append(
-        "Write the weekly digest in Markdown:\n"
-        f"# AI Radar — week of {week}\n"
-        "- `## The week in brief`: one paragraph on what defined the week.\n"
-        "- `## Top stories`: the 5–10 most important things of the week, each with two or three sentences and its links.\n"
-        "- `## Trends`: 🆕 new this week, 📈 rising, 📉 fading — one bullet each with a few words on why (use the counts above).\n"
-        "- One section per area that had something worth it (papers, models & datasets, releases & tools, labs, community).\n"
-        "- `## Worth reading in full`: the 3–5 papers or posts most worth a deep read, and why.\n"
-        "Use only links from the daily digests; never invent one.")
-    return "\n\n".join(parts)
-
-
-async def make_weekly(ctx: Any, week: str, j: dict[str, Any] | None = None) -> dict[str, Any]:
-    from ..errors import ApiError
-
-    week = monday(week)
-    days = [(dt.date.fromisoformat(week) + dt.timedelta(days=i)).isoformat() for i in range(7)]
-    dailies = [d for d in (store.digest(ctx, "daily", x) for x in days) if d]
-    if not dailies:
-        raise ApiError(409, "NO_DIGESTS", f"no daily digest in the week of {week} yet")
-    pl.step(j, f"writing the digest of the week of {week} (from {len(dailies)} daily digests)")
-    out = await llm.complete(ctx, "AI Radar weekly digest", weekly_prompt(ctx, week, dailies), cfg=_who(ctx))
-    text, _ = split_meta(out)
-    store.save_digest(ctx, "weekly", week, text, {"items": sum(int(d.get("items") or 0) for d in dailies), "days": [d["day"] for d in dailies],
-                                                 "topics": [], "llm": _who(ctx)})
-    return {"week": week}
-
-
-async def run(ctx: Any, j: dict[str, Any], fetch: bool = True, daily: str | None = None, weekly: str | None = None) -> dict[str, Any]:
-    """Fetch, then the day's digest (and the week's): what the schedule and "Fetch & digest" do."""
+async def run(ctx: Any, j: dict[str, Any], fetch: bool = True, daily: str | None = None) -> dict[str, Any]:
+    """Fetch, then the day's digest: what the schedule and "Fetch & digest" do."""
     out: dict[str, Any] = {}
     if fetch:
         pl.step(j, "fetching the sources")
@@ -286,8 +260,6 @@ async def run(ctx: Any, j: dict[str, Any], fetch: bool = True, daily: str | None
         daily = daily or out["fetch"]["day"]
     if daily and store.items(ctx, daily):
         out["daily"] = await make_daily(ctx, daily, j)
-    if weekly:
-        out["weekly"] = await make_weekly(ctx, weekly, j)
     return out
 
 

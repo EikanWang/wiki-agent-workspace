@@ -129,11 +129,11 @@ function groupKey(ids: string[]): string {
   return k.length <= 600 ? k : `reports#${ids.length}:${hash53(k)}`;
 }
 const KINDS = [["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"], ["quarterly", "Quarterly"], ["yearly", "Yearly"], ["dates", "Dates"]] as const;
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const fmt = (d: Date) => `${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCDate()}`;
 /** The calendar weeks (Mon–Sun, ISO numbering) of a year that have started: [monday, label], newest first. */
-function weeksOf(year: number): [string, string][] {
+export function weeksOf(year: number): [string, string][] {
   const jan4 = new Date(Date.UTC(year, 0, 4));
   let mon = new Date(jan4.getTime() - ((jan4.getUTCDay() + 6) % 7) * 86400_000);
   const out: [string, string][] = [];
@@ -789,7 +789,9 @@ function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack }: { repo: st
 }
 
 /** A summary or report whose new things can be marked read (click a NEW badge), or all at once; the lists count the unread ones. */
-function NewThings({ repo, readKey, text, read: initial, onRead }: { repo: string; readKey: string; text: string; read: string[]; onRead: () => void }) {
+export function NewThings({ repo, readKey, text, read: initial, onRead, save }: { repo: string; readKey: string; text: string; read: string[]; onRead: () => void;
+  /** marks them read (or unread) elsewhere than Repo Insights (AI Radar); returns what is read now */
+  save?: (names: string[], on: boolean) => Promise<string[]> }) {
   const box = useRef<HTMLDivElement>(null);
   const [read, setRead] = useState<string[]>(initial);
   const [names, setNames] = useState<string[]>([]);
@@ -817,8 +819,7 @@ function NewThings({ repo, readKey, text, read: initial, onRead }: { repo: strin
     if (!list.length) return;
     setErr(null);
     try {
-      const r = await put<{ read_new: string[] }>("/insights/read", { repo, key: readKey, names: list, read: on });
-      setRead(r.read_new);
+      setRead(save ? await save(list, on) : (await put<{ read_new: string[] }>("/insights/read", { repo, key: readKey, names: list, read: on })).read_new);
       onRead();
     } catch (e) { setErr((e as ApiError).message); }
   };
@@ -847,7 +848,7 @@ function NewThings({ repo, readKey, text, read: initial, onRead }: { repo: strin
 }
 
 /** How many new things (new features, terms, concepts …) a summary or report marks and are not read yet; nothing when none. */
-function NewCount({ n, unread, testId = "insights-new-count" }: { n?: number; unread?: number; testId?: string }) {
+export function NewCount({ n, unread, testId = "insights-new-count" }: { n?: number; unread?: number; testId?: string }) {
   const left = unread ?? n;
   if (!left) return null;
   return <span className="chip new-count" title={`${left} unread of ${n ?? left} new thing${n === 1 ? "" : "s"} (features, terms, concepts …) marked in it`} data-testid={testId}>🆕 {left}</span>;
