@@ -2048,3 +2048,14 @@ button.ev-summary:focus-visible, .ev-step-btn:focus-visible, button.ev-map-part:
   .ev-window { inset: 0; transform: none; width: auto; border-radius: 0; }
   .ev-backdrop { display: block; position: fixed; inset: 0; z-index: 59; background: rgba(0, 0, 0, 0.35); }
 }
+
+/* uploads from the browser's machine: progress, then the result */
+.upload-host { position: fixed; bottom: 16px; right: 16px; z-index: 90; display: flex; align-items: center; gap: 10px; max-width: min(640px, 90vw);
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2); padding: 8px 12px; font-size: 13px; }
+.upload-host.failed { border-color: var(--warn); }
+.upload-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-bar { flex: none; width: 120px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.upload-bar > span { display: block; height: 100%; background: var(--primary); }
+.drop-target { outline: 2px dashed var(--primary); outline-offset: -2px; background: var(--accent); }
+.upload-menu { min-width: 150px; left: auto; right: 0; }
+.upload-menu .ws-menu-item { width: 100%; border: none; background: none; padding: 5px 10px; cursor: pointer; text-align: left; font: inherit; color: inherit; }

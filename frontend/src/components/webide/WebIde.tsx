@@ -1,3 +1,5 @@
+import { UploadButton, dropUpload } from "../UploadButton";
+import { UploadTarget } from "../../upload";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import TabCloseMenu, { useTabMenu } from "../TabCloseMenu";
 import monaco from "./monaco";
@@ -1105,6 +1107,9 @@ function Explorer({ devId, roots, git, activeUri, uriOf, refreshKey, picked, onP
       onError((e as ApiError).message);
     }
   };
+  const uploadTarget = (dir: string): UploadTarget => ({ target: "dev", devId, dir, label: dir || (roots.wt?.name ?? "the worktree") });
+  const afterUpload = (dir: string) => () => { setOpen((o) => new Set(o).add(key("wt", dir))); void load("wt", dir); };
+  const drop = (dir: string) => dropUpload(() => uploadTarget(dir), afterUpload(dir), onError);
   const rename = async (path: string) => {
     const to = window.prompt("Rename / move to (path in the worktree):", path);
     if (!to?.trim() || to.trim() === path) return;
@@ -1148,7 +1153,8 @@ function Explorer({ devId, roots, git, activeUri, uriOf, refreshKey, picked, onP
               if (!it.dir && (e.ctrlKey || e.metaKey)) return pick(root, rel);
               if (it.dir) toggle(root, rel);
               else onOpen(root, rel);
-            }} title={`${rel}${it.dir ? "" : "\nCtrl/⌘-click: select for the agent"}`} data-testid="webide-tree-item" data-path={rel} data-root={root} data-picked={isPicked(root, rel) ? "1" : "0"}>
+            }} title={`${rel}${it.dir ? "" : "\nCtrl/⌘-click: select for the agent"}`} data-testid="webide-tree-item" data-path={rel} data-root={root} data-picked={isPicked(root, rel) ? "1" : "0"}
+            {...(root === "wt" ? drop(it.dir ? rel : path) : {})}>
             <span className="webide-twisty">{it.dir ? (isOpen ? "▾" : "▸") : ""}</span>
             <NamedFileIcon name={it.name} dir={it.dir} link={it.link} open={isOpen} />
             <span className="webide-name">{it.name}</span>
@@ -1162,6 +1168,7 @@ function Explorer({ devId, roots, git, activeUri, uriOf, refreshKey, picked, onP
               <span className="webide-row-actions">
                 {it.dir && <button className="icon-btn small" title="Discuss this folder with the agent" onClick={(e) => { e.stopPropagation(); onDiscussFolder(root, rel); }} data-testid="webide-discuss-folder">💬</button>}
                 {it.dir && <button className="icon-btn small" title="New file" onClick={(e) => { e.stopPropagation(); void create(rel, "file"); }}>+</button>}
+                {it.dir && <UploadButton target={() => uploadTarget(rel)} after={afterUpload(rel)} onError={onError} testId="webide-upload" />}
                 {onDiff && <button className="icon-btn small" title={`View the changes (diff) of this ${it.dir ? "folder" : "file"}`} onClick={(e) => { e.stopPropagation(); onDiff(rel); }} data-testid="webide-diff">±</button>}
                 <button className="icon-btn small" title="Rename / move" onClick={(e) => { e.stopPropagation(); void rename(rel); }}>✎</button>
                 <button className="icon-btn small" title="Delete" onClick={(e) => { e.stopPropagation(); void remove(rel, it.dir); }}>🗑</button>
@@ -1180,6 +1187,7 @@ function Explorer({ devId, roots, git, activeUri, uriOf, refreshKey, picked, onP
         <span className="spacer" />
         <button className="icon-btn small" title="New file" onClick={() => void create("", "file")} data-testid="webide-new-file">+</button>
         <button className="icon-btn small" title="New folder" onClick={() => void create("", "dir")}>⊞</button>
+        <UploadButton target={() => uploadTarget("")} after={afterUpload("")} onError={onError} testId="webide-upload-root" />
         <button className="icon-btn small" title="Refresh" onClick={refreshAll}>↻</button>
         {onDiff && <button className="icon-btn small" title="View all changes (diff)" onClick={() => onDiff(null)} data-testid="webide-diff-all">±</button>}
       </div>
@@ -1192,7 +1200,7 @@ function Explorer({ devId, roots, git, activeUri, uriOf, refreshKey, picked, onP
       )}
       {Object.entries(roots).map(([name, r]) => (
         <div key={name}>
-          <div className="webide-row root tree" onClick={() => toggle(name, "")} title={r.path}>
+          <div className="webide-row root tree" onClick={() => toggle(name, "")} title={r.path} {...(name === "wt" ? drop("") : {})}>
             <span className="webide-twisty">{open.has(key(name, "")) ? "▾" : "▸"}</span>
             <b>{name === "wt" ? r.name.toUpperCase() : r.name.toUpperCase()}</b>
             {r.readonly && <span className="muted small"> read-only</span>}

@@ -7,6 +7,8 @@ import { ChatIcon } from "./Icons";
 import { FileIcon, KIND_LABEL, formatSize } from "./FileIcon";
 import { NewFileIcon, NewFolderIcon, PlusIcon, SearchIcon } from "./Icons";
 import FolderSearch, { SearchMode, SearchScope } from "./FolderSearch";
+import { UploadButton, dropUpload } from "./UploadButton";
+import { UploadTarget, showUploadError } from "../upload";
 
 interface DirState {
   items: FileItem[];
@@ -408,10 +410,22 @@ export default function FileTree({
         {newError && <div className="tree-new-error" style={{ paddingLeft: depth * 14 + 8 }} role="alert" data-testid="tree-new-error">{newError}</div>}
       </div>
     ) : null;
+  // uploads from this computer into a folder (↥, or files dropped on it)
+  const uploadTarget = (ws: string, dir: string): UploadTarget => {
+    const name = workspaces.find((w) => w.id === ws)?.name ?? "";
+    return { target: "wiki", dir, workspace: ws, label: dir ? `${name}/${dir}` : name };
+  };
+  const afterUpload = (ws: string, dir: string) => () => {
+    setExpanded((s) => (s.has(key(ws, dir)) ? s : new Set(s).add(key(ws, dir))));
+    void refreshFolder(ws, dir);
+  };
+  const drop = (ws: string, dir: string) => dropUpload(() => uploadTarget(ws, dir), afterUpload(ws, dir), (m) => showUploadError(uploadTarget(ws, dir).label, m));
   const newButtons = (ws: string, dir: string, testSuffix: string | undefined) => (
     <>
       <button className="tree-action new-entry" onClick={() => startCreate(ws, dir, "file")} title="New file" aria-label="New file" data-testid={testSuffix !== undefined ? `tree-new-file${testSuffix}` : undefined}><NewFileIcon /></button>
       <button className="tree-action new-entry" onClick={() => startCreate(ws, dir, "dir")} title="New folder" aria-label="New folder" data-testid={testSuffix !== undefined ? `tree-new-dir${testSuffix}` : undefined}><NewFolderIcon /></button>
+      <UploadButton className="tree-action new-entry" target={() => uploadTarget(ws, dir)} after={afterUpload(ws, dir)} onError={(m) => showUploadError(uploadTarget(ws, dir).label, m)}
+        testId={testSuffix !== undefined ? `tree-upload${testSuffix}` : undefined} />
     </>
   );
 
@@ -481,7 +495,8 @@ export default function FileTree({
         const isOpen = expanded.has(key(ws.id, it.path));
         return (
           <div key={it.path}>
-            <div className={`tree-row dir ${it.escapes ? "escapes" : ""}`} style={{ paddingLeft: depth * 14 + 8 }} title={tip} data-ws={ws.id} data-path={it.path} onClick={(e) => onRowClick(e, () => toggle(ws.id, it.path))}>
+            <div className={`tree-row dir ${it.escapes ? "escapes" : ""}`} style={{ paddingLeft: depth * 14 + 8 }} title={tip} data-ws={ws.id} data-path={it.path} onClick={(e) => onRowClick(e, () => toggle(ws.id, it.path))}
+              {...drop(ws.id, it.path)}>
               <button className="tree-main" onClick={() => toggle(ws.id, it.path)}>
                 <span className="chev">{isOpen ? "⌄" : "›"}</span>
                 <FileIcon item={it} open={isOpen} />
@@ -509,7 +524,8 @@ export default function FileTree({
       const openable = it.openable === true;
       const selected = activeWorkspace === ws.id && selectedPath === it.path;
       return (
-        <div key={it.path} className={`tree-row file ${selected ? "selected" : ""} ${openable ? "" : "inert"} ${it.kind}`} style={{ paddingLeft: depth * 14 + 22 }} title={tip} data-testid={tid(it.path)} data-kind={it.kind} data-ws={ws.id} onClick={(e) => openable && onRowClick(e, () => onOpen(ws.id, it.path))}>
+        <div key={it.path} className={`tree-row file ${selected ? "selected" : ""} ${openable ? "" : "inert"} ${it.kind}`} style={{ paddingLeft: depth * 14 + 22 }} title={tip} data-testid={tid(it.path)} data-kind={it.kind} data-ws={ws.id} onClick={(e) => openable && onRowClick(e, () => onOpen(ws.id, it.path))}
+          {...drop(ws.id, parentOf(it.path))}>
           <button className="tree-main" onClick={() => (openable ? onOpen(ws.id, it.path) : undefined)} disabled={!openable} aria-disabled={!openable}>
             <FileIcon item={it} />
             <span className="name">{it.name}</span>
@@ -548,7 +564,7 @@ export default function FileTree({
           const open = expanded.has(key(ws.id, ""));
           const active = ws.id === activeWorkspace;
           return (
-            <div key={ws.id} className={`tree-root-group ${active ? "active" : ""}`} data-testid="tree-root" data-ws={ws.id}>
+            <div key={ws.id} className={`tree-root-group ${active ? "active" : ""}`} data-testid="tree-root" data-ws={ws.id} {...(ws.available ? drop(ws.id, "") : {})}>
               <div className={`tree-root ${ws.available ? "" : "unavailable"}`} onClick={(e) => ws.available && onRowClick(e, () => toggle(ws.id, ""))} title={`${ws.root}${ws.git?.branch ? `\nbranch: ${ws.git.branch}` : ""}${ws.configured ? "\n(defined in config.toml)" : ""}`}>
                 <button className="tree-main" onClick={() => ws.available && toggle(ws.id, "")} disabled={!ws.available}>
                   <span className="chev">{open ? "⌄" : "›"}</span>

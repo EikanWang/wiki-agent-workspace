@@ -1,3 +1,5 @@
+import { UploadButton, dropUpload } from "./UploadButton";
+import { UploadTarget } from "../upload";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, get, post, put } from "../api";
 import { NamedFileIcon } from "./FileIcon";
@@ -88,6 +90,9 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
       setErr((e as ApiError).message);
     }
   };
+  const uploadTarget = (dir: string): UploadTarget => ({ target: "local", dir, label: dir });
+  const afterUpload = (dir: string) => () => { setOpen((o) => new Set(o).add(dir)); void load(dir); };
+  const drop = (dir: string) => dropUpload(() => uploadTarget(dir), afterUpload(dir), setErr);
   const rename = async (it: Item) => {
     const to = window.prompt(splitLocal(it.path).machine ? "Rename / move to (machine:/absolute/path, on the same machine):" : "Rename / move to (absolute path):", it.path);
     if (!to?.trim() || to.trim() === it.path) return;
@@ -117,13 +122,14 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
     return items.map((it) => (
       <div key={it.path}>
         <div className={`local-row ${it.path === activePath ? "selected" : ""}`} style={{ paddingLeft: depth * 12 + 6 }} title={it.path}
-          onClick={() => (it.dir ? toggle(it.path) : onOpen(it.path))} data-testid="local-item" data-path={it.path}>
+          onClick={() => (it.dir ? toggle(it.path) : onOpen(it.path))} data-testid="local-item" data-path={it.path} {...drop(it.dir ? it.path : parentOf(it.path))}>
           <span className="local-twisty">{it.dir ? (open.has(it.path) ? "▾" : "▸") : ""}</span>
           <NamedFileIcon name={it.name} dir={it.dir} link={it.link} open={it.dir && open.has(it.path)} />
           <span className="local-name">{it.name}</span>
           <span className="local-actions">
             {!splitLocal(it.path).machine && <button className="icon-btn small" title={`Chat with the agent about this ${it.dir ? "folder" : "file"}`} onClick={(e) => { e.stopPropagation(); onChat(it.path, it.dir ? "folder" : "file"); }} data-testid="local-chat-item">💬</button>}
             {it.dir && <button className="icon-btn small" title="New file" onClick={(e) => { e.stopPropagation(); void create(it.path, "file"); }}>+</button>}
+            {it.dir && <UploadButton target={() => uploadTarget(it.path)} after={afterUpload(it.path)} onError={setErr} testId="local-upload" />}
             <button className="icon-btn small" title="Rename / move" onClick={(e) => { e.stopPropagation(); void rename(it); }}>✎</button>
             <button className="icon-btn small" title="Delete" onClick={(e) => { e.stopPropagation(); void remove(it); }} data-testid="local-delete">🗑</button>
           </span>
@@ -162,7 +168,7 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
         )}
         {roots?.map((r) => (
           <div key={r.path}>
-            <div className="local-row root" onClick={() => toggle(r.path)} title={r.error ? `${r.path}\n${r.error}` : r.path} data-testid="local-root" data-path={r.path}>
+            <div className="local-row root" onClick={() => toggle(r.path)} title={r.error ? `${r.path}\n${r.error}` : r.path} data-testid="local-root" data-path={r.path} {...(r.exists ? drop(r.path) : {})}>
               <span className="local-twisty">{open.has(r.path) ? "▾" : "▸"}</span>
               <b className="local-name">{r.name}</b>
               {r.machine && <span className="chip local-machine" title={`on the machine ${r.machine} (over ssh)`} data-testid="local-root-machine">{r.machine}</span>}
@@ -171,6 +177,7 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
                 {r.exists && !r.machine && <button className="icon-btn small" title="Chat with the agent about this folder" onClick={(e) => { e.stopPropagation(); onChat(r.path, "folder"); }} data-testid="local-chat-root">💬</button>}
                 <button className="icon-btn small" title="New file" onClick={(e) => { e.stopPropagation(); void create(r.path, "file"); }} data-testid="local-new-file">+</button>
                 <button className="icon-btn small" title="New folder" onClick={(e) => { e.stopPropagation(); void create(r.path, "dir"); }}>⊞</button>
+                {r.exists && <UploadButton target={() => uploadTarget(r.path)} after={afterUpload(r.path)} onError={setErr} testId="local-upload-root" />}
                 <button className="icon-btn small" title="Close this folder (nothing is deleted)" onClick={(e) => { e.stopPropagation(); void saveRoots((roots ?? []).filter((x) => x.path !== r.path).map((x) => x.path)); }} data-testid="local-close-root">✕</button>
               </span>
             </div>

@@ -1,3 +1,4 @@
+import UploadHost from "./components/UploadHost";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AgentSession,
@@ -1477,6 +1478,7 @@ export default function App() {
       </nav>
 
       <ConfirmHost />
+      <UploadHost />
       <ImageLightbox />
       <MermaidBlocks />
       {showAddFolder && (

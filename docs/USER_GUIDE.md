@@ -151,6 +151,22 @@ in the tree (Enter creates, Esc cancels). A path such as `notes/2026/today.md` c
 Markdown or text file opens in the editor (a Markdown file starts with a heading from its name). Existing names,
 locked folders and paths through links that leave the folder are refused, with the reason under the name box.
 
+### Uploading from your computer
+
+Files on the computer you browse from can be uploaded into a folder of the wiki tree, of **Local files** (also a
+folder on a machine) and of a **PR Development** worktree (its explorer):
+
+* **↥** on a folder (hover it; in PR Development also at the top of the explorer) → **Upload files…** (several at
+  once) or **Upload folder…** (everything in it, sub-folders kept).
+* Or drag files and folders from your desktop onto a folder or a root folder (dropped on a file's row, they go into
+  its folder).
+* If names already exist there, you're asked once for the batch: **Skip them**, **Keep both** (the upload gets
+  " (1)" in its name) or **Replace**.
+* A bar at the bottom right shows which file of how many and its progress (**Cancel** stops it, the file being sent included); then what was uploaded, skipped or failed and why. Nothing half-written is left: each file is written
+  next to its target and moved into place.
+* Limits: 4 GiB per file to this server, 512 MiB to a machine (sent over ssh). Names with `..`, `.git` (and `.waw…`
+  in the wiki) are refused, as are locked wiki folders.
+
 ## Local files
 
 **Local files** (the folder icon of the activity bar) browses and edits any folder or file on the server, like a file

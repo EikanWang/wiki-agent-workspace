@@ -1510,7 +1510,7 @@ test("file tree: ↻ on a folder refreshes just that folder (and what is open in
     const root = page.getByTestId("tree-root").first();
     const row = (name: string) => root.locator(".tree-row.dir", { has: page.locator(".name", { hasText: new RegExp(`^${name}$`) }) }).first();
     const expand = async (name: string) => {
-      if ((await row(name).locator(".chev").textContent()) === "›") await row(name).locator("button.tree-main").click();
+      if ((await row(name).locator(".chev").textContent()) === "›") await row(name).locator("button.tree-main .chev").click(); // (the chevron: the hover buttons lie over the row's end)
     };
     await expand("solo");
     await expand("a");
@@ -1538,11 +1538,11 @@ test("file tree: ↻ on a folder refreshes just that folder (and what is open in
     for (const p of ["", "solo", "solo/a", "solo/a/inner", "solo/b"]) expect(files).toContain(p);
 
     // a collapsed folder is not followed by change events; expanding it fetches it again
-    await row("b").locator("button.tree-main").click(); // collapse
+    await row("b").locator("button.tree-main .chev").click(); // collapse
     await expect(page.getByTestId("tree-file-solo/b/y.md")).toHaveCount(0);
     fs.writeFileSync(path.join(base, "b", "added-while-collapsed.md"), "# z\n");
     await page.waitForTimeout(1500);
-    await row("b").locator("button.tree-main").click(); // expand
+    await row("b").locator("button.tree-main .chev").click(); // expand
     await expect(page.getByTestId("tree-file-solo/b/added-while-collapsed.md")).toBeVisible({ timeout: 5000 });
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
@@ -3445,6 +3445,13 @@ test("PR Development: view the code of the main branch, Alt+← / Alt+→ betwee
   await page.getByTestId("dev-settings").click();
   await expect(page.getByTestId("dev-set-include_paths")).toHaveValue("third_party/fmt/include\n/opt/sdk/include");
   await page.locator('[data-testid="dev-settings-dialog"] .modal-head button').click();
+  // upload from this computer into the worktree (↥ at the top of the explorer)
+  await page.getByTestId("webide-upload-root").click();
+  const [devChooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("webide-upload-root-files").click()]);
+  await devChooser.setFiles([{ name: "uploaded_asset.txt", mimeType: "text/plain", buffer: Buffer.from("asset\n") }]);
+  await expect(page.getByTestId("upload-result")).toContainText("1 uploaded", { timeout: 15000 });
+  await expect(page.locator('[data-testid="webide-tree-item"][data-path="uploaded_asset.txt"]')).toBeVisible();
+  await page.getByTestId("upload-dismiss").click();
   // back / forward between files
   await page.locator('[data-testid="webide-tree-item"][data-path="lib.py"]').click();
   await expect(page.locator('[data-testid="webide-tab"][data-path="lib.py"]')).toHaveAttribute("aria-selected", "true");
@@ -4310,6 +4317,16 @@ test("Local files: open a folder and a file, edit and save like a file manager; 
   await readme.click({ button: "right" });
   await page.getByTestId("local-tab-menu-close-all").click();
   await expect(page.getByTestId("local-tab")).toHaveCount(0);
+  // upload from this computer into the opened folder (↥ → Upload files…)
+  const upRoot = page.locator(`[data-testid="local-root"][data-path="${dir}"]`);
+  await upRoot.hover();
+  await upRoot.getByTestId("local-upload-root").click();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("local-upload-root-files").click()]);
+  await chooser.setFiles([{ name: "uploaded.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 1, 2, 255]) }]);
+  await expect(page.getByTestId("upload-result")).toContainText("1 uploaded", { timeout: 15000 });
+  await expect(page.locator(`[data-testid="local-item"][data-path="${dir}/uploaded.bin"]`)).toBeVisible();
+  expect([...fs.readFileSync(path.join(dir, "uploaded.bin"))]).toEqual([0, 1, 2, 255]);
+  await page.getByTestId("upload-dismiss").click();
   await page.locator(`[data-testid="local-root"][data-path="${dir}"]`).hover();
   await page.locator(`[data-testid="local-root"][data-path="${dir}"]`).getByTestId("local-close-root").click();
   await expect(page.locator(`[data-testid="local-root"][data-path="${dir}"]`)).toHaveCount(0);
@@ -4317,6 +4334,71 @@ test("Local files: open a folder and a file, edit and save like a file manager; 
   await expect(page.getByTestId("view-document")).toBeVisible();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("upload from this computer into the wiki tree: files, a folder, names that exist (skip / keep both / replace), drop", async ({ page }) => {
+  await login(page);
+  const docs = path.join(workspaceDir(), "docs");
+  const cleanup = () => {
+    for (const f of ["up-a.md", "up-a (1).md", "up-b.txt", "dropped.txt"]) fs.rmSync(path.join(docs, f), { force: true });
+    fs.rmSync(path.join(docs, "upfolder"), { recursive: true, force: true });
+  };
+  cleanup();
+  try {
+    const row = page.locator('.tree-row.dir[data-path="docs"]');
+    await expect(row).toBeVisible({ timeout: 15000 });
+    const pick = async (files: { name: string; mimeType: string; buffer: Buffer }[], folder = false) => {
+      await row.hover();
+      await row.getByTestId("tree-upload-docs").click();
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId(folder ? "tree-upload-docs-folder" : "tree-upload-docs-files").click()]);
+      await chooser.setFiles(files);
+    };
+    const md = (name: string, text: string) => ({ name, mimeType: "text/markdown", buffer: Buffer.from(text) });
+    // several files
+    await pick([md("up-a.md", "# Up A\n"), { name: "up-b.txt", mimeType: "text/plain", buffer: Buffer.from("b") }]);
+    await expect(page.getByTestId("upload-result")).toContainText("2 uploaded", { timeout: 15000 });
+    await expect(page.getByTestId("tree-file-docs/up-a.md")).toBeVisible();
+    expect(fs.readFileSync(path.join(docs, "up-a.md"), "utf-8")).toBe("# Up A\n");
+    await page.getByTestId("upload-dismiss").click();
+    // a name that exists: asked once — skip, keep both, replace
+    await pick([md("up-a.md", "# second\n")]);
+    await page.getByTestId("confirm-skip").click();
+    await expect(page.getByTestId("upload-result")).toContainText("0 uploaded · 1 skipped");
+    expect(fs.readFileSync(path.join(docs, "up-a.md"), "utf-8")).toBe("# Up A\n");
+    await pick([md("up-a.md", "# second\n")]);
+    await page.getByTestId("confirm-keep").click();
+    await expect(page.getByTestId("tree-file-docs/up-a (1).md")).toBeVisible({ timeout: 15000 });
+    expect(fs.readFileSync(path.join(docs, "up-a (1).md"), "utf-8")).toBe("# second\n");
+    await pick([md("up-a.md", "# third\n")]);
+    await page.getByTestId("confirm-replace").click();
+    await expect.poll(() => fs.readFileSync(path.join(docs, "up-a.md"), "utf-8"), { timeout: 15000 }).toBe("# third\n");
+    // a whole folder (its sub-folders kept)
+    const src = path.join(path.dirname(workspaceDir()), "upload-src", "upfolder");
+    fs.mkdirSync(path.join(src, "inner"), { recursive: true });
+    fs.writeFileSync(path.join(src, "one.md"), "# One\n");
+    fs.writeFileSync(path.join(src, "inner", "two.md"), "# Two\n");
+    await row.hover();
+    await row.getByTestId("tree-upload-docs").click();
+    const [dirChooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("tree-upload-docs-folder").click()]);
+    await dirChooser.setFiles(src);
+    await expect(page.getByTestId("upload-result")).toContainText("2 uploaded", { timeout: 15000 });
+    expect(fs.readFileSync(path.join(docs, "upfolder", "inner", "two.md"), "utf-8")).toBe("# Two\n");
+    // files dropped from the desktop onto a folder
+    const dt = await page.evaluateHandle(() => {
+      const d = new DataTransfer();
+      d.items.add(new File(["dropped"], "dropped.txt", { type: "text/plain" }));
+      return d;
+    });
+    await row.dispatchEvent("dragover", { dataTransfer: dt });
+    await expect(row).toHaveClass(/drop-target/);
+    await row.dispatchEvent("drop", { dataTransfer: dt });
+    await expect.poll(() => fs.existsSync(path.join(docs, "dropped.txt")), { timeout: 15000 }).toBe(true);
+    await expect(page.getByTestId("tree-file-docs/dropped.txt")).toBeVisible();
+    await expect(row).not.toHaveClass(/drop-target/);
+  } finally {
+    cleanup();
+  }
+});
+
 test("Local files: open a folder on a machine (over ssh), browse, edit and save its files", async ({ page }) => {
   await login(page);
   const dir = path.join(path.dirname(workspaceDir()), "localremote");
