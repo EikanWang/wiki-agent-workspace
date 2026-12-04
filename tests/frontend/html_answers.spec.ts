@@ -12,6 +12,11 @@ const PAGE = `<!doctype html>
 <section data-panel="a" id="pa">Panel A</section><section data-panel="b" id="pb">Panel B</section>
 <p><a id="file" href="/nowhere/guide.md#Lowering">the guide</a> <a id="web" href="https://example.com/docs?x=1">the docs</a></p>
 <button id="pick" onclick="waw.prompt('Go with option A')">Use A</button>
+<div class="player" id="player" data-manual>
+  <svg viewBox="0 0 300 40"><rect id="s1" data-step="1" x="5" y="5" width="80" height="30"/><rect id="s2" data-step="2" x="110" y="5" width="80" height="30"/>
+  <circle id="tok" data-step="3" data-show="now" cx="250" cy="20" r="8"/></svg>
+  <p class="caption" data-step="1" id="c1">The request arrives.</p><p class="caption" data-step="2" id="c2">The cache answers.</p><p class="caption" data-step="3" id="c3">Done.</p>
+</div>
 <pre id="probe">…</pre>
 <script>
   var out = { cookie: "?", storage: "?", fetch: "?", parent: "?", popup: "?" };
@@ -66,8 +71,10 @@ test("HTML mode: the switch is remembered and sent; the page of an answer runs i
   await page.getByTestId("ask-document-input").fill(QUESTION);
   await page.getByTestId("ask-document-send").click();
   expect((await sent).headers()["x-answer-format"]).toBe("html");
-  const answer = page.getByTestId("message-agent").last();
-  await expect(answer).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+  const last = page.getByTestId("message-agent").last();
+  await expect(last).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+  // (this answer, also once more answers follow it)
+  const answer = page.locator(`[data-message-id="${await last.getAttribute("data-message-id")}"]`);
 
   // the summary is text, the page is a card with its title; the block itself is not shown as code
   await expect(answer.locator(".markdown-body").first()).toContainText("Option A is the cheaper one.");
@@ -101,6 +108,52 @@ test("HTML mode: the switch is remembered and sent; the page of an answer runs i
   expect((await resolve).postDataJSON().targets).toEqual(["/nowhere/guide.md#Lowering"]);
   await expect(frame.locator("#tldr")).toBeVisible();
 
+  // the step player: controls added, parts shown from their step, captions at theirs, a "step" event
+  const player = frame.locator("#player");
+  await expect(player.locator(".player-bar button")).toHaveCount(4);
+  await expect(player).toHaveAttribute("data-at", "1");
+  await expect(frame.locator("#c1")).toBeVisible();
+  await expect(frame.locator("#c2")).toBeHidden();
+  expect(await frame.locator("#s2").evaluate((el) => getComputedStyle(el).opacity)).toBe("0.13");
+  await player.getByRole("button", { name: "Step forward" }).click();
+  await expect(player).toHaveAttribute("data-at", "2");
+  await expect(frame.locator("#c2")).toBeVisible();
+  await expect(frame.locator("#c1")).toBeHidden();
+  await expect.poll(() => frame.locator("#s2").evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+  await expect(frame.locator("#s1")).toHaveClass(/\bon\b/);
+  await expect(frame.locator("#s2")).toHaveClass(/\bnow\b/);
+  await player.locator("input[type=range]").fill("3");
+  await expect(player.locator(".player-at")).toHaveText("3 / 3");
+  await expect.poll(() => frame.locator("#tok").evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+  await player.getByRole("button", { name: "First step" }).click();
+  await expect.poll(() => frame.locator("#tok").evaluate((el) => getComputedStyle(el).opacity)).toBe("0");
+
+  // select a part of the page → "Ask about this", as for a part of a text answer: a question with the part quoted
+  await frame.locator("#c1").evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+    el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  const ask = page.getByTestId("thread-sel-ask");
+  await expect(ask).toBeVisible();
+  const fb = (await frameEl.boundingBox())!;
+  const ab = (await ask.boundingBox())!;
+  expect(ab.y).toBeGreaterThan(fb.y);
+  expect(ab.y).toBeLessThan(fb.y + fb.height + 10);
+  await page.getByTestId("thread-sel-ask-open").click();
+  await expect(page.getByTestId("thread-sel-ask-quote")).toHaveText("The request arrives.");
+  await page.getByTestId("thread-sel-ask-input").fill("Why does it arrive first?");
+  await page.getByTestId("thread-sel-ask-send").click();
+  const asked = page.getByTestId("message-user").last();
+  await expect(asked).toContainText("The request arrives.");
+  await expect(asked).toContainText("Why does it arrive first?");
+  await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+  // the selection is gone: the box goes too
+  await frame.locator("#c1").evaluate((el) => { getSelection()!.removeAllRanges(); el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+  await expect(ask).toHaveCount(0);
+
   // a web link: the page cannot open it; the app shows where it goes, and the user opens it
   await frame.locator("#web").click();
   const link = card.getByTestId("html-answer-link").locator("a");
@@ -125,6 +178,20 @@ test("HTML mode: the switch is remembered and sent; the page of an answer runs i
   await expect(full.frameLocator("iframe").locator("#tldr")).toBeVisible();
   const box = await full.locator(".html-answer-full").boundingBox();
   expect(box!.width).toBeGreaterThan(900);
+  // a selection in the expanded page: the box is over the page, not under it
+  await full.frameLocator("iframe").locator("#tldr").evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+    el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  const overAsk = page.getByTestId("thread-sel-ask-open");
+  await expect(overAsk).toBeVisible();
+  const ob = (await overAsk.boundingBox())!;
+  expect(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest(".sel-ask"), [ob.x + ob.width / 2, ob.y + ob.height / 2])).toBe(true);
+  await full.frameLocator("iframe").locator("#tldr").evaluate((el) => { getSelection()!.removeAllRanges(); el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+  await expect(overAsk).toHaveCount(0);
   await full.getByTestId("html-answer-full-close").click();
   await expect(full).toHaveCount(0);
 

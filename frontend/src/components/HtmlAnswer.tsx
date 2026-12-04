@@ -3,14 +3,15 @@ import { createPortal } from "react-dom";
 import { setAnswerFormat, useAnswerFormat } from "../answerFormat";
 import MarkdownView from "./MarkdownView";
 import { isRefHref, useRefOpen } from "./Refs";
+import { PAGE_SELECT, PageSelection } from "./SelectionAsk";
 
 /**
  * HTML answers. In HTML mode (the MD | HTML switch of the composers) the agent gives an answer that has a shape as
  * one self-contained page in a closing ```waw-html block (backend html_answers.py). The page is shown here in a
  * frame the server serves with an origin of its own: it can run its scripts, but it has no access to the app, its
- * cookies or the network, and cannot open windows or downloads. It talks to the app with four messages: its height,
- * a link to a file to open, a web link (shown with its URL: the user opens it), and a text for the user's reply box
- * (waw.prompt).
+ * cookies or the network, and cannot open windows or downloads. It talks to the app with five messages: its height,
+ * a link to a file to open, a web link (shown with its URL: the user opens it), a text for the user's reply box
+ * (waw.prompt), and the text the user selected in it (for "Ask about this", SelectionAsk.tsx).
  */
 
 export type AnswerPart = { kind: "text"; text: string } | { kind: "page"; index: number; html: string } | { kind: "open"; text: string };
@@ -128,9 +129,20 @@ function PageCard({ src, html }: { src: string; html: string }) {
     const onMessage = (e: MessageEvent) => {
       // only this card's frames are listened to (their origin is opaque: the window is what identifies them)
       const fromInline = !!e.source && e.source === inline.current?.contentWindow;
-      const d = e.data as { waw?: unknown; height?: unknown; text?: unknown; href?: unknown } | null;
+      const d = e.data as { waw?: unknown; height?: unknown; text?: unknown; href?: unknown; left?: unknown; right?: unknown; bottom?: unknown } | null;
       if (!(fromInline || (!!e.source && e.source === full.current?.contentWindow)) || !d || typeof d !== "object") return;
-      if (d.waw === "height" && typeof d.height === "number" && Number.isFinite(d.height)) {
+      if (d.waw === "select") {
+        // where the selection is in the page → in the window (clamped to the frame: the page says where, not the app)
+        const box = (fromInline ? inline.current : full.current)?.getBoundingClientRect();
+        const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+        const quote = typeof d.text === "string" ? d.text.trim().slice(0, 20000) : "";
+        const detail: PageSelection | null = quote && box ? {
+          quote, over: !fromInline,
+          x: Math.min(box.right, Math.max(box.left, box.left + (num(d.left) + num(d.right)) / 2)),
+          y: Math.min(box.bottom, Math.max(box.top, box.top + num(d.bottom))) + 6,
+        } : null;
+        card.current?.dispatchEvent(new CustomEvent(PAGE_SELECT, { bubbles: true, detail }));
+      } else if (d.waw === "height" && typeof d.height === "number" && Number.isFinite(d.height)) {
         if (fromInline) setHeight(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.ceil(d.height))));
       } else if (d.waw === "prompt" && typeof d.text === "string" && d.text.trim()) {
         const text = d.text.slice(0, 20000);

@@ -977,6 +977,14 @@ paragraph would.
 - The answer starts with a few sentences (the conclusion), then the page is shown in the conversation under
   its title. While the agent is still writing it you see *Writing the page…*; the page appears when the answer is
   complete.
+- The agent is asked to show rather than tell, using the richest form the content supports: **interactive**
+  first (controls that drive a diagram or a chart, a small simulation), then **animated** (anything that happens in
+  an order: a request through the system, an algorithm's steps, before → after), then a **static picture** (an
+  SVG diagram or chart), and text only for what has no visual form. Animations come with a player: play / pause,
+  step back and forward, a step slider. A player starts by itself once it is on screen, unless your system asks
+  for reduced motion.
+- **Select a part of the page** to ask about it: **Ask about this** appears, as for a text answer, and the
+  question goes into the discussion (or, in a chat, the side questions) with the part quoted.
 - The page can be interactive: tabs, folding sections, sliders, things to pick. Buttons in it can **prepare your
   reply** (for example *Use option B*): the text is put in your reply box, and nothing is sent until you press
   Send, so you can change it first.

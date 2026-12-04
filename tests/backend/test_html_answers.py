@@ -39,6 +39,12 @@ def test_page_as_context_for_later_turns():
     assert len(h.page_text("<html><body>" + "word " * 5000 + "</body></html>")) <= h.PAGE_TEXT_CHARS + 2
 
 
+def test_instructions_ask_for_the_richest_form():
+    i = h.INSTRUCTIONS
+    assert i.index("1. Interactive") < i.index("2. Animated") < i.index("3. A static picture") < i.index("4. Text")
+    assert 'class="player"' in i and "data-step" in i and "invent no numbers" in i
+
+
 def test_format_of_a_turn():
     assert h.effective(None) == "markdown" and h.effective("markdown") == "markdown" and h.effective("html") == "html"
     assert h.effective("html", structured=True) == "markdown"
@@ -120,6 +126,7 @@ async def test_page_is_served_for_a_sandboxed_frame(api: Api):
     assert r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["content-disposition"] == "inline"
     assert "<h1>Pick one</h1>" in r.text and "window.waw=" in r.text and ".tldr" in r.text
+    assert ".player-bar" in r.text and 'waw:"select"' in r.text  # the step player; selections are reported to the app
     # shown in a frame only (as a tab of its own the page could navigate itself anywhere)
     assert (await api.get(f"/api/v1/threads/{tid}/messages/{mid}/pages/0", headers={"sec-fetch-dest": "iframe"})).status_code == 200
     r = await api.get(f"/api/v1/threads/{tid}/messages/{mid}/pages/0", headers={"sec-fetch-dest": "document"})

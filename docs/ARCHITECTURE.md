@@ -382,7 +382,9 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   `frame-src` over it), and the app offers Expand (an overlay) instead of "open in a new tab". The frame talks to
   the app with `postMessage` only, accepted from the card's own frame windows: `height` (clamped), `open` (a file
   link, passed to the same resolver as a Markdown link), `link` (a web link: the app shows its URL, the user opens
-  it) and `prompt` (a text put in the reply box; the user sends it, never the page). `srcdoc` / blob URLs are not
+  it), `prompt` (a text put in the reply box; the user sends it, never the page) and `select` (the text the user
+  selected and its box; the card re-sends it as the DOM event `waw-page-select`, which `SelectionAsk` turns into
+  "Ask about this" like a selection in a Markdown answer). `srcdoc` / blob URLs are not
   used: they inherit the app's CSP, which forbids inline scripts. A downloaded page is an ordinary file outside
   this boundary (it carries the loading rules as a `<meta>` CSP). Pinned by `tests/backend/test_html_answers.py`
   and `tests/frontend/html_answers.spec.ts`.

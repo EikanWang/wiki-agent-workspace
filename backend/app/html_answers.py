@@ -43,10 +43,16 @@ INSTRUCTIONS = """Instructions: the form of this answer is an HTML page. The use
 The page:
 - A <title> of a few words: the app shows it as the name of the page.
 - One self-contained file. Inline <style> and <script> only. Nothing is loaded from the network (scripts, styles, fonts, images and requests are blocked, and so are window.open and downloads): draw diagrams and charts as inline SVG, and embed a picture only as a data: URL.
-- Give the content the form that is fastest to understand, instead of restyled prose: cards side by side to compare options, a table for data, an SVG diagram for structure, flow or architecture, a timeline for a sequence, tabs or <details> for layers of detail, an annotated diff or short snippets for code, sliders or toggles where a value is worth trying.
+- Show, do not tell. For each thing you explain, use the richest form it really supports, in this order:
+  1. Interactive: the user acts and sees the effect. Controls that drive a diagram or a chart (a slider for a parameter, a toggle between designs, a click on a part to show its detail), a small simulation, a step-through they control.
+  2. Animated: anything that happens over time or in an order (a request going through the system, data through a pipeline, a state machine changing state, an algorithm's steps, before → after). Prefer the step player below (the user can pause and step) to a loop; CSS animations, SVG <animate> / <animateMotion>, requestAnimationFrame and <canvas> work too.
+  3. A static picture: an SVG diagram for structure or architecture, an SVG chart for numbers, a timeline, an annotated diff.
+  4. Text, only for what has no visual form, and as labels and captions of the pictures. Cards side by side to compare options, a table for exact values, tabs or <details> for layers of detail.
+  Each picture, motion or control must carry information: it shows what the text would otherwise have to say. Motion for decoration, and an animation of something that has no order, are noise. A picture must be true to what you know: invent no numbers, steps or parts to fill it; what is assumed is marked as such.
 - The main point first, in a box the reader gets in ten seconds; the detail below it. A report on work you did goes in this order: what changed, why, what is risky or not verified, what the user must check.
 - Mark what is uncertain or not verified where it is said.
-- The app adds a base stylesheet before yours (system font, readable width, tables, code, light and dark colours), so write only the styles you need and use its colours: var(--bg) var(--fg) var(--muted) var(--line) var(--card) var(--accent) var(--ok) var(--warn) var(--bad). It has the classes .tldr .grid .card .badge (with .ok .warn .bad) .kpi .muted, and tabs: <nav class="tabs"><button data-tab="a">A</button>…</nav> with <section data-panel="a">…</section>. The page is shown in light or dark: never set a background without its text colour.
+- The app adds a base stylesheet before yours (system font, readable width, tables, code, light and dark colours), so write only the styles you need and use its colours: var(--bg) var(--fg) var(--muted) var(--line) var(--card) var(--accent) var(--ok) var(--warn) var(--bad). It has the classes .tldr .grid .card .badge (with .ok .warn .bad) .kpi .muted, and tabs: <nav class="tabs"><button data-tab="a">A</button>…</nav> with <section data-panel="a">…</section>.
+- The step player: <div class="player"> … </div> around a diagram whose elements (SVG or HTML) have data-step="1", "2", …: the app adds play / pause / back / forward controls and a step slider; an element is dimmed before its step and shown from it on (with data-show="now": only at its step, e.g. a token that moves along, or a caption <p class="caption" data-step="2">, which is shown at its step only). The current step is .now (it gets an accent outline), and the player sends a "step" event (event.detail.step, .steps) for your own script to move things. Options: data-interval="1500" (ms per step), data-loop, data-manual (no autoplay; it plays by itself once it is on screen otherwise, unless the user prefers reduced motion). The page is shown in light or dark: never set a background without its text colour.
 - Links are <a href>. A link to a file, a section, a page or lines has the same target as in Markdown answers (the absolute path plus the fragment) and opens that place in the app; a web link is shown to the user by the app, to open in a new tab.
 - When the user has something to decide or tune (pick an option, order items, set values), add the controls and a button that calls waw.prompt(text): the app puts that text into the user's reply box, so their choice comes back to you as their next message. Write the text as the user's complete instruction to you.
 - The page is shown in the conversation, in a column that can be as narrow as 400 px, and the user can expand it to the whole window: the layout must work at both widths (.grid wraps by itself; a wide table goes in a box with overflow-x:auto, and so does a diagram, with a min-width that keeps its text readable).
@@ -149,11 +155,20 @@ svg{max-width:100%;height:auto}svg text{fill:currentColor}
 .tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:1em 0 .8em}
 .tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 12px;color:var(--muted)}
 .tabs button.active{color:var(--fg);border-bottom-color:var(--accent)}
+.player [data-step]{transition:opacity .35s ease,outline-color .35s ease}
+.player [data-step]:not(.on){opacity:.13}.player [data-step][data-show=now]:not(.now){opacity:0}
+.player .caption[data-step]:not(.now){display:none}.player .caption{margin:.5em 0;min-height:1.6em}
+.player :not(svg *).now:not(.caption){outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.player svg .now:not([data-show=now]){filter:drop-shadow(0 0 3px var(--accent))}
+.player-bar{display:flex;align-items:center;gap:6px;margin:.6em 0 0}.player-bar button{padding:2px 10px;min-width:2.4em}
+.player-bar input{flex:1;accent-color:var(--accent)}.player-at{color:var(--muted);font-size:.85em;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 """
 
 # waw.prompt(text): hand a text to the app (it goes into the user's reply box; a page saved as a file copies it);
 # links are handed to the app (a file is opened there, a web link is shown for the user to open); the page's height, so the app can size the frame;
-# tabs ([data-tab] buttons in a .tabs bar show the [data-panel] of the same name)
+# tabs ([data-tab] buttons in a .tabs bar show the [data-panel] of the same name); the step player (.player with
+# [data-step] parts: controls, autoplay once on screen); what the user selects (the app offers "Ask about this")
 BASE_JS = """
 (function(){
 var framed=parent!==window;
@@ -171,8 +186,37 @@ names=all.map(function(x){return x.getAttribute("data-tab")}),on=b.getAttribute(
 all.forEach(function(x){x.classList.toggle("active",x===b)});
 [].forEach.call(document.querySelectorAll("[data-panel]"),function(p){var n=p.getAttribute("data-panel");if(names.indexOf(n)>=0)p.hidden=n!==on})}
 document.addEventListener("click",function(e){var b=e.target&&e.target.closest?e.target.closest("[data-tab]"):null;if(b)tab(b)});
+var said="";
+function sel(){var s=getSelection(),t=s&&!s.isCollapsed&&s.rangeCount?String(s).trim():"";
+if(!t){if(said){said="";post({waw:"select",text:""})}return}
+var r=s.getRangeAt(0).getBoundingClientRect();said=t;post({waw:"select",text:t.slice(0,20000),left:r.left,right:r.right,top:r.top,bottom:r.bottom})}
+["mouseup","keyup","touchend"].forEach(function(n){document.addEventListener(n,function(){setTimeout(sel,10)})});
+function player(p){
+var parts=[].slice.call(p.querySelectorAll("[data-step]")),n=0;
+parts.forEach(function(x){n=Math.max(n,parseInt(x.getAttribute("data-step"),10)||0)});if(!n||p.querySelector(".player-bar"))return;
+var at=1,timer=null,ms=Math.max(200,parseInt(p.getAttribute("data-interval"),10)||1500),loop=p.hasAttribute("data-loop");
+var bar=document.createElement("div");bar.className="player-bar";
+bar.innerHTML='<button type="button" data-a="first" title="First step" aria-label="First step">\u23EE</button><button type="button" data-a="prev" title="Step back" aria-label="Step back">\u25C0</button>'
++'<button type="button" data-a="play" title="Play" aria-label="Play">\u25B6</button><button type="button" data-a="next" title="Step forward" aria-label="Step forward">\u25B6\u2759</button>'
++'<input type="range" min="1" max="'+n+'" value="1" aria-label="Step"><span class="player-at"></span>';
+p.appendChild(bar);
+var range=bar.querySelector("input"),play=bar.querySelector('[data-a="play"]'),lab=bar.querySelector(".player-at");
+function go(k){at=Math.max(1,Math.min(n,k));p.setAttribute("data-at",at);
+parts.forEach(function(x){var s=parseInt(x.getAttribute("data-step"),10)||0;x.classList.toggle("on",s<=at);x.classList.toggle("now",s===at)});
+range.value=at;lab.textContent=at+" / "+n;try{p.dispatchEvent(new CustomEvent("step",{detail:{step:at,steps:n}}))}catch(e){}}
+function stop(){if(timer){clearInterval(timer);timer=null}play.textContent="\u25B6";play.title="Play";play.setAttribute("aria-label","Play")}
+function start(){stop();if(at>=n)go(1);play.textContent="\u23F8";play.title="Pause";play.setAttribute("aria-label","Pause");
+timer=setInterval(function(){if(at<n)go(at+1);else if(loop)go(1);else stop()},ms)}
+bar.addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;var a=b.getAttribute("data-a");
+if(a==="play"){if(timer)stop();else start()}else{stop();go(a==="first"?1:a==="prev"?at-1:at+1)}});
+range.addEventListener("input",function(){stop();go(+range.value)});
+p.waw={go:go,play:start,pause:stop};go(1);
+var calm=window.matchMedia&&matchMedia("(prefers-reduced-motion: reduce)").matches;
+if(calm||p.hasAttribute("data-manual"))return;
+if(window.IntersectionObserver){var io=new IntersectionObserver(function(es){if(es[0].isIntersecting){io.disconnect();start()}});io.observe(p)}else start()}
 document.addEventListener("DOMContentLoaded",function(){
 [].forEach.call(document.querySelectorAll(".tabs"),function(bar){var b=bar.querySelector("[data-tab].active")||bar.querySelector("[data-tab]");if(b)tab(b)});
+[].forEach.call(document.querySelectorAll(".player"),player);
 size();if(window.ResizeObserver)new ResizeObserver(size).observe(document.documentElement)});
 addEventListener("load",size);
 })();

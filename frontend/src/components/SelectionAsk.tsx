@@ -10,6 +10,20 @@ export interface PickedPart {
   threadId: string | null;
 }
 
+/**
+ * A selection inside a page of an HTML answer (HtmlAnswer.tsx). The page is a frame of its own origin, so the app does
+ * not see it: the page reports it, and the card of the page sends this event (from inside its message) with the
+ * selected text and where it is in the window; `detail` is null when the selection is gone.
+ */
+export const PAGE_SELECT = "waw-page-select";
+export interface PageSelection {
+  quote: string;
+  x: number;
+  y: number;
+  /** in the page shown over the whole window (Expand): the box goes over it */
+  over: boolean;
+}
+
 /** As the user's message: the selected part quoted, then the question. */
 export function quotedQuestion(quote: string, question: string): string {
   return `${quote.split("\n").map((l) => `> ${l}`).join("\n")}\n\n${question}`;
@@ -37,7 +51,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   /** more inside the open box, above its buttons (e.g. reference folders) */
   extra?: React.ReactNode;
 }) {
-  const [pick, setPick] = useState<(PickedPart & { x: number; y: number }) | null>(null);
+  const [pick, setPick] = useState<(PickedPart & { x: number; y: number; over?: boolean }) | null>(null);
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,15 +74,25 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
       setPick({ quote: quote.slice(0, 20000), messageId: msg.dataset.messageId ?? null, threadId: msg.closest<HTMLElement>("[data-thread-id]")?.dataset.threadId ?? null,
         x: r.left + r.width / 2, y: r.bottom + 6 });
     }, 10);
+    const onPage = (e: Event) => {
+      if (openRef.current) return;
+      const d = (e as CustomEvent<PageSelection | null>).detail;
+      const msg = (e.target as Element | null)?.closest?.<HTMLElement>(within);
+      if (!d || !d.quote || !msg || !el.contains(msg)) return setPick(null);
+      setPick({ quote: d.quote.slice(0, 20000), messageId: msg.dataset.messageId ?? null, threadId: msg.closest<HTMLElement>("[data-thread-id]")?.dataset.threadId ?? null,
+        x: d.x, y: d.y, over: d.over });
+    };
     const onScroll = () => { if (!openRef.current) setPick(null); };
     const onDown = (e: MouseEvent) => {
       if (!openRef.current && !(e.target as Element | null)?.closest?.(".sel-ask")) setPick(null);
     };
     el.addEventListener("mouseup", onUp);
+    el.addEventListener(PAGE_SELECT, onPage);
     el.addEventListener("scroll", onScroll, true);
     document.addEventListener("mousedown", onDown);
     return () => {
       el.removeEventListener("mouseup", onUp);
+      el.removeEventListener(PAGE_SELECT, onPage);
       el.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("mousedown", onDown);
     };
@@ -100,7 +124,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   const left = Math.max(8, Math.min(pick.x - w / 2, window.innerWidth - w - 8));
   const top = Math.max(8, Math.min(pick.y, window.innerHeight - (open ? (pics.pictures.length ? 300 : extra ? 330 : 230) : 40)));
   return (
-    <div className={`sel-ask ${open ? "open" : ""}`} style={{ left, top, width: open ? w : undefined }} onMouseDown={(e) => !open && e.preventDefault()} data-testid={testId}>
+    <div className={`sel-ask ${open ? "open" : ""} ${pick.over ? "over-page" : ""}`} style={{ left, top, width: open ? w : undefined }} onMouseDown={(e) => !open && e.preventDefault()} data-testid={testId}>
       {!open ? (
         <button className="btn small primary" onClick={() => setOpen(true)} data-testid={`${testId}-open`}>{label}</button>
       ) : (
