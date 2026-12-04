@@ -331,6 +331,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(uploads.router)
     api.include_router(chats.router)
     api.include_router(annotations.router)
+    from . import html_answers
+
+    api.include_router(html_answers.router)
     api.include_router(sessions.router)
     api.include_router(previews.router)
     api.include_router(diffs.router)

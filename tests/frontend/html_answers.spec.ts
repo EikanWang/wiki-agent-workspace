@@ -1,0 +1,138 @@
+/** HTML answers: the MD | HTML switch of the composers, and a page of an answer shown in its sandboxed frame. */
+import { expect, test, Page } from "@playwright/test";
+
+const TOKEN = "test-access-token-0123456789abcdef";
+
+// (the fake agent echoes the question, so the question is the answer: a summary and a page)
+const PAGE = `<!doctype html>
+<html><head><title>Two options</title></head>
+<body>
+<div class="tldr" id="tldr">Option A is cheaper.</div>
+<nav class="tabs"><button data-tab="a">A</button><button data-tab="b">B</button></nav>
+<section data-panel="a" id="pa">Panel A</section><section data-panel="b" id="pb">Panel B</section>
+<p><a id="file" href="/nowhere/guide.md#Lowering">the guide</a> <a id="web" href="https://example.com/docs?x=1">the docs</a></p>
+<button id="pick" onclick="waw.prompt('Go with option A')">Use A</button>
+<pre id="probe">…</pre>
+<script>
+  var out = { cookie: "?", storage: "?", fetch: "?", parent: "?", popup: "?" };
+  try { out.cookie = document.cookie === "" ? "none" : "readable"; } catch (e) { out.cookie = "blocked"; }
+  try { localStorage.getItem("x"); out.storage = "readable"; } catch (e) { out.storage = "blocked"; }
+  try { void parent.document.title; out.parent = "readable"; } catch (e) { out.parent = "blocked"; }
+  try { out.popup = window.open("https://example.com/?leak=1") ? "opened" : "blocked"; } catch (e) { out.popup = "blocked"; }
+  function show() { document.getElementById("probe").textContent = JSON.stringify(out); }
+  fetch("/api/v1/health").then(function () { out.fetch = "allowed"; show(); }, function () { out.fetch = "blocked"; show(); });
+  show();
+</script>
+</body></html>`;
+const QUESTION = "Option A is the cheaper one.\n\n```waw-html\n" + PAGE + "\n```";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByTestId("login-token").fill(TOKEN);
+  await page.getByTestId("login-token").press("Enter");
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+}
+
+async function openGuide(page: Page) {
+  const dir = page.locator(".tree-row.dir", { hasText: "docs" });
+  if ((await page.getByTestId("tree-file-docs/guide.md").count()) === 0) await dir.locator(".chev").click();
+  await page.getByTestId("tree-file-docs/guide.md").click();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+}
+
+test("HTML mode: the switch is remembered and sent; the page of an answer runs in a frame that is not the app", async ({ page }) => {
+  await login(page);
+  await openGuide(page);
+  // the box to ask about the document (Individual mode, no discussion open)
+  if ((await page.getByTestId("mode-individual").getAttribute("aria-selected")) !== "true") await page.getByTestId("mode-individual").click();
+  if ((await page.getByTestId("thread-back").count()) > 0) await page.getByTestId("thread-back").click();
+  await expect(page.getByTestId("ask-document-input")).toBeVisible();
+  const sw = page.getByTestId("ask-document").getByTestId("answer-format");
+  await expect(sw).toHaveAttribute("data-format", "markdown");
+
+  // Markdown mode: the request carries no format
+  let sent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
+  await page.getByTestId("ask-document-input").fill("A plain question");
+  await page.getByTestId("ask-document-send").click();
+  expect((await sent).headers()["x-answer-format"]).toBeUndefined();
+  await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+  await expect(page.getByTestId("html-answer")).toHaveCount(0);
+  await page.getByTestId("new-doc-question").click();
+
+  // HTML mode
+  await page.getByTestId("ask-document").getByTestId("answer-format-html").click();
+  await expect(sw).toHaveAttribute("data-format", "html");
+  sent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
+  await page.getByTestId("ask-document-input").fill(QUESTION);
+  await page.getByTestId("ask-document-send").click();
+  expect((await sent).headers()["x-answer-format"]).toBe("html");
+  const answer = page.getByTestId("message-agent").last();
+  await expect(answer).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+
+  // the summary is text, the page is a card with its title; the block itself is not shown as code
+  await expect(answer.locator(".markdown-body").first()).toContainText("Option A is the cheaper one.");
+  const card = answer.getByTestId("html-answer");
+  await expect(card.locator(".html-answer-title")).toHaveText("Two options");
+  await expect(answer.locator("pre code")).toHaveCount(0);
+  const frameEl = card.getByTestId("html-answer-frame");
+  expect(await frameEl.getAttribute("sandbox")).not.toContain("allow-same-origin");
+  const frame = card.frameLocator('[data-testid="html-answer-frame"]');
+  await expect(frame.locator("#tldr")).toHaveText("Option A is cheaper.");
+
+  // the page's scripts ran, in an origin of its own: no cookie, no storage, no API, no access to the app
+  await expect(frame.locator("#probe")).toHaveText(JSON.stringify({ cookie: "blocked", storage: "blocked", fetch: "blocked", parent: "blocked", popup: "blocked" }));
+  // the app's base stylesheet and helpers: tabs work, the frame is as tall as the page
+  await expect(frame.locator("#pa")).toBeVisible();
+  await expect(frame.locator("#pb")).toBeHidden();
+  await frame.locator('[data-tab="b"]').click();
+  await expect(frame.locator("#pb")).toBeVisible();
+  await expect(frame.locator("#pa")).toBeHidden();
+  const inner = await frame.locator("html").evaluate((el) => (el as HTMLElement).offsetHeight);
+  await expect.poll(async () => Math.abs(((await frameEl.boundingBox())?.height ?? 0) - inner)).toBeLessThan(3);
+
+  // waw.prompt: the page's choice goes into the reply box, for the user to send
+  await frame.locator("#pick").click();
+  await expect(page.getByTestId("reply-input")).toHaveValue("Go with option A");
+  await expect(card.getByTestId("html-answer-note")).toContainText("reply box");
+
+  // a link to a file is opened by the app (the same lookup as a link of a Markdown answer); the frame stays where it is
+  const resolve = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/refs/resolve"));
+  await frame.locator("#file").click();
+  expect((await resolve).postDataJSON().targets).toEqual(["/nowhere/guide.md#Lowering"]);
+  await expect(frame.locator("#tldr")).toBeVisible();
+
+  // a web link: the page cannot open it; the app shows where it goes, and the user opens it
+  await frame.locator("#web").click();
+  const link = card.getByTestId("html-answer-link").locator("a");
+  await expect(link).toHaveAttribute("href", "https://example.com/docs?x=1");
+  await expect(link).toHaveAttribute("target", "_blank");
+  expect(page.context().pages()).toHaveLength(1);
+  await card.getByTestId("html-answer-link").getByRole("button").click();
+  await expect(card.getByTestId("html-answer-link")).toHaveCount(0);
+  // the page's address in a tab of its own is refused (there it could navigate itself anywhere)
+  const direct = await page.context().newPage();
+  expect((await direct.goto((await frameEl.getAttribute("src"))!))!.status()).toBe(403);
+  await direct.close();
+
+  // source, download, expand
+  await card.getByTestId("html-answer-source-toggle").click();
+  await expect(card.getByTestId("html-answer-source")).toContainText('<div class="tldr" id="tldr">');
+  await card.getByTestId("html-answer-source-toggle").click();
+  const [download] = await Promise.all([page.waitForEvent("download"), card.getByTestId("html-answer-download").click()]);
+  expect(download.suggestedFilename()).toBe("Two-options.html");
+  await card.getByTestId("html-answer-expand").click();
+  const full = page.getByTestId("html-answer-full");
+  await expect(full.frameLocator("iframe").locator("#tldr")).toBeVisible();
+  const box = await full.locator(".html-answer-full").boundingBox();
+  expect(box!.width).toBeGreaterThan(900);
+  await full.getByTestId("html-answer-full-close").click();
+  await expect(full).toHaveCount(0);
+
+  // the mode is one setting, remembered: the reply composer shows it, also after a reload
+  await expect(page.getByTestId("reply-send").locator("xpath=..").getByTestId("answer-format")).toHaveAttribute("data-format", "html");
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("answer-format").first()).toHaveAttribute("data-format", "html");
+  await page.getByTestId("answer-format-markdown").first().click();
+  await expect(page.getByTestId("answer-format").first()).toHaveAttribute("data-format", "markdown");
+});

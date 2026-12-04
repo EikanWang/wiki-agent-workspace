@@ -95,6 +95,15 @@ backend/app/
                    and the track record per severity (from min_cases on) into the agent review's prompt
                    (<<<REVIEW_LEARNING>>>); the run records the lessons it used. Teach: a lesson from one comment, active at once
                    (WAW-REVIEW-TEACH words it). Settings in kv review_learning, last run in review_learning_state
+  html_answers.py  HTML answers, the mode next to Markdown (the MD | HTML switch; header X-Answer-Format: html on
+                   writes → AppContext.answer_format; body field answer_format on thread / message / retry
+                   overrides it): with_format adds INSTRUCTIONS to the prompt of a turn (a short Markdown summary,
+                   then one closing ```waw-html block with a complete self-contained page; short answers stay
+                   text); turns whose answer the app parses (pr_review, chat actions, dev handoff) stay Markdown.
+                   trim_prior gives later turns the page's text, not its markup. GET
+                   /threads/{id}/messages/{id}/pages/{n} serves the page composed with BASE_CSS / BASE_JS under
+                   its own CSP (sandbox allow-scripts allow-forms, default-src 'none'), to frames only: see
+                   Security boundaries
   refs.py          links in agent answers: citation_rules (the prompt part of document discussions and chats asking
                    for absolute path + #heading / #page=N / #L10-L20 links) and POST /refs/resolve (target → the
                    open folder's document, else a server file for Local files, else files of that name: the user picks)
@@ -234,7 +243,9 @@ backend/migrations/   Alembic env + versions 0001 … 0009 (one per schema chang
 vscode-extension/waw-dev/  the editor's integration extension (plain JS, no build step): Agent commands, quick fix,
                    inline completion provider, status bar; talks to /dev/ext/<id>/… with its token
 frontend/src/
-  api.ts           fetch wrapper (CSRF + X-Workspace headers, error shape), types, SSE subscriptions
+  api.ts           fetch wrapper (CSRF + X-Workspace headers, X-Answer-Format in HTML mode, error shape), types,
+                   SSE subscriptions
+  answerFormat.ts  the answer format (markdown | html): one setting in localStorage `waw.answerFormat`
   markdown.ts      markdown-it + DOMPurify, GitHub slugs, link rewriting (#frag, page.md#frag, images → /raw)
   textmodel.ts     DOM text model, selection → anchor, offsets ↔ DOM Range, client-side resolution
   App.tsx          state container: auth, active folder, document, threads, sessions, terminals, jobs, prefs, Recent
@@ -245,7 +256,8 @@ frontend/src/
                    quick open, status bar — around a trimmed Monaco build (monaco.ts), lsp.ts: LSP client → Monaco
                    providers; lazy-loaded), PreviewDialog, DiffReview (unified/split, ranges, inline threads,
                    review tray), Editor (in-browser editing), CommitPanel, TerminalPanel (xterm.js), RecentList, Layout (prefs, resizer,
-                   appearance), FileIcon, DiffView, MarkdownView, keys.ts (composer keys)
+                   appearance), FileIcon, DiffView, MarkdownView, keys.ts (composer keys), HtmlAnswer
+                   (AgentAnswer: an answer as Markdown + its pages in sandboxed frames; AnswerFormatSwitch)
 tests/backend/     pytest: real Git + tmux, fake providers (tests/fakes/fake-opencode, fake-codex)
 tests/frontend/    Playwright specs + start_server.py (spawns a backend with a temp workspace and fake agents)
 scripts/           setup.sh, start.sh, test.sh
@@ -321,6 +333,9 @@ folders are remembered in `localStorage`; ones that vanished are forgotten when 
    message content/status is updated at the end (`_finish`).
 4. The browser subscribes to `GET /jobs/{id}/events?after=N`; stored events are replayed, then live ones are
    streamed; a reconnect resumes from the last `seq`.
+   In HTML mode the answer ends with a ```` ```waw-html ```` block. It is stored as written; `HtmlAnswer.tsx`
+   (`AgentAnswer`, used by `MessageView`) shows the text before it as Markdown, "Writing the page…" while it
+   streams, and, once the message is completed, the page in a sandboxed frame on the page route.
 5. If the agent edited the file, the watcher records a new `document_versions` row, publishes `file_changed`, and
    the UI shows the banner / diff; anchors are re-resolved on the next `GET /documents/{id}/threads`.
 
@@ -354,6 +369,23 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
 - Rendering: DOMPurify profile forbids scripts/styles/forms/svg/math/event handlers; links limited to
   http(s)/mailto/relative; images served through `/raw` with sniffing disabled.
 - Processes: argument arrays only; prompts via argv (OpenCode) or stdin (Codex), never a shell string.
+- HTML answers: a page an agent wrote is untrusted (the agent may have read hostile text) and never enters the
+  app's DOM. It is served by its own route with `Content-Security-Policy: sandbox allow-scripts allow-forms;
+  default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; …; form-action
+  'none'; frame-ancestors 'self'` and shown in an `<iframe sandbox>` with the same list. Without
+  `allow-same-origin` the page has an opaque origin: no cookie, no storage, no access to the app's window, no API.
+  The rule is that the page can make no request to a URL it chooses, since that would be a way to send out what
+  it holds: `default-src 'none'` covers what it loads (images, fonts, scripts, fetch) and `form-action` its forms;
+  no `allow-popups` / `allow-downloads` / `allow-top-navigation` covers windows, downloads and the app's own
+  window; the app's `frame-src 'self'` covers the frame navigating itself. For that last reason the route answers
+  403 `PAGE_NOT_FRAMED` when `Sec-Fetch-Dest` says the request is not for a frame (a tab of its own has no
+  `frame-src` over it), and the app offers Expand (an overlay) instead of "open in a new tab". The frame talks to
+  the app with `postMessage` only, accepted from the card's own frame windows: `height` (clamped), `open` (a file
+  link, passed to the same resolver as a Markdown link), `link` (a web link: the app shows its URL, the user opens
+  it) and `prompt` (a text put in the reply box; the user sends it, never the page). `srcdoc` / blob URLs are not
+  used: they inherit the app's CSP, which forbids inline scripts. A downloaded page is an ordinary file outside
+  this boundary (it carries the loading rules as a `<meta>` CSP). Pinned by `tests/backend/test_html_answers.py`
+  and `tests/frontend/html_answers.spec.ts`.
 
 ## Development workflow
 

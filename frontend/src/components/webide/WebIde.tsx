@@ -18,6 +18,7 @@ import { Splitter, usePane } from "../Split";
 import { FilesIcon, ProblemsIcon, SearchIcon } from "../Icons";
 import { NamedFileIcon } from "../FileIcon";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "../Pictures";
+import { AnswerFormatSwitch } from "../HtmlAnswer";
 
 /**
  * The web editor of a development workspace — a VS Code-like workbench in the page: activity bar (Explorer,
@@ -1395,7 +1396,7 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
         <span className="spacer" />
         <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || busy} onClick={() => void send()} data-testid="webide-discuss-send">{busy ? "Sending…" : "Send"}</button>
       </div>
-      <div className="row nowrap"><ModelChoice value={modelChoice} onChange={setModelChoice} session={session ?? null} /></div>
+      <div className="row nowrap"><ModelChoice value={modelChoice} onChange={setModelChoice} session={session ?? null} /><AnswerFormatSwitch /></div>
       {err && <div className="error-text small">{err}</div>}
       <div className="muted small">Enter sends · Shift+Enter new line · the answer appears in the agent panel</div>
     </div>

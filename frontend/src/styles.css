@@ -2059,3 +2059,22 @@ button.ev-summary:focus-visible, .ev-step-btn:focus-visible, button.ev-map-part:
 .drop-target { outline: 2px dashed var(--primary); outline-offset: -2px; background: var(--accent); }
 .upload-menu { min-width: 150px; left: auto; right: 0; }
 .upload-menu .ws-menu-item { width: 100%; border: none; background: none; padding: 5px 10px; cursor: pointer; text-align: left; font: inherit; color: inherit; }
+
+/* HTML answers (HtmlAnswer.tsx): the MD | HTML switch of the composers, and a page of an answer in its frame */
+.answer-format { flex: none; align-self: center; }
+.sel-row .answer-format { margin-top: 6px; }
+.html-answer { margin: 8px 0 4px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg); }
+.html-answer.writing, .html-answer.broken { padding: 6px 10px; background: var(--card); }
+.html-answer-head { display: flex; align-items: center; gap: 10px; padding: 4px 10px; background: var(--card); border-bottom: 1px solid var(--border); font-size: 12px; }
+.html-answer-head a.link-btn { text-decoration: none; }
+.html-answer-head .link-btn, .html-answer-head .icon-btn { flex: none; }
+.html-answer-head .spacer { flex: 1 0 0; }
+.html-answer-title { flex: 0 1 auto; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.html-answer-note { color: var(--new); }
+.html-answer-link { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
+.html-answer-link a { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.html-answer-link .muted, .html-answer-link .icon-btn { flex: none; }
+.html-answer-frame { display: block; width: 100%; border: 0; max-height: 78vh; background: var(--bg); }
+.html-answer-source { margin: 0; padding: 8px 10px; max-height: 60vh; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.html-answer-full { width: min(1400px, 100%); height: 100%; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.html-answer-full .html-answer-frame { flex: 1; min-height: 0; max-height: none; }

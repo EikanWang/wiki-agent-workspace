@@ -5,6 +5,7 @@ import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { AgentSession, ApiError, JobEvent, Message, Thread, get, subscribeJob, getWorkspace } from "../api";
 import DiffView from "./DiffView";
 import MarkdownView from "./MarkdownView";
+import { AgentAnswer, AnswerFormatSwitch, proseOf } from "./HtmlAnswer";
 import { RefsMenu } from "./Refs";
 import { usePersistentState } from "../persist";
 
@@ -388,6 +389,7 @@ export default function DiscussionPanel({
               </option>
             )} />
           </select>
+          <AnswerFormatSwitch />
           <button className="btn primary" onClick={() => void send()} disabled={busy || (!text.trim() && !pics.pictures.length)} data-testid="reply-send">Send</button>
         </div>
         {error && <div className="error-text" role="alert">{error}</div>}
@@ -435,7 +437,8 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
   const status = live ? live.status : m.status;
   // once the turn is stored, its text wins: the app may add notes after the stream ends (e.g. "Handoff recorded")
   const stored = m.status === "completed" && (m.content ?? "").length >= (live?.text.length ?? 0);
-  const content = hideReviewBlock(stripAnsi(live && live.text && !stored ? live.text : m.content));
+  const streamed = !!(live && live.text && !stored);
+  const content = hideReviewBlock(stripAnsi(streamed ? live!.text : m.content));
   const isAgent = m.role === "agent";
   const failed = status === "failed" || status === "cancelled" || status === "interrupted";
   return (
@@ -446,9 +449,10 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
         {session && <span className="muted small">{session.provider} #{session.short_id ?? statusLabel(session.status)}</span>}
         {isAgent && status !== "completed" && <span className={`chip status ${status}`}>{jobStatusLabel(status)}</span>}
       </div>
-      {content && (isAgent ? <MarkdownView text={content} className="msg-body" /> : <UserText text={content} />)}
+      {content && (isAgent ? <AgentAnswer text={content} threadId={m.thread_id} messageId={m.id} ready={m.status === "completed" && !streamed} className="msg-body" />
+        : <UserText text={content} />)}
       <MessageImages threadId={m.thread_id} names={m.images} />
-      {isAgent && content && status === "completed" && <RefsMenu text={content} />}
+      {isAgent && content && status === "completed" && <RefsMenu text={proseOf(content)} />}
       {isAgent && live && live.activity.length > 0 && status !== "completed" && (
         <ul className="activity">
           {live.activity.slice(-6).map((a, i) => (
@@ -662,6 +666,7 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
               <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)} {s.status !== "ready" ? `(${s.status})` : ""}</option>
             )} />
           </select>
+          <AnswerFormatSwitch />
           <button className="btn primary" onClick={() => void send()} disabled={busy || (!text.trim() && !pics.pictures.length) || !target} data-testid="flat-reply-send">Send</button>
         </div>
         {error && <div className="error-text" role="alert">{error}</div>}
@@ -734,6 +739,7 @@ function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask" }: { onAsk:
       />
       <div className="ask-document-row">
         <span className="muted small">{format === "image" ? "The image is attached for the agent." : "The agent reads the whole file."} Select text to ask about a passage.</span>
+        <AnswerFormatSwitch />
         <button className="btn small primary" onClick={() => void send()} disabled={busy || (!q.trim() && !pics.pictures.length)} data-testid="ask-document-send">{busy ? "Sending…" : "Ask"}</button>
       </div>
       {error && <div className="error-text small" role="alert">{error}</div>}

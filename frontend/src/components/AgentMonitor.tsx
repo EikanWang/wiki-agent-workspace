@@ -6,10 +6,10 @@ import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures"
 import { MAX_CUSTOM_BYTES, SOUNDS, customSound, customSoundName, playSound, saveCustomSound, saveSound, saveVolume, savedSound, savedVolume } from "../sounds";
 import { confirmAction } from "./Confirm";
 import FolderPicker from "./FolderPicker";
-import MarkdownView from "./MarkdownView";
 import { writeClipboard } from "../clipboard";
 import { utc8 } from "../time";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
+import { AnswerOutline } from "./HtmlAnswer";
 
 export type Provider = "opencode" | "codex" | "claude";
 export interface Watch { provider: Provider; id: string; label?: string; machine?: string }
@@ -663,7 +663,7 @@ function SessionStage({ item, onClose, onUnwatch, onChanged, onRename, onDelete 
           ) : (
             <div key={idx} className={`msg ${m.role === "user" ? "user" : "agent"}`} data-testid="mon-msg" data-role={m.role}>
               <div className="msg-head"><span className="who">{m.role === "user" ? "You" : "Agent"}</span><span className="muted small msg-time" data-testid="msg-time">{m.time ? utc8(m.time) : ""}</span></div>
-              {m.role === "user" ? <div className="msg-body">{m.text}</div> : <MarkdownView text={m.text} className="msg-body" />}
+              {m.role === "user" ? <div className="msg-body">{m.text}</div> : <AnswerOutline text={m.text} className="msg-body" />}
             </div>
           )
         ))}

@@ -152,6 +152,13 @@ Do not parse human-oriented colored terminal output as a stable protocol. Do not
 - A version is SHA-256 of exact file bytes and is recorded even if a file is untracked or modified. Store snapshots or diffs needed to display the version referenced by an annotation and the local app's own edits. Git remains the authority for Git history; the app must not fabricate a commit.
 - When a file is renamed/deleted outside the app, retain the original document and discussions as `missing`; let the user explicitly relink to another file. Never infer identity from same filename alone.
 
+### 9.1 HTML answers (a mode next to Markdown)
+
+- Markdown is the default form of an agent answer. The user can switch to **HTML** (one setting, the MD | HTML switch of every composer): the agent is then asked to give an answer that has a shape (a comparison, a flow, data, a report, a plan) as a short Markdown summary followed by one self-contained HTML page, and to keep short answers as text. The reason: a page with layout, diagrams and interaction is read and acted on faster than a long text, and it gives the user a way to answer by choosing (a button in the page prepares the reply) instead of typing.
+- A page is untrusted content. It is never inserted into the app's DOM and never sanitized into it: it is served by its own route and shown in a sandboxed frame with an opaque origin and a CSP that allows inline script and style only and no network. It cannot open windows, start downloads or navigate: it can make no request to a URL it chooses. The only channel to the app is `postMessage` with four messages (height, open a file link, show a web link for the user to open, put a text in the reply box); the page can never send a message to an agent by itself.
+- The app supplies a base stylesheet (the app's colours for light and dark, cards, tables, badges, tabs) and a small helper script, so pages are short to write and look like the app. Pages use no external resource; diagrams are inline SVG.
+- Turns whose answer the app parses (reviews, summaries into a document, hand-offs) stay Markdown. Earlier pages reach later turns as their text only.
+
 ## 10. Deterministic annotation anchors
 
 Create a deterministic rendered-text model from the sanitized document DOM: concatenate text nodes in document order, insert one newline between adjacent block elements, and normalize CRLF/CR to LF. Text offsets are JavaScript UTF-16 code-unit offsets in this model. Backend validation must convert Python Unicode indices correctly and reject offsets that split a surrogate pair. Build a map from model ranges to DOM text nodes so the browser can reconstruct a DOM Range. Save:

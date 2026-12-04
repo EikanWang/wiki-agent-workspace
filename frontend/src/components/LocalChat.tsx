@@ -11,6 +11,7 @@ import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures"
 import { utc8 } from "../time";
 import SessionPicker from "./SessionPicker";
 import type { LocalQuote } from "./LocalEditor";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 
 export interface LocalChatTarget { path: string; kind: "folder" | "file" }
 interface LocalChatItem { path: string; document_id: string; workspace_id: string; title: string; messages: number; updated_at: string | null }
@@ -181,6 +182,7 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
               {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
             <div className="chat-composer-bar">
               <ModelChoice value={firstModel} onChange={setFirstModel} session={session} />
+              <AnswerFormatSwitch />
               {session ? (
                 <span className="chip" title="This chat continues that agent session (it keeps what was discussed there)" data-testid="local-chat-session-chosen">
                   ↪ {sessionLabel(session)} <button className="chip-btn" onClick={() => setSession(null)} title="Start a new session instead" data-testid="local-chat-session-clear">×</button>

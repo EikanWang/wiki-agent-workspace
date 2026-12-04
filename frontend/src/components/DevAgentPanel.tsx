@@ -8,6 +8,7 @@ import { usePersistentState } from "../persist";
 import { utc8 } from "../time";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 
 export const DEV_KINDS: { id: string; label: string; hint: string; pr?: boolean }[] = [
   { id: "implement", label: "Implement", hint: "Plan from the wiki, edit, add tests, build and test" },
@@ -293,6 +294,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} data-testid="dev-input" />
         <div className="row">
           <ModelChoice value={modelChoice} onChange={setModelChoice} session={lastSession ?? null} />
+          <AnswerFormatSwitch />
           <span className="spacer" />
           <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || running || busy} onClick={() => void send()} data-testid="dev-send">{running ? "Working…" : "Send"}</button>
         </div>

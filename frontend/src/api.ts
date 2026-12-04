@@ -1,5 +1,7 @@
 // API client: same-origin fetch with CSRF header, stable error shape, SSE helpers.
 
+import { answerFormat } from "./answerFormat";
+
 export interface ApiErrorBody {
   error: { code: string; message: string; details: Record<string, unknown> };
 }
@@ -41,6 +43,7 @@ export async function api<T>(method: string, path: string, body?: unknown, opts:
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  if (method === "POST" && answerFormat() === "html") headers["X-Answer-Format"] = "html"; // (answerFormat.ts)
   const ctl = opts.timeoutMs ? new AbortController() : null;
   const timer = ctl ? window.setTimeout(() => ctl.abort(), opts.timeoutMs) : undefined;
   let resp: Response;

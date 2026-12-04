@@ -42,6 +42,8 @@ class AppContext:
     workspaces: "WorkspaceRegistry | None" = None
     extra: dict[str, Any] = field(default_factory=dict)
     identity: str | None = None
+    # the form of answers the user's browser asked for (X-Answer-Format: "html" | "markdown"; html_answers.py)
+    answer_format: str | None = None
 
 
 def get_ctx(request: Request) -> AppContext:
@@ -108,6 +110,8 @@ def require_auth_mutating(request: Request, response: Response, ctx: AppContext 
     _guard_pull_requests(ctx, request)
     from .chats import guard_chat_request
 
-    current = replace(scoped(ctx, request), identity=ctx.auth.identity_for_request(request))
+    asked = (request.headers.get("x-answer-format") or "").strip().lower()
+    current = replace(scoped(ctx, request), identity=ctx.auth.identity_for_request(request),
+                      answer_format=asked if asked in ("markdown", "html") else None)
     guard_chat_request(current, request)
     return current

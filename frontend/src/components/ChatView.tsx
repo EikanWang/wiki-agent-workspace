@@ -10,6 +10,7 @@ import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 
 export const CHAT_PREFIX = ".waw-chat/";
 export const isChatPath = (p: string | null | undefined) => !!p && p.startsWith(CHAT_PREFIX);
@@ -239,6 +240,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, send, setText, () => setText(""))} data-testid="chat-input" autoFocus />
         <div className="chat-composer-bar">
           <ModelChoice value={modelChoice} onChange={setModelChoice} session={chatSession} />
+          <AnswerFormatSwitch />
           <span className="spacer" />
           <button className="btn primary" disabled={busy || running || (!text.trim() && !pics.pictures.length)} onClick={send} data-testid="chat-send">{running ? "Agent is answering…" : "Send"}</button>
         </div>

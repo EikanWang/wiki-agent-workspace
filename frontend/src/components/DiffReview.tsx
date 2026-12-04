@@ -737,7 +737,7 @@ function InlineThread({ comment, decision, onOpen, onChanged, testId = "diff-com
     setBusy(true);
     setErr(null);
     try {
-      await post(`/threads/${comment.thread_id}/messages`, { text, images: pics.urls });
+      await post(`/threads/${comment.thread_id}/messages`, { text, images: pics.urls, answer_format: "markdown" });
       setReply("");
       pics.clear();
       onChanged();

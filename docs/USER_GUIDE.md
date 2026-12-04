@@ -964,6 +964,34 @@ shows its date and time in **UTC+8** (e.g. `2026-11-12 15:03:21 UTC+8`): when yo
   files match, you choose which to open. An answer with several links shows **References (n) ▾**: the list of the
   places it cites, to pick one first. Ctrl/⌘-click keeps the browser's own behaviour.
 
+### HTML answers (the MD | HTML switch)
+
+Next to **Send**, every box where you ask an agent has a small **MD | HTML** switch. It is one setting for the
+whole app, remembered in your browser; **MD** (Markdown) is the default and works as before.
+
+With **HTML** on, an answer that has a shape comes as a page instead of a long text: options to compare side by
+side, a flow or an architecture as a diagram, numbers as a table or a chart, a report on work done, a plan with
+its steps. A short answer stays text: the agent is told to use a page only when it explains better than a
+paragraph would.
+
+- The answer starts with a few sentences (the conclusion), then the page is shown in the conversation under
+  its title. While the agent is still writing it you see *Writing the page…*; the page appears when the answer is
+  complete.
+- The page can be interactive: tabs, folding sections, sliders, things to pick. Buttons in it can **prepare your
+  reply** (for example *Use option B*): the text is put in your reply box, and nothing is sent until you press
+  Send, so you can change it first.
+- Links to files in the page open in the app like the links of a text answer. A web link is not opened by the
+  page: the app shows its address above the page, and you open it from there in a new tab.
+- **Expand** shows the page over the whole window (Esc closes it), **Source** shows its HTML, **Download** saves
+  it as one `.html` file you can open or share.
+- The page follows the light / dark scheme of your system and uses the app's look.
+- The page is closed off from the app: it cannot read your session or your files, call the app, open windows,
+  or load or send anything over the network. It is a document, not a part of the app. (A page you download is an
+  ordinary HTML file: open it as you would any file an agent wrote.)
+- Where the app itself reads the answer (agent PR reviews, *Summarize into a document*, diff comments), answers
+  stay Markdown whatever the switch says. Later questions in the same conversation get the content of earlier
+  pages as text, so you can go on with "make step 3 smaller" in either mode.
+
 ## Agent sessions and models
 
 - **Default agent and model** (account menu → **Default agent and model…**): the agent, model and reasoning level

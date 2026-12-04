@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import anchors as anchoring
+from . import html_answers
 from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict, not_found, DOCUMENT_VERSION_CONFLICT, INVALID_ANCHOR
@@ -530,8 +531,10 @@ class ThreadService:
             prompt = build_prompt(question=body.question, quote=body.quote, document_path=doc.path, sha256=sha, heading=heading,
                                   prior=None, versions=self.docs.list_versions(doc_id), whole_document=body.whole_document, target=target,
                                   extra=self._extra(doc.path), root=str(self.docs.root), links=self._links(doc.path))
+        fmt = html_answers.effective(body.answer_format or self.ctx.answer_format, structured=body.pr_review or bool(dev_extra.get("_handoff")))
+        prompt = html_answers.with_format(prompt, fmt)
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
-                   "attachments": attach, **self._skill_ctx(doc), **dev_extra}
+                   "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                         on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -552,8 +555,9 @@ class ThreadService:
             if t is None:
                 raise not_found("thread not found", "THREAD_NOT_FOUND")
             doc = s.get(Document, t.document_id)
-            prior = [{"role": m.role, "content": m.content} for m in s.query(Message).filter_by(thread_id=thread_id).order_by(Message.created_at).all() if m.status == "completed"]
+            said = [{"role": m.role, "content": m.content} for m in s.query(Message).filter_by(thread_id=thread_id).order_by(Message.created_at).all() if m.status == "completed"]
         assert doc is not None
+        prior = html_answers.trim_prior(said)  # (an HTML answer's page is for the user: the agent gets its summary)
         pasted = decode_pasted(body.images)
         if body.session_id == "new":
             sess = await self._new_default_session_for_thread(doc, t.last_session_id)
@@ -663,6 +667,9 @@ class ThreadService:
             # the agent's own conversation already holds this discussion: send just the new message
             prompt = followup_prompt(shown if is_chat_path(doc.path) or local or trend else body.text, doc.path)
             context["followup"] = True
+        fmt = html_answers.effective(body.answer_format or self.ctx.answer_format, structured=body.chat_action is not None or bool(dev_extra.get("_handoff")))
+        prompt = html_answers.with_format(prompt, fmt, said)
+        context["answer_format"] = fmt
         job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                         on_complete=self._handoff_hook(dev_extra, agent_msg_id))
         with self.ctx.db.write() as s:
@@ -774,8 +781,9 @@ class ThreadService:
 
     def _messages(self, thread_id: str) -> list[dict[str, str]]:
         with self.ctx.db.read() as s:
-            return [{"role": m.role, "content": m.content} for m in s.query(Message).filter_by(thread_id=thread_id).order_by(Message.created_at).all()
-                    if m.status == "completed"]
+            return html_answers.trim_prior([{"role": m.role, "content": m.content}
+                                            for m in s.query(Message).filter_by(thread_id=thread_id).order_by(Message.created_at).all()
+                                            if m.status == "completed"]) or []
 
     def _side_questions(self, doc_id: str, main_id: str) -> list[dict[str, Any]]:
         """The side questions asked about parts of a chat (each: the selected part and its Q&A), oldest first."""
@@ -891,7 +899,7 @@ class ThreadService:
             return s.get(AgentSession, session_id)
 
     # ------------------------------------------------------------------ retry
-    async def retry(self, thread_id: str, message_id: str, session_id: str | None) -> dict[str, Any]:
+    async def retry(self, thread_id: str, message_id: str, session_id: str | None, answer_format: str | None = None) -> dict[str, Any]:
         """Explicit retry: a new job attached to the same discussion for a failed/cancelled/interrupted agent message."""
         with self.ctx.db.read() as s:
             t = s.get(Thread, thread_id)
@@ -907,7 +915,7 @@ class ThreadService:
         user = next((m for m in reversed(msgs[:idx]) if m.role == "user"), None)
         if user is None:
             raise conflict("MESSAGE_NOT_RETRYABLE", "no user question found for this message")
-        return await self.add_message(thread_id, MessageIn(text=user.content, session_id=session_id))
+        return await self.add_message(thread_id, MessageIn(text=user.content, session_id=session_id, answer_format=answer_format))
 
     # ------------------------------------------------------------------ reanchor
     def reanchor(self, thread_id: str, body: "AnchorUpdateIn") -> dict[str, Any]:
@@ -1000,6 +1008,9 @@ class ThreadCreateIn(BaseModel):
     side_message_id: str | None = Field(None, max_length=64)
     # pictures pasted into the composer (data:image/…;base64 URLs): they go with this message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=MAX_PASTED_IMAGES)
+    # the form of the answer: "html" asks for a page shown in the conversation when the answer has a shape
+    # (html_answers); Markdown otherwise
+    answer_format: Literal["markdown", "html"] | None = None
 
 
 class MessageIn(BaseModel):
@@ -1014,6 +1025,9 @@ class MessageIn(BaseModel):
     dev_context: dict[str, Any] | None = None
     # pictures pasted into the composer (data:image/…;base64 URLs): they go with this message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=MAX_PASTED_IMAGES)
+    # the form of the answer: "html" asks for a page shown in the conversation when the answer has a shape
+    # (html_answers); Markdown otherwise
+    answer_format: Literal["markdown", "html"] | None = None
 
 
 class AnchorUpdateIn(BaseModel):
@@ -1029,6 +1043,7 @@ class AnchorUpdateIn(BaseModel):
 class RetryIn(BaseModel):
     message_id: str
     session_id: str | None = None
+    answer_format: Literal["markdown", "html"] | None = None
 
 
 class PermissionDecisionIn(BaseModel):
@@ -1075,7 +1090,7 @@ async def add_message(thread_id: str, body: MessageIn, ctx: AppContext = Depends
 
 @router.post("/threads/{thread_id}/retry", status_code=201)
 async def retry_message(thread_id: str, body: RetryIn, ctx: AppContext = Depends(require_auth_mutating)):
-    return await ThreadService(ctx).retry(thread_id, body.message_id, body.session_id)
+    return await ThreadService(ctx).retry(thread_id, body.message_id, body.session_id, body.answer_format)
 
 
 @router.put("/threads/{thread_id}/anchor")

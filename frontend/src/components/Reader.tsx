@@ -15,6 +15,7 @@ import { PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import FindBar from "./FindBar";
 import { FindEngine, domFindEngine } from "../findText";
 import { FindRequest, parseFindFragment } from "../search";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 
 export interface ReaderProps {
   doc: OpenDocument;
@@ -1044,6 +1045,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
       <div className="sel-row">
         <ModelChoice value={modelChoice} onChange={setModelChoice} provider={defaultProvider}
           session={session === "__default__" ? defaultSess ?? null : session === "new" ? null : sessions.find((x) => x.id === session) ?? null} />
+        <AnswerFormatSwitch />
       </div>
       {error && <div className="error-text" role="alert" data-testid="selection-error">{error}</div>}
       <div className="sel-actions">

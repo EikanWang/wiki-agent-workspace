@@ -9,6 +9,7 @@ import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { utc8 } from "../time";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 
 interface TrendChatItem { path: string; document_id: string; workspace_id: string; title: string; messages: number; updated_at: string | null }
 
@@ -152,6 +153,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
                 {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="trend-chat-first" />
               <div className="chat-composer-bar">
                 <ModelChoice value={firstModel} onChange={setFirstModel} />
+                <AnswerFormatSwitch />
                 <span className="spacer" />
                 <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length)} onClick={() => void startNew()} data-testid="trend-chat-send">{busy ? "Starting…" : "Send"}</button>
               </div>
