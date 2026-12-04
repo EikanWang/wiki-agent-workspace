@@ -1466,6 +1466,8 @@ body.resizing-h iframe { pointer-events: none; }
 .insights-main { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .insights-disc { flex: none; display: flex; flex-direction: column; min-height: 0; max-width: 55%; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .insights-disc > .discussion { flex: 1; min-width: 0; border-left: none; }
+/* the material (digest, items, report…) folded: the discussions take the width it leaves */
+.fold-strip[data-testid="insights-main-unfold"] ~ .insights-disc { flex: 1; width: auto !important; max-width: none; }
 .insights-disc-tab { border: 1px solid var(--border); border-radius: 8px; }
 .insights-main.trend-chat-main { display: flex; flex-direction: column; overflow: hidden; }
 .trend-chat-period { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

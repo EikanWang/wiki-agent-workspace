@@ -4813,9 +4813,11 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   await page.getByTestId("insights-list-splitter-fold").click();
   await expect(page.locator(".insights-list")).toBeVisible();
   await page.locator(".insights-disc .resizer").hover();
+  const hlDiscW = (await page.getByTestId("insights-disc").boundingBox())!.width;
   await page.getByTestId("insights-disc-fold-other").click();
   await expect(page.getByTestId("insights-highlights")).toBeHidden();
   await expect(page.getByTestId("insights-disc")).toBeVisible();
+  await expect.poll(async () => (await page.getByTestId("insights-disc").boundingBox())!.width).toBeGreaterThan(hlDiscW + 100); // it takes the width
   await page.getByTestId("insights-main-unfold").click();
   await page.getByTestId("insights-hl-view-day").click();
   await page.getByTestId("insights-hl-day").first().click();
@@ -6320,6 +6322,21 @@ test("AI Radar: fetch & digest of what is new, topics, items (star / not interes
   const disc = page.getByTestId("insights-disc");
   await expect(disc.getByTestId("message-user").first()).toContainText("Explain this model", { timeout: 15000 });
   await expect(disc.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 30000 });
+  // the items folded (and the list): the discussion takes the width they leave, not its own fixed width
+  const discW0 = (await disc.boundingBox())!.width;
+  const rowW = () => page.evaluate(() => [...document.querySelector(".insights-disc")!.parentElement!.children]
+    .reduce((n, c) => n + (c.classList.contains("insights-disc") ? 0 : c.getBoundingClientRect().width), 0));
+  const areaW = () => page.evaluate(() => document.querySelector(".insights-disc")!.parentElement!.getBoundingClientRect().width);
+  await page.getByTestId("insights-list-splitter").hover();
+  await page.getByTestId("insights-list-splitter-fold").click(); // the list
+  await page.locator(".insights-disc .resizer").hover();
+  await page.getByTestId("insights-disc-fold-other").click(); // the items
+  await expect.poll(async () => (await disc.boundingBox())!.width).toBeGreaterThan(discW0 + 100);
+  expect(Math.abs((await disc.boundingBox())!.width - ((await areaW()) - (await rowW())))).toBeLessThan(24); // (gaps, padding)
+  expect((await disc.boundingBox())!.width).toBeGreaterThan((await areaW()) * 0.9);
+  await page.getByTestId("insights-main-unfold").click();
+  await expect.poll(async () => Math.round((await disc.boundingBox())!.width)).toBe(Math.round(discW0));
+  await page.getByTestId("insights-list-splitter-fold").click(); // the list back
   // the reading list
   await page.getByTestId("radar-nav-starred").click();
   await expect(page.getByTestId("radar-starred").getByTestId("radar-item")).toHaveCount(1);
