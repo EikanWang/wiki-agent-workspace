@@ -1000,6 +1000,14 @@ paragraph would.
   stay Markdown whatever the switch says. Later questions in the same conversation get the content of earlier
   pages as text, so you can go on with "make step 3 smaller" in either mode.
 
+**The instructions are a skill.** What the agent is told about pages is the skill
+`backend/app/agent_skills/html-answers/SKILL.md` in the app's folder, with the page's stylesheet and helper
+script (`base.css`, `base.js`) next to it. Edit it to change how pages are written; the next question in HTML mode
+uses the edit, with no restart. To get such pages outside the app too, copy the folder `html-answers` into a
+skills folder of your agent (for OpenCode `~/.config/opencode/skills/`, or `.opencode/skills/` of a project) and
+ask for an HTML answer: the agent writes the page to an `.html` file and gives you its path (its last section,
+*Outside Wiki Agent Workspace*, says how; the app does not send that section).
+
 ## Agent sessions and models
 
 - **Default agent and model** (account menu → **Default agent and model…**): the agent, model and reasoning level

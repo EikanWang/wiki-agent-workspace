@@ -97,11 +97,13 @@ backend/app/
                    (WAW-REVIEW-TEACH words it). Settings in kv review_learning, last run in review_learning_state
   html_answers.py  HTML answers, the mode next to Markdown (the MD | HTML switch; header X-Answer-Format: html on
                    writes → AppContext.answer_format; body field answer_format on thread / message / retry
-                   overrides it): with_format adds INSTRUCTIONS to the prompt of a turn (a short Markdown summary,
+                   overrides it): with_format adds instructions() to the prompt of a turn — the body of the skill
+                   agent_skills/html-answers/SKILL.md up to its "Outside Wiki Agent Workspace" section, read when
+                   used (an edit counts at once), between a lead and a trailer of the app (a short Markdown summary,
                    then one closing ```waw-html block with a complete self-contained page; short answers stay
                    text); turns whose answer the app parses (pr_review, chat actions, dev handoff) stay Markdown.
                    trim_prior gives later turns the page's text, not its markup. GET
-                   /threads/{id}/messages/{id}/pages/{n} serves the page composed with BASE_CSS / BASE_JS under
+                   /threads/{id}/messages/{id}/pages/{n} serves the page composed with the skill's base.css / base.js under
                    its own CSP (sandbox allow-scripts allow-forms, default-src 'none'), to frames only: see
                    Security boundaries
   refs.py          links in agent answers: citation_rules (the prompt part of document discussions and chats asking
@@ -214,6 +216,9 @@ backend/app/
                    points, and source at a cited commit (local checkout → file cache → GitHub contents API).
                    Decisions: docs/EVIDENCE_DECISIONS.md.
   agent_skills/evidence-handoff/SKILL.md  The shared skill both agents get (inlined into their prompts).
+  agent_skills/html-answers/  The skill of HTML answers (SKILL.md, inlined into HTML-mode prompts) with base.css /
+                   base.js, the stylesheet and helpers every page gets (html_answers.py); copied into an agent's
+                   skills folder it works outside the app (pages as files).
   annotations.py   ThreadService: threads, messages, retry, reanchor, context relocation; prompt building;
                    /jobs routes (SSE, cancel, permission decisions)
   sessions.py      SessionService: app sessions, create/link provider sessions, model/variant; /agent-sessions,

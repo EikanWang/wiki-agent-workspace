@@ -40,9 +40,32 @@ def test_page_as_context_for_later_turns():
 
 
 def test_instructions_ask_for_the_richest_form():
-    i = h.INSTRUCTIONS
+    i = h.instructions()
     assert i.index("1. Interactive") < i.index("2. Animated") < i.index("3. A static picture") < i.index("4. Text")
     assert 'class="player"' in i and "data-step" in i and "invent no numbers" in i
+
+
+def test_instructions_come_from_the_skill(tmp_path, monkeypatch):
+    skill = (h.SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert skill.startswith("---\nname: html-answers\ndescription: ")  # a skill other agents can load as it is
+    i = h.instructions()
+    assert i.startswith(h.LEAD) and i.endswith(h.TRAILER)
+    assert "```waw-html" in i and "---" not in i.split("\n", 3)[2] and "# HTML answers" not in i
+    assert "Outside Wiki Agent Workspace" not in i and "base.css" not in i  # that part is for use outside the app
+    # an edit of the skill counts at once; a missing skill leaves a short fallback
+    monkeypatch.setattr(h, "SKILL_DIR", tmp_path)
+    (tmp_path / "SKILL.md").write_text("---\nname: x\ndescription: y\n---\n\n# T\n\nWrite a page.\n\n## Outside Wiki Agent Workspace\n\nfile\n")
+    assert h.instructions() == f"{h.LEAD}\n\nWrite a page.\n\n{h.TRAILER}"
+    (tmp_path / "SKILL.md").unlink()
+    assert h.FALLBACK in h.instructions()
+
+
+def test_base_files_of_the_skill():
+    css, js = h.skill_file("base.css"), h.skill_file("base.js")
+    assert "--accent" in css and ".player-bar" in css
+    assert "window.waw=" in js and 'waw:"select"' in js
+    # opened as a file (no frame): file links are left to the browser, not swallowed
+    assert 'if(!framed){if(web){a.target="_blank";a.rel="noopener noreferrer"}return}' in js
 
 
 def test_format_of_a_turn():
@@ -85,14 +108,14 @@ async def test_markdown_is_the_default(api: Api, fake_env: Path):
 async def test_html_mode_from_the_header_or_the_body(api: Api, fake_env: Path):
     out = await _ask(api, "Compare the two options", headers={"x-answer-format": "html"})
     p = _prompt(fake_env)
-    assert p.endswith(h.INSTRUCTIONS) and "User message:\n\nCompare the two options" in p
+    assert p.endswith(h.instructions()) and "User message:\n\nCompare the two options" in p
     r = await api.get(f"/api/v1/jobs/{out['job_id']}")
     assert r.status_code == 200
     # the body wins over the header (a caller that shows answers as Markdown only)
     await _ask(api, "Again", headers={"x-answer-format": "html"}, json={"answer_format": "markdown"})
     assert "waw-html" not in _prompt(fake_env)
     await _ask(api, "And again", json={"answer_format": "html"})
-    assert _prompt(fake_env).endswith(h.INSTRUCTIONS)
+    assert _prompt(fake_env).endswith(h.instructions())
     r = await api.post("/api/v1/documents/x/threads", json={"version_sha256": "x", "question": "q", "answer_format": "pdf"})
     assert r.status_code == 400
 
@@ -107,7 +130,7 @@ async def test_replies_follow_the_mode(api: Api, fake_env: Path):
     assert p.endswith(h.MARKDOWN_NOTE)  # the last answer was a page and the user is back in Markdown
     r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "As a page again"}, headers={"x-answer-format": "html"})
     await api.wait_job(r.json()["job_id"])
-    assert _prompt(fake_env).endswith(h.INSTRUCTIONS)
+    assert _prompt(fake_env).endswith(h.instructions())
     r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "Plain"})
     await api.wait_job(r.json()["job_id"])
     assert "waw-html" not in _prompt(fake_env)  # the last answer was text: nothing to add
