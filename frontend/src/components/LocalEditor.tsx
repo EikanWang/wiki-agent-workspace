@@ -267,7 +267,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
 
   useEffect(() => setSel(null), [active]);
   const tab = tabs.find((t) => t.path === active) ?? null;
-  const canAsk = !!onAsk && !!tab && !splitLocal(tab.path).machine;
+  const canAsk = !!onAsk && !!tab;
   // a selection in the Markdown preview: its lines when the text is found as is in the source
   const previewSelection = () => {
     const ws = window.getSelection();
@@ -313,7 +313,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
               <button role="tab" className={!preview ? "active" : ""} onClick={() => setMdPreview((x) => ({ ...x, [tab.path]: false }))} data-testid="local-md-edit">Edit</button>
             </span>
           )}
-          {onChat && !splitLocal(tab.path).machine && <button className="btn small" onClick={() => onChat(tab.path)} title="Chat with the agent about this file" data-testid="local-chat-file">💬 Chat about this file</button>}
+          {onChat && <button className="btn small" onClick={() => onChat(tab.path)} title="Chat with the agent about this file" data-testid="local-chat-file">💬 Chat about this file</button>}
           {tab.kind === "text" && <button className="btn small" disabled={!tab.dirty} onClick={() => void save(tab.path)} data-testid="local-save">Save</button>}
         </div>
       )}

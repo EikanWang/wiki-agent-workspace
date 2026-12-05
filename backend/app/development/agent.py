@@ -56,15 +56,18 @@ KIND_INSTRUCTIONS = {
 }
 
 
-async def remote_wiki_dir(ctx: AppContext, row: DevWorkspace) -> str | None:
-    if not row.wiki_workspace_id:
-        return None
-    svc = DevService(ctx)
-    t = svc.target(row)
+async def wiki_dir_on(ctx: AppContext, t: Any, wiki_id: str) -> str | None:
+    """Where the snapshot of the wiki folder `wiki_id` is on the SSH host of `t`."""
     host = ctx.settings.development.host(t.name)
     if host is None:
         return None
-    return f"{await t.expand(host.work_dir)}/wiki/{row.wiki_workspace_id}"
+    return f"{await t.expand(host.work_dir)}/wiki/{wiki_id}"
+
+
+async def remote_wiki_dir(ctx: AppContext, row: DevWorkspace) -> str | None:
+    if not row.wiki_workspace_id:
+        return None
+    return await wiki_dir_on(ctx, DevService(ctx).target(row), row.wiki_workspace_id)
 
 
 async def sync_wiki_snapshot(ctx: AppContext, row: DevWorkspace, *, force: bool = True) -> dict[str, Any]:
@@ -74,13 +77,20 @@ async def sync_wiki_snapshot(ctx: AppContext, row: DevWorkspace, *, force: bool 
     if t.is_local:
         return {"synced": False, "reason": "local workspaces read the wiki folder directly"}
     root = svc.wiki_root(row)
-    if root is None:
+    if root is None or not row.wiki_workspace_id:
         raise ApiError(409, "WIKI_NOT_OPEN", "the reference wiki folder is not open in this window")
-    key = f"{t.name}:{row.wiki_workspace_id}"
+    return await sync_wiki_to(ctx, t, row.wiki_workspace_id, root, force=force)
+
+
+async def sync_wiki_to(ctx: AppContext, t: Any, wiki_id: str, root: Path, *, force: bool = True) -> dict[str, Any]:
+    """Copy the wiki folder `root` (without .git) to the SSH host of `t` as a read-only snapshot (also used by Local
+    files chats about a folder on a machine)."""
+    key = f"{t.name}:{wiki_id}"
     if not force and time.time() - _snap.get(key, 0) < SNAPSHOT_MAX_AGE:
-        return {"synced": False, "reason": "fresh"}
-    dest = await remote_wiki_dir(ctx, row)
-    assert dest
+        return {"synced": False, "reason": "fresh", "path": await wiki_dir_on(ctx, t, wiki_id)}
+    dest = await wiki_dir_on(ctx, t, wiki_id)
+    if not dest:
+        raise ApiError(404, "MACHINE_NOT_FOUND", f"no machine {t.name!r}")
     tar = await asyncio.create_subprocess_exec("tar", "-C", str(root), "--exclude=.git", "--exclude=node_modules", "-czf", "-", ".",
                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     data, err = await tar.communicate()
@@ -236,16 +246,20 @@ def local_skill_folders(ctx: AppContext, row: DevWorkspace) -> list[Path]:
 async def sync_skills(ctx: AppContext, row: DevWorkspace) -> dict[str, str]:
     """Copy the skill folders of every connected folder of this window to the SSH host (read-only), refreshed when they
     changed. Returns {local skill folder: its copy on the host}."""
+    return await sync_skills_to(ctx, DevService(ctx).target(row), local_skill_folders(ctx, row))
+
+
+async def sync_skills_to(ctx: AppContext, t: Any, folders: list[Path]) -> dict[str, str]:
+    """Copy the skill folders of `folders` to the SSH host of `t` (read-only), refreshed when they changed. Returns
+    {local skill folder: its copy on the host}."""
     import hashlib
 
     from .. import skills as sk
 
-    svc = DevService(ctx)
-    t = svc.target(row)
     host = ctx.settings.development.host(t.name)
     if host is None:
         return {}
-    roots = sk.skill_roots(local_skill_folders(ctx, row))
+    roots = sk.skill_roots(folders)
     if not roots:
         return {}
     base = f"{await t.expand(host.work_dir)}/skills"

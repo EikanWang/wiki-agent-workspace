@@ -81,6 +81,44 @@ async def test_local_chat_works_in_the_local_folder(running_app, tmp_path: Path)
     assert (await api.get("/api/v1/local/chats", params={"path": str(d / "src" / "main.py")})).json()["chats"] == []
 
 
+async def test_local_chat_reference_wiki(running_app, tmp_path: Path):
+    import json
+
+    from backend.app.models import Job
+
+    h = await running_app()
+    api = h.api
+    d = tmp_path / "proj"
+    d.mkdir()
+    (d / "main.py").write_text("print('hi')\n")
+    wid = h.ctx.workspaces.primary.id
+    wroot = str(h.ctx.workspaces.primary.root)
+    assert (await api.post("/api/v1/local/chats", json={"path": str(d), "wiki": "nope"})).status_code == 404
+    c = (await api.post("/api/v1/local/chats", json={"path": str(d), "wiki": wid})).json()
+    assert c["about"]["wiki"] == wid
+    assert (await api.get("/api/v1/local/chats", params={"path": str(d)})).json()["chats"][0]["about"]["wiki"] == wid
+    doc = (await api.get(f"/api/v1/documents/open?path={c['path']}")).json()
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={"whole_document": True, "version_sha256": doc["sha256"],
+                       "question": "What does the wiki say?"})
+    await api.wait_job(r.json()["job_id"])
+    tid = r.json()["thread_id"]
+    r2 = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "More?"})
+    await api.wait_job(r2.json()["job_id"])
+    # dropped: the next turn gets the whole prompt again, without the wiki
+    p = await api.patch("/api/v1/local/chats", json={"workspace_id": c["workspace_id"], "path": c["path"], "wiki": None})
+    assert p.status_code == 200 and "wiki" not in p.json()["about"]
+    r3 = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "And now?"})
+    await api.wait_job(r3.json()["job_id"])
+    with h.ctx.db.read() as s:
+        jobs = s.query(Job).filter(Job.id.in_([x.json()["job_id"] for x in (r, r2, r3)])).order_by(Job.created_at).all()
+        prompts = [j.prompt for j in jobs]
+        ctxs = [json.loads(j.context_json) for j in jobs]
+    assert f"REFERENCE WIKI: the whole folder {wroot}" in prompts[0] and ctxs[0]["local_wiki"] == wroot
+    assert prompts[1].startswith("Follow-up in this same discussion")
+    assert not prompts[2].startswith("Follow-up") and "REFERENCE WIKI" not in prompts[2] and ctxs[2]["local_wiki"] is None
+    assert (await api.patch("/api/v1/local/chats", json={"workspace_id": c["workspace_id"], "path": ".waw-chat/none.md", "wiki": wid})).status_code == 404
+
+
 def make_xlsx(path: Path) -> None:
     """A minimal two-sheet workbook: shared and inline strings, numbers, booleans, a gap column and a gap row."""
     import zipfile
@@ -186,5 +224,59 @@ async def test_local_files_on_a_machine(running_app, tmp_path: Path, workspace, 
     roots = (await api.get("/api/v1/local/roots")).json()["roots"]
     assert roots[0]["exists"] and not roots[1]["exists"] and "Connection refused" in roots[1]["error"]
     assert [x["path"] for x in (await api.put("/api/v1/local/roots", json={"roots": [R]})).json()["roots"]] == [R]
-    # no chats about remote folders (yet)
-    assert (await api.post("/api/v1/local/chats", json={"path": R})).json()["error"]["code"] == "REMOTE_CHAT_UNSUPPORTED"
+    # a chat about a file there: the agent works there, in the opened folder holding it
+    c = await api.post("/api/v1/local/chats", json={"path": f"{R}/sub/../a.txt"})
+    assert c.status_code == 201, c.text
+    assert c.json()["about"] == {"path": f"{R}/a.txt", "kind": "file", "cwd": str(d), "machine": "box"}
+    assert (await api.post("/api/v1/local/chats", json={"path": f"{R}/gone"})).json()["error"]["code"] == "FILE_NOT_FOUND"
+    assert [x["path"] for x in (await api.get("/api/v1/local/chats", params={"path": f"{R}/a.txt"})).json()["chats"]] == [c.json()["path"]]
+
+
+async def test_local_chat_on_a_machine(running_app, tmp_path: Path, workspace, fake_env):
+    """A chat about a folder on a machine: the turn runs that machine's agent CLI there, in the folder; the reference
+    wiki goes there as a read-only snapshot. This server needs no agent CLI."""
+    import json
+
+    from conftest import FAKES, make_settings
+
+    from backend.app.config import DevHost, DevSettings
+    from backend.app.development import targets
+    from backend.app.models import Job
+
+    targets._HOMES.clear()
+    remote = tmp_path / "remote"
+    s = make_settings(tmp_path, workspace)
+    s.development = DevSettings(ssh=str(FAKES / "fake-ssh"), hosts=[DevHost(name="box", ssh="me@box", work_dir=str(remote),
+                                                                            opencode=str(FAKES / "fake-opencode"))])
+    s.providers["opencode"].bin = str(tmp_path / "no-opencode-here")
+    h = await running_app(s)
+    api = h.api
+    d = tmp_path / "remote proj"
+    (d / "src").mkdir(parents=True)
+    (d / "src" / "main.py").write_text("print('hi')\n")
+    R = f"box:{d}"
+    assert (await api.put("/api/v1/local/roots", json={"roots": [R]})).status_code == 200
+    wid = h.ctx.workspaces.primary.id
+    c = await api.post("/api/v1/local/chats", json={"path": f"{R}/src", "wiki": wid})
+    assert c.status_code == 201, c.text
+    c = c.json()
+    assert c["about"] == {"path": f"{R}/src", "kind": "folder", "cwd": str(d), "machine": "box", "wiki": wid}
+    doc = (await api.get(f"/api/v1/documents/open?path={c['path']}")).json()
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={"whole_document": True, "version_sha256": doc["sha256"],
+                       "question": "[[write:src/new.txt:::made there]]"})
+    assert r.status_code == 201, r.text
+    ev = await api.wait_job(r.json()["job_id"])
+    assert ev[-1]["type"] == "completed", ev[-1]
+    assert (d / "src" / "new.txt").read_text() == "made there"  # written by the machine's agent, in the folder
+    r2 = await api.post(f"/api/v1/threads/{r.json()['thread_id']}/messages", json={"text": "And why?"})
+    assert r2.status_code == 201, r2.text
+    ev = await api.wait_job(r2.json()["job_id"])
+    assert ev[-1]["type"] == "completed", ev[-1]
+    with h.ctx.db.read() as s2:
+        jobs = s2.query(Job).filter(Job.id.in_([r.json()["job_id"], r2.json()["job_id"]])).order_by(Job.created_at).all()
+        prompts, ctxs = [j.prompt for j in jobs], [json.loads(j.context_json) for j in jobs]
+    snap = remote / "wiki" / wid
+    assert ctxs[0]["_remote"]["machine"] == "box" and ctxs[0]["_remote"]["cwd"] == str(d) and ctxs[0]["local_wiki"] == str(snap)
+    assert "files on the machine 'box' (you run there)" in prompts[0] and f"the folder `src` (absolute: {d}/src)" in prompts[0]
+    assert f"REFERENCE WIKI: the whole folder {snap}" in prompts[0] and snap.is_dir()
+    assert prompts[1].startswith("Follow-up in this same discussion")

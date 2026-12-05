@@ -127,7 +127,7 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
           <NamedFileIcon name={it.name} dir={it.dir} link={it.link} open={it.dir && open.has(it.path)} />
           <span className="local-name">{it.name}</span>
           <span className="local-actions">
-            {!splitLocal(it.path).machine && <button className="icon-btn small" title={`Chat with the agent about this ${it.dir ? "folder" : "file"}`} onClick={(e) => { e.stopPropagation(); onChat(it.path, it.dir ? "folder" : "file"); }} data-testid="local-chat-item">💬</button>}
+            <button className="icon-btn small" title={`Chat with the agent about this ${it.dir ? "folder" : "file"}`} onClick={(e) => { e.stopPropagation(); onChat(it.path, it.dir ? "folder" : "file"); }} data-testid="local-chat-item">💬</button>
             {it.dir && <button className="icon-btn small" title="New file" onClick={(e) => { e.stopPropagation(); void create(it.path, "file"); }}>+</button>}
             {it.dir && <UploadButton target={() => uploadTarget(it.path)} after={afterUpload(it.path)} onError={setErr} testId="local-upload" />}
             <button className="icon-btn small" title="Rename / move" onClick={(e) => { e.stopPropagation(); void rename(it); }}>✎</button>
@@ -174,7 +174,7 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
               {r.machine && <span className="chip local-machine" title={`on the machine ${r.machine} (over ssh)`} data-testid="local-root-machine">{r.machine}</span>}
               {!r.exists && <span className="warn small" data-testid="local-root-missing"> {r.error ? "unreachable" : "missing"}</span>}
               <span className="local-actions">
-                {r.exists && !r.machine && <button className="icon-btn small" title="Chat with the agent about this folder" onClick={(e) => { e.stopPropagation(); onChat(r.path, "folder"); }} data-testid="local-chat-root">💬</button>}
+                {r.exists && <button className="icon-btn small" title="Chat with the agent about this folder" onClick={(e) => { e.stopPropagation(); onChat(r.path, "folder"); }} data-testid="local-chat-root">💬</button>}
                 <button className="icon-btn small" title="New file" onClick={(e) => { e.stopPropagation(); void create(r.path, "file"); }} data-testid="local-new-file">+</button>
                 <button className="icon-btn small" title="New folder" onClick={(e) => { e.stopPropagation(); void create(r.path, "dir"); }}>⊞</button>
                 {r.exists && <UploadButton target={() => uploadTarget(r.path)} after={afterUpload(r.path)} onError={setErr} testId="local-upload-root" />}

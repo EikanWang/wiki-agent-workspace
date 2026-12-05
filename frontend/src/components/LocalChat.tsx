@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AgentSession, ApiError, OpenDocument, Thread, get, getIn, newIdempotencyKey, post } from "../api";
+import { AgentSession, ApiError, OpenDocument, Thread, WorkspaceInfo, get, getIn, newIdempotencyKey, patch, post } from "../api";
 import { wholeDocument } from "../textmodel";
 import ChatView from "./ChatView";
 import { NamedFileIcon } from "./FileIcon";
@@ -11,10 +11,12 @@ import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures"
 import { utc8 } from "../time";
 import SessionPicker from "./SessionPicker";
 import type { LocalQuote } from "./LocalEditor";
+import { splitLocal } from "../localPath";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 
 export interface LocalChatTarget { path: string; kind: "folder" | "file" }
-interface LocalChatItem { path: string; document_id: string; workspace_id: string; title: string; messages: number; updated_at: string | null }
+interface LocalAbout { path: string; kind: "folder" | "file"; cwd: string; machine?: string; wiki?: string }
+interface LocalChatItem { path: string; document_id: string; workspace_id: string; title: string; messages: number; updated_at: string | null; about?: LocalAbout }
 
 /** a selected part of a file, asked about */
 export interface LocalAsk extends LocalQuote { path: string; at: number }
@@ -36,10 +38,13 @@ const sessionLabel = (s: AgentSession) => `${s.provider} · ${s.display_name ?? 
  * Chat with the agent about a folder or a file of Local files, like a wiki folder chat: the agent works in the opened
  * folder holding it, reads the files to answer and edits them when asked. Shown next to the Local files editor; the
  * chats about this path can be picked at the top (or a new one started). An existing agent session (of the app, or a
- * provider's such as a terminal conversation) can be picked to continue: the chat's next message goes to it.
+ * provider's such as a terminal conversation) can be picked to continue: the chat's next message goes to it. A wiki
+ * folder of the window can be chosen as the chat's reference wiki (the agent searches and reads it, read-only).
  */
-export default function LocalChat({ target, sessions, onClose, onSessionsChanged, ask, onAskTaken }: {
+export default function LocalChat({ target, sessions, workspaces, onClose, onSessionsChanged, ask, onAskTaken }: {
   target: LocalChatTarget; sessions: AgentSession[]; onClose: () => void; onSessionsChanged?: () => Promise<void>;
+  /** the window's wiki folders: one can be the chat's reference wiki */
+  workspaces: WorkspaceInfo[];
   /** a selected part of a file to ask about: it goes with the next message */
   ask?: LocalAsk | null; onAskTaken?: () => void;
 }) {
@@ -66,6 +71,23 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
   const [session, setSession] = useState<AgentSession | null>(null); // the session the next message continues
   const [picking, setPicking] = useState(false);
   const name = target.path.split("/").pop() || target.path;
+  // on a machine the agent runs there (its own CLI, over ssh): sessions of this server cannot be continued
+  const machine = splitLocal(target.path).machine;
+  const wikis = workspaces.filter((w) => w.available);
+  const [lastWiki, setLastWiki] = usePersistentState("local.chat.wiki", ""); // a new chat starts with the last choice
+  const wiki = open ? open.about?.wiki ?? "" : wikis.some((w) => w.id === lastWiki) ? lastWiki : "";
+  const wikiInfo = wikis.find((w) => w.id === wiki) ?? null;
+  const chooseWiki = async (id: string) => {
+    setLastWiki(id);
+    if (!open) return;
+    setErr(null);
+    try {
+      const r = await patch<{ about: LocalAbout }>("/local/chats", { workspace_id: open.workspace_id, path: open.path, wiki: id || null });
+      setChats((cs) => cs.map((c) => (c.path === open.path ? { ...c, about: r.about } : c)));
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
 
   const loadList = useCallback(async () => {
     try {
@@ -117,7 +139,7 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
     setErr(null);
     try {
       const title = typed.replace(/\s+/g, " ").slice(0, 60) + (typed.length > 60 ? "…" : "");
-      const c = await post<LocalChatItem>("/local/chats", { path: target.path, title });
+      const c = await post<LocalChatItem>("/local/chats", { path: target.path, title, wiki: wiki || undefined });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
         { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id },
@@ -145,8 +167,15 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
           <option value="">＋ New chat</option>
           {chats.map((c) => <option key={c.path} value={c.path}>{c.title} ({c.messages}{c.updated_at ? ` · ${utc8(c.updated_at, false)}` : ""})</option>)}
         </select>
+        <select value={wiki} onChange={(e) => void chooseWiki(e.target.value)} data-testid="local-chat-wiki"
+          title={wikiInfo ? `Reference wiki: the agent searches and reads ${wikiInfo.root} (read-only) along with the files` : "Reference wiki: a wiki folder the agent searches and reads along with the files"}>
+          <option value="">No reference wiki</option>
+          {wiki && !wikiInfo && <option value={wiki}>📖 (a folder no longer open)</option>}
+          {wikis.map((w) => <option key={w.id} value={w.id}>📖 {w.name}</option>)}
+        </select>
+        {machine && <span className="chip" title={`The agent runs on ${machine} (its own agent CLI, over ssh), in the folder there; a reference wiki is copied there read-only`} data-testid="local-chat-machine">on {machine}</span>}
         <span className="spacer" />
-        {open && doc && <button className="icon-btn small" onClick={() => setPicking(true)} title="Continue in an existing agent session" data-testid="local-chat-session">🔗</button>}
+        {open && doc && !machine && <button className="icon-btn small" onClick={() => setPicking(true)} title="Continue in an existing agent session" data-testid="local-chat-session">🔗</button>}
         <button className="icon-btn small" onClick={onClose} title="Close the chat" aria-label="Close the chat" data-testid="local-chat-close">×</button>
       </div>
       {err && <div className="banner warn small" role="alert">{err} <button className="icon-btn small" onClick={() => setErr(null)}>×</button></div>}
@@ -171,8 +200,9 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
           <h2>Chat about <span className="mono">{name}</span></h2>
           <div className="muted small">
             An open conversation with the agent about the {target.kind} <b className="mono">{target.path}</b>. It works in the
-            opened folder that holds it, reads the files to answer and cites them; ask for a change and it edits the files
-            (they show up in the editor).
+            opened folder that holds it{machine ? <> — on <b>{machine}</b>, where it runs that machine's own agent CLI (set it up in Machines)</> : null}, reads
+            the files to answer and cites them; ask for a change and it edits the files (they show up in the editor).
+            {wikiInfo ? <> It also searches and reads the wiki <b>{wikiInfo.name}</b> (read-only) as its reference.</> : <> Pick a reference wiki above to have it read a wiki folder too.</>}
           </div>
           {loaded && chats.length > 0 && <div className="muted small">{chats.length} earlier chat{chats.length === 1 ? "" : "s"} about it — pick one above to continue.</div>}
           <div className="chat-composer">
@@ -187,7 +217,7 @@ export default function LocalChat({ target, sessions, onClose, onSessionsChanged
                 <span className="chip" title="This chat continues that agent session (it keeps what was discussed there)" data-testid="local-chat-session-chosen">
                   ↪ {sessionLabel(session)} <button className="chip-btn" onClick={() => setSession(null)} title="Start a new session instead" data-testid="local-chat-session-clear">×</button>
                 </span>
-              ) : (
+              ) : machine ? null : (
                 <button className="btn small" onClick={() => setPicking(true)} title="Continue an existing agent session (of this app, or a provider's, e.g. a terminal conversation) instead of starting a new one" data-testid="local-chat-session">Continue a session…</button>
               )}
               <span className="spacer" />

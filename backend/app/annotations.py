@@ -490,13 +490,13 @@ class ThreadService:
                                         quote=body.quote if side_of else None, main=self._messages(target["of"]) if side_of and target else None)
             dev_extra = self._trend_ctx()
         elif local:
-            from .local_chat import build_local_prompt
+            from .local_chat import build_local_prompt, turn_context
 
             side_of = target is not None and target["kind"] == "side"
+            wiki, dev_extra = await turn_context(self.ctx, local)
             prompt = build_local_prompt(about=local, question=body.question, prior=None, extra=self._extra(doc.path), brief=body.chat_brief,
                                         links=self._links(None), quote=body.quote if side_of else None,
-                                        main=self._messages(target["of"]) if side_of and target else None)
-            dev_extra = {"_cwd": local["cwd"]}
+                                        main=self._messages(target["of"]) if side_of and target else None, wiki=wiki)
         elif is_chat_path(doc.path) and target is not None and target["kind"] == "side":
             prompt = build_side_prompt(question=body.question, quote=body.quote, wiki_root=str(self.docs.root), main=self._messages(target["of"]), prior=None,
                                        extra=self._extra(doc.path), locked=self._locked(), links=self._links(None), control_context=await self._control_context(doc))
@@ -628,12 +628,12 @@ class ThreadService:
                                         main=self._messages(str(side.get("of") or "")) if side is not None else None)
             dev_extra = self._trend_ctx()
         elif local:
-            from .local_chat import build_local_prompt
+            from .local_chat import build_local_prompt, turn_context
 
+            wiki, dev_extra = await turn_context(self.ctx, local)
             prompt = build_local_prompt(about=local, question=shown, prior=prior, extra=self._extra(doc.path), links=self._links(None),
                                         quote=t.cur_quote if side is not None else None,
-                                        main=self._messages(str(side.get("of") or "")) if side is not None else None)
-            dev_extra = {"_cwd": local["cwd"]}
+                                        main=self._messages(str(side.get("of") or "")) if side is not None else None, wiki=wiki)
         elif is_chat_path(doc.path) and side is not None:
             prompt = build_side_prompt(question=shown, quote=t.cur_quote, wiki_root=str(self.docs.root), main=self._messages(str(side.get("of") or "")), prior=prior,
                                        extra=self._extra(doc.path), locked=self._locked(), links=self._links(None), control_context=await self._control_context(doc))
@@ -663,7 +663,8 @@ class ThreadService:
         # (not for PR Development, whose turns carry the editor's current file / selection, nor for chats that add
         # fresh data every turn: Control Center and Repo Insights)
         fresh_data = bool(trend) or (is_chat_path(doc.path) and not local and self._chat_scope(doc) != "wiki")
-        if not is_dev_path(doc.path) and not fresh_data and body.chat_action is None and self._continues(thread_id, sess.id, sha):
+        same = {"local_wiki": dev_extra.get("local_wiki")} if local else None  # (a reference wiki chosen since: the full prompt)
+        if not is_dev_path(doc.path) and not fresh_data and body.chat_action is None and self._continues(thread_id, sess.id, sha, same):
             # the agent's own conversation already holds this discussion: send just the new message
             prompt = followup_prompt(shown if is_chat_path(doc.path) or local or trend else body.text, doc.path)
             context["followup"] = True
@@ -683,9 +684,10 @@ class ThreadService:
 
         return chat_scope(self.ctx, self.docs.workspace_id, doc.path)
 
-    def _continues(self, thread_id: str, session_id: str, sha: str | None) -> bool:
+    def _continues(self, thread_id: str, session_id: str, sha: str | None, same: dict[str, Any] | None = None) -> bool:
         """This turn continues the agent conversation that already has the discussion in it: the discussion's last turn
-        ran (and completed) in this same session, no other turn used the session since, and the file is unchanged."""
+        ran (and completed) in this same session, no other turn used the session since, the file is unchanged (and
+        the last turn's context had the values of `same`)."""
         with self.ctx.db.read() as s:
             last = s.query(Job).filter(Job.thread_id == thread_id, Job.kind == "turn").order_by(Job.created_at.desc()).first()
             if last is None or last.session_id != session_id or last.status != "completed":
@@ -700,7 +702,7 @@ class ThreadService:
             prev = json.loads(ctx_json or "{}")
         except ValueError:
             return False
-        return bool(sha) and prev.get("sha256") == sha
+        return bool(sha) and prev.get("sha256") == sha and all(prev.get(k) == v for k, v in (same or {}).items())
 
     def _handoff_hook(self, dev_extra: dict[str, Any], agent_msg_id: str):
         """After a code-changing PR Development turn: its waw-handoff block becomes a handoff (evidence.capture_dev_handoff)."""
@@ -834,6 +836,8 @@ class ThreadService:
             from .chats import chat_about
 
             local = self._local(doc)
+            if local and local.get("machine"):
+                return {}  # (its skills there load natively; the window's are copied there)
             if local:
                 p = Path(local["path"])
                 return {"_skill_folders": [str(p if local["kind"] == "folder" else p.parent), local["cwd"]]}
@@ -1078,19 +1082,38 @@ def get_attachment(thread_id: str, name: str, ctx: AppContext = Depends(require_
     return FileResponse(p, headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
+def _on_machine(svc: ThreadService, doc_id: str | None = None, thread_id: str | None = None):
+    """Sessions created for a Local files chat about a folder on a machine: its turns run the machine's own CLI."""
+    from .sessions import on_machine
+
+    with svc.ctx.db.read() as s:
+        if thread_id:
+            t = s.get(Thread, thread_id)
+            doc_id = t.document_id if t else None
+        doc = s.get(Document, doc_id) if doc_id else None
+    local = svc._local(doc) if doc is not None else None
+    return on_machine(bool(local and local.get("machine")))
+
+
 @router.post("/documents/{doc_id}/threads", status_code=201)
 async def create_thread(doc_id: str, body: ThreadCreateIn, ctx: AppContext = Depends(require_auth_mutating)):
-    return await ThreadService(ctx).create_thread(doc_id, body)
+    svc = ThreadService(ctx)
+    with _on_machine(svc, doc_id=doc_id):
+        return await svc.create_thread(doc_id, body)
 
 
 @router.post("/threads/{thread_id}/messages", status_code=201)
 async def add_message(thread_id: str, body: MessageIn, ctx: AppContext = Depends(require_auth_mutating)):
-    return await ThreadService(ctx).add_message(thread_id, body)
+    svc = ThreadService(ctx)
+    with _on_machine(svc, thread_id=thread_id):
+        return await svc.add_message(thread_id, body)
 
 
 @router.post("/threads/{thread_id}/retry", status_code=201)
 async def retry_message(thread_id: str, body: RetryIn, ctx: AppContext = Depends(require_auth_mutating)):
-    return await ThreadService(ctx).retry(thread_id, body.message_id, body.session_id, body.answer_format)
+    svc = ThreadService(ctx)
+    with _on_machine(svc, thread_id=thread_id):
+        return await svc.retry(thread_id, body.message_id, body.session_id, body.answer_format)
 
 
 @router.put("/threads/{thread_id}/anchor")

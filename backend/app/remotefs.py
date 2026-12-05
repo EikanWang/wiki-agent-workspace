@@ -84,6 +84,14 @@ class Remote:
         got = out.split()
         return [i < len(got) and got[i] == "1" for i in range(len(paths))]
 
+    async def kind(self, p: str) -> str | None:
+        """"folder", "file" or None (not there)."""
+        rc, out, err = await self.run('if [ -d "$1" ]; then echo folder; elif [ -e "$1" ]; then echo file; else echo none; fi', p, timeout=20)
+        if rc != 0:
+            raise self.fail(err, f"look at {p}")
+        k = out.strip()
+        return k if k in ("folder", "file") else None
+
     async def list_dir(self, p: str, hidden: bool, max_list: int) -> dict[str, Any]:
         script = ('[ -d "$1" ] || { echo "@@notdir"; exit 0; }; [ -r "$1" ] && [ -x "$1" ] || { echo "@@denied"; exit 0; }; echo "@@ok"; '
                   "find \"$1\" -mindepth 1 -maxdepth 1 -printf '%Y\\t%y\\t%s\\t%T@\\t%f\\0' 2>/dev/null")

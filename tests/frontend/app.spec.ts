@@ -4417,7 +4417,17 @@ test("Local files: open a folder on a machine (over ssh), browse, edit and save 
   const root = page.locator(`[data-testid="local-root"][data-path="${R}"]`);
   await expect(root).toBeVisible();
   await expect(root.getByTestId("local-root-machine")).toHaveText("e2e-remote");
-  await expect(root.getByTestId("local-chat-root")).toHaveCount(0); // (no agent chats about folders on machines yet)
+  // a chat about it: the agent runs on the machine, in the folder there (the fake ssh runs it here)
+  await root.hover();
+  await root.getByTestId("local-chat-root").click();
+  await expect(page.getByTestId("local-chat-machine")).toHaveText("on e2e-remote");
+  await expect(page.getByTestId("local-chat-new")).toContainText("where it runs that machine's own agent CLI");
+  await expect(page.locator('[data-testid="local-chat-new"]').getByTestId("local-chat-session")).toHaveCount(0);
+  await page.getByTestId("local-chat-first").fill("[[write:made-there.txt:::by the agent on the machine]]");
+  await page.getByTestId("local-chat-send").click();
+  await expect(page.locator('[data-testid="local-chat"] [data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 20000 });
+  expect(fs.readFileSync(path.join(dir, "made-there.txt"), "utf-8")).toBe("by the agent on the machine");
+  await page.getByTestId("local-chat-close").click();
   const notes = page.locator(`[data-testid="local-item"][data-path="${R}/notes.txt"]`);
   if (!(await notes.isVisible())) await root.click();
   await expect(page.locator(`[data-testid="local-item"][data-path="${R}/sub"]`)).toBeVisible();
@@ -4425,7 +4435,7 @@ test("Local files: open a folder on a machine (over ssh), browse, edit and save 
   const tab = page.locator(`[data-testid="local-tab"][data-path="${R}/notes.txt"]`);
   await expect(tab).toBeVisible();
   await expect(page.locator('[data-testid="local-monaco"] .view-lines')).toContainText("remote line");
-  await expect(page.getByTestId("local-chat-file")).toHaveCount(0);
+  await expect(page.getByTestId("local-chat-file")).toBeVisible();
   await page.locator('[data-testid="local-monaco"] .view-lines').click();
   await page.keyboard.press("Control+End");
   await page.keyboard.type("saved over ssh\n");
@@ -4470,11 +4480,21 @@ test("Local files: chat with the agent about a folder or a file, next to the edi
   await root.hover();
   await root.getByTestId("local-chat-root").click();
   await expect(page.getByTestId("local-chat-new")).toContainText(dir);
+  // a wiki folder of the window as the chat's reference wiki
+  await expect(page.getByTestId("local-chat-wiki")).toHaveValue("");
+  await page.getByTestId("local-chat-wiki").selectOption({ index: 1 });
+  await expect(page.getByTestId("local-chat-new")).toContainText("as its reference");
   await page.getByTestId("local-chat-first").fill("What is in this local folder?");
   await page.getByTestId("local-chat-send").click();
   const done = page.locator('[data-testid="local-chat"] [data-testid="message-agent"][data-status="completed"]');
   await expect(done).toContainText("echo: What is in this local folder?", { timeout: 20000 });
   await expect(page.getByTestId("chat-scope-label")).toHaveText("Local files");
+  const aboutOf = async () => (await (await page.request.get(`/api/v1/local/chats?path=${encodeURIComponent(dir)}`)).json()).chats[0].about;
+  const wikiId = await page.getByTestId("local-chat-wiki").inputValue();
+  expect(wikiId).not.toBe("");
+  expect((await aboutOf()).wiki).toBe(wikiId);
+  await page.getByTestId("local-chat-wiki").selectOption(""); // dropped in the open chat
+  await expect.poll(async () => (await aboutOf()).wiki ?? null).toBeNull();
   // the chat's bar folds the file editor too: the chat takes the width; the strip brings the editor back
   await page.getByTestId("local-chat-splitter").hover();
   await page.getByTestId("local-chat-splitter-fold-other").click();

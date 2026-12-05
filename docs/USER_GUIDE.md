@@ -189,6 +189,19 @@ the changes. Side questions on a selected part of an answer, models, pictures an
 chats; there is nothing to distill into the wiki. The picker at the top lists the earlier chats about the same path;
 local chats are not listed in **Chats**.
 
+**Reference wiki:** the 📖 menu in the chat's bar picks a wiki folder of this window (or *No reference wiki*). The
+agent then searches and reads that wiki along with the files — as in PR Development — cites the pages it relies
+on, points out where the files and the wiki disagree, and never edits the wiki. Pick it before the first message or
+change it at any time in an open chat (the next message uses it); a new chat starts with your last choice.
+
+**On a machine:** chats about a folder or file on a machine (opened from **Machines**) work the same way, and the
+agent runs **on that machine**: its own opencode / Codex (installed by **Machines → Set up**, with the variables of its
+**Environment**), over ssh, in the folder there — so it can build, run and test things on that machine and report the
+results. The chat's bar shows *on &lt;machine&gt;*. A reference wiki is copied there read-only
+(`<work folder>/wiki/<folder id>`, refreshed when older than 10 minutes), as are the skills of this window's folders.
+The agent's sessions live on the machine, so *Continue a session…* is not offered; OpenCode must run in CLI mode
+(`agents.opencode.mode = "cli"`), as for PR Development on a machine.
+
 ## Reviews (GitHub)
 
 When you sign in with **Continue with GitHub** as the account the server's `gh` CLI is logged in as (the server's
