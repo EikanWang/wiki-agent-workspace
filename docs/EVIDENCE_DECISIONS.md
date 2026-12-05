@@ -1,7 +1,7 @@
 # Evidence-linked review: decisions and open questions
 
-What `req.md` asked for, how it was built (branch `agent-evidence-review`), and the decisions made without the
-requester present — each is marked **Decision** so it can be reviewed and reverted on its own.
+What `req.md` asked for, how it was built (on branch `agent-evidence-review`, now in `main`), and the decisions made
+without the requester present — each is marked **Decision** so it can be reviewed and reverted on its own.
 
 ## What exists
 
@@ -51,7 +51,7 @@ requester present — each is marked **Decision** so it can be reviewed and reve
     written keep their style ids (renaming keeps the id); a removed style is no longer offered and its texts stay
     hidden; a new style has no text until the next review (offered but disabled per comment).
   * **Default uses `main`'s instructions, and is editable** (requested): with no change, the review prompt contains `main`'s
-    `review_instructions()` byte for byte (a test compares it), and the COMMENTS part says its wording rules (no
+    `review_instructions()` byte for byte (`test_evidence.py` checks that its wording sentence is there), and the COMMENTS part says its wording rules (no
     ids, labels or evidence dumps) are for the other styles, not for `body`. The Default row in the editor holds
     the one sentence of `main`'s instructions that is about wording ("be specific, one point per comment, and skip
     nitpicks unless asked", `github_hub.MAIN_COMMENT_STYLE`); your text replaces only that sentence, the rest of the
@@ -108,7 +108,7 @@ requester present — each is marked **Decision** so it can be reviewed and reve
 
 * **Decision — storage in `kv_settings`**, no migration: `evidence_rounds:<repo>#<n>` (≤ 20 rounds),
   `evidence_handoffs:<repo>` (≤ 50 by full SHA), `evidence_pending:<dev id>`. Documented in `docs/SCHEMA.md`.
-  A table would be better once findings need querying across PRs (open question).
+  A table would be better once findings need querying across PRs (open question 1).
 * **Decision — diffs by stable id.** A round is compared with the earlier ones: *new*, *resolved*, *changed*
   (state, action, status or summary differ; `was` keeps the earlier values), *reopened*, *unchanged*. Open
   findings of the previous round that the new round does not mention are **carried** as *outstanding* with the
@@ -175,7 +175,8 @@ with the app's review prompt and the real agent (a script, since the app reviews
   EARLIER commit (reuse only where the cited code did not change, with the reason); otherwise “no handoff:
   establish the evidence”.
 * Handoffs from outside the app: `POST /github/pr/{o}/{r}/{n}/evidence/handoffs` (also `…/evidence/reviews` for a
-  review written elsewhere; both take `dry_run` to only validate).
+  review written elsewhere; both take `dry_run` to only validate). `GET /dev/workspaces/{id}/handoff`: the
+  workspace's pending handoff and the ones bound to its commits.
 
 ## Source at the cited commit
 
@@ -183,7 +184,8 @@ with the app's review prompt and the real agent (a script, since the app reviews
   path, ≤ 400 lines, context ≤ 200 (UI default 5, **Show more context** +20). Read from the connected local
   checkout when it has the commit, else the file cache, else GitHub's contents API at that ref (never a branch).
   Errors: 404 `SOURCE_UNAVAILABLE` / `FILE_NOT_FOUND`, 403 `REPO_ACCESS_DENIED`, 416 `LINES_UNAVAILABLE`,
-  415 `BINARY_FILE`, 413 `FILE_TOO_LARGE`. Rendered as text (never HTML).
+  415 `BINARY_FILE`, 413 `FILE_TOO_LARGE`, 400 `NOT_A_FILE` (a folder); 502 `SOURCE_UNAVAILABLE` when the local
+  checkout cannot be read. Rendered as text (never HTML).
 * **Decision — permissions reused**: the same owner gate as the rest of the PR tab (`require_owner`); the GitHub
   call uses the server's gh login, so a repository it cannot read gives `REPO_ACCESS_DENIED` while the findings
   stay readable.
@@ -315,5 +317,5 @@ test's temporary wiki directories; delete them afterwards.
 6. **Flaky e2e tests**: in two full runs, two different existing tests failed once each, both unrelated to this
    work: "Local files … over ssh" and "layout: font settings…". Each passes alone, and the suite passed with
    `--retries=1` (113/113). Because the suite runs serially, one failure skips everything after it.
-7. `frontend` type check with `--noUnusedLocals` reports `COMPOSER_HINT` unused in `DevAgentPanel.tsx` — already
-   so on `main`, left alone.
+7. `frontend` type check with `--noUnusedLocals` reports `COMPOSER_HINT` unused in `DevAgentPanel.tsx` (already so
+   on `main` before this work, left alone) and, since, `MarkdownView` unused in `DiscussionPanel.tsx`.

@@ -5,11 +5,30 @@ environment variable, default `~/.config/wiki-agent-workspace/config.toml`. `scr
 mode 0600; `config.example.toml` is the annotated template. Restart the server after editing.
 
 Environment variables override the file for a few deployment-time values (useful for containers/services):
-`WAW_ACCESS_TOKEN`, `WAW_SERVER_SECRET`, `WAW_GITHUB_CLIENT_SECRET`, `WAW_GOOGLE_CLIENT_SECRET`, `WAW_WORKSPACE`, `WAW_STATE_DIR`, `WAW_BIND`,
-`WAW_PORT`, `WAW_FRONTEND_DIST`, `WAW_CONFIG`.
+`WAW_ACCESS_TOKEN`, `WAW_GITHUB_CLIENT_SECRET`, `WAW_GOOGLE_CLIENT_SECRET`, `WAW_WORKSPACE`, `WAW_STATE_DIR`, `WAW_BIND`,
+`WAW_PORT`, `WAW_FRONTEND_DIST`, `WAW_CONFIG`. `WAW_SERVER_SECRET` is the exception: it is used only when the file has
+no `server_secret`.
 
 Show the effective configuration with secrets redacted:
 `.venv/bin/python -m backend.app.cli print-config`.
+
+### Environment variables
+
+| Variable | Read by | Meaning |
+| --- | --- | --- |
+| `WAW_CONFIG` | server, scripts | Config file path (see above). |
+| `WAW_ACCESS_TOKEN` | server | Wins over `[auth] access_token`. |
+| `WAW_SERVER_SECRET` | server | Used when `[auth] server_secret` is empty. |
+| `WAW_GITHUB_CLIENT_SECRET`, `WAW_GOOGLE_CLIENT_SECRET` | server | Win over `[auth.github]` / `[auth.google]` `client_secret`. |
+| `WAW_WORKSPACE`, `WAW_STATE_DIR`, `WAW_BIND`, `WAW_PORT`, `WAW_FRONTEND_DIST` | server | Win over `[workspace] root`, `[server] state_dir`, `bind`, `port`, `frontend_dist`. |
+| `WAW_PYTHON` | `setup.sh`, `install.sh` | Python interpreter to build `.venv` with (tried before `python3.13` … `python3`). |
+| `WAW_SERVICE_NAME` | `service.sh` | Unit / pid-file name, default `wiki-agent-workspace`; one per instance. |
+| `WAW_NO_LINGER=1` | `service.sh install` | Do not turn on systemd lingering (undo with `loginctl disable-linger $USER`). |
+| `WAW_NO_SYSTEMD=1` | `service.sh` | Run detached with a pid file even where a systemd user manager exists. |
+
+Set by the app, not by you: `WAW_DEV_ID`, `WAW_DEV_TOKEN` and `WAW_DEV_URL` (local) or `WAW_DEV_SOCKET` (SSH host)
+for the editor's integration extension in code-server; `WAW_WORK_DIR` (the machine's `work_dir`) for machine recipe
+scripts. `WAW_RUN_*` names are internal and left out when a recipe's environment is captured.
 
 ## `[server]`
 
@@ -17,7 +36,7 @@ Show the effective configuration with secrets redacted:
 | --- | --- | --- |
 | `bind` | `"127.0.0.1"` | Listen address. `0.0.0.0` for all interfaces (only on trusted networks or behind a proxy). |
 | `port` | `8765` | Listen port. |
-| `state_dir` | `~/.local/share/wiki-agent-workspace` | Self-contained data folder: SQLite DB, `snapshots/`, `tmux-socket`, `tmux.conf`, preview temp copies. Relocatable (see OPERATIONS.md). |
+| `state_dir` | `~/.local/share/wiki-agent-workspace` | Self-contained data folder: SQLite DB, `snapshots/`, `tmux-socket`, `tmux.conf`, caches, preview temp copies (full list in [OPERATIONS.md](OPERATIONS.md#what-is-where)). Relocatable. |
 | `cookie_secure` | `false` | Set `true` when the browser reaches the app over HTTPS (cookie gets the `Secure` flag). Also auto-enabled when a trusted proxy reports `X-Forwarded-Proto: https`. |
 | `allowed_origins` | `[]` | Extra browser origins accepted for CSRF/WebSocket checks besides the request `Host` (e.g. `["https://wiki.example.internal"]`). |
 | `trusted_proxies` | `[]` | IPs/CIDRs whose `X-Forwarded-Host/Proto/*` headers are trusted (e.g. `["127.0.0.1"]`). Also enables uvicorn `proxy_headers`. |
@@ -31,15 +50,16 @@ Show the effective configuration with secrets redacted:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `root` | (required; set by `setup.sh --workspace`) | The **primary** wiki folder, usually a Git checkout. It is the first folder of the window and the default for requests without a folder. The file tree of each folder is restricted to it; terminals are not. |
+| `root` | the server's working directory (`setup.sh --workspace` sets it) | The **primary** wiki folder, usually a Git checkout. It is the first folder of the window and the default for requests without a folder. The file tree of each folder is restricted to it; terminals are not. |
 | `max_document_bytes` | `20971520` (20 MiB) | Documents larger than this return HTTP 413 (applies to every folder). |
 
 ## `[[workspaces]]` — additional folders of the window
 
 More wiki folders opened next to the primary one (VS Code-style multi-root). Each is fully isolated: documents,
-discussions, agent sessions, locks, reviews and Git operations are per folder. Folders listed here are always open
-and cannot be removed from the UI; folders added from the UI (**＋ Add folder**) are stored in the database instead and
-need no config entry.
+discussions, agent sessions, locks, reviews and Git operations are per folder. Folders listed here (and
+`[workspace] root`) belong to the **Default** named workspace. Closing one in the UI is remembered there, so it does
+not reopen at startup until it is added again. Folders added from the UI (**＋ Add folder**) are stored in the database
+instead and need no config entry.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -206,6 +226,11 @@ App-driven turns auto-approve tool use (`--dangerously-skip-permissions`) in the
 documents, PR priority) run with `--mode plan`. Log in once by running `agy` in the terminal. `ANTIGRAVITY_HOME`
 (environment, default `~/.gemini/antigravity-cli`) is honoured for session listing.
 
+### `[agents.claude]` — Claude Code (agent monitor only)
+
+Claude Code is not a discussion provider; the agent monitor reads and continues its sessions. Only `bin` is used
+(default `claude` on PATH). `CLAUDE_CONFIG_DIR` (environment, default `~/.claude`) is honoured for session listing.
+
 ## `[development]` — PR Development
 
 A development workspace uses the built-in **web editor** (default; per workspace) or **VS Code**. The web editor needs
@@ -221,6 +246,7 @@ host where you want it.
 | `worktrees_dir` | `<state_dir>/dev/worktrees` | Where the app's Git worktrees go (on this server). |
 | `extensions` | clangd, CodeLLDB, Python, debugpy, basedpyright, Ruff | Open VSX ids installed by **Install language support** (into the app's own editor profile, not your VS Code). |
 | `ssh` | `ssh` | SSH client. Hosts are reached with `-o BatchMode=yes`: set up key authentication (and `~/.ssh/config` aliases) first. |
+| `language_servers` | `{}` | Web editor language servers per language key, as argv, e.g. `starlark = ["starpls", "server"]`. Wins over the built-in candidates (keys `cpp`, `python`, `yaml`, `starlark`, `shell`, `cmake`, `json`, `toml`, `dockerfile`, `markdown`, `go`, `rust`, `typescript`, `protobuf`); the executable is looked up on the workspace's host. |
 | `release_base` | `"https://github.com"` | Where machine setup downloads opencode, code-server, gh and Codex from: GitHub, or a mirror with the same layout (`<base>/<owner>/<repo>/releases/latest` redirecting to `…/tag/<tag>`, archives under `…/releases/download/<tag>/`). |
 
 ### `[[development.hosts]]` — develop on another machine

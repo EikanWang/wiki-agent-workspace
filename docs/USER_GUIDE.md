@@ -5,13 +5,17 @@ short, `scripts/install.sh` sets everything up and prints the address and the ac
 `scripts/doctor.sh` tells you what is missing for a feature — settings in [CONFIGURATION.md](CONFIGURATION.md),
 troubleshooting in [OPERATIONS.md](OPERATIONS.md).
 
-Contents: [Window layout](#window-layout) · [Folders (multi-root)](#folders-multi-root) · [Local files](#local-files) ·
-[Reviews (GitHub)](#reviews-github) · [PR Development](#pr-development) · [Agents (monitor)](#agents-monitor) ·
+Contents: [Signing in](#signing-in) · [Window layout](#window-layout) · [Folders (multi-root)](#folders-multi-root) ·
+[Searching](#searching) · [Chats](#chats-talk-with-a-project-directly) · [Uploading](#uploading-from-your-computer) ·
+[Local files](#local-files) · [Reviews (GitHub)](#reviews-github) · [PR Development](#pr-development) ·
+[Machines](#machines) · [Agents (monitor)](#agents-monitor) · [After a reload](#after-a-reload-or-closing-the-browser) ·
 [Reading](#reading-documents) · [Asking about a passage](#asking-about-a-passage) ·
-[Discussions panel](#discussions-panel) · [Agent sessions and models](#agent-sessions-and-models) ·
-[Editing a file yourself](#editing-a-file-yourself) · [Editing through the agent](#editing-through-the-agent) · [Locks](#locks) · [Diff review](#diff-review) ·
+[Discussions panel](#discussions-panel) · [HTML answers](#html-answers-the-md--html-switch) ·
+[Agent sessions and models](#agent-sessions-and-models) · [Editing a file yourself](#editing-a-file-yourself) ·
+[Editing through the agent](#editing-through-the-agent) · [Locks](#locks) · [Diff review](#diff-review) ·
 [Reviews](#reviews-stash-then-submit) · [Committing, pushing, pull requests](#committing-pushing-pull-requests) ·
-[Recent work](#recent-work) · [Terminal](#terminal) · [Keyboard](#keyboard) · [Mobile](#mobile)
+[Recent work](#recent-work) · [Terminal](#terminal) · [Repo Insights](#repo-insights) · [AI Radar](#ai-radar) ·
+[Keyboard](#keyboard) · [Mobile](#mobile)
 
 ## Signing in
 
@@ -29,9 +33,10 @@ Git/GitHub credentials, whoever is signed in.
 ## Window layout
 
 ```
-┌ top bar: Files toggle · ▣ workspace ▾ · folder switcher · document session · Lock · Document | Terminal | Diff · Recent · Aa ┐
+┌ top bar: Sidebar · ← → · ▣ workspace ▾ · folder · document session · Lock · Document | Terminal | Chats | Diff · Recent · Aa ┐
 ├ file tree (all folders) ┬ document / diff / terminal ───────────────────────┬ discussions panel ┤
 │ ＋ add folder  ↻ refresh │ tabs: guide.md × │ README.md × │ notes.md ×       │ Individual | Flat  │
+│ search: Names|Contents  │                                                    │                    │
 │                         │ header: path · format · branch · git status ·      │                    │
 │ ▾ wiki-a  (main)  ±     │ Read | Discuss · Ask about selection              │                    │
 │   ▸ docs                │ outline (foldable) │ rendered content              │                    │
@@ -39,18 +44,26 @@ Git/GitHub credentials, whoever is signed in.
 └─────────────────────────┴────────────────────────────────────────────────────┴────────────────────┘
 ```
 
-- The **activity bar** at the left edge switches the sidebar: **Files** (the file tree), **Reviews** (GitHub, when
-  signed in as the server's owner), **PR Development**, **Agents** and **Terminal**. **Terminal** is the wiki's
-  Terminal view on its own: the server's terminals are listed in the sidebar (**+** opens one in your home folder,
-  **+ New terminal in a folder…** one where you choose; × closes one) and the page shows them as tabs, exactly like
-  the wiki's Terminal (copy, keys, full screen, tmux history); the wiki's Document / Terminal / Chats / Diff tabs are
-  hidden there. Clicking the current icon again (or **«** at the bottom
-  of the activity bar) folds the list next to it — folders, projects, pull requests… — and leaves only the activity
-  bar; the current icon again (or **»**) brings it back, another icon opens its own list. **Sidebar** (top left)
-  hides both.
-- **Files** (top left) folds/unfolds the file tree; drag its edge to resize. The discussion panel folds with `›` and
-  is resizable too; the outline folds with `▾ Outline`. The document always grows into the freed space.
-- **Aa** — document font (sans/serif/mono), size, optional content-width cap (default: fill), terminal font size.
+- The **activity bar** at the left edge switches the sidebar: **Wiki** (the file tree of the wiki folders),
+  [**Local files**](#local-files), [**Reviews**](#reviews-github) (GitHub, when signed in as the server's owner),
+  [**PR Development**](#pr-development), [**Agents**](#agents-monitor), **Terminal**, [**Repo
+  Insights**](#repo-insights), [**AI Radar**](#ai-radar) and [**Machines**](#machines). Drag an icon to reorder
+  them, or right-click one for **Move up**, **Move down** and **Reset to the default order**; the order is kept.
+- **Terminal** is the wiki's Terminal view on its own: the server's terminals are listed in the sidebar (**+** opens
+  one in your home folder, **+ New terminal in a folder…** one where you choose, **+ New terminal on a machine…** an
+  ssh login on a machine; × closes one) and the page shows them as tabs, exactly like the wiki's Terminal (copy,
+  keys, full screen, tmux history).
+- **Document / Terminal / Chats / Diff** are in the top bar on every page (Agents, Repo Insights, Machines …): a
+  click goes back to that view of the wiki.
+- Clicking the current icon again (or **«** at the bottom of the activity bar) folds the list next to it — folders,
+  projects, pull requests… — and leaves only the activity bar; the current icon again (or **»**) brings it back,
+  another icon opens its own list. **Sidebar** (top left) hides both. A folded list or panel leaves a thin strip
+  with its name; click it to show it again.
+- Drag the edge of the list to resize it. The discussion panel folds with `›` and is resizable too; the outline
+  folds with `▾ Outline`. The document always grows into the freed space.
+- **← →** (top bar, or `Alt+←` / `Alt+→`) go back to where you were before following a link, and forward again.
+- **Aa** — document font (sans/serif/mono), size, optional content-width cap (default: fill), terminal font size,
+  and the **Link highlight** (the colour and how many seconds the place a link points at is marked).
 - All layout choices are remembered per browser.
 
 ## Folders (multi-root)
@@ -106,7 +119,8 @@ own: a bar with the **Project** (any folder of the window) and the **Chat** menu
 project's earlier chats), and the conversation below. To start, pick the project and just type — the first
 message starts a chat (titled after it). It is an open conversation with the agent
 about the whole project, not about one document: the agent searches and reads the files to answer and cites the
-ones it used. Reference folders (**⧉**) and locks apply as for documents. When the conversation is worth
+ones it used. Reference folders (**⧉** on the folder; **Reference folders** in the chat's header for this chat
+only) and locks apply as for documents. When the conversation is worth
 keeping, under **Turn into wiki content**:
 - **Distill into a new page** — give the page path (`folder/page.md`, suggested from the title) and an optional
   focus; the agent writes a standalone article from the conversation, linking the pages it came from, and touches
@@ -115,7 +129,8 @@ keeping, under **Turn into wiki content**:
   conclusions and corrections back into those pages in place (optional note: which pages, what to leave alone).
 
 Both are ordinary changes in the project: **Review changes** opens the Diff view to keep, edit or revert them
-before committing. **Archive** (confirmed) removes a chat from the list; its conversation is kept. Chats are
+before committing. **✎** renames a chat; **☆** stars it — starred chats are listed apart, first, under **★ Starred**
+in the **Chat** menu. **Archive** (confirmed) removes a chat from the list; its conversation is kept. Chats are
 stored by the app, never as files in the project; opening one from *Recent* goes to the Chats page, which also
 comes back after a reload. Change summaries of a GitHub repository (⎇ in a PR tab) open here too.
 
@@ -144,6 +159,19 @@ Distill, Update, and Review changes remain available in Wiki chats only. Control
 integration, **not an operating-system sandbox**: the selected agent CLI still runs with its configured host
 permissions. No scheduler, milestone tracking, or confirmed write actions are enabled by this initial scope.
 
+### Searching
+
+- **Search above the Wiki tree** looks through every open folder: **Names** (file and folder names; `*.docx`
+  works) or **Contents** (the text in Markdown, text, Word, PowerPoint, Visio and PDF files; at least 2
+  characters). **Aa** matches case, **ab** whole words only. Hover a folder (or a root folder) and click its search icon
+  to search only there (× on the *in …* chip searches everything again). Click a name to open it or show the folder;
+  click a hit to open the file at that line, page or slide. Word / PowerPoint / PDF files still being read are
+  counted and searched next time; linked folders are not searched (open them as folders of their own).
+- `Ctrl+Shift+F` (⌘⇧F) jumps to the search in **Contents** mode from anywhere except a terminal or code editor.
+- **Find in document**: `Ctrl+F` (⌘F) in the reader opens a find bar for the open document (also PDFs and the
+  Layout view of Office files): **Aa**, **ab**, Enter / Shift+Enter (or ↓ / ↑) for the next / previous match, Esc
+  closes it. A second `Ctrl+F` while in the bar gives the browser's own find.
+
 ### Creating files and folders
 
 Hover a folder (or a root folder) in the tree: **＋🗎** creates a file, **＋🗀** a folder, with a name box right
@@ -170,8 +198,9 @@ folder on a machine) and of a **PR Development** worktree (its explorer):
 ## Local files
 
 **Local files** (the folder icon of the activity bar) browses and edits any folder or file on the server, like a file
-manager — no wiki features (discussions, locks, versions), just the files. **Open a folder** (or type a path) adds
-it to the list; open folders stay there for every browser; ✕ closes one (nothing is deleted). Hover a folder for
+manager — no wiki features (discussions, locks, versions), just the files. **📂** (**Open a folder…**) adds a folder
+to the list, the box below opens a file by its path; open folders stay there for every browser; ✕ closes one
+(nothing is deleted); `.*` shows hidden files. Hover a folder for
 **New file** / **New folder**, a file or folder for **Rename / move** and **Delete**. Files open in tabs in VS Code's
 editor (Monaco): syntax highlighting, find / replace, outline (`Ctrl+Shift+O`), `Ctrl/⌘+S` saves — a file that
 changed on disk in the meantime is never overwritten silently, and clean tabs follow changes on disk. Markdown has
@@ -181,6 +210,12 @@ downloaded. **Direct links:** `http://<server>:<port>/<absolute path>`, e.g.
 `http://10.112.100.55:8765/hw-documents/xe-has/HashingTraining/Specs/CRI/CRI_SOC_HASH.xlsx`, opens that file here
 (after logging in if needed).
 
+**Folders on a machine:** **🖥** in the header picks a machine of the [Machines](#machines) view and opens one of its
+folders over ssh (a file path can be typed as `machine:/path`). It works like a folder of the server: browse, edit
+(a save is refused when the file changed there meanwhile), create, rename / move, delete, upload, images,
+workbooks and downloads, and open tabs follow changes. A machine that cannot be reached is shown as such and does
+not hold up the rest.
+
 **Chat with the agent** about any folder or file, like a wiki folder chat: hover it and click **💬** (or **💬 Chat
 about this file** above an open file). The chat opens to the right of the editor (drag the bar to resize, × closes
 it). The agent works in the opened folder that holds the path (a path outside every opened folder: in that folder, or
@@ -189,25 +224,32 @@ the changes. Side questions on a selected part of an answer, models, pictures an
 chats; there is nothing to distill into the wiki. The picker at the top lists the earlier chats about the same path;
 local chats are not listed in **Chats**.
 
+- **Ask about a part of a file:** select text in the editor or the Markdown preview and click **💬 Ask about the
+  selection**; the quote, with its lines, goes with the chat's next (or first) message (× drops it).
+- **Continue an existing session:** **Continue a session…** next to a new chat's **Send** picks an agent session —
+  of this app, or a linked provider session such as a conversation you had in a terminal — and the chat continues
+  it, with what was discussed there. In an open chat, **🔗** does the same for the next message.
+
 **Reference wiki:** the 📖 menu in the chat's bar picks a wiki folder of this window (or *No reference wiki*). The
 agent then searches and reads that wiki along with the files — as in PR Development — cites the pages it relies
 on, points out where the files and the wiki disagree, and never edits the wiki. Pick it before the first message or
 change it at any time in an open chat (the next message uses it); a new chat starts with your last choice.
 
-**On a machine:** chats about a folder or file on a machine (opened from **Machines**) work the same way, and the
+**On a machine:** chats about a folder or file on a machine (a folder opened with **🖥**) work the same way, and the
 agent runs **on that machine**: its own opencode / Codex (installed by **Machines → Set up**, with the variables of its
 **Environment**), over ssh, in the folder there — so it can build, run and test things on that machine and report the
 results. The chat's bar shows *on &lt;machine&gt;*. A reference wiki is copied there read-only
 (`<work folder>/wiki/<folder id>`, refreshed when older than 10 minutes), as are the skills of this window's folders.
-The agent's sessions live on the machine, so *Continue a session…* is not offered; OpenCode must run in CLI mode
+The agent's sessions live on the machine, so **Continue a session…** / **🔗** are not offered; OpenCode must run in CLI mode
 (`agents.opencode.mode = "cli"`), as for PR Development on a machine.
 
 ## Reviews (GitHub)
 
 When you sign in with **Continue with GitHub** as the account the server's `gh` CLI is logged in as (the server's
-owner), the sidebar gets an **activity bar**: **Files** (the file tree) and **Reviews** (a pull-request icon with
-the number of PRs waiting for you, drafts not counted). Token logins and other GitHub accounts never see it — the
-queue can include private repositories.
+owner), the activity bar gets **Reviews** (a pull-request icon with the number of PRs the list shows with your
+filters — drafts hidden, approved ones left out … are not counted). Token logins and other GitHub accounts never see
+it — the queue can include private repositories. The sidebar has two views: **Review queue** (below) and
+[**Monitors**](#monitors-saved-github-searches).
 
 **Reviews** lists open pull requests that request your review or mention you, across every repository your GitHub account
 can see, grouped by repository (most PRs first). Inside each repository the PRs are in three sections by where you
@@ -310,6 +352,12 @@ kept while the server runs: after a restart, PRs that had not started yet are no
   `"@username" in:comments` search, including the PR description and discussion, not just formal review requests.
   Existing draft, approved and deferred settings
   still apply. GitHub's search indexing may delay newly added mentions.
+- **cc'd by bot**: a PR that mentions you only in a bot's cc line (e.g. pytorch-bot cc-ing a label's subscribers),
+  with no review request and no person @-mentioning you, is kept apart and hidden by default; tick **cc'd by bot
+  (n)** to list them. A person's @mention is told apart from a bot's cc in the description's edit history,
+  comments and reviews.
+- **⊘ Hide this PR** (on hover): it leaves the list and the badge until your review is requested or someone
+  @-mentions you directly (bot cc lines do not count). **⚙ → Repositories → Hidden PRs** shows them again.
 - **PRs you approved with nothing new since are left out**: no commits after the commit you approved, no review
   or comment from a person since (bots such as pytorchmergebot, pytorch-bot, facebook-github-bot, EasyCLA and
   GitHub Actions do not count, nor do your own comments), and your review was not requested again. A note says how
@@ -504,9 +552,23 @@ kept while the server runs: after a restart, PRs that had not started yet are no
     folders** for that repository's PRs (e.g. a checkout of the repository): absolute server paths the agent is
     told to read. A wiki folder has its own (**⧉** on the folder in the file tree), used for its documents.
 - **↻** reloads from GitHub. The list is kept for 2 minutes and refreshed in the background, so it opens at once;
-  a full fetch of ~80 PRs takes about 30 s.
+  a full fetch of ~80 PRs takes about 30 s. The last list is also saved on the server: after a restart it shows at
+  once (*refreshing…*) while a new one loads.
 - PRs in organizations that require **SAML single sign-on** are counted but hidden until you authorize the
   `gh` token for that organization (the note in the panel says how).
+- When GitHub's API quota runs low, a note above the list (and in Repo Insights) says so — *GitHub: slowed down*,
+  *waiting for the rate limit*, *resuming* or *not working* — and when work goes on; hover it for what is waiting.
+  How the app spends its quota: [GITHUB_RATE_LIMITS.md](GITHUB_RATE_LIMITS.md).
+
+### Monitors (saved GitHub searches)
+
+**Monitors** (next to **Review queue** at the top of the Reviews sidebar) follows pull requests and issues of a
+repository that match a rule of yours, independent of the review queue, its badge and Deferred. **＋ Add a rule…**:
+the repository (`owner/repository`), a GitHub search (`is:open label:bug -author:@me`; add `is:pr` or `is:issue` for
+one kind) and an optional name. Rules are grouped by repository; click one to list what it matches (the most
+recently updated first). Items new or updated since you last opened the rule are marked **new** / **updated**, and
+their count shows on the rule and on the **Monitors** tab. A PR opens as a tab here, an issue on GitHub. **✎** edits a
+rule, **×** deletes it, **↻** refreshes every rule.
 
 ## PR Development
 
@@ -692,7 +754,7 @@ pushes or switches branches — that stays with you. The session's model and eff
 
 ### Chat about a project, a folder or a file
 
-- **Files** — 💬 on a folder or file of the tree starts a chat about it (Chats page; the root folder's 💬 is the
+- **Wiki** — 💬 on a folder or file of the tree starts a chat about it (Chats page; the root folder's 💬 is the
   whole project); a document's discussions panel is the chat about that file.
 - **PR Review** — *Ask about this PR* (the project), *Ask about a folder / file…*, a file's *Ask agent*, or lines.
 - **PR Development** — the agent panel's *All* view (the project), 💬 on a folder in the explorer, the *This file*
@@ -790,8 +852,9 @@ uncommitted or unpushed work).
 
 The **Machines** icon of the activity bar lists the computers the app works on: **This server**, and SSH machines —
 those of `[[development.hosts]]` in the config file (shown read-only) and those added here. A machine can be used
-wherever this server can: as the place a development workspace runs, or for a terminal (**Terminal → + ▾ → on a
-machine**).
+wherever this server can: as the place a development workspace runs, for a terminal (**▾** next to **+** in the
+Terminal, or **+ New terminal on a machine…** in the Terminal sidebar), for folders and chats in **Local files**
+(**🖥**), and for the Agents monitor (**+ on a machine…**). A red **!** on the icon means a machine is not reachable.
 
 - **Add machine** — a name, the SSH destination (`host`, `user@host` or an alias of your `~/.ssh/config`), and
   optionally port, user, key, the bastions it is reached through, and extra ssh options (only harmless ones are
@@ -858,15 +921,23 @@ machine is reached through it.
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in
 a terminal or another tool — and tells you when one needs you.
 
-- **Folders** (sidebar): the wiki folders, plus any local folder you add (**+ add folder**). The sessions found in the
-  checked folders (and their sub-folders) are listed; check the ones to monitor.
+- **Folders** (sidebar): the wiki folders, plus any local folder you add (**+ add folder**) or a folder on a machine
+  (**+ on a machine…**; its sessions are read there over ssh). The sessions found in the checked folders (and their
+  sub-folders) are listed; check the ones to monitor.
 - **Add a session by its id** when you cannot tell sessions apart by their titles: choose OpenCode, Codex or Claude
   Code, paste the id (`ses_…` / the UUID), optionally give it a name to show.
 - **The main page** shows every monitored session with its state: **needs you** (red, first, counted on the Agents
   icon and in the browser tab title; optional browser notification), **working**, **error**, **stalled**, **idle**,
   **not found**. "Needs you" means: a question / approval request is pending, a tool call has been waiting without
   progress (usually a permission prompt in a terminal), or the agent's finished turn ends with a question. It
-  refreshes every few seconds; **Refresh all** re-reads everything.
+  refreshes every few seconds; **Refresh all** re-reads everything. Tick sessions' boxes for **Delete selected**:
+  after a confirmation they are deleted **permanently** from OpenCode / Codex / Claude Code (their history is gone),
+  not only from this monitor.
+- **When a session needs you:** **notify me** shows a browser notification; **🔔** picks a sound — *Chime*, *Bell*,
+  *Ping*, *Beep beep*, *Marimba*, *Alert*, or **My own sound…** (an audio file of up to 1 MB, kept in this browser) —
+  with a volume slider and **▶** to try it. *No sound* is the default.
+- **Star** (☆ on a row): starred sessions, of any provider, get their own **★ Starred** group, first on the page and
+  in the sidebar list; starred app sessions also come first in the session pickers.
 - **Click a session** to put it on stage (80 % of the page): its conversation (tool calls optional), live while it
   runs, and a box to **continue it** — the message runs the provider's CLI on that session in its folder
   (`opencode run --session`, `codex exec resume`, `claude -p --resume`). **Open in terminal** opens the provider's own
@@ -892,6 +963,7 @@ discussions, reading positions and settings are on the server. A closed tab stay
 - **Tabs**: every document you open gets a tab above the reader (like the terminal tabs); opening one that is
   already open switches to it, and a new tab opens right after the current one. Click a tab to switch (also across
   folders); close it with `×` or a middle-click — closing the active tab opens its neighbour. Drag tabs to reorder.
+  Right-click a tab for **Close**, **Close Others**, **Close to the Left / Right**, **Close All** and **Copy Path** (**Copy Link** on a PR tab).
   Tabs are remembered in this browser. Two files with the same name show their parent folder (or the folder name
   when the same path is open in two wikis). Switching away from unsaved edits asks first.
 - The tree lists every file with a kind icon (folder, Markdown, image, PDF, Word, PowerPoint, Visio diagram,
@@ -1184,8 +1256,11 @@ page — Ctrl+T, Ctrl+W, Ctrl+N, Ctrl+Tab and similar open/close tabs and window
 
 The chart icon in the activity bar. It shows what happened in GitHub repositories over a day, week, month, quarter, year or any dates.
 
-- **Repositories** (left): pytorch/pytorch, vllm, transformers, sglang, flashinfer, cutlass, triton by default; add any `owner/repo`.
-- **Summarize**: pick a period (or *Dates…*), the sources (Issues & PRs, Commits, RFCs, XPU highlights), an optional focus preset (*XPU (Intel GPU)*) and free-text focus. The report has fixed sections (Highlights, Changes by area, Issues and PRs, RFCs, XPU watch, Trends, Numbers) with links. Progress shows while it runs; *Continue in chat* opens a wiki chat with the report as material.
+- **Repositories** (left): pytorch/pytorch, vllm, transformers, sglang, flashinfer, cutlass, triton by default; add any `owner/repo`; drag one (or `Alt+↑` / `Alt+↓`) to reorder them.
+- Each repository has the tabs **Reports**, **Daily**, **XPU highlights** and **Chat**; reports, daily summaries and highlight days are grouped by year (fold a year you don't need).
+- **Summarize**: pick a period (Week, Month, Quarter, Year or *Dates*), the sources (Issues & PRs, Commits, RFCs, XPU highlights), an optional focus preset (*XPU (Intel GPU)*) and free-text focus, and **🆕 new vs** — what counts as new: everything before the period (the default), only the day / week / month / quarter / year before, everything before a date, or from a date on. The report has fixed sections (Highlights, Changes by area, Issues and PRs, RFCs, XPU watch, Trends, Numbers) with links. Progress shows while it runs; a report cut short by a server restart says *Interrupted*: make it again.
+- **Discussing a report**: **Ask about all of it** (or select a part and **Discuss this** → **Start discussion**) opens a discussion with the agent in the panel on the right, with the report (or daily summary, or highlights) as its material. Ticking several reports and **Discuss** opens them together (**Compare them**). **Reference folders** in the header are extra folders on the server the agent reads in every discussion about this repository and in its chats; a new discussion can add its own.
+- **Chat** tab: conversations with the agent about the repository's whole Insights data (it reads the daily summaries, reports, highlights and fetched issues / PRs); quick prompts start one (*Summarize this period* for the **Period** chosen, *Top topics, 30 days*, *Open RFCs*); **＋ New chat** starts another.
 - **How it is built**: one summary of issues and PRs per UTC day (kept in `summary/<owner>/<repo>/`; days without one are fetched from GitHub in one go and made); periods over two weeks are rolled up week by week (finished weeks are cached in `blocks/`); commits come from the connected checkout (⎇ in PR Review) or an app-owned blobless clone in `repos/`, fetched before each report; RFCs are the RFC repositories' issues/PRs plus issues labelled or titled as RFCs (per repository in ⚙).
 - **Unread badge**: a red badge on the Repo Insights icon counts the new things (🆕 / ➕) you haven't marked read yet,
   and each repository in the list shows its own count. **Badge:** at the top of the list chooses what is counted —
@@ -1197,12 +1272,51 @@ The chart icon in the activity bar. It shows what happened in GitHub repositorie
 - **New things, read or unread**: 🆕 counts on reports, days, years and categories are the new things not read yet; click a NEW badge in a report or summary to mark it read, or *Mark all read* there. To mark many at once, tick the box of a whole category (Daily, Weekly …), of a year, or *Select all* at the top of the Reports or Daily list (single items too), then **Mark read** (or **Mark unread**).
 - **Discuss a whole category or year**: hover a category header (Daily, Weekly …) or a year inside it in the Reports list and click **💬**: all its finished reports open together, with their discussions in the panel on the right (**Compare them**, or *Discuss this* on a selection). Up to 40 reports at once; for a larger category, use a year.
 - **Daily** tab: every day's summary; *Make* fills a range now. **XPU highlights** tab: scored items of any dates in two views — **Per day** (like Daily: the days are listed on the left, newest first, and the chosen day's highlights show on the right; items an earlier day already had are marked *seen before*, and *only new each day* hides them — the daily runs' windows overlap) and **All, no duplicates** (each item once with the newest score and "on N days"); *Score now* scores a range.
-- **⚙ Settings**: the folder, the model endpoint (OpenAI-compatible; the key is stored in `<state_dir>/insights-secrets.json`, mode 0600, never sent to the browser), which tasks use the endpoint or the app's agent, the highlight threshold, per-repository sources / RFC rules / XPU highlights, and **every day at HH:MM** (UTC+8; off by default): the previous UTC day's summary and highlights, with up to a week caught up after downtime. A daily run that fails is tried again after 30 minutes, 2 hours and 6 hours (then the next day; the settings show why it waits) while the other repositories go on, and what its summary had finished is kept for the next try. Items the model provider's safety filter refuses are left out of the day's summary and listed under *Not summarized*. **Reports when a period ends** — *weekly*, *monthly*, *quarterly*, *yearly* (each off by default): once a week (Mon–Sun), month, quarter or year has ended, its report is made by itself, after the repository's time of day and — when its daily run is on — once the daily summary of the period's last day is in (the report reuses the day summaries). Only the latest finished period is made, once (turning *yearly* on in November makes last year's report at once); a failed one is not retried by itself (make it again with *New report*). Daily runs go first, then the reports, one at a time and only with enough GitHub quota; the settings show what is due.
+- **⚙ Settings**: the folder, the model endpoint (OpenAI-compatible; the key is stored in `<state_dir>/insights-secrets.json`, mode 0600, never sent to the browser), which tasks use the endpoint or the app's agent, the highlight threshold, per-repository sources / RFC rules / XPU highlights, and **every day at HH:MM** (UTC+8; off by default): the previous UTC day's summary and highlights, with up to a week caught up after downtime. A daily run that fails is tried again after 30 minutes, 2 hours and 6 hours (then the next day; the settings show why it waits) while the other repositories go on, and what its summary had finished is kept for the next try. Items the model provider's safety filter refuses are left out of the day's summary and listed under *Not summarized*. **Reports when a period ends** — *weekly*, *monthly*, *quarterly*, *yearly* (each off by default): once a week (Mon–Sun), month, quarter or year has ended, its report is made by itself, after the repository's time of day and — when its daily run is on — once the daily summary of the period's last day is in (the report reuses the day summaries). Only the latest finished period is made, once (turning *yearly* on in November makes last year's report at once); a failed one is not retried by itself (make it again with **Summarize**). Daily runs go first, then the reports, one at a time and only with enough GitHub quota; the settings show what is due.
+
+## AI Radar
+
+The 📡 icon in the activity bar: what is new in AI and deep learning. It fetches papers (arXiv, Hugging Face Daily
+Papers), trending Hugging Face models and datasets (Spaces too, if you turn them on), GitHub releases of the main
+frameworks and new popular repositories, lab blogs (RSS feeds, or pages whose new posts are watched) and the AI
+stories of the Hacker News front page; then the model writes a short **digest of only what is new** for your
+interests. A **•** on the icon means a new digest.
+
+- **Sidebar**: the pages (**Reports**, **Daily new**, **Trends**, **Items**, **Starred**, **Chat**, **Settings**),
+  **Fetch & digest** (fetch every enabled source now, then write today's digest), the schedule, and the **Days**
+  fetched — a day with a digest opens it, the others their items.
+- **Daily new**: the day's digest, with its topics (🆕 for a topic no earlier digest had; click one for its items).
+  **🆕 new vs** says what it was compared with — names already known lose their 🆕. Mark new things read as in Repo
+  Insights. **All items** lists the day's items; **Rewrite** writes the digest again from the same items.
+- **Items**: every item of a day (‹ › for the day before / after), with a filter box and the kind, source and topic;
+  sort by *The digest's picks first* (marked **Top**), *Most upvoted / starred* or *Newest*; *Unread only*, *Show
+  "not interested"*, and **Mark shown read**. On each item: **☆** stars it (into the **Starred** reading list), **○**
+  / **●** marks it read or unread, **🚫** means not interested (it is hidden, and later digests rank such things
+  lower); **💬 Explain** asks the agent about it in the panel on the right.
+- **📖 Read** (or a click on a title or a digest's link) opens a read-only copy in the app's reader — a paper as its
+  PDF, a post, model card, README or release as text — where you select any part to discuss it with the agent; a pull
+  request opens in the PR view. `Ctrl/⌘`-click opens the original page instead.
+- **Reports** sum up a week, month, quarter, year or any dates from the daily digests, with an optional focus: the
+  technical trends (new, rising, fading, and why), creative ideas, what was genuinely new and what is worth reading in
+  full. **Ask about it** or select a part (**Discuss this**) for a discussion in the panel on the right.
+- **Trends**: the topics of the digests week by week, as *new*, *rising*, *fading* or *steady*, with when each was
+  first and last seen.
+- **Chat**: conversations with the agent about everything AI Radar fetched and digested (it reads the items, digests
+  and reports, and can open the papers and posts), with quick prompts such as *Trends, 30 days* or *Papers to read*.
+- **Settings**: your interests (your stars and "not interested" marks count too); the schedule — **Every day at**
+  (07:30 UTC+8, off by default) fetches and writes the day's digest, then, once a period has ended, its report
+  (*weekly* and *monthly* on, *quarterly* and *yearly* off); who writes the digests (the model endpoint of Repo
+  Insights, or the app's agent); the data folder; and the sources — turn each on or off, tune it (arXiv categories, release
+  repositories, minimum stars or points …), see its last fetch, fetch it now, remove one you added, or **Add source** (an RSS / Atom feed, or a page of links with the path its posts start with).
 
 ## Keyboard
 
 | Where | Key | Action |
 | --- | --- | --- |
+| Anywhere (not a terminal / code editor) | Ctrl/⌘+Shift+F | Search the contents of every open folder |
+| | Alt+← / Alt+→ | Back / forward (after following a link) |
+| Reader | Ctrl/⌘+F | Find in document (again: the browser's own find) |
+| Find bar | Enter / Shift+Enter · Esc | Next / previous match · close |
 | Any question / reply / comment box | Enter | Send (diff comment box: *Add to review*) |
 | | Ctrl/⌘+Enter, Shift+Enter | New line / paragraph |
 | | Esc | Close the box (keeps nothing sent) |
@@ -1218,5 +1332,5 @@ IME composition (e.g. Chinese input) never sends on Enter.
 
 ## Mobile
 
-The layout switches to bottom tabs (Files · Document · Discussion · Terminal). Select text natively and use the
+The layout switches to bottom tabs (Wiki · Document · Discussion · Terminal · Chats). Select text natively and use the
 **Ask** / copy buttons in the bar that appears, or **Ask about selection** in the header.

@@ -27,6 +27,14 @@ workspace root … no longer exists; relocating …     # only after you moved t
 | --- | --- | --- |
 | Discussions, sessions, jobs, reading state, review marks, terminal tabs, logins | `<state_dir>/workspace.sqlite3` (+ `-wal`, `-shm` while running) | schema: [SCHEMA.md](SCHEMA.md) |
 | Exact bytes of every document version referenced by discussions/previews | `<state_dir>/snapshots/<document_id>/<sha256>.md`, `<state_dir>/snapshots/previews/<preview_id>.md` | |
+| Other app-made copies | `<state_dir>/snapshots/`: `attachments/` (files attached to questions), `chats/<folder id>/`, `github/<owner>/<repo>/` (PR copies opened in the reader, CI logs), `dev/`, `radar/` (AI Radar items) | in the backup |
+| Text extracted from Word / PowerPoint / Visio / PDF for search | `<state_dir>/search/` (`index.sqlite3`, `text/`) | cache; refilled in the background |
+| PR Review cache | `<state_dir>/github-cache/` (or the folder set in ⚙ → Cache) | private repository data: mode 0700 / 0600; capped (2048 MB by default) |
+| GitHub quota shared between server processes | `<state_dir>/github-rate.json`, `github-rate.lock` | safe to delete while stopped |
+| Repo Insights and AI Radar data | `<state_dir>/insights/`, `<state_dir>/radar/` (or their `data_dir` setting); keys in `<state_dir>/insights-secrets.json` (mode 0600) | summaries, reports, fetched items, app-owned clones; not in the backup |
+| PR Development on this server | `<state_dir>/dev/`: `worktrees/` (or `[development] worktrees_dir`), `src/` (clones), `logs/`, `run/`, `code-server/` (editor profile), `vsix/` | worktrees hold uncommitted work; not in the backup |
+| Temporary work folders | `<state_dir>/previews/` (preview copies of a folder), `<state_dir>/priority-work/`, `<state_dir>/backup.sqlite3` (during an export) | |
+| Background server without systemd | `<state_dir>/server.log`, `<state_dir>/<WAW_SERVICE_NAME>.pid` | |
 | Layout-view renders (PDFs of Office files) and LibreOffice profiles | `<state_dir>/renders/`, `<state_dir>/lo-profiles/` | cache, capped by `[office] cache_mb`; safe to delete at any time; not in backups. Contains rendered copies of your documents: same confidentiality as the wiki |
 | App-owned tmux socket name / config | `<state_dir>/tmux-socket`, `<state_dir>/tmux.conf` | socket lives in `/tmp/tmux-<uid>/<name>` |
 | Config incl. secrets | `~/.config/wiki-agent-workspace/config.toml` (or `WAW_CONFIG`) | mode 0600 |
@@ -37,6 +45,7 @@ workspace root … no longer exists; relocating …     # only after you moved t
 | Your wiki | `workspace.root` | the app only writes there when you explicitly ask an agent to edit, or apply a preview |
 | Provider transcripts | OpenCode's store / `~/.codex/sessions` | independent copies; the app keeps its own Q&A text |
 | SSH machines, recipes, benchmark definitions and results | `machines`, `machine_recipes`, `bench_defs`, `bench_runs` tables | machines of `[[development.hosts]]` are only in the config file |
+| SSH keys the app logs in with | the server user's `~/.ssh/` | **Create key** in the Machines view writes an ed25519 key there |
 | Host keys trusted in the app | `<state_dir>/ssh/known_hosts` | not in the API backup: copy it too, or trust the keys again |
 | Shared SSH connections | `<state_dir>/ssh/cm/` (or `/tmp/waw-ssh-<uid>-…` when that path is too long for a socket) | sockets; safe to delete (connections are made again) |
 | Logs of machine setup jobs; downloads sent to machines without internet | `<state_dir>/machines/logs/`, `<state_dir>/cache/tools/` | the cache is safe to delete |
@@ -54,7 +63,8 @@ curl -s -c jar -H 'origin: http://127.0.0.1:8765' -H 'content-type: application/
      http://127.0.0.1:8765/api/v1/auth/login >/dev/null
 curl -s -b jar http://127.0.0.1:8765/api/v1/export -o waw-backup-$(date +%F).tar.gz
 ```
-The archive contains `workspace.sqlite3` (a consistent `sqlite3 .backup` copy) and `snapshots/`.
+The archive contains `workspace.sqlite3` (a consistent `sqlite3 .backup` copy) and `snapshots/` only: no config,
+no secrets files, caches, Repo Insights / AI Radar data, worktrees or `ssh/known_hosts`.
 
 **While stopped** — just copy the folder: `tar czf waw-backup.tar.gz -C ~/.local/share wiki-agent-workspace`.
 A clean stop checkpoints the write-ahead log, so `workspace.sqlite3` alone is complete; include the `-wal` file
@@ -65,10 +75,10 @@ Also back up the config file (token + server secret) if you want logins to survi
 ## Restore
 
 ```bash
-systemctl --user stop wiki-agent-workspace            # or Ctrl-C
+scripts/service.sh stop                               # or Ctrl-C
 mkdir -p ~/.local/share/wiki-agent-workspace
 tar xzf waw-backup-2026-11-05.tar.gz -C ~/.local/share/wiki-agent-workspace   # yields workspace.sqlite3 + snapshots/
-scripts/start.sh
+scripts/service.sh start                              # or scripts/start.sh
 ```
 Migrations run automatically if the backup came from an older version.
 
@@ -103,6 +113,9 @@ dismissed.
   `job_events` of old completed jobs; snapshots not referenced by `document_versions.snapshot_ref` or
   `previews.proposed_snapshot_ref` can be removed).
 - `idempotency_keys` are purged after 24 h automatically; `login_sessions` on logout or expiry.
+- Caches clean themselves: renders are capped by `[office] cache_mb`; the PR Review cache drops PRs closed or merged
+  more than 7 days ago, then the oldest, to stay under its cap (⚙ → Cache). `renders/`, `search/` and `github-cache/`
+  can be deleted while the server is stopped.
 - Inspect data directly: `sqlite3 ~/.local/share/wiki-agent-workspace/workspace.sqlite3` (see queries in
   [SCHEMA.md](SCHEMA.md)). Prefer the API or a stopped server for writes.
 
@@ -118,6 +131,18 @@ dismissed.
 | A machine shows **unreachable** right after several **Host keys** scans or failed checks, then recovers | OpenSSH 9.8+ servers briefly shut out an address that opens many connections without logging in (`PerSourcePenalties`; `penalty:` in the server's log). Wait a minute and **Check** again. The app keeps its own scans to a minimum. |
 | **host key changed** | The machine (or a bastion) presents another key than the one trusted. If it was reinstalled, compare the new fingerprint under **Host keys** and **Trust** it; otherwise stop and ask its administrator. Config-file hosts: `ssh-keygen -R <host>` and log in once in a terminal. |
 | **login refused** | The key is not in the machine's `authorized_keys`: **Install key**. For a config-file host, `ssh <host> true` in a terminal shows what ssh does. |
+| `HOSTKEY_MISMATCH` when trusting keys | The host presented other keys between the scan and **Trust**. Check the fingerprints again. |
+| `HOSTKEY_SCAN_FAILED` | `ssh-keyscan` could not read the host's keys (host down, wrong port, a bastion on the way unreachable). The message has ssh's reason. |
+| `MACHINE_READ_ONLY` | The machine comes from `[[development.hosts]]`: edit it in the config file; accept its host key with `ssh <host>` once in a terminal. |
+| `NO_SSH_KEY` on **Install key** | The server user has no key in `~/.ssh`: create one in the Machines view first. |
+| `SSH_OPTION_NOT_ALLOWED` | Only some `ssh -o` options can be set for a machine added in the app; the message lists them. Others go into `~/.ssh/config` or a `[[development.hosts]]` entry (`ssh_args`). |
+| `MACHINE_UNREACHABLE` / `DEV_HOST_UNREACHABLE` | ssh to the machine failed; the message has ssh's last line. **Check** it in the Machines view (see **host key changed** / **login refused**). |
+| `MACHINE_NOT_FOUND` / `DEV_HOST_UNKNOWN` | The machine was removed or renamed. Add it again in the Machines view, or pick another one for the workspace. |
+| `MACHINE_IN_USE` | Development workspaces on it, or machines reached through it (`via`), still use it; the message names them. Remove or archive those first. |
+| `MACHINE_IS_BASTION` | Bastions are only passed through: open folders, probe and set up the machines behind them. |
+| `WIKI_NOT_OPEN` / `WIKI_SNAPSHOT_FAILED` | A PR Development workspace on an SSH host needs its reference wiki folder open in this window to copy it there; open the folder, or read the copy error in the message. |
+| `EDITOR_UNAVAILABLE` / `EDITOR_START_TIMEOUT` | code-server is not installed (on the host: **Machines → Set up**), or did not start within 90 s; the message has the end of its log (`<state_dir>/dev/logs/editor-<id>.log`). The web editor works without it. |
+| `TMUX_UNAVAILABLE` | tmux is missing on the server (or on the machine, for a machine's terminal). Install tmux 3.2+. |
 | `MACHINE_BUSY` when starting a build or test | A benchmark holds that machine (`exclusive = true`, the default). Wait for it or stop it in **Benchmarks**. |
 | A benchmark run says a metric was not found | The JSON path or regex matched nothing in the output: **Output** in the run shows what the command printed between the `@@waw-bench` marks. |
 | Set up fails at a recipe | Its log (Set up → the job) shows the script's output; **Run** runs that recipe again after a fix. Package installs need password-less sudo; otherwise the job shows the command for an administrator. |
@@ -139,7 +164,12 @@ dismissed.
 | No **Reviews** icon in the sidebar | It is shown only to the server's owner signed in with **Continue with GitHub** (the account `gh auth status` shows on the server). Token logins never see it. If `gh` is logged out, run `gh auth login` and restart. |
 | Reviews: "N PR(s) are hidden … SAML single sign-on" | Your `gh` token is not authorized for an organization that enforces SAML SSO. Run `gh auth refresh -h github.com` (or grant access on github.com → Settings → Applications → GitHub CLI), then ↻. |
 | Reviews: "GitHub's rate limit is reached" | The queue uses GitHub's search API (30 requests/min); wait a minute. The list is cached 2 min and ↻ within 10 s reuses it. |
-| `GH_RATE_LIMITED`: "GitHub API quota almost used up (n of 5000 left); it resets at HH:MM" | The server keeps the last 100 requests of the hourly quota in reserve (it waits by itself when the reset is under 90 s away). Wait until the time shown. |
+| `GH_RATE_LIMITED`: "GitHub API limit: the last N core requests are kept for your own actions; it can go on at HH:MM (UTC+8)" or "GitHub's rate limit is reached; it resets at HH:MM (UTC+8)" | The server keeps the last 2% of each hourly quota (at least 20; 100 of 5000) for your own actions, and waits by itself when the reset is at most 90 s away. Wait until the time shown. |
+| `GH_AUTH` / `GH_UNREACHABLE` | The server's `gh` is not logged in (`gh auth login` in a terminal), or the server cannot reach GitHub (network, proxy: see the service row above). |
+| `GH_BUSY` / `GH_TIMEOUT` | GitHub answered HTTP 502 or did not answer in time (large queries). Try again; the review list retries with smaller pages by itself. |
+| `GH_UNCERTAIN` | A change (comment, review, merge, PR…) got no clear answer from GitHub. Check on GitHub whether it was done before trying again. |
+| `PR_EXISTS` | The branch already has an open pull request (Commit panel), or the PR Development workspace already belongs to one. |
+| `NOT_GITHUB_OWNER` | Pull requests and Reviews are only for the server's owner signed in with **Continue with GitHub** (see the Reviews row above). |
 | Agent review: "the answer has no waw-review block" | The agent answered without the machine-readable comment list (some models ignore it). Ask again, or ask it explicitly to end with the `waw-review` block; nothing was added. |
 | "The file watcher is still indexing" banner for a long time | Very large trees (tens of thousands of directories, e.g. `node_modules`, corpora) take a while to register; use `↻` meanwhile. Excluded automatically: `.git`, `node_modules`, `.codex`, `.opencode`, `__pycache__`. |
 | Discussion fails with `PROVIDER_AUTH_REQUIRED` | The provider's own login expired or is missing. Log in **in the Terminal tab as the same user** (`opencode auth login` / `codex login`), then **Retry**. The exact provider message is shown. |
@@ -175,5 +205,7 @@ dismissed.
 | `WORKSPACE_NOT_OPEN` / folder shown as *missing* | The folder was removed from the window or no longer exists on disk. Add it again with **＋** in the file tree (data comes back), or remove the stale entry. |
 | `ALREADY_OPEN` when adding a folder | That folder (or the same resolved path) is already one of the window's folders. |
 | `WRONG_WORKSPACE` | A request tried to read a document through another folder; reload the page (the browser had a stale folder selection). |
-| `CONFIGURED_WORKSPACE` | Folders listed in `config.toml` (`[workspace]`, `[[workspaces]]`) can only be removed there. |
+| `LAST_WORKSPACE` | The window needs at least one folder: add another before closing this one. Closing a folder of `config.toml` is remembered; **＋** opens it again. |
+| `413 DOCUMENT_TOO_LARGE` | The file (or the text saved) is above `[workspace] max_document_bytes` (20 MiB). Raise it, or use the terminal. |
+| `410 TERMINAL_GONE` | The terminal's tmux session no longer exists (ended, or the tmux server was killed). Dismiss the tab and create a new one. |
 | Lost the access token | `scripts/setup.sh --show-token`. To rotate: edit `auth.access_token` (any random string), restart, log in again. |

@@ -5,139 +5,250 @@ page explains how the implementation is laid out and how the pieces talk to each
 
 ## Repository map
 
+API routes are mounted under `/api/v1` (left out below); `/dev-editor/<id>/…` and the SPA are served at the root.
+
 ```
 backend/app/
-  main.py          FastAPI app factory, lifespan (migrate DB, mark interrupted jobs, reconcile tmux, detect
-                   providers, start watchers), /auth, /bootstrap, /events (global SSE), /export, SPA serving
-  cli.py           `setup` / `serve` / `print-config` entry points (python -m backend.app.cli …)
-  config.py        TOML + env loading, Settings/ProviderConfig dataclasses ([[workspaces]] list), secret generation
+  main.py          FastAPI app factory: migrate the DB, build AppContext (workspaces, providers, jobs, terminals,
+                   machines, dev editor / tasks, gh_limits); lifespan: mark interrupted jobs / dev tasks / machine
+                   jobs, follow commands still running on machines, reconcile tmux and benchmarks, detect providers,
+                   start watchers, the Insights / Radar schedulers and the search index; /auth, /health, /bootstrap,
+                   /events (global SSE), /export; security headers (CSP, framing); SPA serving
+  cli.py           `setup` / `serve` / `print-config` / `doctor` entry points (python -m backend.app.cli …)
+  doctor.py        `doctor`: checks an installation feature by feature (ok / warn / fail + the fix); changes nothing
+  config.py        TOML + env loading, Settings/ProviderConfig dataclasses ([[workspaces]] list), secret generation,
+                   default provider detection (opencode → codex → antigravity)
   db.py            SQLite (WAL) engine, serialized writes (RLock), Alembic runner (FK-safe), WAL checkpoint
   models.py        SQLAlchemy models (schema reference: docs/SCHEMA.md)
   auth.py          token login, HttpOnly cookie, HMAC CSRF token, Origin checks, WebSocket auth, gateway mode
   social_login.py  Continue with GitHub (OAuth app) / Google (OpenID Connect): state cookie, server-side code
                    exchange, allow-list (GitHub logins / verified Google emails), then a normal login session
   deps.py          AppContext + dependencies require_auth / require_auth_mutating, which also *scope* the context
-                   to one root folder (see "Multi-root scoping")
+                   to one root folder (see "Multi-root scoping"); refuses PR documents to anyone but the hub owner
   workspaces.py    WorkspaceRegistry: one WorkspaceRuntime (DocumentService + LockService + watcher) per root
-                   folder; add/remove/rename folders; /workspaces, /fs/dirs (folder picker)
+                   folder; add/remove/rename folders, named workspaces; /workspaces, /fs/dirs (folder picker)
   errors.py        ApiError and the stable error codes; JSON error shape
+  events.py        in-process pub/sub (EventBus) feeding SSE
+  idempotency.py   ASGI middleware for Idempotency-Key
+  kv.py            kv_settings get/put; extra reference folders (context:repo:<o>/<r>, context:ws:<id>,
+                   context:chat:<id>:<path>) added to agent prompts (/agent-context)
+
   documents.py     DocumentService (one per root): safe paths, file tree + kinds + Git status, open (all formats),
                    version snapshots, direct editing (conditional save), reading state, review marks, diff,
-                   relink, recent, hide/delete history;
-                   routes under /files, /documents, /recent, /raw
+                   relink, recent, hide/delete history; routes under /files, /documents, /recent, /raw, /office
   textmodel.py     markdown-it-py rendering, text/source → code block, .docx → HTML (mammoth), .pptx → HTML
                    (python-pptx: slide sections, nested bullets, tables, inline images, notes), .vsdx → HTML
-                   (pages and shape text in reading order), the deterministic
-                   text model (mirrors frontend/src/textmodel.ts)
+                   (pages and shape text in reading order), the deterministic text model (mirrors
+                   frontend/src/textmodel.ts)
+  sheets.py        .xlsx workbooks as plain tables (values only, standard library)
+  office.py        OfficeRenderer: Layout view, LibreOffice headless → PDF, content-addressed cache
+                   (<state_dir>/renders), parallel limit, timeout, private profiles; /office/render, /office/pdf
+  anchors.py       anchor resolution algorithm (attached/moved/ambiguous/orphaned) + offset validation
+  annotations.py   ThreadService: threads, messages, retry, reanchor, context relocation; prompt building;
+                   /jobs routes (SSE, cancel, permission decisions)
+  html_answers.py  HTML answers, the mode next to Markdown (the MD | HTML switch; header X-Answer-Format: html on
+                   writes → AppContext.answer_format; body field answer_format on thread / message / retry
+                   overrides it): with_format adds instructions() to the prompt of a turn — the body of
+                   agent_skills/html-answers/SKILL.md up to its "Outside Wiki Agent Workspace" section, read when
+                   used (an edit counts at once), between a lead and a trailer of the app (a short Markdown summary,
+                   then one closing ```waw-html block with a complete self-contained page; short answers stay
+                   text); turns whose answer the app parses (pr_review, chat actions, dev handoff) stay Markdown.
+                   trim_prior gives later turns the page's text, not its markup. GET
+                   /threads/{id}/messages/{id}/pages/{n} serves the page composed with the skill's base.css /
+                   base.js under its own CSP, to frames only: see Security boundaries
+  refs.py          links in agent answers: citation_rules (the prompt part of document discussions and chats asking
+                   for absolute path + #heading / #page=N / #L10-L20 links) and POST /refs/resolve (target → the
+                   open folder's document, else a server file for Local files, else files of that name: the user
+                   picks)
+  sessions.py      SessionService: app sessions, create/link provider sessions, model/variant, default agent
+                   (kv agent_defaults); /agent-sessions, /providers/{p}/models
+  skills.py        skills of the connected folders and projects (SKILL.md under .opencode/.claude/.agents/.codex
+                   skills): discovered per turn by JobManager (open folders + `_skill_folders` of the request), added
+                   to OpenCode's config (OPENCODE_CONFIG_CONTENT skills.paths) and listed in every prompt;
+                   /agent-skills
+  locks.py         LockService (one per root): read-only locks on files/folders; /locks
+  previews.py      preview-before-apply in an isolated workspace copy; SHA-checked, lock-checked apply
+  diffs.py         DiffService: file/folder diffs vs refs (untracked included), line/range comments → threads,
+                   Viewed marks (file_reviews); /diff, /diff/comments, /diff/viewed, /refs
+  reviews.py       ReviewService: stash comments, submit once, one triage job (address/reply/skip) → threads; /reviews
+  commits.py       CommitService: git status, agent-drafted message, selective commit, push, gh pull request; /git
+  gitinfo.py       read-only git helpers (status/branch/commit/show, raw git runner, ref validation)
+  watcher.py       child-process filesystem watcher (one per root) → global events, version recording
+  search.py        folder search: /search/names (path words or a glob), /search/content (NDJSON stream of matching
+                   lines); Word / PowerPoint / Visio / PDF text cached in TextIndex (<state_dir>/search/index.sqlite3
+                   + one text file per file version), filled in the background after startup
+  search_extract.py  the extraction worker process (`python -m backend.app.search_extract`, JSON lines on
+                   stdin/stdout; pages / slides separated by form feeds)
+  uploads.py       uploads from the browser into a folder of the wiki tree, of Local files (server or machine) or of
+                   a PR Development worktree: PUT /uploads/file (raw body, temp file then move), POST /uploads/check
+                   (which names exist: replace / keep both / skip)
+
+  chats.py         folder chats: the hidden read-only document .waw-chat/<slug>-<id>.md of a folder (stub in
+                   snapshots/chats/<folder id>/, never in the wiki) reusing threads, sessions and streaming;
+                   /chats list/create/archive/star/rename (documents.hidden; kv chat_about / chat_starred);
+                   build_chat_prompt (the conversation so far, locks, reference folders) and the distill (target page
+                   checked against locks / the folder) and update actions (MessageIn.chat_action); edits are reviewed
+                   in the Diff view. A chat with scope control_center (kv chat_scope / chat_control) gets read-only
+                   app evidence each turn (control_center.py; GET /chats/context)
+  control_center.py  that evidence: the live Reviews queue (owner's GitHub sign-in only), recent Repo Insights
+                   summaries / reports, the folder's recent agent jobs; framed as untrusted data in the prompt; the
+                   chat needs its own app-created session, never shared with another conversation
+  local_chat.py    Local chats: a folder chat about a Local files folder / file (kv chat_local:<ws>:<path> = {path,
+                   kind, cwd, machine?, wiki?}); the agent works in cwd, on a machine through its own agent CLI over
+                   ssh (wiki as a read-only snapshot there); /local/chats
+  localfs.py       Local files: browse / edit any absolute path of the server user (kv local_roots), or
+                   `<machine>:/path` through remotefs; conditional writes (409 FILE_CHANGED), atomic, mode kept;
+                   /local/…
+  remotefs.py      the same operations on a machine: one `sh -c <script> _ <args…>` per command over the shared
+                   ssh connection (POSIX tools, GNU find)
+  monitor.py       Agents monitor: OpenCode / Codex / Claude Code sessions read from the providers' own stores
+                   (opencode export, Codex rollouts, Claude projects/*.jsonl), derived state (needs_input / working /
+                   error / stalled / idle), discovery by folder, send (provider CLI on the session), open in
+                   terminal, star / label / delete; kv monitor_folders / monitor_sessions / monitor_auto /
+                   monitor_labels / monitor_starred; /monitor/…
+  monitor_remote.py  the same for folders `<machine>:<path>`: the machine's opencode CLI, and a small Python helper
+                   on stdin listing changed Codex / Claude transcripts (one ssh call per machine and refresh)
+  dashboard.py     status / health of app sessions (jobs) of chosen folders — /agent-dashboard
+
+  gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
+                   GitHub's headers, shared with other processes of the same login (locked JSON file), priorities
+                   (critical / interactive / background), throttling, retries, GH_RATE_LIMITED; see
+                   GITHUB_RATE_LIMITS.md
+  gh_queue.py      durable queue of long GitHub work (kv github_pending_ops): resumers registered per kind, resumed
+                   after a restart (at most MAX_RESUMES times)
+  github_hub.py    PR Review hub. Owner gate (GitHub sign-in = the server's gh account). Review queue: paginated
+                   GraphQL searches (40 PRs/page; smaller on GitHub 502), partial results (SAML-protected PRs),
+                   stale-while-revalidate (last list kept in kv github_review_queue:<owner>), plus watched repos'
+                   open PRs and codeowned PRs; /github/hub, /github/reviews
+                   · a PR (/github/pr/{owner}/{repo}/{n}: GraphQL details + REST files, 60 s in-process cache) is
+                   written as a Markdown copy to snapshots/github/ and discussed as the hidden read-only document
+                   .waw-github/<owner>/<repo>/<n>.md of the repo's wiki (github_repo_wikis)
+                   · review comments: GET pulls/{n}/comments, drafts in github_pr_drafts, one POST pulls/{n}/reviews
+                   (with commit_id of the diff shown) on Finish review, replies via comments/{id}/replies
+                   · preferences (kv github_hub_prefs: hidden / watched repos, priority requesters, deferred and
+                   hidden PRs, codeowned …), the requester of each review request (timeline
+                   REVIEW_REQUESTED_EVENT; Meta by profile company)
+                   · approval news: each queue PR carries your reviews (reviews(author: me)), headRefOid and recent
+                   reviews, comments and review-request events; an APPROVED verdict with the same head commit and
+                   no later human (non-bot, not you) review/comment or re-request is left out (prefs.show_approved
+                   lists it)
+                   · /contributors: PR author + commit authors / co-authors (GraphQL, no email scope) with a
+                   guessed affiliation; details=true adds REST /users/{login} (public email), cached 1 h
+                   · /mentions: PR participants (kept per PR in memory), then GraphQL mentionableUsers(query)
+                   (cached 10 min); /reviewer-candidates (suggestedReviewers + assignableUsers(query)), /reviewers
+                   (REST POST / DELETE pulls/{n}/requested_reviewers); /ci-failures: check-runs of the head commit,
+                   failing GitHub Actions jobs' logs saved to snapshots/github/<o>/<r>/<n>.ci/ (excerpt = output
+                   before the ##[error] marks); /definition (code_nav.py); /cache (github_cache.py)
+                   · agent review: a thread created with pr_review=true gets numbered diffs and the ```waw-review
+                   contract in its prompt (annotations.build_pr_prompt); the run is recorded in kv
+                   agent_review:<repo>#<n> and, once its message completes, GET .../comments turns the block into
+                   github_pr_drafts (origin=agent, decision=proposed; lines checked against the diff, else file
+                   comments) and replaces the JSON in the message by a note; Finish review publishes only
+                   decision=accepted drafts and deletes discarded ones
+  github_cache.py  PR Review's local cache (<state_dir>/github-cache or ⚙ → Cache; kv github_cache_settings): parts
+                   pr / comments / people per PR, issue per issue (atomic JSON, 0700/0600) and files by commit. Only
+                   a tab's first load (cached=true) reads it; the same fetch runs right after in the background and
+                   a `github_cache` event (opaque token) tells the tab when it changed; never loaded into _pr_cache
+                   (actions use in-process data); actions mark it stale; prefetch from the review list (≥1000 calls
+                   left), off in tests unless gh_cache_prefetch
+  gh_monitors.py   Reviews → Monitors: saved GitHub search rules per repository (kv github_monitors), new / updated
+                   since last seen; independent of the review queue; /github/monitors…
+  codeowned.py     open PRs touching files you own in CODEOWNERS (last matching rule wins; teams not expanded), for
+                   the repos of your review list whose CODEOWNERS names you; incremental background scans, progress
+                   saved per page, full rescan on CODEOWNERS / login change and weekly (kv codeowned:<repo>,
+                   codeowned_repos)
+  maintainers.py   who maintains a repository (PyTorch persons_of_interest.md, CODEOWNERS, your "core
+                   maintainers"), refreshed daily in the background (kv review_maintainers); used by review priority
   review_priority.py  PR Review priority: levels (with descriptions), hard rules, set-by-hand levels, migration of
                    the older ★ / Meta / people settings; final level = hand, else the more urgent of hard rules
                    and agent, else default. The agent: queue of new / changed PRs (fingerprint), ≤2 at a time,
                    small diff (≤12k chars) read in full, else per-file summaries (≤25k chars per turn, parts,
                    60 files, cache by patch hash in kv pr_file_summaries) then a decision turn; results in kv
                    pr_priority_results; read-only turns in <state_dir>/priority-work, sessions origin "priority"
-  github_cache.py  PR Review's local cache (<state_dir>/github-cache or ⚙ → Cache): parts pr / comments / people per PR
-                   (atomic JSON, 0700/0600) and files by commit. Only a tab's first load (cached=true) reads it; the
-                   same fetch runs right after in the background and a `github_cache` event (opaque token) tells the
-                   tab when it changed; never loaded into _pr_cache (actions use in-process data); actions mark it
-                   stale; prefetch from the review list via RATE (≥1000 left), off in tests unless gh_cache_prefetch
-  github_hub.py    GitHub review hub: owner gate (GitHub sign-in = gh account), review queue via one paginated
-                   GraphQL search through the server's gh CLI (40 PRs/page; smaller on GitHub 502), partial
-                   results (SAML-protected PRs), stale-while-revalidate cache; /github/hub, /github/reviews;
-                   a PR (/github/pr/{owner}/{repo}/{n}: GraphQL details + REST files, 60 s cache) is written as
-                   a Markdown copy to snapshots/github/ and discussed as the hidden read-only document
-                   .waw-github/<owner>/<repo>/<n>.md of the repo's wiki (github_repo_wikis); deps.py refuses
-                   every PR document/discussion to anyone but the owner's GitHub sign-in; review comments:
-                   GET pulls/{n}/comments, drafts in github_pr_drafts, one POST pulls/{n}/reviews (with
-                   commit_id of the diff shown) on Finish review, replies via comments/{id}/replies
-                   · RateGuard: before every gh call, `gh api rate_limit` (re-read each minute) — at <= 100
-                   left it waits for a reset <= 90 s away or fails with GH_RATE_LIMITED; mutations >= 1 s apart
-                   · hub preferences (hidden / watched repos, priority requesters; kv.py → kv_settings), the
-                   requester of each review request (timeline REVIEW_REQUESTED_EVENT; Meta by profile company),
-                   watched repos' open PRs (one search each, with the queue)
-                   · approval news: each queue PR carries your reviews (reviews(author: me)), headRefOid,
-                   the last 10 reviews and comments and review-request events; an APPROVED verdict with the same head
-                   commit and no later human (non-bot, not you) review/comment or re-request is left out
-                   (prefs.show_approved lists it)
-                   · /contributors: PR author + commit authors / co-authors (GraphQL, no email scope) with a
-                   guessed affiliation; details=true adds REST /users/{login} (public email), cached 1 h
-                   · agent review: a thread created with pr_review=true gets numbered diffs and the
-                   ```waw-review JSON contract in its prompt (annotations.build_pr_prompt); the run is recorded
-                   in kv_settings (agent_review:<repo>#<n>) and, once its message completes, GET .../comments
-                   turns the block into github_pr_drafts (origin=agent, decision=proposed; lines checked against
-                   the diff, else file comments) and replaces the JSON in the message by a note; Finish review
-                   publishes only decision=accepted drafts and deletes discarded ones
-  batch_review.py  Agent review of several PRs at once: POST /github/batch-review {prs:[{repo,number}],
-                   question?, workspace_id?} queues them (in memory; duplicates, PRs already queued or with a running
-                   agent review are skipped and reported); CONCURRENCY=2 workers each load the PR like its tab
-                   (get_pull_request, cached=true: the local cache first), set the repository's wiki to the request's
-                   (X-Workspace) when it has none, open .waw-github/<o>/<r>/<n>.md in that wiki and create the
-                   whole-document pr_review thread (ThreadService.create_thread → register_agent_review), then keep
-                   the slot until the job ends (≤ JOB_SLOT_SECONDS). POST /github/batch-review/cancel drops PRs not
-                   started; GET /github/reviews reports batch_review {queued, running, failed}
-  review_learning.py  Review learning: the agent's PR reviews improve from what you do with them. Capture
-                   (review_cases): Finish review records each decided agent suggestion (applied / edited — the
-                   agent's text is kept in github_pr_drafts.original_body — / discarded with discard_reason) and
+  batch_review.py  agent review of several PRs at once: POST /github/batch-review {prs:[{repo,number}], question?,
+                   workspace_id?} queues them in memory (duplicates, PRs already queued or with a running agent
+                   review are skipped and reported); CONCURRENCY=2 workers each load the PR like its tab
+                   (get_pull_request, cached=true), set the repository's wiki to the request's (X-Workspace) when it
+                   has none, open .waw-github/<o>/<r>/<n>.md there and create the whole-document pr_review thread
+                   (ThreadService.create_thread → register_agent_review), then keep the slot until the job ends
+                   (≤ JOB_SLOT_SECONDS). POST /github/batch-review/cancel drops PRs not started; GET /github/reviews
+                   reports batch_review {queued, running, failed}
+  review_learning.py  the agent's PR reviews improve from what you do with them; /review-learning/…
+                   Capture (review_cases): Finish review records each decided agent suggestion (applied / edited —
+                   the agent's text kept in github_pr_drafts.original_body — / discarded with discard_reason) and
                    your own comments on a PR the agent reviewed (missed, unless within 3 lines of a suggestion);
                    deleting a suggestion is discarding it; GET .../comments records threads other reviewers started
-                   after the run where the agent said nothing (once per comment, ≤20 per PR, no bots). Distil: after
-                   a published review (or Learn now) one read-only turn per repository — the app's agent
-                   (review_priority.run_turn) or the Repo Insights endpoint (insights.llm.complete) — answers
+                   after the run where the agent said nothing (once per comment, ≤20 per PR, no bots).
+                   Distil: after a published review (or Learn now) one read-only turn per repository — the app's
+                   agent (review_priority.run_turn) or the Repo Insights endpoint (insights.llm.complete) — answers
                    {"changes": [add | revise | confirm | contradict]} (prompt WAW-REVIEW-LEARNING); new lessons and
                    revisions are proposed, contradicted active ones flagged; a lesson with the same text as a
-                   rejected one is dropped (other wordings: the prompt lists the rejected ones). Each repository is
-                   distilled on its own (a bad answer keeps that repository's cases, reported in
-                   review_learning_state.errors, and the others go on); cases recorded during a run get another pass
-                   when it ends; "running" is the in-process lock, never stored. Learning steps inside core
-                   requests (publish, comments, delete) go through safely(): logged, never an error.
+                   rejected one is dropped (the prompt lists the rejected ones). Each repository is distilled on its
+                   own (a bad answer keeps its cases, reported in review_learning_state.errors); cases recorded
+                   during a run get another pass when it ends; "running" is an in-process lock, never stored.
+                   Learning steps inside core requests (publish, comments, delete) go through safely(): logged,
+                   never an error.
                    Inject: review_context() puts the active lessons of the repository and of "*" whose path globs
-                   match the PR's changed files, examples of what the user did (discarded with reason, edited,
-                   their own missed points, applied — never other reviewers' text: that only reaches the distiller)
-                   and the track record per severity (from min_cases on) into the agent review's prompt
-                   (<<<REVIEW_LEARNING>>>); the run records the lessons it used. Teach: a lesson from one comment, active at once
-                   (WAW-REVIEW-TEACH words it). Settings in kv review_learning, last run in review_learning_state
-  html_answers.py  HTML answers, the mode next to Markdown (the MD | HTML switch; header X-Answer-Format: html on
-                   writes → AppContext.answer_format; body field answer_format on thread / message / retry
-                   overrides it): with_format adds instructions() to the prompt of a turn — the body of the skill
-                   agent_skills/html-answers/SKILL.md up to its "Outside Wiki Agent Workspace" section, read when
-                   used (an edit counts at once), between a lead and a trailer of the app (a short Markdown summary,
-                   then one closing ```waw-html block with a complete self-contained page; short answers stay
-                   text); turns whose answer the app parses (pr_review, chat actions, dev handoff) stay Markdown.
-                   trim_prior gives later turns the page's text, not its markup. GET
-                   /threads/{id}/messages/{id}/pages/{n} serves the page composed with the skill's base.css / base.js under
-                   its own CSP (sandbox allow-scripts allow-forms, default-src 'none'), to frames only: see
-                   Security boundaries
-  refs.py          links in agent answers: citation_rules (the prompt part of document discussions and chats asking
-                   for absolute path + #heading / #page=N / #L10-L20 links) and POST /refs/resolve (target → the
-                   open folder's document, else a server file for Local files, else files of that name: the user picks)
+                   match the PR's changed files, examples of what you did (discarded with reason, edited, your own
+                   missed points, applied — never other reviewers' text: that only reaches the distiller) and the
+                   track record per severity (from min_cases on) into the agent review's prompt
+                   (<<<REVIEW_LEARNING>>>); the run records the lessons it used.
+                   Teach: a lesson from one comment, active at once (WAW-REVIEW-TEACH words it).
+                   Settings in kv review_learning, last run in review_learning_state
   review_skills.py  the skills an agent PR review of a repository gets (jobs.skill_folders of its wiki root and
                    connected checkout; GET /github/review-skills, review-related flagged, git-tracked noted) and
                    editing one (GET/PUT /github/review-skills/file: only SKILL.md files some review gets, a PUT
                    names the sha256 it replaces and keeps the frontmatter; answers with the list again)
-  chats.py         folder chats: the hidden read-only document .waw-chat/<slug>-<id>.md of a folder (stub in
-                   snapshots/chats/<folder id>/, never in the wiki) reusing threads, sessions and streaming;
-                   /chats list/create/archive (documents.hidden); build_chat_prompt (the conversation so far, locks,
-                   reference folders) and the distill (target page checked against locks / the folder) and
-                   update actions (MessageIn.chat_action); edits are reviewed in the Diff view
+  evidence.py      evidence-linked findings: validation of the structured review (`waw-review` object) and the
+                   implementation handoff (`waw-handoff`), review rounds keyed by stable finding ids (new / resolved
+                   / changed / outstanding), handoff storage and binding to commits, the prompt parts for both entry
+                   points, source at a cited commit (local checkout → file cache → GitHub contents API), comment
+                   styles (kv comment_styles, comment_style_default). Decisions: docs/EVIDENCE_DECISIONS.md
   local_repos.py   a repository ↔ local git checkout (kv local_repo:<repo>): PR head fetched as refs/waw/pr/<n>
                    (git fetch <remote|URL> pull/<n>/head, never checked out), optional base update (fetch to
                    refs/waw/base/<b>; ff-only merge when on <b> and clean); its prompt text goes first in the PR's
                    reference context (kv.extra_context); change summaries: rolling day/week/month/quarter/year
                    windows of the default branch's git log (subjects, per-area file counts) → a folder chat in the
                    repo's wiki (/github/repo-summary, ThreadCreateIn.chat_brief)
-  · github_hub /mentions: PR participants (author, reviewers, requested, contributors, commenters, kept per PR in
-                   memory) then GraphQL mentionableUsers(query) (cached 10 min)
-  · github_hub reviewers: /reviewer-candidates (GraphQL suggestedReviewers + assignableUsers(query)), /reviewers
-                   (REST POST / DELETE pulls/{n}/requested_reviewers); /ci-failures: REST check-runs of the head
-                   commit (filter=latest, paginated), failing GitHub Actions jobs' logs via actions/jobs/{id}/logs
-                   saved to snapshots/github/<o>/<r>/<n>.ci/, excerpt = output before the ##[error] marks
+  code_nav.py      go to definition in a PR's diff: git grep with per-language definition patterns in the connected
+                   checkout at refs/waw/pr/<n>, else only the PR's changed files; ranked (same file, nearby, tests
+                   last)
+
+  agent_skills/evidence-handoff/SKILL.md  the shared skill of the review and implementation agents (inlined into
+                   their prompts)
+  agent_skills/html-answers/  the skill of HTML answers (SKILL.md, inlined into HTML-mode prompts) with base.css /
+                   base.js, the stylesheet and helpers every page gets (html_answers.py); copied into an agent's
+                   skills folder it works outside the app (pages as files)
+
+  agents/
+    base.py        adapter contract (AgentAdapter: capabilities / list_sessions / create_session / resume_turn /
+                   list_models / variants / default_model / session_exists; TurnHandle: events / cancel /
+                   respond_permission), event types, SubprocessTurn, agent env (env_script)
+    opencode.py    OpenCode CLI adapter (JSON lines; v1 / v2 argv by `opencode --version`; prompt on argv, stdin
+                   when long) and server adapter (HTTP + SSE); --model provider/model#variant
+    codex.py       Codex `exec --json` adapter (new + resume, prompt on stdin), session listing from $CODEX_HOME;
+                   -m / effort
+    antigravity.py Google Antigravity `agy` print mode (stream-json in/out, prompt on stdin, --conversation to
+                   resume, --mode plan for read-only turns); sessions from $ANTIGRAVITY_HOME
+                   conversation_summaries.db
+    registry.py    ProviderRegistry: builds adapters from config, caches capabilities, default provider / model
+    jobs.py        JobManager: per-session serialization, event persistence (seq), SSE replay, cancel,
+                   permission relay, lock-aware turns (per session's root; read-only: Codex sandbox, Antigravity
+                   plan mode), skills, turns on machines, interrupted-on-restart/shutdown
+  terminal/
+    tmux.py        app-owned tmux server (socket name kept in <state_dir>/tmux-socket, generated tmux.conf)
+    pty.py         PTY wrapper around `tmux attach` with asyncio reader/writer, resize
+    manager.py     terminal tabs CRUD, reconcile on startup, history snapshot, WebSocket relay; machine terminals
+                   through machines/rtmux.py
   development/     PR Development (DESIGN: agent-native development workspaces)
-    targets.py     where a workspace runs: LocalTarget, SshTarget (machines.conn argv + `sh -c '<shlex-quoted script>'`,
-                   <work_dir>/bin first on PATH, optional env file), RemoteExec
-                   (agent CLI turns on the host: SubprocessTurn wraps the argv)
+    targets.py     where a workspace runs: LocalTarget, SshTarget (machines.conn argv + `sh -c '<shlex-quoted
+                   script>'`, <work_dir>/bin first on PATH, optional env file), RemoteExec (agent CLI turns on the
+                   host: SubprocessTurn wraps the argv)
     service.py     DevService: worktrees (new branch: `worktree add -b`; PR: fetch `pull/<n>/head` → refs/waw/pr/<n>,
                    branch waw/pr-<n>, push target = the PR head branch / fork), detected C++/Python settings, git
-                   status / diff / commit / push (refs/waw/pushed/<branch>), `gh pr create`, `gh pr checks`; clone_url:
-                   cloned once into <state_dir>/dev/src or <work_dir>/src (per-destination lock, fetched on reuse)
+                   status / diff / commit / push (refs/waw/pushed/<branch>), `gh pr create`, `gh pr checks`;
+                   clone_url: cloned once into <state_dir>/dev/src or <work_dir>/src (per-destination lock, fetched
+                   on reuse)
     editor.py      EditorManager: one code-server per workspace on a 0600 Unix socket (`--auth none`, own config,
                    user-data, extensions and shared-data dirs), generated .code-workspace (worktree + read-only wiki,
                    clangd / Python settings, build/test tasks, debug configs), the integration extension packaged as
@@ -152,19 +263,28 @@ backend/app/
                    ssh into the local log (again after a dropped connection, resumed after a restart), cancel kills
                    the process group. Else `ssh -tt` (interrupted on restart)
     files.py       the web editor's file access on the host: list, read, conditional write (sha256), create, rename,
-                   delete, stat (follow agent edits), search (git grep / grep); wiki root read-only; no `..`, no .git,
-                   no writes through symlinks leaving the worktree
+                   delete, stat (follow agent edits), search (git grep / grep); wiki root read-only; no `..`, no
+                   .git, no writes through symlinks leaving the worktree
     lsp.py         /dev/workspaces/<id>/lsp/<lang> WebSocket ↔ a language server on the host (clangd; basedpyright /
                    pyright / pylsp) in the worktree; one WS message = one LSP message (Content-Length framing added)
+    nav.py         go to definition / find references without a language server (git grep + per-language patterns,
+                   Bazel labels, relative paths); a language server's answers win; .../nav/definition|references
+    uml.py         UML class diagram of a class (members, bases, derived classes, users) from git grep + a brace /
+                   indentation scanner; .../uml
+    graphs.py      the other diagrams (calls, deps, op: PyTorch-style operator path, impact of the changes), same
+                   approach and node / edge shape; .../graph
     completion.py  AI inline completion via an OpenAI-compatible /chat/completions endpoint (cached, cleaned)
     routes.py      /dev/… API (also: code-anchored discussions → thread target_json {kind: "code"}, skills, worktree
-                   terminals: tmux sessions, in the host's own app tmux on SSH hosts, ids in kv dev_terminals:<id>); /dev/ext/<id>/… for the extension (Bearer token handed to its editor process)
+                   terminals: tmux sessions, in the host's own app tmux on SSH hosts, ids in kv dev_terminals:<id>);
+                   /dev/ext/<id>/… for the extension (Bearer token handed to its editor process)
   machines/        Machines: SSH hosts worked on like the server itself, and the bastions they are reached through
     conn.py        ssh argv per host: allowlisted options, ControlMaster per hop (<state_dir>/ssh/cm, short-path
                    fallback in the temp dir; ControlPath=none for -L/-R/-D/-W), bastion chains as nested app-built
-                   ProxyCommand `ssh … -W %h:%p` (% escaped per level), strict host keys from <state_dir>/ssh/known_hosts
-    registry.py    MachineRegistry: `machines` table (config hosts mirrored, `ui` ones defined there) → DevSettings.ui_hosts
-                   (DevSettings.host() merges both, config wins), validation, in-use checks, machine_changed events
+                   ProxyCommand `ssh … -W %h:%p` (% escaped per level), strict host keys from
+                   <state_dir>/ssh/known_hosts
+    registry.py    MachineRegistry: `machines` table (config hosts mirrored, `ui` ones defined there) →
+                   DevSettings.ui_hosts (DevSettings.host() merges both, config wins), validation, in-use checks,
+                   machine_changed events
     health.py      hop-by-hop check (each bastion, then the machine through them), ssh errors classified
     hostkeys.py    `ssh -G` resolve, ssh-keyscan (from the last bastion when behind one), SHA256 fingerprints, trust
                    into the app's known_hosts of the keys the user was shown (kept 10 min, else scanned again); only
@@ -179,94 +299,109 @@ backend/app/
                    cancel, interrupted at restart, machine_job events
     bootstrap.py   Set up: probe, system packages (password-less sudo), tools from GitHub releases (or
                    [development] release_base) into <work_dir>/tools + bin (fallback: this server downloads into
-                   <state_dir>/cache/tools and streams over ssh), opencode settings without secrets → <work_dir>/opencode
-    recipes.py     setup recipes (`machine_recipes`, per machine `machine_recipe_state`): run in order by a `setup` job
-                   (check → skip, first failure stops), scripts in <work_dir>/recipes; env_out sourced between two
-                   `env -0` dumps, the difference → export lines → <work_dir>/env.sh, which targets.path_prefix sources
-                   for every command there; import from *.sh header comments; outdated = version_ok ≠ content hash
-    bench.py       benchmarks: definitions (`.waw/bench.toml` in the worktree wins by name over `bench_defs`), a run =
-                   a dev task of kind `bench` running a generated script (setup cached per commit + changes in the
-                   worktree's git dir, warmups, repeats; A/B: two worktrees, A B / B A alternating) whose output parts
-                   are marked `@@waw-bench begin|end`; TaskRunner.finish_hooks parse the log into `bench_runs`
+                   <state_dir>/cache/tools and streams over ssh), opencode settings without secrets →
+                   <work_dir>/opencode
+    recipes.py     setup recipes (`machine_recipes`, per machine `machine_recipe_state`): run in order by a `setup`
+                   job (check → skip, first failure stops), scripts in <work_dir>/recipes; env_out sourced between
+                   two `env -0` dumps, the difference → export lines → <work_dir>/env.sh, which targets.path_prefix
+                   sources for every command there; import from *.sh header comments; outdated = version_ok ≠
+                   content hash
+    bench.py       benchmarks: definitions (`.waw/bench.toml` in the worktree wins by name over `bench_defs`), a run
+                   = a dev task of kind `bench` running a generated script (setup cached per commit + changes in the
+                   worktree's git dir, warmups, repeats; A/B: two worktrees, A B / B A alternating) whose output
+                   parts are marked `@@waw-bench begin|end`; TaskRunner.finish_hooks parse the log into `bench_runs`
                    (samples, median/mean/stdev). Locks in memory (whole machine, or GPUs), restored at startup;
-                   builds/tests refuse while a benchmark holds the machine. Compare: change % vs max(threshold, 2·stdev)
-    bench_routes.py /dev/workspaces/{id}/bench/{defs,run,ab}, /bench/defs…, /bench/runs… (export csv|json, cancel,
-                   explain → an agent turn of kind `perf`), /bench/compare?b=&a=
-    routes.py      /machines…, /ssh-keys, /recipes…; POST /machines/{m}/setup (tools + recipes), GET /machines/{m}/fs/dirs
-                   (folder picker over ssh); terminals on a machine (also POST /terminals {machine})
-    rtmux.py       RemoteTmux: the app's own tmux server on a machine (`-L <socket>-r`, config under work_dir, adapted
-                   to its tmux version, 2.1+); terminals attach with `ssh -tt … tmux attach`; no tmux → ssh login in
-                   this server's tmux
-  skills.py        skills of the connected folders and projects (SKILL.md under .opencode/.claude/.agents/.codex
-                   skills): discovered per turn by JobManager (open folders + `_skill_folders` of the request), added to
-                   OpenCode's config (OPENCODE_CONFIG_CONTENT skills.paths) and listed in every prompt
-  monitor.py       Agents monitor: OpenCode / Codex / Claude Code sessions read from the providers' own stores
-                   (opencode export, Codex rollouts, Claude projects/*.jsonl), derived state (needs_input / working /
-                   error / stalled / idle), discovery by folder, send (provider CLI on the session), open in terminal;
-                   kv monitor_folders / monitor_sessions
-  dashboard.py     status / health of app sessions (jobs) — /agent-dashboard
-  kv.py            kv_settings get/put; extra reference folders (context:repo:<o>/<r>, context:ws:<id>) added
-                   to every agent prompt for that PR repository / wiki folder (/agent-context)
-  office.py        OfficeRenderer: Layout view, LibreOffice headless → PDF, content-addressed cache, parallel
-                   limit, timeout, private profiles; routes /office/render (status, starts work), /office/pdf
-  anchors.py       anchor resolution algorithm (attached/moved/ambiguous/orphaned) + offset validation
-  evidence.py      Evidence-linked findings: validation of the structured review (`waw-review` object) and the
-                   implementation handoff (`waw-handoff`), review rounds keyed by stable finding ids (new / resolved
-                   / changed / outstanding), handoff storage and binding to commits, the prompt parts for both entry
-                   points, and source at a cited commit (local checkout → file cache → GitHub contents API).
-                   Decisions: docs/EVIDENCE_DECISIONS.md.
-  agent_skills/evidence-handoff/SKILL.md  The shared skill both agents get (inlined into their prompts).
-  agent_skills/html-answers/  The skill of HTML answers (SKILL.md, inlined into HTML-mode prompts) with base.css /
-                   base.js, the stylesheet and helpers every page gets (html_answers.py); copied into an agent's
-                   skills folder it works outside the app (pages as files).
-  annotations.py   ThreadService: threads, messages, retry, reanchor, context relocation; prompt building;
-                   /jobs routes (SSE, cancel, permission decisions)
-  sessions.py      SessionService: app sessions, create/link provider sessions, model/variant; /agent-sessions,
-                   /providers/{p}/models
-  locks.py         LockService (one per root): read-only locks on files/folders; /locks
-  previews.py      preview-before-apply in an isolated workspace copy; SHA-checked, lock-checked apply
-  diffs.py         DiffService: file/folder diffs vs refs (untracked included), line/range comments → threads,
-                   Viewed marks (file_reviews); /diff, /diff/comments, /diff/viewed, /refs
-  reviews.py       ReviewService: stash comments, submit once, one triage job (address/reply/skip) → threads; /reviews
-  commits.py       CommitService: git status, agent-drafted message, selective commit, push, gh pull request; /git
-  watcher.py       child-process filesystem watcher (one per root) → global events, version recording
-  events.py        in-process pub/sub (EventBus) feeding SSE
-  idempotency.py   ASGI middleware for Idempotency-Key
-  gitinfo.py       read-only git helpers (status/branch/commit/show, raw git runner, ref validation)
-  agents/
-    base.py        adapter contract (capabilities/list/create/resume/cancel/list_models), event types, subprocess helper
-    opencode.py    OpenCode CLI adapter (JSON lines) and server adapter (HTTP + SSE); --model provider/model#variant
-    codex.py       Codex `exec --json` adapter (new + resume), session listing from $CODEX_HOME; -m / effort
-    registry.py    builds adapters from config, caches capabilities
-    jobs.py        JobManager: per-session serialization, event persistence (seq), SSE replay, cancel,
-                   permission relay, lock-aware turns (per session's root), interrupted-on-restart/shutdown
-  terminal/
-    tmux.py        app-owned tmux server (socket from <state_dir>/tmux-socket, generated config)
-    pty.py         PTY wrapper around `tmux attach` with asyncio reader/writer, resize
-    manager.py     terminal tabs CRUD, reconcile on startup, history snapshot, WebSocket relay
-backend/migrations/   Alembic env + versions 0001 … 0009 (one per schema change)
+                   builds/tests refuse while a benchmark holds the machine. Compare: change % vs max(threshold,
+                   2·stdev)
+    bench_routes.py  /dev/workspaces/{id}/bench/{defs,run,ab}, /bench/defs…, /bench/runs… (export csv|json,
+                   cancel, explain → an agent turn of kind `perf`), /bench/compare?b=&a=
+    routes.py      /machines…, /ssh-keys, /recipes…; POST /machines/{m}/setup (tools + recipes), GET
+                   /machines/{m}/fs/dirs (folder picker over ssh); terminals on a machine (also POST /terminals
+                   {machine}); this server's last probe in kv machine_local
+    rtmux.py       RemoteTmux: the app's own tmux server on a machine (`-L <socket>-r`, config under work_dir,
+                   adapted to its tmux version, 2.1+); terminals attach with `ssh -tt … tmux attach`; no tmux → ssh
+                   login in this server's tmux
+  insights/        Repo Insights (/insights/…): summaries of GitHub repositories' issues / PRs per day, commits, RFCs,
+                   XPU highlights and reports of any period; files under settings data_dir (default
+                   <state_dir>/insights; layout in insights/__init__.py)
+    settings.py    kv insights_settings; secrets (API key, mail lists) in <state_dir>/insights-secrets.json (0600)
+    github.py      issues / PRs active in a period, kept as local copies (items/…; a past day is never refetched)
+    commits.py     a period's commit history: the connected checkout or an app-owned blobless clone
+    llm.py         model requests: an OpenAI-compatible endpoint (default DeepSeek) or the app's agents, per task;
+                   long material split into parts, answers kept until whole
+    prompts.py     the prompts (wording of the existing summaries kept; "🆕" marks what is new)
+    registry.py    the term registry of a repository and the model check of what is new (repeat, duplicate,
+                   extension, new)
+    pipeline.py    the work as jobs with progress: daily summaries, highlights, reports (weekly blocks, commits,
+                   RFCs); durable through gh_queue
+    store.py       summary / highlight / report files, indexed by their first line
+    scheduler.py   daily runs and scheduled reports per repository (off by default), missed days caught up,
+                   retries (kv insights_runs, insights_report_runs, insights_failed_runs)
+    chat.py        trend chats: folder chats of the primary wiki folder marked with a repository (kv chat_trend:…,
+                   insights_chats:<repo>, insights_disc…); the agent works in data_dir
+    routes.py      /insights/…
+  radar/           AI Radar (/radar/…): papers, models, datasets, tools, blogs and community items, a daily digest
+                   of what is new, reports of any period, topic trends, chats; files under settings data_dir
+                   (default <state_dir>/radar; layout in radar/__init__.py)
+    settings.py    kv radar_settings (sources, interests, schedule); model endpoint and key are Repo Insights'
+    sources.py     fetching each source (httpx for the web, the app's gh GraphQL for GitHub)
+    store.py       items per day, seen ids, digests; your marks (kv radar_marks, radar_source_state)
+    digest.py      fetch all sources, write the day's digest (judged against every earlier day), topic trends
+    news.py        what is new, judged as Repo Insights does (term registry, "🆕" / "➕" marks)
+    reports.py     reports of a week / month / quarter / year or any dates (kv radar_read_new)
+    reader.py      items opened in the reader: a copy in snapshots/radar/ as the read-only document .waw-radar/<name>
+    scheduler.py   daily fetch + digest and scheduled reports (off by default; kv radar_runs)
+    chat.py        radar chats (kv chat_radar:…, radar_chats); the agent works in data_dir
+    routes.py      /radar/…
+backend/migrations/   Alembic env + versions 0001 … 0027 (one hand-written file per schema change)
 vscode-extension/waw-dev/  the editor's integration extension (plain JS, no build step): Agent commands, quick fix,
                    inline completion provider, status bar; talks to /dev/ext/<id>/… with its token
 frontend/src/
+  main.tsx         entry point
+  App.tsx          state container: auth, active folder, document, threads, sessions, terminals, jobs, prefs, Recent,
+                   the activity views
   api.ts           fetch wrapper (CSRF + X-Workspace headers, X-Answer-Format in HTML mode, error shape), types,
                    SSE subscriptions
-  answerFormat.ts  the answer format (markdown | html): one setting in localStorage `waw.answerFormat`
   markdown.ts      markdown-it + DOMPurify, GitHub slugs, link rewriting (#frag, page.md#frag, images → /raw)
   textmodel.ts     DOM text model, selection → anchor, offsets ↔ DOM Range, client-side resolution
-  App.tsx          state container: auth, active folder, document, threads, sessions, terminals, jobs, prefs, Recent
-  components/      Login, FileTree (multi-root), AddFolderDialog, DocTabs (open documents), PdfView (PDF.js: PDFs and Office Layout view — text layer, page/area asks), Reader (render/highlights/selection popover/
-                   reading position/fragments/Read-Discuss), DiscussionPanel (Individual/Flat + useJobStream),
-                   SessionPicker, ModelPicker, DevPanel / DevSetupDialog / DevView / DevAgentPanel / DevTabs (PR
-                   Development), webide/ (the web editor: WebIde workbench — explorer, search, problems, tabs,
-                   quick open, status bar — around a trimmed Monaco build (monaco.ts), lsp.ts: LSP client → Monaco
-                   providers; lazy-loaded), PreviewDialog, DiffReview (unified/split, ranges, inline threads,
-                   review tray), Editor (in-browser editing), CommitPanel, TerminalPanel (xterm.js), RecentList, Layout (prefs, resizer,
-                   appearance), FileIcon, DiffView, MarkdownView, keys.ts (composer keys), HtmlAnswer
-                   (AgentAnswer: an answer as Markdown + its pages in sandboxed frames; AnswerFormatSwitch)
-tests/backend/     pytest: real Git + tmux, fake providers (tests/fakes/fake-opencode, fake-codex)
+  answerFormat.ts  the answer format (markdown | html): one setting in localStorage `waw.answerFormat`
+  persist.ts       small UI state kept in localStorage (`waw.keep.*`)
+  clipboard.ts, diffCopy.tsx, findText.ts, search.ts, linkHighlight.ts, viewSync.ts, localPath.ts, upload.ts,
+  ghRefresh.ts, insightsUnread.ts, sounds.ts, time.ts   clipboard writes, copying diff lines, find in document,
+                   search helpers, link highlight, Office Layout ↔ Text position, `<machine>:/path` paths, uploads,
+                   GitHub auto-refresh intervals, Insights badges, attention sounds, UTC+8 times
+  components/
+    shell          Layout (prefs `waw.prefs`, resizer, appearance), Split, ActivityOrder, AccountMenu,
+                   WorkspaceMenu (named workspaces), Login, Confirm, Icons, FileIcon, RefreshButton, TabCloseMenu,
+                   ImageLightbox, CopyLink, keys.ts (composer keys)
+    wiki           FileTree (multi-root), AddFolderDialog, FolderPicker, FolderSearch, DocTabs (open documents),
+                   RecentList, ContextFolders, SkillsChip, UploadButton / UploadHost
+    reading        Reader (render/highlights/selection popover/reading position/fragments/Read-Discuss), PdfView
+                   (PDF.js: PDFs and Office Layout view — text layer, page/area asks), OfficeView, SheetView,
+                   MarkdownView, MermaidBlocks, FindBar, Editor (in-browser editing), PreviewDialog, Refs
+    discussions    DiscussionPanel (Individual/Flat + useJobStream), MentionTextarea, Pictures, SelectionAsk,
+                   HtmlAnswer (AgentAnswer: an answer as Markdown + its pages in sandboxed frames;
+                   AnswerFormatSwitch), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
+                   AgentDefaultsDialog, ChatsPage, ChatView
+    diff / git     DiffReview (unified/split, ranges, inline threads, review tray), DiffView, CommitPanel
+    PR Review      ReviewsPanel, PrView, PrDiff, DefinitionPeek, AgentFindings, DeferMenu, MonitorsPanel,
+                   ReviewPriority, ReviewLearning, ReviewSkills, CommentStyles, LocalRepo, GhUser, GithubRate
+    PR Development DevPanel, MyPrs, DevSetupDialog, DevView, DevTabs, DevAgentPanel, DevChanges, DevTerminal,
+                   DevPrState, DevBench; webide/ (the web editor: WebIde workbench — explorer, search, problems,
+                   tabs, quick open, status bar — around a trimmed Monaco build (monaco.ts), languages.ts, lsp.ts:
+                   LSP client → Monaco providers, FileViewer, MarkdownPreview, UmlDiagram, GraphView,
+                   SequenceView; lazy-loaded)
+    Local files    LocalPanel, LocalEditor, LocalChat
+    other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
+                   InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)
+tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fakes/: fake-opencode, fake-codex,
+                   fake-agy, fake-claude, fake-code-server, fake-lsp, fake-ssh, fake-ssh-copy-id, fake-ssh-keyscan,
+                   nonet)
 tests/frontend/    Playwright specs + start_server.py (spawns a backend with a temp workspace and fake agents)
-scripts/           setup.sh, start.sh, test.sh
-docs/              USER_GUIDE, DEPLOYMENT, CONFIGURATION, OPERATIONS, SCHEMA, ARCHITECTURE (this file)
+tests/acceptance/  scripted / real-agent acceptance runs
+scripts/           install.sh, setup.sh, start.sh, service.sh, doctor.sh, test.sh
+docs/              USER_GUIDE, DEPLOYMENT, AGENT_DEPLOYMENT, CONFIGURATION, OPERATIONS, GITHUB_RATE_LIMITS,
+                   EVIDENCE_DECISIONS, SCHEMA, ARCHITECTURE (this file)
 ```
 
 ### GitHub access
@@ -280,10 +415,12 @@ Browser (React, xterm.js) ──HTTP/JSON──► FastAPI (uvicorn, one process
    │  SSE /events, /jobs/{id}/events     │   ├─ SQLite (WAL) via SQLAlchemy, writes serialized
    │  WebSocket /terminals/{id}/ws       │   ├─ EventBus → SSE subscribers
    │  X-Workspace: <root id>             │   ├─ WorkspaceRegistry → per root: DocumentService, LockService, watcher process
-   └─────────────────────────────────────┘   ├─ JobManager → adapter subprocess (opencode/codex) in the session's root,
-                                             │               or HTTP to opencode serve
+   └─────────────────────────────────────┘   ├─ JobManager → adapter subprocess (opencode/codex/agy) in the session's root,
+                                             │               over ssh on a machine, or HTTP to opencode serve
                                              ├─ PTY → `tmux -L <socket> attach` → user's shell/agents (survive the server)
-                                             └─ git / gh subprocesses (diff, commit, push, pull request)
+                                             ├─ git / gh subprocesses (diff, commit, push, pull request; gh via gh_limits)
+                                             ├─ ssh (machines: ControlMaster per hop), code-server per dev workspace
+                                             └─ LibreOffice (Layout view), search_extract workers
 ```
 
 ### Multi-root scoping
@@ -344,6 +481,9 @@ folders are remembered in `localStorage`; ones that vanished are forgotten when 
 5. If the agent edited the file, the watcher records a new `document_versions` row, publishes `file_changed`, and
    the UI shows the banner / diff; anchors are re-resolved on the next `GET /documents/{id}/threads`.
 
+Folder chats, Local chats, PR discussions (`.waw-github/…`), PR Development (`.waw-dev/…`) and radar items
+(`.waw-radar/…`) use the same path: each is a (hidden) document with threads, messages and jobs.
+
 ### Text model and anchors
 
 Both sides implement the same rules (DESIGN §10): concatenate text nodes; one `\n` between block elements; `<br>`
@@ -358,7 +498,8 @@ GitHub's slug algorithm on both sides so wiki links resolve.
 One tmux session per tab on the app's own socket. Each browser connection spawns `tmux attach` in a PTY; input
 is base64 raw bytes (`onData` UTF-8, `onBinary` low-8-bit), output is raw bytes written to xterm.js. Closing the
 socket terminates only the attach client. `TerminalManager.reconcile()` re-matches DB tabs with live tmux
-sessions at startup. `window-size latest` makes the most recently active client control the size.
+sessions at startup. `window-size latest` makes the most recently active client control the size. A tab on a
+machine (`terminals.machine`) lives in that machine's own app tmux and is attached with `ssh -tt … tmux attach`.
 
 Copy: tmux owns the mouse, so a drag selects in tmux copy mode; on release tmux emits OSC 52 (`set-clipboard on`),
 which TerminalPanel's `registerOscHandler(52)` decodes and writes to the clipboard (`frontend/src/clipboard.ts`:
@@ -368,12 +509,18 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
 ### Security boundaries
 
 - Auth: `require_auth` (reads) and `require_auth_mutating` (Origin + CSRF) dependencies; WebSocket requires the
-  cookie, `waw-csrf.<token>` subprotocol and Origin. Gateway mode only trusts `trusted_proxies`.
+  cookie, `waw-csrf.<token>` subprotocol and Origin. Gateway mode only trusts `trusted_proxies`. PR documents and
+  discussions, and the Reviews source of Control Center chats, are refused to any login but the hub owner's
+  GitHub sign-in.
 - Paths: `DocumentService.resolve()` normalizes, rejects `..`, and refuses symlinks escaping the root; writes go
-  through `write_atomic` (temp file + rename, mode preserved).
+  through `write_atomic` (temp file + rename, mode preserved). Local files deliberately reach any path the server
+  user can (the same rights as its terminal).
 - Rendering: DOMPurify profile forbids scripts/styles/forms/svg/math/event handlers; links limited to
-  http(s)/mailto/relative; images served through `/raw` with sniffing disabled.
-- Processes: argument arrays only; prompts via argv (OpenCode) or stdin (Codex), never a shell string.
+  http(s)/mailto/relative; images served through `/raw` with sniffing disabled. Pages other than `/api/` get the
+  app CSP (`script-src 'self'`, `frame-ancestors 'none'`); only `/raw` and `/office/pdf` may be framed (same origin).
+- Processes: argument arrays only; prompts via argv (OpenCode; stdin when long) or stdin (Codex, Antigravity), never
+  a shell string. On a machine each command is one app-built `sh -c` script with quoted arguments; forwarded
+  secrets go through a 0600 file written over stdin, never argv.
 - HTML answers: a page an agent wrote is untrusted (the agent may have read hostile text) and never enters the
   app's DOM. It is served by its own route with `Content-Security-Policy: sandbox allow-scripts allow-forms;
   default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; …; form-action
@@ -400,6 +547,7 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
 scripts/setup.sh --workspace /path/to/wiki          # once
 scripts/start.sh                                     # backend on :8765 serving frontend/dist
 cd frontend && npm run dev                           # Vite dev server on :5173 proxying /api to :8765 (HMR)
+scripts/doctor.sh                                    # what is installed / missing, and how to fix it
 ```
 Log in on the Vite URL with the same token (Origin check accepts the request Host, so `localhost:5173` works
 because the proxy keeps `Host`).
@@ -407,9 +555,9 @@ because the proxy keeps `Host`).
 Tests:
 
 ```bash
-scripts/test.sh                      # backend, ~30 s
+scripts/test.sh                      # backend (pytest -q --timeout 120; extra arguments go to pytest)
 scripts/test.sh --e2e                # + Playwright (needs `npx playwright install chromium` once)
-.venv/bin/python -m pytest tests/backend -k terminal -q
+scripts/test.sh -k terminal
 cd frontend && npx playwright test -g "Recent"
 ```
 Backend tests build a temp Git workspace, point the providers at `tests/fakes/fake-*` (controlled with prompt
@@ -428,16 +576,28 @@ by id add that id to `WorkspaceRegistry._workspace_of_object` so the object deci
 ### Changing the schema
 
 1. Edit `backend/app/models.py`.
-2. Add a migration in `backend/migrations/versions/` (hand-written, `batch_alter_table` for SQLite), chained via
-   `down_revision`.
+2. Add the next migration in `backend/migrations/versions/` (hand-written, `NNNN_<name>.py` with
+   `revision = "NNNN_<name>"` and `down_revision` = the previous head; `batch_alter_table` for SQLite). It runs at
+   the next startup (`Database.migrate`: foreign keys off during the upgrade, `foreign_key_check` after);
+   `tests/backend/test_migrations.py` upgrades a populated database from `0001_initial`.
 3. Update `docs/SCHEMA.md` — `tests/backend/test_schema_doc.py` fails on undocumented tables/columns.
 
 ### Adding a provider
 
 Implement `AgentAdapter` (`agents/base.py`): `capabilities()`, `list_sessions()`, `create_session()`,
 `resume_turn()` returning a `TurnHandle` whose `events()` yields `started/delta/tool_activity/permission_request/
-completed/failed/cancelled`. Register it in `agents/registry.py` and add a `ProviderConfig` section. Add a fake
-executable under `tests/fakes/` so the behaviour is testable without credentials.
+completed/failed/cancelled` (subprocess CLIs: subclass `SubprocessTurn`); optionally `list_models()`, `variants()`,
+`default_model()`, `session_exists()`. Then:
+
+- build it in `ProviderRegistry.__init__` (`agents/registry.py`);
+- add the name to the provider loops of `config.py` (`load_settings`, `detect_default_provider`; `[agents.<name>]`
+  → `ProviderConfig`), `cli.py` (setup detection) and `doctor.py`, and document the section in
+  [CONFIGURATION.md](CONFIGURATION.md);
+- decide how a read-only turn runs (the `_read_only` turn context in `agents/jobs.py`) and which executable a machine runs
+  (`development/targets.py`);
+- offer it in the UI (`SessionPicker.tsx`, `ModelPicker.tsx`);
+- add a fake executable under `tests/fakes/` and wire it into `tests/backend/conftest.py` and
+  `tests/frontend/start_server.py`, so the behaviour is testable without credentials.
 
 ### Frontend conventions
 

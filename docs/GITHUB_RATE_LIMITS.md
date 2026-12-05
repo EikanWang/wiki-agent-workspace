@@ -11,15 +11,16 @@ it is doing. Long-running GitHub work (Repo Insights reports and runs) is record
 |---|---|---|
 | `github_hub._run_gh` / `gh_graphql` / `gh_rest` / `gh_job_log` / `_gh_files` | PR Review: the queue, PR tabs, comments, reviews, CI logs, people | interactive (your page); mutations critical |
 | `github_cache` revalidate | the check right after a cached PR tab opens | interactive, *no waiting* (the cached copy stays) |
-| `github_cache` prefetch | PRs of the review list made ready to open | background, *no waiting* (stops; the next list refresh queues again) |
+| `github_cache` prefetch | PRs of the review list made ready to open (2 at a time) | background, *no waiting* (stops; the next list refresh queues again); also stops below 1000 remaining |
 | `review_priority` | PR details for the priority agent | background |
+| `codeowned`, `maintainers` | open PRs touching your CODEOWNERS paths; a repository's maintainer files (once a day) | background, *no waiting* |
 | `insights` (reports, Make, Score now, the daily scheduler) | issues / PRs / RFC searches, PR diffs | background (waits for the quota) |
 | `development.service` | `gh pr view / list / close / reopen / create / checks` | interactive; close / reopen / create critical |
-| `commits` (wiki Commit panel) | `gh pr create` | critical |
+| `commits` (wiki Commit panel) | `gh pr list` (reconcile), `gh pr create` | critical |
 | `social_login`, `github_hub.gh_owner` | `gh api user` (who the server's login is; cached 10 min) | interactive |
 
 **Explicit exceptions** (not managed): `scripts/doctor.sh` / `backend/app/doctor.py` (one `gh api user` when you run the
-check); `gh auth status` in the wiki Commit panel (now cached 5 min); `git fetch` / `git clone` over HTTPS (not API calls);
+check); `gh auth status` in the wiki Commit panel (at most every 5 min); `git fetch` / `git clone` over HTTPS (not API calls);
 `gh` commands the agents (OpenCode, Codex) run themselves inside their sessions (outside the app; they share the quota, which
 the app sees in GitHub's numbers on its next call); PR Development targets on another host (ssh) run `gh` with that host's
 login, but are still counted against this server's identity (conservative).
@@ -37,10 +38,11 @@ login, but are still counted against this server's identity (conservative).
    | < `warn` | spread out evenly until the reset (at most `max_gap` 30 s apart) | runs | runs |
    | < `suspend` (5%) | waits for the reset | runs | runs |
    | ≤ `reserve` (2%, at least 20) | waits | waits if the reset is ≤ `max_interactive_wait` (90 s), else **429 GH_RATE_LIMITED** with the reset time | runs |
-   | 0 | waits | as above | as above |
+   | 0 | waits | as above | as interactive |
 
-   Mutations are also spaced ≥ `mutation_gap` (1 s) apart (GitHub's advice against secondary limits). A secondary limit
-   blocks the resource for everyone until it ends.
+   Background work waits at most `max_background_wait` (3900 s). Callers marked *no waiting* get the 429 at once instead
+   (background ones may still wait up to 5 s for their pace). Mutations are also spaced ≥ `mutation_gap` (1 s) apart
+   (GitHub's advice against secondary limits). A secondary limit blocks the resource for everyone until it ends.
 3. **The call** runs `gh api -i …`, so every response (each page of a paginated call) brings GitHub's
    `X-RateLimit-Limit / Remaining / Used / Reset / Resource`, `Retry-After` and `Date` headers. They are authoritative: the
    bucket is set from them (the limit is never assumed to be 5000). The reset time is moved onto this host's clock using the
@@ -63,16 +65,18 @@ login, but are still counted against this server's identity (conservative).
    unclear outcome (time-out, 5xx, network) is never sent again blindly: the caller's *reconcile* check asks GitHub
    whether it happened (`gh pr create`: is there an open PR for the branch?; close / reopen: is the PR in that state?). If it
    did, that result is used; if it cannot be told, the call fails with `GH_UNCERTAIN` ("check on GitHub before trying
-   again"). `gh pr create` answering "already exists" adopts the existing PR — no second PR.
-6. **Identical reads in flight** (same `gh` arguments) run once; the other callers get the same answer.
+   again"). In PR Development, `gh pr create` answering "already exists" adopts the existing PR — no second PR; the
+   wiki Commit panel answers `PR_EXISTS` instead.
+6. **Identical reads in flight** (same `gh` arguments: PR Review reads, PR Development reads, `gh api user`) run once;
+   the other callers get the same answer.
 
 ## Background budget and the schedule
 
 - Background work (Insights reports and runs, the daily schedule, prefetch, the priority agent) spends at most
   `background_share` (40%) of each hourly quota, evenly paced (a token bucket refilled at 40% of the limit per hour, bursts
-  up to `background_burst`, 10%). It is charged what GitHub really took: the drop in `X-RateLimit-Remaining` (a GraphQL
-  search page costs about 6 points, not 1) and one per page of paginated REST calls. Your own pages and actions do not wait
-  for this pace.
+  up to `background_burst`, 10%; for `search`, whose limit is per minute, 40% per minute). It is charged what GitHub
+  really took: the drop in `X-RateLimit-Remaining` (a GraphQL search page costs about 6 points, not 1) and one per page of
+  paginated REST calls. Your own pages and actions do not wait for this pace.
 - The daily schedule runs **one repository at a time**, in the order of their times; a run starts only when at least half
   of the `core` and `graphql` quota is left (else it waits and tries again every minute; the settings page says why).
 - Catch-up days are fetched in one search; the day's XPU highlights read the day's local copies (no second search); a PR's
@@ -113,11 +117,12 @@ through GitHub's own numbers (each sees what the others spent in the headers of 
   what waits, queued jobs); an Insights job's progress says "waiting for GitHub: … goes on by itself at HH:MM (UTC+8)".
 - The server log (`waw.github.rate`): one line per call — operation, endpoint (no tokens, no headers), identity (login),
   resource, priority, status, latency, remaining, reset; a warning for each wait and retry.
-- Slack: the app has no Slack channel configured, so transitions are shown in the app and the log only.
+- No external notifications (Slack, e-mail): transitions are shown in the app and the log only.
 
 ## Configuration
 
-Defaults suit a 5000/h login. Override in `config.toml`:
+Defaults suit a 5000/h login. Override in `config.toml` (only these keys; `margin` 3 s, `jitter` 20%, `refresh_after`
+120 s and `max_gap` 30 s are fixed):
 
 ```toml
 [github.rate]

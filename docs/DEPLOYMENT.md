@@ -1,8 +1,11 @@
 # Deployment guide — from an empty machine to a running service
 
 Everything runs as **your own Linux user**: the one that owns the wiki and is logged in to the agent CLIs
-(OpenCode, Codex, Claude Code) and to GitHub (`gh`). Root is only needed — optionally — to install system packages;
-without it the installer puts Python and Node.js in your home folder.
+(OpenCode, Codex, Google Antigravity, Claude Code) and to GitHub (`gh`). Root is only needed — optionally — to
+install system packages; without it the installer puts Python and Node.js in your home folder.
+
+Having an AI agent do it? Give it [AGENT_DEPLOYMENT.md](AGENT_DEPLOYMENT.md): the same steps as a non-interactive
+runbook with checks, rollback and the steps left to you.
 
 Contents: [0 One-click install](#0-one-click-install) · [1 Prerequisites](#1-prerequisites) ·
 [2 Manual install](#2-manual-install-step-by-step) · [3 Configure](#3-configure) · [4 Start, stop, keep running](#4-start-stop-keep-running) ·
@@ -81,16 +84,17 @@ data. Then do the few logins it lists (§5–§7) and you are done.
 | Requirement | Version | Why | Check |
 | --- | --- | --- | --- |
 | Linux (x86_64/arm64) | any modern distro | the server (browsers on any system — desktop or phone — use it) | `uname -a` |
-| Python + `venv` | 3.11 – 3.13 | the backend | `python3 --version` |
+| Python + `venv` | 3.11 or later | the backend | `python3 --version` |
 | Git | 2.x | wiki folders are Git checkouts (or plain folders); diffs, commits, PR Development | `git --version` |
 | tmux | **3.2+** (3.5a tested) | persistent terminals; without it the rest works | `tmux -V` |
 | Node.js + npm | **20+** (22 recommended) | builds the browser UI once (not used at run time) | `node --version` |
-| OpenCode and/or Codex | current | agents for discussions, chats, PR reviews, PR Development | `opencode --version`, `codex --version` |
+| OpenCode and/or Codex (or Google Antigravity `agy`) | current (OpenCode v1 and v2) | agents for discussions, chats, PR reviews, PR Development | `opencode --version`, `codex --version`, `agy --version` |
 | Claude Code | current | optional: its sessions in the Agents monitor | `claude --version` |
 | GitHub CLI `gh` | 2.x | optional: PR Review, PR Development's pull requests (uses its login) | `gh auth status` |
 | LibreOffice (Writer, Impress, Draw) | 7.x+ | optional: original layout of Word, PowerPoint and Visio files (else text view only) | `soffice --version` |
 | clangd, basedpyright | current | optional: C/C++ and Python intelligence in PR Development's web editor | `clangd --version` |
 | code-server | 4.x | optional: PR Development's *VS Code* editor option (the built-in web editor needs nothing) | `code-server --version` |
+| OpenSSH client | any | optional: machines (PR Development, Local files and terminals on SSH hosts) | `ssh -V` |
 
 The installer handles all of these. To install them yourself:
 
@@ -156,7 +160,7 @@ annotated template and [CONFIGURATION.md](CONFIGURATION.md) describes every key.
 | From a trusted LAN/VPN? | `server.bind = "0.0.0.0"` or that address — plain HTTP; prefer §9 B for anything else |
 | Behind an HTTPS reverse proxy? | `server.cookie_secure = true`, `server.trusted_proxies = ["127.0.0.1"]`, the public origin in `allowed_origins` |
 | More wiki folders? | nothing: **＋ Add folder** in the app (or `[[workspaces]]`) |
-| Default agent? | `agents.default_provider = "opencode"` or `"codex"` (detected at setup) |
+| Default agent? | `agents.default_provider = "opencode"`, `"codex"` or `"antigravity"` (detected at setup; the app's account menu → **Default agent and model…** wins) |
 | Agents need API tokens from a script? | `agents.env_script = "~/set_tokens.sh"` (sourced for every agent process; re-read when it changes) |
 | Codex may edit when you ask? | `agents.codex.sandbox = "workspace-write"` (default) or `"read-only"` |
 | Sign in with GitHub / Google instead of the token? | §7 (one click for GitHub), `[auth.google]` |
@@ -205,12 +209,12 @@ A first tour: the **Wiki** sidebar lists your folder → open a page → select 
 
 ## 6. Agents
 
-| | OpenCode | Codex | Claude Code |
-| --- | --- | --- | --- |
-| Log in once, as your user | `opencode auth login` | `codex login` | `claude` (first run) |
-| Used for | discussions, chats, PR reviews, PR Development | same | the Agents monitor (watch, continue its sessions) |
-| How the app runs it | `opencode run --format json [--session ID]` in WS (1.x: `--dir WS`; or `mode = "server"`) | `codex exec --json …` / `codex exec resume …` | `claude -p --resume ID` when you continue a session |
-| Its sessions (Agents monitor) | `opencode session list` | `$CODEX_HOME/sessions` | `$CLAUDE_CONFIG_DIR/projects` (`~/.claude`) |
+| | OpenCode | Codex | Google Antigravity | Claude Code |
+| --- | --- | --- | --- | --- |
+| Log in once, as your user | `opencode auth login` | `codex login` | `agy` (first run) | `claude` (first run) |
+| Used for | discussions, chats, PR reviews, PR Development | same | same | the Agents monitor (watch, continue its sessions) |
+| How the app runs it | `opencode run --format json [--session ID]` in WS (v1: `--dir WS`; or `mode = "server"`) | `codex exec --json …` / `codex exec resume …` | `agy … --output-format stream-json` in WS | `claude -p --resume ID` when you continue a session |
+| Its sessions (Agents monitor) | `opencode session list` | `$CODEX_HOME/sessions` | not monitored; listed for linking from `$ANTIGRAVITY_HOME` (`~/.gemini/antigravity-cli`) | `$CLAUDE_CONFIG_DIR/projects` (`~/.claude`) |
 
 Agents are optional: without any, reading, editing, diffs, commits and terminals work and the UI explains what is
 unavailable. If your agents get their API keys from environment variables, put the exports in a script and set
@@ -281,6 +285,11 @@ and nothing needs to be installed there by hand except what the table below list
 5. **Set up** installs opencode, code-server and gh into its work folder (downloaded there, or sent from this server
    when it has no internet), then runs your **recipes** in order (conda, oneAPI, dependencies).
 6. **Development → New** and choose the machine: the worktree, editor, agent, builds/tests and benchmarks run there.
+   In **Local files**, open a folder on the machine: its files, and 💬 chats about them, whose agent runs there too
+   (the machine's own CLI over ssh; a reference wiki and the window's skills are copied there read-only).
+
+Agent turns on a machine use its own CLI, so OpenCode must be in CLI mode (`agents.opencode.mode = "cli"`, the
+default); the machine's sessions stay on the machine.
 
 Machines added in the app live in the database; the host keys you trusted are in `<state_dir>/ssh/known_hosts`
 (back it up with the database, or trust them again after a restore).
@@ -315,11 +324,13 @@ and `gateway_user_header = "X-Forwarded-User"`. With HTTPS, **Continue with GitH
 ## 10. Upgrade
 
 ```bash
-cd ~/wiki-agent-workspace && git pull && scripts/install.sh --yes --no-service && scripts/service.sh restart
+cd ~/wiki-agent-workspace && git pull --ff-only && scripts/install.sh --yes --no-service && scripts/service.sh restart
 ```
 (or `git pull && scripts/setup.sh && scripts/service.sh restart`). Database migrations run at startup and keep your
-data; for a backup first see [OPERATIONS.md](OPERATIONS.md) (stop, copy the data folder; or download
-`/api/v1/export` while logged in).
+data, but they only go forward: to be able to go back to the old version, back up first (stop, copy the data folder;
+or download `/api/v1/export` while logged in — [OPERATIONS.md](OPERATIONS.md#backup)) and note the old commit
+(`git rev-parse HEAD`). Rolling back is then: stop, `git checkout <old commit> && scripts/setup.sh`, put the data
+folder back, start ([AGENT_DEPLOYMENT.md §7](AGENT_DEPLOYMENT.md#7-upgrade-and-roll-back)).
 
 ## 11. Uninstall
 

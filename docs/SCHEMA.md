@@ -20,6 +20,9 @@ Migrations run automatically at startup. This document describes every table and
   (`reading_state.active_thread_id`). They are marked "(soft ref)" below.
 - Nothing is ever deleted automatically except `idempotency_keys` (24 h) and `login_sessions` on logout;
   `terminals` rows are kept with `state = closed`.
+- Not everything is in this database: Repo Insights and AI Radar keep their data in files (`<state_dir>/insights`,
+  `<state_dir>/radar`) plus `kv_settings` keys, the PR Review cache is under `<state_dir>/github-cache`, and the
+  search text index is its own SQLite file (`<state_dir>/search/index.sqlite3`).
 
 ## Entity overview
 
@@ -34,10 +37,15 @@ workspaces 1─┬─* documents 1─┬─* document_versions
              │               └─* threads 1─┬─* messages ──(soft) jobs
              │                             ├─* anchor_history
              │                             └─* jobs 1─* job_events
-             └─* agent_sessions ◄── documents.default_session_id, threads.last_session_id,
-                                    messages.session_id, jobs.session_id
+             ├─* agent_sessions ◄── documents.default_session_id, threads.last_session_id,
+             │                      messages.session_id, jobs.session_id
+             ├─* github_repo_wikis
+             └─* dev_workspaces 1─* dev_task_runs   (dev_workspaces.document_id → documents)
 named_workspaces 1─* terminals  (named_workspaces.folders: JSON list of workspaces.id)
-login_sessions, idempotency_keys, alembic_version: standalone
+github_pr_drafts, review_cases, review_lessons: per pull request / repository (owner/name)
+machines ── machine_jobs, machine_recipe_state *─1 machine_recipes   (by machine name)
+bench_defs, bench_runs (soft ref → dev_workspaces, dev_task_runs)
+kv_settings, login_sessions, idempotency_keys, alembic_version: standalone
 ```
 
 ---
@@ -158,11 +166,42 @@ cannot be deleted. Folder data belongs to `workspaces`, so a folder in two named
 
 ## `kv_settings` — small server-side settings
 
-JSON values by key. `github_hub_prefs`: Reviews panel preferences (hidden and watched repositories, priority
-requesters, whether PyTorch Meta maintainers count as priority). `context:repo:<owner>/<name>` and
-`local_repo:<owner>/<name>`: the connected local checkout (`{path, update, remote}`). `agent_review:<repo>#<n>`:
-agent review runs of a PR (job, message, state, suggestions added, lessons used, reviewed commit, the round it made). `evidence_rounds:<repo>#<n>`: the PR's review rounds of evidence-linked findings (R1, R2, …; at most 20; see `backend/app/evidence.py`). `evidence_handoffs:<repo>`: implementation handoffs by full commit SHA (at most 50). `evidence_pending:<dev workspace id>`: a PR Development handoff for uncommitted changes, bound to the next commit. `review_learning`: review learning settings; `review_learning_state`: the distiller's last run (when, counts, errors per repository). `chat_starred:<folder id>`: the folder's starred chats (their `.waw-chat/…` paths), listed apart and first in the Chats page's Chat menu (`PATCH /chats`, which also renames a chat by rewriting the title line of its stub). `monitor_starred`: the sessions starred in Agents (`provider:id[@machine]`). `context:ws:<folder id>`: extra reference folders (JSON array of absolute server paths) named in the agent's prompt
-for that repository's PR tabs or that wiki folder's documents.
+JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case, `<ws>` a `workspaces.id`,
+`<path>` a chat's document path, `<dev>` a `dev_workspaces.id`.
+
+| Key | Value |
+| --- | --- |
+| `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. |
+| `github_hub_prefs` | Reviews preferences: hidden / watched repositories, priority requesters, priority levels and rules, starred / unstarred, core maintainers, deferred and hidden PRs, `show_approved`, `codeowned`. |
+| `github_review_queue:<owner>` | The last review list, shown while a new one loads. |
+| `github:mention_by:<owner>` | Who mentioned you in PRs that only mention you (reused while a PR is unchanged). |
+| `github_cache_settings` | PR Review cache: `{dir, cap_mb, prefetch}`. |
+| `github_monitors` | Reviews → Monitors rules. |
+| `github_pending_ops` | Durable queue of long GitHub work (`gh_queue.py`), resumed after a restart. |
+| `codeowned:<repo>`, `codeowned_repos` | A repository's CODEOWNERS scan (`codeowned.py`); the scanned repositories. |
+| `review_maintainers` | Maintainers per repository (`maintainers.py`), refreshed daily. |
+| `pr_priority_results`, `pr_file_summaries` | Priority agent: results per PR; per-file summaries by patch hash. |
+| `review_learning`, `review_learning_state` | Review learning settings; the distiller's last run (when, counts, errors per repository). |
+| `agent_review:<repo>#<n>` | Agent review runs of a PR (job, message, state, suggestions added, lessons used, reviewed commit, the round it made). |
+| `evidence_rounds:<repo>#<n>` | The PR's review rounds of evidence-linked findings (R1, R2, …; at most 20; `evidence.py`). |
+| `evidence_handoffs:<repo>` | Implementation handoffs by full commit SHA (at most 50). |
+| `evidence_pending:<dev>` | A PR Development handoff for uncommitted changes, bound to the next commit. |
+| `comment_styles`, `comment_style_default` | Your comment styles (`[{id, label, instruction}]`; unset: the built-in ones); your description of the Default style (unset: the review instructions' own). |
+| `local_repo:<repo>` | The connected local checkout (`{path, update, remote}`). |
+| `context:repo:<repo>`, `context:ws:<ws>`, `context:chat:<ws>:<path>` | Extra reference folders (JSON array of absolute server paths) named in the agent's prompt for that repository's PR tabs, that wiki folder's documents, or that chat. |
+| `chat_starred:<ws>` | The folder's starred chats (their `.waw-chat/…` paths). |
+| `chat_about:<ws>:<path>` | What a chat is about: `{path, kind}`. |
+| `chat_scope:<ws>:<path>`, `chat_control:<ws>:<path>` | A chat's scope (`wiki`, the default, or `control_center`); a Control Center chat's evidence `{sources}` (reviews / insights / agents). |
+| `chat_local:<ws>:<path>`, `local_chats` | A Local chat (`{path, kind, cwd, machine?, wiki?}`); the list of them. |
+| `chat_trend:<ws>:<path>`, `insights_chats:<repo>` | A Repo Insights trend chat's repository; the trend chats of a repository. |
+| `insights_disc:<repo>:<key>`, `insights_disc_doc:<ws>:<path>`, `chat_insights:<ws>:<path>` | Repo Insights discussions: the chat holding the discussions of a material (e.g. `report:<id>`); the material of such a chat; the repository of a chat about reports. |
+| `chat_radar:<ws>:<path>`, `radar_chats` | An AI Radar chat; the list of them. |
+| `local_roots` | Local files: the root folders listed (absolute paths, `<machine>:/path` on a machine). |
+| `monitor_folders`, `monitor_sessions`, `monitor_auto`, `monitor_labels`, `monitor_starred` | Agents monitor: folders and sessions monitored, automatic monitoring (`{folders, days, exclude}`), your names for sessions, starred sessions (`provider:id[@machine]`). |
+| `machine_local` | This server's last machine probe. |
+| `dev_file_sessions:<dev>`, `dev_terminals:<dev>` | PR Development: the agent session of each file's discussions (`{"<root>:<path>": session id}`); the workspace's terminal ids. |
+| `insights_settings`, `insights_runs`, `insights_report_runs`, `insights_failed_runs` | Repo Insights settings (secrets are in `<state_dir>/insights-secrets.json`); last day done per repository; last scheduled report per repository and period; failed daily runs. |
+| `radar_settings`, `radar_marks`, `radar_source_state`, `radar_runs`, `radar_read_new` | AI Radar settings; your marks per item (star, read, hidden); per-source fetch state; the last daily run; which new names you have read per digest / report. |
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -183,7 +222,7 @@ record (it becomes `missing` until explicitly relinked), so discussions never si
 | `default_session_id` | FK `agent_sessions.id`, nullable | Session new discussions on this document use by default (header "Document session"). |
 | `last_sha256` | nullable | Hash of the file content most recently observed (open or watcher). |
 | `missing` | BOOLEAN | File no longer exists at `path` (renamed/deleted outside the app). |
-| `hidden` | BOOLEAN | Hidden from the *Recent* list (history kept). Toggled with `PUT /documents/{id}/hidden`. |
+| `hidden` | BOOLEAN | Hidden from the *Recent* list (history kept). Toggled with `PUT /documents/{id}/hidden`; archiving a chat sets it too. |
 | `created_at`, `updated_at` | DATETIME | Record lifecycle. |
 
 ## `document_versions` — every content version seen
@@ -199,23 +238,23 @@ an agent edit, or on preview apply. Needed to display the exact text a discussio
 | `snapshot_ref` | TEXT | Path **relative to `<state_dir>/snapshots/`** of the exact bytes (`<document_id>/<sha256>.md`). |
 | `git_branch` | nullable | Branch checked out when the version was seen (metadata only). |
 | `git_commit` | nullable | HEAD commit when seen (metadata only; the file may have been uncommitted). |
-| `source` | `observed` \| `preview_apply` \| `user_edit` \| `agent_edit` | How the version came to exist (`user_edit` = saved from the in-browser editor). |
+| `source` | `observed` \| `preview_apply` \| `user_edit` | How the version came to exist (`user_edit` = saved from the in-browser editor; agent edits are seen by the watcher and recorded as `observed`). |
 | `created_at` | DATETIME | When first seen. |
 
 ## `agent_sessions` — provider conversations
 
-An app-level record of an OpenCode/Codex conversation. `native_id` is the provider's own session id and is
-only ever sent back to the same `provider`.
+An app-level record of an OpenCode / Codex / Antigravity conversation. `native_id` is the provider's own session id
+and is only ever sent back to the same `provider`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `id` | UUID, PK | App session id (what the API and UI use). |
-| `provider` | `opencode` \| `codex` | Provider adapter. |
-| `native_id` | TEXT, nullable | Provider session id (`ses_…` for OpenCode, UUID thread id for Codex). `NULL` until the provider allocates it on the first turn. Unique per `(provider, native_id, workspace_id)`. |
+| `provider` | `opencode` \| `codex` \| `antigravity` | Provider adapter. |
+| `native_id` | TEXT, nullable | Provider session id (`ses_…` for OpenCode, UUID thread id for Codex, conversation id for Antigravity). `NULL` until the provider allocates it on the first turn. Unique per `(provider, native_id, workspace_id)`. |
 | `workspace_id` | FK `workspaces.id` | Workspace the session was created for. |
 | `display_name` | nullable | Title shown in the UI (e.g. `Wiki: docs/guide.md`). |
 | `status` | see below | `uninitialized` (no native id yet) · `ready` (provider confirmed/used) · `missing` (provider no longer has it) · `unavailable` · `availability_unknown` (linked externally, not yet exercised). |
-| `origin` | `app` \| `linked` \| `preview` | Created by the app, linked from the provider's list/by id, or an isolated preview session. |
+| `origin` | `app` \| `linked` \| `preview` \| `priority` \| `commit` | Created by the app, linked from the provider's list/by id, an isolated preview session, a PR Review priority session, or a commit-message session. |
 | `model` | TEXT, nullable | Model override for app-driven turns in this session (`opencode run --model`, `codex exec -m`); NULL = provider default. Changed via `PUT /agent-sessions/{id}/model`; past messages are unaffected. |
 | `variant` | TEXT, nullable | Reasoning effort / variant passed with the model (OpenCode `--model …#variant`, `model_reasoning_effort`). |
 | `starred` | BOOLEAN, default false | Starred by the user (migration `0027_session_starred`): listed first, apart from the other sessions, in the session pickers. Set from Agents (`PUT /monitor/session/{provider}/{id}/star`, which keeps kv `monitor_starred` for every provider's sessions) for each record of that native session; renaming there also sets `display_name`. Neither changes `updated_at`. |
@@ -271,14 +310,14 @@ and filled in when its job finishes, so a failed/cancelled turn still shows the 
 | `job_id` | UUID, nullable (soft ref → `jobs.id`) | The agent run that produced/produces this message. |
 | `created_at` | DATETIME | Order within the thread. |
 
-## `jobs` — one agent turn (or preview run)
+## `jobs` — one agent turn
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `id` | UUID, PK | Job id (used by `GET /jobs/{id}/events`). |
 | `session_id` | FK `agent_sessions.id` | Session the turn runs in; jobs on the same session are serialized. |
-| `thread_id` | FK `threads.id`, nullable | Discussion (NULL for preview jobs). |
-| `kind` | `turn` \| `preview` | Normal discussion turn, or isolated preview run. |
+| `thread_id` | FK `threads.id`, nullable | Discussion (NULL for jobs that belong to none, e.g. previews). |
+| `kind` | `turn` \| `preview` \| `review` \| `commit_draft` \| `dev_draft` \| `priority` | Discussion turn, isolated preview run, triage of a submitted review, commit message draft, PR Development draft, PR Review priority turn. |
 | `status` | `queued` \| `running` \| `waiting_provider_permission` \| `completed` \| `failed` \| `cancelled` \| `interrupted` | `interrupted` = server stopped while the job was unfinished; never auto-retried. |
 | `error_code` | nullable | Stable code (`PROVIDER_AUTH_REQUIRED`, `SESSION_NOT_FOUND`, `SESSION_BUSY`, `PROVIDER_UNAVAILABLE`, `CANCELLED`, `INTERRUPTED`, …). |
 | `error_message` | nullable | Provider's actual error text (never secrets). |
@@ -297,7 +336,7 @@ Everything streamed to the browser is persisted first, so a reconnecting client 
 | `id` | INTEGER, PK autoincrement | Row id. |
 | `job_id` | FK `jobs.id` | Job. |
 | `seq` | INTEGER | Monotonic per job, starting at 1; unique `(job_id, seq)`. |
-| `type` | TEXT | `queued`, `waiting`, `running`, `started`, `delta`, `tool_activity`, `notice`, `permission_request`, `completed`, `failed`, `cancelled`. |
+| `type` | TEXT | `queued`, `waiting`, `running`, `started`, `delta`, `tool_activity`, `notice`, `permission_request`, `lock_violation`, `completed`, `failed`, `cancelled`. |
 | `payload_json` | JSON | Event data (`text`/`part_id`/`replace` for deltas, `code`/`message`/`hint` for failures, …). |
 | `created_at` | DATETIME | When emitted. |
 
@@ -341,7 +380,7 @@ Everything streamed to the browser is persisted first, so a reconnecting client 
 
 A lock makes a file, a folder (recursively) or the whole workspace (`path = ""`) read-only **for the app**: preview
 Apply, relink and history deletion return 423 `PATH_LOCKED`; app-driven agent turns are told the path is locked
-and Codex runs with the `read-only` sandbox; a change that still happens is reported as a `lock_violation` job
+and Codex runs with the `read-only` sandbox (Antigravity in plan mode); a change that still happens is reported as a `lock_violation` job
 event. The user's terminal is never restricted.
 
 | Column | Type | Meaning |
@@ -373,7 +412,7 @@ event. The user's terminal is never restricted.
 | --- | --- | --- |
 | `id` | UUID, PK | Comment id (referenced by the agent's triage). |
 | `review_id` | FK `reviews.id` | Review. |
-| `path`, `side`, `line_no`, `line_end`, `line_text`, `hunk` | diff context | Same meaning as in `threads.diff_json`. |
+| `path`, `side`, `line_no`, `line_end`, `line_text`, `hunk` | diff context | Same meaning as in `threads.diff_json`; `side` is `added` \| `deleted` \| `context` \| `mixed`. |
 | `body` | TEXT | The reviewer's comment. |
 | `thread_id` | FK `threads.id`, nullable | Discussion created at submission (carries the verdict as the agent's message). |
 | `decision` | `address` \| `reply` \| `skip`, nullable | The agent's decision. |

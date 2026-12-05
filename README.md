@@ -5,13 +5,17 @@ and your command-line agents (OpenCode, Codex, Claude Code). From any browser �
 
 - **Wiki** — read Markdown, Office and PDF documents; select a passage and ask an agent about *that exact text*;
   discussions follow the passage across edits; chat with a whole wiki; edit, review the diff, commit, push.
-- **Local files** — browse and edit any folder or file on the server, like a file manager with VS Code's editor.
+- **Local files** — browse and edit any folder or file on the server or on an SSH machine, like a file manager
+  with VS Code's editor; chat with the agent about a folder or file, with a wiki as its reference.
 - **PR Review** — the GitHub pull requests waiting for your review, grouped by repository and by where you stand;
   review in the app, with an agent that suggests comments you apply or discard.
 - **PR Development** — develop a new pull request or update an existing one: a web IDE (or VS Code), the agent
-  working in the code with a wiki as its reference, build / test, diff, commit, push, CI.
+  working in the code with a wiki as its reference, build / test, diff, commit, push, CI — here or on an SSH machine.
 - **Agents** — monitor every OpenCode, Codex and Claude Code session on the machine: who needs you, errors, continue
   any of them.
+- **Machines** — SSH machines to work on: connection checks, host keys, keys, probe, one-click setup, benchmarks.
+- **Repo Insights** and **AI Radar** — summaries of what happens in GitHub repositories over any period, and
+  daily / weekly digests of what is new in AI.
 - **Terminal** — real tmux-backed shells that survive browser disconnects and server restarts.
 
 ## Quick start
@@ -36,6 +40,8 @@ Options go after `bash -s --`, e.g. `… | bash -s -- --yes --workspace ~/wiki`;
 
 Day to day: `scripts/service.sh status | logs | restart | stop`. Step-by-step, manual install, HTTPS, upgrades:
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). How to use each feature: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+Having an AI agent deploy it for you? Point it at [docs/AGENT_DEPLOYMENT.md](docs/AGENT_DEPLOYMENT.md) (also
+referenced from [`AGENTS.md`](AGENTS.md)).
 
 Design specification: [`DESIGN.md`](DESIGN.md). Visual reference (mockup only): `INTERFACE_PROTOTYPE.html`.
 
@@ -43,19 +49,21 @@ Design specification: [`DESIGN.md`](DESIGN.md). Visual reference (mockup only): 
 
 | Path | Purpose |
 | --- | --- |
-| `backend/app/` | FastAPI server: auth, documents, anchors, agent adapters, job runner, tmux terminals, previews, watcher |
+| `backend/app/` | FastAPI server: auth, documents, anchors, agent adapters (`agents/`), job runner, tmux terminals (`terminal/`), previews, watcher, PR Development (`development/`), machines (`machines/`), Repo Insights (`insights/`), AI Radar (`radar/`), agent skills shipped with the app (`agent_skills/`) |
 | `backend/migrations/` | Alembic migrations (applied automatically at startup) |
 | `docs/SCHEMA.md` | Column-by-column reference of the SQLite database (checked by a test) |
 | `frontend/` | React + TypeScript + Vite UI (markdown-it + DOMPurify reader, xterm.js terminal) |
 | `tests/backend/` | pytest suite (real Git + real tmux + controllable fake `opencode`/`codex` executables) |
 | `tests/frontend/` | Playwright browser tests against the production build |
+| `vscode-extension/waw-dev/` | the integration extension loaded into code-server (PR Development's *VS Code* editor) |
 | `tests/fakes/` | `fake-opencode`, `fake-codex`, `fake-claude`, `fake-code-server`, `fake-lsp`, `fake-ssh`: the external programs' protocols, without credentials |
 | `scripts/install.sh` | one-click install from an empty account (prerequisites, code, wiki folder, setup, service, check) |
 | `scripts/setup.sh`, `scripts/start.sh` | Python environment + UI build + configuration; start in the foreground |
 | `scripts/service.sh`, `scripts/doctor.sh` | run in the background as a user service (status, logs, restart…); check every feature with fixes |
 | `scripts/test.sh` | test runner |
 | `config.example.toml`, `requirements.lock`, `frontend/package-lock.json` | configuration template and dependency locks |
-| `docs/` | deployment, configuration, operations, schema and architecture guides (index below) |
+| `docs/` | user, deployment, configuration, operations, schema and architecture guides (index below) |
+| `AGENTS.md` | entry point for AI agents: how to deploy (runbook) and how to change the code |
 
 ## Documentation
 
@@ -63,19 +71,23 @@ Design specification: [`DESIGN.md`](DESIGN.md). Visual reference (mockup only): 
 | --- | --- |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | you want to know how to use a feature: folders, reading, asking, discussions, models, locks, diff, reviews, commits, Recent, terminal, keyboard |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | you are installing on a new machine: the one-click installer and its options, prerequisites with install commands (also without root), manual install, configuration decisions, running as a service, agents, GitHub (PR Review / PR Development), PR Development tools, remote access (tunnel / HTTPS proxy), upgrade, uninstall, troubleshooting |
+| [docs/AGENT_DEPLOYMENT.md](docs/AGENT_DEPLOYMENT.md) | an AI agent installs, checks, reconfigures, upgrades or removes it for you: non-interactive commands, verification, what only a human can do, rollback |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | you need the meaning and default of every `config.toml` key and environment variable, or want several wikis on one host |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | day-to-day: logs, backup/restore, moving the state directory, maintenance, and a troubleshooting table of every error/banner the app can show |
 | [docs/SCHEMA.md](docs/SCHEMA.md) | you want to query or understand the SQLite database (every table and column, kept in sync by a test) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | you are changing the code: module map, request/turn flow, text-model rules, security boundaries, dev workflow, how to add a migration or provider |
+| [docs/GITHUB_RATE_LIMITS.md](docs/GITHUB_RATE_LIMITS.md) | you want to know how the app stays within GitHub's API limits (pacing, waiting, the durable queue, caches) |
+| [docs/EVIDENCE_DECISIONS.md](docs/EVIDENCE_DECISIONS.md) | you review the evidence-linked review / handoff feature: what was built and the decisions taken |
 | [DESIGN.md](DESIGN.md) | the behavioural specification the implementation follows |
 
 ## Requirements (server)
 
 - Linux, the **same OS user** that owns the wiki and the agent logins (never root)
-- Python 3.11–3.13, Git, tmux 3.2+ (3.5a tested), Node.js 20+ (22 recommended; only to build the UI) —
+- Python 3.11+, Git, tmux 3.2+, Node.js 20+ (22 recommended; only to build the UI) —
   `scripts/install.sh` installs what is missing
-- Optional: `opencode` / `codex` (agents), `claude` (Agents monitor), `gh` (PR Review, PR Development), LibreOffice
-  (original layout of Word / PowerPoint / Visio), `clangd` / `basedpyright` / code-server (PR Development)
+- Optional: `opencode` / `codex` / `agy` (agents), `claude` (Agents monitor), `gh` (PR Review, PR Development),
+  LibreOffice (original layout of Word / PowerPoint / Visio), `clangd` / `basedpyright` / code-server (PR
+  Development), key-based `ssh` (machines)
 
 The full table with install commands per distro, and the no-root alternatives: [docs/DEPLOYMENT.md §1](docs/DEPLOYMENT.md#1-prerequisites).
 
@@ -125,11 +137,14 @@ Everything below is explained step by step in **[docs/USER_GUIDE.md](docs/USER_G
 | PR Review | GitHub review queue next to the wikis (owner's GitHub sign-in only): PRs requesting your review across all repos, grouped by repo and by where you stand (not reviewed yet / new activity since your comments / nothing new), ★ priority, CI/draft/size, filter, sort, auto-refresh interval; "🤖 agent reviewed" filter; a PR opens as a tab (overview, checks, reviews; conversation, all reviewers' threads with resolve, viewed per file, line / file comments and suggestions published as one review, replies); agent reviews become suggested comments you apply or discard, via the server's `gh` login |
 | PR Development | Develop a new pull request, update an existing one, or work in a local checkout / folder directly (create and switch branches): an app-owned Git worktree, the built-in VS Code-like web editor (Monaco + clangd / basedpyright language servers: completion, go to definition, references, rename, diagnostics; explorer with per-file/folder diff, search, problems, quick open) or VS Code (code-server); AI inline completion; the agent working in the code with a whole wiki folder as its reference; build / test runs with "Fix with the agent"; a Changes view like the wiki's Diff (per-file diffs, side by side, compare a commit or the branch, ask about lines) with commit and push; create PR, address review comments, fix failing CI; on this server or an SSH host; resizable / foldable panes |
 | Agents | Monitor OpenCode, Codex and Claude Code sessions (also those started in a terminal): needs you / errors / working / idle, alarms and notifications, a session on stage with its conversation, continue it, rename, delete; sessions of chosen folders monitored automatically |
-| Local files | Any folder or file on the server: open folders, new / rename / delete, VS Code's editor with conflict-safe saves, Markdown preview, images |
+| Local files | Any folder or file on the server or on an SSH machine: open folders, new / rename / delete, upload from your computer, VS Code's editor with conflict-safe saves, Markdown preview, images; chat with the agent about a folder or file (on a machine the agent runs there), optionally with a reference wiki |
+| Machines | This server and SSH machines (through bastions): connection checks, host keys you trust, key install, probe (OS, GPUs, tools), environment forwarding, one-click setup of the agent CLI, code-server and gh plus your recipes; benchmarks |
+| Repo Insights | Summaries of GitHub repositories over a day, week, month, quarter, year or any dates: daily summaries, reports, RFCs, XPU highlights, scheduled runs, discuss reports with the agent |
+| AI Radar | Daily and weekly digests of what is new in AI / deep learning (papers, models, releases, lab blogs) with the trends |
 | Folders | Several wiki folders in one window ("add folder", like VS Code), each fully isolated: documents, discussions, sessions, locks, reviews, Git state; named workspaces (sets of folders with their own tabs and terminals); create folders on the server, clone a repository by URL, close any folder for good, files/folders in the tree |
 | Reading | Markdown, any text/source file (numbered code), Word, PowerPoint, Visio in their original layout (LibreOffice) plus a selectable text view (`.docx`, `.pptx`, `.vsdx`), PDF; kind icons; section links; Read / Discuss modes; reading position restore; tabs for open documents (switch, close, reorder, across folders) |
 | Asking | Select words or lines → question box (copy icon, Enter to send), ask about a page, slide, area or picture of a PDF / Office document (sent to the agent as an image), or ask about the whole document from the discussions panel (any format, images attached for the agent); anchors survive edits; orphaned/ambiguous detection and manual reanchor; review marks |
-| Discussions | Individual or Flat (all discussions as one stream) panel; streaming answers rendered as Markdown; retry / cancel |
+| Discussions | Individual or Flat (all discussions as one stream) panel; streaming answers rendered as Markdown, or as a self-contained interactive HTML page (the **MD \| HTML** switch); retry / cancel |
 | Chats | Talk with a whole wiki, a folder or a file; distill the conversation into a page or fold it back into the pages it came from |
 | Models | OpenCode and Codex with your existing login; per-session **model and effort**, another model for one discussion or chat; link provider sessions; per-session job queueing; skills from connected folders |
 | Editing | Edit Markdown and any text/source file in the browser: Ctrl/⌘+S, live Markdown preview, conflict-safe saves, versions + diff |
@@ -156,7 +171,7 @@ Everything below is explained step by step in **[docs/USER_GUIDE.md](docs/USER_G
 
 | Provider | How app-driven turns run | Notes |
 | --- | --- | --- |
-| OpenCode (`mode = "cli"`, default) | `opencode run --format json [--session ID] [--model P/M#VARIANT] <prompt>` (run in WS); OpenCode 1.x: `--dir WS`, `--model P/M`, `--variant V` | The flags follow `opencode --version` (on a machine: its last probe). Uses your existing login/config. JSON events carry whole text parts (not token deltas). Permission prompts cannot be relayed in CLI mode; OpenCode applies its configured rules. |
+| OpenCode (`mode = "cli"`, default) | v2: `opencode run --format json [--session ID] [--model P/M#VARIANT] <prompt>` (run in WS); v1: `--dir WS`, `--model P/M`, `--variant V` | The flags follow `opencode --version` (on a machine: its last probe; unknown = v2). Uses your existing login/config. JSON events carry whole text parts (not token deltas). Permission prompts cannot be relayed in CLI mode; OpenCode applies its configured rules. |
 | OpenCode (`mode = "server"`) | HTTP API of a known `opencode serve` instance (`server_url`) | Streams deltas, relays real permission requests (`permission.v2.asked` → reply endpoint), interrupts the app's own turn. Start `opencode serve --port 4096` once and attach your terminal TUI with `opencode --attach http://127.0.0.1:4096` so both share one backend. A separate `opencode serve` does **not** attach to a TUI's own server. |
 | Google Antigravity | `agy --input-format stream-json --output-format stream-json -p= --dangerously-skip-permissions [--conversation ID] [--model M] [--effort E]` (run in WS; prompt on stdin as `{"event":"user","message":{"content":…}}`) | Saved `agy` login reused. Streams text deltas and tool steps. Read-only turns (locked documents, PR priority) use `--mode plan` instead of auto-approving tools. Sessions are listed from `~/.gemini/antigravity-cli/conversation_summaries.db` (`ANTIGRAVITY_HOME`); models from `agy models`. Pictures are named in the prompt (no image flag). |
 | Codex | `codex exec --json -C WS -s <sandbox> -` / `codex exec resume --json -c sandbox_mode="<sandbox>" ID -` (prompt on stdin) | Saved CLI login reused. `agents.codex.sandbox` (default `workspace-write`, set at setup) is applied to app-driven turns only; your interactive `codex` config is untouched. Sessions are listed from `$CODEX_HOME/session_index.jsonl` and rollout files. Codex emits whole messages, not deltas. |
@@ -206,8 +221,8 @@ separately (`~/.config/wiki-agent-workspace/config.toml`). Backup, restore and m
 ## Running the tests
 
 ```bash
-scripts/test.sh            # backend: pytest (282 tests; real git + tmux + fake agents), ~3 min
-scripts/test.sh --e2e      # + Playwright browser suite (79 scenarios) against the production build
+scripts/test.sh            # backend: pytest (~440 tests; real git + tmux + fake agents)
+scripts/test.sh --e2e      # + Playwright browser suite (~115 scenarios) against the production build
 # or individually
 .venv/bin/python -m pytest tests/backend -q
 cd frontend && npx playwright install chromium && npm run test:e2e
@@ -221,8 +236,9 @@ input, full-screen `less`, two terminals, killed session → `exited`) and brows
 
 ## Manual checklist with real OpenCode / Codex installations
 
-Record the results on your own host (this is what was verified on the implementation machine, OpenCode 1.18.31,
-Codex CLI 0.155.1, tmux 3.5a, Python 3.13, Node 20.18):
+Record the results on your own host. The ticked items were verified when the adapters were first written (OpenCode
+1.18.31, Codex CLI 0.155.1, tmux 3.5a, Python 3.13, Node 20.18); the app has since also been run with OpenCode
+v2.4, Codex CLI 0.170, tmux 3.6, Python 3.14 and Node 22:
 
 - [x] `opencode run --format json` turn from the reader: lazy native session id (`ses_…`) bound on the first event, follow-up resumed with `--session`, answer stored. *(verified here)*
 - [x] `opencode session list --format json` populates the "link existing session" list. *(verified here)*
@@ -240,7 +256,6 @@ Codex CLI 0.155.1, tmux 3.5a, Python 3.13, Node 20.18):
 - The filesystem watcher runs in a child process; on large trees (e.g. a `raw/` corpus with many thousands of files)
   registering can take a minute. The UI shows a banner until it is ready and the `↻` button always works meanwhile.
   If the watcher process dies it is restarted automatically (up to 5 times in a row) and the file tree is refreshed.
-
 - Browser xterm scrollback does not survive a page reload; use **tmux history** (snapshot) or scroll inside tmux. A
   restored screen is the current tmux screen, not a guaranteed lossless replay.
 - Server-side anchor validation uses `markdown-it-py` with the same text-model rules as the browser; if a renderer
@@ -254,4 +269,4 @@ Codex CLI 0.155.1, tmux 3.5a, Python 3.13, Node 20.18):
   browser-reserved shortcuts only work when the editor is opened in its own tab (**Open in tab**). The AI inline
   completion needs a separately configured OpenAI-compatible endpoint. Task logs, editor processes and the SSH
   tunnels end with the server (runs still marked running at startup become `interrupted`).
-- Node 22+ is recommended by the design; the frontend was built here with Node 20.18 (Vite 5 supports both).
+- Node.js is only needed to build the UI: 20+ works, 22 is recommended (what the installer installs).
