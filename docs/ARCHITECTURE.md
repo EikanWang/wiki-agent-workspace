@@ -555,7 +555,7 @@ because the proxy keeps `Host`).
 Tests:
 
 ```bash
-scripts/test.sh                      # backend (pytest -q --timeout 120; extra arguments go to pytest)
+scripts/test.sh                      # backend (pytest -q --timeout 120; extra arguments go to pytest; ~13 min)
 scripts/test.sh --e2e                # + Playwright (needs `npx playwright install chromium` once)
 scripts/test.sh -k terminal
 cd frontend && npx playwright test -g "Recent"
