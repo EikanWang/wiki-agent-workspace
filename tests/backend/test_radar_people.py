@@ -1,0 +1,300 @@
+"""AI Radar · People: the owner's private monitoring of people — validation, the owner-only routes, fetching a GitHub
+profile (the app's gh), a feed and a page (its first fetch a baseline), items kept apart from the radar's, never in
+the radar's lists or digests unless the person is included, private discussions, and left out of the backup."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import io
+import json
+import sqlite3
+import tarfile
+
+from backend.app.models import LoginSession
+from backend.app.radar import people as pp
+from backend.app.radar import settings as st
+
+NOW = dt.datetime.now(dt.timezone.utc)
+
+
+def ago(days: float) -> str:
+    return (NOW - dt.timedelta(days=days)).isoformat()
+
+
+def rss(items) -> str:
+    body = "".join(f"<item><title>{t}</title><link>{u}</link><guid>{u}</guid><pubDate>{(NOW - dt.timedelta(days=d)).strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
+                   f"<description>{s}</description></item>" for t, u, d, s in items)
+    return f'<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>{body}</channel></rss>'
+
+
+class Web:
+    def __init__(self):
+        self.pages: dict[str, object] = {}
+
+    def __call__(self, url):
+        for k, v in self.pages.items():
+            if url.startswith(k):
+                return v
+        return RuntimeError(f"{url}: HTTP 404")
+
+
+def gh_user():
+    return {"login": "ada", "url": "https://github.com/ada",
+            "repositories": {"nodes": [
+                {"nameWithOwner": "ada/engine", "url": "https://github.com/ada/engine", "description": "An analytical engine", "createdAt": ago(2),
+                 "stargazerCount": 12, "isFork": False, "primaryLanguage": {"name": "Rust"}},
+                {"nameWithOwner": "ada/fork", "url": "https://github.com/ada/fork", "createdAt": ago(1), "isFork": True},
+                {"nameWithOwner": "ada/old", "url": "https://github.com/ada/old", "createdAt": ago(90), "isFork": False}]},
+            "pushed": {"nodes": [{"nameWithOwner": "ada/tool", "releases": {"nodes": [
+                {"name": "Tool 1.0", "tagName": "v1.0", "url": "https://github.com/ada/tool/releases/v1.0", "publishedAt": ago(1), "isDraft": False,
+                 "isPrerelease": False, "description": "First release"},
+                {"tagName": "v0.9", "url": "https://github.com/ada/tool/releases/v0.9", "publishedAt": ago(1), "isDraft": True}]}}]},
+            "pullRequests": {"nodes": [
+                {"title": "Faster loops", "url": "https://github.com/big/proj/pull/7", "createdAt": ago(3), "state": "OPEN", "body": "Loops",
+                 "repository": {"nameWithOwner": "big/proj", "isPrivate": False}},
+                {"title": "Secret work", "url": "https://github.com/corp/secret/pull/1", "createdAt": ago(1), "state": "OPEN",
+                 "repository": {"nameWithOwner": "corp/secret", "isPrivate": True}}]},
+            "issues": {"nodes": [{"title": "A crash", "url": "https://github.com/big/proj/issues/8", "createdAt": ago(4), "state": "CLOSED",
+                                  "repository": {"nameWithOwner": "big/proj", "isPrivate": False}}]},
+            "starredRepositories": {"edges": [{"starredAt": ago(1), "node": {"nameWithOwner": "neat/lib", "url": "https://github.com/neat/lib",
+                                                                              "stargazerCount": 900, "isPrivate": False}}]}}
+
+
+class GitHub:
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def __call__(self, q, v):
+        if "user(login:" in q:
+            self.calls.append(v)
+            return {"user": gh_user() if v["login"] == "ada" else None}
+        return {}
+
+
+class Model:
+    def __init__(self):
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, task, prompt, as_json):
+        self.calls.append((task, prompt))
+        if task in ("AI Radar terms", "AI Radar check"):
+            return json.dumps({"terms": [], "results": []})
+        return "# AI Radar — today\n\nIn short: little.\n\n```json\n{\"topics\": [], \"top\": []}\n```"
+
+
+def as_login(h, identity):
+    with h.ctx.db.write() as s:
+        for row in s.query(LoginSession).all():
+            row.identity = identity
+
+
+async def make(running_app, tmp_path):
+    h = await running_app()
+    web, gh, model = Web(), GitHub(), Model()
+    h.ctx.extra.update(radar_http=web, gh_graphql=gh, insights_llm=model, gh_owner=lambda: "Ada-Owner")
+    srcs = [{**s, "enabled": False} for s in st.load(h.ctx)["sources"]]
+    srcs.append({"id": "lab", "name": "The Lab", "type": "rss", "kind": "blog", "url": "https://lab.example/feed.xml"})
+    st.save(h.ctx, {"data_dir": str(tmp_path / "radar"), "sources": srcs})
+    web.pages["https://lab.example/feed.xml"] = rss([("Lab news", "https://lab.example/p/1", 0.5, "News.")])
+    web.pages["https://rsshub.example/twitter/user/ada"] = rss([("Ada on engines", "https://x.com/ada/status/1", 0.2, "Engines are neat."),
+                                                               ("An old tweet", "https://x.com/ada/status/0", 60, "Old.")])
+    web.pages["https://ada.example/posts"] = '<a href="/posts/first"><h3>First post</h3></a>'
+    return h, web, gh, model
+
+
+async def settle(api):
+    for _ in range(400):
+        r = (await api.get("/api/v1/radar/people")).json()
+        if not r["running"]:
+            return r
+        await asyncio.sleep(0.05)
+    raise AssertionError("the fetch did not end")
+
+
+async def wait(api, jid):
+    for _ in range(400):
+        j = (await api.get(f"/api/v1/radar/jobs/{jid}")).json()
+        if j["status"] != "running":
+            return j
+        await asyncio.sleep(0.05)
+    raise AssertionError("the job did not end")
+
+
+ADA = {"name": "Ada Lovelace", "note": "engines", "profiles": [
+    {"kind": "github", "handle": "@ada"},
+    {"kind": "x", "handle": "ada", "feed": "https://rsshub.example/twitter/user/ada"},
+    {"kind": "blog", "page": "https://ada.example/posts", "pattern": "/posts/"},
+    {"kind": "linkedin", "url": "https://www.linkedin.com/in/ada"}]}
+
+
+async def test_people_are_the_owners_only_and_validated(running_app, tmp_path):
+    h, *_ = await make(running_app, tmp_path)
+    api = h.api
+    # the token login, another GitHub account: refused, and told nothing
+    for who in ("token", "github:someone-else"):
+        as_login(h, who)
+        r = await api.get("/api/v1/radar/people")
+        assert r.status_code == 403 and r.json()["error"]["code"] == "NOT_GITHUB_OWNER", who
+        assert (await api.post("/api/v1/radar/people", json=ADA)).status_code == 403
+        assert (await api.post("/api/v1/radar/people/fetch", json={})).status_code == 403
+    as_login(h, "github:ada-owner")  # (the login compared case-insensitively)
+    assert (await api.get("/api/v1/radar/people")).json() == {"people": [], "running": False, "fetching": None, "unread": 0}
+    for bad in ({"name": "  "}, {"name": "X", "profiles": [{"kind": "github", "handle": "not a login!"}]},
+                {"name": "X", "profiles": [{"kind": "x", "feed": "ftp://feeds.example/x"}]},
+                {"name": "X", "profiles": [{"kind": "myspace", "handle": "x"}]},
+                {"name": "X", "profiles": [{"kind": "facebook"}]}):
+        r = await api.post("/api/v1/radar/people", json=bad)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_PERSON", bad
+    r = await api.post("/api/v1/radar/people", json={"name": "X", "profiles": [{"kind": "blog", "url": f"https://b.example/{i}"} for i in range(21)]})
+    assert r.status_code in (400, 422)
+    r = await api.post("/api/v1/radar/people", json=ADA)
+    assert r.status_code == 201, r.text
+    p = r.json()
+    assert p["id"].startswith("ada-lovelace-") and p["include_in_digest"] is False and p["enabled"] is True
+    gh = p["profiles"][0]
+    assert gh["handle"] == "ada" and gh["url"] == "https://github.com/ada"
+    assert [x["kind"] for x in p["profiles"]] == ["github", "x", "blog", "linkedin"] and p["profiles"][2]["pattern"] == "/posts/"
+    # the people are not in the radar's settings (every login reads those)
+    assert "Ada" not in json.dumps((await api.get("/api/v1/radar/settings")).json())
+    r = await api.put(f"/api/v1/radar/people/{p['id']}", json={**ADA, "name": "Ada King", "include_in_digest": True, "profiles": ADA["profiles"][:1]})
+    assert r.status_code == 200 and r.json()["name"] == "Ada King" and r.json()["include_in_digest"] and len(r.json()["profiles"]) == 1
+    assert (await api.put("/api/v1/radar/people/nope", json=ADA)).status_code == 404
+    assert (await api.delete(f"/api/v1/radar/people/{p['id']}")).status_code == 200
+    assert (await api.get("/api/v1/radar/people")).json()["people"] == []
+    # without gh: unavailable to anyone
+    h.ctx.extra["gh_owner"] = lambda: ""
+    assert (await api.get("/api/v1/radar/people")).status_code == 503
+
+
+async def test_fetching_people_privacy_digests_discussions_and_the_backup(running_app, tmp_path):
+    from backend.app.models import Document, Job
+
+    h, web, gh, model = await make(running_app, tmp_path)
+    api = h.api
+    as_login(h, "github:Ada-Owner")
+    p = (await api.post("/api/v1/radar/people", json=ADA)).json()
+    pid = p["id"]
+    assert (await api.post("/api/v1/radar/people/fetch", json={"id": pid})).status_code == 202
+    ov = await settle(api)
+    assert gh.calls == [{"login": "ada"}]
+    its = (await api.get(f"/api/v1/radar/people/{pid}/items")).json()["items"]
+    titles = [x["title"] for x in its]
+    # GitHub: a new repository (not a fork, not an old one), a release (not a draft), a public PR (not a private one),
+    # an issue, a star; the feed's recent post (not the old one); the page's first fetch: its links are the baseline
+    assert sorted(titles) == sorted(["New repository ada/engine", "ada/tool v1.0 — Tool 1.0", "Faster loops (big/proj)", "A crash (big/proj)",
+                                     "Starred neat/lib", "Ada on engines"]), titles
+    assert all(x["kind"] == "person" and x["authors"] == ["Ada Lovelace"] and x["extra"]["person"] == pid for x in its)
+    assert its == sorted(its, key=lambda x: x["published"], reverse=True)  # newest first
+    tweet = next(x for x in its if x["title"] == "Ada on engines")
+    assert tweet["tags"] == ["X"] and tweet["extra"]["network"] == "x" and tweet["url"] == "https://x.com/ada/status/1"
+    person = ov["people"][0]
+    assert person["items"] == 6 and person["unread"] == 6 and ov["unread"] == 6
+    state = {x["kind"]: x["state"] for x in person["profiles"]}
+    assert state["github"]["new"] == 5 and state["x"]["new"] == 1 and state["blog"]["new"] == 0 and state["blog"]["total"] == 1
+    assert all(state[k]["error"] is None for k in ("github", "x", "blog")) and state["linkedin"] == {}  # (a link only: nothing to fetch)
+    # kept apart, outside the radar's data folder (where the radar chat's agent works) and the snapshots
+    f = h.ctx.settings.state_dir / "radar-people" / f"{pid}.json"
+    assert f.is_file() and oct(f.stat().st_mode & 0o777) == "0o600"
+    assert "Ada" not in "".join(x.read_text() for x in (tmp_path / "radar").rglob("*.json"))
+
+    # the next fetch: what is new on the page and in the feed; an error is kept with its profile
+    web.pages["https://ada.example/posts"] = '<a href="/posts/first"><h3>First post</h3></a><a href="/posts/second"><h3>Second post</h3></a>'
+    web.pages["https://rsshub.example/twitter/user/ada"] = RuntimeError("https://rsshub.example/twitter/user/ada: HTTP 503")
+    await api.post("/api/v1/radar/people/fetch", json={})
+    ov = await settle(api)
+    state = {x["kind"]: x["state"] for x in ov["people"][0]["profiles"]}
+    assert state["blog"]["new"] == 1 and "HTTP 503" in state["x"]["error"] and state["github"]["new"] == 0
+    its = (await api.get(f"/api/v1/radar/people/{pid}/items")).json()["items"]
+    assert len(its) == 7 and any(x["title"] == "Second post" for x in its)
+
+    # marks: star / read
+    assert (await api.put(f"/api/v1/radar/people/{pid}/marks", json={"ids": [tweet["id"]], "star": True, "read": True})).json() == {"changed": 1}
+    assert (await api.put(f"/api/v1/radar/people/{pid}/marks", json={"ids": ["nope"], "read": True})).status_code == 404
+    its = {x["id"]: x for x in (await api.get(f"/api/v1/radar/people/{pid}/items")).json()["items"]}
+    assert its[tweet["id"]]["star"] and its[tweet["id"]]["read"]
+    assert (await api.get("/api/v1/radar/people")).json()["people"][0]["unread"] == 6
+
+    # Fetch & digest: the people are fetched with the sources, but are in no list, count or digest of the radar
+    web.pages["https://rsshub.example/twitter/user/ada"] = rss([("Ada on engines", "https://x.com/ada/status/1", 0.2, "Engines are neat."),
+                                                               ("Ada again", "https://x.com/ada/status/2", 0.1, "More.")])
+    day = (await api.get("/api/v1/radar/overview")).json()["today"]
+    j = await wait(api, (await api.post("/api/v1/radar/run", json={"fetch": True, "daily": day})).json()["id"])
+    assert j["status"] == "done", j
+    assert "Ada again" in [x["title"] for x in (await api.get(f"/api/v1/radar/people/{pid}/items")).json()["items"]]
+    assert "Ada" not in json.dumps(j)
+    prompt = next(pr for t, pr in reversed(model.calls) if t == "AI Radar daily digest")
+    assert "Lab news" in prompt and "Ada" not in prompt and "engine" not in prompt
+    for who in ("github:Ada-Owner", "token"):
+        as_login(h, who)
+        assert [x["title"] for x in (await api.get("/api/v1/radar/items", params={"day": day})).json()["items"]] == ["Lab news"]
+        ov = (await api.get("/api/v1/radar/overview")).json()
+        assert ov["days"][0]["items"] == 1 and "Ada" not in json.dumps(ov) and pid not in json.dumps(ov)
+        assert (await api.get("/api/v1/radar/item", params={"id": tweet["id"]})).status_code == 404
+        assert (await api.put("/api/v1/radar/marks", json={"ids": [tweet["id"]], "star": True})).status_code == 404
+    # included in the digests (an explicit choice): the day's new items go to the model
+    as_login(h, "github:Ada-Owner")
+    assert (await api.put(f"/api/v1/radar/people/{pid}", json={**ADA, "include_in_digest": True})).status_code == 200
+    j = await wait(api, (await api.post("/api/v1/radar/run", json={"fetch": False, "daily": day})).json()["id"])
+    assert j["status"] == "done", j
+    prompt = next(pr for t, pr in reversed(model.calls) if t == "AI Radar daily digest")
+    assert "### People the reader follows" in prompt and "Ada again" in prompt and "(Ada Lovelace; X)" in prompt
+    assert (await api.put(f"/api/v1/radar/people/{pid}", json={**ADA, "include_in_digest": False})).status_code == 200
+
+    # a discussion of a person's item: the owner's only
+    key = f"person-item:{tweet['id']}"
+    d = await api.post("/api/v1/radar/discuss", json={"discussion": key})
+    assert d.status_code == 201, d.text
+    await api.wait_job(d.json()["job_id"])
+    chat = d.json()["path"]
+    assert "lovelace" not in chat.lower() and "ai-radar-private-" in chat
+    with h.ctx.db.read() as s:
+        prompt = s.get(Job, d.json()["job_id"]).prompt
+    assert "Person: Ada Lovelace" in prompt and "https://x.com/ada/status/1" in prompt
+    assert (await api.get("/api/v1/radar/discussion", params={"key": key})).json()["discussion"]["path"] == chat
+    assert (await api.get(f"/api/v1/documents/open?path={chat}")).status_code == 200
+    as_login(h, "token")
+    assert (await api.get("/api/v1/radar/discussion", params={"key": key})).status_code == 403
+    assert (await api.post("/api/v1/radar/discuss", json={"discussion": key})).status_code == 403
+    assert (await api.get(f"/api/v1/documents/open?path={chat}")).status_code == 403
+    assert (await api.get(f"/api/v1/documents/{d.json()['document_id']}/threads")).status_code == 403
+    assert chat not in json.dumps((await api.get("/api/v1/recent")).json())
+    assert (await api.get(f"/api/v1/radar/people/{pid}/items")).status_code == 403
+
+    # the backup: no people, no state or marks, no private discussion (database rows and snapshot)
+    r = await api.get("/api/v1/export")
+    assert r.status_code == 200
+    with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tar:
+        names = tar.getnames()
+        db = tmp_path / "exported.sqlite3"
+        db.write_bytes(tar.extractfile("workspace.sqlite3").read())
+    assert not any(n.endswith(chat.split("/")[-1]) for n in names)
+    assert any(n.startswith("snapshots/") for n in names)
+    con = sqlite3.connect(db)
+    keys = [k for (k,) in con.execute("SELECT key FROM kv_settings")]
+    assert "radar_settings" in keys and not [k for k in keys if k.startswith(("radar_people", "chat_private:")) or chat in k or "person-item:" in k]
+    assert con.execute("SELECT count(*) FROM documents WHERE path = ?", (chat,)).fetchone() == (0,)
+    assert con.execute("SELECT count(*) FROM messages WHERE content LIKE '%x.com/ada%'").fetchone() == (0,)
+    assert con.execute("SELECT count(*) FROM jobs WHERE prompt LIKE '%Ada Lovelace%'").fetchone() == (0,)
+    con.close()
+    raw = db.read_bytes()
+    assert b"Ada Lovelace" not in raw and b"rsshub.example" not in raw
+    with h.ctx.db.read() as s:  # (the app's own database keeps them)
+        assert s.query(Document).filter_by(path=chat).one_or_none() is not None
+    assert pp.load(h.ctx)[0]["id"] == pid
+
+    # removing a person: their items, state and marks go
+    as_login(h, "github:Ada-Owner")
+    assert (await api.delete(f"/api/v1/radar/people/{pid}")).status_code == 200
+    assert not f.exists() and pp.marks(h.ctx) == {} and pp.fetch_state(h.ctx) == {}
+    assert (await api.get(f"/api/v1/radar/people/{pid}/items")).status_code == 404
+
+
+async def test_a_missing_github_user_is_a_profile_error(running_app, tmp_path):
+    h, *_ = await make(running_app, tmp_path)
+    as_login(h, "github:ada-owner")
+    p = (await h.api.post("/api/v1/radar/people", json={"name": "Nobody", "profiles": [{"kind": "github", "handle": "nobody"}]})).json()
+    out = await pp.fetch_all(h.ctx, p["id"])
+    assert out == {"people": 1, "new": 0, "errors": 1}
+    st_ = pp.fetch_state(h.ctx)[f"{p['id']}/{p['profiles'][0]['id']}"]
+    assert "no user nobody" in st_["error"] and "ok_at" not in st_

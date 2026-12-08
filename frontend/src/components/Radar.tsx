@@ -9,10 +9,11 @@ import MarkdownView from "./MarkdownView";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { confirmAction } from "./Confirm";
 import { utc8 } from "../time";
+import { PeoplePage, usePeople } from "./RadarPeople";
 
-export type RadarTab = "reports" | "digest" | "items" | "trends" | "starred" | "chat" | "settings";
-/** what AI Radar shows: a page, and (Daily new / Items) the day or the week open, (Reports) the report open */
-export interface RadarNav { tab: RadarTab; day?: string | null; weekly?: boolean; topic?: string | null; report?: string | null }
+export type RadarTab = "reports" | "digest" | "items" | "trends" | "starred" | "chat" | "people" | "settings";
+/** what AI Radar shows: a page, and (Daily new / Items) the day or the week open, (Reports) the report open, (People) the person open */
+export interface RadarNav { tab: RadarTab; day?: string | null; weekly?: boolean; topic?: string | null; report?: string | null; person?: string | null }
 
 interface Topic { name: string; new: boolean; items: string[] }
 interface DigestMeta { day: string; kind: "daily" | "weekly"; made_at: number | null; items: number | null; topics: Topic[]; new?: number | null; new_names?: string[] }
@@ -52,7 +53,9 @@ const KINDS: [string, string][] = [["paper", "Papers"], ["model", "Models"], ["d
   ["repo", "New repos"], ["blog", "Labs & blogs"], ["community", "Community"]];
 const KIND_LABEL = Object.fromEntries(KINDS);
 const SCORE: Record<string, string> = { paper: "▲", model: "♥", dataset: "♥", space: "♥", repo: "★", community: "▲" };
-const TABS: [RadarTab, string][] = [["reports", "Reports"], ["digest", "Daily new"], ["trends", "Trends"], ["items", "Items"], ["starred", "Starred"], ["chat", "Chat"], ["settings", "Settings"]];
+const TABS: [RadarTab, string][] = [["reports", "Reports"], ["digest", "Daily new"], ["trends", "Trends"], ["items", "Items"], ["starred", "Starred"], ["chat", "Chat"], ["people", "People"], ["settings", "Settings"]];
+/** the pages a login sees: People only for the server's owner signed in with GitHub (private) */
+const tabsFor = (owner: boolean) => TABS.filter(([t]) => owner || t !== "people");
 const REPORT_KINDS: [ReportKind, string][] = [["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"], ["custom", "Dates"]];
 /** how many of the new things marked in a digest ("d:<day>") or a report ("r:<id>") are not read yet */
 const unreadOf = (read: ReadNew, key: string, names?: string[]) => (names ?? []).filter((n) => !(read[key] ?? []).includes(n)).length;
@@ -132,8 +135,9 @@ async function runRadar(body: { fetch: boolean; daily?: string | null; sources?:
 }
 
 /** Sidebar: the pages, the latest days, and what runs. */
-export function RadarPanel({ nav, onNav }: { nav: RadarNav | null; onNav: (n: RadarNav) => void }) {
+export function RadarPanel({ nav, onNav, owner = false }: { nav: RadarNav | null; onNav: (n: RadarNav) => void; owner?: boolean }) {
   const { ov, err, running } = useOverview();
+  const people = usePeople(owner).ov;
   const [busy, setBusy] = useState(false);
   const [runErr, setRunErr] = useState<string | null>(null);
   const job = ov?.jobs.filter((j) => j.status === "running").slice(-1)[0] ?? null;
@@ -147,11 +151,12 @@ export function RadarPanel({ nav, onNav }: { nav: RadarNav | null; onNav: (n: Ra
     <div className="insights-panel radar-panel" data-testid="radar-panel">
       <div className="local-head"><b>AI Radar</b></div>
       <div className="radar-nav">
-        {TABS.map(([t, label]) => (
+        {tabsFor(owner).map(([t, label]) => (
           <button key={t} className={`list-item ${nav?.tab === t ? "selected" : ""}`} onClick={() => onNav({ tab: t })} data-testid={`radar-nav-${t}`}>
             <span>{label}</span>
             {t === "starred" && ov && ov.starred > 0 && <span className="muted small">{ov.starred}</span>}
             {t === "items" && ov?.days[0] && <span className="muted small">{ov.days[0].unread} unread</span>}
+            {t === "people" && people && <span className="muted small" title="Private: only you see it" data-testid="radar-people-unread">🔒 {people.unread ? `${people.unread} unread` : people.people.length}</span>}
             {t === "reports" && ov && <NewCount n={ov.reports.reduce((n, r) => n + (r.new ?? 0), 0)} unread={ov.reports.reduce((n, r) => n + unreadOf(ov.read, `r:${r.id}`, r.new_names), 0)} testId="radar-reports-unread" />}
             {t === "digest" && ov && <NewCount n={ov.daily.reduce((n, d) => n + (d.new ?? 0), 0)} unread={ov.daily.reduce((n, d) => n + unreadOf(ov.read, `d:${d.day}`, d.new_names), 0)} testId="radar-daily-unread" />}
           </button>
@@ -181,8 +186,10 @@ export function RadarPanel({ nav, onNav }: { nav: RadarNav | null; onNav: (n: Ra
 }
 
 /** The page: what the sidebar chose. */
-export default function RadarView({ nav, onNav, sessions = [], onRead }: { nav: RadarNav; onNav: (n: RadarNav) => void; sessions?: AgentSession[]; onRead: OnRead }) {
+export default function RadarView({ nav: asked, onNav, sessions = [], onRead, owner = false }: { nav: RadarNav; onNav: (n: RadarNav) => void; sessions?: AgentSession[]; onRead: OnRead;
+  owner?: boolean }) {
   const { ov, err, running } = useOverview();
+  const nav: RadarNav = asked.tab === "people" && !owner ? { tab: "digest" } : asked;
   const job = ov?.jobs.filter((j) => j.status === "running").slice(-1)[0] ?? ov?.jobs.slice(-1)[0] ?? null;
   if (!ov) return <div className="muted pad">{err ?? "Loading…"}</div>;
   const recentFail = job && job.status === "failed" && job.finished_at && Date.now() / 1000 - job.finished_at < 3600 ? job : null;
@@ -214,6 +221,7 @@ export default function RadarView({ nav, onNav, sessions = [], onRead }: { nav: 
               <button className="link-btn small" onClick={() => ask("Pick the 5 papers of the last week most worth a deep read, and explain why.")}>Papers to read</button>
             </div>
           </>)} />}
+        {nav.tab === "people" && owner && <PeoplePage person={nav.person ?? null} onPerson={(person) => onNav({ tab: "people", person })} sessions={sessions} />}
         {nav.tab === "settings" && <RadarSettings ov={ov} />}
       </div>
     </div>

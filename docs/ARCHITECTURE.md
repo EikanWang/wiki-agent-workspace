@@ -363,7 +363,12 @@ backend/app/
     reader.py      items opened in the reader: a copy in snapshots/radar/ as the read-only document .waw-radar/<name>
     scheduler.py   daily fetch + digest and scheduled reports (off by default; kv radar_runs)
     chat.py        radar chats (kv chat_radar:…, radar_chats); the agent works in data_dir
-    routes.py      /radar/…
+    people.py      People: the owner's private monitoring of people — GitHub activity (gh GraphQL), feeds and pages
+                   of their other profiles; kv radar_people, radar_people_state, radar_people_marks; items in
+                   <state_dir>/radar-people/<id>.json (outside data_dir and snapshots); private discussion chats
+                   (kv chat_private:…, read only by their owner via chats.can_read_chat); scrub_export strips it all
+                   from the backup
+    routes.py      /radar/… (/radar/people… behind github_hub.require_owner, like PR Review)
 backend/migrations/   Alembic env + versions 0001 … 0027 (one hand-written file per schema change)
 vscode-extension/waw-dev/  the editor's integration extension (plain JS, no build step): Agent commands, quick fix,
                    inline completion provider, status bar; talks to /dev/ext/<id>/… with its token

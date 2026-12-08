@@ -1300,7 +1300,8 @@ frameworks and new popular repositories, lab blogs (RSS feeds, or pages whose ne
 stories of the Hacker News front page; then the model writes a short **digest of only what is new** for your
 interests. A **•** on the icon means a new digest.
 
-- **Sidebar**: the pages (**Reports**, **Daily new**, **Trends**, **Items**, **Starred**, **Chat**, **Settings**),
+- **Sidebar**: the pages (**Reports**, **Daily new**, **Trends**, **Items**, **Starred**, **Chat**, **People** — yours
+  only, see below —, **Settings**),
   **Fetch & digest** (fetch every enabled source now, then write today's digest), the schedule, and the **Days**
   fetched — a day with a digest opens it, the others their items.
 - **Daily new**: the day's digest, with its topics (🆕 for a topic no earlier digest had; click one for its items).
@@ -1326,6 +1327,29 @@ interests. A **•** on the icon means a new digest.
   (*weekly* and *monthly* on, *quarterly* and *yearly* off); who writes the digests (the model endpoint of Repo
   Insights, or the app's agent); the data folder; and the sources — turn each on or off, tune it (arXiv categories, release
   repositories, minimum stars or points …), see its last fetch, fetch it now, remove one you added, or **Add source** (an RSS / Atom feed, or a page of links with the path its posts start with).
+- **People** 🔒 (only when you are signed in with GitHub as the account the server's `gh` uses — the same owner as PR
+  Review): follow people, not only projects. **+ Person** takes a name, a note and their profiles:
+  - **GitHub** (their login): their public activity through the app's GitHub login — new repositories, releases of
+    their repositories, pull requests and issues they open, repositories they star (nothing of private repositories).
+  - **X / Twitter, Facebook, LinkedIn, Bluesky, Mastodon, YouTube, a blog or any other site**: a **feed** (RSS / Atom)
+    or a public **page** whose new links are watched (its first fetch only notes what is there). X, Facebook and
+    LinkedIn have no public feeds: use a bridge — RSSHub (`https://rsshub.app/twitter/user/<handle>`, or your own
+    RSSHub instance) or a nitter instance (`https://<nitter>/<handle>/rss`); **Suggest feed** fills an address from the
+    handle for you to edit (Bluesky, Mastodon and YouTube have feeds of their own). Nothing logs in to these sites and
+    no paid API is used; a profile without a feed or page is kept as a link.
+
+  The people are fetched with **Fetch & digest** and the schedule (turn a person off to skip them), or with **⟳ Fetch
+  now** on one person / **Fetch all**. Each person has a timeline (newest first: the network, the date, the summary),
+  with ☆ / ○ marks, *Unread* and *Starred* filters, **Mark shown read**, each profile's last fetch and error, and
+  **💬 Explain** for a discussion with the agent that only you can open. **Edit** and **Remove** (which deletes their
+  items and marks) are on the person's page.
+
+  **Private**: other logins (the access token, other allowed GitHub or Google accounts) see no People page and the
+  API refuses them. The people and their posts are not in AI Radar's items, counts, digests, reports or chats, and are
+  never sent to the digest model — unless you tick **Include in the daily digests** for a person (off by default; their
+  new items then go to the model and into the digests, which every login sees). They are kept in
+  `<state dir>/radar-people/` (outside the radar's data folder and any wiki folder) and are left out of the backup
+  export, together with the discussions of their posts.
 
 ## Keyboard
 

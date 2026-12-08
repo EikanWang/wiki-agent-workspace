@@ -246,6 +246,16 @@ def add_fake_review_queue(app) -> None:
                    "Resolve": {"thread": {"id": variables.get("id"), "isResolved": True}},
                    "Unresolve": {"thread": {"id": variables.get("id"), "isResolved": False}}}.get(name, {"clientMutationId": None, "thread": {"id": "T"}})
             return {keys[name]: res}
+        if "user(login:" in query:  # AI Radar · People: a person's public GitHub activity
+            import datetime as _dt
+
+            at = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=1)).isoformat()
+            return {"user": {"login": variables["login"], "repositories": {"nodes": [
+                {"nameWithOwner": f"{variables['login']}/engine", "url": f"https://github.com/{variables['login']}/engine", "description": "An analytical engine",
+                 "createdAt": at, "stargazerCount": 7, "isFork": False}]}, "pushed": {"nodes": []},
+                "pullRequests": {"nodes": [{"title": "Faster loops", "url": "https://github.com/big/proj/pull/7", "createdAt": at, "state": "OPEN",
+                                            "repository": {"nameWithOwner": "big/proj", "isPrivate": False}}]},
+                "issues": {"nodes": []}, "starredRepositories": {"edges": []}}}
         if "query PrFiles" in query:
             return {"repository": {"pullRequest": {"files": {"pageInfo": {"hasNextPage": False},
                     "nodes": [{"path": p, "viewerViewedState": state["viewed"].get(p, "UNVIEWED")} for p in ("c10/xpu/stub.cpp", "docs/xpu.md")]}}}}
@@ -460,6 +470,10 @@ def add_fake_review_queue(app) -> None:
         if url == "https://openai.example/y":
             return ("<html><head><title>Introducing Model Y</title></head><body><nav>Menu</nav><article><h1>Introducing Model Y</h1>"
                     + "<p>Model Y reasons better than any model before it, at half the cost.</p>" * 10 + "<h2>Results</h2><p>Strong.</p></article></body></html>")
+        if url == "https://rsshub.example/twitter/user/ada":  # AI Radar · People: a person's X feed through a bridge
+            return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>Ada</title><item><title>Ada on engines</title>'
+                    f"<link>https://x.example/ada/status/1</link><guid>https://x.example/ada/status/1</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
+                    "<description>Engines are neat.</description></item></channel></rss>")
         if "openai.com" in url:
             return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>OpenAI</title><item><title>Introducing Model Y</title>'
                     f"<link>https://openai.example/y</link><guid>https://openai.example/y</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"

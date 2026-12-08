@@ -1186,7 +1186,7 @@ export default function App() {
           )}
           {sidebarView === "radar" && (
             <div className="sidebar-content">
-              <RadarPanel nav={view === "radar" ? radarNav : null} onNav={(n) => { setRadarNav(n); setView("radar"); }} />
+              <RadarPanel nav={view === "radar" ? radarNav : null} onNav={(n) => { setRadarNav(n); setView("radar"); }} owner={!!hub?.available} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1367,7 +1367,7 @@ export default function App() {
         )}
         {view === "radar" && authed && (
           <section className="center insights-center">
-            <RadarView nav={radarNav} onNav={setRadarNav} sessions={sessions} onRead={async (r) => {
+            <RadarView nav={radarNav} onNav={setRadarNav} sessions={sessions} owner={!!hub?.available} onRead={async (r) => {
               fromRadar.current = true;
               if (r.pr) { openPr(r.pr.repo, r.pr.number); return; }
               if (await openDocument(r.path)) setDocTabs((tabs) => tabs.map((t) => (t.path === r.path ? { ...t, title: r.title } : t)));
