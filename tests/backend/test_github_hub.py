@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from backend.app import github_hub
 from backend.app.errors import ApiError
 from backend.app.models import LoginSession
@@ -1189,8 +1191,9 @@ async def test_pr_file_content_for_expanding_the_diff(running_app, settings):
 
 
 def test_review_categories_by_your_latest_activity():
-    """1 todo: never reviewed / commented; 2 news: something by a person (or new commits, a new request) after your
-    latest review or comment; 3 quiet: nothing since."""
+    """1 todo: never reviewed / commented; 2 news: after your latest review or comment, new commits, your review
+    requested again, or a person addressing you (a reply in your review thread, an @mention, a quote of your text);
+    3 quiet: nothing of that since — other people's reviews and comments that do not address you included."""
     me, bob, bot = {"__typename": "User", "login": "EikanWang"}, {"__typename": "User", "login": "bob"}, {"__typename": "Bot", "login": "github-actions"}
     t1, t2, t3 = "2026-11-05T00:00:00Z", "2026-11-06T00:00:00Z", "2026-11-07T00:00:00Z"
 
@@ -1204,24 +1207,108 @@ def test_review_categories_by_your_latest_activity():
             p["timelineItems"] = {"nodes": [{"createdAt": rerequest, "actor": {"login": "x"}, "requestedReviewer": {"__typename": "User", "login": "EikanWang"}}]}
         return p
 
+    def c(a, body, at):
+        return {"author": a, "body": body, "createdAt": at}
+
+    def r(a, body, at):
+        return {"author": a, "body": body, "submittedAt": at}
+
+    mine_thread = [c(me, "Is `ok` ever false here?", t1)]
+    texts = {  # what the follow-up query reads: top-level comments, reviews, review threads
+        4: {"comments": [c(me, "Please rebase on main.", t1), c(bob, "Thanks for the fix!", t2)]},       # unrelated: quiet
+        5: {"reviews": [r(me, "", t1), r(bob, "", t2)], "threads": [mine_thread + [c(bob, "Only without a driver.", t2)]]},  # reply to you
+        11: {"reviews": [r(me, "", t1), r(bob, "LGTM", t2)], "threads": [mine_thread, [c(bob, "nit: typo", t2)]]},  # another thread
+        12: {"comments": [c(me, "Looks fine.", t1), c(bob, "@EikanWang can you take another look?", t2)]},  # mention
+        13: {"comments": [c(me, "This leaks the handle on the error path.", t1),
+                          c(bob, "> This leaks the handle on the **error path**.\n\nFixed, thanks.", t2)]},  # quote of yours
+        14: {"comments": [c(me, "LGTM", t1), c(bob, "> cc @EikanWang\n\nI agree with the above.", t2)]},  # mention only in a quote
+        15: {"reviews": [r(me, "", t1)], "threads": [mine_thread + [c(bot, "@EikanWang CI is green", t2)]]},  # a bot replies
+        16: None,  # could not be read: shown as news
+    }
     cases = {
         1: with_(pr(1)),                                                                   # nothing from you
         2: with_(pr(2), comments=[(t1, bob)], others=[(t2, bob)]),                         # others talk, you never did
         3: with_(pr(3), comments=[(t1, me)]),                                              # you commented, quiet
         4: with_(pr(4), comments=[(t1, me), (t2, bob)]),                                   # someone commented after you
-        5: with_(pr(5), mine=[("COMMENTED", t1, "h1")], others=[(t2, bob)]),               # a reply / review after your review
+        5: with_(pr(5), mine=[("COMMENTED", t1, "h1")], others=[(t2, bob)]),               # a reply after your review
         6: with_(pr(6), mine=[("COMMENTED", t1, "h1")], head="h2"),                        # new commits since your review
         7: with_(pr(7), comments=[(t1, me)], head_at=t2),                                  # a commit after your comment
         8: with_(pr(8), mine=[("CHANGES_REQUESTED", t1, "h1")], comments=[(t2, bot), (t3, me)]),  # only a bot, then you again
         9: with_(pr(9), mine=[("COMMENTED", t1, "h1")], rerequest=t2),                     # your review requested again
         10: with_(pr(10), comments=[(t2, me), (t1, bob)], mine=[("PENDING", t3, "h1")]),   # a pending review is not yours yet
+        11: with_(pr(11), mine=[("COMMENTED", t1, "h1")], others=[(t2, bob)]),             # a review that is not about yours
+        12: with_(pr(12), comments=[(t1, me), (t2, bob)]),
+        13: with_(pr(13), comments=[(t1, me), (t2, bob)]),
+        14: with_(pr(14), comments=[(t1, me), (t2, bob)]),
+        15: with_(pr(15), mine=[("COMMENTED", t1, "h1")], others=[(t2, bob)]),
+        16: with_(pr(16), comments=[(t1, me), (t2, bob)]),
+        17: with_(pr(17), comments=[(t1, me), (t2, bob)], head="h2", head_at=t2),         # commits decide: not read
     }
+    calls = []
+
+    def graphql(q, v):
+        assert "query AddressedToYou" in q
+        calls.append(sorted(int(n) for n in re.findall(r"pullRequest\(number: (\d+)\)", q)))
+        out = {}
+        for n in calls[-1]:
+            t = texts[n]
+            out[f"p{n}"] = None if t is None else {
+                "comments": {"nodes": t.get("comments", [])}, "reviews": {"nodes": t.get("reviews", [])},
+                "reviewThreads": {"nodes": [{"comments": {"nodes": cs}} for cs in t.get("threads", [])]}}
+        return {"repository": out}
+
     got = {n: github_hub.normalize(p, "EikanWang") for n, p in cases.items()}
-    assert {n: x["my_activity"] for n, x in got.items()} == {1: "todo", 2: "todo", 3: "quiet", 4: "news", 5: "news", 6: "news",
-                                                            7: "news", 8: "quiet", 9: "news", 10: "quiet"}
-    assert got[4]["since_mine"] == ["new comments"] and got[5]["since_mine"] == ["new reviews or replies"]
+    assert got[4]["my_activity"] == "news" and got[4]["talk_since_mine"]  # until the follow-up says
+    known = github_hub.classify_addressed(graphql, "EikanWang", list(got.values()), {})
+    assert calls == [[4, 5, 11, 12, 13, 14, 15, 16]]  # one batch, only the PRs where people wrote after you
+    assert {n: x["my_activity"] for n, x in got.items()} == {
+        1: "todo", 2: "todo", 3: "quiet", 4: "quiet", 5: "news", 6: "news", 7: "news", 8: "quiet", 9: "news", 10: "quiet",
+        11: "quiet", 12: "news", 13: "news", 14: "quiet", 15: "quiet", 16: "news", 17: "news"}
+    assert got[5]["since_mine"] == ["replies to you"] and got[12]["since_mine"] == ["mentions you"]
+    assert got[13]["since_mine"] == ["quotes you"] and got[16]["since_mine"] == ["new comments"]
     assert got[6]["since_mine"] == ["new commits"] and got[9]["since_mine"] == ["review requested again"]
+    assert got[17]["since_mine"] == ["new commits"] and got[4]["since_mine"] == []
     assert got[3]["my_last_at"] == t1 and got[8]["my_last_at"] == t3
+    assert "talk_since_mine" not in got[4] and got[16]["talk_since_mine"]
+    # unchanged PRs are not read again; a changed one (or newer activity of yours) is
+    again = {n: github_hub.normalize(cases[n], "EikanWang") for n in (4, 5, 12, 16)}
+    cases[12]["updatedAt"] = "2026-11-09T00:00:00Z"
+    again[12] = github_hub.normalize(cases[12], "EikanWang")
+    github_hub.classify_addressed(graphql, "EikanWang", list(again.values()), known)
+    assert calls[1:] == [[12, 16]] and again[4]["my_activity"] == "quiet" and again[5]["since_mine"] == ["replies to you"]
+    # GitHub busy: smaller batches; rate limited: no more reads, shown as news
+    busy = []
+
+    def flaky(q, v):
+        busy.append(q.count("pullRequest("))
+        if busy[-1] > 2:
+            raise ApiError(502, "GH_BUSY", "busy")
+        return graphql(q, v)
+    fresh = {n: github_hub.normalize(cases[n], "EikanWang") for n in (4, 5, 11, 12, 13)}
+    github_hub.classify_addressed(flaky, "EikanWang", list(fresh.values()), {})
+    assert busy[:5] == [5, 5, 2, 2, 1] and {n: x["my_activity"] for n, x in fresh.items()} == {4: "quiet", 5: "news", 11: "quiet", 12: "news", 13: "news"}
+
+    def limited(q, v):
+        busy.append("limited")
+        raise ApiError(429, "GH_RATE_LIMITED", "rate limited")
+    other = [github_hub.normalize(cases[4], "EikanWang"), github_hub.normalize({**cases[13], "repository": {"nameWithOwner": "intel/x"}}, "EikanWang")]
+    n = len(busy)
+    assert github_hub.classify_addressed(limited, "EikanWang", other, {}) == {}
+    assert busy[n:] == ["limited"] and [x["my_activity"] for x in other] == ["news", "news"]
+
+
+def test_quotes_and_mentions_addressed_to_you():
+    mine = [github_hub._plain("This leaks the handle on the `error` path.\nAlso: rename it."), github_hub._plain("LGTM")]
+    assert github_hub._quotes("> This leaks the handle\n\nok", mine)
+    assert github_hub._quotes("> > Also: rename it.\nDone", mine)  # nested quote, one line of yours
+    assert github_hub._quotes("> LGTM\n\nme too", mine)  # short, but the whole of your comment
+    assert not github_hub._quotes("> ok\n\nok", mine) and not github_hub._quotes("This leaks the handle on the error path.", mine)
+    node = {"comments": {"nodes": [{"author": {"__typename": "User", "login": "eikanwang"}, "body": "cc @bob", "createdAt": "2026-11-05T00:00:00Z"},
+                                   {"author": {"__typename": "User", "login": "bob"}, "body": "ping @EikanWang-bot and email@EikanWang", "createdAt": "2026-11-06T00:00:00Z"}]}}
+    assert github_hub.addressed(node, "EikanWang", "2026-11-05T00:00:00Z") == []  # not you (another login / an address)
+    node["comments"]["nodes"][1]["body"] = "ping @eikanwang"
+    assert github_hub.addressed(node, "EikanWang", "2026-11-05T00:00:00Z") == ["mentions you"]
+    assert github_hub.addressed(node, "EikanWang", "2026-11-06T00:00:00Z") == []  # not after your latest activity
 
 
 async def test_defer_a_review_until_a_time_or_new_activity(running_app):
@@ -1336,8 +1423,15 @@ async def test_your_review_or_comment_moves_the_pr_to_commented_nothing_new_at_o
     h.ctx.extra["gh_owner"] = lambda: "EikanWang"
     nodes = [pr(1), pr(2)]
     calls = []
+    talk = {"body": "Thanks!"}
 
     def graphql(q, v):
+        if "query AddressedToYou" in q:
+            calls.append("addressed")
+            me, bob = {"__typename": "User", "login": "EikanWang"}, {"__typename": "User", "login": "bob"}
+            return {"repository": {"p1": {"comments": {"nodes": [{"author": me, "body": "x", "createdAt": "2099-01-01T00:00:00Z"},
+                                                                 {"author": bob, "body": talk["body"], "createdAt": "2099-01-02T00:00:00Z"}]},
+                                          "reviews": {"nodes": []}, "reviewThreads": {"nodes": []}}}}
         calls.append(v.get("q"))
         page = [] if "repo:" in (v.get("q") or "") else nodes
         return {"search": {"issueCount": len(page), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": page}}
@@ -1353,11 +1447,25 @@ async def test_your_review_or_comment_moves_the_pr_to_commented_nothing_new_at_o
     assert next(p for p in r["items"] if p["number"] == 1)["since_mine"] == []
     github_hub._cache.clear()  # GitHub's next answer does not know yet (search lag): it stays moved
     assert cat((await api.get("/api/v1/github/reviews")).json())[1] == "quiet"
-    # GitHub knows newer activity of yours: GitHub's view wins
+    # GitHub knows newer activity of yours: GitHub's view wins — bob's later comment is not addressed to you
     nodes[0]["comments"] = {"nodes": [{"createdAt": "2099-01-01T00:00:00Z", "author": {"__typename": "User", "login": "EikanWang"}},
                                       {"createdAt": "2099-01-02T00:00:00Z", "author": {"__typename": "User", "login": "bob"}}]}
     github_hub._cache.clear()
-    assert cat((await api.get("/api/v1/github/reviews")).json())[1] == "news"
+    r = (await api.get("/api/v1/github/reviews")).json()
+    assert cat(r)[1] == "quiet" and calls.count("addressed") == 1
+    from backend.app.kv import kv_get
+
+    assert kv_get(h.ctx, github_hub.addressed_key("EikanWang"), {})["pytorch/pytorch#1"]["labels"] == []
+    github_hub._cache.clear()  # unchanged: not read again
+    assert cat((await api.get("/api/v1/github/reviews")).json())[1] == "quiet" and calls.count("addressed") == 1
+    talk["body"] = "@EikanWang does this look right now?"  # it changed (updatedAt moves): read again, a mention
+    nodes[0]["updatedAt"] = "2099-01-02T00:00:00Z"
+    github_hub._cache.clear()
+    p1 = next(p for p in (await api.get("/api/v1/github/reviews")).json()["items"] if p["number"] == 1)
+    assert p1["my_activity"] == "news" and p1["since_mine"] == ["mentions you"] and calls.count("addressed") == 2
+    # the GitHub search box says the same
+    found = (await api.get("/api/v1/github/search", params={"q": "xpu"})).json()["items"]
+    assert next(p for p in found if p["number"] == 1)["since_mine"] == ["mentions you"] and calls.count("addressed") == 2
     # an approval: approved, nothing new (left out of the list unless "approved" is ticked)
     github_hub.note_mine("pytorch", "pytorch", 2, "APPROVED")
     r = (await api.get("/api/v1/github/reviews")).json()

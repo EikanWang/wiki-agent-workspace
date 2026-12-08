@@ -31,7 +31,7 @@ workspace root … no longer exists; relocating …     # only after you moved t
 | Text extracted from Word / PowerPoint / Visio / PDF for search | `<state_dir>/search/` (`index.sqlite3`, `text/`) | cache; refilled in the background |
 | PR Review cache | `<state_dir>/github-cache/` (or the folder set in ⚙ → Cache) | private repository data: mode 0700 / 0600; capped (2048 MB by default) |
 | GitHub quota shared between server processes | `<state_dir>/github-rate.json`, `github-rate.lock` | safe to delete while stopped |
-| Repo Insights and AI Radar data | `<state_dir>/insights/`, `<state_dir>/radar/` (or their `data_dir` setting); keys in `<state_dir>/insights-secrets.json` (mode 0600) | summaries, reports, fetched items, app-owned clones; not in the backup |
+| Repo Insights and AI Radar data | `<state_dir>/insights/`, `<state_dir>/radar/` (or their `data_dir` setting), `<state_dir>/radar-people/` (People: private, mode 0700); keys in `<state_dir>/insights-secrets.json` (mode 0600) | summaries, reports, fetched items, app-owned clones; not in the backup |
 | PR Development on this server | `<state_dir>/dev/`: `worktrees/` (or `[development] worktrees_dir`), `src/` (clones), `logs/`, `run/`, `code-server/` (editor profile), `vsix/` | worktrees hold uncommitted work; not in the backup |
 | Temporary work folders | `<state_dir>/previews/` (preview copies of a folder), `<state_dir>/priority-work/`, `<state_dir>/backup.sqlite3` (during an export) | |
 | Background server without systemd | `<state_dir>/server.log`, `<state_dir>/<WAW_SERVICE_NAME>.pid` | |
@@ -64,7 +64,10 @@ curl -s -c jar -H 'origin: http://127.0.0.1:8765' -H 'content-type: application/
 curl -s -b jar http://127.0.0.1:8765/api/v1/export -o waw-backup-$(date +%F).tar.gz
 ```
 The archive contains `workspace.sqlite3` (a consistent `sqlite3 .backup` copy) and `snapshots/` only: no config,
-no secrets files, caches, Repo Insights / AI Radar data, worktrees or `ssh/known_hosts`.
+no secrets files, caches, Repo Insights / AI Radar data, worktrees or `ssh/known_hosts`. AI Radar's **People** (the
+owner's private monitoring) are stripped from the database copy — the people, their fetch state and marks, and the
+private discussions of their posts (documents, threads, messages, jobs and their snapshot files) — so a backup never
+carries them; copy `<state_dir>/radar-people/` yourself if you want them.
 
 **While stopped** — just copy the folder: `tar czf waw-backup.tar.gz -C ~/.local/share wiki-agent-workspace`.
 A clean stop checkpoints the write-ahead log, so `workspace.sqlite3` alone is complete; include the `-wal` file

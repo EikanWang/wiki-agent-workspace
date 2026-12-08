@@ -2,6 +2,8 @@
  * right of the list's scrollbar (like the Explorer / editor bar of PR Development). */
 import { expect, test } from "@playwright/test";
 const TOKEN = "test-access-token-0123456789abcdef";
+// the server keeps the layout for the account (uiState.ts) and every test signs in as the same accounts: start from the default
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 test("the side list's drag bar sits right of the list's scrollbar; both work", async ({ page }) => {
   await page.goto("/");

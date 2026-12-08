@@ -19,6 +19,7 @@ import { FilesIcon, ProblemsIcon, SearchIcon } from "../Icons";
 import { NamedFileIcon } from "../FileIcon";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "../Pictures";
 import { AnswerFormatSwitch } from "../HtmlAnswer";
+import { type AnswerFormat, useConversationFormat } from "../../answerFormat";
 import { attachBlame, blameStatus, cachedRepo, type BlameHandle, type BlameInfo, type BlameState } from "./blame";
 
 /**
@@ -48,7 +49,7 @@ const NAV_MIN_LINES = 5; // a cursor move this far (by a jump, not typing) is a 
 
 const isDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches;
 
-export interface AgentRequest { kind: string; text: string; context: Record<string, unknown>; anchor?: CodeAnchor; threadId?: string; image?: string; modelChoice?: ModelChoiceValue | null; images?: string[] }
+export interface AgentRequest { kind: string; text: string; context: Record<string, unknown>; anchor?: CodeAnchor; threadId?: string; image?: string; modelChoice?: ModelChoiceValue | null; images?: string[]; answerFormat?: AnswerFormat }
 
 /** image: a picture that goes with the question (a PDF page / area); label: what it shows */
 interface DiscussBox { anchor: CodeAnchor | null; top: number; left: number; image?: string | null; label?: string }
@@ -508,11 +509,11 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
   }, [currentAnchor]);
   const openDiscussRef = useRef(openDiscuss);
   openDiscussRef.current = openDiscuss;
-  const sendDiscuss = async (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[]) => {
+  const sendDiscuss = async (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat) => {
     const anchor = discuss?.anchor ?? undefined;
     await saveAll();
     const filesOf = scopeFiles(scope, filesNow());
-    await askRef.current({ kind, text, anchor, image: discuss?.image ?? undefined, modelChoice, images,
+    await askRef.current({ kind, text, anchor, image: discuss?.image ?? undefined, modelChoice, images, answerFormat,
       context: { ...(anchor ? {} : agentContext(kind)), ...(discuss?.label ? { page: discuss.label } : {}),
         ...(anchor && !anchor.start_line && anchor.quote ? { page_text: anchor.quote } : {}), ...(filesOf.length ? { files: filesOf } : {}) } });
     setDiscuss(null);
@@ -1390,12 +1391,14 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
   session?: AgentSession | null;
   files: EditorFiles;
   onCancel: () => void;
-  onSend: (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[]) => Promise<void>;
+  /** `answerFormat`: the form of the new discussion's answers */
+  onSend: (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat) => Promise<void>;
 }) {
   const [text, setText] = useState("");
   const pics = usePictures();
   const [kind, setKind] = useState("ask");
   const [modelChoice, setModelChoice] = useState<ModelChoiceValue | null>(null);
+  const [answerFormat, setAnswerFormat] = useConversationFormat(null);
   const [scope, setScope] = useState<FileScope>(box.anchor ? "none" : files.selected.length ? "selected" : "current");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1405,7 +1408,7 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
     setBusy(true);
     setErr(null);
     try {
-      await onSend(q, kind, scope, modelChoice, pics.urls);
+      await onSend(q, kind, scope, modelChoice, pics.urls, answerFormat);
     } catch (e) {
       setErr((e as ApiError).message);
       setBusy(false);
@@ -1437,7 +1440,7 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
         <span className="spacer" />
         <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || busy} onClick={() => void send()} data-testid="webide-discuss-send">{busy ? "Sending…" : "Send"}</button>
       </div>
-      <div className="row nowrap"><ModelChoice value={modelChoice} onChange={setModelChoice} session={session ?? null} /><AnswerFormatSwitch /></div>
+      <div className="row nowrap"><ModelChoice value={modelChoice} onChange={setModelChoice} session={session ?? null} /><AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} /></div>
       {err && <div className="error-text small">{err}</div>}
       <div className="muted small">Enter sends · Shift+Enter new line · the answer appears in the agent panel</div>
     </div>

@@ -5,7 +5,7 @@ State dir: $FAKE_AGENT_STATE (default /tmp/fake-agent-state). Acts as OpenCode v
 opencode_version says otherwise (e.g. "1.18.3": `run` takes --dir and --variant, `debug config` prints one object).
 Prompt directives:
   [[fail:msg]]  [[auth]]  [[busy]]  [[sleep:N]]  [[edit:rel:::old:::new]]  [[write:rel:::content]]
-  [[permission]]  [[noid]]  — otherwise replies "echo: <user message>".
+  [[permission]]  [[noid]]  [[run:shell command]] — otherwise replies "echo: <user message>".
 Scripted structured output: review_object.json (state dir) is an agent review's waw-review object (its "comments"
 come from the diff as usual unless it has its own); handoff.json is appended as a waw-handoff block to turns asked for a handoff.
 """
@@ -250,6 +250,28 @@ def main(argv):
         emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})
         emit({"type": "step_finish", "sessionID": session, "part": {"type": "step-finish", "reason": "stop"}})
         return 0
+    if prompt.startswith("Rewrite an earlier answer in another form."):
+        # an answer rewritten in the other form (renderings.py): a page that holds the answer, or the answer as text.
+        # [[sleep:N]] in the answer: the rewrite takes N seconds; [[rewrite-fail]]: it fails
+        import html as _html
+        answer = prompt.split("<<<ANSWER\n", 1)[1].split("\nANSWER>>>", 1)[0]
+        with (STATE / "rewrite_prompts.log").open("a") as fh:
+            fh.write(prompt + "\n\0\n")
+        emit({"type": "step_start", "sessionID": session, "part": {"type": "step-start"}})
+        if "[[sleep:" in answer:
+            emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": "In short:"}})
+            time.sleep(float(answer.split("[[sleep:", 1)[1].split("]]", 1)[0]))
+        if "[[rewrite-fail]]" in answer:
+            emit({"type": "error", "sessionID": session, "error": {"name": "UnknownError", "data": {"message": "rewrite failed"}}})
+            return 1
+        if "the user asked to see this answer as an HTML page" in prompt:
+            text = ("In short: the answer as a page.\n\n```waw-html\n<!doctype html>\n<html><head><title>Rewritten answer</title></head>"
+                    f"<body><h1>Rewritten</h1><div id=\"answer\">{_html.escape(answer)}</div></body></html>\n```")
+        else:
+            text = "Rewritten as Markdown: " + answer
+        emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})
+        emit({"type": "step_finish", "sessionID": session, "part": {"type": "step-finish", "reason": "stop"}})
+        return 0
     if prompt.startswith("You are receiving a REVIEW"):
         # Triage: comments containing "please change X to Y" are addressed by editing; questions get a reply; "[[skip]]" is skipped.
         import re as _re
@@ -324,6 +346,11 @@ def main(argv):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content.replace("\\n", "\n"))
         text = f"wrote {rel}"
+    if "[[run:" in user_msg:  # a shell command, as the agent's tools would run it (in its folder, with its env)
+        import subprocess as _sp
+        cmd = user_msg.split("[[run:", 1)[1].split("]]", 1)[0]
+        r = _sp.run(["sh", "-c", cmd], capture_output=True, text=True, stdin=_sp.DEVNULL)
+        text = f"ran: {cmd}\nexit {r.returncode}\n{r.stdout}{r.stderr}"
     if "fenced block tagged waw-handoff" in prompt and (STATE / "handoff.json").exists():
         text += "\n\n```waw-handoff\n" + (STATE / "handoff.json").read_text() + "\n```"
     if "distill this whole conversation into a wiki page at `" in prompt:

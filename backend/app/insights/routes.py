@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -233,6 +233,7 @@ class ChatIn(BaseModel):
     # the material's discussions (e.g. "report:<id>"): one more discussion in the document they share, shown next to the
     # material (instead of a chat of its own)
     discussion: str | None = Field(None, max_length=600)
+    answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.ThreadCreateIn)
 
 
 @router.get("/insights/repos/{owner}/{name}/discussion")
@@ -337,7 +338,8 @@ async def _chat_on(ctx: AppContext, repo: str, ids: list[str], body: ChatIn, mat
     elif asked:
         q = asked
     t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
-                                                                                   whole_document=True, chat_brief=brief))
+                                                                                   whole_document=True, chat_brief=brief,
+                                                                                   answer_format=body.answer_format))
     return {**chat, "workspace_id": rt.id, "thread_id": t["thread_id"], "job_id": t["job_id"]}
 
 

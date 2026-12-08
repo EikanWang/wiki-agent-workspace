@@ -64,7 +64,10 @@ Git/GitHub credentials, whoever is signed in.
 - **← →** (top bar, or `Alt+←` / `Alt+→`) go back to where you were before following a link, and forward again.
 - **Aa** — document font (sans/serif/mono), size, optional content-width cap (default: fill), terminal font size,
   and the **Link highlight** (the colour and how many seconds the place a link points at is marked).
-- All layout choices are remembered per browser.
+- The layout is remembered for your account, on the server: which panels and lists are folded (or unfolded again),
+  their sizes and the **Aa** settings come back after a refresh or a server restart, in another browser and under
+  another address of the server (e.g. its IP instead of its name). Each sign-in (the access token, each GitHub or
+  Google account) has its own layout; the first time, an account takes the layout of the browser you sign in with.
 
 ## Folders (multi-root)
 
@@ -251,7 +254,7 @@ The agent's sessions live on the machine, so **Continue a session…** / **🔗*
 
 When you sign in with **Continue with GitHub** as the account the server's `gh` CLI is logged in as (the server's
 owner), the activity bar gets **Reviews** (a pull-request icon with the number of PRs the list shows with your
-filters — drafts hidden, approved ones left out … are not counted). Token logins and other GitHub accounts never see
+filters — drafts hidden, approved ones left out, PRs waiting for their author (Copilot) … are not counted). Token logins and other GitHub accounts never see
 it — the queue can include private repositories. The sidebar has two views: **Review queue** (below) and
 [**Monitors**](#monitors-saved-github-searches).
 
@@ -261,9 +264,23 @@ stand (their order and names are yours to change, ⚙ → Priority → Categorie
 priority level first**, then your sort:
 1. **Not reviewed yet** (*top*) — you have not reviewed or commented on it;
 2. **New activity since your comments** (*high*) — since your latest review, review comment, reply or comment,
-   someone else reviewed, replied or commented, new commits were pushed, or your review was requested again (bots and
-   GitHub Actions do not count); the row says what (↻ new comments, new commits…);
-3. **Commented, nothing new** (*medium*) — ✓ commented, and nothing happened since.
+   something for you happened: new commits were pushed, your review was requested again, or someone **addressed you**
+   — replied in a review thread you wrote in, @mentioned you (not just quoting a line that mentions you), or quoted
+   your text ("> …"). Bots and GitHub Actions do not count. The row says what (↻ replies to you, mentions you, quotes
+   you, new commits, review requested again; *new comments* when GitHub could not be asked whether the new comments
+   are for you — then the PR is shown here to be safe);
+3. **Commented, nothing new** (*medium*) — ✓ commented, and nothing for you since: other people's reviews and
+   comments that do not reply to, mention or quote you keep a PR here.
+
+**Waiting for the author (Copilot).** When GitHub Copilot's code review left a **must-fix** comment that is not
+resolved yet — a review thread Copilot started whose comment begins with `[P0]` or `[P1]`, or says `Must fix:` (its
+`[P2]` and other suggestions do not count) — the author has to fix it first. Such a PR is in none of the three
+sections: each repository lists them in a folded **Waiting for the author (Copilot)** section at its end (click to
+unfold; remembered), with **🤖 n must-fix** on the row (hover it for the comments' first lines), and they are not
+counted in the badge. A thread counts until it is **resolved** (one on code that changed since — outdated — still
+counts). Once all are resolved the PR is back in its section by itself (at the next refresh, or at once when you open
+its tab). The PR's tab says **Waiting for the author: n Copilot must-fix comments unresolved**, with links to the
+threads. In watched repositories the rows keep the badge and stay listed.
 
 **Priority levels.** Every row ends with its level badge (*P0 Urgent*, *P1 High*, *P2 Normal*, *P3 Low* by default; a
 pale badge is the default level, ✎ set by hand, 🤖 decided by the agent). Hover it for why; click it to **set the
@@ -279,7 +296,8 @@ level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR'
 - **Hard rules** — *if* conditions (all must match) *then* a level: review asked by, asked by a **core maintainer**
   of the repository, asked by a **maintainer or code owner**, asked by someone at Meta (the GitHub profile's company),
   author is a maintainer, author, repository, label, title contains, size, days since opened / last updated, CI (failing,
-  passing, running, none), draft, review decision, your activity (todo / news / quiet). When several match, the
+  passing, running, none), draft, review decision, your activity (todo / news / quiet — the three sections above), waiting
+  for the author (Copilot's must-fix comments). When several match, the
   most urgent wins. (The older "PyTorch Meta maintainers" / priority people became such rules, ★ / un-★ became
   levels set by hand.)
 - **Defer a review** — ⏰ on a PR (on hover in the list, or **⏰ Defer review** in the PR tab's buttons, where a deferred PR says until when, with **Back now**): in 3 hours, tomorrow
@@ -345,6 +363,19 @@ repository without an agent wiki gets the wiki you are in, as if you chose it in
 is done the row says "🤖 N suggestions to confirm": open the PR and decide them in **Files** as usual. A PR whose
 review could not start or failed shows "🤖 review failed" (hover for why); select it again to retry. The queue is
 kept while the server runs: after a restart, PRs that had not started yet are no longer queued.
+**Automatic agent reviews** (⚙ → **Auto review**, on by default): after each refresh of the list (also the first one
+after a restart, and right after you change the setting) the agent reviews by itself — the same review as above —
+the PRs of your list you **have not reviewed or commented on yet** that it never reviewed, and the PRs you reviewed
+or commented on that got **new commits** since, at a commit it has not reviewed yet (it is asked to focus on what
+changed since the commit it reviewed last). Each commit of a PR is reviewed once; a review that fails is not tried
+again for that commit (select the PR to retry). Watched repositories, cc'd-by-bot, hidden, deferred, closed and your
+own PRs are left alone, as are PRs being reviewed or queued. They share the two places of the queue above (rows say
+"🤖 auto review queued" / "🤖 auto review: reviewing…", then "🤖 N suggestions to confirm"; **🤖 agent reviewed**
+lists them). Switches: **Review new and changed PRs automatically** (on), **Draft PRs too** (on), **PRs waiting for the
+author (Copilot's must-fix comments) too** (off), and **at most N reviews per hour** (6; the most urgent level first,
+the others at a later refresh). A line under them says what the last check did ("queued #123 · skipped 2 draft(s)…")
+and what was reviewed recently. A repository without an agent wiki uses the wiki most of your repositories use (else
+the first open one).
 - each PR shows a CI dot (green passed, red failing, amber running), title, #number, author, last update,
   size (+/−), draft flag and labels; hover for details;
 - **filter** by repository, title, author, requester or label; **drafts** shows or hides draft PRs; sort by
@@ -548,6 +579,8 @@ kept while the server runs: after a restart, PRs that had not started yet are no
   - The agent also reads what reviewers said (conversation and threads) when you ask about the PR.
   - Line numbers are those of the old / new file, like on GitHub (also in the wiki diff), in fixed columns that
     never wrap; code lines are 20 px like on GitHub. Side by side, a comment sits under its own half.
+  - **Waiting for the author: n Copilot must-fix comments unresolved** (under the title) when Copilot's must-fix
+    comments are not resolved yet (see *Waiting for the author (Copilot)* above), with a link to each thread.
   - **Ask about this PR** asks about the whole pull request. Answers and follow-ups are in the discussions
     panel, like for documents, and the PR appears in *Recent*.
   - The agent works in a **wiki of your choice per repository** (asked the first time you open one of its PRs;
@@ -862,7 +895,8 @@ The **Machines** icon of the activity bar lists the computers the app works on: 
 those of `[[development.hosts]]` in the config file (shown read-only) and those added here. A machine can be used
 wherever this server can: as the place a development workspace runs, for a terminal (**▾** next to **+** in the
 Terminal, or **+ New terminal on a machine…** in the Terminal sidebar), for folders and chats in **Local files**
-(**🖥**), and for the Agents monitor (**+ on a machine…**). A red **!** on the icon means a machine is not reachable.
+(**🖥**), and for the Agents monitor (**+ on a machine…**); next to its page, an agent drives it for you (see
+[The agent on a machine](#the-agent-on-a-machine)). A red **!** on the icon means a machine is not reachable.
 
 - **Add machine** — a name, the SSH destination (`host`, `user@host` or an alias of your `~/.ssh/config`), and
   optionally port, user, key, the bastions it is reached through, and extra ssh options (only harmless ones are
@@ -924,6 +958,35 @@ Terminal, or **+ New terminal on a machine…** in the Terminal sidebar), for fo
 A machine cannot be renamed (workspaces refer to it by name) or removed while a workspace runs on it or another
 machine is reached through it.
 
+### The agent on a machine
+
+Right of each machine's page (not bastions) is a chat with an agent that **drives the machine**: ask it to check
+something, install, build, test or run a program, find a file — it runs the commands and reports what it ran and what
+came out. The pane can be resized and folded (**‹ / ›** on its bar); the machine's earlier chats are in the list at
+its top (**＋ New chat** starts one). Like other chats it streams, takes pictures (Ctrl+V), lets you choose the model,
+answer in HTML, ask side questions about a part of an answer, and follow a **reference wiki** (read-only; e.g. your
+notes on how things are built there).
+
+Where the agent runs is chosen per chat, at the top of the pane (remembered for the chat, used from its next message):
+
+- **From this server (ssh)** (the default) — the agent CLI runs on this server, in a folder of its own
+  (`<state folder>/machines/chat/<machine>`), and runs commands on the machine through helper commands the app
+  generates there: `on-<machine> '<command>'` (run by `sh` on the machine, in its home folder, with the tools **Set
+  up** installed and its `env.sh` loaded; output, exit code and standard input go through, so
+  `on-box 'cat > /tmp/x' < file` copies a file), `put-<machine> <file here> <path there>` and
+  `get-<machine> <path there> <file here>`. They use the app's own SSH settings — its confirmed host keys, the
+  bastions, the shared connection — and nothing needs installing on the machine. The variables of **Environment**
+  are not sent with these commands. With Codex, the turn's `workspace-write` sandbox is given network access (and the
+  shared-connection folder) so ssh works; a `read-only` sandbox blocks it.
+- **On the machine** — the machine's own agent CLI (opencode / Codex, see **Set up**) runs there over ssh, in your
+  home folder, like a Local files chat on that machine; when its last probe says the CLI is missing, the turn says so.
+  Switching mode continues the conversation in a new agent session (the earlier one lives where it ran).
+
+For **This server** the agent simply runs here, in your home folder. Commands run without a terminal: the agent is
+asked to start long jobs detached (tmux, nohup) and check on them, and to say what it will run before anything
+destructive; its own permission rules apply as usual. An unreachable machine shows up as the ssh error in the
+agent's answer.
+
 ## Agents (monitor)
 
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in
@@ -964,7 +1027,8 @@ position and open discussion, the **Terminal** or **Diff** view (and which diff)
 *Overview* / *Files* sub-tab, and where long views were scrolled (PR overview and files, the diff, the file tree,
 Reviews). Text typed but not sent yet is kept too: replies in the discussions panel, *Ask about this document*,
 folder chats and the PR conversation box. This is stored in the browser (per browser and named workspace);
-discussions, reading positions and settings are on the server. A closed tab stays closed.
+discussions, reading positions and settings are on the server, and so is the layout — folded panels stay folded
+(and unfolded ones open), with their sizes, for your account in every browser. A closed tab stays closed.
 
 ## Reading documents
 
@@ -1057,12 +1121,30 @@ shows its date and time in **UTC+8** (e.g. `2026-11-12 15:03:21 UTC+8`): when yo
   files match, you choose which to open. An answer with several links shows **References (n) ▾**: the list of the
   places it cites, to pick one first. Ctrl/⌘-click keeps the browser's own behaviour.
 
-### HTML answers (the MD | HTML switch)
+### HTML answers (the MD | HTML switches)
 
-Next to **Send**, every box where you ask an agent has a small **MD | HTML** switch. It is one setting for the
-whole app, remembered in your browser; **MD** (Markdown) is the default and works as before.
+Answers come in one of two forms: **Markdown** (text, the default) or **HTML** (a page shown in the conversation).
 
-With **HTML** on, an answer that has a shape comes as a page instead of a long text: options to compare side by
+- **Each conversation has its form.** Next to **Send**, every box where you ask an agent has a small **MD | HTML**
+  switch: the form of *that* conversation's answers (a discussion, a chat, a side question, a PR Development
+  task…). A conversation keeps its form for all its later answers, also after a reload or from another browser,
+  until you switch it in its reply box; switching one conversation changes no other.
+- **New conversations start with your default.** Account menu → **Answer form: Markdown | HTML** (*default for new
+  conversations*). It is kept on the server for your sign-in (the access token, or each GitHub / Google login has
+  its own) and applies to conversations started from then on; those that exist keep their form. The switch of a
+  box that starts a conversation (the question about a document, a selected passage, a new chat…) shows the
+  default; change it there before sending to start that conversation in the other form.
+- **Each answer can be seen in the other form.** A completed answer has its own small **MD | HTML** toggle in its
+  header, showing which form you see. Switch it and the agent **rewrites that answer** in the other form (a page
+  for a text answer, text for an answer with a page): *Rewriting the answer as HTML…* shows the progress, then the
+  rewrite replaces the answer on screen. The rewrite keeps what the answer says, its links and citations; it runs
+  in a session of its own, read-only, and adds nothing to the conversation (its messages, its agent session and
+  later questions all keep the answer as it was written). It is kept: switching back and forth again shows it at
+  once, with no new run, and the form you chose for that answer is still shown after a reload. If a rewrite fails,
+  **Retry** runs it again (or **Show it as written**). This toggle changes only how you see that answer, never
+  the conversation's form.
+
+With **HTML**, an answer that has a shape comes as a page instead of a long text: options to compare side by
 side, a flow or an architecture as a diagram, numbers as a table or a chart, a report on work done, a plan with
 its steps. A short answer stays text: the agent is told to use a page only when it explains better than a
 paragraph would.
@@ -1094,7 +1176,7 @@ paragraph would.
   ordinary HTML file: open it as you would any file an agent wrote.)
 - Where the app itself reads the answer (agent PR reviews, *Summarize into a document*, diff comments), answers
   stay Markdown whatever the switch says. Later questions in the same conversation get the content of earlier
-  pages as text, so you can go on with "make step 3 smaller" in either mode.
+  pages as text, so you can go on with "make step 3 smaller" in either form.
 
 **The instructions are a skill.** What the agent is told about pages is the skill
 `backend/app/agent_skills/html-answers/SKILL.md` in the app's folder, with the page's stylesheet and helper
@@ -1145,7 +1227,9 @@ ask for an HTML answer: the agent writes the page to an `.html` file and gives y
 - **Fold the middle column**: in the wiki reader and in a PR review, **⇤** in the discussion panel's header folds
   the document / PR so the discussions take its width; the strip on the left (or **⇥**) brings it back. In PR
   Development, **Editor** in the toolbar folds the editor (the open files, with the Terminal / Build & test panel under them) — the explorer stays — so
-  the agent panel takes the width; the **‹ Editor** strip brings it back. Both are remembered in this browser.
+  the agent panel takes the width; the **‹ Editor** strip brings it back. Both are remembered for your account, like
+  every fold: also the PR conversation, the Build & test output, the Agents session view and the Repo Insights / AI
+  Radar material folded from their bars.
 - **Diagrams in answers**: ```` ```mermaid ```` blocks (sequence, state, flowchart, class … diagrams) are drawn
   wherever Markdown is shown — answers, documents, PR text — with the source folded under them, and open in the same
   dialog. Agents are told they can draw them, so you can ask for example "draw the sequence of `torch.xpu.manual_seed`".
@@ -1293,7 +1377,8 @@ frameworks and new popular repositories, lab blogs (RSS feeds, or pages whose ne
 stories of the Hacker News front page; then the model writes a short **digest of only what is new** for your
 interests. A **•** on the icon means a new digest.
 
-- **Sidebar**: the pages (**Reports**, **Daily new**, **Trends**, **Items**, **Starred**, **Chat**, **Settings**),
+- **Sidebar**: the pages (**Reports**, **Daily new**, **Trends**, **Items**, **Starred**, **Chat**, **People** — yours
+  only, see below —, **Settings**),
   **Fetch & digest** (fetch every enabled source now, then write today's digest), the schedule, and the **Days**
   fetched — a day with a digest opens it, the others their items.
 - **Daily new**: the day's digest, with its topics (🆕 for a topic no earlier digest had; click one for its items).
@@ -1319,6 +1404,29 @@ interests. A **•** on the icon means a new digest.
   (*weekly* and *monthly* on, *quarterly* and *yearly* off); who writes the digests (the model endpoint of Repo
   Insights, or the app's agent); the data folder; and the sources — turn each on or off, tune it (arXiv categories, release
   repositories, minimum stars or points …), see its last fetch, fetch it now, remove one you added, or **Add source** (an RSS / Atom feed, or a page of links with the path its posts start with).
+- **People** 🔒 (only when you are signed in with GitHub as the account the server's `gh` uses — the same owner as PR
+  Review): follow people, not only projects. **+ Person** takes a name, a note and their profiles:
+  - **GitHub** (their login): their public activity through the app's GitHub login — new repositories, releases of
+    their repositories, pull requests and issues they open, repositories they star (nothing of private repositories).
+  - **X / Twitter, Facebook, LinkedIn, Bluesky, Mastodon, YouTube, a blog or any other site**: a **feed** (RSS / Atom)
+    or a public **page** whose new links are watched (its first fetch only notes what is there). X, Facebook and
+    LinkedIn have no public feeds: use a bridge — RSSHub (`https://rsshub.app/twitter/user/<handle>`, or your own
+    RSSHub instance) or a nitter instance (`https://<nitter>/<handle>/rss`); **Suggest feed** fills an address from the
+    handle for you to edit (Bluesky, Mastodon and YouTube have feeds of their own). Nothing logs in to these sites and
+    no paid API is used; a profile without a feed or page is kept as a link.
+
+  The people are fetched with **Fetch & digest** and the schedule (turn a person off to skip them), or with **⟳ Fetch
+  now** on one person / **Fetch all**. Each person has a timeline (newest first: the network, the date, the summary),
+  with ☆ / ○ marks, *Unread* and *Starred* filters, **Mark shown read**, each profile's last fetch and error, and
+  **💬 Explain** for a discussion with the agent that only you can open. **Edit** and **Remove** (which deletes their
+  items and marks) are on the person's page.
+
+  **Private**: other logins (the access token, other allowed GitHub or Google accounts) see no People page and the
+  API refuses them. The people and their posts are not in AI Radar's items, counts, digests, reports or chats, and are
+  never sent to the digest model — unless you tick **Include in the daily digests** for a person (off by default; their
+  new items then go to the model and into the digests, which every login sees). They are kept in
+  `<state dir>/radar-people/` (outside the radar's data folder and any wiki folder) and are left out of the backup
+  export, together with the discussions of their posts.
 
 ## Keyboard
 

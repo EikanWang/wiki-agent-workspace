@@ -32,6 +32,9 @@ backend/app/
   idempotency.py   ASGI middleware for Idempotency-Key
   kv.py            kv_settings get/put; extra reference folders (context:repo:<o>/<r>, context:ws:<id>,
                    context:chat:<id>:<path>) added to agent prompts (/agent-context)
+  ui_state.py      the UI layout per account (kv ui_state:<identity>): folded panels, sizes, layout preferences;
+                   GET /ui-state, PUT /ui-state (merge; null removes a key; allowed keys and size bounded),
+                   DELETE /ui-state. frontend/src/uiState.ts loads it before the layout renders and mirrors changes
 
   documents.py     DocumentService (one per root): safe paths, file tree + kinds + Git status, open (all formats),
                    version snapshots, direct editing (conditional save), reading state, review marks, diff,
@@ -46,16 +49,26 @@ backend/app/
   anchors.py       anchor resolution algorithm (attached/moved/ambiguous/orphaned) + offset validation
   annotations.py   ThreadService: threads, messages, retry, reanchor, context relocation; prompt building;
                    /jobs routes (SSE, cancel, permission decisions)
-  html_answers.py  HTML answers, the mode next to Markdown (the MD | HTML switch; header X-Answer-Format: html on
-                   writes → AppContext.answer_format; body field answer_format on thread / message / retry
-                   overrides it): with_format adds instructions() to the prompt of a turn — the body of
+  html_answers.py  HTML answers, the form next to Markdown. The form of a turn: the request's (body field
+                   answer_format on thread / message / retry / dev ask / Insights and Radar discussions, else the
+                   older header X-Answer-Format → AppContext.answer_format), which becomes the conversation's
+                   (threads.answer_format); else the conversation's; else the account's default (kv
+                   answer_format_default:<identity>; GET / PUT /answer-format). PUT /threads/{id}/answer-format: the
+                   composer's switch. with_format adds instructions() to the prompt of a turn — the body of
                    agent_skills/html-answers/SKILL.md up to its "Outside Wiki Agent Workspace" section, read when
                    used (an edit counts at once), between a lead and a trailer of the app (a short Markdown summary,
                    then one closing ```waw-html block with a complete self-contained page; short answers stay
                    text); turns whose answer the app parses (pr_review, chat actions, dev handoff) stay Markdown.
                    trim_prior gives later turns the page's text, not its markup. GET
-                   /threads/{id}/messages/{id}/pages/{n} serves the page composed with the skill's base.css /
-                   base.js under its own CSP, to frames only: see Security boundaries
+                   /threads/{id}/messages/{id}/pages/{n}[?format=html] serves the page (of the answer, or of its
+                   rewrite) composed with the skill's base.css / base.js under its own CSP, to frames only: see
+                   Security boundaries
+  renderings.py    the per-answer MD | HTML toggle: GET / POST /threads/{id}/messages/{id}/form shows an answer in
+                   a form; the first time in the form it was not written in, a one-shot read-only job (kind render,
+                   a fresh session of origin render, the thread's root folder as cwd) rewrites it from the message
+                   text (rewrite_prompt; to HTML with html_answers.instructions()). message_renderings keeps the
+                   rewrite and which form is shown; thread_dict lists them with each answer (forms_of). The message
+                   and the conversation's agent session are untouched
   refs.py          links in agent answers: citation_rules (the prompt part of document discussions and chats asking
                    for absolute path + #heading / #page=N / #L10-L20 links) and POST /refs/resolve (target → the
                    open folder's document, else a server file for Local files, else files of that name: the user
@@ -99,6 +112,11 @@ backend/app/
   local_chat.py    Local chats: a folder chat about a Local files folder / file (kv chat_local:<ws>:<path> = {path,
                    kind, cwd, machine?, wiki?}); the agent works in cwd, on a machine through its own agent CLI over
                    ssh (wiki as a read-only snapshot there); /local/chats
+  machine_chat.py  Machine chats (Machines view): a local chat record with {drive: machine, mode: server|machine}
+                   listed in kv machine_chats; server mode runs the agent here in <state_dir>/machines/chat/<name>
+                   with generated helpers bin/{on,put,get}-<name> (the app's ssh argv, conn.ssh_argv; first on PATH,
+                   Codex sandbox gets the network), machine mode reuses local_chat's remote turn; a mode switch starts
+                   a new agent session (annotations._session_where); /machines/{name}/chats
   localfs.py       Local files: browse / edit any absolute path of the server user (kv local_roots), or
                    `<machine>:/path` through remotefs; conditional writes (409 FILE_CHANGED), atomic, mode kept;
                    /local/…
@@ -135,6 +153,17 @@ backend/app/
                    reviews, comments and review-request events; an APPROVED verdict with the same head commit and
                    no later human (non-bot, not you) review/comment or re-request is left out (prefs.show_approved
                    lists it)
+                   · where you stand (todo / news / quiet): after your latest review or comment, new commits or a
+                   re-request are news at once; people's later reviews / comments are news only when they address
+                   you — a follow-up GraphQL query (AddressedToYou, batches of 10 PRs, only for those PRs) reads
+                   their text for replies in your review threads, @mentions and quotes of your text; answers kept in
+                   kv github:addressed:<owner> while the PR is unchanged; unreadable = news
+                   · Copilot: each queue PR counts Copilot's reviews (reviews(author: copilot-pull-request-reviewer[bot])
+                   { totalCount }); for those it reviewed a follow-up query (CopilotThreads, batches of 10) reads the
+                   first comment of each review thread: an unresolved one (outdated too) by Copilot starting with
+                   [P0] / [P1] or containing "Must fix:" makes the PR copilot_blocked (kv github:copilot:<owner>, reused
+                   while the PR is unchanged, a blocked one re-read after 30 min; the PR tab's threads update it; unreadable =
+                   not blocked); the UI keeps those PRs apart ("Waiting for the author (Copilot)") and out of the badge
                    · /contributors: PR author + commit authors / co-authors (GraphQL, no email scope) with a
                    guessed affiliation; details=true adds REST /users/{login} (public email), cached 1 h
                    · /mentions: PR participants (kept per PR in memory), then GraphQL mentionableUsers(query)
@@ -175,7 +204,15 @@ backend/app/
                    has none, open .waw-github/<o>/<r>/<n>.md there and create the whole-document pr_review thread
                    (ThreadService.create_thread → register_agent_review), then keep the slot until the job ends
                    (≤ JOB_SLOT_SECONDS). POST /github/batch-review/cancel drops PRs not started; GET /github/reviews
-                   reports batch_review {queued, running, failed}
+                   reports batch_review {queued, running, failed, auto}; automatic reviews (auto_review.py) use the same
+                   queue and workers (their GitHub calls at background priority)
+  auto_review.py   automatic agent reviews (prefs.auto_review; on by default; with a fake GitHub only when
+                   ctx.extra["gh_auto_review"] says so): after each refresh of the review queue (github_hub._fetch; also when
+                   the setting is saved) PRs of the list you have not reviewed and the agent never did, and PRs with new
+                   commits since your review at a head the agent has not reviewed, go to batch_review's queue (drafts,
+                   Copilot-blocked PRs per settings; closed, busy, your own PRs skipped; at most per_hour per hour; the wiki
+                   of the repository, else the one most repositories use); kv github_auto_review:<owner> (heads queued, the
+                   hour's starts, the latest pass, a log); GET /github/reviews reports auto_review
   review_learning.py  the agent's PR reviews improve from what you do with them; /review-learning/…
                    Capture (review_cases): Finish review records each decided agent suggestion (applied / edited —
                    the agent's text kept in github_pr_drafts.original_body — / discarded with discard_reason) and
@@ -355,7 +392,12 @@ backend/app/
     reader.py      items opened in the reader: a copy in snapshots/radar/ as the read-only document .waw-radar/<name>
     scheduler.py   daily fetch + digest and scheduled reports (off by default; kv radar_runs)
     chat.py        radar chats (kv chat_radar:…, radar_chats); the agent works in data_dir
-    routes.py      /radar/…
+    people.py      People: the owner's private monitoring of people — GitHub activity (gh GraphQL), feeds and pages
+                   of their other profiles; kv radar_people, radar_people_state, radar_people_marks; items in
+                   <state_dir>/radar-people/<id>.json (outside data_dir and snapshots); private discussion chats
+                   (kv chat_private:…, read only by their owner via chats.can_read_chat); scrub_export strips it all
+                   from the backup
+    routes.py      /radar/… (/radar/people… behind github_hub.require_owner, like PR Review)
 backend/migrations/   Alembic env + versions 0001 … 0027 (one hand-written file per schema change)
 vscode-extension/waw-dev/  the editor's integration extension (plain JS, no build step): Agent commands, quick fix,
                    inline completion provider, status bar; talks to /dev/ext/<id>/… with its token
@@ -363,12 +405,17 @@ frontend/src/
   main.tsx         entry point
   App.tsx          state container: auth, active folder, document, threads, sessions, terminals, jobs, prefs, Recent,
                    the activity views
-  api.ts           fetch wrapper (CSRF + X-Workspace headers, X-Answer-Format in HTML mode, error shape), types,
+  api.ts           fetch wrapper (CSRF + X-Workspace headers, error shape), types,
                    SSE subscriptions
   markdown.ts      markdown-it + DOMPurify, GitHub slugs, link rewriting (#frag, page.md#frag, images → /raw)
   textmodel.ts     DOM text model, selection → anchor, offsets ↔ DOM Range, client-side resolution
-  answerFormat.ts  the answer format (markdown | html): one setting in localStorage `waw.answerFormat`
+  answerFormat.ts  the form of answers (markdown | html): the account's default (useAccountAnswerFormat, the
+                   account menu) and useConversationFormat (a thread's form, changed on the server at once; a new
+                   conversation's, sent as answer_format with its first message)
   persist.ts       small UI state kept in localStorage (`waw.keep.*`)
+  uiState.ts       the layout keys (`waw.pane.*`, `waw.prefs`, fold / size `waw.keep.*`, list folds) kept for the
+                   account on the server: loaded before App renders (main.tsx; again after a sign-in), written
+                   through uiSet (localStorage + a debounced PUT /ui-state, sent with keepalive on pagehide)
   clipboard.ts, diffCopy.tsx, findText.ts, search.ts, linkHighlight.ts, viewSync.ts, localPath.ts, upload.ts,
   ghRefresh.ts, insightsUnread.ts, sounds.ts, time.ts   clipboard writes, copying diff lines, find in document,
                    search helpers, link highlight, Office Layout ↔ Text position, `<machine>:/path` paths, uploads,
@@ -384,7 +431,8 @@ frontend/src/
                    MarkdownView, MermaidBlocks, FindBar, Editor (in-browser editing), PreviewDialog, Refs
     discussions    DiscussionPanel (Individual/Flat + useJobStream), MentionTextarea, Pictures, SelectionAsk,
                    HtmlAnswer (AgentAnswer: an answer as Markdown + its pages in sandboxed frames;
-                   AnswerFormatSwitch), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
+                   AnswerFormatSwitch: a composer's conversation form); MessageView's per-answer MD | HTML toggle
+                   (useAnswerForms: a rewrite streamed while it runs), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
                    AgentDefaultsDialog, ChatsPage, ChatView
     diff / git     DiffReview (unified/split, ranges, inline threads, review tray), DiffView, CommitPanel
     PR Review      ReviewsPanel, PrView, PrDiff, DefinitionPeek, AgentFindings, DeferMenu, MonitorsPanel,
@@ -481,7 +529,9 @@ folders are remembered in `localStorage`; ones that vanished are forgotten when 
    streamed; a reconnect resumes from the last `seq`.
    In HTML mode the answer ends with a ```` ```waw-html ```` block. It is stored as written; `HtmlAnswer.tsx`
    (`AgentAnswer`, used by `MessageView`) shows the text before it as Markdown, "Writing the page…" while it
-   streams, and, once the message is completed, the page in a sandboxed frame on the page route.
+   streams, and, once the message is completed, the page in a sandboxed frame on the page route. Switching an
+   answer's own MD | HTML toggle to the other form starts a `render` job (renderings.py) whose events stream the
+   same way; its result is kept in `message_renderings`, never in the message.
 5. If the agent edited the file, the watcher records a new `document_versions` row, publishes `file_changed`, and
    the UI shows the banner / diff; anchors are re-resolved on the next `GET /documents/{id}/threads`.
 
@@ -542,8 +592,9 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   selected and its box; the card re-sends it as the DOM event `waw-page-select`, which `SelectionAsk` turns into
   "Ask about this" like a selection in a Markdown answer). `srcdoc` / blob URLs are not
   used: they inherit the app's CSP, which forbids inline scripts. A downloaded page is an ordinary file outside
-  this boundary (it carries the loading rules as a `<meta>` CSP). Pinned by `tests/backend/test_html_answers.py`
-  and `tests/frontend/html_answers.spec.ts`.
+  this boundary (it carries the loading rules as a `<meta>` CSP). A page of an answer's rewrite in the other form
+  (`?format=html`, renderings.py) is served by the same route under the same rules. Pinned by
+  `tests/backend/test_html_answers.py`, `tests/backend/test_renderings.py` and `tests/frontend/html_answers.spec.ts`.
 
 ## Development workflow
 
@@ -605,7 +656,9 @@ completed/failed/cancelled` (subprocess CLIs: subclass `SubprocessTurn`); option
 
 ### Frontend conventions
 
-English UI strings inline; preferences in `localStorage` (`waw.prefs`); server state is the source of truth for
+English UI strings inline; preferences in `localStorage` (`waw.prefs`), with the layout keys mirrored to the
+account on the server (`uiState.ts`: write them with `uiSet`, list a new key in its `isSynced` and in
+`backend/app/ui_state.py`); server state is the source of truth for
 everything that must survive a device change (reading position, open discussion, sessions). Components receive
 data and callbacks from `App.tsx`; there is no global store. All user-facing errors come from the API's
 `{error:{code,message}}` shape and are shown next to the action that failed, never as silent failures.

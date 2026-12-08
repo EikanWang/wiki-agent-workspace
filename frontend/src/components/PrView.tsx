@@ -2,9 +2,9 @@ import { FoldStrip, Splitter, usePane } from "./Split";
 import { ModelChoiceValue } from "./ModelChoice";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirmAction } from "./Confirm";
-import { AgentSession, ApiError, WorkspaceInfo, get, post, put, subscribeGlobal } from "../api";
+import { AgentSession, AnswerFormat, ApiError, WorkspaceInfo, get, post, put, subscribeGlobal } from "../api";
 import { renderGithubMarkdown } from "../markdown";
-import { deleteAgentComments, loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
+import { CopilotThread, copilotTitle, deleteAgentComments, loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
 import DeferMenu, { deferLabel } from "./DeferMenu";
 import { usePersistentState, useRestoredScroll } from "../persist";
 import { SelectionAnchor, wholeDocument } from "../textmodel";
@@ -78,7 +78,9 @@ export function groupConversation(items: ConvItem[]): { items: ConvItem[]; threa
 }
 interface ConvItem { kind: "review" | "comment"; id: number; author: string | null; state?: string; body: string; created_at: string | null; url: string | null; line_comments?: number; comments?: ConvLine[]; loaded?: number }
 interface AgentReviewRun { job_id: string; thread_id: string; state: "running" | "done" | "failed"; added: number; replaced?: number; problem: string | null; started_at: string; lessons?: { id: string; text: string }[] }
-interface Review { threads: GhThread[]; conversation: ConvItem[]; drafts: GhDraft[]; pending_on_github: number | null; older_hidden: number; agent_reviews?: AgentReviewRun[] }
+interface Review { threads: GhThread[]; conversation: ConvItem[]; drafts: GhDraft[]; pending_on_github: number | null; older_hidden: number; agent_reviews?: AgentReviewRun[];
+  /** Copilot's must-fix comments not resolved yet: the PR waits for its author */
+  copilot?: { blocking: number; threads: CopilotThread[] } }
 
 const AGENT_REVIEW_QUESTION = "Review this pull request: correctness, performance, tests, API and design. Comment on the specific lines that need attention.";
 
@@ -107,7 +109,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   docReady: boolean;
   /** data loaded and a wiki is chosen: open the PR's discussion document in that folder */
   onReady: (workspaceId: string, docPath: string, title: string) => void;
-  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
+  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
   sessions: AgentSession[];
   defaultSessionId: string | null;
   defaultProvider: string | null;
@@ -125,7 +127,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const [notice, setNotice] = useState<string | null>(null);
   const [refs, setRefs] = useState(false);
   const sidePane = usePane("pr.side", 260, 180, 700);
-  const [mainFoldedRaw, setMainFolded] = useState(false); // the conversation folded: the side column takes the width
+  const [mainFoldedRaw, setMainFolded] = usePersistentState("pr.mainFolded", false); // the conversation folded: the side column takes the width
   const mainFolded = mainFoldedRaw && !sidePane.folded;
   const [owner, name] = repo.split("/");
   const apiBase = `/github/pr/${owner}/${name}/${number}`;
@@ -343,6 +345,12 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
         <div className="pr-meta muted small">
           <b>{p.repo}</b>{p.private ? " (private)" : ""} · <GhUser login={p.author} bold={false} /> wants to merge <code>{p.head}</code> → <code>{p.base}</code> · {p.changed_files} files <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span>
         </div>
+        {(review.copilot?.blocking ?? 0) > 0 && (
+          <div className="pr-copilot small" title={copilotTitle(review.copilot!.threads, review.copilot!.blocking)} data-testid="pr-copilot">
+            🤖 Waiting for the author: {review.copilot!.blocking} Copilot must-fix comment{review.copilot!.blocking > 1 ? "s" : ""} unresolved
+            {review.copilot!.threads.map((t, i) => t.url ? <span key={i}>{" · "}<a href={t.url} target="_blank" rel="noreferrer" data-testid="pr-copilot-link">{t.path ? `${t.path.split("/").pop()}${t.line ? `:${t.line}` : ""}` : `#${i + 1}`}</a></span> : null)}
+          </div>
+        )}
         <div className="pr-actions">
           <span className="mode-switch" role="tablist" aria-label="Pull request view">
             <button role="tab" aria-selected={tab === "overview"} className={tab === "overview" ? "active" : ""} onClick={() => setTab("overview")} data-testid="pr-tab-overview">Overview</button>
@@ -588,7 +596,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
         <div className="sheet-backdrop" onClick={() => setSheet(null)}>
           <div onClick={(e) => e.stopPropagation()}>
             <SelectionPopover anchor={sheet} style={{}} sessions={sessions} initialQuestion={sheet.pr_review ? AGENT_REVIEW_QUESTION : sheet.about ? `About ${sheet.about.endsWith("/") ? "the folder" : "the file"} \`${sheet.about}\` of this PR (its changes and the code around them): ` : undefined} defaultSessionId={defaultSessionId} defaultProvider={defaultProvider} className="sheet"
-              onSend={async (q, sid, mc, images) => { await onSend(sheet, q, sid, mc, images); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
+              onSend={async (q, sid, mc, images, fmt) => { await onSend(sheet, q, sid, mc, images, fmt); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
           </div>
         </div>
       )}

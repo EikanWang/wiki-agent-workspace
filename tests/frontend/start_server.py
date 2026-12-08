@@ -139,6 +139,22 @@ def add_fake_github(app) -> None:
         app.router.routes.insert(0, r)
 
 
+def add_ui_state_reset(app) -> None:
+    """Every test signs in as the same accounts, whose layout the server keeps (ui_state.py): each test starts from the
+    default layout (POST /e2e/reset-ui-state, from the specs' beforeEach)."""
+    from fastapi.responses import JSONResponse
+    from starlette.routing import Route
+
+    from backend.app.models import KvSetting
+
+    async def reset(request):
+        with app.state.ctx.db.write() as s:
+            n = s.query(KvSetting).filter(KvSetting.key.like("ui_state:%")).delete(synchronize_session=False)
+        return JSONResponse({"removed": n})
+
+    app.router.routes.insert(0, Route("/e2e/reset-ui-state", reset, methods=["POST"]))
+
+
 def add_fake_review_queue(app) -> None:
     """The GitHub review hub against canned data: the server's gh account is e2e-user (the fake GitHub sign-in)."""
     from backend.app.errors import ApiError
@@ -165,11 +181,33 @@ def add_fake_review_queue(app) -> None:
     me, bob = {"__typename": "User", "login": "e2e-user"}, {"__typename": "User", "login": "bob"}
     meta["comments"] = {"nodes": [{"createdAt": "2026-11-05T00:00:00Z", "author": me}, {"createdAt": "2026-11-06T00:00:00Z", "author": bob}]}  # news since yours
     nodes.insert(3, meta)
-    nodes[nodes.index(next(n for n in nodes if n and n["number"] == 201))]["comments"] = {"nodes": [{"createdAt": "2026-11-05T00:00:00Z", "author": me}]}  # quiet
+    # quiet: carol's later comment is not addressed to you
+    nodes[nodes.index(next(n for n in nodes if n and n["number"] == 201))]["comments"] = {"nodes": [
+        {"createdAt": "2026-11-05T00:00:00Z", "author": me}, {"createdAt": "2026-11-06T00:00:00Z", "author": {"__typename": "User", "login": "carol"}}]}
+    talk = {  # the texts of those comments (read to tell whether they address you)
+        104: [("e2e-user", "Does this need a test for the XPU path?", "2026-11-05T00:00:00Z"),
+              ("bob", "@e2e-user I added one, could you take another look?", "2026-11-06T00:00:00Z")],
+        201: [("e2e-user", "Nice speed-up.", "2026-11-05T00:00:00Z"), ("carol", "Benchmarks on PVC look good too.", "2026-11-06T00:00:00Z")]}
     done = pr(106, "pytorch/pytorch", "Already approved, nothing new")  # left out of the list until "approved" is ticked
     done.update({"headRefOid": "h106", "mine": {"nodes": [{"state": "APPROVED", "submittedAt": "2026-11-05T00:00:00Z", "commit": {"oid": "h106"}}]},
                  "comments": {"nodes": [{"createdAt": "2026-11-06T00:00:00Z", "author": {"__typename": "User", "login": "pytorchmergebot"}}]}})
     nodes.insert(4, done)
+    # Copilot's review left an unresolved must-fix ([P1]) comment: the PR waits for its author, apart from the categories
+    blocked = pr(107, "pytorch/pytorch", "Fuse the XPU softmax kernels", updated="2026-11-08T12:00:00Z")
+    blocked["copilot"] = {"totalCount": 1}
+    nodes.insert(5, blocked)
+    copilot_bot = {"__typename": "Bot", "login": "copilot-pull-request-reviewer"}
+    copilot_threads = [  # PR #107's review threads (the queue's follow-up query and its tab read the same)
+        {"id": "PRRT_cp1", "isResolved": False, "isOutdated": False, "path": "aten/xpu/softmax.cpp", "line": 12, "originalLine": 12,
+         "startLine": None, "diffSide": "RIGHT", "startDiffSide": None, "subjectType": "LINE", "resolvedBy": None,
+         "comments": {"totalCount": 1, "nodes": [{"databaseId": 591, "author": copilot_bot, "createdAt": "2026-11-08T12:00:00Z", "diffHunk": None,
+                                                   "body": "[P1] The reduction reads past the end of the row when the width is not a multiple of 16.",
+                                                   "url": "https://github.com/pytorch/pytorch/pull/107#discussion_r591"}]}},
+        {"id": "PRRT_cp2", "isResolved": False, "isOutdated": False, "path": "aten/xpu/softmax.cpp", "line": 30, "originalLine": 30,
+         "startLine": None, "diffSide": "RIGHT", "startDiffSide": None, "subjectType": "LINE", "resolvedBy": None,
+         "comments": {"totalCount": 1, "nodes": [{"databaseId": 592, "author": copilot_bot, "createdAt": "2026-11-08T12:00:00Z", "diffHunk": None,
+                                                   "body": "[P2] Consider a test for half precision.", "url": "https://github.com/pytorch/pytorch/pull/107#discussion_r592"}]}}]
+    auto_pr = pr(108, "pytorch/pytorch", "Tune the XPU reduction kernels", updated="2026-11-09T06:00:00Z")  # in the list while a test asks for it
     watched = [pr(301, "pytorch/ao", "int4 weight-only quant on XPU")]  # open PRs of a watched repository
 
     issue = {"number": 555, "title": "XPU OOM on large batch", "url": "https://github.com/pytorch/pytorch/issues/555", "body": "Crashes with **OOM**.",
@@ -224,17 +262,36 @@ def add_fake_review_queue(app) -> None:
                    "Resolve": {"thread": {"id": variables.get("id"), "isResolved": True}},
                    "Unresolve": {"thread": {"id": variables.get("id"), "isResolved": False}}}.get(name, {"clientMutationId": None, "thread": {"id": "T"}})
             return {keys[name]: res}
+        if "user(login:" in query:  # AI Radar · People: a person's public GitHub activity
+            import datetime as _dt
+
+            at = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=1)).isoformat()
+            return {"user": {"login": variables["login"], "repositories": {"nodes": [
+                {"nameWithOwner": f"{variables['login']}/engine", "url": f"https://github.com/{variables['login']}/engine", "description": "An analytical engine",
+                 "createdAt": at, "stargazerCount": 7, "isFork": False}]}, "pushed": {"nodes": []},
+                "pullRequests": {"nodes": [{"title": "Faster loops", "url": "https://github.com/big/proj/pull/7", "createdAt": at, "state": "OPEN",
+                                            "repository": {"nameWithOwner": "big/proj", "isPrivate": False}}]},
+                "issues": {"nodes": []}, "starredRepositories": {"edges": []}}}
         if "query PrFiles" in query:
             return {"repository": {"pullRequest": {"files": {"pageInfo": {"hasNextPage": False},
                     "nodes": [{"path": p, "viewerViewedState": state["viewed"].get(p, "UNVIEWED")} for p in ("c10/xpu/stub.cpp", "docs/xpu.md")]}}}}
         if "query PrThreads" in query:
-            return {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": state["threads"]}}}}
+            threads = copilot_threads if int(variables["number"]) == 107 else state["threads"]
+            return {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": threads}}}}
+        if "query CopilotThreads" in query:
+            return {"repository": {f"p{n}": {"reviewThreads": {"nodes": copilot_threads if n == 107 else []}}
+                                   for n in map(int, re.findall(r"pullRequest\(number: (\d+)\)", query))}}
         if "query PrConversation" in query:
             return {"repository": {"pullRequest": {"reviews": {"totalCount": len(state["reviews"]), "nodes": state["reviews"]},
                                                     "comments": {"totalCount": len(state["comments"]), "nodes": state["comments"]},
                                                     "pending": {"nodes": []}}}}
         if "query Issue" in query:
             return {"repository": {"nameWithOwner": "pytorch/pytorch", "issue": issue if int(variables["number"]) == 555 else None}}
+        if "query AddressedToYou" in query:
+            user = lambda login: {"__typename": "User", "login": login}  # noqa: E731
+            return {"repository": {f"p{n}": {"comments": {"nodes": [{"author": user(a), "body": b, "createdAt": at} for a, b, at in talk.get(n, [])]},
+                                             "reviews": {"nodes": []}, "reviewThreads": {"nodes": []}}
+                                   for n in map(int, re.findall(r"pullRequest\(number: (\d+)\)", query))}}
         if "query ReviewerCandidates" in query:
             people = [{"login": "ezyang", "name": "Edward Z. Yang"}, {"login": "albanD", "name": "Alban D"}]
             return {"repository": {"pullRequest": {"suggestedReviewers": [{"isAuthor": False, "isCommenter": False, "reviewer": people[0]}]},
@@ -433,6 +490,10 @@ def add_fake_review_queue(app) -> None:
         if url == "https://openai.example/y":
             return ("<html><head><title>Introducing Model Y</title></head><body><nav>Menu</nav><article><h1>Introducing Model Y</h1>"
                     + "<p>Model Y reasons better than any model before it, at half the cost.</p>" * 10 + "<h2>Results</h2><p>Strong.</p></article></body></html>")
+        if url == "https://rsshub.example/twitter/user/ada":  # AI Radar · People: a person's X feed through a bridge
+            return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>Ada</title><item><title>Ada on engines</title>'
+                    f"<link>https://x.example/ada/status/1</link><guid>https://x.example/ada/status/1</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
+                    "<description>Engines are neat.</description></item></channel></rss>")
         if "openai.com" in url:
             return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>OpenAI</title><item><title>Introducing Model Y</title>'
                     f"<link>https://openai.example/y</link><guid>https://openai.example/y</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
@@ -452,6 +513,24 @@ def add_fake_review_queue(app) -> None:
         _gh._people_cache.clear()
         return _J({"ok": True})
 
+    async def auto_review(request):
+        """Automatic agent reviews (off in tests): ?on=1 lists PR #108 (not reviewed yet) and lets the automatic review
+        take it (only it); ?on=0 takes both back. The list is fetched again at the next load."""
+        from backend.app import github_hub as _gh
+
+        on = request.query_params.get("on") == "1"
+        if on:
+            ctx.extra["gh_auto_review"] = {"pytorch/pytorch#108"}
+            if auto_pr not in nodes:
+                nodes.insert(0, auto_pr)
+        else:
+            ctx.extra.pop("gh_auto_review", None)
+            if auto_pr in nodes:
+                nodes.remove(auto_pr)
+        _gh._cache.clear()
+        return _J({"ok": True})
+
+    app.router.routes.insert(0, _R("/fake-github/auto-review", auto_review))
     app.router.routes.insert(0, _R("/fake-github/rename-pr", rename_pr))
     app.router.routes.insert(0, _R("/fake-github/forget-memory", forget_memory))
 
@@ -682,6 +761,7 @@ def main() -> None:
     app = create_app(settings)
     add_fake_github(app)
     add_fake_review_queue(app)
+    add_ui_state_reset(app)
     app.state.ctx.extra["insights_remote"] = {"pytorch/pytorch": str(src)}  # Repo Insights commits: the e2e checkout stands in for GitHub
     print(f"E2E workspace: {ws}", flush=True)
     (tmp / "WORKSPACE").write_text(str(ws))

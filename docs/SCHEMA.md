@@ -21,7 +21,7 @@ Migrations run automatically at startup. This document describes every table and
 - Nothing is ever deleted automatically except `idempotency_keys` (24 h) and `login_sessions` on logout;
   `terminals` rows are kept with `state = closed`.
 - Not everything is in this database: Repo Insights and AI Radar keep their data in files (`<state_dir>/insights`,
-  `<state_dir>/radar`) plus `kv_settings` keys, the PR Review cache is under `<state_dir>/github-cache`, and the
+  `<state_dir>/radar`, `<state_dir>/radar-people`) plus `kv_settings` keys, the PR Review cache is under `<state_dir>/github-cache`, and the
   search text index is its own SQLite file (`<state_dir>/search/index.sqlite3`).
 
 ## Entity overview
@@ -35,6 +35,7 @@ workspaces 1─┬─* documents 1─┬─* document_versions
              ├─* file_reviews
              ├─* reviews 1─* review_comments ──(FK) threads
              │               └─* threads 1─┬─* messages ──(soft) jobs
+             │                             │   └─* message_renderings ──(soft) jobs
              │                             ├─* anchor_history
              │                             └─* jobs 1─* job_events
              ├─* agent_sessions ◄── documents.default_session_id, threads.last_session_id,
@@ -172,9 +173,13 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | Key | Value |
 | --- | --- |
 | `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. |
-| `github_hub_prefs` | Reviews preferences: hidden / watched repositories, priority requesters, priority levels and rules, starred / unstarred, core maintainers, deferred and hidden PRs, `show_approved`, `codeowned`. |
+| `answer_format_default:<identity>` | The form new conversations of that sign-in start with: `"markdown"` (unset) or `"html"` (`html_answers.py`; `<identity>` is `token`, `github:<login>` or `google:<email>`). |
+| `github_hub_prefs` | Reviews preferences: hidden / watched repositories, priority requesters, priority levels and rules, starred / unstarred, core maintainers, deferred and hidden PRs, `show_approved`, `codeowned`, `auto_review` (`enabled`, `drafts`, `copilot_blocked`: booleans; `per_hour`: 1–60; default on, drafts on, Copilot-blocked off, 6). |
 | `github_review_queue:<owner>` | The last review list, shown while a new one loads. |
 | `github:mention_by:<owner>` | Who mentioned you in PRs that only mention you (reused while a PR is unchanged). |
+| `github:addressed:<owner>` | Per PR (`owner/name#n`): whether people's reviews / comments after your latest one address you (`labels`: replies to you, mentions you, quotes you; empty = not addressed), with the PR's `updated_at`, your latest activity `since` and the `rules` version they were worked out for (reused while all three are unchanged). |
+| `github:copilot:<owner>` | Per PR (`owner/name#n`) that Copilot reviewed: its unresolved must-fix Copilot threads (`blocking`: url, first line, path, line, outdated; empty = not waiting for the author), with the PR's `updated_at`, its number of Copilot `reviews`, the `rules` version and when it was read (`at`; reused while the first three are unchanged — a blocked PR at most 30 min). |
+| `github_auto_review:<owner>` | Automatic agent reviews: `heads` (per PR the head commit queued, when, and why: `new` / `changed`), `started` (start times of the last hour, for the hourly limit), `log` (the latest reviews started) and `last` (the latest pass: PRs queued, skipped by reason). |
 | `github_cache_settings` | PR Review cache: `{dir, cap_mb, prefetch}`. |
 | `github_monitors` | Reviews → Monitors rules. |
 | `github_pending_ops` | Durable queue of long GitHub work (`gh_queue.py`), resumed after a restart. |
@@ -192,16 +197,20 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `chat_starred:<ws>` | The folder's starred chats (their `.waw-chat/…` paths). |
 | `chat_about:<ws>:<path>` | What a chat is about: `{path, kind}`. |
 | `chat_scope:<ws>:<path>`, `chat_control:<ws>:<path>` | A chat's scope (`wiki`, the default, or `control_center`); a Control Center chat's evidence `{sources}` (reviews / insights / agents). |
-| `chat_local:<ws>:<path>`, `local_chats` | A Local chat (`{path, kind, cwd, machine?, wiki?}`); the list of them. |
+| `chat_local:<ws>:<path>`, `local_chats` | A Local chat (`{path, kind, cwd, machine?, wiki?}`); the list of them. A machine chat uses the same record with `drive` (the machine it drives) and `mode` (`server` or `machine`; `machine` set in machine mode). |
+| `machine_chats` | The machine chats (Machines view; `[{workspace_id, path}]`), listed apart from `local_chats`. |
 | `chat_trend:<ws>:<path>`, `insights_chats:<repo>` | A Repo Insights trend chat's repository; the trend chats of a repository. |
 | `insights_disc:<repo>:<key>`, `insights_disc_doc:<ws>:<path>`, `chat_insights:<ws>:<path>` | Repo Insights discussions: the chat holding the discussions of a material (e.g. `report:<id>`); the material of such a chat; the repository of a chat about reports. |
 | `chat_radar:<ws>:<path>`, `radar_chats` | An AI Radar chat; the list of them. |
+| `chat_private:<ws>:<path>` | A chat only its owner can read (`{owner}`: the login identity): a discussion of a post of someone followed in AI Radar · People. Left out of the backup export with its document, threads, messages and jobs. |
 | `local_roots` | Local files: the root folders listed (absolute paths, `<machine>:/path` on a machine). |
 | `monitor_folders`, `monitor_sessions`, `monitor_auto`, `monitor_labels`, `monitor_starred` | Agents monitor: folders and sessions monitored, automatic monitoring (`{folders, days, exclude}`), your names for sessions, starred sessions (`provider:id[@machine]`). |
 | `machine_local` | This server's last machine probe. |
 | `dev_file_sessions:<dev>`, `dev_terminals:<dev>` | PR Development: the agent session of each file's discussions (`{"<root>:<path>": session id}`); the workspace's terminal ids. |
 | `insights_settings`, `insights_runs`, `insights_report_runs`, `insights_failed_runs` | Repo Insights settings (secrets are in `<state_dir>/insights-secrets.json`); last day done per repository; last scheduled report per repository and period; failed daily runs. |
 | `radar_settings`, `radar_marks`, `radar_source_state`, `radar_runs`, `radar_read_new` | AI Radar settings; your marks per item (star, read, hidden); per-source fetch state; the last daily run; which new names you have read per digest / report. |
+| `ui_state:<identity>` | The UI layout of one account (`login_sessions.identity` in lower case; `token` for the access token or a gateway login): which panels are folded, their sizes and the layout preferences, as `{"<localStorage key>": value}` (`ui_state.py`; at most 500 keys, 256 KB). |
+| `radar_people`, `radar_people_state`, `radar_people_marks` | AI Radar · People (the GitHub owner's only, left out of the backup export): the people followed (`[{id, name, note, enabled, include_in_digest, profiles: [{id, kind, handle, url, feed, page, pattern}]}]`); each profile's last fetch (`{"<person>/<profile>": {at, ok_at, page_ok_at, error, new, total}}`); your star / read marks of their items. Their items are files in `<state_dir>/radar-people/`. |
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -254,7 +263,7 @@ and is only ever sent back to the same `provider`.
 | `workspace_id` | FK `workspaces.id` | Workspace the session was created for. |
 | `display_name` | nullable | Title shown in the UI (e.g. `Wiki: docs/guide.md`). |
 | `status` | see below | `uninitialized` (no native id yet) · `ready` (provider confirmed/used) · `missing` (provider no longer has it) · `unavailable` · `availability_unknown` (linked externally, not yet exercised). |
-| `origin` | `app` \| `linked` \| `preview` \| `priority` \| `commit` | Created by the app, linked from the provider's list/by id, an isolated preview session, a PR Review priority session, or a commit-message session. |
+| `origin` | `app` \| `linked` \| `preview` \| `priority` \| `commit` \| `render` | Created by the app, linked from the provider's list/by id, an isolated preview session, a PR Review priority session, a commit-message session, or the session of one answer's rewrite in the other form (hidden from session pickers). |
 | `model` | TEXT, nullable | Model override for app-driven turns in this session (`opencode run --model`, `codex exec -m`); NULL = provider default. Changed via `PUT /agent-sessions/{id}/model`; past messages are unaffected. |
 | `variant` | TEXT, nullable | Reasoning effort / variant passed with the model (OpenCode `--model …#variant`, `model_reasoning_effort`). |
 | `starred` | BOOLEAN, default false | Starred by the user (migration `0027_session_starred`): listed first, apart from the other sessions, in the session pickers. Set from Agents (`PUT /monitor/session/{provider}/{id}/star`, which keeps kv `monitor_starred` for every provider's sessions) for each record of that native session; renaming there also sets `display_name`. Neither changes `updated_at`. |
@@ -281,6 +290,7 @@ is computed at read time and does not overwrite `cur_*`.
 | `diff_json` | JSON, nullable | Set when the discussion was started as a comment in the diff review: `{base, target, side, line_no, line_text, hunk, anchored}`. |
 | `target_json` | JSON, nullable | For `page` discussions: `{kind: text\|page\|area\|image, page, unit: page\|slide, rect: [x,y,w,h] fractions, label, attachments: [file names]}`. The images live in `<state_dir>/snapshots/attachments/<thread id>/` (in backups; removed with the document's history) and are attached to every agent turn of the discussion. |
 | `last_session_id` | FK `agent_sessions.id`, nullable | Session the most recent turn used; replies default to it. |
+| `answer_format` | `markdown` \| `html`, nullable | The form of the conversation's answers (migration `0028_answer_format`): set when it starts (the form asked for, else the account's default) and by its composer's MD \| HTML switch (`PUT /threads/{id}/answer-format`, or a message that names a form). NULL (older threads): the account's default. Turns whose answer the app reads stay Markdown. |
 | `created_at`, `updated_at` | DATETIME | Lifecycle (`updated_at` moves on reply/reanchor). |
 
 ## `anchor_history` — audit trail of reanchoring
@@ -310,6 +320,23 @@ and filled in when its job finishes, so a failed/cancelled turn still shows the 
 | `job_id` | UUID, nullable (soft ref → `jobs.id`) | The agent run that produced/produces this message. |
 | `created_at` | DATETIME | Order within the thread. |
 
+## `message_renderings` — an answer rewritten in the other form
+
+The per-answer MD \| HTML toggle (`renderings.py`, migration `0028_answer_format`): an agent answer rewritten as an
+HTML page (a Markdown answer) or as Markdown (an answer with a page) by a one-shot agent run in a session of its own
+(origin `render`). The message itself is never changed, and later turns of the conversation get the message, not
+a rendering. At most one row per message and form; the message's own form has none.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `message_id` | FK `messages.id` (ON DELETE CASCADE), PK | The agent answer. |
+| `format` | `markdown` \| `html`, PK | The form of this rendering. |
+| `content` | TEXT | The rewritten answer (an HTML rendering: a short summary and one ```` ```waw-html ```` page, served by `GET /threads/{id}/messages/{id}/pages/{n}?format=html`). |
+| `status` | `queued` \| `running` \| `completed` \| `failed` \| `cancelled` \| `interrupted` | The rewrite's run (read back from the job when the server stopped while it ran). |
+| `job_id` | UUID, nullable (soft ref → `jobs.id`) | The rewrite's job (kind `render`), streamed while it runs. |
+| `shown` | BOOLEAN, default false | This rendering is the form shown for the answer (none shown: the message as written). |
+| `created_at`, `updated_at` | DATETIME | Lifecycle (`updated_at`: the last rewrite). |
+
 ## `jobs` — one agent turn
 
 | Column | Type | Meaning |
@@ -317,7 +344,7 @@ and filled in when its job finishes, so a failed/cancelled turn still shows the 
 | `id` | UUID, PK | Job id (used by `GET /jobs/{id}/events`). |
 | `session_id` | FK `agent_sessions.id` | Session the turn runs in; jobs on the same session are serialized. |
 | `thread_id` | FK `threads.id`, nullable | Discussion (NULL for jobs that belong to none, e.g. previews). |
-| `kind` | `turn` \| `preview` \| `review` \| `commit_draft` \| `dev_draft` \| `priority` | Discussion turn, isolated preview run, triage of a submitted review, commit message draft, PR Development draft, PR Review priority turn. |
+| `kind` | `turn` \| `preview` \| `review` \| `commit_draft` \| `dev_draft` \| `priority` \| `render` | Discussion turn, isolated preview run, triage of a submitted review, commit message draft, PR Development draft, PR Review priority turn, an answer rewritten in the other form (`message_renderings`; its thread is the answer's, so it goes with the discussion). |
 | `status` | `queued` \| `running` \| `waiting_provider_permission` \| `completed` \| `failed` \| `cancelled` \| `interrupted` | `interrupted` = server stopped while the job was unfinished; never auto-retried. |
 | `error_code` | nullable | Stable code (`PROVIDER_AUTH_REQUIRED`, `SESSION_NOT_FOUND`, `SESSION_BUSY`, `PROVIDER_UNAVAILABLE`, `CANCELLED`, `INTERRUPTED`, …). |
 | `error_message` | nullable | Provider's actual error text (never secrets). |

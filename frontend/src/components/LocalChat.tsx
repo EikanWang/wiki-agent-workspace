@@ -13,9 +13,13 @@ import SessionPicker from "./SessionPicker";
 import type { LocalQuote } from "./LocalEditor";
 import { splitLocal } from "../localPath";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { useConversationFormat } from "../answerFormat";
 
 export interface LocalChatTarget { path: string; kind: "folder" | "file" }
-interface LocalAbout { path: string; kind: "folder" | "file"; cwd: string; machine?: string; wiki?: string }
+/** a machine of the Machines view the agent drives (`local`: this server) */
+export interface DriveTarget { name: string; label: string; local: boolean }
+type DriveMode = "server" | "machine";
+interface LocalAbout { path: string; kind: "folder" | "file"; cwd: string; machine?: string; wiki?: string; drive?: string; mode?: DriveMode }
 interface LocalChatItem { path: string; document_id: string; workspace_id: string; title: string; messages: number; updated_at: string | null; about?: LocalAbout }
 
 /** a selected part of a file, asked about */
@@ -40,9 +44,13 @@ const sessionLabel = (s: AgentSession) => `${s.provider} · ${s.display_name ?? 
  * chats about this path can be picked at the top (or a new one started). An existing agent session (of the app, or a
  * provider's such as a terminal conversation) can be picked to continue: the chat's next message goes to it. A wiki
  * folder of the window can be chosen as the chat's reference wiki (the agent searches and reads it, read-only).
+ *
+ * With `drive`, the chats of a machine of the Machines view instead: the agent drives that machine — from this server
+ * through the app's ssh (mode "server", the default) or running on it (mode "machine"), switchable per chat.
  */
-export default function LocalChat({ target, sessions, workspaces, onClose, onSessionsChanged, ask, onAskTaken }: {
+export default function LocalChat({ target, drive, sessions, workspaces, onClose, onSessionsChanged, ask, onAskTaken }: {
   target: LocalChatTarget; sessions: AgentSession[]; onClose: () => void; onSessionsChanged?: () => Promise<void>;
+  drive?: DriveTarget;
   /** the window's wiki folders: one can be the chat's reference wiki */
   workspaces: WorkspaceInfo[];
   /** a selected part of a file to ask about: it goes with the next message */
@@ -56,13 +64,15 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
     setTimeout(() => document.querySelector<HTMLTextAreaElement>(".local-chat .chat-composer textarea")?.focus(), 0);
   }, [ask?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const [chats, setChats] = useState<LocalChatItem[]>([]);
-  const [openPath, setOpenPath] = usePersistentState<string | null>(`local.chat.${target.path}`, null);
+  const key = drive ? `machine.chat.${drive.name}` : `local.chat.${target.path}`;
+  const base = drive ? `/machines/${encodeURIComponent(drive.name)}/chats` : "/local/chats";
+  const [openPath, setOpenPath] = usePersistentState<string | null>(key, null);
   const open = chats.find((c) => c.path === openPath) ?? null;
   const [doc, setDoc] = useState<OpenDocument | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [jobId, setJobId] = useState<string | null>(null);
   const [sideJobId, setSideJobId] = useState<string | null>(null);
-  const [first, setFirst] = usePersistentState(`local.chat.new.${target.path}`, "");
+  const [first, setFirst] = usePersistentState(drive ? `${key}.new` : `local.chat.new.${target.path}`, "");
   const firstPics = usePictures();
   const [firstModel, setFirstModel] = useState<ModelChoiceValue | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,9 +80,11 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
   const [loaded, setLoaded] = useState(false);
   const [session, setSession] = useState<AgentSession | null>(null); // the session the next message continues
   const [picking, setPicking] = useState(false);
-  const name = target.path.split("/").pop() || target.path;
+  const name = drive ? drive.label : target.path.split("/").pop() || target.path;
+  const [newMode, setNewMode] = usePersistentState<DriveMode>(`${key}.mode`, "server"); // a new chat's mode
+  const mode: DriveMode = !drive || drive.local ? "server" : open ? open.about?.mode ?? "server" : newMode;
   // on a machine the agent runs there (its own CLI, over ssh): sessions of this server cannot be continued
-  const machine = splitLocal(target.path).machine;
+  const machine = drive ? (mode === "machine" ? drive.name : null) : splitLocal(target.path).machine;
   const wikis = workspaces.filter((w) => w.available);
   const [lastWiki, setLastWiki] = usePersistentState("local.chat.wiki", ""); // a new chat starts with the last choice
   const wiki = open ? open.about?.wiki ?? "" : wikis.some((w) => w.id === lastWiki) ? lastWiki : "";
@@ -82,7 +94,18 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
     if (!open) return;
     setErr(null);
     try {
-      const r = await patch<{ about: LocalAbout }>("/local/chats", { workspace_id: open.workspace_id, path: open.path, wiki: id || null });
+      const r = await patch<{ about: LocalAbout }>(base, { workspace_id: open.workspace_id, path: open.path, wiki: id || null });
+      setChats((cs) => cs.map((c) => (c.path === open.path ? { ...c, about: r.about } : c)));
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  const chooseMode = async (m: DriveMode) => {
+    setNewMode(m);
+    if (!open) return;
+    setErr(null);
+    try {
+      const r = await patch<{ about: LocalAbout }>(base, { workspace_id: open.workspace_id, path: open.path, mode: m });
       setChats((cs) => cs.map((c) => (c.path === open.path ? { ...c, about: r.about } : c)));
     } catch (e) {
       setErr((e as ApiError).message);
@@ -91,13 +114,13 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
 
   const loadList = useCallback(async () => {
     try {
-      setChats((await get<{ chats: LocalChatItem[] }>(`/local/chats?path=${encodeURIComponent(target.path)}`)).chats);
+      setChats((await get<{ chats: LocalChatItem[] }>(drive ? base : `/local/chats?path=${encodeURIComponent(target.path)}`)).chats);
     } catch (e) {
       setErr((e as ApiError).message);
     } finally {
       setLoaded(true);
     }
-  }, [target.path]);
+  }, [target.path, base]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setLoaded(false); setErr(null); void loadList(); }, [loadList]);
 
   const loadThreads = useCallback(async (d: OpenDocument, ws: string) => {
@@ -131,6 +154,7 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
     setJobId(jid);
   };
 
+  const [firstFormat, setFirstFormat] = useConversationFormat(null);
   const startNew = async () => {
     const typed = first.trim() || (firstPics.pictures.length ? picturesOnly(firstPics.pictures.length) : "");
     if (!typed) return;
@@ -139,10 +163,12 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
     setErr(null);
     try {
       const title = typed.replace(/\s+/g, " ").slice(0, 60) + (typed.length > 60 ? "…" : "");
-      const c = await post<LocalChatItem>("/local/chats", { path: target.path, title, wiki: wiki || undefined });
+      const c = drive
+        ? await post<LocalChatItem>(base, { title, wiki: wiki || undefined, mode })
+        : await post<LocalChatItem>("/local/chats", { path: target.path, title, wiki: wiki || undefined });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
-        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id },
+        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id, answer_format: firstFormat },
         { idempotencyKey: newIdempotencyKey(), workspace: c.workspace_id });
       setFirst("");
       firstPics.clear();
@@ -160,10 +186,12 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
   };
 
   return (
-    <div className="local-chat" data-testid="local-chat" data-path={target.path}>
+    <div className="local-chat" data-testid={drive ? "machine-chat" : "local-chat"} data-path={target.path} data-mode={drive ? mode : undefined}>
       <div className="local-chat-bar">
-        <span className="local-chat-about mono" title={target.path}><NamedFileIcon name={target.path} dir={target.kind === "folder"} /> {name}</span>
-        <select value={open?.path ?? ""} onChange={(e) => setOpenPath(e.target.value || null)} title="Chats about this path" data-testid="local-chat-pick">
+        {drive
+          ? <span className="local-chat-about" title={`The agent drives ${name}`}>💬 Agent · <b>{name}</b></span>
+          : <span className="local-chat-about mono" title={target.path}><NamedFileIcon name={target.path} dir={target.kind === "folder"} /> {name}</span>}
+        <select value={open?.path ?? ""} onChange={(e) => setOpenPath(e.target.value || null)} title={drive ? `Chats with the agent driving ${name}` : "Chats about this path"} data-testid="local-chat-pick">
           <option value="">＋ New chat</option>
           {chats.map((c) => <option key={c.path} value={c.path}>{c.title} ({c.messages}{c.updated_at ? ` · ${utc8(c.updated_at, false)}` : ""})</option>)}
         </select>
@@ -173,7 +201,16 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
           {wiki && !wikiInfo && <option value={wiki}>📖 (a folder no longer open)</option>}
           {wikis.map((w) => <option key={w.id} value={w.id}>📖 {w.name}</option>)}
         </select>
-        {machine && <span className="chip" title={`The agent runs on ${machine} (its own agent CLI, over ssh), in the folder there; a reference wiki is copied there read-only`} data-testid="local-chat-machine">on {machine}</span>}
+        {drive && !drive.local && (
+          <select value={mode} onChange={(e) => void chooseMode(e.target.value as DriveMode)} data-testid="machine-chat-mode"
+            title={mode === "server"
+              ? `The agent runs on this server and acts on ${name} through the app's ssh connection (helper commands); switch for the next messages`
+              : `The agent runs on ${name} itself (its own agent CLI, over ssh — set it up in Machines); switch for the next messages`}>
+            <option value="server">🖥 From this server (ssh)</option>
+            <option value="machine">⇢ On {name} (its agent CLI)</option>
+          </select>
+        )}
+        {machine && !drive && <span className="chip" title={`The agent runs on ${machine} (its own agent CLI, over ssh), in the folder there; a reference wiki is copied there read-only`} data-testid="local-chat-machine">on {machine}</span>}
         <span className="spacer" />
         {open && doc && !machine && <button className="icon-btn small" onClick={() => setPicking(true)} title="Continue in an existing agent session" data-testid="local-chat-session">🔗</button>}
         <button className="icon-btn small" onClick={onClose} title="Close the chat" aria-label="Close the chat" data-testid="local-chat-close">×</button>
@@ -195,24 +232,36 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
           <button className="icon-btn small" onClick={() => setSession(null)} title="Keep the chat's own session" data-testid="local-chat-session-clear">×</button>
         </div>
       )}
-      {!open && (
+      {!open && (loaded || !openPath) && (
         <div className="chat-new" data-testid="local-chat-new">
-          <h2>Chat about <span className="mono">{name}</span></h2>
+          <h2>{drive ? <>Ask the agent to drive <span className="mono">{name}</span></> : <>Chat about <span className="mono">{name}</span></>}</h2>
+          {drive ? (
+            <div className="muted small">
+              {drive.local
+                ? <>The agent runs on this server, in your home folder, and runs the commands you ask for here.</>
+                : mode === "server"
+                ? <>The agent runs on this server and acts on <b>{name}</b> by running commands there through the app's ssh connection (its host keys and bastions). Switch above to run the agent on {name} itself.</>
+                : <>The agent runs on <b>{name}</b> itself (its own agent CLI, set up in Machines → Set up), in its home folder, and runs the commands there.</>}
+              {" "}Ask it to check, install, build, test or run something; it says what it will run before anything destructive.
+              {wikiInfo ? <> It also follows the wiki <b>{wikiInfo.name}</b> (read-only).</> : null}
+            </div>
+          ) : (
           <div className="muted small">
             An open conversation with the agent about the {target.kind} <b className="mono">{target.path}</b>. It works in the
             opened folder that holds it{machine ? <> — on <b>{machine}</b>, where it runs that machine's own agent CLI (set it up in Machines)</> : null}, reads
             the files to answer and cites them; ask for a change and it edits the files (they show up in the editor).
             {wikiInfo ? <> It also searches and reads the wiki <b>{wikiInfo.name}</b> (read-only) as its reference.</> : <> Pick a reference wiki above to have it read a wiki folder too.</>}
           </div>
-          {loaded && chats.length > 0 && <div className="muted small">{chats.length} earlier chat{chats.length === 1 ? "" : "s"} about it — pick one above to continue.</div>}
+          )}
+          {loaded && chats.length > 0 && <div className="muted small">{chats.length} earlier chat{chats.length === 1 ? "" : "s"} {drive ? "with it" : "about it"} — pick one above to continue.</div>}
           <div className="chat-composer">
             <PictureStrip pics={firstPics} />
             <textarea autoFocus rows={5} value={first} onChange={(e) => setFirst(e.target.value)}
-              placeholder={`Ask anything about ${name} (${COMPOSER_HINT}; ${PASTE_HINT})`}
+              placeholder={`${drive ? `Ask the agent to do something on ${name}` : `Ask anything about ${name}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
               {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
             <div className="chat-composer-bar">
               <ModelChoice value={firstModel} onChange={setFirstModel} session={session} />
-              <AnswerFormatSwitch />
+              <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
               {session ? (
                 <span className="chip" title="This chat continues that agent session (it keeps what was discussed there)" data-testid="local-chat-session-chosen">
                   ↪ {sessionLabel(session)} <button className="chip-btn" onClick={() => setSession(null)} title="Start a new session instead" data-testid="local-chat-session-clear">×</button>
@@ -231,13 +280,14 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
           key={doc.document_id}
           doc={doc}
           folderName={name}
-          local={target.path}
+          local={drive ? undefined : target.path}
+          machine={drive ? name : undefined}
           threads={threads}
           sessions={sessions}
           liveJob={live}
           workspaceId={open.workspace_id}
-          onStart={async (q, mc, images) => {
-            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id },
+          onStart={async (q, mc, images, fmt) => {
+            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id, answer_format: fmt },
               { idempotencyKey: newIdempotencyKey(), workspace: ws });
             setSession(null);
             setQuote(null);

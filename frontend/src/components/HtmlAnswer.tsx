@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { setAnswerFormat, useAnswerFormat } from "../answerFormat";
+import { type AnswerFormat, type ConversationRef, useConversationFormat } from "../answerFormat";
 import MarkdownView from "./MarkdownView";
 import { isRefHref, useRefOpen } from "./Refs";
 import { PAGE_SELECT, PageSelection } from "./SelectionAsk";
@@ -54,15 +54,16 @@ const SANDBOX = "allow-scripts allow-forms";
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT = 20000;
 
-/** An agent's answer: Markdown, with its HTML pages shown in place once the answer is stored. */
-export function AgentAnswer({ text, threadId, messageId, ready, className = "" }: { text: string; threadId?: string; messageId: string; ready: boolean; className?: string }) {
+/** An agent's answer: Markdown, with its HTML pages shown in place once the answer is stored. `rendering`: the text is
+ * the answer's rewrite in that form (its pages are served from there). */
+export function AgentAnswer({ text, threadId, messageId, ready, className = "", rendering }: { text: string; threadId?: string; messageId: string; ready: boolean; className?: string; rendering?: AnswerFormat }) {
   const parts = useMemo(() => splitAnswer(text), [text]);
   if (parts.length === 1 && parts[0].kind === "text") return <MarkdownView text={text} className={className} />;
   return (
     <>
       {parts.map((p, k) => {
         if (p.kind === "text") return <MarkdownView key={k} text={p.text} className={className} />;
-        if (p.kind === "page" && ready && threadId) return <PageCard key={k} src={`/api/v1/threads/${threadId}/messages/${messageId}/pages/${p.index}`} html={p.html} />;
+        if (p.kind === "page" && ready && threadId) return <PageCard key={k} src={`/api/v1/threads/${threadId}/messages/${messageId}/pages/${p.index}${rendering ? `?format=${rendering}` : ""}`} html={p.html} />;
         if (!ready) return <div key={k} className="html-answer writing muted small" data-testid="html-answer-writing">Writing the page… {size((p.kind === "page" ? p.html : p.text).length)}</div>;
         return <BrokenPage key={k} source={p.kind === "page" ? p.html : p.text} />;
       })}
@@ -193,7 +194,7 @@ function PageCard({ src, html }: { src: string; html: string }) {
           : <span className="html-answer-title" title={label}>{label}</span>}
         <span className="spacer" />
         <button type="button" className="link-btn small" onClick={() => setSource((v) => !v)} title={source ? "Show the page" : "Show the page's HTML source"} data-testid="html-answer-source-toggle">{source ? "Page" : "Source"}</button>
-        <a className="link-btn small" href={`${src}?download=1`} download title={`Save the page as a file (${size(html.length)})`} data-testid="html-answer-download">Download</a>
+        <a className="link-btn small" href={`${src}${src.includes("?") ? "&" : "?"}download=1`} download title={`Save the page as a file (${size(html.length)})`} data-testid="html-answer-download">Download</a>
         <button type="button" className="link-btn small" onClick={() => setExpanded(true)} title="Show the page over the whole window" data-testid="html-answer-expand">Expand</button>
       </div>
       {!expanded && linkBar}
@@ -216,15 +217,21 @@ function PageCard({ src, html }: { src: string; html: string }) {
   );
 }
 
-/** The MD | HTML switch of a composer: the form of the agent's answers (one setting, remembered in this browser). */
-export function AnswerFormatSwitch() {
-  const format = useAnswerFormat();
+/**
+ * The MD | HTML switch of a composer: the form of its conversation's answers. `thread`: the conversation replied to
+ * (its form, changed at once); else `value` / `onChange` for a conversation the composer starts (useConversationFormat).
+ */
+export function AnswerFormatSwitch({ thread, value, onChange }: { thread?: ConversationRef; value?: AnswerFormat; onChange?: (f: AnswerFormat) => void }) {
+  const [own, setOwn] = useConversationFormat(thread);
+  const format = value ?? own;
+  const set = onChange ?? setOwn;
+  const which = thread ? "This conversation's answers" : "The answers of the new conversation";
   return (
     <span className="mode-switch answer-format" role="group" aria-label="Answer format" data-testid="answer-format" data-format={format}>
-      <button type="button" className={format === "markdown" ? "active" : ""} aria-pressed={format === "markdown"} onClick={() => setAnswerFormat("markdown")}
-        title="Answers as Markdown text" data-testid="answer-format-markdown">MD</button>
-      <button type="button" className={format === "html" ? "active" : ""} aria-pressed={format === "html"} onClick={() => setAnswerFormat("html")}
-        title="Answers that have a shape (options to compare, a flow, data, a report on work done) come as an HTML page shown in the conversation; short answers stay text" data-testid="answer-format-html">HTML</button>
+      <button type="button" className={format === "markdown" ? "active" : ""} aria-pressed={format === "markdown"} onClick={() => set("markdown")}
+        title={`${which} as Markdown text (until you switch; new conversations start with your default, in the account menu)`} data-testid="answer-format-markdown">MD</button>
+      <button type="button" className={format === "html" ? "active" : ""} aria-pressed={format === "html"} onClick={() => set("html")}
+        title={`${which}: those that have a shape (options to compare, a flow, data, a report on work done) as an HTML page shown in the conversation; short answers stay text (until you switch)`} data-testid="answer-format-html">HTML</button>
     </span>
   );
 }

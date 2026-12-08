@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { uiSet } from "../uiState";
 import { ApiError, DevWorkspace, get, post } from "../api";
 import FolderPicker from "./FolderPicker";
 import { DevSetupPreset } from "./DevSetupDialog";
@@ -37,12 +38,12 @@ export default function MyPrs({ list, activeId, onOpen, onSetup, onCreated }: {
   onCreated: (d: DevWorkspace) => void;
 }) {
   const [open, setOpen] = useState(() => localStorage.getItem("waw.dev.myprs.open") !== "0");
-  useEffect(() => { localStorage.setItem("waw.dev.myprs.open", open ? "1" : "0"); }, [open]);
+  useEffect(() => { uiSet("waw.dev.myprs.open", open ? "1" : "0"); }, [open]);
   const [known, setKnown] = useState<KnownRepo[]>([]);
   const [extra, setExtra] = useState<{ repo: string; source: string | null }[]>(() => readJson(EXTRA, []));
   useEffect(() => { localStorage.setItem(EXTRA, JSON.stringify(extra)); }, [extra]);
   const [folded, setFolded] = useState<Set<string>>(() => new Set(readJson<string[]>(FOLDED, [])));
-  useEffect(() => { localStorage.setItem(FOLDED, JSON.stringify([...folded])); }, [folded]);
+  useEffect(() => { uiSet(FOLDED, JSON.stringify([...folded])); }, [folded]);
   const [hidden, setHidden] = useState<Set<string>>(() => new Set(readJson<string[]>(HIDDEN, [])));
   useEffect(() => { localStorage.setItem(HIDDEN, JSON.stringify([...hidden])); }, [hidden]);
   const [showHidden, setShowHidden] = useState<Set<string>>(new Set()); // groups showing their removed PRs

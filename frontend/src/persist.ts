@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isSynced, uiSet } from "./uiState";
 
 /**
  * Small UI state that survives a reload or closing the browser (localStorage): which sub-tab is shown, where a
- * long view was scrolled, text typed but not sent yet. Keys start with `waw.keep.`; old entries are pruned.
+ * long view was scrolled, text typed but not sent yet. Keys start with `waw.keep.`; old entries are pruned, except
+ * the layout's (folds and sizes: kept for the account, see uiState.ts).
  */
 const PREFIX = "waw.keep.";
 const MAX_KEYS = 300;
@@ -18,8 +20,8 @@ function read<T>(key: string, fallback: T): T {
 
 function write(key: string, value: unknown): void {
   try {
-    if (value === "" || value === null || value === undefined) localStorage.removeItem(PREFIX + key);
-    else localStorage.setItem(PREFIX + key, JSON.stringify({ v: value, t: Date.now() }));
+    if (value === "" || value === null || value === undefined) uiSet(PREFIX + key, null);
+    else uiSet(PREFIX + key, JSON.stringify({ v: value, t: Date.now() }));
   } catch {
     prune(true);
   }
@@ -30,7 +32,7 @@ function prune(hard = false): void {
   const entries: [string, number][] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (!k || !k.startsWith(PREFIX)) continue;
+    if (!k || !k.startsWith(PREFIX) || isSynced(k)) continue;
     try {
       entries.push([k, (JSON.parse(localStorage.getItem(k) || "{}") as { t?: number }).t ?? 0]);
     } catch {
@@ -43,8 +45,10 @@ function prune(hard = false): void {
   for (const [k] of entries.slice(0, entries.length - limit)) localStorage.removeItem(k);
 }
 let pruned = false;
+// the mounted users of each layout key: one that changes it updates the others (a fold shared by several pages)
+const peers = new Map<string, Set<(v: unknown) => void>>();
 
-/** useState that is remembered under `key` (re-read when the key changes). */
+/** useState that is remembered under `key` (re-read when the key changes; a layout key's users share it). */
 export function usePersistentState<T>(key: string, initial: T): [T, (v: T | ((prev: T) => T)) => void] {
   if (!pruned) {
     pruned = true;
@@ -59,13 +63,26 @@ export function usePersistentState<T>(key: string, initial: T): [T, (v: T | ((pr
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+  const self = useCallback((v: unknown) => setState(v as T), []);
+  useEffect(() => {
+    if (!isSynced(PREFIX + key)) return;
+    let users = peers.get(key);
+    if (!users) peers.set(key, (users = new Set()));
+    users.add(self);
+    return () => {
+      users.delete(self);
+      if (!users.size) peers.delete(key);
+    };
+  }, [key, self]);
   const set = useCallback((v: T | ((prev: T) => T)) => {
     setState((prev) => {
       const next = typeof v === "function" ? (v as (p: T) => T)(prev) : v;
-      write(keyRef.current, next);
+      const k = keyRef.current;
+      write(k, next);
+      queueMicrotask(() => peers.get(k)?.forEach((f) => f !== self && f(next)));
       return next;
     });
-  }, []);
+  }, [self]);
   return [state, set];
 }
 

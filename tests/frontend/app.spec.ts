@@ -3,6 +3,8 @@ import * as fs from "fs";
 import * as path from "path";
 
 const TOKEN = "test-access-token-0123456789abcdef";
+// the server keeps the layout for the account (uiState.ts) and every test signs in as the same accounts: start from the default
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 
 /** Port of the e2e server: the files it leaves for the tests are named after it (several runs can share /tmp). */
 const E2E_PORT = new URL(process.env.WAW_E2E_URL || "http://127.0.0.1:8799").port || "80";
@@ -437,6 +439,56 @@ test("folding the file tree and discussion panel enlarges the document area", as
   const vw = page.viewportSize()!.width;
   expect((await body.boundingBox())!.width).toBeGreaterThan(vw * 0.75 - 22);
   await page.screenshot({ path: "/tmp/opencode/shot6.png" });
+});
+
+/** The layout's keys in this browser's storage removed: what the page shows afterwards came from the server. */
+async function forgetLocalLayout(page: Page) {
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("waw.uiState.unsent"))).toBeNull(); // saved on the server
+  await page.evaluate(() => {
+    for (const k of Object.keys(localStorage)) if (k === "waw.prefs" || k.startsWith("waw.pane.") || k.startsWith("waw.keep.")) localStorage.removeItem(k);
+  });
+}
+
+test("layout: folded panels stay folded for the account (reload, browser storage cleared, another browser); unfolded too", async ({ page, browser }) => {
+  await login(page);
+  await openGuide(page);
+  // fold the side list, the discussions and the outline
+  await page.getByTestId("sidebar-list-fold").click();
+  await expect(page.getByTestId("sidebar-list-unfold")).toBeVisible();
+  await page.getByTestId("panel-collapse").click();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await page.getByTestId("toc-toggle").click();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(0);
+  await forgetLocalLayout(page);
+  const state = await page.evaluate(async () => (await (await fetch("/api/v1/ui-state")).json()).state as Record<string, string>);
+  expect(JSON.parse(state["waw.prefs"])).toMatchObject({ listOpen: false, panelOpen: false, tocOpen: false });
+  await page.reload();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+  await expect(page.getByTestId("sidebar-list-unfold")).toBeVisible();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await expect(page.getByTestId("panel-expand")).toBeVisible();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(0);
+  // another browser (its own storage) signed in to the same account: the same layout
+  const other = await browser.newContext();
+  try {
+    const p2 = await other.newPage();
+    await login(p2);
+    await expect(p2.getByTestId("sidebar-list-unfold")).toBeVisible();
+  } finally {
+    await other.close();
+  }
+  // unfolded again: remembered as well
+  await page.getByTestId("sidebar-list-unfold").click();
+  await page.getByTestId("panel-expand").click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await page.getByTestId("toc-toggle").click();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(3);
+  await forgetLocalLayout(page);
+  await page.reload();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+  await expect(page.getByTestId("sidebar-list-unfold")).toHaveCount(0);
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(3);
 });
 
 
@@ -2101,7 +2153,7 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   const sectionsOf = (repo: string) => page.locator(`[data-testid="review-group"][data-repo="${repo}"] [data-testid="review-section"]`)
     .evaluateAll((els) => els.map((e) => e.getAttribute("data-category")));
   await expect.poll(() => sectionsOf("pytorch/pytorch")).toEqual(["todo", "news"]);
-  await expect.poll(() => sectionsOf("intel/torch-xpu-ops")).toEqual(["quiet"]);
+  await expect.poll(() => sectionsOf("intel/torch-xpu-ops")).toEqual(["quiet"]); // carol commented after you, not to you
   await expect(page.locator('[data-repo="intel/torch-xpu-ops"] [data-category="quiet"] [data-testid="review-pr"]')).toHaveAttribute("data-number", "201");
   await expect(page.locator('[data-repo="intel/torch-xpu-ops"]').getByTestId("review-quiet")).toBeVisible();
   // the categories are indented under their repository, their PRs further still
@@ -2123,9 +2175,9 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   await expect.poll(() => sectionsOf("pytorch/pytorch")).toEqual(["todo", "news"]);
   await expect(page.getByTestId("activity-reviews-badge")).toHaveText("4");
   await expect.poll(() => sectionsOf("intel/torch-xpu-ops")).toEqual(["quiet"]);
-  // the Meta maintainer's request (new activity since your comment) says so, with its level from the hard rule
+  // the Meta maintainer's request (bob @mentioned you after your comment) says so, with its level from the hard rule
   const r104 = page.locator('[data-repo="pytorch/pytorch"] [data-category="news"] [data-testid="review-pr"][data-number="104"]');
-  await expect(r104.getByTestId("review-since-mine")).toContainText("new comments");
+  await expect(r104.getByTestId("review-since-mine")).toContainText("mentions you");
   await expect(r104.getByTestId("review-level")).toHaveAttribute("data-level", "P1");
   // every priority label sits at the right edge of its row (short titles, long titles, badges): one right edge
   await expect.poll(async () => {
@@ -2486,6 +2538,33 @@ test("GitHub review hub: priority requests, hide a repository, watch a repositor
   await expect(page.getByTestId("pr-title")).toContainText("Add XPU event timing");
   await expect(page.locator('[data-testid="doc-tab"][data-ws="github"]')).toHaveCount(2);
   for (let i = 0; i < 2; i++) await page.locator('[data-testid="doc-tab"][data-ws="github"]').first().getByTestId("doc-tab-close").click();
+  await signOut(page);
+});
+
+test("PR Review: the folded conversation stays folded after a reload (kept for the GitHub account), unfolded too", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-reviews").click();
+  await page.locator('[data-testid="review-pr"][data-number="101"] .review-pr-title').click();
+  await expect(page.getByTestId("pr-description")).toContainText("This PR fixes the lazy stub.");
+  await page.getByTestId("pr-side-splitter").hover();
+  await page.getByTestId("pr-side-splitter-fold-other").click();
+  await expect(page.getByTestId("pr-main-unfold")).toBeVisible();
+  await expect(page.getByTestId("pr-description")).toBeHidden();
+  await forgetLocalLayout(page);
+  await page.reload();
+  await expect(page.getByTestId("pr-title")).toContainText("[xpu] Fix the lazy Level Zero stub", { timeout: 15000 });
+  await expect(page.getByTestId("pr-main-unfold")).toBeVisible();
+  await expect(page.getByTestId("pr-description")).toBeHidden();
+  await page.getByTestId("pr-main-unfold").click();
+  await expect(page.getByTestId("pr-description")).toBeVisible();
+  await forgetLocalLayout(page);
+  await page.reload();
+  await expect(page.getByTestId("pr-description")).toContainText("This PR fixes the lazy stub.", { timeout: 15000 });
+  await expect(page.getByTestId("pr-main-unfold")).toHaveCount(0);
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').first().getByTestId("doc-tab-close").click();
   await signOut(page);
 });
 
@@ -4971,6 +5050,10 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   expect(Math.abs(fb.y - (bb.y + 60))).toBeLessThan(40);
   await page.getByTestId("insights-list-splitter-fold-other").click();
   await expect(page.getByTestId("insights-highlights")).toBeHidden();
+  // folded stays folded after a reload
+  await page.reload();
+  await expect(page.getByTestId("insights-main-unfold")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("insights-highlights")).toBeHidden();
   await page.getByTestId("insights-main-unfold").click();
   await expect(page.getByTestId("insights-highlights")).toBeVisible();
   await page.getByTestId("insights-list-splitter").hover();
@@ -5362,6 +5445,17 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   const sentFiles = fs.readFileSync(path.join(agentState, "opencode_last_files"), "utf-8").trim().split("\n");
   expect(sentFiles).toHaveLength(1);
   expect(fs.readFileSync(sentFiles[0]).subarray(0, 4).toString("latin1")).toBe("\x89PNG");
+  // the session view folded (the list takes the width) stays folded after a reload
+  await page.getByTestId("mon-list-splitter").hover();
+  await page.getByTestId("mon-list-splitter-fold-other").click();
+  await expect(page.getByTestId("mon-stage-unfold")).toBeVisible();
+  await expect(stage).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("agent-monitor")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("mon-stage-unfold")).toBeVisible({ timeout: 15000 });
+  await expect(stage).toHaveCount(0);
+  await page.getByTestId("mon-stage-unfold").click();
+  await expect(stage).toBeVisible();
   await page.getByTestId("mon-stage-close").click();
   await expect(stage).toHaveCount(0);
   // the list of all sessions is folded; unchecking an automatically monitored one removes it
@@ -5451,6 +5545,11 @@ test("layout: panes can be resized by dragging, folded and unfolded, and keep th
   // its bar folds the output too: the command list takes the width
   await page.getByTestId("dev-tasks-splitter").hover();
   await page.getByTestId("dev-tasks-splitter-fold-other").click();
+  await expect(page.locator(".dev-log")).toBeHidden();
+  // folded stays folded after a reload (as every pane)
+  await page.reload();
+  await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId("dev-log-unfold")).toBeVisible();
   await expect(page.locator(".dev-log")).toBeHidden();
   await page.getByTestId("dev-log-unfold").click();
   await expect(page.locator(".dev-log")).toBeVisible();
@@ -5683,6 +5782,48 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   await page.getByTestId("machine-terminal").click();
   await expect(page.getByTestId("terminals-panel")).toBeVisible();
   await expect(page.locator('[data-testid="terminals-item"]', { hasText: `box-${tag}` })).toBeVisible();
+  await page.getByTestId("activity-files").click();
+});
+
+test("Machines: the agent drives a machine — from this server through the app's ssh, or on the machine (mode remembered)", async ({ page }) => {
+  await login(page);
+  const dir = path.join(path.dirname(workspaceDir()), `machine-chat-${Date.now().toString(36)}`);
+  fs.mkdirSync(dir, { recursive: true });
+  await page.getByTestId("activity-machines").click();
+  await page.locator('[data-testid="machines-item"][data-name="e2e-remote"]').click();
+  const chat = page.getByTestId("machine-chat");
+  await expect(chat).toBeVisible();
+  await expect(chat).toHaveAttribute("data-path", "e2e-remote");
+  await expect(chat.getByTestId("machine-chat-mode")).toHaveValue("server");
+  await expect(chat.getByTestId("local-chat-new")).toContainText("through the app's ssh connection");
+  // server mode: the agent runs here and runs the command there with the helper (the fake ssh runs it here)
+  await chat.getByTestId("local-chat-first").fill(`[[run:on-e2e-remote 'echo driven > ${dir}/made.txt; echo DONE-$((40+2))']]`);
+  await chat.getByTestId("local-chat-send").click();
+  const done = chat.locator('[data-testid="message-agent"][data-status="completed"]');
+  await expect(done).toHaveCount(1, { timeout: 20000 });
+  await expect(done.first()).toContainText("DONE-42");
+  expect(fs.readFileSync(path.join(dir, "made.txt"), "utf-8")).toBe("driven\n");
+  await expect(chat.getByTestId("chat-scope-label")).toHaveText("Machine");
+  // switched to "on the machine": remembered for the chat after a reload; the next turn runs the machine's CLI there
+  await chat.getByTestId("machine-chat-mode").selectOption("machine");
+  await expect(chat).toHaveAttribute("data-mode", "machine");
+  await page.reload();
+  await expect(page.getByTestId("machine-chat")).toHaveAttribute("data-mode", "machine", { timeout: 15000 });
+  await expect(page.getByTestId("machine-chat").getByTestId("machine-chat-mode")).toHaveValue("machine");
+  await expect(page.getByTestId("machine-chat").getByTestId("chat-view")).toBeVisible();
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").fill("[[run:pwd]]");
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").press("Enter");
+  await expect(page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
+  // the pane folds and comes back
+  await page.getByTestId("machine-chat-splitter-fold").click();
+  await expect(page.getByTestId("machine-chat")).toHaveCount(0);
+  await page.getByTestId("machine-chat-splitter-fold").click();
+  await expect(page.getByTestId("machine-chat")).toBeVisible();
+  // this server: no mode switch
+  await page.locator('[data-testid="machines-item"][data-name="local"]').click();
+  await expect(page.getByTestId("machine-chat")).toHaveAttribute("data-path", "local");
+  await expect(page.getByTestId("machine-chat").getByTestId("machine-chat-mode")).toHaveCount(0);
+  fs.rmSync(dir, { recursive: true, force: true });
   await page.getByTestId("activity-files").click();
 });
 
@@ -6589,6 +6730,73 @@ test("AI Radar: fetch & digest of what is new, topics, items (star / not interes
   await page.getByTestId("activity-files").click();
 });
 
+test("AI Radar · People: the owner follows a person (GitHub activity, a feed) privately; other logins see nothing of it", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-radar").click();
+  await page.getByTestId("radar-nav-people").click();
+  await expect(page.getByTestId("radar-view")).toHaveAttribute("data-tab", "people");
+  await expect(page.getByTestId("radar-people-private")).toContainText("only you");
+  // a person: their GitHub login, and X through a bridge's feed (the suggested RSSHub address, edited)
+  await page.getByTestId("radar-person-add").click();
+  const ed = page.getByTestId("radar-person-editor");
+  await ed.getByTestId("radar-person-name").fill("Ada Lovelace");
+  await ed.getByTestId("radar-profile-handle").first().fill("ada");
+  await ed.getByTestId("radar-profile-add").click();
+  const x = ed.getByTestId("radar-person-profile-edit").nth(1);
+  await expect(x.getByTestId("radar-profile-kind")).toHaveValue("x");
+  await expect(x).toContainText("RSSHub");
+  await x.getByTestId("radar-profile-handle").fill("ada");
+  await x.getByTestId("radar-profile-suggest").click();
+  await expect(x.getByTestId("radar-profile-feed")).toHaveValue("https://rsshub.app/twitter/user/ada");
+  await x.getByTestId("radar-profile-feed").fill("https://rsshub.example/twitter/user/ada");
+  await expect(ed.getByTestId("radar-person-digest")).not.toBeChecked(); // not sent to the digest model unless chosen
+  await ed.getByTestId("radar-person-save").click();
+  const person = page.getByTestId("radar-person").filter({ hasText: "Ada Lovelace" });
+  await expect(person).toBeVisible();
+  const view = page.getByTestId("radar-person-view");
+  await expect(view.getByTestId("radar-person-profile")).toHaveCount(2);
+  await view.getByTestId("radar-person-fetch").click();
+  const items = view.getByTestId("radar-person-item");
+  await expect(items).toHaveCount(3, { timeout: 20000 }); // a new repository, a pull request, a post on X
+  await expect(items.filter({ hasText: "Ada on engines" })).toContainText("X / Twitter");
+  await expect(items.filter({ hasText: "New repository ada/engine" })).toBeVisible();
+  await expect(view.locator('[data-testid="radar-person-profile"][data-kind="github"]')).toContainText("2 new of 2");
+  await expect(page.getByTestId("radar-people-unread")).toContainText("3 unread");
+  await expect(person.getByTestId("radar-person-unread")).toHaveText("3");
+  // star / read; the starred filter
+  const post = items.filter({ hasText: "Ada on engines" });
+  await post.getByTestId("radar-star").click();
+  await post.getByTestId("radar-read").click();
+  await expect(page.getByTestId("radar-people-unread")).toContainText("2 unread");
+  await view.locator('[data-testid="radar-person-filter"][data-filter="starred"]').click();
+  await expect(items).toHaveCount(1);
+  await view.locator('[data-testid="radar-person-filter"][data-filter="all"]').click();
+  // a private discussion of a post
+  await post.getByTestId("radar-person-explain").click();
+  const disc = page.getByTestId("insights-disc");
+  await expect(disc.getByTestId("message-user").first()).toContainText("Ada Lovelace", { timeout: 15000 });
+  await expect(disc.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 30000 });
+  // nothing of it in the radar's items
+  const day = (await (await page.request.get("/api/v1/radar/overview")).json()).today;
+  const general = JSON.stringify(await (await page.request.get(`/api/v1/radar/items?day=${day}`)).json());
+  expect(general).not.toContain("Ada on engines");
+  expect(general).not.toContain("ada/engine");
+  // another login (the token): no People page, and the API refuses
+  await page.getByTestId("activity-files").click();
+  await signOut(page);
+  await login(page);
+  await page.getByTestId("activity-radar").click();
+  await expect(page.getByTestId("radar-panel")).toBeVisible();
+  await expect(page.getByTestId("radar-nav-settings")).toBeVisible();
+  await expect(page.getByTestId("radar-nav-people")).toHaveCount(0);
+  await expect(page.getByTestId("radar-view")).not.toHaveAttribute("data-tab", "people");
+  expect((await page.request.get("/api/v1/radar/people")).status()).toBe(403);
+  await page.getByTestId("activity-files").click();
+});
+
 test("deleting agent comments: of one PR (undecided or all) and of several selected PRs; the style menu says why a style is off", async ({ page }) => {
   await ensureGithubSignIn(page);
   await page.goto("/");
@@ -6871,4 +7079,77 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   await old.getByTestId("ev-summary").click();
   await expect(page.getByTestId("ev-error")).toContainText("may have been removed");
   await page.keyboard.press("Escape");
+});
+
+test("Reviews: PRs waiting for their author (Copilot's must-fix comments) are kept apart; automatic agent reviews of new PRs", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-reviews").click();
+  const row = (n: number) => page.locator(`[data-testid="review-pr"][data-number="${n}"]`);
+  await expect(row(101)).toBeVisible({ timeout: 15000 });
+  // #107: Copilot's [P1] comment is not resolved — out of the categories, in the folded "Waiting for the author (Copilot)"
+  const waiting = page.locator('[data-testid="review-waiting"][data-repo="pytorch/pytorch"]');
+  await expect(waiting).toContainText("Waiting for the author (Copilot)");
+  await expect(waiting.getByTestId("review-waiting-count")).toHaveText("1");
+  await expect(row(107)).toHaveCount(0); // folded
+  await expect(page.getByTestId("reviews-copilot-count")).toContainText("1 waiting for the author");
+  await expect(page.getByTestId("activity-reviews-badge")).toHaveText("4"); // not counted
+  await waiting.locator(".review-section-head").click();
+  await expect(waiting.getByTestId("review-pr")).toHaveAttribute("data-number", "107");
+  await expect(page.locator('[data-testid="review-section"] [data-testid="review-pr"][data-number="107"]')).toHaveCount(0);
+  await expect(row(107).getByTestId("review-copilot")).toContainText("1 must-fix");
+  await expect(row(107).getByTestId("review-copilot")).toHaveAttribute("title", /reads past the end of the row/);
+  // the PR tab says so, with a link to the thread
+  await row(107).click();
+  await expect(page.getByTestId("pr-copilot")).toContainText("Waiting for the author: 1 Copilot must-fix comment unresolved");
+  await expect(page.getByTestId("pr-copilot-link")).toHaveAttribute("href", "https://github.com/pytorch/pytorch/pull/107#discussion_r591");
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').getByTestId("doc-tab-close").click();
+  await waiting.locator(".review-section-head").click();
+  await expect(row(107)).toHaveCount(0);
+  // ⚙ → Auto review: on by default (drafts too, PRs waiting for Copilot fixes not), kept on the server
+  await page.getByTestId("reviews-settings").click();
+  await page.getByTestId("reviews-settings-auto").click();
+  await expect(page.getByTestId("reviews-auto-enabled")).toBeChecked();
+  await expect(page.getByTestId("reviews-auto-drafts")).toBeChecked();
+  await expect(page.getByTestId("reviews-auto-copilot")).not.toBeChecked();
+  await expect(page.getByTestId("reviews-auto-per-hour")).toHaveValue("6");
+  await page.getByTestId("reviews-auto-drafts").click();
+  await expect(page.getByTestId("reviews-auto-drafts")).not.toBeChecked();
+  await page.getByTestId("reviews-auto-copilot").click();
+  await expect(page.getByTestId("reviews-auto-copilot")).toBeChecked();
+  await page.getByTestId("reviews-auto-per-hour").fill("3");
+  await page.getByTestId("reviews-auto-save").click();
+  const autoPrefs = async () => (await (await page.request.get("/api/v1/github/reviews")).json()).prefs.auto_review;
+  await expect.poll(autoPrefs).toEqual({ enabled: true, drafts: false, copilot_blocked: true, per_hour: 3 });
+  await page.reload();
+  await page.getByTestId("reviews-settings").click();
+  await expect(page.getByTestId("reviews-auto-per-hour")).toHaveValue("3", { timeout: 15000 });
+  await expect(page.getByTestId("reviews-auto-drafts")).not.toBeChecked();
+  await page.getByTestId("reviews-auto-drafts").click();
+  await expect(page.getByTestId("reviews-auto-drafts")).toBeChecked();
+  await page.getByTestId("reviews-auto-copilot").click();
+  await expect(page.getByTestId("reviews-auto-copilot")).not.toBeChecked();
+  await page.getByTestId("reviews-auto-per-hour").fill("6");
+  await page.getByTestId("reviews-auto-save").click();
+  await expect.poll(autoPrefs).toEqual({ enabled: true, drafts: true, copilot_blocked: false, per_hour: 6 });
+  // automatic reviews allowed on this test server (off unless asked): a new PR gets the agent's review by itself
+  expect((await page.request.get("/fake-github/auto-review?on=1")).ok()).toBe(true);
+  try {
+    await page.getByTestId("reviews-refresh").click();
+    await expect(row(108)).toBeVisible({ timeout: 15000 });
+    await expect(row(108).getByTestId("review-agent-waiting")).toBeVisible({ timeout: 30000 });
+    await expect(page.getByTestId("reviews-auto-status")).toContainText("#108");
+    // its suggestions wait in the diff, as after the Agent review button
+    await row(108).click();
+    await page.getByTestId("pr-tab-files").click();
+    await expect(page.locator('[data-testid="pr-draft"][data-origin="agent"]').first()).toBeVisible({ timeout: 15000 });
+    await page.locator('[data-testid="doc-tab"][data-ws="github"]').getByTestId("doc-tab-close").click();
+  } finally {
+    await page.request.get("/fake-github/auto-review?on=0");
+  }
+  await page.getByTestId("reviews-refresh").click();
+  await expect(row(108)).toHaveCount(0, { timeout: 15000 });
+  await signOut(page);
 });

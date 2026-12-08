@@ -2,6 +2,7 @@ import UploadHost from "./components/UploadHost";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AgentSession,
+  AnswerFormat,
   ApiError,
   Bootstrap,
   del,
@@ -64,6 +65,7 @@ import DiffReview from "./components/DiffReview";
 import AddFolderDialog from "./components/AddFolderDialog";
 import { SelectionAnchor, wholeDocument } from "./textmodel";
 import { FONT_STACKS, FontSettings, Prefs, Resizer, loadPrefs, savePrefs } from "./components/Layout";
+import { flushUiState, loadUiState } from "./uiState";
 
 const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
@@ -144,6 +146,7 @@ export default function App() {
   const [localUsed, setLocalUsed] = useState(false);
   const [localChat, setLocalChat] = usePersistentState<LocalChatTarget | null>("local.chatTarget", null);
   const localChatPane = usePane("local.chat", 520, 320, 1200);
+  const machineChatPane = usePane("machine.chat", 520, 320, 1200); // the agent driving the machine, next to its page
   // the file editor folded: the chat takes the width (only while a chat is open)
   const [localEditorFoldedRaw, setLocalEditorFolded] = usePersistentState("local.editorFolded", false);
   const chatLocal = (path: string, kind: "folder" | "file") => {
@@ -782,11 +785,11 @@ export default function App() {
   }, [threads, activeThread, liveJobId]);
 
   const createThread = useCallback(
-    async (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[]) => {
+    async (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => {
       if (!doc) return;
       const r = await post<{ thread_id: string; job_id: string }>(
         `/documents/${doc.document_id}/threads`,
-        { ...anchor, version_sha256: doc.sha256, question, session_id: sessionChoice ?? undefined, model_choice: modelChoice ?? undefined, images },
+        { ...anchor, version_sha256: doc.sha256, question, session_id: sessionChoice ?? undefined, model_choice: modelChoice ?? undefined, images, answer_format: answerFormat },
         { idempotencyKey: newIdempotencyKey() },
       );
       pendingSelection.current = null;
@@ -905,6 +908,7 @@ export default function App() {
 
   const logout = async () => {
     try {
+      await flushUiState(); // the layout's last changes belong to this account
       await post("/auth/logout");
     } finally {
       setCsrf(null);
@@ -976,7 +980,7 @@ export default function App() {
   const defaultSession = useMemo(() => sessions.find((s) => s.id === doc?.default_session_id), [sessions, doc?.default_session_id]);
 
   if (authed === null) return <div className="loading-screen">Loading…</div>;
-  if (!authed) return <Login onDone={() => void loadBootstrap()} />;
+  if (!authed) return <Login onDone={() => void loadUiState()} />; // the account's layout, then App afresh
   if (!boot) return <div className="loading-screen">Loading…</div>;
 
   const providerWarn = boot.default_provider_warning;
@@ -1184,7 +1188,7 @@ export default function App() {
           )}
           {sidebarView === "radar" && (
             <div className="sidebar-content">
-              <RadarPanel nav={view === "radar" ? radarNav : null} onNav={(n) => { setRadarNav(n); setView("radar"); }} />
+              <RadarPanel nav={view === "radar" ? radarNav : null} onNav={(n) => { setRadarNav(n); setView("radar"); }} owner={!!hub?.available} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1365,7 +1369,7 @@ export default function App() {
         )}
         {view === "radar" && authed && (
           <section className="center insights-center">
-            <RadarView nav={radarNav} onNav={setRadarNav} sessions={sessions} onRead={async (r) => {
+            <RadarView nav={radarNav} onNav={setRadarNav} sessions={sessions} owner={!!hub?.available} onRead={async (r) => {
               fromRadar.current = true;
               if (r.pr) { openPr(r.pr.repo, r.pr.number); return; }
               if (await openDocument(r.path)) setDocTabs((tabs) => tabs.map((t) => (t.path === r.path ? { ...t, title: r.title } : t)));
@@ -1373,12 +1377,28 @@ export default function App() {
           </section>
         )}
         {view === "machines" && authed && (
-          <section className="center agents-center machines-center">
-            {currentMachine
-              ? <MachineView machine={currentMachine} machines={machinesState.machines} allowed={machinesState.allowed} onChanged={machinesState.reload}
-                  onDeleted={() => { setMachineName("local"); void machinesState.reload(); }}
-                  onOpenTerminal={(t) => { void refreshTerminals(); setActiveTerminal(t.id); updatePrefs({ sidebarView: "terminal", listOpen: true }); setView("terminal"); }} />
-              : <div className="muted pad">Loading…</div>}
+          <section className="center machines-center">
+            {currentMachine ? (
+              <div className="machine-split">
+                <div className="machine-main">
+                  <MachineView machine={currentMachine} machines={machinesState.machines} allowed={machinesState.allowed} onChanged={machinesState.reload}
+                    onDeleted={() => { setMachineName("local"); void machinesState.reload(); }}
+                    onOpenTerminal={(t) => { void refreshTerminals(); setActiveTerminal(t.id); updatePrefs({ sidebarView: "terminal", listOpen: true }); setView("terminal"); }} />
+                </div>
+                {currentMachine.kind !== "bastion" && (
+                  <>
+                    <Splitter dir="x" side="after" pane={machineChatPane} label="agent" testId="machine-chat-splitter" />
+                    {!machineChatPane.folded && (
+                      <div className="local-chat-pane machine-chat-pane" style={{ width: machineChatPane.size }}>
+                        <LocalChat key={currentMachine.name} target={{ path: currentMachine.name, kind: "folder" }} sessions={sessions} workspaces={workspaces}
+                          drive={{ name: currentMachine.name, label: currentMachine.label ?? currentMachine.name, local: currentMachine.source === "server" }}
+                          onSessionsChanged={refreshSessions} onClose={() => machineChatPane.setFolded(true)} />
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : <div className="muted pad">Loading…</div>}
           </section>
         )}
         {addMachine && (
@@ -1443,7 +1463,7 @@ export default function App() {
             mode={prefs.panelMode}
             onModeChange={(m) => updatePrefs({ panelMode: m })}
             onSessionChanged={() => void refreshSessions()}
-            onAskDocument={(q, images) => createThread(wholeDocument(), q, null, null, images)}
+            onAskDocument={(q, images, answerFormat) => createThread(wholeDocument(), q, null, null, images, answerFormat)}
             docFormat={panelDoc.format}
             thread={activeThreadObj}
             threads={threads}

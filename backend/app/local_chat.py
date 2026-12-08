@@ -11,6 +11,9 @@ Development.
 On a machine (`path` is `<machine>:/abs/path`, `cwd` the path there, `machine` its name) the turn runs the machine's
 own agent CLI over ssh in `cwd`, as PR Development on a machine does: the wiki goes there as a read-only snapshot
 (`<work_dir>/wiki/<folder id>`) and the window's skills as read-only copies; its sessions are the machine's.
+
+A machine chat (machine_chat: the agent driving a machine of the Machines view) is the same record with `drive` and
+`mode`; its turns go through turn_context / build_local_prompt here, which hand them over.
 """
 
 from __future__ import annotations
@@ -82,6 +85,10 @@ def wiki_root(ctx: Any, about: dict[str, str]) -> str | None:
 async def turn_context(ctx: Any, about: dict[str, str]) -> tuple[str | None, dict[str, Any]]:
     """(the reference wiki folder as the agent sees it, job context additions) for a turn of a local chat. On a
     machine: the wiki's read-only snapshot there, the window's skills copied there, and the CLI run over ssh."""
+    if about.get("drive"):  # a machine chat (Machines view)
+        from .machine_chat import turn_context as drive_context
+
+        return await drive_context(ctx, about)
     root = wiki_root(ctx, about)
     machine = about.get("machine")
     if not machine:
@@ -210,7 +217,8 @@ async def local_chats(path: str | None = Query(None, max_length=4096), ctx: AppC
     return _list_chats(ctx, want)
 
 
-def _list_chats(ctx: AppContext, want: str | None) -> dict[str, Any]:
+def _list_chats(ctx: AppContext, want: str | None, list_key: str = LIST_KEY, drive: str | None = None) -> dict[str, Any]:
+    """The chats of `list_key` (newest activity first): those about `want` (a path), or of the machine `drive`."""
     import datetime as dt
 
     from .chats import chat_snapshot_path, chat_title
@@ -219,11 +227,11 @@ def _list_chats(ctx: AppContext, want: str | None) -> dict[str, Any]:
     out: list[dict[str, Any]] = []
     snaps = ctx.workspaces.primary.docs.snapshots_dir if ctx.workspaces else (ctx.documents.snapshots_dir if ctx.documents else None)
     with ctx.db.read() as s:
-        for x in kv_get(ctx, LIST_KEY, []) or []:
+        for x in kv_get(ctx, list_key, []) or []:
             if not isinstance(x, dict) or not x.get("path") or not x.get("workspace_id"):
                 continue
             about = local_of(ctx, x["workspace_id"], x["path"])
-            if about is None or (want is not None and about["path"] != want):
+            if about is None or (want is not None and about["path"] != want) or (drive is not None and about.get("drive") != drive):
                 continue
             d = s.query(Document).filter_by(workspace_id=x["workspace_id"], path=x["path"]).one_or_none()
             p = chat_snapshot_path(snaps, x["workspace_id"], x["path"]) if snaps else None
@@ -246,9 +254,14 @@ def _quoted(text: str) -> str:
 
 def build_local_prompt(*, about: dict[str, str], question: str, prior: list[dict[str, str]] | None, extra: str | None = None,
                        brief: str | None = None, links: str | None = None, quote: str | None = None,
-                       main: list[dict[str, str]] | None = None, wiki: str | None = None) -> str:
+                       main: list[dict[str, str]] | None = None, wiki: str | None = None, drive: dict[str, Any] | None = None) -> str:
     """The prompt of a local chat's turn (`quote` + `main`: a side question about a part of an answer; `wiki`: the
-    folder of its reference wiki)."""
+    folder of its reference wiki; `drive`: a machine chat's turn, from turn_context)."""
+    if drive is not None:
+        from .machine_chat import build_prompt
+
+        return build_prompt(drive=drive, question=question, prior=prior, extra=extra, brief=brief, links=links, quote=quote,
+                            main=main, wiki=wiki)
     cwd, path, kind, machine = about["cwd"], about["path"], about["kind"], about.get("machine")
     if machine:  # `<machine>:/abs/path`: the agent runs on that machine and sees the path there
         path = path.split(":", 1)[1]

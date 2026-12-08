@@ -6,9 +6,10 @@ import { LiveJob, MessageView, SessionChip, useJobStream } from "./DiscussionPan
 import ModelPicker from "./ModelPicker";
 import { usePersistentState } from "../persist";
 import { utc8 } from "../time";
-import { COMPOSER_HINT, composerKeyDown } from "./keys";
+import { composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { useConversationFormat } from "../answerFormat";
 
 export const DEV_KINDS: { id: string; label: string; hint: string; pr?: boolean }[] = [
   { id: "implement", label: "Implement", hint: "Plan from the wiki, edit, add tests, build and test" },
@@ -134,6 +135,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
       setErr((e as ApiError).message);
     }
   };
+  const [answerFormat, setAnswerFormat] = useConversationFormat(targetThread);
   const kinds = DEV_KINDS.filter((k) => !k.pr || dev.pr_number);
   const chosen = scopeFiles(scope, files);
 
@@ -147,7 +149,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
       const anchor = !targetThread && fileView && activeFile ? { root: activeFile.root, file: activeFile.path } : undefined;
       const r = await post<{ job_id: string; thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, {
         text: body, kind, thread_id: targetThread?.id, anchor, context: chosen.length ? { files: chosen } : undefined,
-        model_choice: modelChoice ?? undefined, images: pics.urls,
+        model_choice: modelChoice ?? undefined, images: pics.urls, answer_format: targetThread ? undefined : answerFormat,
       });
       setModelChoice(null);
       setText("");
@@ -205,7 +207,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
           <select value={fileSessionId ?? ""} onChange={(e) => void chooseFileSession(e.target.value)} title="The agent session this file's discussions use; switching files switches the session" data-testid="dev-file-session-select">
             <option value="">{fileSessionId ? "Forget (next: a new one)" : "New session on the first question"}</option>
             {fileSessionId && !sessionsById[fileSessionId] && <option value={fileSessionId}>{fileSessionId.slice(0, 8)}</option>}
-            <SessionOptions sessions={sessions.filter((x) => x.origin !== "preview" && x.origin !== "priority" && x.origin !== "commit")} render={(x) => (
+            <SessionOptions sessions={sessions.filter((x) => x.origin !== "preview" && x.origin !== "priority" && x.origin !== "render" && x.origin !== "commit")} render={(x) => (
               <option key={x.id} value={x.id}>{x.provider} · {x.display_name ?? x.short_id ?? x.id.slice(0, 8)}{x.short_id ? ` #${x.short_id}` : ""}</option>
             )} />
             <option value="new">+ New session for this file</option>
@@ -294,7 +296,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} data-testid="dev-input" />
         <div className="row">
           <ModelChoice value={modelChoice} onChange={setModelChoice} session={lastSession ?? null} />
-          <AnswerFormatSwitch />
+          <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
           <span className="spacer" />
           <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || running || busy} onClick={() => void send()} data-testid="dev-send">{running ? "Working…" : "Send"}</button>
         </div>

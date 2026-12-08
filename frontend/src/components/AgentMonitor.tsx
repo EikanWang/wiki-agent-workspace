@@ -1,5 +1,7 @@
 import { FoldStrip, Splitter, usePane } from "./Split";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePersistentState } from "../persist";
+import { uiSet } from "../uiState";
 import { AgentSession, ApiError, MachineInfo, WorkspaceInfo, get, post, put } from "../api";
 import ModelChoice from "./ModelChoice";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
@@ -132,7 +134,7 @@ export function AgentsPanel({ workspaces, watched, onWatched, onAutoChanged }: {
   const [auto, setAuto] = useState<AutoCfg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [showList, setShowList] = useState(() => localStorage.getItem("waw.mon.list") === "1");
-  useEffect(() => { localStorage.setItem("waw.mon.list", showList ? "1" : "0"); }, [showList]);
+  useEffect(() => { uiSet("waw.mon.list", showList ? "1" : "0"); }, [showList]);
   useEffect(() => {
     void get<AutoCfg>("/monitor/auto").then(setAuto).catch((e: ApiError) =>
       setErr(`Folder selection is unavailable (${e.message}). The server may be older than this page: restart it.`));
@@ -357,7 +359,7 @@ export default function AgentMonitor({ watched, onWatched, visible, onAlarms, au
   const [remoteErrs, setRemoteErrs] = useState<RemoteError[]>([]);
   const [stage, setStage] = useState<string | null>(() => localStorage.getItem("waw.mon.stage"));
   const listPane = usePane("mon.list", 220, 140, 900);
-  const [stageFolded, setStageFolded] = useState(false); // the session view folded: the list takes the width
+  const [stageFolded, setStageFolded] = usePersistentState("mon.stageFolded", false); // the session view folded: the list takes the width
   const [notify, setNotify] = useState(() => localStorage.getItem("waw.mon.notify") === "1");
   const alarmed = useRef<Set<string> | null>(null); // null until the first check: what already needs you then makes no sound
   const [sound, setSound] = useState(savedSound);

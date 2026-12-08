@@ -57,7 +57,7 @@ FIELDS: dict[str, str] = {
     "requested_by": "list", "requested_by_meta": "bool", "requested_by_core": "bool", "requested_by_maintainer": "bool",
     "author_maintainer": "bool", "author": "list", "repo": "list", "label": "list",
     "title": "text", "size": "number", "age_days": "number", "idle_days": "number", "ci": "list",
-    "draft": "bool", "review_decision": "list", "my_activity": "list",
+    "draft": "bool", "review_decision": "list", "my_activity": "list", "copilot_blocked": "bool",
 }
 OPS = {"list": ("in", "not_in"), "text": ("contains", "not_contains"), "number": (">=", "<="), "bool": ("is",)}
 CI_VALUES = {"failing": ("FAILURE", "ERROR"), "passing": ("SUCCESS",), "running": ("PENDING", "EXPECTED"), "none": (None,)}
@@ -208,7 +208,7 @@ def _value(p: dict[str, Any], field: str) -> Any:
         return [lb["name"] for lb in p.get("labels") or []]
     if field == "draft":
         return bool(p.get("draft"))
-    if field in ("requested_by_meta", "requested_by_core", "requested_by_maintainer", "author_maintainer"):
+    if field in ("requested_by_meta", "requested_by_core", "requested_by_maintainer", "author_maintainer", "copilot_blocked"):
         return bool(p.get(field))
     return p.get({"review_decision": "review_decision", "my_activity": "my_activity"}.get(field, field))
 

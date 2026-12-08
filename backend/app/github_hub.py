@@ -52,6 +52,7 @@ PR_FIELDS = """
         labels(first: 6) { nodes { name color } }
         reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug name } } } }
         commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+        copilot: reviews(author: "copilot-pull-request-reviewer[bot]") { totalCount }
 """
 
 REVIEW_QUERY = """
@@ -149,6 +150,7 @@ def with_mine(p: dict[str, Any]) -> dict[str, Any]:
         return p
     at, state, _ = hit
     out = {**p, "my_activity": "quiet", "my_last_at": at, "since_mine": []}
+    out.pop("talk_since_mine", None)
     if state:
         out["my_review"] = state
         if state == "APPROVED":
@@ -205,7 +207,8 @@ def normalize(pr: dict[str, Any], owner: str) -> dict[str, Any]:
         "number": pr["number"], "title": pr["title"], "url": pr["url"], "draft": bool(pr.get("isDraft")),
         "author": (pr.get("author") or {}).get("login"), "created_at": pr.get("createdAt"), "updated_at": pr.get("updatedAt"),
         "additions": pr.get("additions", 0), "deletions": pr.get("deletions", 0), "changed_files": pr.get("changedFiles", 0),
-        "review_decision": pr.get("reviewDecision"), "ci": _ci(pr),
+        "review_decision": pr.get("reviewDecision"), "ci": _ci(pr), "head_sha": pr.get("headRefOid"),
+        "copilot_reviews": _copilot_reviews(pr),
         "labels": [{"name": lb["name"], "color": lb.get("color")} for lb in (pr.get("labels") or {}).get("nodes") or []],
         "requested": "you" if requested_user else ("team" if teams else "you"), "teams": teams,
         "state": pr.get("state") or "OPEN", **_requester(pr, owner), **_approval(pr, owner), **_activity(pr, owner),
@@ -251,9 +254,12 @@ def _approval(pr: dict[str, Any], owner: str) -> dict[str, Any]:
 
 def _activity(pr: dict[str, Any], owner: str) -> dict[str, Any]:
     """Where a PR stands for you as a reviewer, for ordering the queue:
-    `todo` — you have not reviewed or commented yet; `news` — you did, and something happened since your latest
-    review / comment (a person's review, review comment or reply, or comment; new commits; your review requested
-    again — bots and GitHub Actions do not count); `quiet` — you did and nothing happened since."""
+    `todo` — you have not reviewed or commented yet; `news` — you did, and since your latest review / comment there
+    are new commits, your review was requested again, or a person (not a bot) addressed you: replied in a review
+    thread you wrote in, @mentioned you or quoted you; `quiet` — you did and nothing of that happened since.
+
+    Whether people's later reviews / comments address you needs their text, which the queue query does not read:
+    such a PR is `news` ("new comments") with `talk_since_mine` set until classify_addressed reads them."""
     me = owner.lower()
     mine = [n for n in (pr.get("mine") or {}).get("nodes") or [] if n and n.get("state") != "PENDING" and n.get("submittedAt")]
     comments = [n for n in (pr.get("comments") or {}).get("nodes") or [] if n]
@@ -283,9 +289,11 @@ def _activity(pr: dict[str, Any], owner: str) -> dict[str, Any]:
         and ((latest_review.get("commit") or {}).get("oid") or pr["headRefOid"]) != pr["headRefOid"])
     re_requested = any((n or {}).get("createdAt", "") > last and ((n or {}).get("requestedReviewer") or {}).get("login", "").lower() == me
                        for n in (pr.get("timelineItems") or {}).get("nodes") or [])
-    since = [x for x, on in (("new reviews or replies", reviews), ("new comments", talk), ("new commits", new_commits),
-                             ("review requested again", re_requested)) if on]
-    return {"my_activity": "news" if since else "quiet", "my_last_at": last, "since_mine": since, "last_activity_at": last_human}
+    since = [x for x, on in (("new commits", new_commits), ("review requested again", re_requested)) if on]
+    out = {"my_activity": "news" if since else "quiet", "my_last_at": last, "since_mine": since, "last_activity_at": last_human}
+    if not since and (reviews or talk):
+        out.update(my_activity="news", since_mine=["new comments"], talk_since_mine=True)
+    return out
 
 
 # "Meta" for prioritising review requests: the Company of the requester's GitHub profile. (An email is matched too
@@ -520,6 +528,262 @@ def classify_mentions(graphql: Callable[[str, dict], dict], owner: str, items: l
     return out
 
 
+# Whether people's reviews / comments after yours address you (a reply in a review thread you wrote in, an @mention,
+# a quote of your text): read only for the PRs where people wrote after you and nothing else (commits, a new review
+# request) already says there is news.
+ADDRESSED_BATCH = 10
+_TALK_AUTHOR = "author { __typename login }"
+ADDRESSED_FIELDS = f"""
+        comments(last: 60) {{ nodes {{ body createdAt {_TALK_AUTHOR} }} }}
+        reviews(last: 40) {{ nodes {{ body submittedAt {_TALK_AUTHOR} }} }}
+        reviewThreads(last: 50) {{ nodes {{ comments(first: 50) {{ nodes {{ body createdAt publishedAt {_TALK_AUTHOR} }} }} }} }}
+"""
+# Bump when addressed() changes: answers kept from older rules are worked out again.
+ADDRESSED_RULES = 1
+QUOTE_MIN = 10  # a shorter quoted text counts only when it is the whole of one of your comments
+
+
+def addressed_query(numbers: list[int]) -> str:
+    body = "\n".join(f"    p{n}: pullRequest(number: {int(n)}) {{{ADDRESSED_FIELDS}    }}" for n in numbers)
+    return ("query AddressedToYou($owner: String!, $name: String!) {\n  rateLimit { remaining resetAt }\n"
+            f"  repository(owner: $owner, name: $name) {{\n{body}\n  }}\n}}\n")
+
+
+def _plain(text: str | None) -> str:
+    """Text compared for quotes: no Markdown emphasis / code marks, whitespace-normalized, lower case."""
+    return " ".join(re.sub(r"[*_`~]", "", text or "").split()).lower()
+
+
+def _quotes(text: str | None, mine: list[str]) -> bool:
+    """Whether the text quotes ("> …" lines) one of your texts (`mine`: _plain of each)."""
+    blocks: list[list[str]] = []
+    prev = False
+    for line in (text or "").splitlines():
+        s = line.lstrip()
+        if s.startswith(">"):
+            if not prev:
+                blocks.append([])
+            blocks[-1].append(_plain(s.lstrip("> ")))
+        prev = s.startswith(">")
+    for b in blocks:
+        for q in [" ".join(x for x in b if x), *b]:  # the whole quote, or one of its lines
+            if q and any(q in m if len(q) >= QUOTE_MIN else q == m for m in mine):
+                return True
+    return False
+
+
+def addressed(node: dict[str, Any], owner: str, since: str) -> list[str]:
+    """What people (not bots, not you) wrote after `since` that is addressed to you: "replies to you" (a comment in a
+    review thread you wrote in), "mentions you" (@you outside quoted lines), "quotes you" (a "> …" quote of your text)."""
+    me = owner.lower()
+
+    def who(t: dict[str, Any]) -> str:
+        return ((t.get("author") or {}).get("login") or "").lower()
+
+    threads = [[c for c in (t.get("comments") or {}).get("nodes") or [] if c] for t in (node.get("reviewThreads") or {}).get("nodes") or [] if t]
+    texts = [(c, c.get("createdAt"), False) for c in (node.get("comments") or {}).get("nodes") or [] if c]
+    texts += [(r, r.get("submittedAt"), False) for r in (node.get("reviews") or {}).get("nodes") or [] if r]
+    for cs in threads:
+        yours = any(who(c) == me for c in cs)
+        texts += [(c, c.get("publishedAt") or c.get("createdAt"), yours) for c in cs]
+    mine = [x for x in (_plain(t.get("body")) for t, _, _ in texts if who(t) == me) if x]
+    reply = mention = quote = False
+    for t, at, in_yours in texts:
+        if not at or at <= since or is_bot(t.get("author")) or who(t) == me:
+            continue
+        reply |= in_yours
+        mention |= _mentions(t.get("body"), owner)
+        quote |= _quotes(t.get("body"), mine)
+    return [x for x, on in (("replies to you", reply), ("mentions you", mention), ("quotes you", quote)) if on]
+
+
+def addressed_key(owner: str) -> str:
+    return f"github:addressed:{owner.lower()}"
+
+
+def classify_addressed(graphql: Callable[[str, dict], dict], owner: str, items: list[dict[str, Any]],
+                       known: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Settle the PRs where people wrote after your latest review / comment (`talk_since_mine`): `news` with what
+    addresses you, or `quiet` when nothing does (`known`: earlier answers, reused while a PR and your latest activity
+    have not changed). Returns the answers to keep. A PR that could not be read stays `news` ("new comments")."""
+    out: dict[str, dict[str, Any]] = {}
+    todo: dict[str, list[dict[str, Any]]] = {}
+    for p in items:
+        if not p.get("talk_since_mine"):
+            continue
+        key = f"{p['repo']}#{p['number']}".lower()
+        hit = known.get(key)
+        if hit and hit.get("updated_at") == p.get("updated_at") and hit.get("since") == p.get("my_last_at") \
+                and hit.get("rules") == ADDRESSED_RULES:
+            out[key] = hit
+        elif key not in out:
+            todo.setdefault(p["repo"], []).append(p)
+    stop = False
+    for repo, prs in todo.items():
+        o, name = repo.split("/")
+        i, size = 0, ADDRESSED_BATCH
+        while i < len(prs) and not stop:
+            part = prs[i:i + size]
+            try:
+                d = graphql(addressed_query([p["number"] for p in part]), {"owner": o, "name": name})
+            except ApiError as exc:
+                if exc.code == "GH_BUSY" and size > 1:
+                    size = max(1, size // 2)
+                    continue
+                log.warning("addressed to you: %s: %s", repo, exc.message)
+                stop = exc.code in ("GH_RATE_LIMITED", "GH_AUTH")
+                i += len(part)
+                continue
+            except Exception:  # noqa: BLE001 — unreadable: stays news
+                log.exception("addressed to you: %s", repo)
+                i += len(part)
+                continue
+            r = (d or {}).get("repository") or {}
+            for p in part:
+                node = r.get(f"p{p['number']}")
+                if node:
+                    out[f"{p['repo']}#{p['number']}".lower()] = {"labels": addressed(node, owner, p["my_last_at"]), "updated_at": p.get("updated_at"),
+                                                                 "since": p.get("my_last_at"), "rules": ADDRESSED_RULES}
+            i += len(part)
+    for p in items:
+        hit = out.get(f"{p['repo']}#{p['number']}".lower()) if p.get("talk_since_mine") else None
+        if hit is not None:
+            p.pop("talk_since_mine", None)
+            p.update(my_activity="news" if hit["labels"] else "quiet", since_mine=list(hit["labels"]))
+    return out
+
+
+# Copilot's code review: its threads whose first comment is a must-fix ("[P0] …", "[P1] …", "… Must fix: …") are for
+# the author to address first. A PR with such a thread unresolved (outdated ones too) waits for its author: it leaves
+# the categories (and the badge) for "Waiting for the author (Copilot)" until they are all resolved. The queue query
+# only counts Copilot's reviews; the threads are read by a follow-up query for the PRs it reviewed.
+COPILOT_LOGINS = {"copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]", "copilot"}
+COPILOT_BATCH = 10
+COPILOT_RULES = 1  # bump when the must-fix rule changes: answers kept from older rules are worked out again
+COPILOT_RECHECK_SECONDS = 1800  # resolving a thread may not change the PR's updatedAt: a blocked PR is read again after this
+COPILOT_FIELDS = """
+        reviewThreads(last: 100) { nodes { isResolved isOutdated path line comments(first: 1) { nodes { author { login } body url } } } }
+"""
+_MUST_FIX = re.compile(r"\A\s*\[P[01]\]|must fix:", re.I)
+
+
+def _copilot_reviews(pr: dict[str, Any]) -> int:
+    n = ((pr.get("copilot") or {}).get("totalCount")) or 0
+    return n or sum(1 for r in (pr.get("others") or {}).get("nodes") or [] if r and is_copilot(r.get("author")))
+
+
+def is_copilot(author: dict[str, Any] | str | None) -> bool:
+    login = author if isinstance(author, str) else (author or {}).get("login")
+    return (login or "").lower() in COPILOT_LOGINS
+
+
+def must_fix(body: str | None) -> bool:
+    return bool(_MUST_FIX.search(body or ""))
+
+
+def copilot_blocking(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The unresolved Copilot threads that must be fixed (threads as fetch_threads gives them): url, first line, place."""
+    out = []
+    for t in threads:
+        first = (t.get("comments") or [None])[0]
+        if t.get("resolved") or not first or not is_copilot(first.get("author")) or not must_fix(first.get("body")):
+            continue
+        line = next((x.strip() for x in (first.get("body") or "").splitlines() if x.strip()), "")
+        out.append({"url": first.get("url"), "text": line[:200], "path": t.get("path"), "line": t.get("line"), "outdated": bool(t.get("outdated"))})
+    return out
+
+
+def copilot_query(numbers: list[int]) -> str:
+    body = "\n".join(f"    p{n}: pullRequest(number: {int(n)}) {{{COPILOT_FIELDS}    }}" for n in numbers)
+    return ("query CopilotThreads($owner: String!, $name: String!) {\n  rateLimit { remaining resetAt }\n"
+            f"  repository(owner: $owner, name: $name) {{\n{body}\n  }}\n}}\n")
+
+
+def _copilot_threads(node: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"resolved": bool(t.get("isResolved")), "outdated": bool(t.get("isOutdated")), "path": t.get("path"), "line": t.get("line"),
+             "comments": [{"author": (c.get("author") or {}).get("login"), "body": c.get("body") or "", "url": c.get("url")}
+                          for c in (t.get("comments") or {}).get("nodes") or [] if c]}
+            for t in (node.get("reviewThreads") or {}).get("nodes") or [] if t]
+
+
+def copilot_key(owner: str) -> str:
+    return f"github:copilot:{owner.lower()}"
+
+
+def _set_copilot(p: dict[str, Any], blocking: list[dict[str, Any]]) -> None:
+    p.update(copilot_blocked=bool(blocking), copilot_blocking=len(blocking), copilot_threads=blocking[:5])
+
+
+def classify_copilot(graphql: Callable[[str, dict], dict], owner: str, items: list[dict[str, Any]],
+                     known: dict[str, dict[str, Any]], now: float | None = None) -> dict[str, dict[str, Any]]:
+    """Which PRs wait for their author to fix Copilot's must-fix comments (`known`: earlier answers, reused while the PR
+    and its number of Copilot reviews are unchanged — a blocked one at most COPILOT_RECHECK_SECONDS). Sets
+    copilot_blocked / copilot_blocking / copilot_threads on every item; returns the answers to keep. A PR that could not
+    be read is not blocked (shown as usual)."""
+    now = time.time() if now is None else now
+    out: dict[str, dict[str, Any]] = {}
+    todo: dict[str, list[dict[str, Any]]] = {}
+    for p in items:
+        _set_copilot(p, [])
+        if not p.get("copilot_reviews"):
+            continue
+        key = f"{p['repo']}#{p['number']}".lower()
+        hit = known.get(key)
+        if hit and hit.get("updated_at") == p.get("updated_at") and hit.get("reviews") == p.get("copilot_reviews") \
+                and hit.get("rules") == COPILOT_RULES and (not hit.get("blocking") or now - float(hit.get("at") or 0) < COPILOT_RECHECK_SECONDS):
+            out[key] = hit
+        elif key not in out:
+            todo.setdefault(p["repo"], []).append(p)
+    stop = False
+    for repo, prs in todo.items():
+        o, name = repo.split("/")
+        i, size = 0, COPILOT_BATCH
+        while i < len(prs) and not stop:
+            part = prs[i:i + size]
+            try:
+                d = graphql(copilot_query([p["number"] for p in part]), {"owner": o, "name": name})
+            except ApiError as exc:
+                if exc.code == "GH_BUSY" and size > 1:
+                    size = max(1, size // 2)
+                    continue
+                log.warning("Copilot threads: %s: %s", repo, exc.message)
+                stop = exc.code in ("GH_RATE_LIMITED", "GH_AUTH")
+                i += len(part)
+                continue
+            except Exception:  # noqa: BLE001 — unreadable: not blocked
+                log.exception("Copilot threads: %s", repo)
+                i += len(part)
+                continue
+            r = (d or {}).get("repository") or {}
+            for p in part:
+                node = r.get(f"p{p['number']}")
+                if node:
+                    out[f"{p['repo']}#{p['number']}".lower()] = {
+                        "blocking": copilot_blocking(_copilot_threads(node)), "updated_at": p.get("updated_at"),
+                        "reviews": p.get("copilot_reviews"), "rules": COPILOT_RULES, "at": now}
+            i += len(part)
+    for p in items:
+        hit = out.get(f"{p['repo']}#{p['number']}".lower()) if p.get("copilot_reviews") else None
+        if hit:
+            _set_copilot(p, hit["blocking"])
+    return out
+
+
+def note_copilot(ctx: AppContext, owner: str, repo: str, number: int, blocking: list[dict[str, Any]]) -> None:
+    """The PR tab read the PR's threads: the review list follows at once (a thread resolved since the last refresh)."""
+    key = f"{repo}#{number}".lower()
+    known = kv_get(ctx, copilot_key(owner), {}) or {}
+    hit = known.get(key)
+    if hit is None or [b.get("url") for b in hit.get("blocking") or []] == [b.get("url") for b in blocking]:
+        return
+    known[key] = {**hit, "blocking": blocking, "at": time.time()}
+    kv_put(ctx, copilot_key(owner), known)
+    cached = _cache.get(owner)
+    for p in ((cached[1].get("items") or []) + (cached[1].get("watched") or []) + (cached[1].get("bot_cc") or [])) if cached else []:
+        if f"{p['repo']}#{p['number']}".lower() == key:
+            _set_copilot(p, blocking)
+
+
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _tasks: dict[str, asyncio.Task] = {}
 _errors: dict[str, dict[str, Any]] = {}
@@ -603,6 +867,8 @@ def fetch_owned(graphql: Callable[[str, dict], dict], owner: str, found: dict[st
 
 
 _mention_memo: dict[str, dict[str, dict[str, Any]]] = {}  # who mentioned you, without an app context (tests)
+_addressed_memo: dict[str, dict[str, dict[str, Any]]] = {}  # what addresses you, without an app context (tests)
+_copilot_memo: dict[str, dict[str, dict[str, Any]]] = {}  # Copilot-blocked PRs, without an app context (tests)
 _watched: dict[str, list[str]] = {}  # owner -> watched repositories (latest prefs, read by a running refresh)
 _ctxs: dict[str, AppContext] = {}  # owner -> the app context (for the code-owned PRs, kept in the kv table)
 
@@ -671,6 +937,19 @@ async def _fetch(graphql: Callable[[str, dict], dict], owner: str) -> dict[str, 
     if watched:
         skip = {f"{p['repo']}#{p['number']}".lower() for p in data["items"]}
         data["watched"], data["watch_problems"] = await asyncio.to_thread(fetch_watched, graphql, owner, watched, skip)
+    every = data["items"] + data["bot_cc"] + (data.get("watched") or [])
+    talked = (kv_get(ctx, addressed_key(owner), {}) or {}) if ctx is not None else _addressed_memo.get(owner, {})
+    talked = await asyncio.to_thread(classify_addressed, graphql, owner, every, talked)
+    if ctx is not None:
+        kv_put(ctx, addressed_key(owner), talked)
+    else:
+        _addressed_memo[owner] = talked
+    blocked = (kv_get(ctx, copilot_key(owner), {}) or {}) if ctx is not None else _copilot_memo.get(owner, {})
+    blocked = await asyncio.to_thread(classify_copilot, graphql, owner, every, blocked)
+    if ctx is not None:
+        kv_put(ctx, copilot_key(owner), blocked)
+    else:
+        _copilot_memo[owner] = blocked
     data["fetched_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     data["owner"] = owner
     _cache[owner] = (time.time(), data)
@@ -682,6 +961,13 @@ async def _fetch(graphql: Callable[[str, dict], dict], owner: str) -> dict[str, 
             log.warning("review queue for %s: could not save the list", owner, exc_info=True)
     _errors.pop(owner, None)
     log.info("review queue for %s: %d PRs (%d hidden)", owner, len(data["items"]), data.get("hidden", 0))
+    if ctx is not None:
+        from . import auto_review
+
+        try:
+            auto_review.run_pass(ctx, owner, data)  # new / changed PRs get the agent's review by themselves
+        except Exception:  # noqa: BLE001 (the list is what counts)
+            log.exception("automatic agent reviews for %s", owner)
     return data
 
 
@@ -764,9 +1050,12 @@ async def review_queue(refresh: bool = Query(False), auth: tuple[AppContext, str
     owned = owned_repos(ctx, owner, hit[1], prefs)
     # PRs touching your files: checked in the background; when that finds new ones the list refreshes by itself
     codeowned.scan_soon(ctx, graphql, owner, owned, lambda: _start_refresh(graphql, owner, None, ctx))
+    from . import auto_review
+
     return {**data, "cached": True, "age_seconds": round(age), "refreshing": running, "refresh_error": _errors.get(owner),
             "prefs": prefs, "rate": RATE.status(), "rate_state": RATE.state()["state"], "priority_agent": rp.status(),
-            "maintainers": maintainers.status(ctx), "codeowned": codeowned.status(ctx, owned), "batch_review": batch_status()}
+            "maintainers": maintainers.status(ctx), "codeowned": codeowned.status(ctx, owned), "batch_review": batch_status(),
+            "auto_review": auto_review.status(ctx, owner)}
 
 
 def batch_status() -> dict[str, Any]:
@@ -801,6 +1090,8 @@ def reset_cache() -> None:
     _user_cache.clear()
     _mention_cache.clear()
     _mention_memo.clear()
+    _addressed_memo.clear()
+    _copilot_memo.clear()
     _participants.clear()
 
 
@@ -1343,6 +1634,9 @@ async def pr_comments(owner: str, repo: str, number: int, cached: bool = Query(F
         threads, conv = await asyncio.gather(asyncio.to_thread(fetch_threads, graphql, owner, repo, number),
                                              asyncio.to_thread(fetch_conversation, graphql, owner, repo, number))
         await asyncio.to_thread(gc.put, ctx, key, "comments", {"threads": threads, "conv": conv})
+    copilot = copilot_blocking(threads)
+    if disk is None:
+        note_copilot(ctx, auth[1], f"{owner}/{repo}", number, copilot)  # fresh from GitHub: the review list follows
     from .review_learning import record_reviewer_comments, safely
 
     await asyncio.to_thread(safely, record_reviewer_comments, ctx, owner, repo, number, threads, auth[1], default=0)  # points the agent missed
@@ -1357,6 +1651,7 @@ async def pr_comments(owner: str, repo: str, number: int, cached: bool = Query(F
     (snap / f"{number}.discussion.md").write_text(discussion_markdown(threads, conv), encoding="utf-8")
     return {"threads": threads, "conversation": conv["items"], "older_hidden": conv["older_hidden"], "drafts": dd,
             "pending_on_github": conv["pending_comments"] if conv["pending_review_id"] else None, "agent_reviews": agent_reviews,
+            "copilot": {"blocking": len(copilot), "threads": copilot},
             "cache": {"source": "cache" if disk is not None else "github", "token": gc.token(ctx, key)}}
 
 
@@ -1719,9 +2014,12 @@ DEFAULT_PREFS: dict[str, Any] = {"hidden_repos": [], "watched_repos": [], "prior
 
 
 def load_prefs(ctx: AppContext) -> dict[str, Any]:
+    from .auto_review import settings
     from .review_priority import normalize
 
-    return normalize({**DEFAULT_PREFS, **kv_get(ctx, "github_hub_prefs", {})})
+    prefs = normalize({**DEFAULT_PREFS, **kv_get(ctx, "github_hub_prefs", {})})
+    prefs["auto_review"] = settings(prefs.get("auto_review"))
+    return prefs
 
 
 def pr_key(p: dict[str, Any]) -> str:
@@ -1838,6 +2136,8 @@ class PrefsIn(BaseModel):
     hide_pr: dict[str, Any] | None = None
     unhide_pr: str | None = None  # "owner/repo#n": shown again
     reset_priority: bool = False  # levels, rules, agent and categories back to the defaults
+    # automatic agent reviews (auto_review.py), any of: {"enabled", "drafts", "copilot_blocked": bool, "per_hour": int}
+    auto_review: dict[str, Any] | None = None
 
 
 @router.put("/github/prefs")
@@ -1867,6 +2167,10 @@ async def put_prefs(body: PrefsIn, auth: tuple[AppContext, str] = Depends(requir
         prefs["show_approved"] = body.show_approved
     if body.codeowned is not None:
         prefs["codeowned"] = body.codeowned
+    if body.auto_review is not None:
+        from . import auto_review
+
+        prefs["auto_review"] = auto_review.clean(body.auto_review, prefs.get("auto_review"))
     from . import review_priority as rp
 
     if body.reset_priority:
@@ -1970,6 +2274,10 @@ async def put_prefs(body: PrefsIn, auth: tuple[AppContext, str] = Depends(requir
     kv_put(ctx, "github_hub_prefs", prefs)
     if body.watched_repos is not None or body.codeowned is not None:  # fetched with the queue: refresh it in the background
         _start_refresh(_hooks(ctx)[0], owner, prefs["watched_repos"], ctx)
+    elif body.auto_review is not None and owner in _cache:  # turned on / widened: the list as it is now, at once
+        from . import auto_review
+
+        auto_review.run_pass(ctx, owner, _cache[owner][1])
     return prefs
 
 
@@ -2930,6 +3238,11 @@ async def search_prs(q: str = Query(..., min_length=1, max_length=300), state: s
     items = [normalize(n, owner) for n in s.get("nodes") or [] if n and n.get("number")]
     if m:
         items = [x for x in items if x["number"] == int(m.group(3))] or items
+    if any(x.get("talk_since_mine") for x in items):
+        known = kv_get(ctx, addressed_key(owner), {}) or {}
+        answers = await asyncio.to_thread(classify_addressed, _hooks(ctx)[0], owner, items, known)
+        if any(known.get(k) != v for k, v in answers.items()):
+            kv_put(ctx, addressed_key(owner), dict(list({**known, **answers}.items())[-2000:]))  # the next queue refresh trims it
     prefs = load_prefs(ctx)
     if state == "open":  # the search index lags behind merges: never show a merged / closed PR here
         items = [x for x in items if x["state"] == "OPEN"]

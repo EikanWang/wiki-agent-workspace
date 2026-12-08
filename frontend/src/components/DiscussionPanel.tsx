@@ -2,12 +2,12 @@ import { SessionOptions } from "./SessionOptions";
 import SkillsChip from "./SkillsChip";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
-import { AgentSession, ApiError, JobEvent, Message, Thread, get, subscribeJob, getWorkspace } from "../api";
+import { AgentSession, AnswerFormat, AnswerForms, ApiError, JobEvent, Message, Thread, get, post, subscribeJob, getWorkspace } from "../api";
 import DiffView from "./DiffView";
-import MarkdownView from "./MarkdownView";
 import { AgentAnswer, AnswerFormatSwitch, proseOf } from "./HtmlAnswer";
 import { RefsMenu } from "./Refs";
 import { usePersistentState } from "../persist";
+import { useConversationFormat } from "../answerFormat";
 
 /** An agent review's machine-readable comment list (```waw-review JSON) is for the app: its comments go to the
  * diff as suggestions. The server replaces it by a note once imported; until then it is hidden here too. */
@@ -157,7 +157,8 @@ export default function DiscussionPanel({
   /** Called after a session's model/variant was changed so the caller can refresh its session list. */
   onSessionChanged?: (s: AgentSession) => void;
   /** Ask a question about the open document as a whole (no passage). */
-  onAskDocument?: (question: string, images?: string[]) => Promise<void>;
+  /** `answerFormat`: the form chosen for the new conversation's answers */
+  onAskDocument?: (question: string, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
   docFormat?: string;
   /** a chat's side questions (each about a part of one of its answers) instead of a document's discussions */
   side?: boolean;
@@ -386,13 +387,13 @@ export default function DiscussionPanel({
           <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)} data-testid="reply-session">
             <option value="__last__">Last session of this thread{lastSess ? ` · ${lastSess.provider} ${lastSess.short_id ?? lastSess.status}` : ""}</option>
             <option value="new">New session</option>
-            <SessionOptions sessions={sessions.filter((s) => s.id !== thread.last_session_id && s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
+            <SessionOptions sessions={sessions.filter((s) => s.id !== thread.last_session_id && s.origin !== "preview" && s.origin !== "priority" && s.origin !== "render")} render={(s) => (
               <option key={s.id} value={s.id}>
                 {s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)} {s.status !== "ready" ? `(${s.status})` : ""}
               </option>
             )} />
           </select>
-          <AnswerFormatSwitch />
+          <AnswerFormatSwitch thread={thread} />
           <button className="btn primary" onClick={() => void send()} disabled={busy || (!text.trim() && !pics.pictures.length)} data-testid="reply-send">Send</button>
         </div>
         {error && <div className="error-text" role="alert">{error}</div>}
@@ -435,6 +436,56 @@ function AnchorBadge({ state }: { state: string }) {
   return <span className={`chip anchor ${state}`} data-testid="anchor-state">{label}</span>;
 }
 
+const REWRITING = new Set(["queued", "running", "waiting_for_session", "waiting_provider_permission"]);
+const FORM_NAME: Record<AnswerFormat, string> = { markdown: "Markdown", html: "HTML" };
+
+/** Which form of a completed answer is shown (as written, or its rewrite in the other form) and switching it: the
+ * first switch to the other form has the agent rewrite the answer (renderings.py); the rewrite is kept. */
+function useAnswerForms(m: Message, enabled: boolean) {
+  const fromMessage = (): AnswerForms | null => (m.form ? { message_id: m.id, form: m.form, shown: m.shown ?? m.form, renderings: m.renderings ?? [] } : null);
+  const [st, setSt] = useState<AnswerForms | null>(fromMessage);
+  const sig = JSON.stringify([m.form, m.shown, m.renderings]);
+  useEffect(() => {
+    const next = fromMessage();
+    if (next) setSt(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const url = `/threads/${m.thread_id}/messages/${m.id}/form`;
+  const rendering = st && st.shown !== st.form ? st.renderings.find((r) => r.format === st.shown) ?? null : null;
+  const rewriting = !!(enabled && rendering && rendering.job_id && REWRITING.has(rendering.status));
+  const live = useJobStream(rewriting ? rendering!.job_id : null, () => {
+    void get<AnswerForms>(url).then(setSt, (e) => setError((e as ApiError).message));
+  });
+  const choose = async (f: AnswerFormat) => {
+    if (!st || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setSt(await post<AnswerForms>(url, { format: f }));
+    } catch (e) {
+      setError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { st: enabled ? st : null, rendering: enabled ? rendering : null, rewriting, live, choose, busy, error };
+}
+
+function AnswerFormToggle({ shown, form, busy, onChoose }: { shown: AnswerFormat; form: AnswerFormat; busy: boolean; onChoose: (f: AnswerFormat) => void }) {
+  const tip = (f: AnswerFormat) => f === form ? `Show this answer as written (${FORM_NAME[f]})`
+    : `Show this answer as ${f === "html" ? "an HTML page" : "Markdown text"}: the agent rewrites it the first time, then it is kept (the conversation's form does not change)`;
+  return (
+    <span className="mode-switch answer-form" role="group" aria-label="Form of this answer" data-testid="answer-form" data-shown={shown} data-form={form}>
+      {(["markdown", "html"] as const).map((f) => (
+        <button key={f} type="button" className={shown === f ? "active" : ""} aria-pressed={shown === f} disabled={busy} onClick={() => shown !== f && onChoose(f)}
+          title={tip(f)} data-testid={`answer-form-${f}`}>{f === "html" ? "HTML" : "MD"}</button>
+      ))}
+    </span>
+  );
+}
+
 export function MessageView({ m, session, live, onRetry, onCancel, onPermission, sessions }: { m: Message; session: AgentSession | undefined; live: LiveJob | null; onRetry: (sid: string | null) => Promise<void>; onCancel: (jobId: string) => Promise<void>; onPermission: (jobId: string, requestId: string, decision: string) => Promise<void>; sessions: AgentSession[] }) {
   const [retrySession, setRetrySession] = useState<string>("__same__");
   const status = live ? live.status : m.status;
@@ -444,6 +495,8 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
   const content = hideReviewBlock(stripAnsi(streamed ? live!.text : m.content));
   const isAgent = m.role === "agent";
   const failed = status === "failed" || status === "cancelled" || status === "interrupted";
+  const forms = useAnswerForms(m, isAgent && m.status === "completed" && !streamed && !!m.thread_id);
+  const r = forms.rendering;
   return (
     <div className={`msg ${m.role} ${status}`} data-testid={`message-${m.role}`} data-status={status} data-message-id={m.id}>
       <div className="msg-head">
@@ -451,9 +504,26 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
         <span className="muted small msg-time" title={m.role === "user" ? "Asked" : "Answer started"} data-testid="msg-time">{utc8(m.created_at)}</span>
         {session && <span className="muted small">{session.provider} #{session.short_id ?? statusLabel(session.status)}</span>}
         {isAgent && status !== "completed" && <span className={`chip status ${status}`}>{jobStatusLabel(status)}</span>}
+        {forms.st && content && <><span className="spacer" /><AnswerFormToggle shown={forms.st.shown} form={forms.st.form} busy={forms.busy} onChoose={(f) => void forms.choose(f)} /></>}
       </div>
-      {content && (isAgent ? <AgentAnswer text={content} threadId={m.thread_id} messageId={m.id} ready={m.status === "completed" && !streamed} className="msg-body" />
-        : <UserText text={content} />)}
+      {forms.error && <div className="error-text small" role="alert">{forms.error}</div>}
+      {r && r.status === "completed" ? <AgentAnswer text={r.content} threadId={m.thread_id} messageId={m.id} ready rendering={r.format} className="msg-body" />
+        : r && forms.rewriting ? (
+          <div className="answer-rewriting" data-testid="answer-rewriting">
+            <div className="row muted small"><span className="spinner small-spinner" aria-hidden="true" /> Rewriting the answer as {FORM_NAME[r.format]}…</div>
+            {forms.live?.text && <AgentAnswer text={forms.live.text} messageId={m.id} ready={false} className="msg-body" />}
+          </div>
+        ) : r ? (
+          <div className="fail-box" data-testid="answer-rewrite-failed">
+            <div className="error-text">Could not rewrite the answer as {FORM_NAME[r.format]}{r.error_message ? `: ${stripAnsi(r.error_message)}` : r.status !== "failed" ? ` (${jobStatusLabel(r.status)})` : ""}</div>
+            <div className="row">
+              <button className="btn small primary" disabled={forms.busy} onClick={() => void forms.choose(r.format)} data-testid="answer-rewrite-retry">Retry</button>
+              <button className="btn small" disabled={forms.busy} onClick={() => void forms.choose(forms.st!.form)}>Show it as written</button>
+            </div>
+          </div>
+        )
+        : content && (isAgent ? <AgentAnswer text={content} threadId={m.thread_id} messageId={m.id} ready={m.status === "completed" && !streamed} className="msg-body" />
+          : <UserText text={content} />)}
       <MessageImages threadId={m.thread_id} names={m.images} />
       {isAgent && content && status === "completed" && <RefsMenu text={proseOf(content)} />}
       {isAgent && live && live.activity.length > 0 && status !== "completed" && (
@@ -496,7 +566,7 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
             <select className="retry-select" value={retrySession} onChange={(e) => setRetrySession(e.target.value)}>
               <option value="__same__">Retry with the same session</option>
               <option value="new">Retry with a new session</option>
-              <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
+              <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority" && s.origin !== "render")} render={(s) => (
                 <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)}</option>
               )} />
             </select>
@@ -665,11 +735,11 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
           <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)} data-testid="flat-reply-session">
             <option value="__last__">This discussion's last session{targetSess ? ` · ${targetSess.provider} ${targetSess.short_id ?? targetSess.status}` : ""}</option>
             <option value="new">New session</option>
-            <SessionOptions sessions={sessions.filter((s) => s.id !== target?.last_session_id && s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
+            <SessionOptions sessions={sessions.filter((s) => s.id !== target?.last_session_id && s.origin !== "preview" && s.origin !== "priority" && s.origin !== "render")} render={(s) => (
               <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)} {s.status !== "ready" ? `(${s.status})` : ""}</option>
             )} />
           </select>
-          <AnswerFormatSwitch />
+          <AnswerFormatSwitch thread={target} />
           <button className="btn primary" onClick={() => void send()} disabled={busy || (!text.trim() && !pics.pictures.length) || !target} data-testid="flat-reply-send">Send</button>
         </div>
         {error && <div className="error-text" role="alert">{error}</div>}
@@ -700,8 +770,9 @@ function quoteLabel(t: { anchor_state: string; anchor: { quote: string }; target
 }
 
 /** "Ask about this document": a question box at the top of the panel, always about the whole open document. */
-function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask" }: { onAsk: (q: string, images?: string[]) => Promise<void>; format?: string; focusKey?: number; draftKey?: string }) {
+function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask" }: { onAsk: (q: string, images?: string[], answerFormat?: AnswerFormat) => Promise<void>; format?: string; focusKey?: number; draftKey?: string }) {
   const [q, setQ] = usePersistentState(draftKey, "");
+  const [answerFormat, setAnswerFormat] = useConversationFormat(null);
   const pics = usePictures();
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -716,7 +787,7 @@ function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask" }: { onAsk:
     setBusy(true);
     setError(null);
     try {
-      await onAsk(question, pics.urls);
+      await onAsk(question, pics.urls, answerFormat);
       setQ("");
       pics.clear();
     } catch (e) {
@@ -742,7 +813,7 @@ function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask" }: { onAsk:
       />
       <div className="ask-document-row">
         <span className="muted small">{format === "image" ? "The image is attached for the agent." : "The agent reads the whole file."} Select text to ask about a passage.</span>
-        <AnswerFormatSwitch />
+        <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
         <button className="btn small primary" onClick={() => void send()} disabled={busy || (!q.trim() && !pics.pictures.length)} data-testid="ask-document-send">{busy ? "Sending…" : "Ask"}</button>
       </div>
       {error && <div className="error-text small" role="alert">{error}</div>}
