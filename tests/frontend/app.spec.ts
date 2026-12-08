@@ -2090,6 +2090,12 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   await page.getByTestId("activity-reviews").click();
   const panel = page.getByTestId("reviews-panel");
   await expect(panel).toBeVisible();
+  // the list's resize bar sits right of the list and its scrollbar (as in PR Development), not over them
+  expect(await page.evaluate(() => {
+    const bar = document.querySelector(".sidebar > .resizer.right")!.getBoundingClientRect();
+    const list = document.querySelector<HTMLElement>('[data-testid="reviews-panel"]')!.closest(".sidebar-content")!.getBoundingClientRect();
+    return Math.round(list.right) <= Math.round(bar.left);
+  })).toBe(true);
   await expect(page.getByTestId("reviews-note")).toContainText("SAML");
   // inside each repository: not reviewed yet (top), new activity since your comments (high), nothing new (medium)
   const sectionsOf = (repo: string) => page.locator(`[data-testid="review-group"][data-repo="${repo}"] [data-testid="review-section"]`)
