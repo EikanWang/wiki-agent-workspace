@@ -61,7 +61,8 @@ export default function AccountMenu({ identity, onSignOut, onNotify }: { identit
         <UserIcon /> {who || "Account"} <span aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="ws-menu account-menu" role="menu" data-testid="account-menu-list">
+        <div className="ws-menu account-menu" role="menu" data-testid="account-menu-list"
+          style={(box.current?.getBoundingClientRect().right ?? 1e9) < 320 ? { left: 0, right: "auto" } : undefined /* (the bar wrapped: the button is at the left) */}>
           <div className="account-who muted small">{provider ? `Signed in with ${provider} as ${who}` : "Signed in with the access token"}</div>
           <div className="ws-menu-sep" />
           {info && !info.enabled && (
