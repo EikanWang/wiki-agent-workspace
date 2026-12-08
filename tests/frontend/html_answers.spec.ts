@@ -1,4 +1,5 @@
-/** HTML answers: the MD | HTML switch of the composers, and a page of an answer shown in its sandboxed frame. */
+/** HTML answers: the MD | HTML switch of the composers (the form of each conversation), the account's default, a page of
+ * an answer shown in its sandboxed frame, and the per-answer toggle that shows an answer in the other form. */
 import { expect, test, Page } from "@playwright/test";
 
 const TOKEN = "test-access-token-0123456789abcdef";
@@ -45,7 +46,7 @@ async function openGuide(page: Page) {
   await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
 }
 
-test("HTML mode: the switch is remembered and sent; the page of an answer runs in a frame that is not the app", async ({ page }) => {
+test("HTML mode: the switch is sent with a new conversation; the page of an answer runs in a frame that is not the app", async ({ page }) => {
   await login(page);
   await openGuide(page);
   // the box to ask about the document (Individual mode, no discussion open)
@@ -55,10 +56,11 @@ test("HTML mode: the switch is remembered and sent; the page of an answer runs i
   const sw = page.getByTestId("ask-document").getByTestId("answer-format");
   await expect(sw).toHaveAttribute("data-format", "markdown");
 
-  // Markdown mode: the request carries no format
+  // Markdown (the account's default): the new conversation's form goes with its first message
   let sent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
   await page.getByTestId("ask-document-input").fill("A plain question");
   await page.getByTestId("ask-document-send").click();
+  expect((await sent).postDataJSON().answer_format).toBe("markdown");
   expect((await sent).headers()["x-answer-format"]).toBeUndefined();
   await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
   await expect(page.getByTestId("html-answer")).toHaveCount(0);
@@ -70,7 +72,7 @@ test("HTML mode: the switch is remembered and sent; the page of an answer runs i
   sent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
   await page.getByTestId("ask-document-input").fill(QUESTION);
   await page.getByTestId("ask-document-send").click();
-  expect((await sent).headers()["x-answer-format"]).toBe("html");
+  expect((await sent).postDataJSON().answer_format).toBe("html");
   const last = page.getByTestId("message-agent").last();
   await expect(last).toHaveAttribute("data-status", "completed", { timeout: 30000 });
   // (this answer, also once more answers follow it)
@@ -195,11 +197,149 @@ test("HTML mode: the switch is remembered and sent; the page of an answer runs i
   await full.getByTestId("html-answer-full-close").click();
   await expect(full).toHaveCount(0);
 
-  // the mode is one setting, remembered: the reply composer shows it, also after a reload
+  // the conversation keeps its form: its reply composer shows it
   await expect(page.getByTestId("reply-send").locator("xpath=..").getByTestId("answer-format")).toHaveAttribute("data-format", "html");
+});
+
+/** The composer of the discussion that is open (the reply box). */
+const replySwitch = (page: Page) => page.getByTestId("reply-send").locator("xpath=..").getByTestId("answer-format");
+
+/** The box to ask about the document (no discussion open; the one open before is reopened once the panel loads). */
+async function showAskBox(page: Page) {
+  const back = page.getByTestId("thread-back");
+  await expect(async () => {
+    if (await back.isVisible()) await back.click();
+    await expect(page.getByTestId("ask-document-input")).toBeVisible({ timeout: 1000 });
+    await page.waitForTimeout(300);
+    await expect(back).toHaveCount(0);
+  }).toPass({ timeout: 15000 });
+}
+
+async function askDocument(page: Page, question: string) {
+  await showAskBox(page);
+  await page.getByTestId("ask-document-input").fill(question);
+  await page.getByTestId("ask-document-send").click();
+  await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+}
+
+async function openDiscussion(page: Page, question: string) {
+  if ((await page.getByTestId("thread-back").count()) > 0) await page.getByTestId("thread-back").click();
+  await page.getByTestId("thread-item").filter({ hasText: question }).first().click();
+  await expect(page.getByTestId("reply-send")).toBeVisible();
+}
+
+test("HTML mode: each conversation keeps its form; new conversations start with the account's default", async ({ page }) => {
+  await login(page);
+  await openGuide(page);
+  if ((await page.getByTestId("mode-individual").getAttribute("aria-selected")) !== "true") await page.getByTestId("mode-individual").click();
+  await showAskBox(page);
+  const ask = page.getByTestId("ask-document").getByTestId("answer-format");
+  await expect(ask).toHaveAttribute("data-format", "markdown");
+
+  // conversation A in HTML, conversation B in Markdown (a new conversation starts with the default, not the last choice)
+  await page.getByTestId("ask-document").getByTestId("answer-format-html").click();
+  await askDocument(page, "Conversation A");
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "html");
+  await page.getByTestId("thread-back").click();
+  await expect(ask).toHaveAttribute("data-format", "markdown");
+  await askDocument(page, "Conversation B");
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "markdown");
+  // B switched to HTML and back by its composer: said to the server at once, A is untouched
+  let put = page.waitForRequest((r) => r.method() === "PUT" && /\/threads\/[^/]+\/answer-format$/.test(r.url()));
+  await replySwitch(page).getByTestId("answer-format-html").click();
+  expect((await put).postDataJSON()).toEqual({ format: "html" });
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "html");
+  put = page.waitForRequest((r) => r.method() === "PUT" && /\/threads\/[^/]+\/answer-format$/.test(r.url()));
+  await replySwitch(page).getByTestId("answer-format-markdown").click();
+  await put;
+  // a reply follows the conversation's form (no form in the request: the server knows it)
+  const reply = page.waitForRequest((r) => r.method() === "POST" && /\/threads\/[^/]+\/messages$/.test(r.url()));
+  await page.getByTestId("reply-input").fill("More on B");
+  await page.getByTestId("reply-send").click();
+  expect((await reply).postDataJSON().answer_format).toBeUndefined();
+  await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+
+  // both remembered across a reload
+  await page.reload();
+  await expect(page.getByTestId("thread-back")).toBeVisible({ timeout: 15000 }); // (the discussion open before)
+  await openDiscussion(page, "Conversation A");
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "html");
+  await openDiscussion(page, "Conversation B");
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "markdown");
+
+  // the account's default (account menu): new conversations start with it; those that exist keep theirs
+  await page.getByTestId("account-menu").click();
+  await expect(page.getByTestId("account-answer-format")).toHaveAttribute("data-format", "markdown");
+  await page.getByTestId("account-answer-format-html").click();
+  await expect(page.getByTestId("account-answer-format")).toHaveAttribute("data-format", "html");
+  await page.getByTestId("account-menu").click();
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "markdown");
+  await page.getByTestId("thread-back").click();
+  await expect(ask).toHaveAttribute("data-format", "html");
+  const sent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
+  await askDocument(page, "Conversation C");
+  expect((await sent).postDataJSON().answer_format).toBe("html");
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "html");
   await page.reload();
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
-  await expect(page.getByTestId("answer-format").first()).toHaveAttribute("data-format", "html");
-  await page.getByTestId("answer-format-markdown").first().click();
-  await expect(page.getByTestId("answer-format").first()).toHaveAttribute("data-format", "markdown");
+  await page.getByTestId("account-menu").click();
+  await expect(page.getByTestId("account-answer-format")).toHaveAttribute("data-format", "html");
+  // (back to the default default for the other tests)
+  await page.getByTestId("account-answer-format-markdown").click();
+  await expect(page.getByTestId("account-answer-format")).toHaveAttribute("data-format", "markdown");
+  await page.getByTestId("account-menu").click();
+});
+
+test("HTML answers: an answer shown in the other form is rewritten once, kept, and does not change the conversation", async ({ page }) => {
+  await login(page);
+  await openGuide(page);
+  if ((await page.getByTestId("mode-individual").getAttribute("aria-selected")) !== "true") await page.getByTestId("mode-individual").click();
+  // (the fake agent rewrites an answer with [[sleep:N]] in N seconds)
+  await askDocument(page, "Explain the guide [[sleep:2]]");
+  const last = page.getByTestId("message-agent").last();
+  const answer = page.locator(`[data-message-id="${await last.getAttribute("data-message-id")}"]`);
+  const toggle = answer.getByTestId("answer-form");
+  await expect(toggle).toHaveAttribute("data-shown", "markdown");
+  await expect(toggle).toHaveAttribute("data-form", "markdown");
+  await expect(answer.getByTestId("html-answer")).toHaveCount(0);
+  const original = (await answer.locator(".msg-body").first().innerText()).trim();
+  expect(original).toContain("echo: Explain the guide");
+
+  // as HTML: the agent rewrites it (progress shown), then the page is shown in its frame
+  await toggle.getByTestId("answer-form-html").click();
+  await expect(toggle).toHaveAttribute("data-shown", "html");
+  await expect(answer.getByTestId("answer-rewriting")).toBeVisible();
+  await expect(answer.getByTestId("answer-rewriting")).toContainText("Rewriting the answer as HTML");
+  const card = answer.getByTestId("html-answer");
+  await expect(card).toBeVisible({ timeout: 30000 });
+  await expect(answer.getByTestId("answer-rewriting")).toHaveCount(0);
+  await expect(card.locator(".html-answer-title")).toHaveText("Rewritten answer");
+  expect(await card.getByTestId("html-answer-frame").getAttribute("src")).toMatch(/\/pages\/0\?format=html$/);
+  await expect(card.frameLocator('[data-testid="html-answer-frame"]').locator("#answer")).toContainText("echo: Explain the guide");
+  // nothing added to the discussion, and its form is still Markdown
+  await expect(page.getByTestId("message-agent")).toHaveCount(1);
+  await expect(replySwitch(page)).toHaveAttribute("data-format", "markdown");
+
+  // back and forth: no new request to the agent
+  const asks: string[] = [];
+  page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/form")) asks.push(r.url()); });
+  await toggle.getByTestId("answer-form-markdown").click();
+  await expect(toggle).toHaveAttribute("data-shown", "markdown");
+  await expect(answer.getByTestId("html-answer")).toHaveCount(0);
+  await expect(answer.locator(".msg-body").first()).toHaveText(original);
+  await toggle.getByTestId("answer-form-html").click();
+  await expect(card).toBeVisible();
+  await expect(answer.getByTestId("answer-rewriting")).toHaveCount(0);
+  expect(asks).toHaveLength(2);
+  const forms = await (await page.request.get(asks[0].replace(/^.*\/api\/v1/, "/api/v1"))).json();
+  expect(forms.renderings).toHaveLength(1);
+
+  // kept: a reload shows the page again
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  const again = page.locator(`[data-message-id="${await last.getAttribute("data-message-id")}"]`);
+  await expect(again.getByTestId("answer-form")).toHaveAttribute("data-shown", "html");
+  await expect(again.getByTestId("html-answer")).toBeVisible();
+  await again.getByTestId("answer-form-markdown").click();
+  await expect(again.getByTestId("answer-form")).toHaveAttribute("data-shown", "markdown");
 });

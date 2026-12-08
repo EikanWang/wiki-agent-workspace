@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
@@ -77,6 +77,7 @@ class AskIn(BaseModel):
     image: str | None = Field(None, max_length=17_000_000)
     # pictures pasted into the composer (data:image/…;base64 URLs), shown with the message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=6)
+    answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.MessageIn)
 
 
 class DraftIn(BaseModel):
@@ -304,7 +305,8 @@ async def ask(ctx: AppContext, dev_id: str, body: AskIn) -> dict[str, Any]:
         if t is None or t.document_id != doc.id:
             raise not_found("thread not found", "THREAD_NOT_FOUND")
         out = await svc.add_message(body.thread_id, MessageIn(text=body.text, session_id=body.session_id, dev_kind=body.kind,
-                                                               dev_context=body.context, model_choice=body.model_choice, images=body.images))
+                                                               dev_context=body.context, model_choice=body.model_choice, images=body.images,
+                                                               answer_format=body.answer_format))
         out["thread_id"] = body.thread_id
         a = _json_target(t)
         if a and a.get("file") and (body.model_choice is not None or not file_sessions(ctx, dev_id).get(f"{a.get('root') or 'wt'}:{a['file']}")):
@@ -333,7 +335,7 @@ async def ask(ctx: AppContext, dev_id: str, body: AskIn) -> dict[str, Any]:
     out = await svc.create_thread(doc.id, ThreadCreateIn(version_sha256=sha, question=body.text, whole_document=True,
                                                          session_id=session_id,
                                                          dev_kind=body.kind, dev_context=context, model_choice=body.model_choice,
-                                                         images=body.images))
+                                                         images=body.images, answer_format=body.answer_format))
     if body.anchor is not None:
         import json as _json
 
@@ -465,6 +467,7 @@ async def ask_route(dev_id: str, body: AskIn, ctx: AppContext = Depends(require_
 def conversation(dev_id: str, ctx: AppContext = Depends(require_auth)):
     """The workspace's discussion threads (newest last), with messages."""
     from ..annotations import thread_dict
+    from ..renderings import forms_of
 
     row = _svc(ctx).get(dev_id)
     out: list[dict[str, Any]] = []
@@ -473,7 +476,7 @@ def conversation(dev_id: str, ctx: AppContext = Depends(require_auth)):
         for t in threads:
             msgs = s.query(Message).filter_by(thread_id=t.id).order_by(Message.created_at).all()
             jobs = {m.id: j for m in msgs if m.job_id and (j := s.get(Job, m.job_id)) is not None}
-            out.append(thread_dict(t, msgs, jobs, ctx.settings.snapshots_dir))
+            out.append(thread_dict(t, msgs, jobs, ctx.settings.snapshots_dir, forms_of(s, msgs)))
     keys = {f"{(a.get('root') or 'wt')}:{a['file']}" for t in out if (a := t.get("target")) and a.get("kind") == "code" and a.get("file")}
     fs = file_sessions(ctx, dev_id)
     for k in keys - set(fs):

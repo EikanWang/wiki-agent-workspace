@@ -1,7 +1,7 @@
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import SkillsChip from "./SkillsChip";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AgentSession, ApiError, OpenDocument, Thread, del, getWorkspace } from "../api";
+import { AgentSession, AnswerFormat, ApiError, OpenDocument, Thread, del, getWorkspace } from "../api";
 import DiscussionPanel, { LiveJob, MessageView } from "./DiscussionPanel";
 import { Resizer } from "./Layout";
 import SelectionAsk from "./SelectionAsk";
@@ -11,6 +11,7 @@ import { usePersistentState } from "../persist";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { useConversationFormat } from "../answerFormat";
 
 export const CHAT_PREFIX = ".waw-chat/";
 export const isChatPath = (p: string | null | undefined) => !!p && p.startsWith(CHAT_PREFIX);
@@ -34,7 +35,8 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   liveJob: LiveJob | null;
   /** the running side question's turn */
   sideLive?: LiveJob | null;
-  onStart: (question: string, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
+  /** `answerFormat`: the form chosen for the new chat's answers */
+  onStart: (question: string, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
   onSend: (threadId: string, text: string, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
   onAction: (threadId: string, action: Action, target: string | null, note: string) => Promise<void>;
   onRetry: (threadId: string, messageId: string, sessionChoice: string | null) => Promise<void>;
@@ -121,13 +123,14 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
     }
   };
   const [modelChoice, setModelChoice] = useState<ModelChoiceValue | null>(null);
+  const [answerFormat, setAnswerFormat] = useConversationFormat(thread);
   const chatSession = thread?.last_session_id ? sessions.find((x) => x.id === thread.last_session_id) ?? null : null;
   const send = () => {
     const q = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
     if (!q || running) return;
     void run(async () => {
       if (thread) await onSend(thread.id, q, modelChoice, pics.urls);
-      else await onStart(q, modelChoice, pics.urls);
+      else await onStart(q, modelChoice, pics.urls, answerFormat);
       setModelChoice(null);
       setText("");
       pics.clear();
@@ -240,7 +243,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, send, setText, () => setText(""))} data-testid="chat-input" autoFocus />
         <div className="chat-composer-bar">
           <ModelChoice value={modelChoice} onChange={setModelChoice} session={chatSession} />
-          <AnswerFormatSwitch />
+          <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
           <span className="spacer" />
           <button className="btn primary" disabled={busy || running || (!text.trim() && !pics.pictures.length)} onClick={send} data-testid="chat-send">{running ? "Agent is answering…" : "Send"}</button>
         </div>

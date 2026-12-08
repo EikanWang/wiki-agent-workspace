@@ -230,6 +230,8 @@ class Thread(Base):
     # {kind: text|page|area|image, page, unit: page|slide, rect, attachments: [file names]}
     target_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_session_id: Mapped[str | None] = mapped_column(ForeignKey("agent_sessions.id"), nullable=True)
+    # the form of this conversation's answers (markdown | html; html_answers.py); None: the account's default
+    answer_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
@@ -262,6 +264,20 @@ class Message(Base):
     status: Mapped[str] = mapped_column(String(32), default="completed")  # queued|running|completed|failed|cancelled|interrupted
     job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class MessageRendering(Base):
+    """An agent's answer rewritten in the other form (Markdown / HTML page; renderings.py). The message keeps its text."""
+
+    __tablename__ = "message_renderings"
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True)
+    format: Mapped[str] = mapped_column(String(16), primary_key=True)  # markdown | html
+    content: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="queued")  # queued | running | completed | failed | cancelled | interrupted
+    job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    shown: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)  # shown instead of the message
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
 class Job(Base):

@@ -10,6 +10,7 @@ import { usePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { utc8 } from "../time";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { useConversationFormat } from "../answerFormat";
 
 interface TrendChatItem { path: string; document_id: string; workspace_id: string; title: string; messages: number; updated_at: string | null }
 
@@ -84,6 +85,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
     setJobId(jid);
   };
 
+  const [firstFormat, setFirstFormat] = useConversationFormat(null);
   const startNew = async () => {
     const q = first.trim() || (firstPics.pictures.length ? picturesOnly(firstPics.pictures.length) : "");
     if (!q) return;
@@ -94,7 +96,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
       const c = await post<TrendChatItem>(chatsUrl, { title });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
-        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls },
+        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, answer_format: firstFormat },
         { idempotencyKey: newIdempotencyKey(), workspace: c.workspace_id });
       setFirst("");
       firstPics.clear();
@@ -153,7 +155,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
                 {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="trend-chat-first" />
               <div className="chat-composer-bar">
                 <ModelChoice value={firstModel} onChange={setFirstModel} />
-                <AnswerFormatSwitch />
+                <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
                 <span className="spacer" />
                 <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length)} onClick={() => void startNew()} data-testid="trend-chat-send">{busy ? "Starting…" : "Send"}</button>
               </div>
@@ -171,8 +173,8 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
             sessions={sessions}
             liveJob={live}
             workspaceId={open.workspace_id}
-            onStart={async (q, mc, images) => {
-              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images },
+            onStart={async (q, mc, images, fmt) => {
+              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images, answer_format: fmt },
                 { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await after(r.job_id);
             }}

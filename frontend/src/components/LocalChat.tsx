@@ -13,6 +13,7 @@ import SessionPicker from "./SessionPicker";
 import type { LocalQuote } from "./LocalEditor";
 import { splitLocal } from "../localPath";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { useConversationFormat } from "../answerFormat";
 
 export interface LocalChatTarget { path: string; kind: "folder" | "file" }
 interface LocalAbout { path: string; kind: "folder" | "file"; cwd: string; machine?: string; wiki?: string }
@@ -131,6 +132,7 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
     setJobId(jid);
   };
 
+  const [firstFormat, setFirstFormat] = useConversationFormat(null);
   const startNew = async () => {
     const typed = first.trim() || (firstPics.pictures.length ? picturesOnly(firstPics.pictures.length) : "");
     if (!typed) return;
@@ -142,7 +144,7 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
       const c = await post<LocalChatItem>("/local/chats", { path: target.path, title, wiki: wiki || undefined });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
-        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id },
+        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id, answer_format: firstFormat },
         { idempotencyKey: newIdempotencyKey(), workspace: c.workspace_id });
       setFirst("");
       firstPics.clear();
@@ -212,7 +214,7 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
               {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
             <div className="chat-composer-bar">
               <ModelChoice value={firstModel} onChange={setFirstModel} session={session} />
-              <AnswerFormatSwitch />
+              <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
               {session ? (
                 <span className="chip" title="This chat continues that agent session (it keeps what was discussed there)" data-testid="local-chat-session-chosen">
                   ↪ {sessionLabel(session)} <button className="chip-btn" onClick={() => setSession(null)} title="Start a new session instead" data-testid="local-chat-session-clear">×</button>
@@ -236,8 +238,8 @@ export default function LocalChat({ target, sessions, workspaces, onClose, onSes
           sessions={sessions}
           liveJob={live}
           workspaceId={open.workspace_id}
-          onStart={async (q, mc, images) => {
-            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id },
+          onStart={async (q, mc, images, fmt) => {
+            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id, answer_format: fmt },
               { idempotencyKey: newIdempotencyKey(), workspace: ws });
             setSession(null);
             setQuote(null);

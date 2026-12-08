@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import anchors as anchoring
 from . import html_answers
+from .renderings import forms_of
 from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict, not_found, DOCUMENT_VERSION_CONFLICT, INVALID_ANCHOR
@@ -262,7 +263,9 @@ def message_images(snapshots_dir: Path | None, thread_id: str) -> dict[str, list
 # ---------------------------------------------------------------------- service
 
 
-def thread_dict(t: Thread, messages: list[Message], jobs_by_message: dict[str, Job], snapshots_dir: Path | None = None) -> dict[str, Any]:
+def thread_dict(t: Thread, messages: list[Message], jobs_by_message: dict[str, Job], snapshots_dir: Path | None = None,
+                forms: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """A discussion for the API; `forms`: the forms of its answers (renderings.forms_of)."""
     images = message_images(snapshots_dir, t.id)
     return {
         "id": t.id,
@@ -273,6 +276,7 @@ def thread_dict(t: Thread, messages: list[Message], jobs_by_message: dict[str, J
         "diff": json.loads(t.diff_json) if t.diff_json else None,
         "target": json.loads(t.target_json) if t.target_json else None,
         "last_session_id": t.last_session_id,
+        "answer_format": t.answer_format,
         "created_at": iso(t.created_at),
         "updated_at": iso(t.updated_at),
         "messages": [
@@ -282,6 +286,7 @@ def thread_dict(t: Thread, messages: list[Message], jobs_by_message: dict[str, J
                 "error_code": (jobs_by_message[m.id].error_code if m.id in jobs_by_message else None),
                 "error_message": (jobs_by_message[m.id].error_message if m.id in jobs_by_message else None),
                 "images": images.get(m.id, []),
+                **((forms or {}).get(m.id) or {}),
             }
             for m in messages
         ],
@@ -324,7 +329,7 @@ class ThreadService:
                         j = s.get(Job, m.job_id)
                         if j:
                             jobs[m.id] = j
-                d = thread_dict(t, msgs, jobs, self.docs.snapshots_dir)
+                d = thread_dict(t, msgs, jobs, self.docs.snapshots_dir, forms_of(s, msgs))
                 if t.anchor_state in ("document", "page"):
                     d["anchor_state"] = t.anchor_state
                     d["current_start"] = None
@@ -438,6 +443,7 @@ class ThreadService:
             sess = await self._session_for_new_thread(doc, body.session_id)
         self._check_chat_session(doc, sess)
         heading = None if body.whole_document else (body.heading or model.heading_for(body.start))
+        asked, _ = html_answers.requested(self.ctx, body.answer_format, None)
         user_msg_id = new_id()
         agent_msg_id = new_id()
         thread_id = new_id()
@@ -449,7 +455,7 @@ class ThreadService:
                 cur_version_sha256=sha, cur_quote=body.quote, cur_prefix=body.prefix, cur_suffix=body.suffix,
                 cur_start=body.start, cur_end=body.end, cur_heading=heading,
                 anchor_state="page" if target and target["kind"] != "side" else ("document" if body.whole_document else "attached"),
-                last_session_id=sess.id,
+                last_session_id=sess.id, answer_format=asked,
             )
             s.add(t)
             s.flush()
@@ -531,7 +537,7 @@ class ThreadService:
             prompt = build_prompt(question=body.question, quote=body.quote, document_path=doc.path, sha256=sha, heading=heading,
                                   prior=None, versions=self.docs.list_versions(doc_id), whole_document=body.whole_document, target=target,
                                   extra=self._extra(doc.path), root=str(self.docs.root), links=self._links(doc.path))
-        fmt = html_answers.effective(body.answer_format or self.ctx.answer_format, structured=body.pr_review or bool(dev_extra.get("_handoff")))
+        fmt = html_answers.effective(asked, structured=body.pr_review or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt)
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
                    "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra}
@@ -589,6 +595,7 @@ class ThreadService:
                 raise ApiError(400, "INVALID_ACTION", "Control Center chats are read-only; use a Wiki chat to edit pages")
             target = check_action(self.ctx, body.chat_action, body.target_path)
             shown = action_message(body.chat_action, target, body.text if body.text.strip() != "-" else "")
+        asked, keep = html_answers.requested(self.ctx, body.answer_format, t.answer_format)
         user_msg_id = new_id()
         agent_msg_id = new_id()
         with self.ctx.db.write() as s:
@@ -598,6 +605,8 @@ class ThreadService:
             if tt:
                 tt.last_session_id = sess.id
                 tt.updated_at = utcnow()
+                if keep:
+                    tt.answer_format = keep
         dev_extra: dict[str, Any] = {}
         if is_dev_path(doc.path):
             dctx = dict(body.dev_context or {})
@@ -668,7 +677,7 @@ class ThreadService:
             # the agent's own conversation already holds this discussion: send just the new message
             prompt = followup_prompt(shown if is_chat_path(doc.path) or local or trend else body.text, doc.path)
             context["followup"] = True
-        fmt = html_answers.effective(body.answer_format or self.ctx.answer_format, structured=body.chat_action is not None or bool(dev_extra.get("_handoff")))
+        fmt = html_answers.effective(asked, structured=body.chat_action is not None or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt, said)
         context["answer_format"] = fmt
         job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
@@ -1013,7 +1022,7 @@ class ThreadCreateIn(BaseModel):
     # pictures pasted into the composer (data:image/…;base64 URLs): they go with this message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=MAX_PASTED_IMAGES)
     # the form of the answer: "html" asks for a page shown in the conversation when the answer has a shape
-    # (html_answers); Markdown otherwise
+    # (html_answers); it stays the conversation's form. None: the conversation's form, else the account's default
     answer_format: Literal["markdown", "html"] | None = None
 
 
@@ -1030,7 +1039,7 @@ class MessageIn(BaseModel):
     # pictures pasted into the composer (data:image/…;base64 URLs): they go with this message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=MAX_PASTED_IMAGES)
     # the form of the answer: "html" asks for a page shown in the conversation when the answer has a shape
-    # (html_answers); Markdown otherwise
+    # (html_answers); it stays the conversation's form. None: the conversation's form, else the account's default
     answer_format: Literal["markdown", "html"] | None = None
 
 

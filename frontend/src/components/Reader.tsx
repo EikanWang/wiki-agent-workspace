@@ -6,7 +6,8 @@ import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import Editor from "./Editor";
 import OfficeView from "./OfficeView";
 import PdfView, { PageAsk } from "./PdfView";
-import { AgentSession, ApiError, OpenDocument, ReviewMark, Thread, getWorkspace, put } from "../api";
+import { AgentSession, AnswerFormat, ApiError, OpenDocument, ReviewMark, Thread, getWorkspace, put } from "../api";
+import { useConversationFormat } from "../answerFormat";
 import { renderMarkdown, sanitizeHtml, slugify } from "../markdown";
 import { SelectionAnchor, TextModel, anchorFromSelection, buildTextModel, makeAnchor, offsetToDom, rangeFromOffsets, resolveAnchor, wholeDocument } from "../textmodel";
 import { flashRect, sectionOf } from "../linkHighlight";
@@ -27,7 +28,7 @@ export interface ReaderProps {
   onRelink: () => void;
   onOpenThread: (id: string) => void;
   /** Create a discussion; resolves when the thread is created (throws ApiError on failure). */
-  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
+  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
   onMarkReviewed: (anchor: SelectionAnchor) => void;
   sessions: AgentSession[];
   defaultSessionId: string | null;
@@ -883,8 +884,8 @@ export default function Reader(props: ReaderProps) {
             sessions={sessions}
             defaultSessionId={defaultSessionId}
             defaultProvider={defaultProvider}
-            onSend={async (q, sid, mc, images) => {
-              await onSend(freshAnchor(popover.anchor), q, sid, mc, images);
+            onSend={async (q, sid, mc, images, fmt) => {
+              await onSend(freshAnchor(popover.anchor), q, sid, mc, images, fmt);
               setPopover(null);
             }}
             onMark={() => {
@@ -914,8 +915,8 @@ export default function Reader(props: ReaderProps) {
               defaultSessionId={defaultSessionId}
               defaultProvider={defaultProvider}
               className="sheet"
-              onSend={async (q, sid, mc, images) => {
-                await onSend(freshAnchor(sheet), q, sid, mc, images);
+              onSend={async (q, sid, mc, images, fmt) => {
+                await onSend(freshAnchor(sheet), q, sid, mc, images, fmt);
                 setSheet(null);
               }}
               onMark={() => {
@@ -949,8 +950,8 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
   defaultSessionId: string | null;
   defaultProvider: string | null;
   className?: string;
-  /** `images`: pictures pasted into the question box (data: URLs) */
-  onSend: (question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
+  /** `images`: pictures pasted into the question box (data: URLs); `answerFormat`: the form of the new discussion's answers */
+  onSend: (question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
   onMark: () => void;
   onReanchor: (() => void) | null;
   onClose: () => void;
@@ -958,6 +959,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
   const [question, setQuestion] = useState(initialQuestion ?? "");
   const [session, setSession] = useState<string>(defaultSessionId ?? "__default__");
   const [modelChoice, setModelChoice] = useState<ModelChoiceValue | null>(null);
+  const [answerFormat, setAnswerFormat] = useConversationFormat(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -974,7 +976,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
     setBusy(true);
     setError(null);
     try {
-      await onSend(q, session === "__default__" ? null : session, modelChoice, pics.urls);
+      await onSend(q, session === "__default__" ? null : session, modelChoice, pics.urls, answerFormat);
       pics.clear();
     } catch (e) {
       const ae = e as ApiError;
@@ -1035,7 +1037,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
             {defaultSess ? `Document session · ${defaultSess.provider} ${defaultSess.short_id ?? defaultSess.status}` : defaultProvider ? `Document session (created in ${defaultProvider} on first question)` : "No agent provider configured"}
           </option>
           <option value="new">New session</option>
-          <SessionOptions sessions={sessions.filter((s) => s.id !== defaultSessionId && s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
+          <SessionOptions sessions={sessions.filter((s) => s.id !== defaultSessionId && s.origin !== "preview" && s.origin !== "priority" && s.origin !== "render")} render={(s) => (
             <option key={s.id} value={s.id}>
               {s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)} {s.status !== "ready" ? `(${s.status})` : ""}
             </option>
@@ -1045,7 +1047,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
       <div className="sel-row">
         <ModelChoice value={modelChoice} onChange={setModelChoice} provider={defaultProvider}
           session={session === "__default__" ? defaultSess ?? null : session === "new" ? null : sessions.find((x) => x.id === session) ?? null} />
-        <AnswerFormatSwitch />
+        <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
       </div>
       {error && <div className="error-text" role="alert" data-testid="selection-error">{error}</div>}
       <div className="sel-actions">

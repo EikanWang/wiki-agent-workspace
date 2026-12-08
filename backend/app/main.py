@@ -334,6 +334,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import html_answers
 
     api.include_router(html_answers.router)
+    from . import renderings
+
+    api.include_router(renderings.router)
     api.include_router(sessions.router)
     api.include_router(previews.router)
     api.include_router(diffs.router)

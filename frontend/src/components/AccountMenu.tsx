@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, get } from "../api";
 import { UserIcon } from "./Icons";
 import AgentDefaultsDialog from "./AgentDefaultsDialog";
+import { type AnswerFormat, forgetAnswerFormats, setAccountAnswerFormat, useAccountAnswerFormat } from "../answerFormat";
 
 interface SetupInfo {
   enabled: boolean;
@@ -20,6 +21,10 @@ export default function AccountMenu({ identity, onSignOut, onNotify }: { identit
   const box = useRef<HTMLSpanElement>(null);
   const [via, who] = identity?.includes(":") ? [identity.split(":")[0], identity.slice(identity.indexOf(":") + 1)] : ["token", ""];
   const provider = via === "github" ? "GitHub" : via === "google" ? "Google" : "";
+  const answerFormat = useAccountAnswerFormat();
+  const chooseFormat = (f: AnswerFormat) => {
+    if (f !== answerFormat) setAccountAnswerFormat(f).catch((e) => onNotify((e as ApiError).message));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -73,9 +78,18 @@ export default function AccountMenu({ identity, onSignOut, onNotify }: { identit
             </div>
           )}
           <div className="ws-menu-sep" />
+          <div className="account-answer-format small" data-testid="account-answer-format" data-format={answerFormat}
+            title="The form new conversations start with (each conversation keeps its own: switch it in its composer)">
+            <span>Answer form</span>
+            <span className="mode-switch" role="group" aria-label="Default answer form">
+              <button type="button" className={answerFormat === "markdown" ? "active" : ""} aria-pressed={answerFormat === "markdown"} onClick={() => chooseFormat("markdown")} data-testid="account-answer-format-markdown">Markdown</button>
+              <button type="button" className={answerFormat === "html" ? "active" : ""} aria-pressed={answerFormat === "html"} onClick={() => chooseFormat("html")} data-testid="account-answer-format-html">HTML</button>
+            </span>
+            <span className="muted">default for new conversations</span>
+          </div>
           <button className="ws-menu-new" onClick={() => { setOpen(false); setAgentDefaults(true); }} data-testid="agent-defaults" title="The agent and model every new agent session starts with">Default agent and model…</button>
           <a className="ws-menu-new" href="/api/v1/export" download title="Download a backup of the SQLite database and document snapshots" data-testid="backup">Download backup</a>
-          <button className="ws-menu-new" onClick={onSignOut} data-testid="sign-out">{provider ? `Sign out ${who}` : "Sign out"}</button>
+          <button className="ws-menu-new" onClick={() => { forgetAnswerFormats(); onSignOut(); }} data-testid="sign-out">{provider ? `Sign out ${who}` : "Sign out"}</button>
         </div>
       )}
       {agentDefaults && <AgentDefaultsDialog onClose={() => setAgentDefaults(false)} />}

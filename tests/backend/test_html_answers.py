@@ -120,20 +120,88 @@ async def test_html_mode_from_the_header_or_the_body(api: Api, fake_env: Path):
     assert r.status_code == 400
 
 
-async def test_replies_follow_the_mode(api: Api, fake_env: Path):
-    out = await _ask(api, ANSWER, headers={"x-answer-format": "html"})  # (the fake agent echoes the page)
+async def test_a_conversation_keeps_its_form(api: Api, fake_env: Path):
+    out = await _ask(api, ANSWER, json={"answer_format": "html"})  # (the fake agent echoes the page)
     tid = out["thread_id"]
-    r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "Shorter please"})
+
+    async def reply(text: str, **kw) -> str:
+        r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": text, **kw.pop("json", {})}, **kw)
+        assert r.status_code == 201, r.text
+        await api.wait_job(r.json()["job_id"])
+        return _prompt(fake_env)
+
+    async def form() -> str | None:
+        t = next(t for t in (await api.threads((await api.open_doc())["document_id"]))["threads"] if t["id"] == tid)
+        return t["answer_format"]
+
+    assert await form() == "html"
+    assert (await reply(ANSWER)).endswith(h.instructions())  # no form named: the conversation's
+    p = await reply("Shorter please", json={"answer_format": "markdown"})
+    assert p.endswith(h.MARKDOWN_NOTE)  # the last answer was a page and the conversation is back to Markdown
+    assert await form() == "markdown"
+    assert "waw-html" not in await reply("Plain")  # remembered; the last answer was text: nothing to add
+    # the composer's switch: the form of the next answers, without a message
+    r = await api.put(f"/api/v1/threads/{tid}/answer-format", json={"format": "html"})
+    assert r.status_code == 200 and r.json() == {"thread_id": tid, "answer_format": "html"}
+    assert (await reply("As a page again")).endswith(h.instructions())
+    # (an older client's header names a form too, below the body's)
+    assert "waw-html" not in await reply("Header", headers={"x-answer-format": "markdown"})
+    assert await form() == "markdown"
+    assert "waw-html" not in await reply("Body wins", headers={"x-answer-format": "html"}, json={"answer_format": "markdown"})
+    assert (await api.put(f"/api/v1/threads/{tid}/answer-format", json={"format": "pdf"})).status_code == 400
+    assert (await api.put("/api/v1/threads/nope/answer-format", json={"format": "html"})).status_code == 404
+    assert (await api.c.put(f"/api/v1/threads/{tid}/answer-format", json={"format": "html"})).status_code in (401, 403)  # no CSRF
+
+
+async def test_new_conversations_start_with_the_account_default(running_app, fake_env: Path):
+    """The account menu's default: per sign-in, for conversations started from then on."""
+    from backend.app.models import LoginSession
+
+    app = await running_app()
+    api = app.api
+    assert (await api.get("/api/v1/answer-format")).json() == {"default": "markdown"}
+    out = await _ask(api, "First")
+    assert "waw-html" not in _prompt(fake_env)
+    r = await api.put("/api/v1/answer-format", json={"default": "html"})
+    assert r.status_code == 200 and r.json() == {"default": "html"}
+    assert (await api.get("/api/v1/answer-format")).json() == {"default": "html"}
+    second = await _ask(api, "Second")
+    assert _prompt(fake_env).endswith(h.instructions())
+    # a conversation that started before keeps its form; one that started now keeps html when the default changes
+    r = await api.post(f"/api/v1/threads/{out['thread_id']}/messages", json={"text": "again"})
+    await api.wait_job(r.json()["job_id"])
+    assert "waw-html" not in _prompt(fake_env)
+    # an explicit form wins over the default
+    await _ask(api, "Third", json={"answer_format": "markdown"})
+    assert "waw-html" not in _prompt(fake_env)
+    # the default is the signed-in account's
+    with app.ctx.db.write() as s:
+        for row in s.query(LoginSession).all():
+            row.identity = "github:someone"
+    assert (await api.get("/api/v1/answer-format")).json() == {"default": "markdown"}
+    await _ask(api, "Fourth")
+    assert "waw-html" not in _prompt(fake_env)
+    r = await api.post(f"/api/v1/threads/{second['thread_id']}/messages", json={"text": "still a page"})
+    await api.wait_job(r.json()["job_id"])
+    assert _prompt(fake_env).endswith(h.instructions())  # (the conversation's form, whoever replies)
+    assert (await api.put("/api/v1/answer-format", json={"default": "pdf"})).status_code == 400
+    api.c.cookies.clear()
+    assert (await api.get("/api/v1/answer-format")).status_code == 401
+
+
+async def test_turns_the_app_reads_stay_markdown(api: Api, fake_env: Path):
+    await api.put("/api/v1/answer-format", json={"default": "html"})
+    created = (await api.post("/api/v1/chats", json={"title": "c"})).json()
+    doc = await api.open_doc(created["path"])
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads",
+                       json={"whole_document": True, "version_sha256": doc["sha256"], "question": "What is here?"})
     assert r.status_code == 201, r.text
     await api.wait_job(r.json()["job_id"])
-    p = _prompt(fake_env)
-    assert p.endswith(h.MARKDOWN_NOTE)  # the last answer was a page and the user is back in Markdown
-    r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "As a page again"}, headers={"x-answer-format": "html"})
-    await api.wait_job(r.json()["job_id"])
     assert _prompt(fake_env).endswith(h.instructions())
-    r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "Plain"})
+    r = await api.post(f"/api/v1/threads/{r.json()['thread_id']}/messages", json={"text": "-", "chat_action": "distill", "target_path": "notes/c.md"})
+    assert r.status_code == 201, r.text
     await api.wait_job(r.json()["job_id"])
-    assert "waw-html" not in _prompt(fake_env)  # the last answer was text: nothing to add
+    assert "waw-html" not in _prompt(fake_env)
 
 
 async def test_page_is_served_for_a_sandboxed_frame(api: Api):

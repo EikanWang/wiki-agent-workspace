@@ -1057,12 +1057,30 @@ shows its date and time in **UTC+8** (e.g. `2026-11-12 15:03:21 UTC+8`): when yo
   files match, you choose which to open. An answer with several links shows **References (n) ▾**: the list of the
   places it cites, to pick one first. Ctrl/⌘-click keeps the browser's own behaviour.
 
-### HTML answers (the MD | HTML switch)
+### HTML answers (the MD | HTML switches)
 
-Next to **Send**, every box where you ask an agent has a small **MD | HTML** switch. It is one setting for the
-whole app, remembered in your browser; **MD** (Markdown) is the default and works as before.
+Answers come in one of two forms: **Markdown** (text, the default) or **HTML** (a page shown in the conversation).
 
-With **HTML** on, an answer that has a shape comes as a page instead of a long text: options to compare side by
+- **Each conversation has its form.** Next to **Send**, every box where you ask an agent has a small **MD | HTML**
+  switch: the form of *that* conversation's answers (a discussion, a chat, a side question, a PR Development
+  task…). A conversation keeps its form for all its later answers, also after a reload or from another browser,
+  until you switch it in its reply box; switching one conversation changes no other.
+- **New conversations start with your default.** Account menu → **Answer form: Markdown | HTML** (*default for new
+  conversations*). It is kept on the server for your sign-in (the access token, or each GitHub / Google login has
+  its own) and applies to conversations started from then on; those that exist keep their form. The switch of a
+  box that starts a conversation (the question about a document, a selected passage, a new chat…) shows the
+  default; change it there before sending to start that conversation in the other form.
+- **Each answer can be seen in the other form.** A completed answer has its own small **MD | HTML** toggle in its
+  header, showing which form you see. Switch it and the agent **rewrites that answer** in the other form (a page
+  for a text answer, text for an answer with a page): *Rewriting the answer as HTML…* shows the progress, then the
+  rewrite replaces the answer on screen. The rewrite keeps what the answer says, its links and citations; it runs
+  in a session of its own, read-only, and adds nothing to the conversation (its messages, its agent session and
+  later questions all keep the answer as it was written). It is kept: switching back and forth again shows it at
+  once, with no new run, and the form you chose for that answer is still shown after a reload. If a rewrite fails,
+  **Retry** runs it again (or **Show it as written**). This toggle changes only how you see that answer, never
+  the conversation's form.
+
+With **HTML**, an answer that has a shape comes as a page instead of a long text: options to compare side by
 side, a flow or an architecture as a diagram, numbers as a table or a chart, a report on work done, a plan with
 its steps. A short answer stays text: the agent is told to use a page only when it explains better than a
 paragraph would.
@@ -1091,7 +1109,7 @@ paragraph would.
   ordinary HTML file: open it as you would any file an agent wrote.)
 - Where the app itself reads the answer (agent PR reviews, *Summarize into a document*, diff comments), answers
   stay Markdown whatever the switch says. Later questions in the same conversation get the content of earlier
-  pages as text, so you can go on with "make step 3 smaller" in either mode.
+  pages as text, so you can go on with "make step 3 smaller" in either form.
 
 **The instructions are a skill.** What the agent is told about pages is the skill
 `backend/app/agent_skills/html-answers/SKILL.md` in the app's folder, with the page's stylesheet and helper

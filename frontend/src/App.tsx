@@ -2,6 +2,7 @@ import UploadHost from "./components/UploadHost";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AgentSession,
+  AnswerFormat,
   ApiError,
   Bootstrap,
   del,
@@ -782,11 +783,11 @@ export default function App() {
   }, [threads, activeThread, liveJobId]);
 
   const createThread = useCallback(
-    async (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[]) => {
+    async (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => {
       if (!doc) return;
       const r = await post<{ thread_id: string; job_id: string }>(
         `/documents/${doc.document_id}/threads`,
-        { ...anchor, version_sha256: doc.sha256, question, session_id: sessionChoice ?? undefined, model_choice: modelChoice ?? undefined, images },
+        { ...anchor, version_sha256: doc.sha256, question, session_id: sessionChoice ?? undefined, model_choice: modelChoice ?? undefined, images, answer_format: answerFormat },
         { idempotencyKey: newIdempotencyKey() },
       );
       pendingSelection.current = null;
@@ -1443,7 +1444,7 @@ export default function App() {
             mode={prefs.panelMode}
             onModeChange={(m) => updatePrefs({ panelMode: m })}
             onSessionChanged={() => void refreshSessions()}
-            onAskDocument={(q, images) => createThread(wholeDocument(), q, null, null, images)}
+            onAskDocument={(q, images, answerFormat) => createThread(wholeDocument(), q, null, null, images, answerFormat)}
             docFormat={panelDoc.format}
             thread={activeThreadObj}
             threads={threads}
