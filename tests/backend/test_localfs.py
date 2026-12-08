@@ -35,6 +35,51 @@ async def test_local_files_browse_edit(api, tmp_path: Path):
     assert (await api.get("/api/v1/local/raw", params={"path": str(d / "m.py")})).headers["content-disposition"].startswith("attachment")
 
 
+def _blame_repo(d: Path) -> None:
+    import subprocess
+
+    def git(*a: str) -> None:
+        subprocess.run(["git", *a], cwd=d, check=True, capture_output=True)
+
+    d.mkdir(parents=True)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "ann@example.com")
+    git("config", "user.name", "Ann Dev")
+    (d / "sub").mkdir()
+    (d / "sub" / "f.py").write_text("a = 1\nb = 2\n")
+    git("add", "-A")
+    git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "First lines", "-m", "Why they are here.")
+    (d / "sub" / "f.py").write_text("a = 1\nb = 3\nc = 4\n")
+    (d / "new.txt").write_text("x\n")
+
+
+async def test_local_files_blame_the_current_line(api, tmp_path: Path):
+    d = tmp_path / "repo"
+    _blame_repo(d)
+    f = str(d / "sub" / "f.py")
+    g = (await api.get("/api/v1/local/git", params={"path": f})).json()
+    assert g["repo"] and g["toplevel"] == str(d)
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "x.txt").write_text("x\n")
+    assert not (await api.get("/api/v1/local/git", params={"path": str(tmp_path / "plain" / "x.txt")})).json()["repo"]
+    b = (await api.post("/api/v1/local/blame", json={"path": f, "line": 1})).json()
+    assert b["repo"] and b["tracked"] and not b["uncommitted"] and len(b["commit"]) == 40
+    assert (b["author"], b["author_email"], b["summary"], b["line"], b["path"]) == ("Ann Dev", "ann@example.com", "First lines", 1, "sub/f.py")
+    assert b["message"] == "First lines\n\nWhy they are here." and isinstance(b["author_time"], int)
+    # a line changed on disk, and lines of the editor's unsaved text: not committed yet
+    b2 = (await api.post("/api/v1/local/blame", json={"path": f, "line": 2})).json()
+    assert b2["uncommitted"] and b2["commit"] is None and b2["author"] is None
+    b3 = (await api.post("/api/v1/local/blame", json={"path": f, "line": 2, "text": "new first\na = 1\nb = 2\n"})).json()
+    assert b3["commit"] == b["commit"] and b3["line"] == 2 and b3["orig_line"] == 1
+    assert (await api.post("/api/v1/local/blame", json={"path": f, "line": 1, "text": "new first\na = 1\n"})).json()["uncommitted"]
+    # untracked, outside a repository, past the end, bad input
+    assert (await api.post("/api/v1/local/blame", json={"path": str(d / "new.txt"), "line": 1})).json() == {"repo": True, "toplevel": str(d), "tracked": False}
+    assert (await api.post("/api/v1/local/blame", json={"path": str(tmp_path / "plain" / "x.txt"), "line": 1})).json() == {"repo": False}
+    assert (await api.post("/api/v1/local/blame", json={"path": f, "line": 99})).json()["error"]["code"] == "LINE_OUT_OF_RANGE"
+    assert (await api.post("/api/v1/local/blame", json={"path": f, "line": 0})).status_code in (400, 422)
+    assert (await api.post("/api/v1/local/blame", json={"path": "rel/f.py", "line": 1})).json()["error"]["code"] == "INVALID_PATH"
+
+
 async def test_local_chat_works_in_the_local_folder(running_app, tmp_path: Path):
     import json
 
@@ -216,6 +261,15 @@ async def test_local_files_on_a_machine(running_app, tmp_path: Path, workspace, 
     make_xlsx(d / "t.xlsx")
     sheets = (await api.get("/api/v1/local/sheet", params={"path": f"{R}/t.xlsx"})).json()["sheets"]
     assert sheets and sheets[0]["rows"]
+    # git blame of a line there (on the machine, with the editor's unsaved text on stdin)
+    _blame_repo(tmp_path / "remote repo")
+    rf = f"box:{tmp_path / 'remote repo'}/sub/f.py"
+    assert (await api.get("/api/v1/local/git", params={"path": rf})).json()["repo"]
+    assert not (await api.get("/api/v1/local/git", params={"path": f"{R}/a.txt"})).json()["repo"]
+    rb = (await api.post("/api/v1/local/blame", json={"path": rf, "line": 1})).json()
+    assert rb["summary"] == "First lines" and rb["author"] == "Ann Dev"
+    assert (await api.post("/api/v1/local/blame", json={"path": rf, "line": 2, "text": "z\na = 1\n"})).json()["commit"] == rb["commit"]
+    assert (await api.post("/api/v1/local/blame", json={"path": f"down:{d}/a.txt", "line": 1})).json()["error"]["code"] == "MACHINE_UNREACHABLE"
     # an unreachable machine: its folder cannot be opened; one opened before shows why, and closing it still works
     assert (await api.put("/api/v1/local/roots", json={"roots": [f"down:{d}"]})).json()["error"]["code"] == "MACHINE_UNREACHABLE"
     from backend.app.kv import kv_put

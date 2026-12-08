@@ -3634,6 +3634,17 @@ test("PR Development: new branch workspace, the web editor and the VS Code optio
   // a change on disk (agent, terminal) shows up in a clean tab
   fs.appendFileSync(path.join(devWt, "lib.py"), "FROM_DISK = 1\n");
   await expect(page.locator(".monaco-editor .view-lines")).toContainText("FROM_DISK", { timeout: 15000 });
+  // Git blame of the cursor's line (the worktree is a checkout): line 1 comes from the source's first commit
+  await page.locator(".monaco-editor .view-lines").click();
+  await page.keyboard.press("Control+Home");
+  await page.getByTestId("webide-blame").click();
+  await expect(page.getByTestId("webide-blame")).toContainText("E2E, ");
+  await expect(page.getByTestId("webide-blame")).toContainText("· init (");
+  await expect(page.locator(".monaco-editor .waw-blame-inline").first()).toBeVisible();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Control+Alt+b");
+  await expect(page.getByTestId("webide-blame")).toContainText("Not committed yet");
   // quick open and search
   await page.keyboard.press("Control+p");
   await page.getByTestId("webide-quick-input").fill("pyproj");
@@ -4332,6 +4343,54 @@ test("Local files: open a folder and a file, edit and save like a file manager; 
   await expect(page.locator(`[data-testid="local-root"][data-path="${dir}"]`)).toHaveCount(0);
   await page.getByTestId("activity-files").click();
   await expect(page.getByTestId("view-document")).toBeVisible();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("Local files: blame the current line of a file in a Git repository (not offered outside one)", async ({ page }) => {
+  const cp = require("child_process") as typeof import("child_process");
+  await login(page);
+  const dir = path.join(path.dirname(workspaceDir()), "localblame");
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(dir, "plain"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "repo"));
+  const g = (...a: string[]) => cp.execFileSync("git", ["-C", path.join(dir, "repo"), "-c", "user.name=Blame Author", "-c", "user.email=ba@x", ...a], { encoding: "utf-8" });
+  g("init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(dir, "repo", "code.py"), "x = 1\ny = 2\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "Explain the lines", "-m", "The body of the commit.");
+  fs.writeFileSync(path.join(dir, "plain", "notes.txt"), "no history\n");
+  await page.getByTestId("activity-local").click();
+  await page.getByTestId("local-open-file").fill(path.join(dir, "plain", "notes.txt"));
+  await page.getByTestId("local-open-file").press("Enter");
+  await expect(page.locator(`[data-testid="local-tab"][data-path="${dir}/plain/notes.txt"]`)).toHaveAttribute("aria-selected", "true");
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("local-blame")).toHaveCount(0);
+  await page.getByTestId("local-open-file").fill(path.join(dir, "repo", "code.py"));
+  await page.getByTestId("local-open-file").press("Enter");
+  await expect(page.getByTestId("local-blame")).toHaveText("Blame");
+  await page.locator('[data-testid="local-monaco"] .view-lines').click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Control+Alt+b");
+  await expect(page.getByTestId("local-blame")).toContainText("Blame Author, just now · Explain the lines");
+  await expect(page.locator('[data-testid="local-monaco"] .waw-blame-inline').first()).toContainText("Explain the lines");
+  await expect(page.getByTestId("local-blame")).toHaveAttribute("title", /The body of the commit\./);
+  // leaving the line hides it; an unsaved new line is not committed yet
+  await page.keyboard.press("ArrowUp");
+  await expect(page.locator('[data-testid="local-monaco"] .waw-blame-inline')).toHaveCount(0);
+  await expect(page.getByTestId("local-blame")).toHaveText("Blame");
+  await page.keyboard.press("Home");
+  await page.keyboard.type("new = 0\n");
+  await page.keyboard.press("ArrowUp");
+  await page.getByTestId("local-blame").click();
+  await expect(page.getByTestId("local-blame")).toContainText("Not committed yet");
+  await page.keyboard.press("ArrowDown");
+  await page.getByTestId("local-blame").click();
+  await expect(page.getByTestId("local-blame")).toContainText("Explain the lines");
+  page.once("dialog", (d) => d.accept());
+  await page.locator(`[data-testid="local-tab"][data-path="${dir}/repo/code.py"] .webide-tab-close`).click();
+  await page.locator(`[data-testid="local-tab"][data-path="${dir}/plain/notes.txt"] .webide-tab-close`).click();
+  await page.getByTestId("activity-files").click();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

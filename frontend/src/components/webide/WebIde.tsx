@@ -19,6 +19,7 @@ import { FilesIcon, ProblemsIcon, SearchIcon } from "../Icons";
 import { NamedFileIcon } from "../FileIcon";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "../Pictures";
 import { AnswerFormatSwitch } from "../HtmlAnswer";
+import { attachBlame, blameStatus, cachedRepo, type BlameHandle, type BlameInfo, type BlameState } from "./blame";
 
 /**
  * The web editor of a development workspace — a VS Code-like workbench in the page: activity bar (Explorer,
@@ -103,6 +104,9 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
   const setSideOpen = (v: boolean | ((o: boolean) => boolean)) => sidePane.setFolded(!(typeof v === "function" ? v(sideOpenRef.current) : v));
   const mdPane = usePane("webide.mdsplit", 520, 200, 2000);
   const [cursor, setCursor] = useState<{ line: number; col: number; sel: number } | null>(null);
+  const blameRef = useRef<BlameHandle | null>(null);
+  const [blame, setBlame] = useState<BlameState | "loading">(null);
+  const [inRepo, setInRepo] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [quick, setQuick] = useState(false);
   const [markersTick, setMarkersTick] = useState(0);
@@ -574,6 +578,19 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
     subs.push(ed.addAction({ id: "waw.discuss", label: "Agent: Discuss the selection…", contextMenuGroupId: "0_agent", contextMenuOrder: 0,
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyD], run: () => openDiscussRef.current(true) }));
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { const u = activeRef.current; if (u) void saveRef.current(u); });
+    // git blame of the cursor's line, on the workspace's host; unsaved edits are sent along so the lines match
+    const bl = attachBlame(ed, {
+      fetch: (m, line) => {
+        const loc = locate(m.uri);
+        if (!loc) return Promise.reject(new Error("not a file of this workspace"));
+        const b = base.current.get(m.uri.toString());
+        const dirty = !b || m.getAlternativeVersionId() !== b.version;
+        return post<BlameInfo>(`/dev/workspaces/${devRef.current.id}/fs/blame`, { root: loc.root, path: loc.rel, line, text: dirty ? m.getValue() : null });
+      },
+      onState: setBlame,
+    });
+    blameRef.current = bl;
+    subs.push({ dispose: () => bl.dispose() });
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => setQuick(true));
     subs.push(ed.addAction({ id: "waw.uml", label: "Show UML Class Diagram", contextMenuGroupId: "navigation", contextMenuOrder: 100,
       run: (e) => {
@@ -787,6 +804,24 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
     if (!roots) return;
     localStorage.setItem(`waw.webide.tabs.${dev.id}`, JSON.stringify({ tabs: tabs.map((t) => ({ root: t.root, rel: t.rel })), active }));
   }, [tabs, active, roots, dev.id]);
+  // Blame is offered for files in a Git repository (the worktree; the reference wiki when it is a checkout)
+  const blameTab = tabs.find((t) => t.uri === active && !t.binary) ?? null;
+  const blameKey = blameTab ? `${blameTab.root}:${blameTab.rel}` : null;
+  useEffect(() => {
+    setInRepo(false);
+    blameRef.current?.setRepo(false);
+    if (!blameTab) return;
+    let alive = true;
+    const { root, rel } = blameTab;
+    const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    void cachedRepo(`dev:${dev.id}:${root}:${dir}`, () => get<{ repo: boolean }>(`${fileApi}/git?root=${root}&path=${encodeURIComponent(rel)}`)).then((r) => {
+      if (!alive) return;
+      setInRepo(r);
+      blameRef.current?.setRepo(r);
+    });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blameKey, dev.id]);
   // the workspace's Python interpreter changed: the language server needs a restart to pick it up
   const pyRef = useRef(dev.settings.python);
   useEffect(() => {
@@ -995,7 +1030,7 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
             <div className="webide-empty">
               <div className="webide-empty-title">{dev.name}</div>
               <div className="muted small">
-                <div><kbd>Ctrl+P</kbd> Go to file · <kbd>Ctrl+Shift+F</kbd> Search · <kbd>Ctrl+S</kbd> Save · <kbd>F12</kbd> Go to definition · <kbd>Shift+F12</kbd> References · <kbd>F2</kbd> Rename · <kbd>Ctrl+.</kbd> Quick fix · <kbd>F1</kbd> Commands</div>
+                <div><kbd>Ctrl+P</kbd> Go to file · <kbd>Ctrl+Shift+F</kbd> Search · <kbd>Ctrl+S</kbd> Save · <kbd>F12</kbd> Go to definition · <kbd>Shift+F12</kbd> References · <kbd>F2</kbd> Rename · <kbd>Ctrl+.</kbd> Quick fix · <kbd>Ctrl+Alt+B</kbd> Blame the line · <kbd>F1</kbd> Commands</div>
                 <div>Right-click in a file → <b>Agent: Ask / Explain / Fix / Write tests</b> (<kbd>Ctrl+Alt+A</kbd>)</div>
               </div>
             </div>
@@ -1012,6 +1047,12 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
         <button className="webide-status-btn" onClick={() => setGraph({ kind: "impact" })} title="Impact map: the changed files, the functions changed in them, what calls those functions and the tests that do" data-testid="webide-impact">⊶ Impact</button>
         <button className="webide-status-btn" onClick={() => { setSide("problems"); setSideOpen(true); }} title="Problems">✖ {errors} ▲ {warnings}</button>
         <span className="spacer" />
+        {inRepo && activeTab && !diffActive && !(isMd(activeTab) && mdOf(activeTab) === "preview") && (
+          <button className="webide-status-btn waw-blame-status" onClick={() => { blameRef.current?.run(); editorRef.current?.focus(); }}
+            title={blameStatus(blame).title} data-testid="webide-blame">
+            {blameStatus(blame).label}
+          </button>
+        )}
         {cursor && activeTab && <span>Ln {cursor.line}, Col {cursor.col}{cursor.sel ? ` (${cursor.sel} selected)` : ""}</span>}
         {langOfActive && <span>{langOfActive}</span>}
         {lspLang && (

@@ -1066,6 +1066,10 @@ input.grow { flex: 1; min-width: 0; }
 .webide-status-btn { border: none; background: transparent; color: inherit; cursor: pointer; padding: 0 4px; font: inherit; height: 100%; }
 .webide-status-btn:hover { background: rgba(255, 255, 255, 0.15); }
 .webide-status-btn.lsp-unavailable, .webide-status-btn.lsp-exited, .webide-status-btn.lsp-error { background: rgba(255, 200, 0, 0.3); }
+.webide-status-btn.waw-blame-status { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.waw-blame-inline { color: light-dark(#8a8f98, #7d8590) !important; font-style: italic; }
+.waw-blame-inline.loading, .waw-blame-inline.muted { opacity: 0.8; }
+.waw-blame-inline.error { color: light-dark(#b42318, #f97066) !important; }
 .webide-lsp-note { position: absolute; right: 10px; bottom: 28px; max-width: 520px; background: var(--warn-bg); color: var(--warn); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; z-index: 5; }
 .webide-quick-backdrop { position: absolute; inset: 0; z-index: 20; display: flex; justify-content: center; align-items: flex-start; padding-top: 40px; }
 .webide-quick { width: min(600px, 90%); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); display: flex; flex-direction: column; max-height: 60%; }

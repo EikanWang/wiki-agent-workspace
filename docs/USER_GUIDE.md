@@ -206,7 +206,11 @@ editor (Monaco): syntax highlighting, find / replace, outline (`Ctrl+Shift+O`), 
 changed on disk in the meantime is never overwritten silently, and clean tabs follow changes on disk. Markdown has
 a preview, images are shown, Excel workbooks (`.xlsx`, `.xlsm`) are shown as tables — one tab per sheet, a row
 filter, the first 2000 rows × 200 columns, values only (no formulas or formatting) — and other binary files can be
-downloaded. **Direct links:** `http://<server>:<port>/<absolute path>`, e.g.
+downloaded. **Blame:** when the file is in a Git repository, **Blame** in the status bar (or `Ctrl+Alt+B`, or
+right-click → *Git: Blame Current Line*) shows who last changed the cursor's line, when and in which commit — at the
+end of the line and in the status bar; hover the line for the commit's whole message. Unsaved edits are taken into
+account (lines you changed show *Not committed yet*); the note goes away when the cursor leaves the line. It works
+for folders on a machine too (git runs there). **Direct links:** `http://<server>:<port>/<absolute path>`, e.g.
 `http://10.112.100.55:8765/hw-documents/xe-has/HashingTraining/Specs/CRI/CRI_SOC_HASH.xlsx`, opens that file here
 (after logging in if needed).
 
@@ -662,6 +666,10 @@ Each workspace has one of two editors (switch with the **Web editor / VS Code** 
 - **Back / forward**: `Alt+←` goes back to where you were before a jump — another file, go to definition or
   references, a search hit, a problem, a jump far in the same file — and `Alt+→` forward again (also **← →** at the
   left of the status bar).
+- **Blame the current line**: **Blame** in the status bar, `Ctrl+Alt+B` or right-click → *Git: Blame Current Line*
+  shows the author, date and commit of the cursor's line at its end (hover the line for the whole commit message),
+  computed on the workspace's host with your unsaved edits taken into account. Offered for files in a Git
+  repository: the worktree, and the reference wiki when it is a checkout.
 - **UML class diagram**: right-click a class name → *Show UML Class Diagram* (or `F1`). It shows the class with its
   members (+ public, # protected, − private), its **parent classes** above (several levels), the classes that
   **derive from it** below and the classes or files that **use it** on the right (dashed, with the number of uses).

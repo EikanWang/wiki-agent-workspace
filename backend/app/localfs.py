@@ -347,6 +347,33 @@ async def _bytes_of(ctx: AppContext, path: str, limit: int) -> tuple[str, bytes]
     return name, await run_in_threadpool(lp.read_bytes)
 
 
+@router.get("/local/git")
+async def git_of(path: str = Query(...), ctx: AppContext = Depends(require_auth)):
+    """Whether a file or folder is in a Git working tree (the editor offers Blame then)."""
+    from .blame import repo_of
+    from .development.targets import LocalTarget
+
+    fs, p = await _where(ctx, path)
+    return await repo_of(fs.t if fs else LocalTarget(), p)
+
+
+class BlameIn(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    line: int = Field(ge=1)
+    # the editor's text when it has unsaved changes (line numbers as the user sees them)
+    text: str | None = Field(None, max_length=MAX_TEXT)
+
+
+@router.post("/local/blame")
+async def blame(body: BlameIn, ctx: AppContext = Depends(require_auth)):
+    """Who last changed a line of a file and in which commit (git blame of that line)."""
+    from .blame import blame_line
+    from .development.targets import LocalTarget
+
+    fs, p = await _where(ctx, body.path)
+    return await blame_line(fs.t if fs else LocalTarget(), p, body.line, body.text)
+
+
 @router.get("/local/sheet")
 async def sheet(path: str = Query(...), ctx: AppContext = Depends(require_auth)):
     """An .xlsx workbook's sheets as tables of cell values (first 2000 rows / 200 columns of each)."""

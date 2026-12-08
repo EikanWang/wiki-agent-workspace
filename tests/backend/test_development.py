@@ -595,6 +595,15 @@ async def test_web_editor_files(running_app, dev_settings, tmp_path, fake_env):
     assert r2.status_code == 409 and r2.json()["error"]["code"] == "FILE_CHANGED" and r2.json()["error"]["details"]["current_sha256"] == r.json()["sha256"]
     st = (await api.post(f"{base}/fs/stat", json={"root": "wt", "paths": ["lib.py", "gone.py"]})).json()["sha256"]
     assert st == {"lib.py": r.json()["sha256"], "gone.py": None}
+    # git blame of a line: the worktree is a checkout; a line saved just now is not committed yet
+    assert (await api.get(f"{base}/fs/git", params={"root": "wt", "path": "lib.py"})).json()["repo"]
+    assert (await api.get(f"{base}/fs/git", params={"root": "wiki", "path": "docs/guide.md"})).status_code == 200
+    b = (await api.post(f"{base}/fs/blame", json={"root": "wt", "path": "lib.py", "line": 1})).json()
+    assert (b["summary"], b["author"], b["path"]) == ("init", "Dev", "lib.py") and len(b["commit"]) == 40
+    assert (await api.post(f"{base}/fs/blame", json={"path": "lib.py", "line": 2})).json()["uncommitted"]
+    assert (await api.post(f"{base}/fs/blame", json={"path": "lib.py", "line": 2, "text": "# new\ndef add(a, b):\n"})).json()["commit"] == b["commit"]
+    assert (await api.post(f"{base}/fs/blame", json={"path": "../x", "line": 1})).json()["error"]["code"] == "INVALID_PATH"
+    assert (await api.post(f"{base}/fs/blame", json={"root": "other", "path": "lib.py", "line": 1})).status_code in (400, 422)
     # create / mkdir / rename / delete; the wiki is read-only; no escaping
     assert (await api.put(f"{base}/fs/file", json={"path": "new/a.cpp", "text": "int x;\n", "create": True})).status_code == 200
     assert (await api.put(f"{base}/fs/file", json={"path": "new/a.cpp", "text": "", "create": True})).json()["error"]["code"] == "ALREADY_EXISTS"
@@ -636,6 +645,9 @@ async def test_web_editor_files_on_ssh_host(running_app, dev_settings, tmp_path,
     assert st["lib.py"] == r.json()["sha256"] and st["nope"] is None
     assert (await api.get(f"{base}/fs/file", params={"root": "wiki", "path": "docs/guide.md"})).json()["readonly"]
     assert (await api.get(f"{base}/fs/search", params={"q": "y ="})).json()["hits"][0]["path"] == "lib.py"
+    b = (await api.post(f"{base}/fs/blame", json={"path": "CMakeLists.txt", "line": 1})).json()
+    assert b["summary"] == "init" and b["author"] == "Dev"
+    assert (await api.post(f"{base}/fs/blame", json={"path": "lib.py", "line": 1})).json()["uncommitted"]
 
 
 async def test_language_server_bridge(running_app, dev_settings, tmp_path, fake_env):

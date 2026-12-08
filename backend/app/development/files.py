@@ -285,6 +285,21 @@ class DevFiles:
             result[r] = None if h == "-" else h
         return result
 
+    # ------------------------------------------------------------------ git blame
+    async def git_repo(self, root_name: str, rel: str) -> dict[str, Any]:
+        """Whether a file of a root is in a Git working tree (the worktree always is; the wiki may be)."""
+        from ..blame import repo_of
+
+        return await repo_of(self.t, self.join(await self.root(root_name), norm_rel(rel)))
+
+    async def blame(self, root_name: str, rel: str, line: int, text: str | None) -> dict[str, Any]:
+        from ..blame import blame_line
+
+        rel = norm_rel(rel)
+        if not rel:
+            raise bad_request("give a file", "INVALID_PATH")
+        return await blame_line(self.t, self.join(await self.root(root_name), rel), line, text)
+
     # ------------------------------------------------------------------ search
     async def search(self, root_name: str, query: str, *, regex: bool, case: bool, glob: str | None, limit: int = 2000) -> dict[str, Any]:
         root = await self.root(root_name)

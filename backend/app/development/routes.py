@@ -852,6 +852,25 @@ async def file_stat(dev_id: str, body: StatIn, ctx: AppContext = Depends(require
     return {"sha256": await _files(ctx, dev_id).stat_many(body.root, body.paths)}
 
 
+class BlameIn(BaseModel):
+    root: str = Field("wt", pattern="^(wt|wiki)$")
+    path: str = Field(min_length=1, max_length=4096)
+    line: int = Field(ge=1)
+    text: str | None = Field(None, max_length=6 * 1024 * 1024)  # the editor's text when it has unsaved changes
+
+
+@router.get("/dev/workspaces/{dev_id}/fs/git")
+async def file_git(dev_id: str, root: str = Query("wt", pattern="^(wt|wiki)$"), path: str = Query(""), ctx: AppContext = Depends(require_auth)):
+    """Whether a file of the worktree / wiki is in a Git working tree (the editor offers Blame then)."""
+    return await _files(ctx, dev_id).git_repo(root, path)
+
+
+@router.post("/dev/workspaces/{dev_id}/fs/blame")
+async def file_blame(dev_id: str, body: BlameIn, ctx: AppContext = Depends(require_auth)):
+    """Who last changed a line of a file and in which commit (git blame of that line, on the workspace's host)."""
+    return await _files(ctx, dev_id).blame(body.root, body.path, body.line, body.text)
+
+
 @router.get("/dev/workspaces/{dev_id}/fs/search")
 async def file_search(dev_id: str, q: str = Query(..., max_length=1000), root: str = Query("wt"), regex: bool = Query(False),
                       case: bool = Query(False), glob: str | None = Query(None, max_length=200), ctx: AppContext = Depends(require_auth)):

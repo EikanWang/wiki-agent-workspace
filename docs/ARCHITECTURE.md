@@ -73,6 +73,9 @@ backend/app/
   reviews.py       ReviewService: stash comments, submit once, one triage job (address/reply/skip) → threads; /reviews
   commits.py       CommitService: git status, agent-drafted message, selective commit, push, gh pull request; /git
   gitinfo.py       read-only git helpers (status/branch/commit/show, raw git runner, ref validation)
+  blame.py         git blame of one line where the file is (development.targets: this server or a machine), the
+                   editor's unsaved text on stdin (`--contents -`); in a Git repository? (rev-parse); for Local files
+                   (/local/git, /local/blame) and the PR Development web editor (.../fs/git, .../fs/blame)
   watcher.py       child-process filesystem watcher (one per root) → global events, version recording
   search.py        folder search: /search/names (path words or a glob), /search/content (NDJSON stream of matching
                    lines); Word / PowerPoint / Visio / PDF text cached in TextIndex (<state_dir>/search/index.sqlite3
@@ -389,7 +392,8 @@ frontend/src/
     PR Development DevPanel, MyPrs, DevSetupDialog, DevView, DevTabs, DevAgentPanel, DevChanges, DevTerminal,
                    DevPrState, DevBench; webide/ (the web editor: WebIde workbench — explorer, search, problems,
                    tabs, quick open, status bar — around a trimmed Monaco build (monaco.ts), languages.ts, lsp.ts:
-                   LSP client → Monaco providers, FileViewer, MarkdownPreview, UmlDiagram, GraphView,
+                   LSP client → Monaco providers, blame.ts: Git: Blame Current Line (also used by LocalEditor),
+                   FileViewer, MarkdownPreview, UmlDiagram, GraphView,
                    SequenceView; lazy-loaded)
     Local files    LocalPanel, LocalEditor, LocalChat
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,

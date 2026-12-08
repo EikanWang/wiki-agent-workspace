@@ -7,6 +7,7 @@ import { langFor, outline, registerLanguages } from "./webide/languages";
 import { renderMarkdown } from "../markdown";
 import SheetView from "./SheetView";
 import { onMachine, splitLocal } from "../localPath";
+import { attachBlame, blameStatus, cachedRepo, type BlameHandle, type BlameInfo, type BlameState } from "./webide/blame";
 
 /**
  * The editor of Local files: tabs over Monaco (VS Code's editor) for any file on the server or on a machine
@@ -51,6 +52,9 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
   const [cursor, setCursor] = useState<{ line: number; col: number } | null>(null);
   const [mdPreview, setMdPreview] = useState<Record<string, boolean>>({});
   const [mdText, setMdText] = useState("");
+  const blameRef = useRef<BlameHandle | null>(null);
+  const [blame, setBlame] = useState<BlameState | "loading">(null);
+  const [inRepo, setInRepo] = useState(false);
   // a file on a machine: the machine is the URI's authority (models of the same path on two machines are apart)
   const uriPaths = useRef(new Map<string, string>());
   const uri = (p: string) => {
@@ -197,7 +201,19 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
     });
     ed.current = e;
     e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { if (activeRef.current) void saveRef.current(activeRef.current); });
+    // git blame of the cursor's line; unsaved edits are sent along so the line numbers match what is shown
+    const bl = attachBlame(e, {
+      fetch: (m, line) => {
+        const p = pathOf(m.uri);
+        const b = base.current.get(p);
+        const dirty = !b || m.getAlternativeVersionId() !== b.version;
+        return post<BlameInfo>("/local/blame", { path: p, line, text: dirty ? m.getValue() : null });
+      },
+      onState: setBlame,
+    });
+    blameRef.current = bl;
     const subs: M.IDisposable[] = [
+      { dispose: () => bl.dispose() },
       e.onDidChangeCursorPosition((ev) => setCursor({ line: ev.position.lineNumber, col: ev.position.column })),
       e.onDidChangeCursorSelection((ev) => {
         const m = e.getModel();
@@ -266,6 +282,21 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
   }, [reload]);
 
   useEffect(() => setSel(null), [active]);
+  // Blame is offered for files in a Git repository
+  const activeText = tabs.find((t) => t.path === active)?.kind === "text";
+  useEffect(() => {
+    setInRepo(false);
+    blameRef.current?.setRepo(false);
+    if (!active || !activeText) return;
+    let alive = true;
+    const dir = active.slice(0, active.lastIndexOf("/")) || active;
+    void cachedRepo(`local:${dir}`, () => get<{ repo: boolean }>(`/local/git?path=${encodeURIComponent(active)}`)).then((r) => {
+      if (!alive) return;
+      setInRepo(r);
+      blameRef.current?.setRepo(r);
+    });
+    return () => { alive = false; };
+  }, [active, activeText]);
   const tab = tabs.find((t) => t.path === active) ?? null;
   const canAsk = !!onAsk && !!tab;
   // a selection in the Markdown preview: its lines when the text is found as is in the source
@@ -355,12 +386,18 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
       {!tab && (
         <div className="webide-empty">
           <div className="webide-empty-title">Local files</div>
-          <div className="muted small">Open a folder or a file on the left. <kbd>Ctrl+S</kbd> saves · <kbd>Ctrl+F</kbd> find · <kbd>Ctrl+Shift+O</kbd> outline · <kbd>F1</kbd> commands</div>
+          <div className="muted small">Open a folder or a file on the left. <kbd>Ctrl+S</kbd> saves · <kbd>Ctrl+F</kbd> find · <kbd>Ctrl+Shift+O</kbd> outline · <kbd>Ctrl+Alt+B</kbd> blame the line (Git) · <kbd>F1</kbd> commands</div>
         </div>
       )}
       <div className="webide-status">
         <span>{tab ? tab.path : "Local files"}</span>
         <span className="spacer" />
+        {inRepo && showEditor && (
+          <button className="webide-status-btn waw-blame-status" onClick={() => { blameRef.current?.run(); ed.current?.focus(); }}
+            title={blameStatus(blame).title} data-testid="local-blame">
+            {blameStatus(blame).label}
+          </button>
+        )}
         {cursor && showEditor && <span>Ln {cursor.line}, Col {cursor.col}</span>}
         {tab?.kind === "text" && <span>{langFor(tab.path)}</span>}
       </div>
