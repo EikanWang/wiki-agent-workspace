@@ -32,6 +32,9 @@ backend/app/
   idempotency.py   ASGI middleware for Idempotency-Key
   kv.py            kv_settings get/put; extra reference folders (context:repo:<o>/<r>, context:ws:<id>,
                    context:chat:<id>:<path>) added to agent prompts (/agent-context)
+  ui_state.py      the UI layout per account (kv ui_state:<identity>): folded panels, sizes, layout preferences;
+                   GET /ui-state, PUT /ui-state (merge; null removes a key; allowed keys and size bounded),
+                   DELETE /ui-state. frontend/src/uiState.ts loads it before the layout renders and mirrors changes
 
   documents.py     DocumentService (one per root): safe paths, file tree + kinds + Git status, open (all formats),
                    version snapshots, direct editing (conditional save), reading state, review marks, diff,
@@ -374,6 +377,9 @@ frontend/src/
   textmodel.ts     DOM text model, selection → anchor, offsets ↔ DOM Range, client-side resolution
   answerFormat.ts  the answer format (markdown | html): one setting in localStorage `waw.answerFormat`
   persist.ts       small UI state kept in localStorage (`waw.keep.*`)
+  uiState.ts       the layout keys (`waw.pane.*`, `waw.prefs`, fold / size `waw.keep.*`, list folds) kept for the
+                   account on the server: loaded before App renders (main.tsx; again after a sign-in), written
+                   through uiSet (localStorage + a debounced PUT /ui-state, sent with keepalive on pagehide)
   clipboard.ts, diffCopy.tsx, findText.ts, search.ts, linkHighlight.ts, viewSync.ts, localPath.ts, upload.ts,
   ghRefresh.ts, insightsUnread.ts, sounds.ts, time.ts   clipboard writes, copying diff lines, find in document,
                    search helpers, link highlight, Office Layout ↔ Text position, `<machine>:/path` paths, uploads,
@@ -610,7 +616,9 @@ completed/failed/cancelled` (subprocess CLIs: subclass `SubprocessTurn`); option
 
 ### Frontend conventions
 
-English UI strings inline; preferences in `localStorage` (`waw.prefs`); server state is the source of truth for
+English UI strings inline; preferences in `localStorage` (`waw.prefs`), with the layout keys mirrored to the
+account on the server (`uiState.ts`: write them with `uiSet`, list a new key in its `isSynced` and in
+`backend/app/ui_state.py`); server state is the source of truth for
 everything that must survive a device change (reading position, open discussion, sessions). Components receive
 data and callbacks from `App.tsx`; there is no global store. All user-facing errors come from the API's
 `{error:{code,message}}` shape and are shown next to the action that failed, never as silent failures.

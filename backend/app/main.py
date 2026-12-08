@@ -307,6 +307,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import social_login
 
     api.include_router(social_login.router)
+    from . import ui_state
+
+    api.include_router(ui_state.router)
     from . import github_hub
 
     api.include_router(github_hub.router)

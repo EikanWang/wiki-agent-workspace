@@ -7,6 +7,7 @@ import MonitorsPanel from "./MonitorsPanel";
 import { chooseAction, confirmAction } from "./Confirm";
 import GhUser from "./GhUser";
 import { useRestoredScroll } from "../persist";
+import { uiSet } from "../uiState";
 import { GhRefreshSelect } from "../ghRefresh";
 import { LearningSettings, useLearningSummary } from "./ReviewLearning";
 import { ReviewSkills } from "./ReviewSkills";
@@ -283,7 +284,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
   useEffect(() => localStorage.setItem("waw.reviews.drafts", showDrafts ? "1" : "0"), [showDrafts]);
   // the categories you chose to see (not reviewed yet / new activity / nothing new), kept per browser
   useEffect(() => localStorage.setItem("waw.reviews.sort", sort), [sort]);
-  useEffect(() => localStorage.setItem("waw.reviews.collapsed", JSON.stringify([...collapsed])), [collapsed]);
+  useEffect(() => uiSet("waw.reviews.collapsed", JSON.stringify([...collapsed])), [collapsed]);
   useEffect(() => {
     if (!state.queue && !state.loading) void loadReviews();
   }, []);

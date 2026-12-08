@@ -5,6 +5,7 @@ import { useJobStream } from "./DiscussionPanel";
 import { confirmAction } from "./Confirm";
 import DevPrState, { usePrInfo } from "./DevPrState";
 import { GhRefreshSelect, useGhAutoRefresh } from "../ghRefresh";
+import { usePersistentState } from "../persist";
 
 /** Build outputs and caches: left out of a commit unless you tick them (the checkout may lack a .gitignore for them). */
 export const isArtifact = (p: string) => /(^|\/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.cache|build|cmake-build-[^/]*|node_modules|\.venv)(\/|$)|\.(pyc|pyo|o|obj|so|a)$/.test(p);
@@ -14,7 +15,7 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\
 /** Build / test / custom command runs, their output, and "Fix with the agent" for a failed one. */
 export function TasksTab({ dev, onAsked }: { dev: DevWorkspace; onAsked: () => void }) {
   const tasksPane = usePane("dev.tasks", 300, 180, 900);
-  const [logFoldedRaw, setLogFolded] = useState(false); // the output folded: the command list takes the width
+  const [logFoldedRaw, setLogFolded] = usePersistentState("dev.logFolded", false); // the output folded: the command list takes the width
   const logFolded = logFoldedRaw && !tasksPane.folded;
   const [runs, setRuns] = useState<DevTaskRun[]>([]);
   const [sel, setSel] = useState<string | null>(null);

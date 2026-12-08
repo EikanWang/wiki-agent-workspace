@@ -2,6 +2,8 @@
 import { expect, test, Page } from "@playwright/test";
 
 const TOKEN = "test-access-token-0123456789abcdef";
+// the server keeps the layout for the account (uiState.ts) and every test signs in as the same accounts: start from the default
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 
 // (the fake agent echoes the question, so the question is the answer: a summary and a page)
 const PAGE = `<!doctype html>

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePersistentState } from "../persist";
+import { uiSet } from "../uiState";
 import { AgentSession, ApiError, del, get, post, put } from "../api";
 import TrendChat from "./TrendChat";
 import { DiscussBody, Started, useInsightsDiscussion } from "./InsightsDiscussions";
@@ -446,7 +448,7 @@ function MarkSelected({ repo, items, onMarked }: { repo: string; items: { key: s
 function ReportList({ repo, reports, openId, onOpen, onOpenTogether, onChanged, onMarked }: { repo: string; reports: ReportMeta[]; openId: string | null; onOpen: (id: string) => void;
   onOpenTogether: (ids: string[]) => void; onChanged: (deleted: string[]) => void; onMarked: () => void }) {
   const [folded, setFolded] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem("waw.insights.folded") || "{}"); } catch { return {}; } });
-  useEffect(() => localStorage.setItem("waw.insights.folded", JSON.stringify(folded)), [folded]);
+  useEffect(() => uiSet("waw.insights.folded", JSON.stringify(folded)), [folded]);
   const { sel, set, setPicked } = usePicks(reports.map((r) => r.id));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -868,7 +870,7 @@ function ByYear<T>({ items, year, group, render, open, unread, pick, action }: {
         const key = `${group}:${y}`;
         const isOpen = !folded[key] || (!!open && rows.some(open));
         const left = unread ? rows.reduce((n, x) => n + unread(x), 0) : 0;
-        const toggle = () => { const next = { ...yearFolds(), [key]: isOpen }; localStorage.setItem("waw.insights.years", JSON.stringify(next)); setFolded(next); };
+        const toggle = () => { const next = { ...yearFolds(), [key]: isOpen }; uiSet("waw.insights.years", JSON.stringify(next)); setFolded(next); };
         return (
           <div key={y} className="insights-year" data-testid="insights-year-group" data-year={y}>
             <div className="insights-head-row">
@@ -1289,7 +1291,7 @@ function InsightsSettings() {
  * can fold the panel on either side of it (like the other pages). */
 export function useColumns() {
   const list = usePane("insights.list", 300, 180, 700);
-  const [mainFolded, setMainFolded] = useState(false);
+  const [mainFolded, setMainFolded] = usePersistentState("insights.mainFolded", false);
   return { list, mainFolded, setMainFolded };
 }
 

@@ -64,6 +64,7 @@ import DiffReview from "./components/DiffReview";
 import AddFolderDialog from "./components/AddFolderDialog";
 import { SelectionAnchor, wholeDocument } from "./textmodel";
 import { FONT_STACKS, FontSettings, Prefs, Resizer, loadPrefs, savePrefs } from "./components/Layout";
+import { flushUiState, loadUiState } from "./uiState";
 
 const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
@@ -905,6 +906,7 @@ export default function App() {
 
   const logout = async () => {
     try {
+      await flushUiState(); // the layout's last changes belong to this account
       await post("/auth/logout");
     } finally {
       setCsrf(null);
@@ -976,7 +978,7 @@ export default function App() {
   const defaultSession = useMemo(() => sessions.find((s) => s.id === doc?.default_session_id), [sessions, doc?.default_session_id]);
 
   if (authed === null) return <div className="loading-screen">Loading…</div>;
-  if (!authed) return <Login onDone={() => void loadBootstrap()} />;
+  if (!authed) return <Login onDone={() => void loadUiState()} />; // the account's layout, then App afresh
   if (!boot) return <div className="loading-screen">Loading…</div>;
 
   const providerWarn = boot.default_provider_warning;

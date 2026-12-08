@@ -3,6 +3,8 @@ import * as fs from "fs";
 import * as path from "path";
 
 const TOKEN = "test-access-token-0123456789abcdef";
+// the server keeps the layout for the account (uiState.ts) and every test signs in as the same accounts: start from the default
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 
 /** Port of the e2e server: the files it leaves for the tests are named after it (several runs can share /tmp). */
 const E2E_PORT = new URL(process.env.WAW_E2E_URL || "http://127.0.0.1:8799").port || "80";
@@ -437,6 +439,56 @@ test("folding the file tree and discussion panel enlarges the document area", as
   const vw = page.viewportSize()!.width;
   expect((await body.boundingBox())!.width).toBeGreaterThan(vw * 0.75 - 22);
   await page.screenshot({ path: "/tmp/opencode/shot6.png" });
+});
+
+/** The layout's keys in this browser's storage removed: what the page shows afterwards came from the server. */
+async function forgetLocalLayout(page: Page) {
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("waw.uiState.unsent"))).toBeNull(); // saved on the server
+  await page.evaluate(() => {
+    for (const k of Object.keys(localStorage)) if (k === "waw.prefs" || k.startsWith("waw.pane.") || k.startsWith("waw.keep.")) localStorage.removeItem(k);
+  });
+}
+
+test("layout: folded panels stay folded for the account (reload, browser storage cleared, another browser); unfolded too", async ({ page, browser }) => {
+  await login(page);
+  await openGuide(page);
+  // fold the side list, the discussions and the outline
+  await page.getByTestId("sidebar-list-fold").click();
+  await expect(page.getByTestId("sidebar-list-unfold")).toBeVisible();
+  await page.getByTestId("panel-collapse").click();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await page.getByTestId("toc-toggle").click();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(0);
+  await forgetLocalLayout(page);
+  const state = await page.evaluate(async () => (await (await fetch("/api/v1/ui-state")).json()).state as Record<string, string>);
+  expect(JSON.parse(state["waw.prefs"])).toMatchObject({ listOpen: false, panelOpen: false, tocOpen: false });
+  await page.reload();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+  await expect(page.getByTestId("sidebar-list-unfold")).toBeVisible();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await expect(page.getByTestId("panel-expand")).toBeVisible();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(0);
+  // another browser (its own storage) signed in to the same account: the same layout
+  const other = await browser.newContext();
+  try {
+    const p2 = await other.newPage();
+    await login(p2);
+    await expect(p2.getByTestId("sidebar-list-unfold")).toBeVisible();
+  } finally {
+    await other.close();
+  }
+  // unfolded again: remembered as well
+  await page.getByTestId("sidebar-list-unfold").click();
+  await page.getByTestId("panel-expand").click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await page.getByTestId("toc-toggle").click();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(3);
+  await forgetLocalLayout(page);
+  await page.reload();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+  await expect(page.getByTestId("sidebar-list-unfold")).toHaveCount(0);
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(3);
 });
 
 
@@ -2486,6 +2538,33 @@ test("GitHub review hub: priority requests, hide a repository, watch a repositor
   await expect(page.getByTestId("pr-title")).toContainText("Add XPU event timing");
   await expect(page.locator('[data-testid="doc-tab"][data-ws="github"]')).toHaveCount(2);
   for (let i = 0; i < 2; i++) await page.locator('[data-testid="doc-tab"][data-ws="github"]').first().getByTestId("doc-tab-close").click();
+  await signOut(page);
+});
+
+test("PR Review: the folded conversation stays folded after a reload (kept for the GitHub account), unfolded too", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-reviews").click();
+  await page.locator('[data-testid="review-pr"][data-number="101"] .review-pr-title').click();
+  await expect(page.getByTestId("pr-description")).toContainText("This PR fixes the lazy stub.");
+  await page.getByTestId("pr-side-splitter").hover();
+  await page.getByTestId("pr-side-splitter-fold-other").click();
+  await expect(page.getByTestId("pr-main-unfold")).toBeVisible();
+  await expect(page.getByTestId("pr-description")).toBeHidden();
+  await forgetLocalLayout(page);
+  await page.reload();
+  await expect(page.getByTestId("pr-title")).toContainText("[xpu] Fix the lazy Level Zero stub", { timeout: 15000 });
+  await expect(page.getByTestId("pr-main-unfold")).toBeVisible();
+  await expect(page.getByTestId("pr-description")).toBeHidden();
+  await page.getByTestId("pr-main-unfold").click();
+  await expect(page.getByTestId("pr-description")).toBeVisible();
+  await forgetLocalLayout(page);
+  await page.reload();
+  await expect(page.getByTestId("pr-description")).toContainText("This PR fixes the lazy stub.", { timeout: 15000 });
+  await expect(page.getByTestId("pr-main-unfold")).toHaveCount(0);
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').first().getByTestId("doc-tab-close").click();
   await signOut(page);
 });
 
@@ -4971,6 +5050,10 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   expect(Math.abs(fb.y - (bb.y + 60))).toBeLessThan(40);
   await page.getByTestId("insights-list-splitter-fold-other").click();
   await expect(page.getByTestId("insights-highlights")).toBeHidden();
+  // folded stays folded after a reload
+  await page.reload();
+  await expect(page.getByTestId("insights-main-unfold")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("insights-highlights")).toBeHidden();
   await page.getByTestId("insights-main-unfold").click();
   await expect(page.getByTestId("insights-highlights")).toBeVisible();
   await page.getByTestId("insights-list-splitter").hover();
@@ -5362,6 +5445,17 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   const sentFiles = fs.readFileSync(path.join(agentState, "opencode_last_files"), "utf-8").trim().split("\n");
   expect(sentFiles).toHaveLength(1);
   expect(fs.readFileSync(sentFiles[0]).subarray(0, 4).toString("latin1")).toBe("\x89PNG");
+  // the session view folded (the list takes the width) stays folded after a reload
+  await page.getByTestId("mon-list-splitter").hover();
+  await page.getByTestId("mon-list-splitter-fold-other").click();
+  await expect(page.getByTestId("mon-stage-unfold")).toBeVisible();
+  await expect(stage).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("agent-monitor")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("mon-stage-unfold")).toBeVisible({ timeout: 15000 });
+  await expect(stage).toHaveCount(0);
+  await page.getByTestId("mon-stage-unfold").click();
+  await expect(stage).toBeVisible();
   await page.getByTestId("mon-stage-close").click();
   await expect(stage).toHaveCount(0);
   // the list of all sessions is folded; unchecking an automatically monitored one removes it
@@ -5451,6 +5545,11 @@ test("layout: panes can be resized by dragging, folded and unfolded, and keep th
   // its bar folds the output too: the command list takes the width
   await page.getByTestId("dev-tasks-splitter").hover();
   await page.getByTestId("dev-tasks-splitter-fold-other").click();
+  await expect(page.locator(".dev-log")).toBeHidden();
+  // folded stays folded after a reload (as every pane)
+  await page.reload();
+  await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId("dev-log-unfold")).toBeVisible();
   await expect(page.locator(".dev-log")).toBeHidden();
   await page.getByTestId("dev-log-unfold").click();
   await expect(page.locator(".dev-log")).toBeVisible();
