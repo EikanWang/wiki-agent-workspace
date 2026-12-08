@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { AgentSession, AnswerFormat, AnswerForms, ApiError, JobEvent, Message, Thread, get, post, subscribeJob, getWorkspace } from "../api";
 import DiffView from "./DiffView";
-import MarkdownView from "./MarkdownView";
 import { AgentAnswer, AnswerFormatSwitch, proseOf } from "./HtmlAnswer";
 import { RefsMenu } from "./Refs";
 import { usePersistentState } from "../persist";

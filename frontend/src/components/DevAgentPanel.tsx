@@ -6,7 +6,7 @@ import { LiveJob, MessageView, SessionChip, useJobStream } from "./DiscussionPan
 import ModelPicker from "./ModelPicker";
 import { usePersistentState } from "../persist";
 import { utc8 } from "../time";
-import { COMPOSER_HINT, composerKeyDown } from "./keys";
+import { composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
