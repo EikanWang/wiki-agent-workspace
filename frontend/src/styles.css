@@ -1611,6 +1611,7 @@ body.resizing-h iframe { pointer-events: none; }
 .machines-center { min-height: 0; }
 .machine-split { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .machine-main { flex: 1; min-width: 0; overflow: auto; padding: 16px 20px; }
+.machine-split.main-folded > .machine-chat-pane { flex: 1; max-width: none; border-left: none; }
 .machine-view { display: flex; flex-direction: column; gap: 10px; max-width: 1100px; }
 .machine-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .machine-head h2 { margin: 0; font-size: 18px; }

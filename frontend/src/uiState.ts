@@ -10,7 +10,7 @@ import { api, ApiError, getCsrf } from "./api";
  * right after a change, or a server that could not be reached, loses nothing.
  */
 const KEEP = new Set([
-  "local.editorFolded", "dev.mainFolded", "dev.bottomOpen", "dev.bottomHeight", "dev.logFolded", "pr.mainFolded",
+  "local.editorFolded", "machine.mainFolded", "dev.mainFolded", "dev.bottomOpen", "dev.bottomHeight", "dev.logFolded", "pr.mainFolded",
   "mon.stageFolded", "insights.mainFolded", "insights.discOpen", "insights.discMode", "insights.discWidth",
   "chat.sideOpen", "chat.sideMode", "chat.sideWidth",
 ]);

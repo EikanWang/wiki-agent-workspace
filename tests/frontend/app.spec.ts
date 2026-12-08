@@ -5825,6 +5825,17 @@ test("Machines: the agent drives a machine — from this server through the app'
   await expect(page.getByTestId("machine-chat")).toHaveCount(0);
   await page.getByTestId("machine-chat-splitter-fold").click();
   await expect(page.getByTestId("machine-chat")).toBeVisible();
+  // the bar folds either side, like the other split pages: the machine page (‹) too — the agent takes the width
+  const chatW = (await page.getByTestId("machine-chat").boundingBox())!.width;
+  await page.getByTestId("machine-chat-splitter").hover();
+  await page.getByTestId("machine-chat-splitter-fold-other").click();
+  await expect(page.getByTestId("machine-view")).toHaveCount(0);
+  await expect.poll(async () => (await page.getByTestId("machine-chat").boundingBox())!.width).toBeGreaterThan(chatW + 200);
+  await page.reload();
+  await expect(page.getByTestId("machine-main-unfold")).toBeVisible({ timeout: 15000 }); // remembered
+  await page.getByTestId("machine-main-unfold").click();
+  await expect(page.getByTestId("machine-view")).toBeVisible();
+  await expect(page.getByTestId("machine-chat-splitter")).toBeVisible();
   // this server: no mode switch
   await page.locator('[data-testid="machines-item"][data-name="local"]').click();
   await expect(page.getByTestId("machine-chat")).toHaveAttribute("data-path", "local");

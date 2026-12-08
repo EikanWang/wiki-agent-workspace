@@ -962,7 +962,8 @@ machine is reached through it.
 
 Right of each machine's page (not bastions) is a chat with an agent that **drives the machine**: ask it to check
 something, install, build, test or run a program, find a file — it runs the commands and reports what it ran and what
-came out. The pane can be resized and folded (**‹ / ›** on its bar); the machine's earlier chats are in the list at
+came out. The pane can be resized, and either side folded from its bar like the other split pages (**›** folds the
+agent, **‹** folds the machine page so the agent takes the width; the strip brings it back; remembered); the machine's earlier chats are in the list at
 its top (**＋ New chat** starts one). Like other chats it streams, takes pictures (Ctrl+V), lets you choose the model,
 answer in HTML, ask side questions about a part of an answer, and follow a **reference wiki** (read-only; e.g. your
 notes on how things are built there).
