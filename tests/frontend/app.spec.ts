@@ -6580,6 +6580,73 @@ test("AI Radar: fetch & digest of what is new, topics, items (star / not interes
   await page.getByTestId("activity-files").click();
 });
 
+test("AI Radar · People: the owner follows a person (GitHub activity, a feed) privately; other logins see nothing of it", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-radar").click();
+  await page.getByTestId("radar-nav-people").click();
+  await expect(page.getByTestId("radar-view")).toHaveAttribute("data-tab", "people");
+  await expect(page.getByTestId("radar-people-private")).toContainText("only you");
+  // a person: their GitHub login, and X through a bridge's feed (the suggested RSSHub address, edited)
+  await page.getByTestId("radar-person-add").click();
+  const ed = page.getByTestId("radar-person-editor");
+  await ed.getByTestId("radar-person-name").fill("Ada Lovelace");
+  await ed.getByTestId("radar-profile-handle").first().fill("ada");
+  await ed.getByTestId("radar-profile-add").click();
+  const x = ed.getByTestId("radar-person-profile-edit").nth(1);
+  await expect(x.getByTestId("radar-profile-kind")).toHaveValue("x");
+  await expect(x).toContainText("RSSHub");
+  await x.getByTestId("radar-profile-handle").fill("ada");
+  await x.getByTestId("radar-profile-suggest").click();
+  await expect(x.getByTestId("radar-profile-feed")).toHaveValue("https://rsshub.app/twitter/user/ada");
+  await x.getByTestId("radar-profile-feed").fill("https://rsshub.example/twitter/user/ada");
+  await expect(ed.getByTestId("radar-person-digest")).not.toBeChecked(); // not sent to the digest model unless chosen
+  await ed.getByTestId("radar-person-save").click();
+  const person = page.getByTestId("radar-person").filter({ hasText: "Ada Lovelace" });
+  await expect(person).toBeVisible();
+  const view = page.getByTestId("radar-person-view");
+  await expect(view.getByTestId("radar-person-profile")).toHaveCount(2);
+  await view.getByTestId("radar-person-fetch").click();
+  const items = view.getByTestId("radar-person-item");
+  await expect(items).toHaveCount(3, { timeout: 20000 }); // a new repository, a pull request, a post on X
+  await expect(items.filter({ hasText: "Ada on engines" })).toContainText("X / Twitter");
+  await expect(items.filter({ hasText: "New repository ada/engine" })).toBeVisible();
+  await expect(view.locator('[data-testid="radar-person-profile"][data-kind="github"]')).toContainText("2 new of 2");
+  await expect(page.getByTestId("radar-people-unread")).toContainText("3 unread");
+  await expect(person.getByTestId("radar-person-unread")).toHaveText("3");
+  // star / read; the starred filter
+  const post = items.filter({ hasText: "Ada on engines" });
+  await post.getByTestId("radar-star").click();
+  await post.getByTestId("radar-read").click();
+  await expect(page.getByTestId("radar-people-unread")).toContainText("2 unread");
+  await view.locator('[data-testid="radar-person-filter"][data-filter="starred"]').click();
+  await expect(items).toHaveCount(1);
+  await view.locator('[data-testid="radar-person-filter"][data-filter="all"]').click();
+  // a private discussion of a post
+  await post.getByTestId("radar-person-explain").click();
+  const disc = page.getByTestId("insights-disc");
+  await expect(disc.getByTestId("message-user").first()).toContainText("Ada Lovelace", { timeout: 15000 });
+  await expect(disc.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 30000 });
+  // nothing of it in the radar's items
+  const day = (await (await page.request.get("/api/v1/radar/overview")).json()).today;
+  const general = JSON.stringify(await (await page.request.get(`/api/v1/radar/items?day=${day}`)).json());
+  expect(general).not.toContain("Ada on engines");
+  expect(general).not.toContain("ada/engine");
+  // another login (the token): no People page, and the API refuses
+  await page.getByTestId("activity-files").click();
+  await signOut(page);
+  await login(page);
+  await page.getByTestId("activity-radar").click();
+  await expect(page.getByTestId("radar-panel")).toBeVisible();
+  await expect(page.getByTestId("radar-nav-settings")).toBeVisible();
+  await expect(page.getByTestId("radar-nav-people")).toHaveCount(0);
+  await expect(page.getByTestId("radar-view")).not.toHaveAttribute("data-tab", "people");
+  expect((await page.request.get("/api/v1/radar/people")).status()).toBe(403);
+  await page.getByTestId("activity-files").click();
+});
+
 test("deleting agent comments: of one PR (undecided or all) and of several selected PRs; the style menu says why a style is off", async ({ page }) => {
   await ensureGithubSignIn(page);
   await page.goto("/");

@@ -81,7 +81,14 @@ def control_settings(ctx: AppContext, workspace_id: str, norm: str) -> dict[str,
 
 
 def can_read_chat(ctx: AppContext, workspace_id: str, norm: str) -> bool:
-    if not is_chat_path(norm) or chat_scope(ctx, workspace_id, norm) == "wiki":
+    if not is_chat_path(norm):
+        return True
+    from .radar.people import private_chat_owner
+
+    private = private_chat_owner(ctx, workspace_id, norm)  # (a discussion of a monitored person's post: the owner's only)
+    if private is not None:
+        return bool(private and ctx.identity and private.lower() == ctx.identity.lower())
+    if chat_scope(ctx, workspace_id, norm) == "wiki":
         return True
     owner = control_settings(ctx, workspace_id, norm).get("owner")
     return bool(owner and ctx.identity and owner.lower() == ctx.identity.lower())

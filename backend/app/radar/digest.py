@@ -20,7 +20,8 @@ from . import store
 
 log = logging.getLogger("waw.radar")
 KIND_TITLES = {"paper": "Papers", "model": "Models", "dataset": "Datasets", "space": "Spaces (demos)", "release": "Releases",
-               "repo": "New repositories", "blog": "Labs & blogs", "community": "Community"}
+               "repo": "New repositories", "blog": "Labs & blogs", "community": "Community",
+               "person": "People the reader follows"}
 ARXIV_TITLES_MAX = 1500  # arXiv papers go to the digest by title (there are hundreds a day); at most this many
 
 
@@ -131,8 +132,10 @@ TOPICS_JSON = ("After the digest, add a fenced ```json block (the app reads it a
 
 
 def daily_prompt(ctx: Any, day: str, its: list[dict[str, Any]], known_note: str = "") -> str:
+    from . import people
+
     cfg = st.load(ctx)
-    names = {s["id"]: s["name"] for s in cfg["sources"]}
+    names = {**{s["id"]: s["name"] for s in cfg["sources"]}, **people.digest_names(ctx)}
     hidden = {k for k, v in store.marks(ctx).items() if v.get("hidden")}
     its = [{**x, "source": names.get(x.get("source"), x.get("source"))} for x in its if x["id"] not in hidden]
     arxiv = [x for x in its if x["id"].startswith("arxiv:")]
@@ -221,8 +224,9 @@ async def make_daily(ctx: Any, day: str, j: dict[str, Any] | None = None) -> dic
     them (the names known lose their mark; the model sorts the rest into repeat / extension / new)."""
     from ..insights import registry
     from ..insights import store as ins
+    from . import people
 
-    its = store.items(ctx, day)
+    its = store.items(ctx, day) + people.digest_items(ctx, day)  # (people: only who is included in the digests)
     if not its:
         raise_empty(day)
     before = (dt.date.fromisoformat(day) - dt.timedelta(days=1)).isoformat()
@@ -255,8 +259,11 @@ async def run(ctx: Any, j: dict[str, Any], fetch: bool = True, daily: str | None
     """Fetch, then the day's digest: what the schedule and "Fetch & digest" do."""
     out: dict[str, Any] = {}
     if fetch:
+        from . import people
+
         pl.step(j, "fetching the sources")
         out["fetch"] = await fetch_all(ctx, j)
+        await people.fetch_with_radar(ctx)
         daily = daily or out["fetch"]["day"]
     if daily and store.items(ctx, daily):
         out["daily"] = await make_daily(ctx, daily, j)

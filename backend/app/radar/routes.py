@@ -5,14 +5,16 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
-from ..deps import AppContext, require_auth, require_auth_mutating
+from ..deps import AppContext, is_hub_owner, require_auth, require_auth_mutating
 from ..errors import ApiError
+from ..github_hub import require_owner, require_owner_mutating
 from ..insights import pipeline as pl
 from ..insights import settings as insights_st
 from . import digest as dg
+from . import people as pp
 from . import reports as rp
 from . import settings as st
 from . import store
@@ -190,6 +192,8 @@ async def run_now(body: RunIn, ctx: AppContext = Depends(require_auth_mutating))
         if body.fetch:
             pl.step(j, "fetching the sources")
             out["fetch"] = await dg.fetch_all(ctx, j, body.sources)
+            if body.sources is None:
+                await pp.fetch_with_radar(ctx)
         if daily:
             if store.items(ctx, daily):
                 out["daily"] = await dg.make_daily(ctx, daily, j)
@@ -270,10 +274,20 @@ def read_new(body: ReadNewIn, ctx: AppContext = Depends(require_auth_mutating)):
 
 # ---------------------------------------------------------------------- discussions (next to a digest / an item)
 
+def _private_key(ctx: AppContext, request: Request, key: str) -> bool:
+    """Whether the discussion is about a monitored person's item (then only the owner may see or start it)."""
+    if not key.startswith(pp.DISC_PREFIX):
+        return False
+    if not is_hub_owner(ctx, request):
+        raise ApiError(403, "NOT_GITHUB_OWNER", "only the server's owner signed in with GitHub can see this")
+    return True
+
+
 @router.get("/radar/discussion")
-def discussion(key: str = Query(..., max_length=600), ctx: AppContext = Depends(require_auth)):
+def discussion(request: Request, key: str = Query(..., max_length=600), ctx: AppContext = Depends(require_auth)):
     from ..insights.chat import discussion_doc
 
+    _private_key(ctx, request, key.strip())
     return {"discussion": discussion_doc(ctx, DISC, key.strip())}
 
 
@@ -323,11 +337,24 @@ def _material(ctx: AppContext, key: str) -> tuple[str, str, str]:
         q = (f"Explain this {it['kind']}: what it is, what is new in it (the method or the change), the results, the limits, and why "
              f"it matters for my interests. Read the full text at its link{read} first.")
         return f"AI Radar · {it['title'][:80]}", "Material: an AI Radar item:\n" + "\n".join(lines), q
+    if key.startswith(pp.DISC_PREFIX):
+        it = pp.item(ctx, key[len(pp.DISC_PREFIX):])
+        if it is None:
+            raise ApiError(404, "ITEM_NOT_FOUND", "no such item")
+        who = (it.get("authors") or ["someone"])[0]
+        lines = [f"Person: {who}", f"Where: {', '.join(it.get('tags') or [])}", f"Title: {it['title']}", f"Link: {it['url']}"]
+        if it.get("published"):
+            lines.append(f"Published: {it['published']}")
+        if it.get("summary"):
+            lines.append(f"Summary: {it['summary']}")
+        q = (f"What is this post / activity of {who} about, and why might it matter to me? Read it at its link first (it may need a login: "
+             "then say so and work from the summary).")
+        return f"AI Radar · {who}: {it['title'][:80]}", "Material: an item of a person the user follows privately in AI Radar:\n" + "\n".join(lines), q
     raise ApiError(400, "INVALID_KEY", "digest:daily:<day>, report:<id> or item:<id>")
 
 
 @router.post("/radar/discuss", status_code=201)
-async def discuss(body: DiscussIn, ctx: AppContext = Depends(require_auth_mutating)):
+async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
     """One more discussion with the agent about a digest or an item (a selected part of it, or all of it), in the
     document its discussions share (shown next to it)."""
     from dataclasses import replace
@@ -339,6 +366,7 @@ async def discuss(body: DiscussIn, ctx: AppContext = Depends(require_auth_mutati
     from ..kv import kv_get, kv_put
 
     key = body.discussion.strip()
+    private = _private_key(ctx, request, key)
     title, brief, q = _material(ctx, key)
     if ctx.workspaces is None:
         raise ApiError(409, "NO_WIKI", "no wiki folder is open")
@@ -348,6 +376,15 @@ async def discuss(body: DiscussIn, ctx: AppContext = Depends(require_auth_mutati
         raise ApiError(404, "WORKSPACE_NOT_FOUND", "that wiki folder is not open")
     if shared:
         chat = shared
+    elif private:  # only its owner can read it (chats.can_read_chat); its path does not name the person
+        from ..chats import chat_snapshot_path
+
+        chat = new_chat(rt.docs, "AI Radar · private")
+        pp.mark_private_chat(ctx, rt.id, chat["path"])
+        snap = chat_snapshot_path(rt.docs.snapshots_dir, rt.id, chat["path"])
+        if snap is not None:
+            snap.write_text(f"# {title[:160]}\n\nA private discussion of a post by someone you follow in AI Radar.\n", encoding="utf-8")
+        mark_discussion(ctx, DISC, key, rt.id, chat["path"])
     else:
         chat = new_chat(rt.docs, title[:160])
         mark_discussion(ctx, DISC, key, rt.id, chat["path"])
@@ -409,3 +446,74 @@ def new_radar_chat(body: ChatIn, ctx: AppContext = Depends(require_auth_mutating
     chat = new_chat(rt.docs, body.title.strip() or "AI Radar · chat")
     mark(ctx, rt.id, chat["path"])
     return {**chat, "workspace_id": rt.id}
+
+
+# ---------------------------------------------------------------------- people (the owner's only)
+
+@router.get("/radar/people")
+def list_people(owner: tuple[AppContext, str] = Depends(require_owner)):
+    """The people followed, with their profiles' last fetch and how many items are unread."""
+    return pp.overview(owner[0])
+
+
+class PersonIn(BaseModel):
+    name: str = Field(..., max_length=200)
+    note: str = Field("", max_length=1000)
+    enabled: bool = True
+    include_in_digest: bool = False
+    profiles: list[dict[str, Any]] = Field(default_factory=list, max_length=pp.MAX_PROFILES)
+
+
+@router.post("/radar/people", status_code=201)
+def add_person(body: PersonIn, owner: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    return pp.add(owner[0], body.model_dump())
+
+
+@router.put("/radar/people/{pid}")
+def update_person(pid: str, body: PersonIn, owner: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    return pp.update(owner[0], pid, body.model_dump())
+
+
+@router.delete("/radar/people/{pid}")
+def delete_person(pid: str, owner: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    pp.remove(owner[0], pid)
+    return {"deleted": pid}
+
+
+@router.get("/radar/people/{pid}/items")
+def person_items(pid: str, owner: tuple[AppContext, str] = Depends(require_owner)):
+    """A person's timeline, newest first."""
+    ctx = owner[0]
+    pp.get(ctx, pid)
+    return {"items": pp.with_marks(ctx, pp.items(ctx, pid))}
+
+
+class PeopleMarksIn(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=5000)
+    star: bool | None = None
+    read: bool | None = None
+
+
+@router.put("/radar/people/{pid}/marks")
+def person_marks(pid: str, body: PeopleMarksIn, owner: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    ctx = owner[0]
+    pp.get(ctx, pid)
+    change = {k: v for k, v in (("star", body.star), ("read", body.read)) if v is not None}
+    n = pp.set_marks(ctx, pid, body.ids, change)
+    if not n:
+        raise ApiError(404, "ITEM_NOT_FOUND", "no such item")
+    return {"changed": n}
+
+
+class PeopleFetchIn(BaseModel):
+    id: str | None = Field(None, max_length=60)  # one person (else every enabled one)
+
+
+@router.post("/radar/people/fetch", status_code=202)
+async def fetch_people(body: PeopleFetchIn, owner: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    ctx = owner[0]
+    if body.id:
+        pp.get(ctx, body.id)
+    if not await pp.fetch_in_background(ctx, body.id):
+        raise ApiError(409, "PEOPLE_BUSY", "the people are being fetched already")
+    return {"running": True}

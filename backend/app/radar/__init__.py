@@ -11,4 +11,6 @@ Folder layout (settings `data_dir`, default <state_dir>/radar):
   digests/weekly/<YYYY-MM-DD>.md     the digest of a week (made before the reports; still shown)
   terms/<YYYY-MM-DD>.json            what that day's digest is about (the registry of what is known)
   reports/<id>.md                    a report of a period (+ .json: period, focus, status, new things)
+
+People (the owner's private monitoring of people, `people.py`) keep their items apart, in <state_dir>/radar-people.
 """

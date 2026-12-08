@@ -21,7 +21,7 @@ Migrations run automatically at startup. This document describes every table and
 - Nothing is ever deleted automatically except `idempotency_keys` (24 h) and `login_sessions` on logout;
   `terminals` rows are kept with `state = closed`.
 - Not everything is in this database: Repo Insights and AI Radar keep their data in files (`<state_dir>/insights`,
-  `<state_dir>/radar`) plus `kv_settings` keys, the PR Review cache is under `<state_dir>/github-cache`, and the
+  `<state_dir>/radar`, `<state_dir>/radar-people`) plus `kv_settings` keys, the PR Review cache is under `<state_dir>/github-cache`, and the
   search text index is its own SQLite file (`<state_dir>/search/index.sqlite3`).
 
 ## Entity overview
@@ -196,12 +196,14 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `chat_trend:<ws>:<path>`, `insights_chats:<repo>` | A Repo Insights trend chat's repository; the trend chats of a repository. |
 | `insights_disc:<repo>:<key>`, `insights_disc_doc:<ws>:<path>`, `chat_insights:<ws>:<path>` | Repo Insights discussions: the chat holding the discussions of a material (e.g. `report:<id>`); the material of such a chat; the repository of a chat about reports. |
 | `chat_radar:<ws>:<path>`, `radar_chats` | An AI Radar chat; the list of them. |
+| `chat_private:<ws>:<path>` | A chat only its owner can read (`{owner}`: the login identity): a discussion of a post of someone followed in AI Radar · People. Left out of the backup export with its document, threads, messages and jobs. |
 | `local_roots` | Local files: the root folders listed (absolute paths, `<machine>:/path` on a machine). |
 | `monitor_folders`, `monitor_sessions`, `monitor_auto`, `monitor_labels`, `monitor_starred` | Agents monitor: folders and sessions monitored, automatic monitoring (`{folders, days, exclude}`), your names for sessions, starred sessions (`provider:id[@machine]`). |
 | `machine_local` | This server's last machine probe. |
 | `dev_file_sessions:<dev>`, `dev_terminals:<dev>` | PR Development: the agent session of each file's discussions (`{"<root>:<path>": session id}`); the workspace's terminal ids. |
 | `insights_settings`, `insights_runs`, `insights_report_runs`, `insights_failed_runs` | Repo Insights settings (secrets are in `<state_dir>/insights-secrets.json`); last day done per repository; last scheduled report per repository and period; failed daily runs. |
 | `radar_settings`, `radar_marks`, `radar_source_state`, `radar_runs`, `radar_read_new` | AI Radar settings; your marks per item (star, read, hidden); per-source fetch state; the last daily run; which new names you have read per digest / report. |
+| `radar_people`, `radar_people_state`, `radar_people_marks` | AI Radar · People (the GitHub owner's only, left out of the backup export): the people followed (`[{id, name, note, enabled, include_in_digest, profiles: [{id, kind, handle, url, feed, page, pattern}]}]`); each profile's last fetch (`{"<person>/<profile>": {at, ok_at, page_ok_at, error, new, total}}`); your star / read marks of their items. Their items are files in `<state_dir>/radar-people/`. |
 
 | Column | Type | Meaning |
 | --- | --- | --- |
