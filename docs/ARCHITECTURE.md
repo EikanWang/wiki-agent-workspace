@@ -99,6 +99,11 @@ backend/app/
   local_chat.py    Local chats: a folder chat about a Local files folder / file (kv chat_local:<ws>:<path> = {path,
                    kind, cwd, machine?, wiki?}); the agent works in cwd, on a machine through its own agent CLI over
                    ssh (wiki as a read-only snapshot there); /local/chats
+  machine_chat.py  Machine chats (Machines view): a local chat record with {drive: machine, mode: server|machine}
+                   listed in kv machine_chats; server mode runs the agent here in <state_dir>/machines/chat/<name>
+                   with generated helpers bin/{on,put,get}-<name> (the app's ssh argv, conn.ssh_argv; first on PATH,
+                   Codex sandbox gets the network), machine mode reuses local_chat's remote turn; a mode switch starts
+                   a new agent session (annotations._session_where); /machines/{name}/chats
   localfs.py       Local files: browse / edit any absolute path of the server user (kv local_roots), or
                    `<machine>:/path` through remotefs; conditional writes (409 FILE_CHANGED), atomic, mode kept;
                    /local/…

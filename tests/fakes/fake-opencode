@@ -5,7 +5,7 @@ State dir: $FAKE_AGENT_STATE (default /tmp/fake-agent-state). Acts as OpenCode v
 opencode_version says otherwise (e.g. "1.18.3": `run` takes --dir and --variant, `debug config` prints one object).
 Prompt directives:
   [[fail:msg]]  [[auth]]  [[busy]]  [[sleep:N]]  [[edit:rel:::old:::new]]  [[write:rel:::content]]
-  [[permission]]  [[noid]]  — otherwise replies "echo: <user message>".
+  [[permission]]  [[noid]]  [[run:shell command]] — otherwise replies "echo: <user message>".
 Scripted structured output: review_object.json (state dir) is an agent review's waw-review object (its "comments"
 come from the diff as usual unless it has its own); handoff.json is appended as a waw-handoff block to turns asked for a handoff.
 """
@@ -324,6 +324,11 @@ def main(argv):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content.replace("\\n", "\n"))
         text = f"wrote {rel}"
+    if "[[run:" in user_msg:  # a shell command, as the agent's tools would run it (in its folder, with its env)
+        import subprocess as _sp
+        cmd = user_msg.split("[[run:", 1)[1].split("]]", 1)[0]
+        r = _sp.run(["sh", "-c", cmd], capture_output=True, text=True, stdin=_sp.DEVNULL)
+        text = f"ran: {cmd}\nexit {r.returncode}\n{r.stdout}{r.stderr}"
     if "fenced block tagged waw-handoff" in prompt and (STATE / "handoff.json").exists():
         text += "\n\n```waw-handoff\n" + (STATE / "handoff.json").read_text() + "\n```"
     if "distill this whole conversation into a wiki page at `" in prompt:

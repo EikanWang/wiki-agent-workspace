@@ -192,7 +192,8 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `chat_starred:<ws>` | The folder's starred chats (their `.waw-chat/…` paths). |
 | `chat_about:<ws>:<path>` | What a chat is about: `{path, kind}`. |
 | `chat_scope:<ws>:<path>`, `chat_control:<ws>:<path>` | A chat's scope (`wiki`, the default, or `control_center`); a Control Center chat's evidence `{sources}` (reviews / insights / agents). |
-| `chat_local:<ws>:<path>`, `local_chats` | A Local chat (`{path, kind, cwd, machine?, wiki?}`); the list of them. |
+| `chat_local:<ws>:<path>`, `local_chats` | A Local chat (`{path, kind, cwd, machine?, wiki?}`); the list of them. A machine chat uses the same record with `drive` (the machine it drives) and `mode` (`server` or `machine`; `machine` set in machine mode). |
+| `machine_chats` | The machine chats (Machines view; `[{workspace_id, path}]`), listed apart from `local_chats`. |
 | `chat_trend:<ws>:<path>`, `insights_chats:<repo>` | A Repo Insights trend chat's repository; the trend chats of a repository. |
 | `insights_disc:<repo>:<key>`, `insights_disc_doc:<ws>:<path>`, `chat_insights:<ws>:<path>` | Repo Insights discussions: the chat holding the discussions of a material (e.g. `report:<id>`); the material of such a chat; the repository of a chat about reports. |
 | `chat_radar:<ws>:<path>`, `radar_chats` | An AI Radar chat; the list of them. |

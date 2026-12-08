@@ -436,6 +436,7 @@ class ThreadService:
                     d.default_session_id = sess.id
         else:
             sess = await self._session_for_new_thread(doc, body.session_id)
+        sess = await self._session_where(doc, sess, explicit=body.session_id not in (None, "new"))
         self._check_chat_session(doc, sess)
         heading = None if body.whole_document else (body.heading or model.heading_for(body.start))
         user_msg_id = new_id()
@@ -496,7 +497,8 @@ class ThreadService:
             wiki, dev_extra = await turn_context(self.ctx, local)
             prompt = build_local_prompt(about=local, question=body.question, prior=None, extra=self._extra(doc.path), brief=body.chat_brief,
                                         links=self._links(None), quote=body.quote if side_of else None,
-                                        main=self._messages(target["of"]) if side_of and target else None, wiki=wiki)
+                                        main=self._messages(target["of"]) if side_of and target else None, wiki=wiki,
+                                        drive=dev_extra.get("drive"))
         elif is_chat_path(doc.path) and target is not None and target["kind"] == "side":
             prompt = build_side_prompt(question=body.question, quote=body.quote, wiki_root=str(self.docs.root), main=self._messages(target["of"]), prior=None,
                                        extra=self._extra(doc.path), locked=self._locked(), links=self._links(None), control_context=await self._control_context(doc))
@@ -569,6 +571,7 @@ class ThreadService:
             sess = await self._session_for_new_thread(doc, None)
         if body.model_choice is not None:
             sess = await self.sessions.session_for_model(sess, body.model_choice, self._session_title(doc))
+        sess = await self._session_where(doc, sess, explicit=bool(body.session_id))
         self._check_chat_session(doc, sess)
         try:
             _, _, sha = self.docs.current_content(doc)
@@ -633,7 +636,8 @@ class ThreadService:
             wiki, dev_extra = await turn_context(self.ctx, local)
             prompt = build_local_prompt(about=local, question=shown, prior=prior, extra=self._extra(doc.path), links=self._links(None),
                                         quote=t.cur_quote if side is not None else None,
-                                        main=self._messages(str(side.get("of") or "")) if side is not None else None, wiki=wiki)
+                                        main=self._messages(str(side.get("of") or "")) if side is not None else None, wiki=wiki,
+                                        drive=dev_extra.get("drive"))
         elif is_chat_path(doc.path) and side is not None:
             prompt = build_side_prompt(question=shown, quote=t.cur_quote, wiki_root=str(self.docs.root), main=self._messages(str(side.get("of") or "")), prior=prior,
                                        extra=self._extra(doc.path), locked=self._locked(), links=self._links(None), control_context=await self._control_context(doc))
@@ -797,6 +801,25 @@ class ThreadService:
                     out.append({"quote": t.cur_quote, "messages": self._messages(t.id)})
         return [x for x in out if x["messages"]]
 
+    async def _session_where(self, doc: Document, sess: AgentSession, explicit: bool) -> AgentSession:
+        """A machine chat whose mode changed since `sess` last spoke: the agent now runs elsewhere (this server / the
+        machine), where that agent session does not exist, so a new session continues (the conversation so far goes
+        in its prompt). Not when the user chose the session."""
+        local = self._local(doc) if not explicit and sess.native_id else None
+        if not local or not local.get("drive"):
+            return sess
+        with self.ctx.db.read() as s:
+            last = s.query(Job).filter(Job.session_id == sess.id, Job.kind == "turn").order_by(Job.created_at.desc()).first()
+            ctx_json = last.context_json if last else None
+        try:
+            prev = json.loads(ctx_json or "{}")
+        except ValueError:
+            prev = {}
+        ran = ((prev.get("_remote") or {}).get("machine") or "") if isinstance(prev.get("_remote"), dict) else ""
+        if last is None or ran == (local.get("machine") or ""):
+            return sess
+        return await self.sessions.create_for_provider(sess.provider, self._session_title(doc), inherit_from=sess)
+
     def _check_chat_session(self, doc: Document, agent: AgentSession) -> None:
         from .chats import chat_scope
 
@@ -836,8 +859,8 @@ class ThreadService:
             from .chats import chat_about
 
             local = self._local(doc)
-            if local and local.get("machine"):
-                return {}  # (its skills there load natively; the window's are copied there)
+            if local and (local.get("machine") or local.get("drive")):
+                return {}  # (on a machine its skills there load natively and the window's are copied there; a machine chat has no project)
             if local:
                 p = Path(local["path"])
                 return {"_skill_folders": [str(p if local["kind"] == "folder" else p.parent), local["cwd"]]}

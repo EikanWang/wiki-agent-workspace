@@ -1597,7 +1597,9 @@ body.resizing-h iframe { pointer-events: none; }
 .machine-dot.ok { background: var(--green); }
 .machine-dot.bad { background: var(--warn); }
 .machines-group { padding-top: 8px; text-transform: uppercase; letter-spacing: 0.04em; }
-.machines-center { padding: 16px 20px; }
+.machines-center { min-height: 0; }
+.machine-split { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.machine-main { flex: 1; min-width: 0; overflow: auto; padding: 16px 20px; }
 .machine-view { display: flex; flex-direction: column; gap: 10px; max-width: 1100px; }
 .machine-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .machine-head h2 { margin: 0; font-size: 18px; }

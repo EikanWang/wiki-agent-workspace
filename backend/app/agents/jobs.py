@@ -15,7 +15,7 @@ from ..db import Database, iso, new_id, utcnow
 from ..errors import ApiError, conflict, not_found
 from ..events import EventBus
 from ..models import AgentSession, Job, JobEvent, Message
-from .base import AgentAdapter, AgentEvent, ProviderError, TurnContext, TurnHandle
+from .base import AgentAdapter, AgentEvent, ProviderError, SubprocessTurn, TurnContext, TurnHandle
 from .registry import ProviderRegistry
 
 log = logging.getLogger("waw.jobs")
@@ -290,8 +290,12 @@ class JobManager:
                                title=display_name or (doc_path and f"Wiki: {doc_path}"),
                                cwd=cwd, sandbox=sandbox, model=model, variant=variant,
                                attachments=attachments,
-                               remote=remote, skill_roots=[] if remote else skill_roots)
+                               remote=remote, skill_roots=[] if remote else skill_roots,
+                               path=[Path(p) for p in context.get("_path") or []] if not remote else [],
+                               network=bool(context.get("_network")), writable=[Path(p) for p in context.get("_writable") or []])
             handle = await adapter.resume_turn(turn)
+            if turn.path and isinstance(handle, SubprocessTurn):
+                handle.prepend_path(turn.path)
         except ProviderError as exc:
             self._finish(job_id, "failed", exc.code, exc.message, "")
             self._emit(job_id, "failed", {"status": "failed", "code": exc.code, "message": _ANSI.sub("", exc.message), "thread_id": thread_id})

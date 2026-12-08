@@ -265,6 +265,10 @@ class CodexAdapter(AgentAdapter):
         common += list(self.cfg.extra_args)
         # "--image=PATH" (not "-i PATH"): the option takes several values and would swallow the "-" (prompt on stdin)
         common += [f"--image={p}" for p in ctx.attachments]
+        if ctx.network and sandbox == "workspace-write":  # (e.g. a machine chat's ssh to the machine)
+            common += ["-c", "sandbox_workspace_write.network_access=true"]
+            if ctx.writable:
+                common += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps([str(p) for p in ctx.writable])]
         if ctx.native_session_id:
             args = [exe, "exec", "resume", *common, "-c", f'sandbox_mode="{sandbox}"', ctx.native_session_id, "-"]
         else:

@@ -103,6 +103,12 @@ class TurnContext:
     remote: Any = None
     # skill folders of the connected folders / projects (OpenCode loads them via its config for the turn)
     skill_roots: list[Path] = field(default_factory=list)
+    # folders put first on the agent's PATH (a machine chat's helpers); local turns
+    path: list[Path] = field(default_factory=list)
+    # the turn needs the network and these folders writable (a machine chat's ssh): Codex's workspace-write sandbox
+    # gets them for the turn
+    network: bool = False
+    writable: list[Path] = field(default_factory=list)
 
 
 class TurnHandle(ABC):
@@ -261,6 +267,12 @@ class SubprocessTurn(TurnHandle):
         self._cancelled = False
         self.stderr_tail: list[str] = []
         self._stderr_task: asyncio.Task | None = None
+
+    def prepend_path(self, dirs: list[Path]) -> None:
+        """Put `dirs` first on the process's PATH."""
+        env = dict(self.env if self.env is not None else os.environ)
+        env["PATH"] = os.pathsep.join([*(str(d) for d in dirs), env.get("PATH", "")])
+        self.env = env
 
     async def start(self) -> None:
         self.proc = await asyncio.create_subprocess_exec(
