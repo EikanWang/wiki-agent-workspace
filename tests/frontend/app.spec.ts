@@ -443,7 +443,13 @@ test("folding the file tree and discussion panel enlarges the document area", as
 
 /** The layout's keys in this browser's storage removed: what the page shows afterwards came from the server. */
 async function forgetLocalLayout(page: Page) {
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("waw.uiState.unsent"))).toBeNull(); // saved on the server
+  // saved on the server: nothing waiting to be sent, and the server has this browser's prefs / pane sizes as they are
+  await expect.poll(() => page.evaluate(async () => {
+    if (localStorage.getItem("waw.uiState.unsent")) return false;
+    const server = (await (await fetch("/api/v1/ui-state")).json()).state as Record<string, unknown>;
+    const same = (a: unknown, b: string | null) => (typeof a === "string" ? a : JSON.stringify(a)) === b;
+    return Object.keys(localStorage).filter((k) => k === "waw.prefs" || k.startsWith("waw.pane.")).every((k) => same(server[k], localStorage.getItem(k)));
+  })).toBe(true);
   await page.evaluate(() => {
     for (const k of Object.keys(localStorage)) if (k === "waw.prefs" || k.startsWith("waw.pane.") || k.startsWith("waw.keep.")) localStorage.removeItem(k);
   });
