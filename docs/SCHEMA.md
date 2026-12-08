@@ -174,10 +174,12 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | --- | --- |
 | `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. |
 | `answer_format_default:<identity>` | The form new conversations of that sign-in start with: `"markdown"` (unset) or `"html"` (`html_answers.py`; `<identity>` is `token`, `github:<login>` or `google:<email>`). |
-| `github_hub_prefs` | Reviews preferences: hidden / watched repositories, priority requesters, priority levels and rules, starred / unstarred, core maintainers, deferred and hidden PRs, `show_approved`, `codeowned`. |
+| `github_hub_prefs` | Reviews preferences: hidden / watched repositories, priority requesters, priority levels and rules, starred / unstarred, core maintainers, deferred and hidden PRs, `show_approved`, `codeowned`, `auto_review` (`enabled`, `drafts`, `copilot_blocked`: booleans; `per_hour`: 1–60; default on, drafts on, Copilot-blocked off, 6). |
 | `github_review_queue:<owner>` | The last review list, shown while a new one loads. |
 | `github:mention_by:<owner>` | Who mentioned you in PRs that only mention you (reused while a PR is unchanged). |
 | `github:addressed:<owner>` | Per PR (`owner/name#n`): whether people's reviews / comments after your latest one address you (`labels`: replies to you, mentions you, quotes you; empty = not addressed), with the PR's `updated_at`, your latest activity `since` and the `rules` version they were worked out for (reused while all three are unchanged). |
+| `github:copilot:<owner>` | Per PR (`owner/name#n`) that Copilot reviewed: its unresolved must-fix Copilot threads (`blocking`: url, first line, path, line, outdated; empty = not waiting for the author), with the PR's `updated_at`, its number of Copilot `reviews`, the `rules` version and when it was read (`at`; reused while the first three are unchanged — a blocked PR at most 30 min). |
+| `github_auto_review:<owner>` | Automatic agent reviews: `heads` (per PR the head commit queued, when, and why: `new` / `changed`), `started` (start times of the last hour, for the hourly limit), `log` (the latest reviews started) and `last` (the latest pass: PRs queued, skipped by reason). |
 | `github_cache_settings` | PR Review cache: `{dir, cap_mb, prefetch}`. |
 | `github_monitors` | Reviews → Monitors rules. |
 | `github_pending_ops` | Durable queue of long GitHub work (`gh_queue.py`), resumed after a restart. |

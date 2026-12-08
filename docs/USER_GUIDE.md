@@ -254,7 +254,7 @@ The agent's sessions live on the machine, so **Continue a session…** / **🔗*
 
 When you sign in with **Continue with GitHub** as the account the server's `gh` CLI is logged in as (the server's
 owner), the activity bar gets **Reviews** (a pull-request icon with the number of PRs the list shows with your
-filters — drafts hidden, approved ones left out … are not counted). Token logins and other GitHub accounts never see
+filters — drafts hidden, approved ones left out, PRs waiting for their author (Copilot) … are not counted). Token logins and other GitHub accounts never see
 it — the queue can include private repositories. The sidebar has two views: **Review queue** (below) and
 [**Monitors**](#monitors-saved-github-searches).
 
@@ -272,6 +272,16 @@ priority level first**, then your sort:
 3. **Commented, nothing new** (*medium*) — ✓ commented, and nothing for you since: other people's reviews and
    comments that do not reply to, mention or quote you keep a PR here.
 
+**Waiting for the author (Copilot).** When GitHub Copilot's code review left a **must-fix** comment that is not
+resolved yet — a review thread Copilot started whose comment begins with `[P0]` or `[P1]`, or says `Must fix:` (its
+`[P2]` and other suggestions do not count) — the author has to fix it first. Such a PR is in none of the three
+sections: each repository lists them in a folded **Waiting for the author (Copilot)** section at its end (click to
+unfold; remembered), with **🤖 n must-fix** on the row (hover it for the comments' first lines), and they are not
+counted in the badge. A thread counts until it is **resolved** (one on code that changed since — outdated — still
+counts). Once all are resolved the PR is back in its section by itself (at the next refresh, or at once when you open
+its tab). The PR's tab says **Waiting for the author: n Copilot must-fix comments unresolved**, with links to the
+threads. In watched repositories the rows keep the badge and stay listed.
+
 **Priority levels.** Every row ends with its level badge (*P0 Urgent*, *P1 High*, *P2 Normal*, *P3 Low* by default; a
 pale badge is the default level, ✎ set by hand, 🤖 decided by the agent). Hover it for why; click it to **set the
 level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR's level is:
@@ -286,7 +296,8 @@ level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR'
 - **Hard rules** — *if* conditions (all must match) *then* a level: review asked by, asked by a **core maintainer**
   of the repository, asked by a **maintainer or code owner**, asked by someone at Meta (the GitHub profile's company),
   author is a maintainer, author, repository, label, title contains, size, days since opened / last updated, CI (failing,
-  passing, running, none), draft, review decision, your activity (todo / news / quiet — the three sections above). When several match, the
+  passing, running, none), draft, review decision, your activity (todo / news / quiet — the three sections above), waiting
+  for the author (Copilot's must-fix comments). When several match, the
   most urgent wins. (The older "PyTorch Meta maintainers" / priority people became such rules, ★ / un-★ became
   levels set by hand.)
 - **Defer a review** — ⏰ on a PR (on hover in the list, or **⏰ Defer review** in the PR tab's buttons, where a deferred PR says until when, with **Back now**): in 3 hours, tomorrow
@@ -352,6 +363,19 @@ repository without an agent wiki gets the wiki you are in, as if you chose it in
 is done the row says "🤖 N suggestions to confirm": open the PR and decide them in **Files** as usual. A PR whose
 review could not start or failed shows "🤖 review failed" (hover for why); select it again to retry. The queue is
 kept while the server runs: after a restart, PRs that had not started yet are no longer queued.
+**Automatic agent reviews** (⚙ → **Auto review**, on by default): after each refresh of the list (also the first one
+after a restart, and right after you change the setting) the agent reviews by itself — the same review as above —
+the PRs of your list you **have not reviewed or commented on yet** that it never reviewed, and the PRs you reviewed
+or commented on that got **new commits** since, at a commit it has not reviewed yet (it is asked to focus on what
+changed since the commit it reviewed last). Each commit of a PR is reviewed once; a review that fails is not tried
+again for that commit (select the PR to retry). Watched repositories, cc'd-by-bot, hidden, deferred, closed and your
+own PRs are left alone, as are PRs being reviewed or queued. They share the two places of the queue above (rows say
+"🤖 auto review queued" / "🤖 auto review: reviewing…", then "🤖 N suggestions to confirm"; **🤖 agent reviewed**
+lists them). Switches: **Review new and changed PRs automatically** (on), **Draft PRs too** (on), **PRs waiting for the
+author (Copilot's must-fix comments) too** (off), and **at most N reviews per hour** (6; the most urgent level first,
+the others at a later refresh). A line under them says what the last check did ("queued #123 · skipped 2 draft(s)…")
+and what was reviewed recently. A repository without an agent wiki uses the wiki most of your repositories use (else
+the first open one).
 - each PR shows a CI dot (green passed, red failing, amber running), title, #number, author, last update,
   size (+/−), draft flag and labels; hover for details;
 - **filter** by repository, title, author, requester or label; **drafts** shows or hides draft PRs; sort by
@@ -555,6 +579,8 @@ kept while the server runs: after a restart, PRs that had not started yet are no
   - The agent also reads what reviewers said (conversation and threads) when you ask about the PR.
   - Line numbers are those of the old / new file, like on GitHub (also in the wiki diff), in fixed columns that
     never wrap; code lines are 20 px like on GitHub. Side by side, a comment sits under its own half.
+  - **Waiting for the author: n Copilot must-fix comments unresolved** (under the title) when Copilot's must-fix
+    comments are not resolved yet (see *Waiting for the author (Copilot)* above), with a link to each thread.
   - **Ask about this PR** asks about the whole pull request. Answers and follow-ups are in the discussions
     panel, like for documents, and the PR appears in *Recent*.
   - The agent works in a **wiki of your choice per repository** (asked the first time you open one of its PRs;

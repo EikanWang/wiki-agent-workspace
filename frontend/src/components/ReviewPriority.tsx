@@ -36,6 +36,7 @@ export const FIELDS: { key: string; label: string; kind: Kind; hint?: string }[]
   { key: "draft", label: "draft", kind: "bool" },
   { key: "review_decision", label: "review decision", kind: "list", hint: "APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED" },
   { key: "my_activity", label: "your activity", kind: "list", hint: "todo (not reviewed), news (new commits, re-requested, or addressed to you), quiet" },
+  { key: "copilot_blocked", label: "waiting for the author (Copilot must-fix comments unresolved)", kind: "bool" },
 ];
 const OPS: Record<Kind, [string, string][]> = {
   list: [["in", "is one of"], ["not_in", "is not one of"]], text: [["contains", "contains"], ["not_contains", "does not contain"]],

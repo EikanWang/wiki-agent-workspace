@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from . import gh_limits
 from .errors import ApiError
 from .github_hub import require_owner_mutating
 
@@ -38,9 +39,10 @@ DEFAULT_QUESTION = ("Review this pull request: correctness, performance, tests, 
 _TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
 _queue: list[str] = []                    # PR keys ("owner/repo#n", lower case) waiting, in order
-_items: dict[str, dict[str, Any]] = {}    # key → {owner, repo, number, question, workspace_id, login}
+_items: dict[str, dict[str, Any]] = {}    # key → {owner, repo, number, question, workspace_id, login, auto}
 _running: dict[str, str] = {}             # key → "preparing" | "reviewing"
 _failed: dict[str, dict[str, Any]] = {}   # key → {error, at}; cleared when the PR is queued again
+_auto: dict[str, str] = {}                # key → "new" | "changed": queued / running as an automatic review (auto_review.py)
 _workers: list[asyncio.Task] = []
 _state: dict[str, Any] = {"started": 0, "finished": 0}
 
@@ -56,6 +58,7 @@ def reset() -> None:
     _items.clear()
     _running.clear()
     _failed.clear()
+    _auto.clear()
     _state.update(started=0, finished=0)
 
 
@@ -65,7 +68,8 @@ def pr_key(repo: str, number: int) -> str:
 
 def status() -> dict[str, Any]:
     """For the Reviews list: what waits, what runs, what failed (with why)."""
-    return {"queued": list(_queue), "running": dict(_running), "failed": dict(_failed), "concurrency": CONCURRENCY, "max_prs": MAX_PRS, **_state}
+    return {"queued": list(_queue), "running": dict(_running), "failed": dict(_failed), "auto": dict(_auto), "concurrency": CONCURRENCY,
+            "max_prs": MAX_PRS, **_state}
 
 
 class BatchPr(BaseModel):
@@ -106,18 +110,29 @@ async def start_batch_review(body: BatchReviewIn, auth: tuple[Any, str] = Depend
         if key in seen:
             continue
         seen.add(key)
-        if key in _running or key in _items:
-            skipped.append({"pr": key, "reason": "already queued"})
-            continue
-        if (active.get(key) or {}).get("state") == "running":
-            skipped.append({"pr": key, "reason": "the agent is already reviewing it"})
-            continue
-        _failed.pop(key, None)
-        _items[key] = {"owner": parts[0], "repo": parts[1], "number": p.number, "question": question, "workspace_id": wiki, "login": login}
-        _queue.append(key)
-        queued.append(key)
-    _start_workers(ctx)
+        why = add(parts[0], parts[1], p.number, question=question, workspace_id=wiki, login=login, active=active)
+        if why:
+            skipped.append({"pr": key, "reason": why})
+        else:
+            queued.append(key)
+    start_workers(ctx)
     return {"queued": queued, "skipped": skipped, "status": status()}
+
+
+def add(owner: str, repo: str, number: int, *, question: str, workspace_id: str | None, login: str,
+        active: dict[str, dict[str, Any]], auto: str | None = None) -> str | None:
+    """Queue one PR's review (auto: why an automatic review queues it); → why it was not queued, or None."""
+    key = pr_key(f"{owner}/{repo}", number)
+    if key in _running or key in _items:
+        return "already queued"
+    if (active.get(key) or {}).get("state") == "running":
+        return "the agent is already reviewing it"
+    _failed.pop(key, None)
+    _items[key] = {"owner": owner, "repo": repo, "number": number, "question": question, "workspace_id": workspace_id, "login": login, "auto": auto}
+    _queue.append(key)
+    if auto:
+        _auto[key] = auto
+    return None
 
 
 @router.post("/github/batch-review/cancel")
@@ -128,10 +143,11 @@ async def cancel_batch_review(body: BatchCancelIn, auth: tuple[Any, str] = Depen
     for k in removed:
         _queue.remove(k)
         _items.pop(k, None)
+        _auto.pop(k, None)
     return {"removed": removed, "status": status()}
 
 
-def _start_workers(ctx: Any) -> None:
+def start_workers(ctx: Any) -> None:
     _workers[:] = [w for w in _workers if not w.done()]
     while _queue and len(_workers) < CONCURRENCY:
         _workers.append(asyncio.get_running_loop().create_task(_worker(ctx)))
@@ -146,7 +162,11 @@ async def _worker(ctx: Any) -> None:
         _running[key] = "preparing"
         _state["started"] += 1
         try:
-            job_id = await start_review(ctx, item)
+            if item.get("auto"):  # nobody waits for it: GitHub calls at background priority
+                with gh_limits.priority(gh_limits.BACKGROUND), gh_limits.operation("auto-review"):
+                    job_id = await start_review(ctx, item)
+            else:
+                job_id = await start_review(ctx, item)
             _running[key] = "reviewing"
             await _wait_job(ctx, job_id)
         except Exception as exc:  # noqa: BLE001 - reported per PR in the list
@@ -155,6 +175,7 @@ async def _worker(ctx: Any) -> None:
             _failed[key] = {"error": msg, "code": getattr(exc, "code", None), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         finally:
             _running.pop(key, None)
+            _auto.pop(key, None)
             _state["finished"] += 1
 
 

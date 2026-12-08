@@ -7071,3 +7071,76 @@ test("evidence-linked agent findings: steps, the evidence panel (keyboard, cross
   await expect(page.getByTestId("ev-error")).toContainText("may have been removed");
   await page.keyboard.press("Escape");
 });
+
+test("Reviews: PRs waiting for their author (Copilot's must-fix comments) are kept apart; automatic agent reviews of new PRs", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-reviews").click();
+  const row = (n: number) => page.locator(`[data-testid="review-pr"][data-number="${n}"]`);
+  await expect(row(101)).toBeVisible({ timeout: 15000 });
+  // #107: Copilot's [P1] comment is not resolved — out of the categories, in the folded "Waiting for the author (Copilot)"
+  const waiting = page.locator('[data-testid="review-waiting"][data-repo="pytorch/pytorch"]');
+  await expect(waiting).toContainText("Waiting for the author (Copilot)");
+  await expect(waiting.getByTestId("review-waiting-count")).toHaveText("1");
+  await expect(row(107)).toHaveCount(0); // folded
+  await expect(page.getByTestId("reviews-copilot-count")).toContainText("1 waiting for the author");
+  await expect(page.getByTestId("activity-reviews-badge")).toHaveText("4"); // not counted
+  await waiting.locator(".review-section-head").click();
+  await expect(waiting.getByTestId("review-pr")).toHaveAttribute("data-number", "107");
+  await expect(page.locator('[data-testid="review-section"] [data-testid="review-pr"][data-number="107"]')).toHaveCount(0);
+  await expect(row(107).getByTestId("review-copilot")).toContainText("1 must-fix");
+  await expect(row(107).getByTestId("review-copilot")).toHaveAttribute("title", /reads past the end of the row/);
+  // the PR tab says so, with a link to the thread
+  await row(107).click();
+  await expect(page.getByTestId("pr-copilot")).toContainText("Waiting for the author: 1 Copilot must-fix comment unresolved");
+  await expect(page.getByTestId("pr-copilot-link")).toHaveAttribute("href", "https://github.com/pytorch/pytorch/pull/107#discussion_r591");
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').getByTestId("doc-tab-close").click();
+  await waiting.locator(".review-section-head").click();
+  await expect(row(107)).toHaveCount(0);
+  // ⚙ → Auto review: on by default (drafts too, PRs waiting for Copilot fixes not), kept on the server
+  await page.getByTestId("reviews-settings").click();
+  await page.getByTestId("reviews-settings-auto").click();
+  await expect(page.getByTestId("reviews-auto-enabled")).toBeChecked();
+  await expect(page.getByTestId("reviews-auto-drafts")).toBeChecked();
+  await expect(page.getByTestId("reviews-auto-copilot")).not.toBeChecked();
+  await expect(page.getByTestId("reviews-auto-per-hour")).toHaveValue("6");
+  await page.getByTestId("reviews-auto-drafts").click();
+  await expect(page.getByTestId("reviews-auto-drafts")).not.toBeChecked();
+  await page.getByTestId("reviews-auto-copilot").click();
+  await expect(page.getByTestId("reviews-auto-copilot")).toBeChecked();
+  await page.getByTestId("reviews-auto-per-hour").fill("3");
+  await page.getByTestId("reviews-auto-save").click();
+  const autoPrefs = async () => (await (await page.request.get("/api/v1/github/reviews")).json()).prefs.auto_review;
+  await expect.poll(autoPrefs).toEqual({ enabled: true, drafts: false, copilot_blocked: true, per_hour: 3 });
+  await page.reload();
+  await page.getByTestId("reviews-settings").click();
+  await expect(page.getByTestId("reviews-auto-per-hour")).toHaveValue("3", { timeout: 15000 });
+  await expect(page.getByTestId("reviews-auto-drafts")).not.toBeChecked();
+  await page.getByTestId("reviews-auto-drafts").click();
+  await expect(page.getByTestId("reviews-auto-drafts")).toBeChecked();
+  await page.getByTestId("reviews-auto-copilot").click();
+  await expect(page.getByTestId("reviews-auto-copilot")).not.toBeChecked();
+  await page.getByTestId("reviews-auto-per-hour").fill("6");
+  await page.getByTestId("reviews-auto-save").click();
+  await expect.poll(autoPrefs).toEqual({ enabled: true, drafts: true, copilot_blocked: false, per_hour: 6 });
+  // automatic reviews allowed on this test server (off unless asked): a new PR gets the agent's review by itself
+  expect((await page.request.get("/fake-github/auto-review?on=1")).ok()).toBe(true);
+  try {
+    await page.getByTestId("reviews-refresh").click();
+    await expect(row(108)).toBeVisible({ timeout: 15000 });
+    await expect(row(108).getByTestId("review-agent-waiting")).toBeVisible({ timeout: 30000 });
+    await expect(page.getByTestId("reviews-auto-status")).toContainText("#108");
+    // its suggestions wait in the diff, as after the Agent review button
+    await row(108).click();
+    await page.getByTestId("pr-tab-files").click();
+    await expect(page.locator('[data-testid="pr-draft"][data-origin="agent"]').first()).toBeVisible({ timeout: 15000 });
+    await page.locator('[data-testid="doc-tab"][data-ws="github"]').getByTestId("doc-tab-close").click();
+  } finally {
+    await page.request.get("/fake-github/auto-review?on=0");
+  }
+  await page.getByTestId("reviews-refresh").click();
+  await expect(row(108)).toHaveCount(0, { timeout: 15000 });
+  await signOut(page);
+});
