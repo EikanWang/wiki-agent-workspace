@@ -814,6 +814,7 @@ mark.waw-hl.review.needs_review { border-bottom: 2px dashed var(--warn); }
 .review-by { color: var(--fg); }
 .reviews-settings { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--card); }
 .reviews-settings .strong { font-weight: 600; margin-top: 4px; }
+.reviews-auto { display: flex; flex-direction: column; gap: 6px; }
 .reviews-settings-row { display: flex; gap: 6px; }
 .reviews-settings-row input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; background: var(--bg); color: inherit; }
 .reviews-settings-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
@@ -1367,6 +1368,9 @@ body.resizing-h iframe { pointer-events: none; }
 .review-section.top { border-left-color: var(--red); }
 .review-section.high { border-left-color: #d29922; }
 .review-section.medium { border-left-color: var(--border); }
+.review-section.waiting { border-left-color: var(--border); border-left-style: dashed; opacity: 0.85; }
+.review-check-space { flex: none; width: 22px; }
+.git-badge.review-copilot { color: #9a6700; }
 .review-section-head { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: var(--accent); padding: 6px 8px; cursor: pointer; font-weight: 700; color: inherit; text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
 .review-level { font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 8px; text-transform: none; letter-spacing: 0; }
 .review-level.top { background: rgba(248, 81, 73, 0.18); color: var(--red); }
@@ -1531,6 +1535,7 @@ body.resizing-h iframe { pointer-events: none; }
 .review-hide-pr { font-size: 12px; padding: 0 3px; opacity: 0; }
 .review-pr:hover .review-hide-pr, .review-hide-pr:focus-visible { opacity: 1; }
 .pr-deferred-banner { display: flex; gap: 8px; align-items: center; }
+.pr-copilot { margin-top: 4px; padding: 3px 8px; border-left: 3px dashed #9a6700; background: var(--accent); }
 .defer-pop { min-width: 230px; }
 .defer-custom { display: flex; gap: 4px; align-items: center; }
 .defer-custom input, .defer-note { font-size: 12px; border: 1px solid var(--border); border-radius: 6px; padding: 1px 4px; background: var(--bg); color: var(--fg); }

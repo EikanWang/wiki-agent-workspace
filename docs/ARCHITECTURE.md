@@ -148,6 +148,12 @@ backend/app/
                    you — a follow-up GraphQL query (AddressedToYou, batches of 10 PRs, only for those PRs) reads
                    their text for replies in your review threads, @mentions and quotes of your text; answers kept in
                    kv github:addressed:<owner> while the PR is unchanged; unreadable = news
+                   · Copilot: each queue PR counts Copilot's reviews (reviews(author: copilot-pull-request-reviewer[bot])
+                   { totalCount }); for those it reviewed a follow-up query (CopilotThreads, batches of 10) reads the
+                   first comment of each review thread: an unresolved one (outdated too) by Copilot starting with
+                   [P0] / [P1] or containing "Must fix:" makes the PR copilot_blocked (kv github:copilot:<owner>, reused
+                   while the PR is unchanged, a blocked one re-read after 30 min; the PR tab's threads update it; unreadable =
+                   not blocked); the UI keeps those PRs apart ("Waiting for the author (Copilot)") and out of the badge
                    · /contributors: PR author + commit authors / co-authors (GraphQL, no email scope) with a
                    guessed affiliation; details=true adds REST /users/{login} (public email), cached 1 h
                    · /mentions: PR participants (kept per PR in memory), then GraphQL mentionableUsers(query)
@@ -188,7 +194,15 @@ backend/app/
                    has none, open .waw-github/<o>/<r>/<n>.md there and create the whole-document pr_review thread
                    (ThreadService.create_thread → register_agent_review), then keep the slot until the job ends
                    (≤ JOB_SLOT_SECONDS). POST /github/batch-review/cancel drops PRs not started; GET /github/reviews
-                   reports batch_review {queued, running, failed}
+                   reports batch_review {queued, running, failed, auto}; automatic reviews (auto_review.py) use the same
+                   queue and workers (their GitHub calls at background priority)
+  auto_review.py   automatic agent reviews (prefs.auto_review; on by default; with a fake GitHub only when
+                   ctx.extra["gh_auto_review"] says so): after each refresh of the review queue (github_hub._fetch; also when
+                   the setting is saved) PRs of the list you have not reviewed and the agent never did, and PRs with new
+                   commits since your review at a head the agent has not reviewed, go to batch_review's queue (drafts,
+                   Copilot-blocked PRs per settings; closed, busy, your own PRs skipped; at most per_hour per hour; the wiki
+                   of the repository, else the one most repositories use); kv github_auto_review:<owner> (heads queued, the
+                   hour's starts, the latest pass, a log); GET /github/reviews reports auto_review
   review_learning.py  the agent's PR reviews improve from what you do with them; /review-learning/…
                    Capture (review_cases): Finish review records each decided agent suggestion (applied / edited —
                    the agent's text kept in github_pr_drafts.original_body — / discarded with discard_reason) and

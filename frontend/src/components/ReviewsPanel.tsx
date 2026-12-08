@@ -73,7 +73,16 @@ export interface ReviewPR {
   level_rank?: number;
   level_source?: "manual" | "rule" | "agent" | "default";
   level_reasons?: string[];
+  /** the PR's head commit */
+  head_sha?: string | null;
+  /** waiting for the author: Copilot's must-fix comments ([P0] / [P1] / "Must fix:") unresolved (how many, the first ones) */
+  copilot_blocked?: boolean;
+  copilot_blocking?: number;
+  copilot_threads?: CopilotThread[];
 }
+export interface CopilotThread { url: string | null; text: string; path: string | null; line: number | null; outdated: boolean }
+export const copilotTitle = (threads: CopilotThread[] | undefined, n: number) =>
+  `Waiting for the author: ${n} must-fix comment(s) of Copilot's review are not resolved yet\n${(threads ?? []).map((t) => `• ${t.path ? `${t.path}${t.line ? `:${t.line}` : ""}${t.outdated ? " (outdated)" : ""}: ` : ""}${t.text}`).join("\n")}`;
 
 /** The queue's sections inside each repository, in your order (⚙ → Priority → Categories). */
 const DEFAULT_CATEGORIES: Category[] = [
@@ -115,6 +124,7 @@ export interface HubPrefs {
   categories: Category[];
   /** PRs you hid ("owner/repo#n", lower case): out of Reviews until your review is requested or someone mentions you */
   hidden_prs?: Record<string, HiddenPr>;
+  auto_review?: AutoReviewPrefs;
 }
 export interface HiddenPr { at: string; title: string }
 interface Queue {
@@ -142,12 +152,24 @@ interface Queue {
   prefs?: HubPrefs;
   priority_agent?: AgentStatus;
   batch_review?: BatchStatus;
+  auto_review?: AutoReviewStatus;
 }
+/** Automatic agent reviews (⚙ → Auto review): the latest pass after a refresh, the reviews started recently. */
+export interface AutoReviewStatus {
+  active: boolean;
+  last: { at: string; queued: string[]; skipped: Record<string, number> } | null;
+  recent: { pr: string; head: string | null; kind: "new" | "changed"; at: string }[];
+  started_last_hour: number;
+  room: number;
+}
+export interface AutoReviewPrefs { enabled: boolean; drafts: boolean; copilot_blocked: boolean; per_hour: number }
 /** Agent reviews started for several PRs at once (POST /github/batch-review): waiting in order, running, failed. */
 export interface BatchStatus {
   queued: string[];
   running: Record<string, "preparing" | "reviewing">;
   failed: Record<string, { error: string; code?: string | null; at: string }>;
+  /** queued / running as an automatic review: why (a new PR, or new commits since your review) */
+  auto?: Record<string, "new" | "changed">;
   concurrency: number;
   max_prs?: number;
 }
@@ -246,9 +268,10 @@ export function useReviews() {
   );
 }
 
-/** Number shown on the activity bar: the PRs the list shows with the panel's current filters ("showing N"). */
+/** Number shown on the activity bar: the PRs the list shows with the panel's current filters ("showing N"); those
+ *  waiting for their author (Copilot's must-fix comments) are not counted. */
 export function reviewBadge(q: Queue | null, view: ReviewView = state.view): number {
-  return q ? q.items.filter((p) => keepPr(p, view)).length : 0;
+  return q ? q.items.filter((p) => !p.copilot_blocked && keepPr(p, view)).length : 0;
 }
 
 const ago = (iso: string) => {
@@ -403,12 +426,16 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
     const key = (p: ReviewPR) => (sort === "updated" ? -new Date(p.updated_at).getTime() : sort === "waiting" ? new Date(p.created_at).getTime() : p.additions + p.deletions);
     // inside a repository (and a category): the most urgent level first, then your sort
     const cmp = (a: ReviewPR, b: ReviewPR) => (a.level_rank ?? 99) - (b.level_rank ?? 99) || key(a) - key(b);
-    const group = (list: ReviewPR[]) => {
+    // in the review list, PRs waiting for their author (Copilot) are apart from the categories: `waiting`
+    const group = (list: ReviewPR[], apart = false) => {
       const by = new Map<string, ReviewPR[]>();
       for (const p of list) by.set(p.repo, [...(by.get(p.repo) ?? []), p]);
-      return [...by.entries()].map(([repo, prs]) => ({ repo, prs: prs.sort(cmp) })).sort((a, b) => b.prs.length - a.prs.length || a.repo.localeCompare(b.repo));
+      return [...by.entries()].map(([repo, all]) => {
+        all.sort(cmp);
+        return { repo, prs: apart ? all.filter((p) => !p.copilot_blocked) : all, waiting: apart ? all.filter((p) => p.copilot_blocked) : [] };
+      }).sort((a, b) => b.prs.length - a.prs.length || a.repo.localeCompare(b.repo));
     };
-    return { groups: group((queue?.items ?? []).filter(keep)), watchedGroups: group((queue?.watched ?? []).filter(keep)),
+    return { groups: group((queue?.items ?? []).filter(keep), true), watchedGroups: group((queue?.watched ?? []).filter(keep)),
       botGroups: showBotCc ? group((queue?.bot_cc ?? []).filter(keep)) : [] };
   }, [queue, filter, source, showDrafts, sort, agentOnly, maxRank, showBotCc]);
   const botCc = queue?.bot_cc?.length ?? 0;
@@ -417,6 +444,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
   // per category: the PRs in it (drafts only when shown), for the category choice
   const owned = queue?.items.filter((p) => p.requested === "codeowner").length ?? 0;
   const shown = groups.reduce((n, g) => n + g.prs.length, 0);
+  const waitingCopilot = groups.reduce((n, g) => n + g.waiting.length, 0);
   const change = async (what: string, c: Partial<HubPrefs> & Record<string, unknown>) => {
     setBusy(what);
     try {
@@ -445,6 +473,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
     const qpos = batch ? batch.queued.indexOf(key) : -1;
     const brun = batch?.running[key];
     const bfail = batch?.failed[key];
+    const auto = batch?.auto?.[key];
     return (
     <button key={`${p.repo}#${p.number}`} className={`review-pr ${p.draft ? "draft" : ""} ${p.priority ? "priority" : ""} ${on ? "selected" : ""}`} onClick={(e) => { if (selected.size && (e.ctrlKey || e.metaKey)) { pick(p, false); return; } onOpen(p); }} role="button"
       title={`${p.repo}#${p.number}\n${p.title}\n${CI_LABEL[p.ci ?? ""] ?? "no checks"}${p.requested_by ? `\nreview requested by ${p.requested_by}${p.requested_by_company ? ` (${p.requested_by_company})` : ""}${p.requested_by_roles ? ` — ${p.requested_by_roles}` : ""}` : ""}${p.author_roles ? `\nauthor ${p.author}: ${p.author_roles}` : ""}${p.teams.length ? `\nalso requested from: ${p.teams.join(", ")}` : ""}${ownedTitle(p)}`}
@@ -479,9 +508,12 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
               {" "}🤖 {p.agent_review.proposed ? `${p.agent_review.proposed} suggestion${p.agent_review.proposed > 1 ? "s" : ""} to confirm` : "review to confirm"}
             </span>
           )}
-          {(p.agent_review?.state === "running" || brun) && <span className="git-badge" title={brun === "preparing" ? "Loading the PR for the agent's review" : "The agent is reviewing this PR"} data-testid="review-agent-running"> 🤖 {brun === "preparing" ? "starting review…" : "reviewing…"}</span>}
-          {qpos >= 0 && !brun && <span className="git-badge" title="Waiting for its turn: the agent reviews a few PRs at a time" data-testid="review-agent-queued"> 🤖 queued ({qpos + 1})</span>}
+          {(p.agent_review?.state === "running" || brun) && <span className="git-badge" title={`${brun === "preparing" ? "Loading the PR for the agent's review" : "The agent is reviewing this PR"}${auto ? ` (an automatic review: ${auto === "new" ? "you have not reviewed it yet" : "new commits since your review"})` : ""}`} data-testid="review-agent-running" data-auto={auto ? "1" : undefined}> 🤖 {auto ? "auto review: " : ""}{brun === "preparing" ? "starting review…" : "reviewing…"}</span>}
+          {qpos >= 0 && !brun && <span className="git-badge" title={`Waiting for its turn: the agent reviews a few PRs at a time${auto ? ` (an automatic review: ${auto === "new" ? "you have not reviewed it yet" : "new commits since your review"})` : ""}`} data-testid="review-agent-queued" data-auto={auto ? "1" : undefined}> 🤖 {auto ? "auto review queued" : "queued"} ({qpos + 1})</span>}
           {bfail && !brun && qpos < 0 && <span className="git-badge review-agent-failed" title={`The agent review could not start or failed: ${bfail.error}`} data-testid="review-agent-failed"> 🤖 review failed</span>}
+          {p.copilot_blocked && (
+            <span className="git-badge review-copilot" title={copilotTitle(p.copilot_threads, p.copilot_blocking ?? 0)} data-testid="review-copilot"> 🤖 {p.copilot_blocking ?? 0} must-fix</span>
+          )}
           {p.my_activity === "news" && p.my_review !== "APPROVED" && (
             <span className="git-badge approved-news" title={`Since your latest review / comment (${p.my_last_at ? new Date(p.my_last_at).toLocaleString() : ""})`} data-testid="review-since-mine">
               {" "}↻ {(p.since_mine ?? []).join(", ")}
@@ -531,9 +563,10 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
         onClick={(e) => { e.stopPropagation(); pickAll(prs, !all); }} onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); e.stopPropagation(); pickAll(prs, !all); } }}>{all ? "✓" : n ? "–" : ""}</span>
     );
   };
-  const groupBox = (repo: string, prs: ReviewPR[], watched: boolean, bot = false) => {
+  const groupBox = (repo: string, prs: ReviewPR[], watched: boolean, bot = false, waiting: ReviewPR[] = []) => {
     const id = (bot ? "b:" : watched ? "w:" : "") + repo;
     const open = !collapsed.has(id);
+    const waitKey = `${repo}|copilot:open`; // folded unless you opened it
     return (
       <div key={id} className="review-group" data-testid={bot ? "review-group-botcc" : watched ? "review-group-watched" : "review-group"} data-repo={repo}>
         <div className="review-group-head-row">
@@ -571,6 +604,21 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
             </div>
           );
         }))}
+        {open && waiting.length > 0 && (
+          <div className="review-section waiting" data-testid="review-waiting" data-repo={repo}>
+            <div className="review-section-head-row">
+              <span className="review-check-space" />
+              <button className="review-section-head" onClick={() => toggle(waitKey)} aria-expanded={collapsed.has(waitKey)}
+                title="Copilot's review has must-fix comments ([P0] / [P1] / “Must fix:”) that are not resolved yet: the author fixes them first. Each PR goes back to its category once they are all resolved; not counted in the badge.">
+                <span className="chev">{collapsed.has(waitKey) ? "⌄" : "›"}</span>
+                <span className="review-section-title">Waiting for the author (Copilot)</span>
+                <span className="spacer" />
+                <span className="git-badge clean" data-testid="review-waiting-count">{waiting.length}</span>
+              </button>
+            </div>
+            {collapsed.has(waitKey) && waiting.map((p) => prRow(p))}
+          </div>
+        )}
       </div>
     );
   };
@@ -601,7 +649,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
       </div>
       {tab === "queue" && (<>
       <div className="pad-x"><GithubRate /></div>
-      {settings && prefs && <ReviewsSettings prefs={prefs} busy={busy} change={change} problems={[...(queue?.watch_problems ?? []), ...(queue?.codeowned_problems ?? [])]} status={queue?.priority_agent ?? null} maintainers={queue?.maintainers ?? []} codeowned={queue?.codeowned ?? []}
+      {settings && prefs && <ReviewsSettings prefs={prefs} busy={busy} change={change} auto={queue?.auto_review ?? null} problems={[...(queue?.watch_problems ?? []), ...(queue?.codeowned_problems ?? [])]} status={queue?.priority_agent ?? null} maintainers={queue?.maintainers ?? []} codeowned={queue?.codeowned ?? []}
         back={Object.fromEntries([...(queue?.items ?? []), ...(queue?.watched ?? []), ...(queue?.bot_cc ?? [])].filter((p) => p.hidden_ended).map((p) => [prKey(p), p.hidden_ended!.why]))} />}
       <div className="reviews-search">
         {search === null ? (
@@ -707,6 +755,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
             Requests and mentions: {queue.items.length - owned}{queue.truncated ? `+ (of ${queue.total})` : ""}
             {owned > 0 && <span title="Not requested from you, but they touch files you own in CODEOWNERS" data-testid="reviews-codeowned-count"> · touching your files: {owned}</span>} · showing {shown}
             {deferred.length > 0 && <span data-testid="reviews-deferred-count"> · {deferred.length} deferred</span>}
+            {waitingCopilot > 0 && <span title="Copilot's must-fix comments are not resolved yet: listed apart (folded) in each repository, not counted in the badge" data-testid="reviews-copilot-count"> · {waitingCopilot} waiting for the author</span>}
             {(queue.hidden_prs?.length ?? 0) > 0 && <span title="PRs you hid: back when your review is requested or someone @-mentions you (⚙ → Repositories → Hidden PRs to show them again)" data-testid="reviews-hidden-prs-count"> · {queue.hidden_prs!.length} hidden</span>}
             {!showBotCc && botCc > 0 && <span title="Tick “cc'd by bot” to show them" data-testid="reviews-bot-cc-hidden"> · {botCc} cc'd by bot hidden</span>}
             {!showDrafts && !agentOnly && drafts > 0 && <span title="Tick “drafts” to show them"> · {drafts} draft{drafts > 1 ? "s" : ""} hidden</span>}
@@ -720,8 +769,8 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
             {" · "}<GhRefreshSelect kind="reviews" testId="reviews-auto-refresh" title="How often the Reviews list (and its badge) refreshes from GitHub on its own; ↻ refreshes now" />
           </div>
         )}
-        {queue && shown === 0 && <div className="tree-empty">{queue.items.length ? "Nothing matches the filter." : "No pull requests are waiting for your review. 🎉"}</div>}
-        {groups.map(({ repo, prs }) => groupBox(repo, prs, false))}
+        {queue && shown === 0 && waitingCopilot === 0 && <div className="tree-empty">{queue.items.length ? "Nothing matches the filter." : "No pull requests are waiting for your review. 🎉"}</div>}
+        {groups.map(({ repo, prs, waiting }) => groupBox(repo, prs, false, false, waiting))}
         {watchedGroups.length > 0 && <div className="muted small reviews-meta" data-testid="reviews-watched-head">Watched repositories (all open PRs)</div>}
         {watchedGroups.map(({ repo, prs }) => groupBox(repo, prs, true))}
         {botGroups.length > 0 && <div className="muted small reviews-meta" data-testid="reviews-bot-cc-head" title="No review request, and no person @-mentioned you: only a bot's cc line">cc'd by bot (only an automatic cc line mentions you)</div>}
@@ -747,15 +796,16 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
   );
 }
 
-function ReviewsSettings({ prefs, busy, change, problems, status, maintainers, codeowned, back }: {
-  prefs: HubPrefs; busy: string | null; change: (what: string, c: Partial<HubPrefs> & Record<string, unknown>) => Promise<void>; problems: string[]; status: AgentStatus | null;
+function ReviewsSettings({ prefs, busy, change, auto, problems, status, maintainers, codeowned, back }: {
+  prefs: HubPrefs; busy: string | null; change: (what: string, c: Partial<HubPrefs> & Record<string, unknown>) => Promise<void>; auto: AutoReviewStatus | null;
+  problems: string[]; status: AgentStatus | null;
   maintainers: MaintainerSource[]; codeowned: CodeownedSource[];
   /** hidden PRs that are back in the list, and why */
   back: Record<string, string[]>;
 }) {
   const [repo, setRepo] = useState("");
   const [cm, setCm] = useState((prefs.core_maintainers ?? []).join(", "));
-  const [tab, setTab] = useState<"priority" | "repos" | "cache" | "learning" | "skills">(() => { const t = localStorage.getItem("waw.reviews.settingsTab"); return t === "repos" || t === "cache" || t === "learning" || t === "skills" ? t : "priority"; });
+  const [tab, setTab] = useState<"priority" | "repos" | "auto" | "cache" | "learning" | "skills">(() => { const t = localStorage.getItem("waw.reviews.settingsTab"); return t === "repos" || t === "auto" || t === "cache" || t === "learning" || t === "skills" ? t : "priority"; });
   const learning = useLearningSummary(true);
   useEffect(() => localStorage.setItem("waw.reviews.settingsTab", tab), [tab]);
   const valid = /^[\w.-]+\/[\w.-]+$/.test(repo.trim());
@@ -769,6 +819,7 @@ function ReviewsSettings({ prefs, busy, change, problems, status, maintainers, c
       <span className="mode-switch" role="tablist">
         <button role="tab" aria-selected={tab === "priority"} className={tab === "priority" ? "active" : ""} onClick={() => setTab("priority")} data-testid="reviews-settings-priority">Priority</button>
         <button role="tab" aria-selected={tab === "repos"} className={tab === "repos" ? "active" : ""} onClick={() => setTab("repos")} data-testid="reviews-settings-repos">Repositories</button>
+        <button role="tab" aria-selected={tab === "auto"} className={tab === "auto" ? "active" : ""} onClick={() => setTab("auto")} title="The agent reviews new and changed PRs by itself" data-testid="reviews-settings-auto">Auto review</button>
         <button role="tab" aria-selected={tab === "cache"} className={tab === "cache" ? "active" : ""} onClick={() => setTab("cache")} data-testid="reviews-settings-cache">Cache</button>
         <button role="tab" aria-selected={tab === "learning"} className={tab === "learning" ? "active" : ""} onClick={() => setTab("learning")} title="What the agent learned from your reviews"
           data-testid="reviews-settings-learning">Agent learning{learning.proposed + learning.flagged ? ` (${learning.proposed + learning.flagged})` : ""}</button>
@@ -781,6 +832,7 @@ function ReviewsSettings({ prefs, busy, change, problems, status, maintainers, c
         await savePrefs(c as Partial<HubPrefs>);
       }} />}
       {tab === "cache" && <CacheSettings />}
+      {tab === "auto" && <AutoReviewSettings prefs={prefs} busy={busy} change={change} status={auto} />}
       {tab === "repos" && <>
       <div className="small strong">Watched repositories <span className="muted">(all their open PRs, besides your review requests)</span></div>
       {prefs.watched_repos.map((r) => (
@@ -845,4 +897,49 @@ export function PrStatus({ state, draft }: { state?: string | null; draft?: bool
   const st = (state ?? "OPEN").toUpperCase();
   const [cls, label] = st === "MERGED" ? ["merged", "Merged"] : st === "CLOSED" ? ["closed", "Closed"] : draft ? ["draft", "Draft"] : ["ready", "Ready"];
   return <span className={`pr-status ${cls}`} title={st === "OPEN" ? (draft ? "Draft: not ready for review yet" : "Open and ready for review") : label} data-testid="pr-status" data-status={cls}>{label}</span>;
+}
+
+const SKIPPED: Record<string, string> = {
+  closed: "closed / merged", draft: "draft(s)", copilot: "waiting for the author (Copilot)", busy: "already being reviewed",
+  limit: "over the hourly limit", no_wiki: "no wiki to review in",
+};
+const shortPr = (k: string) => k.replace(/^[^/]+\//, "");
+
+/** ⚙ → Auto review: the agent reviews new PRs and PRs with new commits since your review by itself. */
+function AutoReviewSettings({ prefs, busy, change, status }: {
+  prefs: HubPrefs; busy: string | null; change: (what: string, c: Partial<HubPrefs> & Record<string, unknown>) => Promise<void>; status: AutoReviewStatus | null;
+}) {
+  const a: AutoReviewPrefs = prefs.auto_review ?? { enabled: true, drafts: true, copilot_blocked: false, per_hour: 6 };
+  const [perHour, setPerHour] = useState(String(a.per_hour));
+  useEffect(() => setPerHour(String(a.per_hour)), [a.per_hour]);
+  const set = (c: Partial<AutoReviewPrefs>) => void change("auto", { auto_review: c } as Record<string, unknown>);
+  const n = Number(perHour);
+  const valid = Number.isInteger(n) && n >= 1 && n <= 60;
+  const last = status?.last;
+  const skipped = Object.entries(last?.skipped ?? {}).filter(([, v]) => v > 0).map(([k, v]) => `${v} ${SKIPPED[k] ?? k}`);
+  return (
+    <div className="reviews-auto" data-testid="auto-review-settings">
+      <div className="muted small">After each refresh of the list, the agent reviews — like the Agent review button — the PRs you have not reviewed yet,
+        and the PRs you reviewed or commented on that got new commits since (each commit once). Its comments wait in the PR's Files tab for you to apply or discard;
+        nothing is posted to GitHub.</div>
+      <label className="small"><input type="checkbox" checked={a.enabled} disabled={busy !== null} onChange={(e) => set({ enabled: e.target.checked })} data-testid="reviews-auto-enabled" /> Review new and changed PRs automatically</label>
+      <label className="small"><input type="checkbox" checked={a.drafts} disabled={busy !== null || !a.enabled} onChange={(e) => set({ drafts: e.target.checked })} data-testid="reviews-auto-drafts" /> Draft PRs too</label>
+      <label className="small" title="PRs whose Copilot review has must-fix comments ([P0] / [P1] / “Must fix:”) that are not resolved yet">
+        <input type="checkbox" checked={a.copilot_blocked} disabled={busy !== null || !a.enabled} onChange={(e) => set({ copilot_blocked: e.target.checked })} data-testid="reviews-auto-copilot" /> PRs waiting for the author (Copilot's must-fix comments) too
+      </label>
+      <div className="reviews-settings-row small">
+        <label htmlFor="reviews-auto-per-hour">At most</label>
+        <input id="reviews-auto-per-hour" type="number" min={1} max={60} value={perHour} disabled={!a.enabled} onChange={(e) => setPerHour(e.target.value)} style={{ width: "5em" }} data-testid="reviews-auto-per-hour" />
+        <span>reviews per hour</span>
+        <button className="btn small" disabled={busy !== null || !valid || n === a.per_hour} onClick={() => set({ per_hour: n })} data-testid="reviews-auto-save">Save</button>
+      </div>
+      <div className="muted small" data-testid="reviews-auto-status">
+        {!a.enabled ? "Off." : !status ? "" : <>
+          {last ? `Last check ${ago(last.at)} ago: ${last.queued.length ? `queued ${last.queued.map(shortPr).join(", ")}` : "nothing new to review"}${skipped.length ? ` · skipped ${skipped.join(", ")}` : ""}.` : "Not run yet: after the next refresh of the list."}
+          {" "}{status.started_last_hour} started in the last hour{status.room === 0 ? " (the limit: the others wait)" : ""}.
+          {status.recent.length > 0 && <> Recently: {status.recent.map((r) => `${shortPr(r.pr)}${r.kind === "changed" ? " (new commits)" : ""}`).join(", ")}.</>}
+        </>}
+      </div>
+    </div>
+  );
 }
