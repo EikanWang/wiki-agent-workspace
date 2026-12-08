@@ -313,9 +313,9 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
           }}
           onWatchJob={(j) => setJobId(j)}
           sideLive={sideLive}
-          onSideAsk={async (mainId, messageId, quote, question, images) => {
+          onSideAsk={async (mainId, messageId, quote, question, images, answerFormat) => {
             const r = await post<{ job_id: string; thread_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, quote, question,
-              side_of: mainId, side_message_id: messageId ?? undefined, images }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+              side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
             await loadThreads(doc, ws);
             setSideJobId(r.job_id);
             return r.thread_id;

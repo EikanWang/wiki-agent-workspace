@@ -50,7 +50,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   /** follow a running turn (e.g. one started elsewhere: a change summary, or after a reload) */
   onWatchJob?: (jobId: string) => void;
   /** a side question about `quote` (a part of the answer `messageId` of the chat `mainId`): its thread's id */
-  onSideAsk?: (mainId: string, messageId: string | null, quote: string, question: string, images?: string[]) => Promise<string | null>;
+  onSideAsk?: (mainId: string, messageId: string | null, quote: string, question: string, images?: string[], answerFormat?: AnswerFormat) => Promise<string | null>;
   onSideReply?: (threadId: string, text: string, sessionChoice: string | null, images?: string[]) => Promise<void>;
   onWatchSideJob?: (jobId: string) => void;
   /** the chat's project (folder) when it is not the window's active one */
@@ -211,9 +211,9 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       </section>
       {thread && onSideAsk && (
         <SelectionAsk container={messagesRef} hint={control ? "Ask a side question" : offWiki ? "Answered in the side questions panel" : "Answered in the side questions panel; included when you distill"} testId="chat-sel-ask"
-          label="Ask in side chat" quote={{ label: "Ask in chat", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(inputRef); } }}
-          onAsk={async (p, q, images) => {
-            const id = await onSideAsk(thread.id, p.messageId, p.quote, q, images);
+          label="Ask in side chat" startFormat={answerFormat} quote={{ label: "Ask in chat", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(inputRef); } }}
+          onAsk={async (p, q, images, format) => {
+            const id = await onSideAsk(thread.id, p.messageId, p.quote, q, images, format);
             if (id) setActiveSideId(id);
             setSideOpen(true);
           }} />

@@ -358,7 +358,7 @@ export default function DiscussionPanel({
           ))}
           <div ref={bottomRef} />
         </section>
-        <SelectionAsk container={messagesRef} hint={side ? "Added to this side question" : "Added to this discussion"} testId="thread-sel-ask"
+        <SelectionAsk container={messagesRef} hint={side ? "Added to this side question" : "Added to this discussion"} testId="thread-sel-ask" conversation={() => thread}
           quote={{ label: "Quote in reply", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(replyRef); } }}
           onAsk={(p, q, images) => onReply(thread.id, quotedQuestion(p.quote, q), sessionChoice === "__last__" ? null : sessionChoice, images)} />
         {diff && (
@@ -711,6 +711,7 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
         <div ref={bottomRef} />
       </div>
       <SelectionAsk container={streamRef} hint={side ? "Added to that side question" : "Added to that discussion"} testId="thread-sel-ask"
+        conversation={(p) => ordered.find((t) => t.id === p.threadId) ?? null}
         onAsk={async (p, q, images) => { if (p.threadId) await onReply(p.threadId, quotedQuestion(p.quote, q), null, images); }} />
       <div className="composer">
         {target ? (

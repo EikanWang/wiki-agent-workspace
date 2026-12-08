@@ -2,12 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../api";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { type AnswerFormat, type ConversationRef, useAccountAnswerFormat, useConversationFormat } from "../answerFormat";
 
 /** The part of an agent's answer the user selected, and where it is. */
 export interface PickedPart {
   quote: string;
   messageId: string | null;
   threadId: string | null;
+  /** where it was selected, in words (from `contextOf`) */
+  context?: string;
 }
 
 /**
@@ -51,10 +55,10 @@ export function focusAtEnd(box: React.RefObject<HTMLTextAreaElement | null>) {
  * a small box next to the selection (where the answer goes: `hint`).
  */
 export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask", within = ".msg.agent", label = "Ask about this", sendLabel = "Ask",
-  pictures = true, optional = false, extra, quote }: {
+  pictures = true, optional = false, extra, quote, conversation, startFormat, contextOf }: {
   container: React.RefObject<HTMLElement | null>;
-  /** `images`: pictures pasted into the box (data: URLs) */
-  onAsk: (part: PickedPart, question: string, images: string[]) => Promise<void>;
+  /** `images`: pictures pasted into the box (data: URLs); `format`: the form of the answer chosen in the box */
+  onAsk: (part: PickedPart, question: string, images: string[], format: AnswerFormat) => Promise<void>;
   hint: string;
   testId?: string;
   /** what a selection must be inside (an agent's answer by default) */
@@ -69,6 +73,12 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   extra?: React.ReactNode;
   /** a second choice, first in the bar: the selected part goes, quoted, into the conversation's own reply box */
   quote?: { label: string; onQuote: (part: PickedPart) => void };
+  /** the question goes into an existing conversation: the box's MD | HTML switch is that conversation's form */
+  conversation?: (part: PickedPart) => ConversationRef;
+  /** a new conversation (a side question, a discussion) starts with this form (else the account's default) */
+  startFormat?: AnswerFormat;
+  /** describes where a selection is (the element it starts in) */
+  contextOf?: (el: Element) => string | undefined;
 }) {
   const [pick, setPick] = useState<(PickedPart & { x: number; y: number; over?: boolean }) | null>(null);
   const [open, setOpen] = useState(false);
@@ -76,6 +86,11 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const pics = usePictures();
+  const conv = pick && conversation ? conversation(pick) : null;
+  const [convFormat, setConvFormat] = useConversationFormat(conv ?? undefined);
+  const account = useAccountAnswerFormat();
+  const [draftFormat, setDraftFormat] = useState<AnswerFormat | null>(null);
+  const format = conv ? convFormat : draftFormat ?? startFormat ?? account;
   const openRef = useRef(false);
   openRef.current = open;
   const box = useRef<HTMLDivElement>(null);
@@ -94,10 +109,11 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
       const quote = sel && !sel.isCollapsed ? sel.toString().trim() : "";
       const node = sel?.anchorNode ? (sel.anchorNode.nodeType === 1 ? (sel.anchorNode as Element) : sel.anchorNode.parentElement) : null;
       const msg = node?.closest<HTMLElement>(within);
-      if (!quote || !msg || !el.contains(msg) || !sel?.rangeCount) return setPick(null);
+      // (text selected in a box you type in is not a part to ask about)
+      if (!quote || !msg || !el.contains(msg) || !sel?.rangeCount || node?.closest("textarea, input, [contenteditable]")) return setPick(null);
       const r = sel.getRangeAt(0).getBoundingClientRect();
       setPick({ quote: quote.slice(0, 20000), messageId: msg.dataset.messageId ?? null, threadId: msg.closest<HTMLElement>("[data-thread-id]")?.dataset.threadId ?? null,
-        x: r.left + r.width / 2, y: r.bottom + 6 });
+        context: node && contextOf ? contextOf(node) : undefined, x: r.left + r.width / 2, y: r.bottom + 6 });
     }, 10);
     const onPage = (e: Event) => {
       if (openRef.current) return;
@@ -121,13 +137,14 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
       el.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [container, within]);
+  }, [container, within, contextOf]);
 
   const close = () => {
     setPick(null);
     setOpen(false);
     setQ("");
     setErr(null);
+    setDraftFormat(null);
     pics.clear();
   };
   const send = () => {
@@ -135,7 +152,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
     if (!pick || (!question && !optional) || busy) return;
     setBusy(true);
     setErr(null);
-    onAsk(pick, question, pics.urls)
+    onAsk(pick, question, pics.urls, format)
       .then(() => {
         close();
         window.getSelection()?.removeAllRanges();
@@ -169,6 +186,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
           <div className="sel-ask-bar">
             <span className="muted small">{hint}</span>
             <span className="spacer" />
+            <AnswerFormatSwitch thread={conv ?? undefined} value={format} onChange={conv ? setConvFormat : setDraftFormat} />
             <button className="btn small" onClick={close}>Cancel</button>
             <button className="btn small primary" disabled={busy || (!optional && !q.trim() && !pics.pictures.length)} onClick={send} data-testid={`${testId}-send`}>{busy ? "Asking…" : sendLabel}</button>
           </div>

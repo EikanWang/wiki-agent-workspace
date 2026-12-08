@@ -429,7 +429,10 @@ the first open one).
     shows its first 30 and last 60 items with **N hidden items · Load more…** between them (60 more per click).
     **Ask agent…** on the description, any comment, review or thread asks the agent about it — the comment (with
     its code and replies for a line comment) goes with your question, e.g. "Is the reviewer right?"; the answer
-    is in the discussions panel. Threads in **Files** have the same button. `#123`, `owner/repo#123` and links
+    is in the discussions panel. Threads in **Files** have the same button. Or **select any part of the
+    Overview** — a sentence of a comment, a line of code in a thread, a check, a label — and **Ask about this**:
+    the selected text, and where it is (e.g. *a line-comment thread on c10/xpu/stub.cpp*), go with your question
+    to a new discussion; the box has the **MD | HTML** switch for its answer. `#123`, `owner/repo#123` and links
     to pull requests in the description and comments **open as PR tabs here** (Ctrl/⌘-click: on GitHub; an
     issue number shows a note with a link to GitHub).
   - Below the timeline: the agent review's pending **general comments** (not on GitHub yet), then the **merge
@@ -1181,7 +1184,9 @@ paragraph would.
   In a chat it offers **Ask in chat** (the part goes, quoted, into the chat's reply box: type your question below
   it and send) and **Ask in side chat** (a question in the side questions panel). In a discussion it offers
   **Quote in reply** (the same, in that discussion's reply box) and **Ask about this** (a question added to the
-  discussion with the part quoted).
+  discussion with the part quoted). The question box has the **MD | HTML** switch too: for a question added to a
+  discussion it is that discussion's form; a side question starts with its chat's form, and a new discussion
+  (Repo Insights, AI Radar, PR Overview) with your default — change it there for that answer's conversation.
 - The page can be interactive: tabs, folding sections, sliders, things to pick. Buttons in it can **prepare your
   reply** (for example *Use option B*): the text is put in your reply box, and nothing is sent until you press
   Send, so you can change it first.

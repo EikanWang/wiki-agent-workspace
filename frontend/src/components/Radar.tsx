@@ -348,7 +348,7 @@ function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, o
           : <MarkdownView text={d.text.replace(/^# .*\n/, "")} className="insights-md" />}</div>
       <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-sel"
         hint="A new discussion in the panel on the right, with the digest as its material"
-        onAsk={async (part, question) => { await onDiscuss({ quote: part.quote, question }); }} />
+        onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, answer_format: format }); }} />
       {err && <div className="error-text small">{err}</div>}
     </div>
   );
@@ -521,7 +521,7 @@ function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted }: { id: str
       )}
       {r.status === "done" && <SelectionAsk container={textRef} within=".radar-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-report-sel"
         hint="A new discussion in the panel on the right, with the report as its material"
-        onAsk={async (part, question) => { await onDiscuss({ quote: part.quote, question }); }} />}
+        onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, answer_format: format }); }} />}
       {r.facts && r.facts.length > 0 && <details className="small muted"><summary>How it was made</summary><ul>{r.facts.map((f) => <li key={f}>{f}</li>)}</ul></details>}
       {err && <div className="error-text small">{err}</div>}
     </div>

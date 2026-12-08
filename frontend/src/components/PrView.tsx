@@ -15,6 +15,7 @@ import { CommentStyle, CommentStyleContext, DraftBox, GhDraft, GhThread, PrFile,
 import DefinitionPeek, { DefRequest } from "./DefinitionPeek";
 import { refreshLearningSummary } from "./ReviewLearning";
 import { SelectionPopover } from "./Reader";
+import SelectionAsk from "./SelectionAsk";
 import ContextFolders from "./ContextFolders";
 import GhUser from "./GhUser";
 import CopyLink from "./CopyLink";
@@ -132,6 +133,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [peopleTick, setPeopleTick] = useState(0);
   const root = useRef<HTMLDivElement>(null);
+  const overviewGrid = useRef<HTMLDivElement>(null);
   const loadStart = useRef(Date.now());
   const load = async (refresh = false, first = false) => {
     try {
@@ -279,8 +281,8 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const generalDrafts = review.drafts.filter((d) => d.subject === "pr"); // the agent's comments not on a line (findings without one)
   const showFinding = (finding: string, from: HTMLElement) => setFindingsReq({ finding, from, at: Date.now() });
   /** ask the agent about something said on the PR (a comment, a review, a line comment with its code) */
-  const askAbout = (quote: string, label: string, question: string, images?: string[]) =>
-    onSend({ quote, prefix: "", suffix: "", start: 0, end: 0, heading: null, target: { kind: "text", page: null, unit: "page", label } }, question, null, null, images);
+  const askAbout = (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) =>
+    onSend({ quote, prefix: "", suffix: "", start: 0, end: 0, heading: null, target: { kind: "text", page: null, unit: "page", label } }, question, null, null, images, format);
 
   if (error && !data && notPr) return <IssueView repo={repo} number={number} />;
   if (error && !data) return <div className="pr-view"><div className="banner warn" data-testid="pr-error">{error} <button className="btn small" onClick={() => void load(true)}>Retry</button> <a className="btn small" href={`https://github.com/${repo}/issues/${number}`} target="_blank" rel="noreferrer">Open on GitHub</a></div></div>;
@@ -441,7 +443,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
       {notice && <div className="banner" data-testid="pr-notice">{notice} <a href={`${p.url}/files`} target="_blank" rel="noreferrer">See it on GitHub</a> <button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss">×</button></div>}
       {tab === "overview" ? (
         <div className="pr-body" data-testid="pr-overview" ref={overviewScroll}>
-          <div className={`pr-overview-grid ${sidePane.folded ? "side-folded" : ""} ${mainFolded ? "main-folded" : ""}`} style={{ ["--pr-side" as string]: `${sidePane.size}px` }}>
+          <div ref={overviewGrid} className={`pr-overview-grid ${sidePane.folded ? "side-folded" : ""} ${mainFolded ? "main-folded" : ""}`} style={{ ["--pr-side" as string]: `${sidePane.size}px` }}>
             <div className="pr-main-col">
               <PrTimeline pr={p} repo={repo} apiBase={apiBase} timeline={review.timeline ?? review.conversation} threads={review.threads} me={githubLogin}
                 canAsk={docReady} onAsk={askAbout} onChanged={loadComments} onError={setError} jumpTo={jumpTo} bodyHtml={body} />
@@ -460,6 +462,12 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
             {mainFolded ? <FoldStrip label="Conversation" onShow={() => setMainFolded(false)} testId="pr-main-unfold" />
               : <Splitter dir="x" side="after" pane={sidePane} label="side column" className="pr-side-splitter" testId="pr-side-splitter"
                 other={{ label: "conversation", onFold: () => setMainFolded(true) }} />}
+            {docReady && (
+              <SelectionAsk container={overviewGrid} within=".pr-overview-grid" contextOf={overviewContext} testId="pr-sel-ask"
+                hint="A new discussion about this part of the PR, in the panel on the right"
+                onAsk={(part, question, images, format) => askAbout(part.context ? `${part.context}:\n${part.quote}` : part.quote,
+                  `selected in the overview${part.context ? ` (${part.context})` : ""}`, question, images, format)} />
+            )}
             {!sidePane.folded && <aside className="pr-side">
               <PrSidebar pr={p} details={review.details} apiBase={apiBase} onChanged={() => void load(true)} onError={setError}>
                 <Contributors apiBase={apiBase} tick={peopleTick} />
@@ -806,4 +814,24 @@ function IssueView({ repo, number }: { repo: string; number: number }) {
       </div>
     </div>
   );
+}
+
+const squash = (el: Element | null | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+
+/** Where a selection on the Overview is, in words (the agent gets it with the selected text). */
+function overviewContext(el: Element): string | undefined {
+  const thread = el.closest(".ghc-thread");
+  if (thread) return `a line-comment thread on ${squash(thread.querySelector(".ghc-path")) || "a file"}`;
+  if (el.closest('[data-testid="pr-description"]')) return "the pull request's description";
+  const review = el.closest(".ghc-review");
+  if (review) return squash(review.querySelector(".ghc-review-head")) || "a review";
+  const comment = el.closest(".ghc-comment");
+  if (comment) return squash(comment.querySelector(".ghc-head-text")) || "a comment";
+  const event = el.closest(".ghc-event");
+  if (event) return `the timeline: ${squash(event.querySelector(".ghc-event-text"))}`;
+  if (el.closest(".ghc-merge")) return "the merge box (reviews, checks, conflicts)";
+  if (el.closest(".pr-general-drafts")) return "the agent review's general comments (pending)";
+  const side = el.closest(".pr-side section");
+  if (side) return `the side column: ${squash(side.querySelector("h4, h3")) || "details"}`;
+  return undefined;
 }

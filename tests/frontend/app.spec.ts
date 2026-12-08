@@ -2676,6 +2676,37 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   await page.getByTestId("selection-send").click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("Is the null check enough?", { timeout: 20000 });
   await expect(page.getByTestId("thread-whole-document")).toBeVisible();
+  // select a part of the Overview (here a line comment) and discuss it with the agent; the box has the MD | HTML switch
+  await page.getByTestId("pr-conversation").getByText("Is ok ever false?").first().evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const s = window.getSelection()!;
+    s.removeAllRanges();
+    s.addRange(r);
+  });
+  await page.getByTestId("pr-conversation").getByText("Is ok ever false?").first().dispatchEvent("mouseup");
+  await page.getByTestId("pr-sel-ask-open").click();
+  await expect(page.getByTestId("pr-sel-ask-quote")).toContainText("Is ok ever false?");
+  const selFormat = page.getByTestId("pr-sel-ask").getByTestId("answer-format");
+  await expect(selFormat).toHaveAttribute("data-format", "markdown");
+  await selFormat.getByTestId("answer-format-html").click();
+  await expect(selFormat).toHaveAttribute("data-format", "html");
+  await page.getByTestId("pr-sel-ask-input").fill("Can ok be false on XPU?");
+  const selSent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
+  await page.getByTestId("pr-sel-ask-send").click();
+  const selBody = (await selSent).postDataJSON();
+  expect(selBody.answer_format).toBe("html");
+  expect(selBody.quote).toContain("a line-comment thread on c10/xpu/stub.cpp");
+  expect(selBody.quote).toContain("Is ok ever false?");
+  await expect(page.getByTestId("pr-sel-ask")).toHaveCount(0);
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("Can ok be false on XPU?", { timeout: 20000 });
+  // text selected in the comment box is not offered
+  await page.getByTestId("pr-conv-text").fill("draft words here");
+  await page.getByTestId("pr-conv-text").selectText();
+  await page.getByTestId("pr-conv-text").dispatchEvent("mouseup");
+  await page.waitForTimeout(200);
+  await expect(page.getByTestId("pr-sel-ask")).toHaveCount(0);
+  await page.getByTestId("pr-conv-text").fill("");
   // request a review, with suggestions while typing
   await page.getByTestId("pr-reviewer-add").click();
   await page.getByTestId("pr-reviewer-input").fill("ez");
@@ -6031,8 +6062,15 @@ test("chat: a side question about a selected part of an answer is answered on th
     await selectInside(main.locator('[data-testid="message-agent"] .msg-body').first(), "a guard check");
     await page.getByTestId("chat-sel-ask-open").click();
     await expect(page.getByTestId("chat-sel-ask-quote")).toHaveText("a guard check");
+    // the box has the MD | HTML switch: the side question starts with the chat's form, changeable here
+    const sideFormat = page.getByTestId("chat-sel-ask").getByTestId("answer-format");
+    await expect(sideFormat).toHaveAttribute("data-format", "markdown");
+    await sideFormat.getByTestId("answer-format-html").click();
+    await sideFormat.getByTestId("answer-format-markdown").click();
     await page.getByTestId("chat-sel-ask-input").fill("Explain guards more");
+    const sideSent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
     await page.keyboard.press("Enter");
+    expect((await sideSent).postDataJSON().answer_format).toBe("markdown");
     // the side questions panel is the discussion panel: flush with the right edge of the page
     const side = page.getByTestId("chat-side");
     await expect(side.getByTestId("thread-quote")).toHaveText("a guard check");
