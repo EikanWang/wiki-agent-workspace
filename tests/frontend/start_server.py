@@ -139,6 +139,22 @@ def add_fake_github(app) -> None:
         app.router.routes.insert(0, r)
 
 
+def add_ui_state_reset(app) -> None:
+    """Every test signs in as the same accounts, whose layout the server keeps (ui_state.py): each test starts from the
+    default layout (POST /e2e/reset-ui-state, from the specs' beforeEach)."""
+    from fastapi.responses import JSONResponse
+    from starlette.routing import Route
+
+    from backend.app.models import KvSetting
+
+    async def reset(request):
+        with app.state.ctx.db.write() as s:
+            n = s.query(KvSetting).filter(KvSetting.key.like("ui_state:%")).delete(synchronize_session=False)
+        return JSONResponse({"removed": n})
+
+    app.router.routes.insert(0, Route("/e2e/reset-ui-state", reset, methods=["POST"]))
+
+
 def add_fake_review_queue(app) -> None:
     """The GitHub review hub against canned data: the server's gh account is e2e-user (the fake GitHub sign-in)."""
     from backend.app.errors import ApiError
@@ -682,6 +698,7 @@ def main() -> None:
     app = create_app(settings)
     add_fake_github(app)
     add_fake_review_queue(app)
+    add_ui_state_reset(app)
     app.state.ctx.extra["insights_remote"] = {"pytorch/pytorch": str(src)}  # Repo Insights commits: the e2e checkout stands in for GitHub
     print(f"E2E workspace: {ws}", flush=True)
     (tmp / "WORKSPACE").write_text(str(ws))

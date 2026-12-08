@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { uiSet } from "../uiState";
 import { ApiError, del, get, patch, post } from "../api";
 import { confirmAction } from "./Confirm";
 import GhUser from "./GhUser";
@@ -60,7 +61,7 @@ export default function MonitorsPanel({ repos, onOpenPr, onUnseen }: {
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<Record<string, Items | { error: string } | "loading">>({});
   const [open, setOpen] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem("waw.monitors.open") || "[]")));
-  useEffect(() => localStorage.setItem("waw.monitors.open", JSON.stringify([...open])), [open]);
+  useEffect(() => uiSet("waw.monitors.open", JSON.stringify([...open])), [open]);
   const [adding, setAdding] = useState<{ repo: string; query: string; name: string } | null>(null);
   const [editing, setEditing] = useState<{ id: string; query: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);

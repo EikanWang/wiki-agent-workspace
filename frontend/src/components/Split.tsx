@@ -1,8 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { uiSet } from "../uiState";
 
 /**
- * Resizable / foldable panes. `usePane` keeps a pane's size (px) and folded state per browser; `<Splitter>` is the
- * bar between two panes: drag to resize (pointer capture, so it keeps working over iframes and the editor),
+ * Resizable / foldable panes. `usePane` keeps a pane's size (px) and folded state (for the account: uiState.ts);
+ * `<Splitter>` is the bar between two panes: drag to resize (pointer capture, so it keeps working over iframes and the editor),
  * double-click for the default size, and a small button to fold / unfold the pane.
  */
 export interface Pane {
@@ -79,6 +80,9 @@ function scrollbarRange(el: HTMLElement, vertical: boolean): [number, number] | 
   return [top, top + h];
 }
 
+// the mounted users of each pane key: one that changes it updates the others (a pane shared by several pages)
+const panePeers = new Map<string, Set<(v: { size: number; folded: boolean }) => void>>();
+
 export function usePane(key: string, def: number, min: number, max: number, defFolded = false): Pane {
   const read = (): { size: number; folded: boolean } => {
     try {
@@ -90,9 +94,19 @@ export function usePane(key: string, def: number, min: number, max: number, defF
     return { size: def, folded: defFolded };
   };
   const [st, setSt] = useState(read);
+  useEffect(() => {
+    let users = panePeers.get(key);
+    if (!users) panePeers.set(key, (users = new Set()));
+    users.add(setSt);
+    return () => {
+      users.delete(setSt);
+      if (!users.size) panePeers.delete(key);
+    };
+  }, [key]);
   const save = useCallback((next: { size: number; folded: boolean }) => {
+    panePeers.get(key)?.forEach((f) => f !== setSt && f(next));
     setSt(next);
-    localStorage.setItem(`waw.pane.${key}`, JSON.stringify(next));
+    uiSet(`waw.pane.${key}`, JSON.stringify(next));
   }, [key]);
   return {
     size: Math.max(min, Math.min(max, st.size)),

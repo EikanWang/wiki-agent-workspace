@@ -202,6 +202,7 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `dev_file_sessions:<dev>`, `dev_terminals:<dev>` | PR Development: the agent session of each file's discussions (`{"<root>:<path>": session id}`); the workspace's terminal ids. |
 | `insights_settings`, `insights_runs`, `insights_report_runs`, `insights_failed_runs` | Repo Insights settings (secrets are in `<state_dir>/insights-secrets.json`); last day done per repository; last scheduled report per repository and period; failed daily runs. |
 | `radar_settings`, `radar_marks`, `radar_source_state`, `radar_runs`, `radar_read_new` | AI Radar settings; your marks per item (star, read, hidden); per-source fetch state; the last daily run; which new names you have read per digest / report. |
+| `ui_state:<identity>` | The UI layout of one account (`login_sessions.identity` in lower case; `token` for the access token or a gateway login): which panels are folded, their sizes and the layout preferences, as `{"<localStorage key>": value}` (`ui_state.py`; at most 500 keys, 256 KB). |
 
 | Column | Type | Meaning |
 | --- | --- | --- |

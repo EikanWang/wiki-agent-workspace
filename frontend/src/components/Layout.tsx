@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { followPointer, clearScrollbar } from "./Split";
+import { uiSet } from "../uiState";
 
 /** Vertical drag handle for resizing an adjacent panel. Calls onResize with the pointer's x delta. */
 export function Resizer({ onResize, onEnd, side, onFold, label = "panel", testId, other }: {
@@ -123,7 +124,7 @@ export function loadPrefs(): Prefs {
 
 export function savePrefs(p: Prefs) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(p));
+    uiSet(KEY, JSON.stringify(p));
   } catch {
     /* ignore quota errors */
   }

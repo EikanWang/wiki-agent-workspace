@@ -125,7 +125,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const [notice, setNotice] = useState<string | null>(null);
   const [refs, setRefs] = useState(false);
   const sidePane = usePane("pr.side", 260, 180, 700);
-  const [mainFoldedRaw, setMainFolded] = useState(false); // the conversation folded: the side column takes the width
+  const [mainFoldedRaw, setMainFolded] = usePersistentState("pr.mainFolded", false); // the conversation folded: the side column takes the width
   const mainFolded = mainFoldedRaw && !sidePane.folded;
   const [owner, name] = repo.split("/");
   const apiBase = `/github/pr/${owner}/${name}/${number}`;

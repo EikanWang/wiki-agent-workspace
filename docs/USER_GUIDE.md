@@ -64,7 +64,10 @@ Git/GitHub credentials, whoever is signed in.
 - **← →** (top bar, or `Alt+←` / `Alt+→`) go back to where you were before following a link, and forward again.
 - **Aa** — document font (sans/serif/mono), size, optional content-width cap (default: fill), terminal font size,
   and the **Link highlight** (the colour and how many seconds the place a link points at is marked).
-- All layout choices are remembered per browser.
+- The layout is remembered for your account, on the server: which panels and lists are folded (or unfolded again),
+  their sizes and the **Aa** settings come back after a refresh or a server restart, in another browser and under
+  another address of the server (e.g. its IP instead of its name). Each sign-in (the access token, each GitHub or
+  Google account) has its own layout; the first time, an account takes the layout of the browser you sign in with.
 
 ## Folders (multi-root)
 
@@ -964,7 +967,8 @@ position and open discussion, the **Terminal** or **Diff** view (and which diff)
 *Overview* / *Files* sub-tab, and where long views were scrolled (PR overview and files, the diff, the file tree,
 Reviews). Text typed but not sent yet is kept too: replies in the discussions panel, *Ask about this document*,
 folder chats and the PR conversation box. This is stored in the browser (per browser and named workspace);
-discussions, reading positions and settings are on the server. A closed tab stays closed.
+discussions, reading positions and settings are on the server, and so is the layout — folded panels stay folded
+(and unfolded ones open), with their sizes, for your account in every browser. A closed tab stays closed.
 
 ## Reading documents
 
@@ -1142,7 +1146,9 @@ ask for an HTML answer: the agent writes the page to an `.html` file and gives y
 - **Fold the middle column**: in the wiki reader and in a PR review, **⇤** in the discussion panel's header folds
   the document / PR so the discussions take its width; the strip on the left (or **⇥**) brings it back. In PR
   Development, **Editor** in the toolbar folds the editor (the open files, with the Terminal / Build & test panel under them) — the explorer stays — so
-  the agent panel takes the width; the **‹ Editor** strip brings it back. Both are remembered in this browser.
+  the agent panel takes the width; the **‹ Editor** strip brings it back. Both are remembered for your account, like
+  every fold: also the PR conversation, the Build & test output, the Agents session view and the Repo Insights / AI
+  Radar material folded from their bars.
 - **Diagrams in answers**: ```` ```mermaid ```` blocks (sequence, state, flowchart, class … diagrams) are drawn
   wherever Markdown is shown — answers, documents, PR text — with the source folded under them, and open in the same
   dialog. Agents are told they can draw them, so you can ask for example "draw the sequence of `torch.xpu.manual_seed`".
