@@ -1,6 +1,8 @@
 import { Fragment, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ACTION_LABEL, Action, STATUS_LABEL, Status } from "./AgentFindings";
-import { ApiError, del, get, patch, post } from "../api";
+import { AnswerFormat, ApiError, del, get, patch, post } from "../api";
+import { useConversationFormat } from "../answerFormat";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { writeClipboard } from "../clipboard";
 import { CopyLinesButton, linesText, sideOf, useCopyLines } from "../diffCopy";
 import { renderGithubMarkdown } from "../markdown";
@@ -112,7 +114,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
   canAsk: boolean;
   collapsedDefault: boolean;
   onChanged: () => Promise<void>;
-  onAsk: (quote: string, label: string, question: string, images?: string[]) => Promise<void>;
+  onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
   onError: (m: string) => void;
   /** Ctrl/⌘-click on a name in the code: go to its definition */
   onDefinition?: (symbol: string, path: string) => void;
@@ -124,6 +126,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
   const [fileComposer, setFileComposer] = useState(false);
   const [fileText, setFileText] = useState("");
   const filePics = usePictures();
+  const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const base = useMemo(() => parseUnified(file.unified).lines, [file.unified]);
   // expanding context, as on GitHub: the file at the PR's head fills the gaps between (and around) the hunks
   const [content, setContent] = useState<string[] | null>(null);
@@ -237,7 +240,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
     if (!q) return;
     setBusy(true);
     try {
-      await onAsk((file.unified || "").slice(0, 20000), `${file.path} (all of this file's changes)`, q, filePics.urls);
+      await onAsk((file.unified || "").slice(0, 20000), `${file.path} (all of this file's changes)`, q, filePics.urls, askFormat);
       setFileText("");
       filePics.clear();
       setFileComposer(false);
@@ -290,7 +293,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
     if (!q || !selected.length) return;
     setBusy(true);
     try {
-      await onAsk(selected.map((l) => l.raw).join("\n"), label(), q, pics.urls);
+      await onAsk(selected.map((l) => l.raw).join("\n"), label(), q, pics.urls, askFormat);
       cancel();
     } catch (e) {
       onError((e as ApiError).message);
@@ -329,6 +332,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
         <button className="btn small" disabled={!suggestable} onClick={insertSuggestion} title={suggestable ? "Propose replacement code (GitHub 'suggested change')" : "Suggestions apply to new or unchanged lines"} data-testid="pr-suggest">Suggest change</button>
         <CopyLinesButton text={copyText ?? ""} testId="pr-copy-lines" />
         <button className="btn small" onClick={cancel}>Cancel</button>
+        <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
       </div>
     </div>
   );
@@ -431,6 +435,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
               <div className="row">
                 <button className="btn small primary" disabled={busy || !fileText.trim() || filePics.pictures.length > 0} onClick={() => void addFileComment()} title={filePics.pictures.length ? "Pictures go to the agent only (Ask agent)" : undefined} data-testid="pr-file-composer-add">Add review comment</button>
                 <button className="btn small" disabled={busy || (!fileText.trim() && !filePics.pictures.length) || !canAsk} onClick={() => void askFile()} title={canAsk ? "Ask the agent about this file's changes; the answer is in the discussions panel" : "Choose the agent's wiki first"} data-testid="pr-file-composer-ask">Ask agent</button>
+                <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
                 <button className="btn small" onClick={() => { setFileComposer(false); filePics.clear(); }}>Cancel</button>
               </div>
             </div>
@@ -499,15 +504,16 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
 
 function ThreadBox({ thread, apiBase, onChanged, onError, canAsk, onAsk }: {
   thread: GhThread; apiBase: string; onChanged: () => Promise<void>; onError: (m: string) => void;
-  canAsk: boolean; onAsk: (quote: string, label: string, question: string, images?: string[]) => Promise<void>;
+  canAsk: boolean; onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
 }) {
   const [reply, setReply] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const askPics = usePictures();
+  const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const askThread = () => run(async () => {
     const q = (asking ?? "").trim() || (askPics.pictures.length ? picturesOnly(askPics.pictures.length) : "");
     if (!q) return;
-    await onAsk(transcript(), `thread on ${where}`, q, askPics.urls);
+    await onAsk(transcript(), `thread on ${where}`, q, askPics.urls, askFormat);
     setAsking(null);
     askPics.clear();
   });
@@ -572,6 +578,7 @@ function ThreadBox({ thread, apiBase, onChanged, onError, canAsk, onAsk }: {
               <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`Ask the agent about this thread, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${PASTE_HINT})`}
                 {...askPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void askThread(), (v) => setAsking(v), () => setAsking(null))} data-testid="gh-ask-text" />
               <div className="row">
+                <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
                 <button className="btn small primary" disabled={busy || (!asking.trim() && !askPics.pictures.length)} onClick={() => void askThread()} data-testid="gh-ask-send">Ask agent</button>
                 <button className="btn small" onClick={() => setAsking(null)}>Cancel</button>
               </div>
@@ -602,7 +609,7 @@ export function draftText(d: GhDraft, global: CommentStyle): { style: CommentSty
 
 export function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, onAsk, onFinding }: {
   draft: GhDraft; apiBase: string; onChanged: () => Promise<void>; onError: (m: string) => void;
-  canAsk?: boolean; onAsk?: (quote: string, label: string, question: string, images?: string[]) => Promise<void>;
+  canAsk?: boolean; onAsk?: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
   onFinding?: (finding: string, from: HTMLElement) => void;
 }) {
   const { style: globalStyle, styles: defs } = useContext(CommentStyleContext);
@@ -631,9 +638,10 @@ export function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, o
   const because = (r: string) => run(async () => { await patch(`${apiBase}/drafts/${draft.id}`, { discard_reason: draft.discard_reason === r ? "" : r }); await onChanged(); });
   const where = draft.subject === "pr" ? "the pull request" : draft.subject === "file" ? draft.path : `${draft.path} ${draft.side === "LEFT" ? "L" : "R"}${draft.start_line ? `${draft.start_line}–` : ""}${draft.line}`;
   const askPics = usePictures();
+  const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const ask = () => onAsk && run(async () => {
     const q = (asking ?? "").trim() || (askPics.pictures.length ? picturesOnly(askPics.pictures.length) : "");
-    await onAsk(`${draft.line_text ? draft.line_text + "\n\n" : ""}Suggested review comment (by the agent): ${text}`, `suggested comment on ${where}`, q, askPics.urls);
+    await onAsk(`${draft.line_text ? draft.line_text + "\n\n" : ""}Suggested review comment (by the agent): ${text}`, `suggested comment on ${where}`, q, askPics.urls, askFormat);
     setAsking(null);
     askPics.clear();
   });
@@ -703,6 +711,7 @@ export function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, o
               <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`e.g. "Is this really a bug? Show me where." (${COMPOSER_HINT}; ${PASTE_HINT})`}
                 {...askPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void ask(), (v) => setAsking(v), () => setAsking(null))} data-testid="pr-draft-ask-text" />
               <div className="row">
+                <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
                 <button className="btn small primary" disabled={busy || (!asking.trim() && !askPics.pictures.length)} onClick={() => void ask()} data-testid="pr-draft-ask-send">Ask agent</button>
                 <button className="btn small" onClick={() => setAsking(null)}>Cancel</button>
               </div>

@@ -2700,6 +2700,16 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   expect(selBody.quote).toContain("Is ok ever false?");
   await expect(page.getByTestId("pr-sel-ask")).toHaveCount(0);
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("Can ok be false on XPU?", { timeout: 20000 });
+  // "Ask agent…" under a comment starts a conversation too: its box has the MD | HTML switch, sent with the question
+  await page.getByTestId("pr-conversation").getByTestId("pr-conv-ask").first().click();
+  const askBox = page.locator(".ghc-ask-box");
+  await expect(askBox.getByTestId("answer-format")).toHaveAttribute("data-format", "markdown");
+  await askBox.getByTestId("answer-format-html").click();
+  await askBox.getByTestId("pr-conv-ask-text").fill("Is the description accurate?");
+  const askSent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
+  await askBox.getByTestId("pr-conv-ask-send").click();
+  expect((await askSent).postDataJSON().answer_format).toBe("html");
+  await expect(page.locator(".ghc-ask-box")).toHaveCount(0);
   // text selected in the comment box is not offered
   await page.getByTestId("pr-conv-text").fill("draft words here");
   await page.getByTestId("pr-conv-text").selectText();
@@ -5980,6 +5990,45 @@ test("Machines: the agent drives a machine — from this server through the app'
   await expect(page.getByTestId("machine-chat")).toHaveAttribute("data-path", "local");
   await expect(page.getByTestId("machine-chat").getByTestId("machine-chat-mode")).toHaveCount(0);
   fs.rmSync(dir, { recursive: true, force: true });
+  await page.getByTestId("activity-files").click();
+});
+
+test("Machines: the answer form chosen in a machine's chat is kept — replies, a side question about a part of an answer", async ({ page }) => {
+  await login(page);
+  await page.getByTestId("activity-machines").click();
+  await page.locator('[data-testid="machines-item"][data-name="local"]').click();
+  const chat = page.getByTestId("machine-chat");
+  await expect(chat).toBeVisible();
+  if ((await chat.getByTestId("local-chat-first").count()) === 0) await chat.getByTestId("local-chat-pick").selectOption("");
+  await chat.getByTestId("answer-format-html").click();
+  await chat.getByTestId("local-chat-first").fill("form test: guards and checks");
+  await chat.getByTestId("local-chat-send").click();
+  const answers = chat.locator('[data-testid="message-agent"][data-status="completed"]');
+  await expect(answers).toHaveCount(1, { timeout: 20000 });
+  const composerFormat = chat.locator(".chat-composer").getByTestId("answer-format");
+  await expect(composerFormat).toHaveAttribute("data-format", "html");
+  // a reply keeps it
+  await chat.locator(".chat-composer textarea").fill("and more");
+  await chat.locator(".chat-composer textarea").press("Enter");
+  await expect(answers).toHaveCount(2, { timeout: 20000 });
+  await expect(composerFormat).toHaveAttribute("data-format", "html");
+  // a side question about a part of an answer starts with the chat's form, and is sent with it
+  await answers.first().locator(".msg-body").evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const s = window.getSelection()!;
+    s.removeAllRanges();
+    s.addRange(r);
+  });
+  await answers.first().locator(".msg-body").dispatchEvent("mouseup");
+  await page.getByTestId("chat-sel-ask-open").click();
+  await expect(page.getByTestId("chat-sel-ask").getByTestId("answer-format")).toHaveAttribute("data-format", "html");
+  await page.getByTestId("chat-sel-ask-input").fill("What does this part mean?");
+  const sent = page.waitForRequest((r) => r.method() === "POST" && /\/documents\/[^/]+\/threads$/.test(r.url()));
+  await page.getByTestId("chat-sel-ask-send").click();
+  expect((await sent).postDataJSON().answer_format).toBe("html");
+  await page.reload();
+  await expect(page.getByTestId("machine-chat").locator(".chat-composer").getByTestId("answer-format")).toHaveAttribute("data-format", "html", { timeout: 15000 });
   await page.getByTestId("activity-files").click();
 });
 

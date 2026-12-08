@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from backend.app.models import Job, Message
+import json
+
+from backend.app.models import Job, Message, Thread
 
 
 async def start_chat(api, title="Capture questions"):
@@ -344,3 +346,29 @@ async def test_rename_and_star_chats(running_app, workspace):
     assert (await api.patch("/api/v1/chats", json={"path": c["path"], "title": "  "})).json()["error"]["code"] == "INVALID_TITLE"
     assert (await api.patch("/api/v1/chats", json={"path": "docs/guide.md", "starred": True})).json()["error"]["code"] == "INVALID_PATH"
     assert (await api.patch("/api/v1/chats", json={"path": ".waw-chat/nope-000000.md", "starred": True})).status_code == 404
+
+
+async def test_a_side_question_keeps_its_chats_answer_form_unless_it_names_one(running_app, workspace):
+    h = await running_app()
+    api = h.api
+    _, d = await start_chat(api)
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": "What does AOTAutograd do?", "answer_format": "html"})
+    await api.wait_job(r.json()["job_id"])
+    main = r.json()["thread_id"]
+    side_body = {"version_sha256": d["sha256"], "question": "What is a joint graph?", "quote": "traces forward and backward", "side_of": main}
+
+    async def side_form(**extra) -> str:
+        r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={**side_body, **extra})
+        assert r.status_code == 201, r.text
+        await api.wait_job(r.json()["job_id"])
+        with h.ctx.db.read() as s:
+            job = s.get(Job, r.json()["job_id"])
+            t = s.get(Thread, r.json()["thread_id"])
+            assert json.loads(job.context_json)["answer_format"] == t.answer_format
+            return t.answer_format
+
+    assert await side_form() == "html"  # the chat's form, not the account's default (Markdown)
+    assert await side_form(answer_format="markdown") == "markdown"  # named in the box: that one
+    assert (await api.put(f"/api/v1/threads/{main}/answer-format", json={"format": "markdown"})).status_code == 200
+    assert await side_form() == "markdown"

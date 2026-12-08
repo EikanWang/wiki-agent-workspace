@@ -1,5 +1,7 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, get, post } from "../api";
+import { AnswerFormat, ApiError, get, post } from "../api";
+import { useConversationFormat } from "../answerFormat";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { confirmAction } from "./Confirm";
 import { renderGithubMarkdown } from "../markdown";
 import { timeAgo, utc8 } from "../time";
@@ -18,7 +20,7 @@ import type { PrData } from "./PrView";
  * participants). */
 
 type Pr = PrData["pr"];
-export type AskFn = (quote: string, label: string, question: string, images?: string[]) => Promise<void>;
+export type AskFn = (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
 
 export interface ConvLine { id: number; path: string; line: number | null; outdated: boolean; body: string; url: string | null; reply: boolean; reply_to?: number | null; author?: string | null; avatar?: string | null; created_at?: string | null; hunk: string }
 interface Label { name: string; color: string | null }
@@ -110,13 +112,14 @@ export function AskComment({ quote, label, canAsk, onAsk }: { quote: string; lab
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const pics = usePictures();
+  const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const send = async () => {
     const q = text?.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
     if (!q) return;
     setBusy(true);
     setErr(null);
     try {
-      await onAsk(quote.slice(0, 20000), label, q, pics.urls);
+      await onAsk(quote.slice(0, 20000), label, q, pics.urls, askFormat);
       setText(null);
       pics.clear();
     } catch (e) {
@@ -137,6 +140,7 @@ export function AskComment({ quote, label, canAsk, onAsk }: { quote: string; lab
         {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-conv-ask-text" />
       {err && <div className="small del">{err}</div>}
       <div className="row">
+        <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
         <button className="btn small primary" disabled={busy || (!text.trim() && !pics.pictures.length)} onClick={() => void send()} data-testid="pr-conv-ask-send">Ask agent</button>
         <button className="btn small" onClick={() => setText(null)}>Cancel</button>
       </div>
@@ -840,6 +844,7 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const pics = usePictures();
+  const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const send = async () => {
     setBusy("Downloading the CI logs…");
     setErr(null);
@@ -856,7 +861,7 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
       ].join("\n\n");
       setBusy("Asking the agent…");
       const q = (text ?? "").trim() || "Investigate these CI failures.";
-      await onAsk(quote.slice(0, 20000), `CI: ${label}`, `${q}\n\nRead the full CI logs listed above, find the root cause of each failure, and say whether it is caused by this PR (point at the change), a flaky or known issue, or the CI infrastructure; suggest a fix or a re-run.`, pics.urls);
+      await onAsk(quote.slice(0, 20000), `CI: ${label}`, `${q}\n\nRead the full CI logs listed above, find the root cause of each failure, and say whether it is caused by this PR (point at the change), a flaky or known issue, or the CI infrastructure; suggest a fix or a re-run.`, pics.urls, askFormat);
       setText(null);
       pics.clear();
     } catch (e) {
@@ -880,6 +885,7 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
         {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-ci-ask-text" />
       {err && <div className="small del" role="alert" data-testid="pr-ci-ask-error">{err}</div>}
       <div className="row">
+        <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
         <button className="btn small primary" disabled={!!busy} onClick={() => void send()} data-testid="pr-ci-ask-send">{busy ?? "Investigate"}</button>
         <button className="btn small" onClick={() => setText(null)}>Cancel</button>
       </div>

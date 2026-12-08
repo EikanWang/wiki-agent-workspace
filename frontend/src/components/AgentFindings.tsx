@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, get } from "../api";
+import { AnswerFormat, ApiError, get } from "../api";
+import { useConversationFormat } from "../answerFormat";
+import { AnswerFormatSwitch } from "./HtmlAnswer";
 
 /** Evidence-linked findings of the agent review (backend/app/evidence.py): review rounds, the evidence panel. */
 
@@ -95,7 +97,7 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
   /** changes when an agent review finished (its findings become a round) */
   reloadKey: string;
   canAsk: boolean;
-  onAsk: (quote: string, label: string, question: string) => Promise<void>;
+  onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
   /** the window is open (on that finding) while set */
   request: FindingsRequest | null;
   onRequest: (r: FindingsRequest | null) => void;
@@ -268,7 +270,7 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
 
 function FindingCard({ f, round, change, repo, number, canAsk, onAsk, onOpen, activeIndex, selectedStep, focused }: {
   f: Finding; round: Round; change: string | null; repo: string; number: number; canAsk: boolean; focused: boolean;
-  onAsk: (quote: string, label: string, question: string) => Promise<void>;
+  onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
   onOpen: (index: number, el: HTMLElement) => void; activeIndex: number | null; selectedStep: string | null;
 }) {
   const items = useMemo(() => itemsOf(f), [f]);
@@ -385,11 +387,12 @@ function ContractPath({ c, items, onOpen }: { c: Contract; items: Item[]; onOpen
 
 function FollowUp({ f, commit, repo, number, step, canAsk, onAsk }: {
   f: Finding; commit: string; repo: string; number: number; step: Step | null; canAsk: boolean;
-  onAsk: (quote: string, label: string, question: string) => Promise<void>;
+  onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
 }) {
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const scope = `PR ${repo}#${number} · reviewed commit ${commit} · finding ${f.id}${step ? ` · step ${step.id}` : ""}`;
   const quote = [scope, `Finding: ${f.summary} [${STATUS_LABEL[f.status]}; ${ACTION_LABEL[f.action]}]`,
     ...f.steps.map((s) => `${s.id === step?.id ? "▶ " : ""}${s.id}. ${s.text} [${STATUS_LABEL[s.status]}]` +
@@ -400,7 +403,7 @@ function FollowUp({ f, commit, repo, number, step, canAsk, onAsk }: {
     setBusy(true);
     setErr(null);
     try {
-      await onAsk(quote, `finding ${f.id}${step ? ` step ${step.id}` : ""} at ${short(commit)}`, text.trim());
+      await onAsk(quote, `finding ${f.id}${step ? ` step ${step.id}` : ""} at ${short(commit)}`, text.trim(), undefined, askFormat);
       setText(null);
     } catch (e) {
       setErr((e as ApiError).message);
@@ -423,6 +426,7 @@ function FollowUp({ f, commit, repo, number, step, canAsk, onAsk }: {
         placeholder="Ask the agent about this finding (Ctrl+Enter to send)" />
       {err && <div className="small del">{err}</div>}
       <div className="row">
+        <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
         <button className="btn small primary" disabled={busy || !text.trim()} onClick={() => void send()} data-testid="ev-ask-send">Ask agent</button>
         <button className="btn small" onClick={() => setText(null)}>Cancel</button>
       </div>

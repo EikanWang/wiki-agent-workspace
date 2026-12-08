@@ -385,6 +385,7 @@ class ThreadService:
         if body.quote == doc.path and body.start == body.end == 0:
             body.whole_document = True  # older clients: "Ask about this PDF" sent the path as the quote
         target: dict[str, Any] | None = None
+        chat_form: str | None = None  # (a side question's chat's answer form)
         image: tuple[bytes, str] | None = decode_image(body.image) if body.image else None
         pasted = decode_pasted(body.images)
         if body.target is not None:
@@ -406,6 +407,7 @@ class ThreadService:
                 main = s.get(Thread, body.side_of)
                 if main is None or main.document_id != doc_id:
                     raise not_found("chat not found", "THREAD_NOT_FOUND")
+                chat_form = main.answer_format
             target = {"kind": "side", "of": body.side_of, "message_id": body.side_message_id, "label": "side question"}
             body.whole_document = True
             body.prefix, body.suffix, body.start, body.end, body.heading = "", "", 0, 0, None
@@ -444,7 +446,8 @@ class ThreadService:
         sess = await self._session_where(doc, sess, explicit=body.session_id not in (None, "new"))
         self._check_chat_session(doc, sess)
         heading = None if body.whole_document else (body.heading or model.heading_for(body.start))
-        asked, _ = html_answers.requested(self.ctx, body.answer_format, None)
+        # (a side question not naming its form keeps its chat's, not the account's default)
+        asked, _ = html_answers.requested(self.ctx, body.answer_format, chat_form)
         user_msg_id = new_id()
         agent_msg_id = new_id()
         thread_id = new_id()
