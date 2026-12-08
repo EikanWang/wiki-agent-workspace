@@ -1102,13 +1102,16 @@ query PrDetail($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     nameWithOwner isPrivate
     pullRequest(number: $number) {
-      id number title url body state isDraft createdAt updatedAt mergeable additions deletions changedFiles
+      id number title url body state isDraft createdAt updatedAt mergeable mergeStateStatus additions deletions changedFiles
       baseRefName headRefName reviewDecision
-      author { login }
+      author { __typename login avatarUrl(size: 40) } authorAssociation
       labels(first: 20) { nodes { name color } }
-      latestReviews(first: 30) { nodes { author { login } state submittedAt url } }
-      reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } } }
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 80) { nodes {
+      latestReviews(first: 30) { nodes { author { login avatarUrl(size: 40) } state submittedAt url } }
+      reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login avatarUrl(size: 40) } ... on Team { slug avatarUrl(size: 40) } ... on Bot { login avatarUrl(size: 40) } } } }
+      allCommits: commits { totalCount }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 80) {
+        checkRunCountsByState { state count } statusContextCountsByState { state count }
+        nodes {
         __typename
         ... on CheckRun { name conclusion status detailsUrl }
         ... on StatusContext { context state targetUrl }
@@ -1133,22 +1136,74 @@ query PrThreads($owner: String!, $name: String!, $number: Int!, $after: String) 
       nodes {
         id isResolved isOutdated path line originalLine startLine originalStartLine diffSide startDiffSide subjectType
         resolvedBy { login }
-        comments(first: 60) { totalCount nodes { databaseId author { login } body createdAt url diffHunk } }
+        comments(first: 60) { totalCount nodes { databaseId author { login avatarUrl(size: 40) } authorAssociation body createdAt url diffHunk } }
       }
     }
   } }
 }
 """
+TIMELINE_TYPES = ("ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT, UNLABELED_EVENT, "
+                  "REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, REVIEW_DISMISSED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, "
+                  "CROSS_REFERENCED_EVENT, CONNECTED_EVENT, RENAMED_TITLE_EVENT, CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT, MERGED_EVENT, "
+                  "CLOSED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT, HEAD_REF_DELETED_EVENT, AUTO_MERGE_ENABLED_EVENT, MILESTONED_EVENT, "
+                  "DEMILESTONED_EVENT")
+# the items of GitHub's Conversation tab (not MentionedEvent / SubscribedEvent, which it does not show)
+TIMELINE_FRAGMENTS = """
+fragment Who on Actor { __typename login avatarUrl(size: 40) }
+fragment Ref on ReferencedSubject { __typename ... on Issue { number title url state repository { nameWithOwner } }
+  ... on PullRequest { number title url state isDraft repository { nameWithOwner } } }
+fragment Item on PullRequestTimelineItems {
+  __typename
+  ... on Node { id }
+  ... on IssueComment { databaseId author { ...Who } authorAssociation body createdAt url isMinimized minimizedReason }
+  ... on PullRequestReview { databaseId author { ...Who } authorAssociation state body submittedAt createdAt url
+    comments(first: 30) { totalCount nodes { databaseId author { ...Who } createdAt path line originalLine body diffHunk outdated url replyTo { databaseId } } } }
+  ... on PullRequestCommit { commit { oid abbreviatedOid messageHeadline committedDate url statusCheckRollup { state }
+    author { name avatarUrl(size: 40) user { login } } } }
+  ... on HeadRefForcePushedEvent { actor { ...Who } createdAt beforeCommit { abbreviatedOid url } afterCommit { abbreviatedOid url } ref { name } }
+  ... on LabeledEvent { actor { ...Who } createdAt label { name color } }
+  ... on UnlabeledEvent { actor { ...Who } createdAt label { name color } }
+  ... on ReviewRequestedEvent { actor { ...Who } createdAt requestedReviewer { __typename ... on User { login } ... on Team { slug } ... on Bot { login } } }
+  ... on ReviewRequestRemovedEvent { actor { ...Who } createdAt requestedReviewer { __typename ... on User { login } ... on Team { slug } ... on Bot { login } } }
+  ... on ReviewDismissedEvent { actor { ...Who } createdAt dismissalMessage review { author { login } } }
+  ... on AssignedEvent { actor { ...Who } createdAt assignee { __typename ... on User { login } ... on Bot { login } } }
+  ... on UnassignedEvent { actor { ...Who } createdAt assignee { __typename ... on User { login } ... on Bot { login } } }
+  ... on CrossReferencedEvent { actor { ...Who } createdAt isCrossRepository willCloseTarget source { ...Ref } }
+  ... on ConnectedEvent { actor { ...Who } createdAt subject { ...Ref } }
+  ... on RenamedTitleEvent { actor { ...Who } createdAt previousTitle currentTitle }
+  ... on ConvertToDraftEvent { actor { ...Who } createdAt }
+  ... on ReadyForReviewEvent { actor { ...Who } createdAt }
+  ... on MergedEvent { actor { ...Who } createdAt mergeRefName commit { abbreviatedOid url } }
+  ... on ClosedEvent { actor { ...Who } createdAt }
+  ... on ReopenedEvent { actor { ...Who } createdAt }
+  ... on BaseRefChangedEvent { actor { ...Who } createdAt previousRefName currentRefName }
+  ... on HeadRefDeletedEvent { actor { ...Who } createdAt headRefName }
+  ... on AutoMergeEnabledEvent { actor { ...Who } createdAt }
+  ... on MilestonedEvent { actor { ...Who } createdAt milestoneTitle }
+  ... on DemilestonedEvent { actor { ...Who } createdAt milestoneTitle }
+}
+"""
+TIMELINE_HEAD, TIMELINE_TAIL, TIMELINE_PAGE = 30, 60, 60  # like GitHub: the first and the last items, "Load more…" between
 CONVERSATION_QUERY = """
 query PrConversation($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviews(last: 100) { totalCount nodes { databaseId author { login } state body submittedAt url
-      comments(first: 30) { totalCount nodes { databaseId author { login } createdAt path line originalLine body diffHunk outdated url replyTo { databaseId } } } } }
-    comments(last: 100) { totalCount nodes { databaseId author { login } body createdAt url } }
+    head: timelineItems(first: %(head)d, itemTypes: [%(types)s]) { totalCount pageInfo { hasNextPage endCursor } nodes { ...Item } }
+    tail: timelineItems(last: %(tail)d, itemTypes: [%(types)s]) { pageInfo { hasPreviousPage startCursor } nodes { ...Item } }
+    assignees(first: 10) { nodes { login avatarUrl(size: 40) } }
+    milestone { title url }
+    closingIssuesReferences(first: 10) { nodes { number title url state repository { nameWithOwner } } }
+    participants(first: 30) { totalCount nodes { login avatarUrl(size: 40) } }
     pending: reviews(states: PENDING, first: 5) { nodes { id comments { totalCount } } }
   } }
 }
-"""
+""" % {"head": TIMELINE_HEAD, "tail": TIMELINE_TAIL, "types": TIMELINE_TYPES} + TIMELINE_FRAGMENTS
+TIMELINE_QUERY = """
+query PrTimeline($owner: String!, $name: String!, $number: Int!, $after: String, $before: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    timelineItems(first: %(page)d, after: $after, before: $before, itemTypes: [%(types)s]) { pageInfo { hasNextPage endCursor } nodes { ...Item } }
+  } }
+}
+""" % {"page": TIMELINE_PAGE, "types": TIMELINE_TYPES} + TIMELINE_FRAGMENTS
 M_VIEWED = "mutation MarkViewed($pr: ID!, $path: String!) { markFileAsViewed(input: {pullRequestId: $pr, path: $path}) { clientMutationId } }"
 M_UNVIEWED = "mutation MarkUnviewed($pr: ID!, $path: String!) { unmarkFileAsViewed(input: {pullRequestId: $pr, path: $path}) { clientMutationId } }"
 M_RESOLVE = "mutation Resolve($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id isResolved } } }"
@@ -1209,7 +1264,8 @@ def fetch_threads(graphql: Callable[[str, dict], dict], owner: str, repo: str, n
                 "subject": (n.get("subjectType") or "LINE").upper(), "total": (n.get("comments") or {}).get("totalCount", len(cs)),
                 "diff_hunk": (cs[0].get("diffHunk") if cs else None),
                 "comments": [{"id": c.get("databaseId"), "author": (c.get("author") or {}).get("login"), "body": c.get("body") or "",
-                              "created_at": c.get("createdAt"), "url": c.get("url")} for c in cs if c],
+                              "created_at": c.get("createdAt"), "url": c.get("url"), "avatar": (c.get("author") or {}).get("avatarUrl"),
+                              "association": c.get("authorAssociation")} for c in cs if c],
             })
         if not (t.get("pageInfo") or {}).get("hasNextPage"):
             break
@@ -1217,37 +1273,183 @@ def fetch_threads(graphql: Callable[[str, dict], dict], owner: str, repo: str, n
     return threads
 
 
+def _who(a: dict[str, Any] | None) -> dict[str, Any]:
+    a = a or {}
+    return {"author": a.get("login"), "avatar": a.get("avatarUrl"), "bot": a.get("__typename") == "Bot"}
+
+
+def _subject(s: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not s or not s.get("number"):
+        return None
+    return {"kind": "pr" if s.get("__typename") == "PullRequest" else "issue", "repo": (s.get("repository") or {}).get("nameWithOwner"),
+            "number": s.get("number"), "title": s.get("title") or "", "url": s.get("url"), "state": s.get("state"), "draft": bool(s.get("isDraft"))}
+
+
+def _login(x: dict[str, Any] | None) -> str | None:
+    return (x or {}).get("login") or (x or {}).get("slug")
+
+
+def timeline_item(n: dict[str, Any]) -> dict[str, Any] | None:
+    """One item of GitHub's timeline as the Conversation tab shows it (None: not shown)."""
+    t = n.get("__typename")
+    base = {"key": n.get("id"), **_who(n.get("actor")), "created_at": n.get("createdAt")}
+    if t == "IssueComment":
+        return {"kind": "comment", "id": n.get("databaseId"), "key": n.get("id"), **_who(n.get("author")), "association": n.get("authorAssociation"),
+                "body": n.get("body") or "", "created_at": n.get("createdAt"), "url": n.get("url"),
+                "minimized": (n.get("minimizedReason") or "hidden").lower().replace("_", " ") if n.get("isMinimized") else None}
+    if t == "PullRequestReview":
+        if n.get("state") == "PENDING":
+            return None
+        r = _who(n.get("author"))
+        at = n.get("submittedAt") or n.get("createdAt")
+        rc = (n.get("comments") or {}).get("nodes") or []
+        return {"kind": "review", "id": n.get("databaseId"), "key": n.get("id"), **r, "association": n.get("authorAssociation"), "state": n.get("state"),
+                "body": n.get("body") or "", "created_at": at, "url": n.get("url"), "line_comments": (n.get("comments") or {}).get("totalCount", 0),
+                # shown inline under the review, with the code they are about — as on GitHub's Conversation tab
+                "comments": [{"id": c.get("databaseId"), "path": c.get("path"), "line": c.get("line") or c.get("originalLine"),
+                              "outdated": bool(c.get("outdated")), "body": c.get("body") or "", "url": c.get("url"),
+                              "reply": bool(c.get("replyTo")), "reply_to": (c.get("replyTo") or {}).get("databaseId"),
+                              "author": (c.get("author") or {}).get("login") or r["author"], "avatar": (c.get("author") or {}).get("avatarUrl") or r["avatar"],
+                              "created_at": c.get("createdAt") or at, "hunk": "\n".join((c.get("diffHunk") or "").splitlines()[-6:])}
+                             for c in rc if c]}
+    if t == "PullRequestCommit":
+        c = n.get("commit") or {}
+        a = c.get("author") or {}
+        return {"kind": "commits", "key": n.get("id"), "author": (a.get("user") or {}).get("login") or a.get("name"), "avatar": a.get("avatarUrl"),
+                "bot": False, "created_at": c.get("committedDate"),
+                "commits": [{"sha": c.get("oid"), "short": c.get("abbreviatedOid") or (c.get("oid") or "")[:7], "message": c.get("messageHeadline") or "",
+                             "url": c.get("url"), "ci": (c.get("statusCheckRollup") or {}).get("state"),
+                             "author": (a.get("user") or {}).get("login") or a.get("name"), "avatar": a.get("avatarUrl"), "created_at": c.get("committedDate")}]}
+    if t == "HeadRefForcePushedEvent":
+        return {**base, "kind": "force_pushed", "ref": (n.get("ref") or {}).get("name"),
+                "before": (n.get("beforeCommit") or {}).get("abbreviatedOid"), "before_url": (n.get("beforeCommit") or {}).get("url"),
+                "after": (n.get("afterCommit") or {}).get("abbreviatedOid"), "after_url": (n.get("afterCommit") or {}).get("url")}
+    if t in ("LabeledEvent", "UnlabeledEvent"):
+        lb = {"name": (n.get("label") or {}).get("name"), "color": (n.get("label") or {}).get("color")}
+        return {**base, "kind": "labels", "added": [lb] if t == "LabeledEvent" else [], "removed": [] if t == "LabeledEvent" else [lb]}
+    if t in ("ReviewRequestedEvent", "ReviewRequestRemovedEvent"):
+        return {**base, "kind": "review_requested" if t == "ReviewRequestedEvent" else "review_request_removed",
+                "people": [x for x in [_login(n.get("requestedReviewer"))] if x]}
+    if t in ("AssignedEvent", "UnassignedEvent"):
+        return {**base, "kind": "assigned" if t == "AssignedEvent" else "unassigned", "people": [x for x in [_login(n.get("assignee"))] if x]}
+    if t == "ReviewDismissedEvent":
+        return {**base, "kind": "review_dismissed", "reviewer": ((n.get("review") or {}).get("author") or {}).get("login"), "message": n.get("dismissalMessage") or ""}
+    if t == "CrossReferencedEvent":
+        src = _subject(n.get("source"))
+        return {**base, "kind": "cross_referenced", "source": src, "will_close": bool(n.get("willCloseTarget"))} if src else None
+    if t == "ConnectedEvent":
+        src = _subject(n.get("subject"))
+        return {**base, "kind": "connected", "source": src} if src else None
+    if t == "RenamedTitleEvent":
+        return {**base, "kind": "renamed", "previous": n.get("previousTitle") or "", "current": n.get("currentTitle") or ""}
+    if t == "MergedEvent":
+        return {**base, "kind": "merged", "commit": (n.get("commit") or {}).get("abbreviatedOid"), "commit_url": (n.get("commit") or {}).get("url"),
+                "base": n.get("mergeRefName")}
+    if t == "BaseRefChangedEvent":
+        return {**base, "kind": "base_changed", "previous": n.get("previousRefName"), "current": n.get("currentRefName")}
+    if t == "HeadRefDeletedEvent":
+        return {**base, "kind": "head_deleted", "ref": n.get("headRefName")}
+    if t in ("MilestonedEvent", "DemilestonedEvent"):
+        return {**base, "kind": "milestoned" if t == "MilestonedEvent" else "demilestoned", "milestone": n.get("milestoneTitle")}
+    simple = {"ConvertToDraftEvent": "converted_to_draft", "ReadyForReviewEvent": "ready_for_review", "ClosedEvent": "closed",
+              "ReopenedEvent": "reopened", "AutoMergeEnabledEvent": "auto_merge_enabled"}
+    return {**base, "kind": simple[t]} if t in simple else None
+
+
+GROUP_SECONDS = 600  # label / request / assignment events of one person this close together read as one line, as on GitHub
+
+
+def _close(a: str | None, b: str | None) -> bool:
+    try:
+        return abs((datetime.fromisoformat((b or "").replace("Z", "+00:00")) - datetime.fromisoformat((a or "").replace("Z", "+00:00"))).total_seconds()) <= GROUP_SECONDS
+    except ValueError:
+        return False
+
+
+def group_timeline(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Consecutive commits become one "added N commits"; one person's consecutive label changes (or review requests,
+    assignments) one line — as GitHub shows them."""
+    out: list[dict[str, Any]] = []
+    for it in items:
+        prev = out[-1] if out else None
+        if prev and prev["kind"] == it["kind"] == "commits":
+            prev["commits"] = prev["commits"] + it["commits"]
+            continue
+        if prev and prev["kind"] == it["kind"] and it["kind"] in ("labels", "review_requested", "review_request_removed", "assigned", "unassigned") \
+                and prev["author"] == it["author"] and _close(prev["created_at"], it["created_at"]):
+            if it["kind"] == "labels":
+                prev["added"] = prev["added"] + [x for x in it["added"] if x not in prev["added"]]
+                prev["removed"] = prev["removed"] + [x for x in it["removed"] if x not in prev["removed"]]
+            else:
+                prev["people"] = prev["people"] + [x for x in it["people"] if x not in prev["people"]]
+            continue
+        out.append({**it})
+    for it in out:
+        if it["kind"] == "commits":  # "alice added 3 commits": the one who made most of them
+            who = [c["author"] for c in it["commits"] if c.get("author")]
+            if who:
+                top = max(set(who), key=who.count)
+                it["author"] = top
+                it["avatar"] = next((c["avatar"] for c in it["commits"] if c["author"] == top and c.get("avatar")), it.get("avatar"))
+    return out
+
+
+def timeline_items(nodes: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
+    return group_timeline([x for x in (timeline_item(n) for n in nodes if n) if x])
+
+
 def fetch_conversation(graphql: Callable[[str, dict], dict], owner: str, repo: str, number: int) -> dict[str, Any]:
+    """The Conversation tab: GitHub's timeline (its first and last items; `more` says what is between: "Load more…"),
+    the reviews and comments in it (`items`, as before), the side column's assignees, milestone, linked issues and
+    participants, and your pending review on github.com."""
     d = graphql(CONVERSATION_QUERY, {"owner": owner, "name": repo, "number": number})
     p = ((d.get("repository") or {}).get("pullRequest")) or {}
-    items: list[dict[str, Any]] = []
-    for r in (p.get("reviews") or {}).get("nodes") or []:
-        if not r or r.get("state") == "PENDING":
-            continue
-        rc = (r.get("comments") or {}).get("nodes") or []
-        r_author = (r.get("author") or {}).get("login")
-        items.append({"kind": "review", "id": r.get("databaseId"), "author": (r.get("author") or {}).get("login"), "state": r.get("state"),
-                      "body": r.get("body") or "", "created_at": r.get("submittedAt"), "url": r.get("url"),
-                      "line_comments": (r.get("comments") or {}).get("totalCount", 0),
-                      # shown inline under the review, with the code they are about — as on GitHub's Conversation tab
-                      "comments": [{"id": c.get("databaseId"), "path": c.get("path"), "line": c.get("line") or c.get("originalLine"),
-                                    "outdated": bool(c.get("outdated")), "body": c.get("body") or "", "url": c.get("url"),
-                                    "reply": bool(c.get("replyTo")), "reply_to": (c.get("replyTo") or {}).get("databaseId"),
-                                    "author": (c.get("author") or {}).get("login") or r_author, "created_at": c.get("createdAt") or r.get("submittedAt"), "hunk": "\n".join((c.get("diffHunk") or "").splitlines()[-6:])}
-                                   for c in rc if c]})
-    items.extend({"kind": "comment", "id": c.get("databaseId"), "author": (c.get("author") or {}).get("login"), "body": c.get("body") or "",
-                  "created_at": c.get("createdAt"), "url": c.get("url")} for c in (p.get("comments") or {}).get("nodes") or [] if c)
-    items.sort(key=lambda x: x.get("created_at") or "")
+    head, tail = p.get("head") or {}, p.get("tail") or {}
+    hn, tn = [n for n in head.get("nodes") or [] if n], [n for n in tail.get("nodes") or [] if n]
+    seen = {n.get("id") for n in hn if n.get("id")}
+    overlap = any(n.get("id") in seen for n in tn if n.get("id"))
+    raw = hn + [n for n in tn if not n.get("id") or n.get("id") not in seen]
+    hidden = 0
+    if not overlap and (head.get("pageInfo") or {}).get("hasNextPage") and (tail.get("pageInfo") or {}).get("hasPreviousPage"):
+        hidden = max(0, int(head.get("totalCount") or 0) - len(raw))
+    if hidden:
+        top, bottom = timeline_items(hn), timeline_items(tn)
+        timeline = top + [{"kind": "more", "key": "more", "count": hidden, "after": (head.get("pageInfo") or {}).get("endCursor"),
+                           "before": (tail.get("pageInfo") or {}).get("startCursor")}] + bottom
+    else:
+        timeline = timeline_items(raw)
+    items = [{k: v for k, v in x.items() if k != "key"} for x in timeline if x["kind"] in ("review", "comment")]
     pend = [n for n in (p.get("pending") or {}).get("nodes") or [] if n]
-    return {"items": items, "pending_review_id": pend[0]["id"] if pend else None,
-            "pending_comments": (pend[0].get("comments") or {}).get("totalCount", 0) if pend else 0,
-            "older_hidden": max(0, (p.get("comments") or {}).get("totalCount", 0) - 100) + max(0, (p.get("reviews") or {}).get("totalCount", 0) - 100)}
+    parts = p.get("participants") or {}
+    details = {
+        "assignees": [{"login": a.get("login"), "avatar": a.get("avatarUrl")} for a in (p.get("assignees") or {}).get("nodes") or [] if a],
+        "milestone": {"title": p["milestone"].get("title"), "url": p["milestone"].get("url")} if p.get("milestone") else None,
+        "closing": [s for s in (_subject({**n, "__typename": "Issue"}) for n in (p.get("closingIssuesReferences") or {}).get("nodes") or [] if n) if s],
+        "participants": {"total": parts.get("totalCount", 0),
+                         "people": [{"login": a.get("login"), "avatar": a.get("avatarUrl")} for a in parts.get("nodes") or [] if a]},
+    }
+    return {"items": items, "timeline": timeline, "details": details, "pending_review_id": pend[0]["id"] if pend else None,
+            "pending_comments": (pend[0].get("comments") or {}).get("totalCount", 0) if pend else 0, "older_hidden": hidden}
+
+
+def fetch_timeline_page(graphql: Callable[[str, dict], dict], owner: str, repo: str, number: int, after: str, before: str | None) -> dict[str, Any]:
+    """The next items of the timeline's hidden middle ("Load more…"): after `after`, up to `before`."""
+    d = graphql(TIMELINE_QUERY, {"owner": owner, "name": repo, "number": number, "after": after, "before": before})
+    t = (((d.get("repository") or {}).get("pullRequest")) or {}).get("timelineItems") or {}
+    nodes = [n for n in t.get("nodes") or [] if n]
+    more = bool((t.get("pageInfo") or {}).get("hasNextPage"))
+    return {"items": timeline_items(nodes), "loaded": len(nodes), "after": (t.get("pageInfo") or {}).get("endCursor") if more else None, "more": more}
 
 
 def discussion_markdown(threads: list[dict[str, Any]], conv: dict[str, Any], limit: int = 120_000) -> str:
     """The review discussion as text for the agent (conversation, then threads by file)."""
     out = ["## Review discussion on GitHub", ""]
-    for it in conv["items"]:
+    for it in conv.get("timeline") or conv["items"]:
+        if it["kind"] == "more":
+            out.append(f"- (… {it['count']} more items of the conversation in between: only on GitHub)")
+            continue
+        if it["kind"] not in ("review", "comment"):
+            continue
         what = f"review: {it['state'].lower().replace('_', ' ')}" if it["kind"] == "review" else "comment"
         if it["kind"] == "review" and not it["body"].strip():
             out.append(f"- {it['author']} ({what}, {it.get('line_comments', 0)} line comments)")
@@ -1274,6 +1476,31 @@ def _gh_files(owner: str, repo: str, number: int) -> list[dict[str, Any]]:
     out = _run_gh(["api", "--paginate", f"repos/{owner}/{repo}/pulls/{number}/files?per_page=100",
                    "--jq", ".[] | {filename, status, additions, deletions, patch, previous_filename}"], timeout=120)
     return [json.loads(ln) for ln in out.splitlines() if ln.strip()]
+
+
+CHECK_KIND = {"SUCCESS": "successful", "NEUTRAL": "successful", "SKIPPED": "skipped", "FAILURE": "failing", "ERROR": "failing", "TIMED_OUT": "failing",
+              "CANCELLED": "failing", "STARTUP_FAILURE": "failing", "ACTION_REQUIRED": "failing", "STALE": "pending", "PENDING": "pending",
+              "IN_PROGRESS": "pending", "QUEUED": "pending", "WAITING": "pending", "EXPECTED": "pending", "REQUESTED": "pending"}
+
+
+def _check_counts(ctx_conn: dict[str, Any], checks: list[dict[str, Any]]) -> dict[str, int]:
+    """failing / successful / skipped / pending checks of the head commit, as GitHub's merge box counts them: from
+    GitHub's counts by state (all checks), else from the checks listed."""
+    out = {"failing": 0, "successful": 0, "skipped": 0, "pending": 0}
+    by_state = (ctx_conn.get("checkRunCountsByState") or []) + (ctx_conn.get("statusContextCountsByState") or [])
+    if by_state:
+        for s in by_state:
+            if s and s.get("count"):
+                k = CHECK_KIND.get((s.get("state") or "").upper())
+                if k:
+                    out[k] += int(s["count"])
+    else:
+        for c in checks:
+            k = CHECK_KIND.get(c["state"])
+            if k:
+                out[k] += 1
+    out["total"] = sum(out.values())
+    return out
 
 
 def _checks(pr: dict[str, Any]) -> tuple[str | None, list[dict[str, Any]]]:
@@ -1358,19 +1585,26 @@ def fetch_pr(owner: str, repo: str, number: int, graphql: Callable[[str, dict], 
     if not p:
         raise ApiError(404, "PR_NOT_FOUND", f"{owner}/{repo}#{number} is not a pull request visible to the server's gh account (it may be an issue)")
     ci, checks = _checks(p)
+    head = (((p.get("commits") or {}).get("nodes") or [{}])[0] or {}).get("commit") or {}
+    req = [n.get("requestedReviewer") or {} for n in (p.get("reviewRequests") or {}).get("nodes") or [] if n]
     pr = {
         "repo": r["nameWithOwner"], "private": bool(r.get("isPrivate")), "number": p["number"], "title": p["title"], "url": p["url"],
         "body": p.get("body") or "", "state": p.get("state"), "draft": bool(p.get("isDraft")), "author": (p.get("author") or {}).get("login"),
-        "created_at": p.get("createdAt"), "updated_at": p.get("updatedAt"), "mergeable": p.get("mergeable"),
+        "author_avatar": (p.get("author") or {}).get("avatarUrl"), "author_bot": (p.get("author") or {}).get("__typename") == "Bot",
+        "author_association": p.get("authorAssociation"),
+        "created_at": p.get("createdAt"), "updated_at": p.get("updatedAt"), "mergeable": p.get("mergeable"), "merge_state": p.get("mergeStateStatus"),
         "additions": p.get("additions", 0), "deletions": p.get("deletions", 0), "changed_files": p.get("changedFiles", 0),
+        "commits": (p.get("allCommits") or {}).get("totalCount"),
         "base": p.get("baseRefName"), "head": p.get("headRefName"), "review_decision": p.get("reviewDecision"),
         "labels": [{"name": lb["name"], "color": lb.get("color")} for lb in (p.get("labels") or {}).get("nodes") or []],
-        "reviews": [{"author": (v.get("author") or {}).get("login"), "state": v.get("state"), "submitted_at": v.get("submittedAt"), "url": v.get("url")}
+        "reviews": [{"author": (v.get("author") or {}).get("login"), "avatar": (v.get("author") or {}).get("avatarUrl"), "state": v.get("state"),
+                     "submitted_at": v.get("submittedAt"), "url": v.get("url")}
                     for v in (p.get("latestReviews") or {}).get("nodes") or [] if v],
-        "requested": [(n.get("requestedReviewer") or {}).get("login") or (n.get("requestedReviewer") or {}).get("slug")
-                      for n in (p.get("reviewRequests") or {}).get("nodes") or [] if n],
-        "head_sha": ((((p.get("commits") or {}).get("nodes") or [{}])[0] or {}).get("commit") or {}).get("oid"),
-        "ci": ci, "checks": checks, "node_id": p.get("id"),
+        "requested": [n.get("login") or n.get("slug") for n in req],
+        "avatars": {(n.get("login") or n.get("slug")): n["avatarUrl"] for n in req if n.get("avatarUrl") and (n.get("login") or n.get("slug"))},
+        "head_sha": head.get("oid"),
+        "ci": ci, "checks": checks, "check_counts": _check_counts(((head.get("statusCheckRollup") or {}).get("contexts") or {}), checks),
+        "node_id": p.get("id"),
     }
     key = f"{owner}/{repo}#{number}".lower()
     memo = _files_memo.get(key)
@@ -1649,10 +1883,25 @@ async def pr_comments(owner: str, repo: str, number: int, cached: bool = Query(F
     # the agent reads the review discussion next to the PR copy
     snap.mkdir(parents=True, exist_ok=True)
     (snap / f"{number}.discussion.md").write_text(discussion_markdown(threads, conv), encoding="utf-8")
-    return {"threads": threads, "conversation": conv["items"], "older_hidden": conv["older_hidden"], "drafts": dd,
+    return {"threads": threads, "conversation": conv["items"], "timeline": conv["timeline"], "details": conv["details"],
+            "older_hidden": conv["older_hidden"], "drafts": dd,
             "pending_on_github": conv["pending_comments"] if conv["pending_review_id"] else None, "agent_reviews": agent_reviews,
             "copilot": {"blocking": len(copilot), "threads": copilot},
             "cache": {"source": "cache" if disk is not None else "github", "token": gc.token(ctx, key)}}
+
+
+CURSOR = re.compile(r"^[A-Za-z0-9+/=_-]{1,300}$")
+
+
+@router.get("/github/pr/{owner}/{repo}/{number}/timeline")
+async def pr_timeline(owner: str, repo: str, number: int, after: str = Query(...), before: str | None = Query(None),
+                      auth: tuple[AppContext, str] = Depends(require_owner)):
+    """The Conversation tab's "Load more…": the next hidden items of the timeline (after `after`, before `before`)."""
+    ctx, _ = auth
+    _check_names(owner, repo)
+    if not CURSOR.match(after) or (before is not None and not CURSOR.match(before)):
+        raise ApiError(400, "INVALID_CURSOR", "invalid timeline cursor")
+    return await asyncio.to_thread(fetch_timeline_page, _hooks(ctx)[0], owner, repo, number, after, before)
 
 
 def _fetch_all(ctx: AppContext, repo_full: str, number: int) -> dict[str, Any]:

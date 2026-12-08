@@ -157,6 +157,34 @@ def anchor_for(text: str, quote: str, occurrence: int = 0) -> dict:
             "start": idx, "end": idx + len(quote), "heading": None}
 
 
+def fake_conversation(conv: dict, query: str, variables: dict) -> dict:
+    """GitHub's answer to the PR Conversation queries (PrConversation: the timeline's first and last items and the
+    side column; PrTimeline: a page of the hidden middle) from canned data: `reviews`, `comments` (as GitHub returns
+    them), `events` (other timeline nodes, with __typename and createdAt), `pending` and optional `assignees`,
+    `milestone`, `closing`, `participants`. Cursors are "c<index>"."""
+    from backend.app.github_hub import TIMELINE_HEAD, TIMELINE_TAIL, TIMELINE_PAGE
+
+    def when(n):
+        return n.get("createdAt") or n.get("submittedAt") or ((n.get("commit") or {}).get("committedDate")) or ""
+    nodes = sorted([{"__typename": "PullRequestReview", "id": f"PRR_{r['databaseId']}", **r} for r in conv.get("reviews") or []]
+                   + [{"__typename": "IssueComment", "id": f"IC_{c['databaseId']}", **c} for c in conv.get("comments") or []]
+                   + [{"id": f"EV_{i}", **e} for i, e in enumerate(conv.get("events") or [])], key=when)
+    if "query PrTimeline" in query:
+        start = int(variables["after"][1:]) + 1
+        stop = int(variables["before"][1:]) if variables.get("before") else len(nodes)
+        page = nodes[start:min(stop, start + TIMELINE_PAGE)]
+        return {"repository": {"pullRequest": {"timelineItems": {"nodes": page, "pageInfo": {
+            "hasNextPage": start + TIMELINE_PAGE < stop, "endCursor": f"c{start + len(page) - 1}"}}}}}
+    n = len(nodes)
+    return {"repository": {"pullRequest": {
+        "head": {"totalCount": n, "nodes": nodes[:TIMELINE_HEAD], "pageInfo": {"hasNextPage": n > TIMELINE_HEAD, "endCursor": f"c{min(n, TIMELINE_HEAD) - 1}"}},
+        "tail": {"nodes": nodes[-TIMELINE_TAIL:], "pageInfo": {"hasPreviousPage": n > TIMELINE_TAIL, "startCursor": f"c{max(0, n - TIMELINE_TAIL)}"}},
+        "assignees": {"nodes": conv.get("assignees") or []}, "milestone": conv.get("milestone"),
+        "closingIssuesReferences": {"nodes": conv.get("closing") or []},
+        "participants": {"totalCount": len(conv.get("participants") or []), "nodes": conv.get("participants") or []},
+        "pending": {"nodes": conv.get("pending") or []}}}}
+
+
 class AppHandle:
     def __init__(self, app, api: Api):
         self.app = app

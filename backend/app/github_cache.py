@@ -37,6 +37,8 @@ log = logging.getLogger("waw.ghcache")
 SETTINGS_KEY = "github_cache_settings"
 DEFAULTS: dict[str, Any] = {"dir": None, "cap_mb": 2048, "prefetch": True}
 PARTS = ("pr", "comments", "people")
+# the shape of each part: a copy saved with another version (an older app) is not used (it is fetched again)
+VERSIONS = {"pr": 2, "comments": 2}
 ISSUE_PARTS = ("issue",)  # an issue (a #N that is not a PR) is kept in the same folder layout: <owner>/<repo>/<N>/issue.json
 CLOSED_DAYS = 7
 PREFETCH_CONCURRENCY = 2
@@ -100,13 +102,18 @@ def _meta(ctx: Any, key: str) -> dict[str, Any]:
     return _read(_pr_dir(ctx, key) / "meta.json") or {}
 
 
+def _current(m: dict[str, Any], part: str) -> bool:
+    """The part was saved in this app's shape of it, and nothing marked it stale."""
+    return part not in (m.get("stale") or []) and (m.get("versions") or {}).get(part, 1) == VERSIONS.get(part, 1)
+
+
 # ---------------------------------------------------------------------- reading and writing parts
 
 def get(ctx: Any, key: str, part: str) -> tuple[Any, float] | None:
     """(data, fetched at) of a part, unless it is missing or marked stale."""
     key = key.lower()
     m = _meta(ctx, key)
-    if part in (m.get("stale") or []):
+    if not _current(m, part):
         return None
     data = _read(_pr_dir(ctx, key) / f"{part}.json")
     gh_limits.LIMITER.cache(data is not None)
@@ -128,7 +135,7 @@ def peek(ctx: Any, key: str, part: str) -> Any:
 
 def has(ctx: Any, key: str, part: str) -> bool:
     key = key.lower()
-    return (_pr_dir(ctx, key) / f"{part}.json").is_file() and part not in (_meta(ctx, key).get("stale") or [])
+    return (_pr_dir(ctx, key) / f"{part}.json").is_file() and _current(_meta(ctx, key), part)
 
 
 def put(ctx: Any, key: str, part: str, data: Any) -> bool:
@@ -143,6 +150,8 @@ def put(ctx: Any, key: str, part: str, data: Any) -> bool:
             _write(d / f"{part}.json", data)
         m = _meta(ctx, key)
         m.setdefault("fetched", {})[part] = time.time()
+        if part in VERSIONS:
+            m.setdefault("versions", {})[part] = VERSIONS[part]
         m["stale"] = [x for x in m.get("stale") or [] if x != part]
         if part == "pr":
             pr = (data or {}).get("pr") or {}
@@ -364,7 +373,7 @@ def prefetch(ctx: Any, items: list[dict[str, Any]], fetch_all, rate: Any) -> int
             continue
         m = _meta(ctx, key)
         fresh = m.get("updated_at") == it.get("updated_at") and m.get("ci") == it.get("ci") and not m.get("stale") \
-            and all(p in (m.get("fetched") or {}) for p in ("pr", "comments"))
+            and all(p in (m.get("fetched") or {}) and _current(m, p) for p in ("pr", "comments"))
         if not fresh:
             _prefetch_queue.append({"key": key, "repo": it["repo"], "number": it["number"]})
     _prefetch_workers[:] = [w for w in _prefetch_workers if not w.done()]

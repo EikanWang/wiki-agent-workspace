@@ -7,6 +7,7 @@ import re
 from backend.app import github_hub
 from backend.app.errors import ApiError
 from backend.app.models import LoginSession
+from conftest import fake_conversation
 
 
 def pr(n, repo="pytorch/pytorch", *, draft=False, ci="SUCCESS", team=None, user="EikanWang"):
@@ -336,17 +337,15 @@ def fake_pr_detail(calls, gh=None):
             return {"repository": {"pullRequest": {"files": {"pageInfo": {"hasNextPage": False}, "nodes": [{"path": k, "viewerViewedState": x} for k, x in gh["viewed"].items()]}}}}
         if "query PrThreads" in q:
             return {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": gh["threads"]}}}}
-        if "query PrConversation" in q:
-            c = gh["conversation"]
-            return {"repository": {"pullRequest": {"reviews": {"totalCount": len(c["reviews"]), "nodes": c["reviews"]},
-                                                    "comments": {"totalCount": len(c["comments"]), "nodes": c["comments"]},
-                                                    "pending": {"nodes": c["pending"]}}}}
+        if "query PrConversation" in q or "query PrTimeline" in q:
+            return fake_conversation(gh["conversation"], q, v)
         if "query PrDetail" in q:
             return {"repository": {"nameWithOwner": "pytorch/pytorch", "isPrivate": False, "pullRequest": {
                 "id": "PR_node7", "number": 7, "title": "[xpu] Faster GEMM", "url": "https://github.com/pytorch/pytorch/pull/7", "body": "Speeds up **GEMM**.",
                 "state": "OPEN", "isDraft": False, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-08T00:00:00Z", "mergeable": "MERGEABLE",
+                "mergeStateStatus": "BLOCKED", "allCommits": {"totalCount": 2}, "authorAssociation": "CONTRIBUTOR",
                 "additions": 3, "deletions": 1, "changedFiles": 2, "baseRefName": "main", "headRefName": "gemm", "reviewDecision": "REVIEW_REQUIRED",
-                "author": {"login": "alice"}, "labels": {"nodes": [{"name": "module: xpu", "color": "0e8a16"}]},
+                "author": {"__typename": "User", "login": "alice", "avatarUrl": "https://avatars.example/alice"}, "labels": {"nodes": [{"name": "module: xpu", "color": "0e8a16"}]},
                 "latestReviews": {"nodes": [{"author": {"login": "bob"}, "state": "APPROVED", "submittedAt": "2026-11-07T00:00:00Z", "url": "u"}]},
                 "reviewRequests": {"nodes": [{"requestedReviewer": {"__typename": "User", "login": "EikanWang"}}]},
                 "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
@@ -463,7 +462,7 @@ async def test_pr_review_threads_conversation_viewed_drafts_and_publish(running_
     assert [x["kind"] for x in c["conversation"]] == ["comment", "review"] and c["conversation"][1]["state"] == "CHANGES_REQUESTED"
     # a review's line comments are part of it in the conversation (like GitHub), with their code
     lc = c["conversation"][1]["comments"]
-    assert lc == [{"id": 11, "path": "a.cpp", "line": 1, "outdated": False, "body": "why?", "url": "u", "reply": False, "reply_to": None, "author": "bob", "created_at": "2026-11-07T02:00:00Z", "hunk": "@@ -1 +1 @@\n-x\n+y"}]
+    assert lc == [{"id": 11, "path": "a.cpp", "line": 1, "outdated": False, "body": "why?", "url": "u", "reply": False, "reply_to": None, "author": "bob", "avatar": None, "created_at": "2026-11-07T02:00:00Z", "hunk": "@@ -1 +1 @@\n-x\n+y"}]
     assert c["pending_on_github"] is None and c["drafts"] == []
     # the agent gets the discussion with the PR
     disc = (settings.snapshots_dir / "github" / "pytorch" / "pytorch" / "7.discussion.md").read_text()
@@ -520,6 +519,113 @@ async def test_pr_review_threads_conversation_viewed_drafts_and_publish(running_
     assert (await api.get(f"{base}/comments")).status_code == 403
     assert (await api.put(f"{base}/viewed", json={"path": "a.cpp", "viewed": True})).status_code == 403
     assert (await api.post(f"{base}/review", json={"event": "APPROVE"})).status_code == 403
+
+
+def _ev(t, at, actor="alice", **kw):
+    return {"__typename": t, "createdAt": at, "actor": {"__typename": "Bot" if actor.endswith("-bot") else "User", "login": actor, "avatarUrl": f"https://a/{actor}"}, **kw}
+
+
+def _commit(sha, msg, at, login="alice", ci="SUCCESS"):
+    return {"__typename": "PullRequestCommit", "commit": {"oid": sha * 8, "abbreviatedOid": sha, "messageHeadline": msg, "committedDate": at,
+                                                         "url": f"https://github.com/pytorch/pytorch/commit/{sha}", "statusCheckRollup": {"state": ci},
+                                                         "author": {"name": login.title(), "avatarUrl": None, "user": {"login": login}}}}
+
+
+def test_timeline_items_like_github_conversation():
+    """Each timeline node as the Conversation tab shows it; consecutive commits and one person's label changes (and
+    review requests) close together become one line; MentionedEvent / pending reviews are not shown."""
+    nodes = [
+        _commit("aaa1111", "First step", "2026-11-01T00:00:00Z"), _commit("bbb2222", "Second step", "2026-11-01T00:05:00Z", ci="FAILURE"),
+        _ev("ReviewRequestedEvent", "2026-11-01T01:00:00Z", requestedReviewer={"__typename": "User", "login": "bob"}),
+        _ev("ReviewRequestedEvent", "2026-11-01T01:00:01Z", requestedReviewer={"__typename": "Team", "slug": "xpu-team"}),
+        _ev("LabeledEvent", "2026-11-01T01:01:00Z", "pytorch-bot", label={"name": "triaged", "color": "006b75"}),
+        _ev("LabeledEvent", "2026-11-01T01:01:01Z", "pytorch-bot", label={"name": "ciflow/xpu", "color": "fbca04"}),
+        _ev("UnlabeledEvent", "2026-11-01T01:01:02Z", "pytorch-bot", label={"name": "in progress", "color": "FF8400"}),
+        _ev("LabeledEvent", "2026-11-03T00:00:00Z", "pytorch-bot", label={"name": "merged", "color": "0e8a16"}),  # much later: its own line
+        {"__typename": "MentionedEvent", "createdAt": "2026-11-01T02:00:00Z"},
+        {"__typename": "PullRequestReview", "id": "PRR_p", "databaseId": 1, "state": "PENDING", "author": {"login": "me"}, "body": "", "comments": {"nodes": []}},
+        _ev("HeadRefForcePushedEvent", "2026-11-02T00:00:00Z", beforeCommit={"abbreviatedOid": "bbb2222", "url": "u1"}, afterCommit={"abbreviatedOid": "ccc3333", "url": "u2"}, ref={"name": "fix"}),
+        _ev("CrossReferencedEvent", "2026-11-02T01:00:00Z", "carol", willCloseTarget=False, isCrossRepository=True,
+            source={"__typename": "PullRequest", "number": 5, "title": "Use it", "url": "https://github.com/intel/x/pull/5", "state": "OPEN", "repository": {"nameWithOwner": "intel/x"}}),
+        _ev("RenamedTitleEvent", "2026-11-02T02:00:00Z", previousTitle="WIP", currentTitle="[xpu] Faster GEMM"),
+        _ev("ReviewDismissedEvent", "2026-11-02T03:00:00Z", "github-actions", dismissalMessage="stale", review={"author": {"login": "bob"}}),
+        {"__typename": "IssueComment", "id": "IC_1", "databaseId": 9, "author": {"__typename": "Bot", "login": "pytorch-bot", "avatarUrl": "https://a/b"},
+         "authorAssociation": "NONE", "body": "Dr. CI", "createdAt": "2026-11-02T04:00:00Z", "url": "c", "isMinimized": True, "minimizedReason": "OUTDATED"},
+        _ev("MergedEvent", "2026-11-04T00:00:00Z", "pytorchmergebot", mergeRefName="main", commit={"abbreviatedOid": "ddd4444", "url": "u3"}),
+        _ev("AssignedEvent", "2026-11-04T01:00:00Z", assignee={"__typename": "User", "login": "alice"}),
+        _ev("DeployedEvent", "2026-11-04T02:00:00Z"),
+    ]
+    items = github_hub.timeline_items(nodes)
+    kinds = [x["kind"] for x in items]
+    assert kinds == ["commits", "review_requested", "labels", "labels", "force_pushed", "cross_referenced", "renamed", "review_dismissed",
+                     "comment", "merged", "assigned"]
+    c = items[0]
+    assert c["author"] == "alice" and [(x["short"], x["message"], x["ci"]) for x in c["commits"]] == [("aaa1111", "First step", "SUCCESS"), ("bbb2222", "Second step", "FAILURE")]
+    assert c["commits"][0]["url"].endswith("/commit/aaa1111")
+    assert items[1]["people"] == ["bob", "xpu-team"] and items[1]["author"] == "alice" and items[1]["avatar"] == "https://a/alice"
+    lb = items[2]
+    assert lb["author"] == "pytorch-bot" and lb["bot"] is True and [x["name"] for x in lb["added"]] == ["triaged", "ciflow/xpu"]
+    assert lb["removed"] == [{"name": "in progress", "color": "FF8400"}] and items[3]["added"][0]["name"] == "merged"
+    assert (items[4]["before"], items[4]["after"], items[4]["ref"]) == ("bbb2222", "ccc3333", "fix")
+    assert items[5]["source"] == {"kind": "pr", "repo": "intel/x", "number": 5, "title": "Use it", "url": "https://github.com/intel/x/pull/5", "state": "OPEN", "draft": False}
+    assert (items[6]["previous"], items[6]["current"]) == ("WIP", "[xpu] Faster GEMM")
+    assert items[7]["reviewer"] == "bob" and items[7]["message"] == "stale"
+    assert items[8]["minimized"] == "outdated" and items[8]["bot"] is True and items[8]["association"] == "NONE" and items[8]["id"] == 9
+    assert (items[9]["commit"], items[9]["base"]) == ("ddd4444", "main") and items[10]["people"] == ["alice"]
+
+
+async def test_pr_conversation_timeline_load_more_and_side_column(running_app, settings):
+    """The Overview's timeline: the first and the last items with "Load more…" between (pages of the hidden middle
+    by cursor), the side column's assignees, milestone, linked issues and participants; the merge box's numbers."""
+    github_hub.reset_cache()
+    calls: list = []
+    events = [_commit(f"{i:07x}", f"commit {i}", f"2026-11-02T{i // 60:02d}:{i % 60:02d}:00Z") for i in range(140)]  # 140 commits: one line…
+    for i in range(0, 140, 2):  # …broken by a comment every other commit
+        events.append({"__typename": "IssueComment", "id": f"IC_x{i}", "databaseId": 1000 + i, "author": {"login": "bob"}, "authorAssociation": "MEMBER",
+                       "body": f"note {i}", "createdAt": f"2026-11-02T{i // 60:02d}:{i % 60:02d}:30Z", "url": None})
+    gh = {"conversation": {"reviews": [], "comments": [], "pending": [], "events": events,
+                           "assignees": [{"login": "alice", "avatarUrl": "https://a/alice"}], "milestone": {"title": "2.10", "url": "https://m"},
+                           "closing": [{"number": 166209, "title": "Muon for 3D", "url": "https://github.com/pytorch/pytorch/issues/166209", "state": "OPEN",
+                                        "repository": {"nameWithOwner": "pytorch/pytorch"}}],
+                           "participants": [{"login": "alice", "avatarUrl": "https://a/alice"}, {"login": "bob", "avatarUrl": None}]}}
+    h = await running_app()
+    as_github(h, "EikanWang")
+    h.ctx.extra["gh_owner"] = lambda: "EikanWang"
+    h.ctx.extra["gh_graphql"] = fake_pr_detail(calls, gh)
+    h.ctx.extra["gh_pr_files"] = lambda o, r, n: []
+    api = h.api
+    base = "/api/v1/github/pr/pytorch/pytorch/7"
+    pr = (await api.get(base)).json()["pr"]
+    assert (pr["commits"], pr["merge_state"], pr["author_avatar"], pr["author_association"]) == (2, "BLOCKED", "https://avatars.example/alice", "CONTRIBUTOR")
+    assert pr["check_counts"] == {"failing": 1, "successful": 1, "skipped": 0, "pending": 0, "total": 2}  # (from the listed checks)
+    c = (await api.get(f"{base}/comments")).json()
+    tl = c["timeline"]
+    more = [x for x in tl if x["kind"] == "more"]
+    assert len(more) == 1 and more[0]["count"] == 210 - 30 - 60 == c["older_hidden"]
+    i = tl.index(more[0])
+    assert sum(len(x.get("commits", [])) + (x["kind"] == "comment") for x in tl[:i]) == 30 and tl[0]["kind"] == "commits"
+    assert sum(len(x.get("commits", [])) + (x["kind"] == "comment") for x in tl[i + 1:]) == 60
+    assert all(x["kind"] == "comment" for x in c["conversation"]) and len(c["conversation"]) == sum(x["kind"] == "comment" for x in tl)
+    assert c["details"] == {"assignees": [{"login": "alice", "avatar": "https://a/alice"}], "milestone": {"title": "2.10", "url": "https://m"},
+                            "closing": [{"kind": "issue", "repo": "pytorch/pytorch", "number": 166209, "title": "Muon for 3D",
+                                         "url": "https://github.com/pytorch/pytorch/issues/166209", "state": "OPEN", "draft": False}],
+                            "participants": {"total": 2, "people": [{"login": "alice", "avatar": "https://a/alice"}, {"login": "bob", "avatar": None}]}}
+    # Load more: 60 at a time, up to the last items shown
+    p1 = (await api.get(f"{base}/timeline", params={"after": more[0]["after"], "before": more[0]["before"]})).json()
+    assert p1["loaded"] == 60 and p1["more"] is True and p1["after"] == "c89"
+    p2 = (await api.get(f"{base}/timeline", params={"after": p1["after"], "before": more[0]["before"]})).json()
+    assert p2["loaded"] == 60 and p2["more"] is False and p2["after"] is None
+    shown = [x["id"] for part in (tl[:i], p1["items"], p2["items"], tl[i + 1:]) for x in part if x["kind"] == "comment"]
+    assert shown == [1000 + k for k in range(0, 140, 2)]  # every comment once, in order
+    assert (await api.get(f"{base}/timeline", params={"after": "c1;x"})).status_code == 400
+    # the agent's copy of the discussion says that the middle is only on GitHub
+    disc = (settings.snapshots_dir / "github" / "pytorch" / "pytorch" / "7.discussion.md").read_text()
+    assert "(… 120 more items of the conversation in between: only on GitHub)" in disc
+    # a short timeline: everything at once
+    gh["conversation"]["events"] = events[:5]
+    github_hub.reset_cache()
+    c = (await api.get(f"{base}/comments")).json()
+    assert [x["kind"] for x in c["timeline"]] == ["commits"] and len(c["timeline"][0]["commits"]) == 5 and c["older_hidden"] == 0
 
 
 def requested_by(p, login, *, company=None, email=None, owner="EikanWang"):

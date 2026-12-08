@@ -415,16 +415,34 @@ the first open one).
     GitHub at once: **Ready for review** / **Convert to draft**, **Close PR** (confirmed), **Reopen**.
   - An **issue** link (`#123` that is not a PR) opens the issue: description, comments (add one), assignees, and
     **Close as completed** / **Close as not planned** (confirmed) or **Reopen**.
-  - **Overview**: description, checks (failing first, linked), reviews and requested reviewers, labels;
-    **Open on GitHub**; ↻ reloads. Below the description the **Conversation**: every reviewer's review
-    (approved / changes requested / commented, with its summary and line comments with their code) and general
-    comments, oldest first; replies are shown in the thread of the comment they answer, as on GitHub. The box at
-    the end posts a general comment on GitHub. **Ask agent…** under any review, comment or line comment asks the
-    agent about it — the comment (with its code and replies for a line comment) goes with your question, e.g.
-    "Is the reviewer right?"; the answer is in the discussions panel. Threads in **Files** have the same button. `#123`, `owner/repo#123` and links to pull requests in the
-    description and comments **open as PR tabs here** (Ctrl/⌘-click: on GitHub; an issue number shows a note
-    with a link to GitHub).
-  - The Overview's right column, top to bottom: **Contributors**, **Reviewers**, **Checks**, **Labels**.
+  - **Overview** reads like GitHub's **Conversation** tab. The header says who *wants to merge N commits into*
+    the base branch *from* the PR's branch, with the state (Open / Draft / Merged / Closed). The main column is
+    one **timeline**, oldest first, with avatars on the left: the **description** as the first comment, then
+    **comments** (with *Author*, *Member*, *Contributor*… and *bot* labels), **reviews** (*approved these
+    changes*, *requested changes*, *reviewed*) with their summary and their **line comments** — the file (click:
+    it opens in **Files**), the last lines of code they are about, the whole thread with its replies, **Reply…**
+    and **Resolve conversation** / **Unresolve** on GitHub at once (resolved threads start folded: **Show
+    resolved**; *Outdated* when the code changed since) — and the events as one-line items: *added N commits*
+    (each with its check status and short SHA), *force-pushed*, labels added / removed, review requests,
+    dismissed reviews, assignments, *mentioned this pull request in…*, title changes, draft / ready, merged,
+    closed / reopened, base branch changes. Times read "3 days ago" (the exact time on hover). A long timeline
+    shows its first 30 and last 60 items with **N hidden items · Load more…** between them (60 more per click).
+    **Ask agent…** on the description, any comment, review or thread asks the agent about it — the comment (with
+    its code and replies for a line comment) goes with your question, e.g. "Is the reviewer right?"; the answer
+    is in the discussions panel. Threads in **Files** have the same button. `#123`, `owner/repo#123` and links
+    to pull requests in the description and comments **open as PR tabs here** (Ctrl/⌘-click: on GitHub; an
+    issue number shows a note with a link to GitHub).
+  - Below the timeline: the agent review's pending **general comments** (not on GitHub yet), then the **merge
+    box** like GitHub's — the review status (*Review required*, *Changes requested*, *Changes approved*), the
+    checks (*All checks have passed* / *Some checks were not successful* / *Some checks haven't completed yet*,
+    with *N failing, N skipped, and N successful checks*; **Show all checks** lists them, failing first, with
+    **Details** links), and whether the branch merges (*no conflicts*, *conflicts that must be resolved*,
+    *out-of-date*, *still a work in progress* for a draft). Last, **Add a comment** with **Write** / **Preview**
+    (rendered like the comments) and @-mention suggestions; **Comment** posts it on GitHub.
+  - The Overview's right column, in GitHub's order: **Reviewers** (each with ✓ approved, changes requested,
+    commented, or a dot while the request is pending), **Assignees**, **Labels** (in their colours),
+    **Milestone**, **Development** (the issues this PR closes when merged), **participants**; then the app's
+    **Contributors**.
   - **Reviewers**: the reviews given and the pending requests. **＋ Request a review…** — type a name or login;
     GitHub's *suggested* reviewers (who changed these files) come first, then the repository's users; ↑/↓ and
     Enter (or a click) request the review on GitHub at once. **×** on a pending request cancels it (confirmed).
@@ -433,12 +451,12 @@ the first open one).
   - **GitHub logins open the account's page** (new tab), as on github.com: authors, reviewers, commenters,
     contributors, *asked by* in Reviews, and `@mentions` in descriptions and comments (apps such as
     `pytorch-bot[bot]` open their app page).
-  - **Checks** → **▶ Run CI…** triggers CI on GitHub: the PR's workflow runs (newest attempt each) with **re-run
+  - **Checks** (in the merge box) → **▶ Run CI…** triggers CI on GitHub: the PR's workflow runs (newest attempt each) with **re-run
     failed**, **re-run all** or **cancel** (confirmed); the repository's **`ciflow/*` labels** as checkboxes
     (adding one makes PyTorch start those workflows, e.g. `ciflow/trunk`, `ciflow/xpu`; unticking removes the
     label); and **Start a workflow by hand** on the PR's branch (workflows with a manual trigger; not possible for
     a PR from a fork). All as the server's `gh` account.
-  - **Checks** → **Ask agent about the failures…** (or **Ask** next to one failing check): the server downloads
+  - **Checks** (in the merge box) → **Ask agent about the failures…** (or **Ask** next to one failing check): the server downloads
     the failing GitHub Actions jobs' logs (up to 8; external CI is listed with its link) into its state folder and
     gives the agent the log paths and an excerpt — the output leading up to GitHub's `##[error]` marks. The agent
     reads the logs, finds the root cause of each failure and says whether it comes from the PR (pointing at the

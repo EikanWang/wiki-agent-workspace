@@ -2,6 +2,9 @@ import { FoldStrip, Splitter, usePane } from "./Split";
 import { ModelChoiceValue } from "./ModelChoice";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirmAction } from "./Confirm";
+import { ConvComposer, ConvDetails, MergeBox, PrSidebar, PrTimeline, TlItem } from "./PrConversation";
+import Octicon from "./Octicons";
+import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { AgentSession, AnswerFormat, ApiError, WorkspaceInfo, get, post, put, subscribeGlobal } from "../api";
 import { renderGithubMarkdown } from "../markdown";
 import { CopilotThread, copilotTitle, deleteAgentComments, loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
@@ -11,8 +14,6 @@ import { SelectionAnchor, wholeDocument } from "../textmodel";
 import { CommentStyle, CommentStyleContext, DraftBox, GhDraft, GhThread, PrFile, PrFileDiff, SubmitReview } from "./PrDiff";
 import DefinitionPeek, { DefRequest } from "./DefinitionPeek";
 import { refreshLearningSummary } from "./ReviewLearning";
-import { COMPOSER_HINT, composerKeyDown } from "./keys";
-import MentionTextarea from "./MentionTextarea";
 import { SelectionPopover } from "./Reader";
 import ContextFolders from "./ContextFolders";
 import GhUser from "./GhUser";
@@ -24,7 +25,6 @@ import RefreshButton from "./RefreshButton";
 import { GhRefreshSelect, useGhAutoRefresh } from "../ghRefresh";
 import { LevelMenu } from "./ReviewPriority";
 import { utc8 } from "../time";
-import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 
 interface Check { name: string | null; state: string; url: string | null }
 export interface PrData {
@@ -32,8 +32,11 @@ export interface PrData {
     repo: string; private: boolean; number: number; title: string; url: string; body: string; state: string; draft: boolean;
     author: string | null; created_at: string; updated_at: string; mergeable: string | null; additions: number; deletions: number;
     changed_files: number; base: string; head: string; review_decision: string | null; labels: { name: string; color: string | null }[];
-    reviews: { author: string | null; state: string; submitted_at: string | null; url: string | null }[]; requested: (string | null)[];
+    reviews: { author: string | null; state: string; submitted_at: string | null; url: string | null; avatar?: string | null }[]; requested: (string | null)[];
     ci: string | null; checks: Check[]; head_sha?: string | null;
+    /** (from a copy cached by an older version these may be missing) */
+    author_avatar?: string | null; author_bot?: boolean; author_association?: string | null; merge_state?: string | null; commits?: number | null;
+    check_counts?: { failing: number; successful: number; skipped: number; pending: number; total: number }; avatars?: Record<string, string>;
   };
   files: PrFile[];
   wiki_workspace_id: string | null;
@@ -44,48 +47,16 @@ export interface PrData {
 
 const FOLD_LINES = 400; // longer diffs start folded
 
-interface ConvLine { id: number; path: string; line: number | null; outdated: boolean; body: string; url: string | null; reply: boolean; reply_to?: number | null; author?: string | null; created_at?: string | null; hunk: string }
 
-/** GitHub's Conversation tab: a reply to a line comment is shown inside the original comment's thread (not as its own
- * review), so a reply-only review without text disappears. Replies whose original comment is not loaded stay put. */
-export function groupConversation(items: ConvItem[]): { items: ConvItem[]; threads: Map<number, ConvLine[]> } {
-  const byId = new Map<number, ConvLine>();
-  for (const c of items) for (const lc of c.comments ?? []) byId.set(lc.id, lc);
-  const root = (lc: ConvLine): ConvLine => {
-    let r = lc;
-    const seen = new Set<number>();
-    while (r.reply_to && byId.has(r.reply_to) && !seen.has(r.id)) {
-      seen.add(r.id);
-      r = byId.get(r.reply_to)!;
-    }
-    return r;
-  };
-  const threads = new Map<number, ConvLine[]>();
-  const moved = new Set<number>();
-  for (const lc of byId.values()) {
-    const r = root(lc);
-    if (r.id !== lc.id) {
-      moved.add(lc.id);
-      threads.set(r.id, [...(threads.get(r.id) ?? []), lc]);
-    }
-  }
-  for (const list of threads.values()) list.sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
-  const out = items
-    .filter((c) => !(c.kind === "review" && !c.body.trim() && (c.comments ?? []).length > 0 && (c.line_comments ?? 0) <= (c.comments ?? []).length
-      && (c.comments ?? []).every((lc) => moved.has(lc.id))))
-    .map((c) => (c.comments ? { ...c, loaded: c.comments.length, comments: c.comments.filter((lc) => !moved.has(lc.id)) } : c));
-  return { items: out, threads };
-}
-interface ConvItem { kind: "review" | "comment"; id: number; author: string | null; state?: string; body: string; created_at: string | null; url: string | null; line_comments?: number; comments?: ConvLine[]; loaded?: number }
 interface AgentReviewRun { job_id: string; thread_id: string; state: "running" | "done" | "failed"; added: number; replaced?: number; problem: string | null; started_at: string; lessons?: { id: string; text: string }[] }
-interface Review { threads: GhThread[]; conversation: ConvItem[]; drafts: GhDraft[]; pending_on_github: number | null; older_hidden: number; agent_reviews?: AgentReviewRun[];
+interface Review { threads: GhThread[]; conversation: TlItem[]; drafts: GhDraft[]; pending_on_github: number | null; older_hidden: number; agent_reviews?: AgentReviewRun[];
+  /** GitHub's timeline (comments, reviews, commits, events; "more": the hidden middle) and the side column's details */
+  timeline?: TlItem[]; details?: ConvDetails;
   /** Copilot's must-fix comments not resolved yet: the PR waits for its author */
   copilot?: { blocking: number; threads: CopilotThread[] } }
 
 const AGENT_REVIEW_QUESTION = "Review this pull request: correctness, performance, tests, API and design. Comment on the specific lines that need attention.";
 
-const STATE_CLASS: Record<string, string> = { SUCCESS: "success", NEUTRAL: "success", SKIPPED: "none", FAILURE: "failure", ERROR: "failure", TIMED_OUT: "failure", CANCELLED: "failure", ACTION_REQUIRED: "pending", PENDING: "pending", IN_PROGRESS: "pending", QUEUED: "pending", EXPECTED: "pending" };
-const REVIEW_LABEL: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", COMMENTED: "commented", DISMISSED: "dismissed", PENDING: "pending" };
 
 /**
  * A pull request as a tab: Overview (description, checks, reviews) and Files (diff). Questions go to the agent in
@@ -231,7 +202,6 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
     }
   };
 
-  const md = (s: string) => renderGithubMarkdown(s, repo);
   const overviewScroll = useRestoredScroll(`pr.overview.${repo}#${number}`, !!data && tab === "overview" && loadedComments);
   const filesScroll = useRestoredScroll(`pr.files.${repo}#${number}`, !!data && tab === "files" && loadedComments);
   const reviewing = (review.agent_reviews ?? []).some((r) => r.state === "running");
@@ -274,8 +244,6 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
     prevMark.current = agentMark;
   }, [agentMark]);
   const body = useMemo(() => (data ? renderGithubMarkdown(data.pr.body || "_No description._", repo) : ""), [data, repo]);
-  const conv = useMemo(() => groupConversation(review.conversation), [review.conversation]);
-  const threadsByComment = new Map(review.threads.flatMap((thread) => thread.comments.map((comment) => [comment.id, thread] as const)));
 
   const threadsFor = (path: string) => review.threads.filter((t) => t.path === path);
   const setViewed = async (path: string, viewed: boolean) => {
@@ -319,7 +287,8 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   if (!data) return <div className="pr-view"><div className="muted pad">Loading {repo}#{number} from GitHub…</div></div>;
   const p = data.pr;
   const wikiName = workspaces.find((w) => w.id === data.wiki_workspace_id)?.name;
-  const failing = p.checks.filter((c) => STATE_CLASS[c.state] === "failure").length;
+  const stateName = p.draft && p.state === "OPEN" ? "Draft" : p.state === "OPEN" ? "Open" : p.state === "MERGED" ? "Merged" : "Closed";
+  const stateIcon = p.state === "MERGED" ? "git-merge" : p.state === "CLOSED" ? "git-pull-request-closed" : p.draft ? "git-pull-request-draft" : "git-pull-request";
 
   return (
     <CommentStyleContext.Provider value={styleCtx}>
@@ -334,7 +303,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
     }}>
       <div className="pr-head">
         <div className="pr-title-row">
-          <span className={`pr-state ${p.draft ? "draft" : p.state.toLowerCase()}`}>{p.draft ? "Draft" : p.state === "OPEN" ? "Open" : p.state === "MERGED" ? "Merged" : "Closed"}</span>
+          <span className={`pr-state ${p.draft && p.state === "OPEN" ? "draft" : p.state.toLowerCase()}`} data-testid="pr-state"><Octicon name={stateIcon} size={16} /> {stateName}</span>
           {p.state === "OPEN" && (
             <span className={`pr-status ${p.draft ? "draft" : "ready"}`} data-testid="pr-ready-status" title={p.draft ? "A draft: the author has not asked for reviews yet" : "Ready for review"}>
               {p.draft ? "Draft — not ready for review" : "Ready for review"}
@@ -342,8 +311,10 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
           )}
           <h2 className="pr-title" data-testid="pr-title">{p.title} <span className="muted">#{p.number}</span></h2>
         </div>
-        <div className="pr-meta muted small">
-          <b>{p.repo}</b>{p.private ? " (private)" : ""} · <GhUser login={p.author} bold={false} /> wants to merge <code>{p.head}</code> → <code>{p.base}</code> · {p.changed_files} files <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span>
+        <div className="pr-meta muted small" data-testid="pr-meta">
+          <GhUser login={p.author} /> {p.state === "MERGED" ? "merged" : "wants to merge"} {p.commits != null ? `${p.commits} commit${p.commits === 1 ? "" : "s"}` : "commits"} into{" "}
+          <code className="ghc-branch">{p.base}</code> from <code className="ghc-branch">{p.head}</code>
+          <span className="pr-meta-rest"> · <b>{p.repo}</b>{p.private ? " (private)" : ""} · {p.changed_files} files <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span></span>
         </div>
         {(review.copilot?.blocking ?? 0) > 0 && (
           <div className="pr-copilot small" title={copilotTitle(review.copilot!.threads, review.copilot!.blocking)} data-testid="pr-copilot">
@@ -472,95 +443,27 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
         <div className="pr-body" data-testid="pr-overview" ref={overviewScroll}>
           <div className={`pr-overview-grid ${sidePane.folded ? "side-folded" : ""} ${mainFolded ? "main-folded" : ""}`} style={{ ["--pr-side" as string]: `${sidePane.size}px` }}>
             <div className="pr-main-col">
-              <article className="markdown-body pr-description" dangerouslySetInnerHTML={{ __html: body }} data-testid="pr-description" />
-              {generalDrafts.length > 0 && (
-                <section className="pr-general-drafts" data-testid="pr-general-drafts">
-                  <h3>General comments from the agent review</h3>
-                  <div className="muted small">Findings without a diff line to comment on. Applied ones are published in your review's summary.</div>
-                  {generalDrafts.map((d) => <DraftBox key={d.id} draft={d} apiBase={apiBase} onChanged={loadComments} onError={(m) => setError(m)} canAsk={docReady} onAsk={askAbout} onFinding={showFinding} />)}
-                </section>
-              )}
-              <section className="pr-conversation" data-testid="pr-conversation">
-                <h3>Conversation</h3>
-                {review.older_hidden > 0 && <div className="muted small">{review.older_hidden} older item(s) are only on GitHub.</div>}
-                {review.conversation.length === 0 && <div className="muted small">No reviews or comments yet.</div>}
-                {conv.items.map((c) => (
-                  <div key={`${c.kind}${c.id}`} className={`pr-conv-item ${c.kind} ${(c.state ?? "").toLowerCase()}`} data-testid="pr-conv-item" data-kind={c.kind}>
-                    <div className="small">
-                      <GhUser login={c.author} />{" "}
-                      {c.kind === "review" ? <span className={`pr-review-state ${(c.state ?? "").toLowerCase()}`}>{REVIEW_LABEL[c.state ?? ""] ?? c.state?.toLowerCase()}</span> : <span className="muted">commented</span>}
-
-                      <span className="muted"> · {c.created_at ? new Date(c.created_at).toLocaleString() : ""}</span>
-                      {c.url && <> · <a href={c.url} target="_blank" rel="noreferrer">GitHub</a></>}
-                    </div>
-                    {c.body.trim() && <div className="markdown-body gh-comment-body" dangerouslySetInnerHTML={{ __html: md(c.body) }} />}
-                    {c.body.trim() && (
-                      <AskComment canAsk={docReady} label={`${c.kind === "review" ? "review" : "comment"} by ${c.author ?? "?"}`} onAsk={askAbout}
-                        quote={`${c.author ?? "?"} (${c.kind === "review" ? REVIEW_LABEL[c.state ?? ""] ?? "reviewed" : "commented"}):\n${c.body}`} />
-                    )}
-                    {(c.comments ?? []).map((lc) => (
-                      <div key={lc.id} className="pr-conv-line" data-testid="pr-conv-line">
-                        <button className="link-btn small pr-conv-where" onClick={() => jumpTo(lc.path)} title="Show in Files">
-                          {lc.reply ? "replied on " : ""}{lc.path}{lc.line ? `:${lc.line}` : ""}{lc.outdated ? " (outdated)" : ""}
-                        </button>
-                        {lc.hunk && !lc.reply && <pre className="pr-conv-hunk">{lc.hunk.split("\n").map((l, i) => <div key={i} className={l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : l.startsWith("@@") ? "hunk" : ""}>{l || " "}</div>)}</pre>}
-                        <div className="markdown-body gh-comment-body" dangerouslySetInnerHTML={{ __html: md(lc.body) }} />
-                        {(conv.threads.get(lc.id) ?? []).map((r) => (
-                          <div key={r.id} className="pr-conv-reply" data-testid="pr-conv-reply">
-                            <div className="small"><GhUser login={r.author} /><span className="muted"> · {r.created_at ? new Date(r.created_at).toLocaleString() : ""}</span>{r.url && <> · <a href={r.url} target="_blank" rel="noreferrer">GitHub</a></>}</div>
-                            <div className="markdown-body gh-comment-body" dangerouslySetInnerHTML={{ __html: md(r.body) }} />
-                          </div>
-                        ))}
-                        <AskComment canAsk={docReady} label={`comment by ${lc.author ?? c.author ?? "?"} on ${lc.path}${lc.line ? `:${lc.line}` : ""}`} onAsk={askAbout}
-                          quote={`${lc.hunk ? lc.hunk + "\n\n" : ""}${lc.author ?? c.author ?? "?"}: ${lc.body}${(conv.threads.get(lc.id) ?? []).map((r) => `\n\n${r.author}: ${r.body}`).join("")}`} />
-                        {threadsByComment.has(lc.id) && <ResolveConversation thread={threadsByComment.get(lc.id)!} apiBase={apiBase} onChanged={loadComments} onError={setError} />}
-                      </div>
-                    ))}
-                    {c.kind === "review" && (c.line_comments ?? 0) > (c.loaded ?? 0) && <div className="muted small">… {(c.line_comments ?? 0) - (c.loaded ?? 0)} more in Files</div>}
-                  </div>
-                ))}
-                <div className="pr-conv-new">
-                  <MentionTextarea apiBase={apiBase} rows={3} value={convText} onValue={setConvText} placeholder={`Add a comment to the conversation (posted on GitHub; ${COMPOSER_HINT})`}
-                    onKeyDown={(e) => composerKeyDown(e, () => void postConversation(), setConvText, () => setConvText(""))} data-testid="pr-conv-text" />
-                  <div className="row">
-                    <button className="btn small primary" disabled={convBusy || !convText.trim()} onClick={() => void postConversation()} data-testid="pr-conv-send">Comment</button>
-                    <span className="muted small">For line comments and approval use <b>Files</b> and <b>Finish review</b>.</span>
-                  </div>
-                </div>
-              </section>
+              <PrTimeline pr={p} repo={repo} apiBase={apiBase} timeline={review.timeline ?? review.conversation} threads={review.threads} me={githubLogin}
+                canAsk={docReady} onAsk={askAbout} onChanged={loadComments} onError={setError} jumpTo={jumpTo} bodyHtml={body} />
+              <div className="ghc-after">
+                {generalDrafts.length > 0 && (
+                  <section className="pr-general-drafts ghc-pending" data-testid="pr-general-drafts">
+                    <h3><span className="ghc-label pending">Pending</span> General comments from the agent review</h3>
+                    <div className="muted small">Findings without a diff line to comment on. Applied ones are published in your review's summary.</div>
+                    {generalDrafts.map((d) => <DraftBox key={d.id} draft={d} apiBase={apiBase} onChanged={loadComments} onError={(m) => setError(m)} canAsk={docReady} onAsk={askAbout} onFinding={showFinding} />)}
+                  </section>
+                )}
+                <MergeBox pr={p} apiBase={apiBase} canAsk={docReady} onAsk={askAbout} onChanged={() => void load(true)} onError={setError} />
+                <ConvComposer repo={repo} apiBase={apiBase} me={githubLogin} meAvatar={review.details?.participants.people.find((u) => u.login === githubLogin)?.avatar} text={convText} setText={setConvText} busy={convBusy} onSend={() => void postConversation()} />
+              </div>
             </div>
             {mainFolded ? <FoldStrip label="Conversation" onShow={() => setMainFolded(false)} testId="pr-main-unfold" />
               : <Splitter dir="x" side="after" pane={sidePane} label="side column" className="pr-side-splitter" testId="pr-side-splitter"
                 other={{ label: "conversation", onFold: () => setMainFolded(true) }} />}
             {!sidePane.folded && <aside className="pr-side">
-              <Contributors apiBase={apiBase} tick={peopleTick} />
-              <Reviewers apiBase={apiBase} reviews={p.reviews} requested={p.requested.filter(Boolean) as string[]} onChanged={() => void load(true)} onError={setError} />
-              <section>
-                <h4>Checks {p.checks.length ? <span className={`ci-dot ${STATE_CLASS[p.ci ?? ""] ?? "none"}`} /> : null}</h4>
-                {p.checks.length === 0 && <div className="muted small">No checks.</div>}
-                <CiControls apiBase={apiBase} onChanged={() => void load(true)} onError={setError} />
-                {failing > 0 && (
-                  <div className="small del">
-                    {failing} failing{" "}
-                    <CiAsk apiBase={apiBase} canAsk={docReady} onAsk={askAbout} label="all failing checks" />
-                  </div>
-                )}
-                <ul className="pr-checks" data-testid="pr-checks">
-                  {p.checks.slice(0, 40).map((c, i) => (
-                    <li key={i}>
-                      <span className={`ci-dot ${STATE_CLASS[c.state] ?? "none"}`} title={c.state} /> {c.url ? <a href={c.url} target="_blank" rel="noreferrer">{c.name}</a> : c.name}
-                      {STATE_CLASS[c.state] === "failure" && c.name && <CiAsk apiBase={apiBase} canAsk={docReady} onAsk={askAbout} checks={[c.name]} label={c.name} compact />}
-                    </li>
-                  ))}
-                  {p.checks.length > 40 && <li className="muted small">… {p.checks.length - 40} more on GitHub</li>}
-                </ul>
-              </section>
-              {p.labels.length > 0 && (
-                <section>
-                  <h4>Labels</h4>
-                  <div>{p.labels.map((l) => <span key={l.name} className="review-label" style={l.color ? { borderColor: `#${l.color}` } : undefined}>{l.name}</span>)}</div>
-                </section>
-              )}
+              <PrSidebar pr={p} details={review.details} apiBase={apiBase} onChanged={() => void load(true)} onError={setError}>
+                <Contributors apiBase={apiBase} tick={peopleTick} />
+              </PrSidebar>
             </aside>}
           </div>
         </div>
@@ -683,227 +586,6 @@ function Contributors({ apiBase, tick = 0 }: { apiBase: string; tick?: number })
       </ul>
       {data && data.commits_total > data.commits_listed && <div className="muted small">From the first {data.commits_listed} of {data.commits_total} commits.</div>}
     </section>
-  );
-}
-
-function ResolveConversation({ thread, apiBase, onChanged, onError }: {
-  thread: GhThread; apiBase: string; onChanged: () => Promise<void>; onError: (message: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const resolve = async () => {
-    setBusy(true);
-    try {
-      await post(`${apiBase}/threads/${thread.id}/resolve`, { resolved: !thread.resolved });
-      await onChanged();
-    } catch (e) {
-      onError((e as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="row gh-thread-actions" data-testid="pr-conv-resolution" data-resolved={thread.resolved ? "1" : "0"}>
-      {thread.resolved && <span className="muted small">Resolved{thread.resolved_by ? ` by ${thread.resolved_by}` : ""}</span>}
-      <button className="btn small" disabled={busy} onClick={() => void resolve()} title="Update this conversation on GitHub immediately" data-testid="pr-conv-resolve">
-        {thread.resolved ? "Unresolve" : "Resolve conversation"}
-      </button>
-    </div>
-  );
-}
-
-/** "Ask agent…" under a comment: the question goes to the agent with the comment (and its code) as the quote. */
-function AskComment({ quote, label, canAsk, onAsk }: { quote: string; label: string; canAsk: boolean; onAsk: (quote: string, label: string, question: string, images?: string[]) => Promise<void> }) {
-  const [text, setText] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const pics = usePictures();
-  const send = async () => {
-    const q = text?.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
-    if (!q) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      await onAsk(quote.slice(0, 20000), label, q, pics.urls);
-      setText(null);
-      pics.clear();
-    } catch (e) {
-      setErr((e as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  if (text === null) {
-    return (
-      <div className="row gh-thread-actions">
-        <button className="link-btn small" disabled={!canAsk} onClick={() => setText("")} title={canAsk ? "Ask the agent about this comment" : "Choose the agent's wiki first"} data-testid="pr-conv-ask">Ask agent…</button>
-      </div>
-    );
-  }
-  return (
-    <div className="gh-reply-box">
-      <PictureStrip pics={pics} />
-      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Ask the agent about this comment, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${PASTE_HINT})`}
-        {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-conv-ask-text" />
-      {err && <div className="small del">{err}</div>}
-      <div className="row">
-        <button className="btn small primary" disabled={busy || (!text.trim() && !pics.pictures.length)} onClick={() => void send()} data-testid="pr-conv-ask-send">Ask agent</button>
-        <button className="btn small" onClick={() => setText(null)}>Cancel</button>
-      </div>
-    </div>
-  );
-}
-
-interface Candidate { login: string; name: string | null; source: string; requested?: boolean }
-
-/** Reviews given and requested; request a review from someone (with suggestions) or cancel a request — on GitHub. */
-function Reviewers({ apiBase, reviews, requested, onChanged, onError }: {
-  apiBase: string; reviews: { author: string | null; state: string }[]; requested: string[]; onChanged: () => void; onError: (m: string) => void;
-}) {
-  const [q, setQ] = useState<string | null>(null);
-  const [items, setItems] = useState<Candidate[]>([]);
-  const [sel, setSel] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const seq = useRef(0);
-  useEffect(() => {
-    if (q === null) return;
-    const n = ++seq.current;
-    const t = window.setTimeout(() => {
-      get<{ candidates: Candidate[] }>(`${apiBase}/reviewer-candidates?q=${encodeURIComponent(q.trim())}`)
-        .then((r) => { if (n === seq.current) { setItems(r.candidates); setSel(0); } })
-        .catch(() => undefined);
-    }, q ? 200 : 0);
-    return () => window.clearTimeout(t);
-  }, [q, apiBase]);
-  const [note, setNote] = useState<string | null>(null);
-  const change = async (body: { add?: string[]; remove?: string[] }) => {
-    setBusy(true);
-    try {
-      await post(`${apiBase}/reviewers`, body);
-      setNote(body.add?.length ? `Review requested from ${body.add.join(", ")} on GitHub.` : `Request cancelled on GitHub.`);
-      onChanged();
-    } catch (e) {
-      onError((e as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const add = (login: string) => {
-    setQ(null);
-    void change({ add: [login] });
-  };
-  const remove = async (login: string) => {
-    if (!(await confirmAction({ title: `Cancel the review request for ${login}?`, message: "GitHub removes the pending request (their earlier reviews stay).", confirmLabel: "Cancel request" }))) return;
-    void change({ remove: [login] });
-  };
-  const open = items.filter((c) => !c.requested);
-  return (
-    <section data-testid="pr-reviewers">
-      <h4>Reviewers</h4>
-      {reviews.length === 0 && requested.length === 0 && <div className="muted small">No reviews or requests yet.</div>}
-      <ul className="pr-reviews" data-testid="pr-reviews">
-        {reviews.map((r, i) => (
-          <li key={i} data-testid="pr-review-item">
-            <GhUser login={r.author} /> {REVIEW_LABEL[r.state] ?? r.state.toLowerCase()}
-            {r.author && !requested.includes(r.author) && !r.author.endsWith("[bot]") && (
-              <button className="icon-btn small rerequest" disabled={busy} onClick={() => void change({ add: [r.author!] })}
-                title={`Re-request review from ${r.author} (GitHub notifies them; e.g. after you addressed their comments)`} aria-label={`Re-request review from ${r.author}`} data-testid="pr-reviewer-rerequest">↻</button>
-            )}
-            {r.author && requested.includes(r.author) && (
-              <>
-                <span className="muted small" data-testid="pr-rerequested"> · re-requested</span>{" "}
-                <button className="icon-btn small" disabled={busy} onClick={() => void remove(r.author!)} title={`Cancel the review request for ${r.author}`} aria-label={`Remove ${r.author}`} data-testid="pr-reviewer-remove">×</button>
-              </>
-            )}
-          </li>
-        ))}
-        {requested.filter((x) => !reviews.some((r) => r.author === x)).map((x) => (
-          <li key={x} data-testid="pr-requested">
-            <GhUser login={x} /> <span className="muted">awaiting review</span>{" "}
-            <button className="icon-btn small" disabled={busy} onClick={() => void remove(x)} title={`Cancel the review request for ${x}`} aria-label={`Remove ${x}`} data-testid="pr-reviewer-remove">×</button>
-          </li>
-        ))}
-      </ul>
-      {note && <div className="muted small" data-testid="pr-reviewer-note">{note}</div>}
-      {q === null ? (
-        <button className="link-btn small" onClick={() => setQ("")} data-testid="pr-reviewer-add">+ Request a review…</button>
-      ) : (
-        <span className="mention-wrap">
-          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name or login" data-testid="pr-reviewer-input"
-            onBlur={() => window.setTimeout(() => setQ(null), 200)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setQ(null);
-              else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setSel((i) => (open.length ? (i + (e.key === "ArrowDown" ? 1 : open.length - 1)) % open.length : 0)); }
-              else if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); const c = open[sel]; if (c) add(c.login); else if (/^[\w.-]+$/.test(q.trim())) add(q.trim()); }
-            }} />
-          {open.length > 0 && (
-            <ul className="mention-list" role="listbox" data-testid="pr-reviewer-list">
-              {open.map((c, i) => (
-                <li key={c.login} role="option" aria-selected={i === sel} className={i === sel ? "on" : ""} onMouseDown={(e) => { e.preventDefault(); add(c.login); }} onMouseEnter={() => setSel(i)} data-testid="pr-reviewer-item">
-                  <b>{c.login}</b>{c.name ? <span className="muted"> {c.name}</span> : null}{c.source !== "repository" ? <span className="muted small"> · {c.source}</span> : null}
-                </li>
-              ))}
-            </ul>
-          )}
-        </span>
-      )}
-    </section>
-  );
-}
-
-interface CiFailure { name: string; conclusion: string; url: string | null; log_path: string | null; lines: number; excerpt: string | null; error: string | null }
-
-/** Ask the agent about failing CI: the server downloads the failing jobs' logs first, so the agent can read them. */
-function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }: {
-  apiBase: string; canAsk: boolean; onAsk: (quote: string, label: string, question: string, images?: string[]) => Promise<void>; checks?: string[]; label: string; compact?: boolean;
-}) {
-  const [text, setText] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const pics = usePictures();
-  const send = async () => {
-    setBusy("Downloading the CI logs…");
-    setErr(null);
-    try {
-      const r = await post<{ failures: CiFailure[]; total_failed: number; logs_dir: string }>(`${apiBase}/ci-failures`, { checks: checks ?? null });
-      if (!r.failures.length) throw new ApiError(404, "NO_FAILURES", "no failing check found (it may have been re-run)", {});
-      const quote = [
-        `CI failures of this PR (${r.total_failed} failing${r.failures.length < r.total_failed ? `; ${r.failures.length} downloaded` : ""}). Full logs are saved on the server; read them (search for "##[error]", "FAILED", "Traceback").`,
-        ...r.failures.map((f) => [
-          `### ${f.name} — ${f.conclusion}`, f.url ? `Link: ${f.url}` : "",
-          f.log_path ? `Full log (${f.lines} lines): ${f.log_path}` : `No log: ${f.error ?? "not available"}`,
-          f.excerpt ? "Excerpt (the output leading to the error):\n" + f.excerpt : "",
-        ].filter(Boolean).join("\n")),
-      ].join("\n\n");
-      setBusy("Asking the agent…");
-      const q = (text ?? "").trim() || "Investigate these CI failures.";
-      await onAsk(quote.slice(0, 20000), `CI: ${label}`, `${q}\n\nRead the full CI logs listed above, find the root cause of each failure, and say whether it is caused by this PR (point at the change), a flaky or known issue, or the CI infrastructure; suggest a fix or a re-run.`, pics.urls);
-      setText(null);
-      pics.clear();
-    } catch (e) {
-      setErr((e as ApiError).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  if (text === null) {
-    return (
-      <button className={`link-btn small ${compact ? "ci-ask-compact" : ""}`} disabled={!canAsk} onClick={() => setText("")}
-        title={canAsk ? `Ask the agent about the CI failure${checks ? ` of ${label}` : "s"}: it reads the logs and investigates` : "Choose the agent's wiki first"} data-testid={compact ? "pr-ci-ask-one" : "pr-ci-ask"}>
-        {compact ? "Ask" : "Ask agent about the failures…"}
-      </button>
-    );
-  }
-  return (
-    <div className="gh-reply-box ci-ask-box" data-testid="pr-ci-ask-box">
-      <PictureStrip pics={pics} />
-      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Optional: what to look at, e.g. "only the XPU jobs" (${COMPOSER_HINT}; ${PASTE_HINT})`}
-        {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-ci-ask-text" />
-      {err && <div className="small del" role="alert" data-testid="pr-ci-ask-error">{err}</div>}
-      <div className="row">
-        <button className="btn small primary" disabled={!!busy} onClick={() => void send()} data-testid="pr-ci-ask-send">{busy ?? "Investigate"}</button>
-        <button className="btn small" onClick={() => setText(null)}>Cancel</button>
-      </div>
-    </div>
   );
 }
 
@@ -1122,92 +804,6 @@ function IssueView({ repo, number }: { repo: string; number: number }) {
           </section>
         </div>
       </div>
-    </div>
-  );
-}
-
-interface CiRun { id: number; name: string; status: string; conclusion: string | null; url: string | null; attempt: number; event: string }
-interface CiInfo { head_sha: string; head: string; runs: CiRun[]; workflows: { id: number; name: string; path: string }[]; ciflow_labels: string[]; ciflow_on: string[] }
-
-/** Trigger CI on GitHub: re-run (failed jobs or all) / cancel the PR's workflow runs, ciflow/* labels, manual workflows. */
-function CiControls({ apiBase, onChanged, onError }: { apiBase: string; onChanged: () => void; onError: (m: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [info, setInfo] = useState<CiInfo | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [wf, setWf] = useState<number | "">("");
-  const load = async () => {
-    try {
-      setInfo(await get<CiInfo>(`${apiBase}/workflows`));
-    } catch (e) {
-      onError((e as ApiError).message);
-    }
-  };
-  useEffect(() => { if (open) void load(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const act = async (key: string, body: Record<string, unknown>, done: string) => {
-    if (body.action === "cancel" && !(await confirmAction({ title: "Cancel this workflow run?", message: "Its running jobs stop on GitHub.", confirmLabel: "Cancel run" }))) return;
-    setBusy(key);
-    try {
-      await post(`${apiBase}/ci`, body);
-      setNote(done);
-      window.setTimeout(() => { void load(); onChanged(); }, 2500); // GitHub needs a moment to show the new state
-    } catch (e) {
-      onError((e as ApiError).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  if (!open) return <button className="link-btn small" onClick={() => setOpen(true)} data-testid="pr-ci-open">▶ Run CI…</button>;
-  return (
-    <div className="pr-ci-box" data-testid="pr-ci-box">
-      <div className="row"><b className="small">Run CI</b><span className="spacer" /><button className="icon-btn small" onClick={() => setOpen(false)} aria-label="Close">×</button></div>
-      {!info && <div className="muted small">Loading…</div>}
-      {note && <div className="muted small" data-testid="pr-ci-note">{note}</div>}
-      {info && info.ciflow_labels.length > 0 && (
-        <div className="small">
-          <div className="muted">ciflow labels (adding one starts those workflows):</div>
-          <div className="pr-ciflow">
-            {info.ciflow_labels.map((lb) => {
-              const on = info.ciflow_on.includes(lb);
-              return (
-                <label key={lb} className="pr-ciflow-item">
-                  <input type="checkbox" checked={on} disabled={busy !== null} data-testid="pr-ciflow" data-label={lb}
-                    onChange={() => void act(lb, { action: on ? "unlabel" : "label", label: lb }, on ? `Removed ${lb}.` : `Added ${lb}: its workflows start on GitHub.`)} /> {lb.replace("ciflow/", "")}
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      )}
-      {info && (
-        <ul className="pr-ci-runs small" data-testid="pr-ci-runs">
-          {info.runs.length === 0 && <li className="muted">No workflow runs for the head commit.</li>}
-          {info.runs.map((r) => {
-            const running = r.status !== "completed";
-            const failed = ["failure", "timed_out", "cancelled", "startup_failure"].includes(r.conclusion ?? "");
-            return (
-              <li key={r.id} data-testid="pr-ci-run" data-name={r.name}>
-                <span className={`ci-dot ${running ? "pending" : failed ? "failure" : r.conclusion === "success" ? "success" : "none"}`} />{" "}
-                {r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.name}</a> : r.name}
-                <span className="muted"> · {running ? r.status.replace("_", " ") : r.conclusion}{r.attempt > 1 ? ` · attempt ${r.attempt}` : ""}</span>{" "}
-                {failed && <button className="link-btn small" disabled={busy !== null} onClick={() => void act(`f${r.id}`, { action: "rerun_failed", run_id: r.id }, `Re-running the failed jobs of ${r.name}.`)} data-testid="pr-ci-rerun-failed">re-run failed</button>}{" "}
-                {!running && <button className="link-btn small" disabled={busy !== null} onClick={() => void act(`a${r.id}`, { action: "rerun", run_id: r.id }, `Re-running ${r.name}.`)} data-testid="pr-ci-rerun">re-run all</button>}
-                {running && <button className="link-btn small danger" disabled={busy !== null} onClick={() => void act(`c${r.id}`, { action: "cancel", run_id: r.id }, `Cancelling ${r.name}.`)} data-testid="pr-ci-cancel">cancel</button>}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {info && info.workflows.length > 0 && (
-        <div className="row small">
-          <select value={wf} onChange={(e) => setWf(e.target.value ? Number(e.target.value) : "")} data-testid="pr-ci-workflow" aria-label="Workflow">
-            <option value="">Start a workflow by hand…</option>
-            {info.workflows.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-          </select>
-          <button className="btn small" disabled={!wf || busy !== null} onClick={() => wf && void act("d", { action: "dispatch", workflow_id: wf }, `Started on ${info.head}.`)}
-            title={`Runs on the PR's branch ${info.head} (workflows with a manual trigger only)`} data-testid="pr-ci-dispatch">Run on {info.head}</button>
-        </div>
-      )}
     </div>
   );
 }
