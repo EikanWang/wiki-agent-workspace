@@ -5752,7 +5752,16 @@ test("chat: a side question about a selected part of an answer is answered on th
     const chat = page.getByTestId("chat-view");
     const main = chat.locator(".chat-messages");
     await expect(main.locator('[data-testid="message-agent"][data-status="completed"]')).toContainText("what does a guard check?", { timeout: 20000 });
-    // select a part of the answer → ask about it: answered in the side panel, the chat itself goes on unchanged
+    // select a part of the answer → "Ask in chat": quoted in the chat's own reply box, nothing sent
+    await selectInside(main.locator('[data-testid="message-agent"] .msg-body').first(), "a guard check");
+    await expect(page.getByTestId("chat-sel-ask-to-reply")).toHaveText("Ask in chat");
+    await expect(page.getByTestId("chat-sel-ask-open")).toHaveText("Ask in side chat");
+    await page.getByTestId("chat-sel-ask-to-reply").click();
+    await expect(page.getByTestId("chat-input")).toHaveValue("> a guard check\n\n");
+    await expect(page.getByTestId("chat-input")).toBeFocused();
+    await expect(page.getByTestId("chat-sel-ask")).toHaveCount(0);
+    await page.getByTestId("chat-input").fill("");
+    // → "Ask in side chat": answered in the side panel, the chat itself goes on unchanged
     await selectInside(main.locator('[data-testid="message-agent"] .msg-body').first(), "a guard check");
     await page.getByTestId("chat-sel-ask-open").click();
     await expect(page.getByTestId("chat-sel-ask-quote")).toHaveText("a guard check");

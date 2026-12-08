@@ -1076,8 +1076,11 @@ paragraph would.
   SVG diagram or chart), and text only for what has no visual form. Animations come with a player: play / pause,
   step back and forward, a step slider. A player starts by itself once it is on screen, unless your system asks
   for reduced motion.
-- **Select a part of the page** to ask about it: **Ask about this** appears, as for a text answer, and the
-  question goes into the discussion (or, in a chat, the side questions) with the part quoted.
+- **Select a part of the page** to ask about it, as for a text answer: a small bar appears under the selection.
+  In a chat it offers **Ask in chat** (the part goes, quoted, into the chat's reply box: type your question below
+  it and send) and **Ask in side chat** (a question in the side questions panel). In a discussion it offers
+  **Quote in reply** (the same, in that discussion's reply box) and **Ask about this** (a question added to the
+  discussion with the part quoted).
 - The page can be interactive: tabs, folding sections, sliders, things to pick. Buttons in it can **prepare your
   reply** (for example *Use option B*): the text is put in your reply box, and nothing is sent until you press
   Send, so you can change it first.

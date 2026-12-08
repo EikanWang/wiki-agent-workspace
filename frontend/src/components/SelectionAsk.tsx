@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../api";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { PictureStrip, picturesOnly, usePictures } from "./Pictures";
@@ -29,12 +29,29 @@ export function quotedQuestion(quote: string, question: string): string {
   return `${quote.split("\n").map((l) => `> ${l}`).join("\n")}\n\n${question}`;
 }
 
+/** After what is already typed: the selected part quoted, ready for the question below it. */
+export function withQuote(typed: string, quote: string): string {
+  const before = typed.trimEnd();
+  return `${before ? `${before}\n\n` : ""}${quotedQuestion(quote, "")}`;
+}
+
+/** Focus a reply box with the caret at its end (once React has put the new text in). */
+export function focusAtEnd(box: React.RefObject<HTMLTextAreaElement | null>) {
+  window.requestAnimationFrame(() => {
+    const el = box.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+    el.scrollTop = el.scrollHeight;
+  });
+}
+
 /**
  * Select a part of an agent's answer inside `container` → "Ask about this": a question about just that part, typed in
  * a small box next to the selection (where the answer goes: `hint`).
  */
 export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask", within = ".msg.agent", label = "Ask about this", sendLabel = "Ask",
-  pictures = true, optional = false, extra }: {
+  pictures = true, optional = false, extra, quote }: {
   container: React.RefObject<HTMLElement | null>;
   /** `images`: pictures pasted into the box (data: URLs) */
   onAsk: (part: PickedPart, question: string, images: string[]) => Promise<void>;
@@ -50,6 +67,8 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   optional?: boolean;
   /** more inside the open box, above its buttons (e.g. reference folders) */
   extra?: React.ReactNode;
+  /** a second choice, first in the bar: the selected part goes, quoted, into the conversation's own reply box */
+  quote?: { label: string; onQuote: (part: PickedPart) => void };
 }) {
   const [pick, setPick] = useState<(PickedPart & { x: number; y: number; over?: boolean }) | null>(null);
   const [open, setOpen] = useState(false);
@@ -59,6 +78,12 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   const pics = usePictures();
   const openRef = useRef(false);
   openRef.current = open;
+  const box = useRef<HTMLDivElement>(null);
+  const [barWidth, setBarWidth] = useState(0);
+  // the closed bar is centred on the selection: its real width (its labels vary)
+  useLayoutEffect(() => {
+    if (pick && !open && box.current) setBarWidth(box.current.offsetWidth);
+  }, [pick, open]);
 
   useEffect(() => {
     const el = container.current;
@@ -120,13 +145,19 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   };
 
   if (!pick) return null;
-  const w = open ? 360 : 130;
+  const w = open ? 360 : barWidth || (quote ? 240 : 120);
   const left = Math.max(8, Math.min(pick.x - w / 2, window.innerWidth - w - 8));
   const top = Math.max(8, Math.min(pick.y, window.innerHeight - (open ? (pics.pictures.length ? 300 : extra ? 330 : 230) : 40)));
   return (
-    <div className={`sel-ask ${open ? "open" : ""} ${pick.over ? "over-page" : ""}`} style={{ left, top, width: open ? w : undefined }} onMouseDown={(e) => !open && e.preventDefault()} data-testid={testId}>
+    <div ref={box} className={`sel-ask ${open ? "open" : ""} ${pick.over ? "over-page" : ""}`} style={{ left, top, width: open ? w : undefined }} onMouseDown={(e) => !open && e.preventDefault()} data-testid={testId}>
       {!open ? (
-        <button className="btn small primary" onClick={() => setOpen(true)} data-testid={`${testId}-open`}>{label}</button>
+        <div className="sel-ask-pill" role="toolbar" aria-label="Selected text">
+          {quote && (
+            <button type="button" onClick={() => { const p = pick; close(); window.getSelection()?.removeAllRanges(); quote.onQuote(p); }}
+              data-testid={`${testId}-to-reply`}>{quote.label}</button>
+          )}
+          <button type="button" onClick={() => setOpen(true)} data-testid={`${testId}-open`}>{label}</button>
+        </div>
       ) : (
         <>
           <blockquote className="sel-ask-quote" data-testid={`${testId}-quote`}>{pick.quote.length > 300 ? `${pick.quote.slice(0, 300)}…` : pick.quote}</blockquote>

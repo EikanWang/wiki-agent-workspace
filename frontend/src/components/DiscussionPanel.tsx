@@ -17,7 +17,7 @@ export function hideReviewBlock(text: string): string {
 import ModelPicker from "./ModelPicker";
 import { utc8 } from "../time";
 import { PlusIcon } from "./Icons";
-import SelectionAsk, { quotedQuestion } from "./SelectionAsk";
+import SelectionAsk, { focusAtEnd, quotedQuestion, withQuote } from "./SelectionAsk";
 import { MessageImages, PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 
 export interface LiveJob {
@@ -170,6 +170,7 @@ export default function DiscussionPanel({
   const [focusAsk, setFocusAsk] = useState(0); // bumped by "＋ New question": focus the box
   const askBox = onAskDocument ? <AskDocument onAsk={onAskDocument} format={docFormat} focusKey={focusAsk} draftKey={`ask.${docId ?? ""}`} /> : null;
   const [text, setText] = usePersistentState(`reply.${thread?.id ?? ""}`, ""); // an unsent reply survives a reload
+  const replyRef = useRef<HTMLTextAreaElement>(null);
   const pics = usePictures();
   const [sessionChoice, setSessionChoice] = useState<string>("__last__");
   const [error, setError] = useState<string | null>(null);
@@ -357,6 +358,7 @@ export default function DiscussionPanel({
           <div ref={bottomRef} />
         </section>
         <SelectionAsk container={messagesRef} hint={side ? "Added to this side question" : "Added to this discussion"} testId="thread-sel-ask"
+          quote={{ label: "Quote in reply", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(replyRef); } }}
           onAsk={(p, q, images) => onReply(thread.id, quotedQuestion(p.quote, q), sessionChoice === "__last__" ? null : sessionChoice, images)} />
         {diff && (
           <section className="diff-box">
@@ -371,6 +373,7 @@ export default function DiscussionPanel({
       <div className="composer">
         <PictureStrip pics={pics} />
         <textarea
+          ref={replyRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={running ? "The agent is answering… you can keep typing" : `Type your message (${COMPOSER_HINT}; ${PASTE_HINT})`}

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentSession, ApiError, OpenDocument, Thread, del, getWorkspace } from "../api";
 import DiscussionPanel, { LiveJob, MessageView } from "./DiscussionPanel";
 import { Resizer } from "./Layout";
-import SelectionAsk from "./SelectionAsk";
+import SelectionAsk, { focusAtEnd, withQuote } from "./SelectionAsk";
 import ContextFolders from "./ContextFolders";
 import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
@@ -70,6 +70,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   const [activeSideId, setActiveSideId] = useState<string | null>(null);
   const activeSide = sides.find((t) => t.id === activeSideId) ?? null;
   const messagesRef = useRef<HTMLElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const title = (doc.text.split("\n", 1)[0] || "Chat").replace(/^#\s*/, "");
   const control = doc.chat_scope === "control_center";
   const [text, setText] = usePersistentState(`chat.${doc.document_id}`, ""); // an unsent message survives a reload
@@ -202,6 +203,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       </section>
       {thread && onSideAsk && (
         <SelectionAsk container={messagesRef} hint={control ? "Ask a side question" : offWiki ? "Answered in the side questions panel" : "Answered in the side questions panel; included when you distill"} testId="chat-sel-ask"
+          label="Ask in side chat" quote={{ label: "Ask in chat", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(inputRef); } }}
           onAsk={async (p, q, images) => {
             const id = await onSideAsk(thread.id, p.messageId, p.quote, q, images);
             if (id) setActiveSideId(id);
@@ -235,7 +237,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       )}
       <div className="chat-composer">
         <PictureStrip pics={pics} />
-        <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={busy}
+        <textarea ref={inputRef} rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={busy}
           placeholder={`${thread ? "Continue the conversation" : `Ask about ${radar ? "AI news" : trend ?? (local ? local.split("/").pop() || local : folderName)}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, send, setText, () => setText(""))} data-testid="chat-input" autoFocus />
         <div className="chat-composer-bar">
