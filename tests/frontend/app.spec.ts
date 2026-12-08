@@ -5785,6 +5785,48 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   await page.getByTestId("activity-files").click();
 });
 
+test("Machines: the agent drives a machine — from this server through the app's ssh, or on the machine (mode remembered)", async ({ page }) => {
+  await login(page);
+  const dir = path.join(path.dirname(workspaceDir()), `machine-chat-${Date.now().toString(36)}`);
+  fs.mkdirSync(dir, { recursive: true });
+  await page.getByTestId("activity-machines").click();
+  await page.locator('[data-testid="machines-item"][data-name="e2e-remote"]').click();
+  const chat = page.getByTestId("machine-chat");
+  await expect(chat).toBeVisible();
+  await expect(chat).toHaveAttribute("data-path", "e2e-remote");
+  await expect(chat.getByTestId("machine-chat-mode")).toHaveValue("server");
+  await expect(chat.getByTestId("local-chat-new")).toContainText("through the app's ssh connection");
+  // server mode: the agent runs here and runs the command there with the helper (the fake ssh runs it here)
+  await chat.getByTestId("local-chat-first").fill(`[[run:on-e2e-remote 'echo driven > ${dir}/made.txt; echo DONE-$((40+2))']]`);
+  await chat.getByTestId("local-chat-send").click();
+  const done = chat.locator('[data-testid="message-agent"][data-status="completed"]');
+  await expect(done).toHaveCount(1, { timeout: 20000 });
+  await expect(done.first()).toContainText("DONE-42");
+  expect(fs.readFileSync(path.join(dir, "made.txt"), "utf-8")).toBe("driven\n");
+  await expect(chat.getByTestId("chat-scope-label")).toHaveText("Machine");
+  // switched to "on the machine": remembered for the chat after a reload; the next turn runs the machine's CLI there
+  await chat.getByTestId("machine-chat-mode").selectOption("machine");
+  await expect(chat).toHaveAttribute("data-mode", "machine");
+  await page.reload();
+  await expect(page.getByTestId("machine-chat")).toHaveAttribute("data-mode", "machine", { timeout: 15000 });
+  await expect(page.getByTestId("machine-chat").getByTestId("machine-chat-mode")).toHaveValue("machine");
+  await expect(page.getByTestId("machine-chat").getByTestId("chat-view")).toBeVisible();
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").fill("[[run:pwd]]");
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").press("Enter");
+  await expect(page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
+  // the pane folds and comes back
+  await page.getByTestId("machine-chat-splitter-fold").click();
+  await expect(page.getByTestId("machine-chat")).toHaveCount(0);
+  await page.getByTestId("machine-chat-splitter-fold").click();
+  await expect(page.getByTestId("machine-chat")).toBeVisible();
+  // this server: no mode switch
+  await page.locator('[data-testid="machines-item"][data-name="local"]').click();
+  await expect(page.getByTestId("machine-chat")).toHaveAttribute("data-path", "local");
+  await expect(page.getByTestId("machine-chat").getByTestId("machine-chat-mode")).toHaveCount(0);
+  fs.rmSync(dir, { recursive: true, force: true });
+  await page.getByTestId("activity-files").click();
+});
+
 test("Benchmarks: define one, run it twice, compare with the baseline, explain, the machine's history", async ({ page }) => {
   await login(page);
   await page.getByTestId("activity-development").click();

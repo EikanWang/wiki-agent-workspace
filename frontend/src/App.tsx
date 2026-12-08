@@ -145,6 +145,7 @@ export default function App() {
   const [localUsed, setLocalUsed] = useState(false);
   const [localChat, setLocalChat] = usePersistentState<LocalChatTarget | null>("local.chatTarget", null);
   const localChatPane = usePane("local.chat", 520, 320, 1200);
+  const machineChatPane = usePane("machine.chat", 520, 320, 1200); // the agent driving the machine, next to its page
   // the file editor folded: the chat takes the width (only while a chat is open)
   const [localEditorFoldedRaw, setLocalEditorFolded] = usePersistentState("local.editorFolded", false);
   const chatLocal = (path: string, kind: "folder" | "file") => {
@@ -1375,12 +1376,28 @@ export default function App() {
           </section>
         )}
         {view === "machines" && authed && (
-          <section className="center agents-center machines-center">
-            {currentMachine
-              ? <MachineView machine={currentMachine} machines={machinesState.machines} allowed={machinesState.allowed} onChanged={machinesState.reload}
-                  onDeleted={() => { setMachineName("local"); void machinesState.reload(); }}
-                  onOpenTerminal={(t) => { void refreshTerminals(); setActiveTerminal(t.id); updatePrefs({ sidebarView: "terminal", listOpen: true }); setView("terminal"); }} />
-              : <div className="muted pad">Loading…</div>}
+          <section className="center machines-center">
+            {currentMachine ? (
+              <div className="machine-split">
+                <div className="machine-main">
+                  <MachineView machine={currentMachine} machines={machinesState.machines} allowed={machinesState.allowed} onChanged={machinesState.reload}
+                    onDeleted={() => { setMachineName("local"); void machinesState.reload(); }}
+                    onOpenTerminal={(t) => { void refreshTerminals(); setActiveTerminal(t.id); updatePrefs({ sidebarView: "terminal", listOpen: true }); setView("terminal"); }} />
+                </div>
+                {currentMachine.kind !== "bastion" && (
+                  <>
+                    <Splitter dir="x" side="after" pane={machineChatPane} label="agent" testId="machine-chat-splitter" />
+                    {!machineChatPane.folded && (
+                      <div className="local-chat-pane machine-chat-pane" style={{ width: machineChatPane.size }}>
+                        <LocalChat key={currentMachine.name} target={{ path: currentMachine.name, kind: "folder" }} sessions={sessions} workspaces={workspaces}
+                          drive={{ name: currentMachine.name, label: currentMachine.label ?? currentMachine.name, local: currentMachine.source === "server" }}
+                          onSessionsChanged={refreshSessions} onClose={() => machineChatPane.setFolded(true)} />
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : <div className="muted pad">Loading…</div>}
           </section>
         )}
         {addMachine && (

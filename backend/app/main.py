@@ -381,6 +381,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import local_chat
 
     api.include_router(local_chat.router)
+    from . import machine_chat
+
+    api.include_router(machine_chat.router)
     from . import refs
 
     api.include_router(refs.router)

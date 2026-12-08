@@ -869,7 +869,8 @@ The **Machines** icon of the activity bar lists the computers the app works on: 
 those of `[[development.hosts]]` in the config file (shown read-only) and those added here. A machine can be used
 wherever this server can: as the place a development workspace runs, for a terminal (**▾** next to **+** in the
 Terminal, or **+ New terminal on a machine…** in the Terminal sidebar), for folders and chats in **Local files**
-(**🖥**), and for the Agents monitor (**+ on a machine…**). A red **!** on the icon means a machine is not reachable.
+(**🖥**), and for the Agents monitor (**+ on a machine…**); next to its page, an agent drives it for you (see
+[The agent on a machine](#the-agent-on-a-machine)). A red **!** on the icon means a machine is not reachable.
 
 - **Add machine** — a name, the SSH destination (`host`, `user@host` or an alias of your `~/.ssh/config`), and
   optionally port, user, key, the bastions it is reached through, and extra ssh options (only harmless ones are
@@ -930,6 +931,35 @@ Terminal, or **+ New terminal on a machine…** in the Terminal sidebar), for fo
 
 A machine cannot be renamed (workspaces refer to it by name) or removed while a workspace runs on it or another
 machine is reached through it.
+
+### The agent on a machine
+
+Right of each machine's page (not bastions) is a chat with an agent that **drives the machine**: ask it to check
+something, install, build, test or run a program, find a file — it runs the commands and reports what it ran and what
+came out. The pane can be resized and folded (**‹ / ›** on its bar); the machine's earlier chats are in the list at
+its top (**＋ New chat** starts one). Like other chats it streams, takes pictures (Ctrl+V), lets you choose the model,
+answer in HTML, ask side questions about a part of an answer, and follow a **reference wiki** (read-only; e.g. your
+notes on how things are built there).
+
+Where the agent runs is chosen per chat, at the top of the pane (remembered for the chat, used from its next message):
+
+- **From this server (ssh)** (the default) — the agent CLI runs on this server, in a folder of its own
+  (`<state folder>/machines/chat/<machine>`), and runs commands on the machine through helper commands the app
+  generates there: `on-<machine> '<command>'` (run by `sh` on the machine, in its home folder, with the tools **Set
+  up** installed and its `env.sh` loaded; output, exit code and standard input go through, so
+  `on-box 'cat > /tmp/x' < file` copies a file), `put-<machine> <file here> <path there>` and
+  `get-<machine> <path there> <file here>`. They use the app's own SSH settings — its confirmed host keys, the
+  bastions, the shared connection — and nothing needs installing on the machine. The variables of **Environment**
+  are not sent with these commands. With Codex, the turn's `workspace-write` sandbox is given network access (and the
+  shared-connection folder) so ssh works; a `read-only` sandbox blocks it.
+- **On the machine** — the machine's own agent CLI (opencode / Codex, see **Set up**) runs there over ssh, in your
+  home folder, like a Local files chat on that machine; when its last probe says the CLI is missing, the turn says so.
+  Switching mode continues the conversation in a new agent session (the earlier one lives where it ran).
+
+For **This server** the agent simply runs here, in your home folder. Commands run without a terminal: the agent is
+asked to start long jobs detached (tmux, nohup) and check on them, and to say what it will run before anything
+destructive; its own permission rules apply as usual. An unreachable machine shows up as the ssh error in the
+agent's answer.
 
 ## Agents (monitor)
 
