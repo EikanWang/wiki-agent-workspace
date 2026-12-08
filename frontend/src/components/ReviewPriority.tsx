@@ -14,8 +14,8 @@ export interface AgentStatus { queued: number; running: string[]; last_run: stri
 
 export const CATEGORY_HINT: Record<string, string> = {
   todo: "You have not reviewed or commented on these yet",
-  news: "Since your latest review or comment: a review, reply or comment from someone else, new commits, or your review requested again (bots do not count)",
-  quiet: "You reviewed or commented, and nothing happened since",
+  news: "Since your latest review or comment: new commits, your review requested again, or someone replied in a review thread you wrote in, @mentioned you or quoted you (bots do not count)",
+  quiet: "You reviewed or commented, and nothing new for you since (other people's comments that do not reply to, mention or quote you do not count)",
 };
 
 type Kind = "list" | "text" | "number" | "bool";
@@ -35,7 +35,7 @@ export const FIELDS: { key: string; label: string; kind: Kind; hint?: string }[]
   { key: "ci", label: "CI", kind: "list", hint: "failing, passing, running, none" },
   { key: "draft", label: "draft", kind: "bool" },
   { key: "review_decision", label: "review decision", kind: "list", hint: "APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED" },
-  { key: "my_activity", label: "your activity", kind: "list", hint: "todo (not reviewed), news (new activity), quiet" },
+  { key: "my_activity", label: "your activity", kind: "list", hint: "todo (not reviewed), news (new commits, re-requested, or addressed to you), quiet" },
 ];
 const OPS: Record<Kind, [string, string][]> = {
   list: [["in", "is one of"], ["not_in", "is not one of"]], text: [["contains", "contains"], ["not_contains", "does not contain"]],

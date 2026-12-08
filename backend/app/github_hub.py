@@ -149,6 +149,7 @@ def with_mine(p: dict[str, Any]) -> dict[str, Any]:
         return p
     at, state, _ = hit
     out = {**p, "my_activity": "quiet", "my_last_at": at, "since_mine": []}
+    out.pop("talk_since_mine", None)
     if state:
         out["my_review"] = state
         if state == "APPROVED":
@@ -251,9 +252,12 @@ def _approval(pr: dict[str, Any], owner: str) -> dict[str, Any]:
 
 def _activity(pr: dict[str, Any], owner: str) -> dict[str, Any]:
     """Where a PR stands for you as a reviewer, for ordering the queue:
-    `todo` — you have not reviewed or commented yet; `news` — you did, and something happened since your latest
-    review / comment (a person's review, review comment or reply, or comment; new commits; your review requested
-    again — bots and GitHub Actions do not count); `quiet` — you did and nothing happened since."""
+    `todo` — you have not reviewed or commented yet; `news` — you did, and since your latest review / comment there
+    are new commits, your review was requested again, or a person (not a bot) addressed you: replied in a review
+    thread you wrote in, @mentioned you or quoted you; `quiet` — you did and nothing of that happened since.
+
+    Whether people's later reviews / comments address you needs their text, which the queue query does not read:
+    such a PR is `news` ("new comments") with `talk_since_mine` set until classify_addressed reads them."""
     me = owner.lower()
     mine = [n for n in (pr.get("mine") or {}).get("nodes") or [] if n and n.get("state") != "PENDING" and n.get("submittedAt")]
     comments = [n for n in (pr.get("comments") or {}).get("nodes") or [] if n]
@@ -283,9 +287,11 @@ def _activity(pr: dict[str, Any], owner: str) -> dict[str, Any]:
         and ((latest_review.get("commit") or {}).get("oid") or pr["headRefOid"]) != pr["headRefOid"])
     re_requested = any((n or {}).get("createdAt", "") > last and ((n or {}).get("requestedReviewer") or {}).get("login", "").lower() == me
                        for n in (pr.get("timelineItems") or {}).get("nodes") or [])
-    since = [x for x, on in (("new reviews or replies", reviews), ("new comments", talk), ("new commits", new_commits),
-                             ("review requested again", re_requested)) if on]
-    return {"my_activity": "news" if since else "quiet", "my_last_at": last, "since_mine": since, "last_activity_at": last_human}
+    since = [x for x, on in (("new commits", new_commits), ("review requested again", re_requested)) if on]
+    out = {"my_activity": "news" if since else "quiet", "my_last_at": last, "since_mine": since, "last_activity_at": last_human}
+    if not since and (reviews or talk):
+        out.update(my_activity="news", since_mine=["new comments"], talk_since_mine=True)
+    return out
 
 
 # "Meta" for prioritising review requests: the Company of the requester's GitHub profile. (An email is matched too
@@ -520,6 +526,131 @@ def classify_mentions(graphql: Callable[[str, dict], dict], owner: str, items: l
     return out
 
 
+# Whether people's reviews / comments after yours address you (a reply in a review thread you wrote in, an @mention,
+# a quote of your text): read only for the PRs where people wrote after you and nothing else (commits, a new review
+# request) already says there is news.
+ADDRESSED_BATCH = 10
+_TALK_AUTHOR = "author { __typename login }"
+ADDRESSED_FIELDS = f"""
+        comments(last: 60) {{ nodes {{ body createdAt {_TALK_AUTHOR} }} }}
+        reviews(last: 40) {{ nodes {{ body submittedAt {_TALK_AUTHOR} }} }}
+        reviewThreads(last: 50) {{ nodes {{ comments(first: 50) {{ nodes {{ body createdAt publishedAt {_TALK_AUTHOR} }} }} }} }}
+"""
+# Bump when addressed() changes: answers kept from older rules are worked out again.
+ADDRESSED_RULES = 1
+QUOTE_MIN = 10  # a shorter quoted text counts only when it is the whole of one of your comments
+
+
+def addressed_query(numbers: list[int]) -> str:
+    body = "\n".join(f"    p{n}: pullRequest(number: {int(n)}) {{{ADDRESSED_FIELDS}    }}" for n in numbers)
+    return ("query AddressedToYou($owner: String!, $name: String!) {\n  rateLimit { remaining resetAt }\n"
+            f"  repository(owner: $owner, name: $name) {{\n{body}\n  }}\n}}\n")
+
+
+def _plain(text: str | None) -> str:
+    """Text compared for quotes: no Markdown emphasis / code marks, whitespace-normalized, lower case."""
+    return " ".join(re.sub(r"[*_`~]", "", text or "").split()).lower()
+
+
+def _quotes(text: str | None, mine: list[str]) -> bool:
+    """Whether the text quotes ("> …" lines) one of your texts (`mine`: _plain of each)."""
+    blocks: list[list[str]] = []
+    prev = False
+    for line in (text or "").splitlines():
+        s = line.lstrip()
+        if s.startswith(">"):
+            if not prev:
+                blocks.append([])
+            blocks[-1].append(_plain(s.lstrip("> ")))
+        prev = s.startswith(">")
+    for b in blocks:
+        for q in [" ".join(x for x in b if x), *b]:  # the whole quote, or one of its lines
+            if q and any(q in m if len(q) >= QUOTE_MIN else q == m for m in mine):
+                return True
+    return False
+
+
+def addressed(node: dict[str, Any], owner: str, since: str) -> list[str]:
+    """What people (not bots, not you) wrote after `since` that is addressed to you: "replies to you" (a comment in a
+    review thread you wrote in), "mentions you" (@you outside quoted lines), "quotes you" (a "> …" quote of your text)."""
+    me = owner.lower()
+
+    def who(t: dict[str, Any]) -> str:
+        return ((t.get("author") or {}).get("login") or "").lower()
+
+    threads = [[c for c in (t.get("comments") or {}).get("nodes") or [] if c] for t in (node.get("reviewThreads") or {}).get("nodes") or [] if t]
+    texts = [(c, c.get("createdAt"), False) for c in (node.get("comments") or {}).get("nodes") or [] if c]
+    texts += [(r, r.get("submittedAt"), False) for r in (node.get("reviews") or {}).get("nodes") or [] if r]
+    for cs in threads:
+        yours = any(who(c) == me for c in cs)
+        texts += [(c, c.get("publishedAt") or c.get("createdAt"), yours) for c in cs]
+    mine = [x for x in (_plain(t.get("body")) for t, _, _ in texts if who(t) == me) if x]
+    reply = mention = quote = False
+    for t, at, in_yours in texts:
+        if not at or at <= since or is_bot(t.get("author")) or who(t) == me:
+            continue
+        reply |= in_yours
+        mention |= _mentions(t.get("body"), owner)
+        quote |= _quotes(t.get("body"), mine)
+    return [x for x, on in (("replies to you", reply), ("mentions you", mention), ("quotes you", quote)) if on]
+
+
+def addressed_key(owner: str) -> str:
+    return f"github:addressed:{owner.lower()}"
+
+
+def classify_addressed(graphql: Callable[[str, dict], dict], owner: str, items: list[dict[str, Any]],
+                       known: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Settle the PRs where people wrote after your latest review / comment (`talk_since_mine`): `news` with what
+    addresses you, or `quiet` when nothing does (`known`: earlier answers, reused while a PR and your latest activity
+    have not changed). Returns the answers to keep. A PR that could not be read stays `news` ("new comments")."""
+    out: dict[str, dict[str, Any]] = {}
+    todo: dict[str, list[dict[str, Any]]] = {}
+    for p in items:
+        if not p.get("talk_since_mine"):
+            continue
+        key = f"{p['repo']}#{p['number']}".lower()
+        hit = known.get(key)
+        if hit and hit.get("updated_at") == p.get("updated_at") and hit.get("since") == p.get("my_last_at") \
+                and hit.get("rules") == ADDRESSED_RULES:
+            out[key] = hit
+        elif key not in out:
+            todo.setdefault(p["repo"], []).append(p)
+    stop = False
+    for repo, prs in todo.items():
+        o, name = repo.split("/")
+        i, size = 0, ADDRESSED_BATCH
+        while i < len(prs) and not stop:
+            part = prs[i:i + size]
+            try:
+                d = graphql(addressed_query([p["number"] for p in part]), {"owner": o, "name": name})
+            except ApiError as exc:
+                if exc.code == "GH_BUSY" and size > 1:
+                    size = max(1, size // 2)
+                    continue
+                log.warning("addressed to you: %s: %s", repo, exc.message)
+                stop = exc.code in ("GH_RATE_LIMITED", "GH_AUTH")
+                i += len(part)
+                continue
+            except Exception:  # noqa: BLE001 — unreadable: stays news
+                log.exception("addressed to you: %s", repo)
+                i += len(part)
+                continue
+            r = (d or {}).get("repository") or {}
+            for p in part:
+                node = r.get(f"p{p['number']}")
+                if node:
+                    out[f"{p['repo']}#{p['number']}".lower()] = {"labels": addressed(node, owner, p["my_last_at"]), "updated_at": p.get("updated_at"),
+                                                                 "since": p.get("my_last_at"), "rules": ADDRESSED_RULES}
+            i += len(part)
+    for p in items:
+        hit = out.get(f"{p['repo']}#{p['number']}".lower()) if p.get("talk_since_mine") else None
+        if hit is not None:
+            p.pop("talk_since_mine", None)
+            p.update(my_activity="news" if hit["labels"] else "quiet", since_mine=list(hit["labels"]))
+    return out
+
+
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _tasks: dict[str, asyncio.Task] = {}
 _errors: dict[str, dict[str, Any]] = {}
@@ -603,6 +734,7 @@ def fetch_owned(graphql: Callable[[str, dict], dict], owner: str, found: dict[st
 
 
 _mention_memo: dict[str, dict[str, dict[str, Any]]] = {}  # who mentioned you, without an app context (tests)
+_addressed_memo: dict[str, dict[str, dict[str, Any]]] = {}  # what addresses you, without an app context (tests)
 _watched: dict[str, list[str]] = {}  # owner -> watched repositories (latest prefs, read by a running refresh)
 _ctxs: dict[str, AppContext] = {}  # owner -> the app context (for the code-owned PRs, kept in the kv table)
 
@@ -671,6 +803,13 @@ async def _fetch(graphql: Callable[[str, dict], dict], owner: str) -> dict[str, 
     if watched:
         skip = {f"{p['repo']}#{p['number']}".lower() for p in data["items"]}
         data["watched"], data["watch_problems"] = await asyncio.to_thread(fetch_watched, graphql, owner, watched, skip)
+    every = data["items"] + data["bot_cc"] + (data.get("watched") or [])
+    talked = (kv_get(ctx, addressed_key(owner), {}) or {}) if ctx is not None else _addressed_memo.get(owner, {})
+    talked = await asyncio.to_thread(classify_addressed, graphql, owner, every, talked)
+    if ctx is not None:
+        kv_put(ctx, addressed_key(owner), talked)
+    else:
+        _addressed_memo[owner] = talked
     data["fetched_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     data["owner"] = owner
     _cache[owner] = (time.time(), data)
@@ -801,6 +940,7 @@ def reset_cache() -> None:
     _user_cache.clear()
     _mention_cache.clear()
     _mention_memo.clear()
+    _addressed_memo.clear()
     _participants.clear()
 
 
@@ -2930,6 +3070,11 @@ async def search_prs(q: str = Query(..., min_length=1, max_length=300), state: s
     items = [normalize(n, owner) for n in s.get("nodes") or [] if n and n.get("number")]
     if m:
         items = [x for x in items if x["number"] == int(m.group(3))] or items
+    if any(x.get("talk_since_mine") for x in items):
+        known = kv_get(ctx, addressed_key(owner), {}) or {}
+        answers = await asyncio.to_thread(classify_addressed, _hooks(ctx)[0], owner, items, known)
+        if any(known.get(k) != v for k, v in answers.items()):
+            kv_put(ctx, addressed_key(owner), dict(list({**known, **answers}.items())[-2000:]))  # the next queue refresh trims it
     prefs = load_prefs(ctx)
     if state == "open":  # the search index lags behind merges: never show a merged / closed PR here
         items = [x for x in items if x["state"] == "OPEN"]

@@ -135,6 +135,11 @@ backend/app/
                    reviews, comments and review-request events; an APPROVED verdict with the same head commit and
                    no later human (non-bot, not you) review/comment or re-request is left out (prefs.show_approved
                    lists it)
+                   · where you stand (todo / news / quiet): after your latest review or comment, new commits or a
+                   re-request are news at once; people's later reviews / comments are news only when they address
+                   you — a follow-up GraphQL query (AddressedToYou, batches of 10 PRs, only for those PRs) reads
+                   their text for replies in your review threads, @mentions and quotes of your text; answers kept in
+                   kv github:addressed:<owner> while the PR is unchanged; unreadable = news
                    · /contributors: PR author + commit authors / co-authors (GraphQL, no email scope) with a
                    guessed affiliation; details=true adds REST /users/{login} (public email), cached 1 h
                    · /mentions: PR participants (kept per PR in memory), then GraphQL mentionableUsers(query)

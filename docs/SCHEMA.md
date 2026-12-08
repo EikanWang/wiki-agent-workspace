@@ -175,6 +175,7 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `github_hub_prefs` | Reviews preferences: hidden / watched repositories, priority requesters, priority levels and rules, starred / unstarred, core maintainers, deferred and hidden PRs, `show_approved`, `codeowned`. |
 | `github_review_queue:<owner>` | The last review list, shown while a new one loads. |
 | `github:mention_by:<owner>` | Who mentioned you in PRs that only mention you (reused while a PR is unchanged). |
+| `github:addressed:<owner>` | Per PR (`owner/name#n`): whether people's reviews / comments after your latest one address you (`labels`: replies to you, mentions you, quotes you; empty = not addressed), with the PR's `updated_at`, your latest activity `since` and the `rules` version they were worked out for (reused while all three are unchanged). |
 | `github_cache_settings` | PR Review cache: `{dir, cap_mb, prefetch}`. |
 | `github_monitors` | Reviews → Monitors rules. |
 | `github_pending_ops` | Durable queue of long GitHub work (`gh_queue.py`), resumed after a restart. |
