@@ -53,8 +53,7 @@ test("HTML mode: the switch is sent with a new conversation; the page of an answ
   await openGuide(page);
   // the box to ask about the document (Individual mode, no discussion open)
   if ((await page.getByTestId("mode-individual").getAttribute("aria-selected")) !== "true") await page.getByTestId("mode-individual").click();
-  if ((await page.getByTestId("thread-back").count()) > 0) await page.getByTestId("thread-back").click();
-  await expect(page.getByTestId("ask-document-input")).toBeVisible();
+  await showAskBox(page);
   const sw = page.getByTestId("ask-document").getByTestId("answer-format");
   await expect(sw).toHaveAttribute("data-format", "markdown");
 
