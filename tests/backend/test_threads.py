@@ -705,6 +705,18 @@ async def test_agent_env_script_is_sourced_for_agent_processes(running_app, sett
     ev = await api.wait_job(r.json()["job_id"])
     assert ev[-1]["type"] == "completed"
     assert (fake_env / "opencode_last_token").read_text() == "second-rotated"  # the agent process got it
+    # a script reading the token from another file: a new token there applies within ENV_SCRIPT_TTL, unchanged script
+    from backend.app.agents import base
+
+    tok = tmp_path / "token"
+    tok.write_text("from-file-1")
+    script.write_text(f'export WAW_TEST_TOKEN="$(cat {tok})"\n')
+    assert agent_env()["WAW_TEST_TOKEN"] == "from-file-1"
+    tok.write_text("from-file-2")
+    assert agent_env()["WAW_TEST_TOKEN"] == "from-file-1"  # cached for a moment
+    stamp, at, got = base._env_cache
+    base._env_cache = (stamp, at - base.ENV_SCRIPT_TTL, got)
+    assert agent_env()["WAW_TEST_TOKEN"] == "from-file-2"
     from backend.app.agents.base import configure_env_script
 
     configure_env_script(None)

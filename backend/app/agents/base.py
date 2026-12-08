@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -168,19 +169,23 @@ def resolve_executable(configured: str | None, default_name: str) -> str | None:
 # ---------------------------------------------------------------------- agent environment script
 
 _env_script: str | None = None
-_env_cache: tuple[tuple[float, int] | None, dict[str, str]] = (None, {})
+_env_cache: tuple[tuple[float, int] | None, float, dict[str, str]] = (None, 0.0, {})
+# the script may read its values from other files (e.g. `export TOKEN="$(cat ~/.config/token)"`), whose changes its
+# own mtime does not show: it is sourced again once its variables are this old
+ENV_SCRIPT_TTL = 5.0
 
 
 def configure_env_script(path: str | None) -> None:
     """[agents] env_script: a shell script sourced for every agent process (e.g. one that exports API tokens)."""
     global _env_script, _env_cache
     _env_script = str(Path(path).expanduser()) if path else None
-    _env_cache = (None, {})
+    _env_cache = (None, 0.0, {})
 
 
 def _script_vars() -> dict[str, str]:
-    """Variables the script sets or changes, re-read whenever the script file changes (tokens can be rotated
-    without restarting the server)."""
+    """Variables the script sets or changes, re-read when the script file changes and at most ENV_SCRIPT_TTL
+    seconds after the last read (tokens can be rotated without restarting the server, also in files the script
+    reads)."""
     global _env_cache
     if not _env_script:
         return {}
@@ -189,19 +194,19 @@ def _script_vars() -> dict[str, str]:
     except OSError:
         return {}
     stamp = (st.st_mtime, st.st_size)
-    if _env_cache[0] == stamp:
-        return _env_cache[1]
+    if _env_cache[0] == stamp and time.monotonic() - _env_cache[1] < ENV_SCRIPT_TTL:
+        return _env_cache[2]
     try:
         p = subprocess.run(["bash", "-c", 'set -a; . "$1" >/dev/null 2>&1; env -0', "_", _env_script],
                            capture_output=True, timeout=30, check=False, env=dict(os.environ))
     except (OSError, subprocess.TimeoutExpired):
-        return _env_cache[1]
+        return _env_cache[2]
     out: dict[str, str] = {}
     for item in p.stdout.split(b"\0"):
         k, sep, v = item.decode("utf-8", "replace").partition("=")
         if sep and k and k not in ("_", "SHLVL", "PWD", "OLDPWD") and os.environ.get(k) != v:
             out[k] = v
-    _env_cache = (stamp, out)
+    _env_cache = (stamp, time.monotonic(), out)
     return out
 
 
