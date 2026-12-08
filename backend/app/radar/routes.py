@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
@@ -297,6 +297,7 @@ class DiscussIn(BaseModel):
     quote: str = Field("", max_length=20_000)
     question: str = Field("", max_length=8_000)
     dirs: list[str] = Field(default_factory=list, max_length=30)
+    answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.ThreadCreateIn)
 
 
 def _material(ctx: AppContext, key: str) -> tuple[str, str, str]:
@@ -401,7 +402,8 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
     sctx = replace(ctx, documents=rt.docs, locks=rt.locks, watcher=rt.watcher, workspace_id=rt.id, workspace_root=rt.root)
     opened = rt.docs.open_document(chat["path"])
     t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
-                                                                                   whole_document=True, chat_brief=brief))
+                                                                                   whole_document=True, chat_brief=brief,
+                                                                                   answer_format=body.answer_format))
     return {"path": chat["path"], "document_id": chat["document_id"], "workspace_id": rt.id, "thread_id": t["thread_id"], "job_id": t["job_id"]}
 
 

@@ -8,6 +8,7 @@ import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { useConversationFormat } from "../answerFormat";
 
 interface ChatItem { path: string; title: string; messages: number; updated_at: string | null; about?: { path: string; kind: string } | null; scope?: "wiki" | "control_center"; starred?: boolean }
 /** path null: a new chat (nothing sent yet); about: a sub-folder or file of the project the new chat is about */
@@ -91,6 +92,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
     if (doc && ws) void loadThreads(doc, ws);
   });
 
+  const [firstFormat, setFirstFormat] = useConversationFormat(null);
   const startNew = async () => {
     const mc = firstModel;
     const q = first.trim() || (firstPics.pictures.length ? picturesOnly(firstPics.pictures.length) : "");
@@ -102,7 +104,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
       const c = await post<{ path: string }>("/chats", { title, scope, about: target?.about || undefined,
         ...(scope === "control_center" ? { sources } : {}) }, { workspace: ws });
       const d = await getIn<OpenDocument>(ws, `/documents/open?path=${encodeURIComponent(c.path)}`);
-      const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`, { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: mc ?? undefined, images: firstPics.urls },
+      const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`, { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: mc ?? undefined, images: firstPics.urls, answer_format: firstFormat },
         { idempotencyKey: newIdempotencyKey(), workspace: ws });
       setFirst("");
       firstPics.clear();
@@ -178,7 +180,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
                 {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="chat-first" />
               <div className="chat-composer-bar">
                 <ModelChoice value={firstModel} onChange={setFirstModel} />
-                <AnswerFormatSwitch />
+                <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
                 <span className="spacer" />
                 <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length) || (scope === "control_center" && !sources.length)} onClick={() => void startNew()} data-testid="chat-first-send">{busy ? "Starting…" : "Send"}</button>
               </div>
@@ -192,8 +194,8 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
             threads={threads}
             sessions={sessions}
             liveJob={live}
-            onStart={async (q, mc, images) => {
-              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+            onStart={async (q, mc, images, fmt) => {
+              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images, answer_format: fmt }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await after(r.job_id);
             }}
             onSend={async (tid, text, mc, images) => {

@@ -3,7 +3,11 @@
 In HTML mode the agent is asked to give an answer that has a shape (options to compare, a flow, data, a report on
 its work) as one self-contained page in a closing ```waw-html block. The app shows the page in the conversation in a
 sandboxed frame: the page is served from here with a Content-Security-Policy that gives it an origin of its own (no
-cookies, no API), no network and only inline scripts. Short answers stay Markdown in either mode."""
+cookies, no API), no network and only inline scripts. Short answers stay Markdown in either mode.
+
+The form is chosen per conversation (threads.answer_format, the composer's MD | HTML switch); a new conversation starts
+with the account's default (kv answer_format_default:<identity>, the account menu). An answer already given can be
+seen in the other form too (renderings.py)."""
 
 from __future__ import annotations
 
@@ -12,14 +16,16 @@ import re
 from functools import lru_cache
 from html import unescape
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
+from pydantic import BaseModel
 
-from .deps import AppContext, require_auth
+from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import forbidden, not_found
-from .models import Message
+from .kv import kv_get, kv_put
+from .models import Message, MessageRendering, Thread
 
 router = APIRouter()
 log = logging.getLogger("waw.html_answers")
@@ -75,6 +81,30 @@ def instructions() -> str:
 MARKDOWN_NOTE = "Instructions: the form of this answer is Markdown as usual, with no ```waw-html page (the user switched back from HTML answers)."
 
 
+DEFAULT_KEY = "answer_format_default:"
+
+
+def account_default(ctx: AppContext) -> str:
+    """The form new conversations of the signed-in account start with (an old session without identity: the token's)."""
+    v = kv_get(ctx, DEFAULT_KEY + (ctx.identity or "token"), "markdown")
+    return v if v in FORMATS else "markdown"
+
+
+def requested(ctx: AppContext, asked: str | None, stored: str | None) -> tuple[str, str | None]:
+    """The form a turn asks for, and the form its conversation keeps from now on (None: what it has). A form named by
+    the request (body, else the older X-Answer-Format header) is the conversation's from then on; otherwise the
+    conversation's own form, else the account's default."""
+    explicit = asked or ctx.answer_format
+    if explicit in FORMATS:
+        return explicit, explicit
+    return (stored if stored in FORMATS else account_default(ctx)), None
+
+
+def form_of(text: str) -> str:
+    """The form an answer was written in: html when it has a page (also one that never ended)."""
+    return "html" if _OPEN_RE.search(text or "") else "markdown"
+
+
 def effective(requested: str | None, *, structured: bool = False) -> str:
     """The format of a turn's answer. A turn whose answer the app reads itself (a review's comments, a handoff, a
     chat turned into wiki pages) stays Markdown."""
@@ -112,10 +142,10 @@ def page_text(html: str, limit: int = PAGE_TEXT_CHARS) -> str:
     return out if len(out) <= limit else out[:limit].rstrip() + " …"
 
 
-def without_pages(text: str) -> str:
+def without_pages(text: str, limit: int = PAGE_TEXT_CHARS) -> str:
     """An answer as context for a later turn: each page replaced by what it says (the summary before it stays)."""
     def note(m: re.Match[str]) -> str:
-        said = page_text(m.group(1))
+        said = page_text(m.group(1), limit)
         return "[an HTML page was shown to the user here; its text:]\n" + said + "\n[end of the page]" if said else "[an HTML page was shown to the user here]"
 
     return _BLOCK_RE.sub(note, text or "")
@@ -168,9 +198,42 @@ def _filename(html: str) -> str:
     return (name or "page") + ".html"
 
 
+class DefaultIn(BaseModel):
+    default: Literal["markdown", "html"]
+
+
+class ThreadFormatIn(BaseModel):
+    format: Literal["markdown", "html"]
+
+
+@router.get("/answer-format")
+def get_default(ctx: AppContext = Depends(require_auth)) -> dict[str, str]:
+    return {"default": account_default(ctx)}
+
+
+@router.put("/answer-format")
+def put_default(body: DefaultIn, ctx: AppContext = Depends(require_auth_mutating)) -> dict[str, str]:
+    """The form new conversations start with, for the signed-in account (conversations that exist keep theirs)."""
+    kv_put(ctx, DEFAULT_KEY + (ctx.identity or "token"), body.default)
+    return {"default": body.default}
+
+
+@router.put("/threads/{thread_id}/answer-format")
+def put_thread_format(thread_id: str, body: ThreadFormatIn, ctx: AppContext = Depends(require_auth_mutating)) -> dict[str, str]:
+    """The form of a conversation's next answers (its composer's MD | HTML switch); answers given keep theirs."""
+    with ctx.db.write() as s:
+        if s.get(Thread, thread_id) is None:
+            raise not_found("thread not found", "THREAD_NOT_FOUND")
+        # (not a change of the conversation: its updated_at, the order of lists, stays)
+        s.query(Thread).filter_by(id=thread_id).update({"answer_format": body.format, "updated_at": Thread.updated_at}, synchronize_session=False)
+    return {"thread_id": thread_id, "answer_format": body.format}
+
+
 @router.get("/threads/{thread_id}/messages/{message_id}/pages/{index}")
-def get_page(thread_id: str, message_id: str, index: int, request: Request, download: bool = False, ctx: AppContext = Depends(require_auth)) -> Any:
-    """A page of an agent's answer (its `index`-th ```waw-html block), for the sandboxed frame that shows it."""
+def get_page(thread_id: str, message_id: str, index: int, request: Request, download: bool = False,
+             format: Literal["markdown", "html"] | None = None, ctx: AppContext = Depends(require_auth)) -> Any:
+    """A page of an agent's answer (its `index`-th ```waw-html block), for the sandboxed frame that shows it; with
+    `format`, a page of the answer's rewrite in that form (renderings.py)."""
     # shown in a frame of the app only: as a tab of its own the page could navigate itself anywhere (the app's
     # frame-src stops that in the frame). Browsers say what a request is for; a download is a file, not shown.
     dest = request.headers.get("sec-fetch-dest")
@@ -179,6 +242,9 @@ def get_page(thread_id: str, message_id: str, index: int, request: Request, down
     with ctx.db.read() as s:
         m = s.get(Message, message_id)
         content = m.content if m is not None and m.thread_id == thread_id and m.role == "agent" else None
+        if content is not None and format is not None and format != form_of(content):
+            r = s.get(MessageRendering, (message_id, format))
+            content = r.content if r is not None and r.status == "completed" else None
     found = pages(content or "")
     if content is None or not 0 <= index < len(found):
         raise not_found("page not found", "PAGE_NOT_FOUND")

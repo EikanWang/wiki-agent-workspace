@@ -49,16 +49,26 @@ backend/app/
   anchors.py       anchor resolution algorithm (attached/moved/ambiguous/orphaned) + offset validation
   annotations.py   ThreadService: threads, messages, retry, reanchor, context relocation; prompt building;
                    /jobs routes (SSE, cancel, permission decisions)
-  html_answers.py  HTML answers, the mode next to Markdown (the MD | HTML switch; header X-Answer-Format: html on
-                   writes → AppContext.answer_format; body field answer_format on thread / message / retry
-                   overrides it): with_format adds instructions() to the prompt of a turn — the body of
+  html_answers.py  HTML answers, the form next to Markdown. The form of a turn: the request's (body field
+                   answer_format on thread / message / retry / dev ask / Insights and Radar discussions, else the
+                   older header X-Answer-Format → AppContext.answer_format), which becomes the conversation's
+                   (threads.answer_format); else the conversation's; else the account's default (kv
+                   answer_format_default:<identity>; GET / PUT /answer-format). PUT /threads/{id}/answer-format: the
+                   composer's switch. with_format adds instructions() to the prompt of a turn — the body of
                    agent_skills/html-answers/SKILL.md up to its "Outside Wiki Agent Workspace" section, read when
                    used (an edit counts at once), between a lead and a trailer of the app (a short Markdown summary,
                    then one closing ```waw-html block with a complete self-contained page; short answers stay
                    text); turns whose answer the app parses (pr_review, chat actions, dev handoff) stay Markdown.
                    trim_prior gives later turns the page's text, not its markup. GET
-                   /threads/{id}/messages/{id}/pages/{n} serves the page composed with the skill's base.css /
-                   base.js under its own CSP, to frames only: see Security boundaries
+                   /threads/{id}/messages/{id}/pages/{n}[?format=html] serves the page (of the answer, or of its
+                   rewrite) composed with the skill's base.css / base.js under its own CSP, to frames only: see
+                   Security boundaries
+  renderings.py    the per-answer MD | HTML toggle: GET / POST /threads/{id}/messages/{id}/form shows an answer in
+                   a form; the first time in the form it was not written in, a one-shot read-only job (kind render,
+                   a fresh session of origin render, the thread's root folder as cwd) rewrites it from the message
+                   text (rewrite_prompt; to HTML with html_answers.instructions()). message_renderings keeps the
+                   rewrite and which form is shown; thread_dict lists them with each answer (forms_of). The message
+                   and the conversation's agent session are untouched
   refs.py          links in agent answers: citation_rules (the prompt part of document discussions and chats asking
                    for absolute path + #heading / #page=N / #L10-L20 links) and POST /refs/resolve (target → the
                    open folder's document, else a server file for Local files, else files of that name: the user
@@ -381,11 +391,13 @@ frontend/src/
   main.tsx         entry point
   App.tsx          state container: auth, active folder, document, threads, sessions, terminals, jobs, prefs, Recent,
                    the activity views
-  api.ts           fetch wrapper (CSRF + X-Workspace headers, X-Answer-Format in HTML mode, error shape), types,
+  api.ts           fetch wrapper (CSRF + X-Workspace headers, error shape), types,
                    SSE subscriptions
   markdown.ts      markdown-it + DOMPurify, GitHub slugs, link rewriting (#frag, page.md#frag, images → /raw)
   textmodel.ts     DOM text model, selection → anchor, offsets ↔ DOM Range, client-side resolution
-  answerFormat.ts  the answer format (markdown | html): one setting in localStorage `waw.answerFormat`
+  answerFormat.ts  the form of answers (markdown | html): the account's default (useAccountAnswerFormat, the
+                   account menu) and useConversationFormat (a thread's form, changed on the server at once; a new
+                   conversation's, sent as answer_format with its first message)
   persist.ts       small UI state kept in localStorage (`waw.keep.*`)
   uiState.ts       the layout keys (`waw.pane.*`, `waw.prefs`, fold / size `waw.keep.*`, list folds) kept for the
                    account on the server: loaded before App renders (main.tsx; again after a sign-in), written
@@ -405,7 +417,8 @@ frontend/src/
                    MarkdownView, MermaidBlocks, FindBar, Editor (in-browser editing), PreviewDialog, Refs
     discussions    DiscussionPanel (Individual/Flat + useJobStream), MentionTextarea, Pictures, SelectionAsk,
                    HtmlAnswer (AgentAnswer: an answer as Markdown + its pages in sandboxed frames;
-                   AnswerFormatSwitch), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
+                   AnswerFormatSwitch: a composer's conversation form); MessageView's per-answer MD | HTML toggle
+                   (useAnswerForms: a rewrite streamed while it runs), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
                    AgentDefaultsDialog, ChatsPage, ChatView
     diff / git     DiffReview (unified/split, ranges, inline threads, review tray), DiffView, CommitPanel
     PR Review      ReviewsPanel, PrView, PrDiff, DefinitionPeek, AgentFindings, DeferMenu, MonitorsPanel,
@@ -502,7 +515,9 @@ folders are remembered in `localStorage`; ones that vanished are forgotten when 
    streamed; a reconnect resumes from the last `seq`.
    In HTML mode the answer ends with a ```` ```waw-html ```` block. It is stored as written; `HtmlAnswer.tsx`
    (`AgentAnswer`, used by `MessageView`) shows the text before it as Markdown, "Writing the page…" while it
-   streams, and, once the message is completed, the page in a sandboxed frame on the page route.
+   streams, and, once the message is completed, the page in a sandboxed frame on the page route. Switching an
+   answer's own MD | HTML toggle to the other form starts a `render` job (renderings.py) whose events stream the
+   same way; its result is kept in `message_renderings`, never in the message.
 5. If the agent edited the file, the watcher records a new `document_versions` row, publishes `file_changed`, and
    the UI shows the banner / diff; anchors are re-resolved on the next `GET /documents/{id}/threads`.
 
@@ -563,8 +578,9 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   selected and its box; the card re-sends it as the DOM event `waw-page-select`, which `SelectionAsk` turns into
   "Ask about this" like a selection in a Markdown answer). `srcdoc` / blob URLs are not
   used: they inherit the app's CSP, which forbids inline scripts. A downloaded page is an ordinary file outside
-  this boundary (it carries the loading rules as a `<meta>` CSP). Pinned by `tests/backend/test_html_answers.py`
-  and `tests/frontend/html_answers.spec.ts`.
+  this boundary (it carries the loading rules as a `<meta>` CSP). A page of an answer's rewrite in the other form
+  (`?format=html`, renderings.py) is served by the same route under the same rules. Pinned by
+  `tests/backend/test_html_answers.py`, `tests/backend/test_renderings.py` and `tests/frontend/html_answers.spec.ts`.
 
 ## Development workflow
 

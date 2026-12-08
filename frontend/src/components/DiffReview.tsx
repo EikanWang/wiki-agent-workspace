@@ -359,7 +359,7 @@ export default function DiffReview({
           <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)}>
             <option value="__default__">{defaultProvider ? `Document session (${defaultProvider})` : "No agent provider configured"}</option>
             <option value="new">New session</option>
-            <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
+            <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority" && s.origin !== "render")} render={(s) => (
               <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)}</option>
             )} />
           </select>
@@ -861,7 +861,7 @@ function ReviewTray({ review, last, lastJob, summary, onSummary, sessions, onCha
           <div className="row">
             <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)}>
               <option value="__default__">Document sessions (default)</option>
-              <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority")} render={(s) => (
+              <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority" && s.origin !== "render")} render={(s) => (
                 <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)}</option>
               )} />
             </select>

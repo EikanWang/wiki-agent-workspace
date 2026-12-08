@@ -1,7 +1,5 @@
 // API client: same-origin fetch with CSRF header, stable error shape, SSE helpers.
 
-import { answerFormat } from "./answerFormat";
-
 export interface ApiErrorBody {
   error: { code: string; message: string; details: Record<string, unknown> };
 }
@@ -43,7 +41,6 @@ export async function api<T>(method: string, path: string, body?: unknown, opts:
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
-  if (method === "POST" && answerFormat() === "html") headers["X-Answer-Format"] = "html"; // (answerFormat.ts)
   const ctl = opts.timeoutMs ? new AbortController() : null;
   const timer = ctl ? window.setTimeout(() => ctl.abort(), opts.timeoutMs) : undefined;
   let resp: Response;
@@ -420,6 +417,30 @@ export interface Message {
   error_message: string | null;
   thread_id?: string;
   images?: string[]; // pictures pasted into the composer with this message (names under /threads/<id>/attachments/)
+  // a completed agent answer: the form it was written in, the form shown, its rewrites in the other form (renderings.py)
+  form?: AnswerFormat;
+  shown?: AnswerFormat;
+  renderings?: Rendering[];
+}
+
+export type AnswerFormat = "markdown" | "html";
+
+export interface Rendering {
+  format: AnswerFormat;
+  status: string;
+  content: string;
+  job_id: string | null;
+  shown: boolean;
+  error_code: string | null;
+  error_message: string | null;
+  updated_at: string | null;
+}
+
+export interface AnswerForms {
+  message_id: string;
+  form: AnswerFormat;
+  shown: AnswerFormat;
+  renderings: Rendering[];
 }
 
 export interface Thread {
@@ -436,6 +457,7 @@ export interface Thread {
   current_end: number | null;
   candidates?: number;
   last_session_id: string | null;
+  answer_format?: AnswerFormat | null; // the form of the conversation's answers (null: the account's default)
   created_at: string;
   updated_at: string;
   messages: Message[];

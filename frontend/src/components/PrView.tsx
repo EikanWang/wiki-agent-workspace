@@ -2,7 +2,7 @@ import { FoldStrip, Splitter, usePane } from "./Split";
 import { ModelChoiceValue } from "./ModelChoice";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirmAction } from "./Confirm";
-import { AgentSession, ApiError, WorkspaceInfo, get, post, put, subscribeGlobal } from "../api";
+import { AgentSession, AnswerFormat, ApiError, WorkspaceInfo, get, post, put, subscribeGlobal } from "../api";
 import { renderGithubMarkdown } from "../markdown";
 import { deleteAgentComments, loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
 import DeferMenu, { deferLabel } from "./DeferMenu";
@@ -107,7 +107,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   docReady: boolean;
   /** data loaded and a wiki is chosen: open the PR's discussion document in that folder */
   onReady: (workspaceId: string, docPath: string, title: string) => void;
-  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
+  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
   sessions: AgentSession[];
   defaultSessionId: string | null;
   defaultProvider: string | null;
@@ -588,7 +588,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
         <div className="sheet-backdrop" onClick={() => setSheet(null)}>
           <div onClick={(e) => e.stopPropagation()}>
             <SelectionPopover anchor={sheet} style={{}} sessions={sessions} initialQuestion={sheet.pr_review ? AGENT_REVIEW_QUESTION : sheet.about ? `About ${sheet.about.endsWith("/") ? "the folder" : "the file"} \`${sheet.about}\` of this PR (its changes and the code around them): ` : undefined} defaultSessionId={defaultSessionId} defaultProvider={defaultProvider} className="sheet"
-              onSend={async (q, sid, mc, images) => { await onSend(sheet, q, sid, mc, images); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
+              onSend={async (q, sid, mc, images, fmt) => { await onSend(sheet, q, sid, mc, images, fmt); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
           </div>
         </div>
       )}

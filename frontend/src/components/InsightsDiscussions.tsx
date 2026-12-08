@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type React from "react";
-import { AgentSession, ApiError, Thread, get, getIn, newIdempotencyKey, post } from "../api";
+import { AgentSession, AnswerFormat, ApiError, Thread, get, getIn, newIdempotencyKey, post } from "../api";
 import DiscussionPanel, { useJobStream } from "./DiscussionPanel";
 import { Resizer } from "./Layout";
 import { usePersistentState } from "../persist";
@@ -8,7 +8,7 @@ import { usePersistentState } from "../persist";
 interface DiscussionDoc { workspace_id: string; path: string; document_id: string }
 export type Started = DiscussionDoc & { thread_id: string; job_id: string };
 /** what starts a discussion about the material: its quote / question / folders (the server adds the material) */
-export type DiscussBody = { quote?: string; question?: string; dirs?: string[] };
+export type DiscussBody = { quote?: string; question?: string; dirs?: string[]; answer_format?: AnswerFormat };
 
 const PENDING = ["queued", "running", "waiting_provider_permission", "waiting_for_session"];
 
@@ -106,7 +106,7 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
           onCancel={async (j) => { await post(`/jobs/${j}/cancel`); }}
           onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }); }}
           onSelectThread={setActive}
-          onAskDocument={(question) => ask({ question })}
+          onAskDocument={(question, _images, answerFormat) => ask({ question, answer_format: answerFormat })}
           docId={doc?.document_id ?? null} onRequestReanchor={() => undefined} reanchorArmed={false}
           onCollapse={() => setOpen(false)} resizer={<Resizer side="left" onResize={resize} onFold={() => setOpen(false)} label="discussions panel"
             other={foldOther ? { ...foldOther, testId: "insights-disc-fold-other" } : undefined} />}

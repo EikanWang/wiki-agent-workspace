@@ -604,6 +604,8 @@ mark.waw-hl.review.needs_review { border-bottom: 2px dashed var(--warn); }
 .account-menu { left: auto; right: 0; min-width: 280px; }
 .account-who, .account-status { padding: 6px 8px; }
 .account-status { color: var(--green); }
+.account-answer-format { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 8px; }
+.account-answer-format .muted { flex-basis: 100%; }
 /* image documents */
 .image-view { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: flex-start; justify-content: center; padding: 16px;
   background: repeating-conic-gradient(color-mix(in srgb, var(--fg) 6%, transparent) 0% 25%, transparent 0% 50%) 50% / 20px 20px; }
@@ -2076,6 +2078,14 @@ button.ev-summary:focus-visible, .ev-step-btn:focus-visible, button.ev-map-part:
 /* HTML answers (HtmlAnswer.tsx): the MD | HTML switch of the composers, and a page of an answer in its frame */
 .answer-format { flex: none; align-self: center; }
 .sel-row .answer-format { margin-top: 6px; }
+/* the per-answer toggle (DiscussionPanel MessageView): the form an answer is shown in, a rewrite in progress */
+.answer-form { flex: none; font-size: 11px; opacity: 0.75; }
+.answer-form:hover, .answer-form:focus-within { opacity: 1; }
+.answer-form button { padding: 0 6px; }
+.answer-form button:disabled { cursor: progress; }
+.answer-rewriting { margin: 4px 0; }
+.answer-rewriting > .row { align-items: center; gap: 6px; }
+.spinner.small-spinner { width: 12px; height: 12px; border-width: 2px; }
 .html-answer { margin: 8px 0 4px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg); }
 .html-answer.writing, .html-answer.broken { padding: 6px 10px; background: var(--card); }
 .html-answer-head { display: flex; align-items: center; gap: 10px; padding: 4px 10px; background: var(--card); border-bottom: 1px solid var(--border); font-size: 12px; }
