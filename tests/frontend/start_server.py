@@ -165,7 +165,13 @@ def add_fake_review_queue(app) -> None:
     me, bob = {"__typename": "User", "login": "e2e-user"}, {"__typename": "User", "login": "bob"}
     meta["comments"] = {"nodes": [{"createdAt": "2026-11-05T00:00:00Z", "author": me}, {"createdAt": "2026-11-06T00:00:00Z", "author": bob}]}  # news since yours
     nodes.insert(3, meta)
-    nodes[nodes.index(next(n for n in nodes if n and n["number"] == 201))]["comments"] = {"nodes": [{"createdAt": "2026-11-05T00:00:00Z", "author": me}]}  # quiet
+    # quiet: carol's later comment is not addressed to you
+    nodes[nodes.index(next(n for n in nodes if n and n["number"] == 201))]["comments"] = {"nodes": [
+        {"createdAt": "2026-11-05T00:00:00Z", "author": me}, {"createdAt": "2026-11-06T00:00:00Z", "author": {"__typename": "User", "login": "carol"}}]}
+    talk = {  # the texts of those comments (read to tell whether they address you)
+        104: [("e2e-user", "Does this need a test for the XPU path?", "2026-11-05T00:00:00Z"),
+              ("bob", "@e2e-user I added one, could you take another look?", "2026-11-06T00:00:00Z")],
+        201: [("e2e-user", "Nice speed-up.", "2026-11-05T00:00:00Z"), ("carol", "Benchmarks on PVC look good too.", "2026-11-06T00:00:00Z")]}
     done = pr(106, "pytorch/pytorch", "Already approved, nothing new")  # left out of the list until "approved" is ticked
     done.update({"headRefOid": "h106", "mine": {"nodes": [{"state": "APPROVED", "submittedAt": "2026-11-05T00:00:00Z", "commit": {"oid": "h106"}}]},
                  "comments": {"nodes": [{"createdAt": "2026-11-06T00:00:00Z", "author": {"__typename": "User", "login": "pytorchmergebot"}}]}})
@@ -235,6 +241,11 @@ def add_fake_review_queue(app) -> None:
                                                     "pending": {"nodes": []}}}}
         if "query Issue" in query:
             return {"repository": {"nameWithOwner": "pytorch/pytorch", "issue": issue if int(variables["number"]) == 555 else None}}
+        if "query AddressedToYou" in query:
+            user = lambda login: {"__typename": "User", "login": login}  # noqa: E731
+            return {"repository": {f"p{n}": {"comments": {"nodes": [{"author": user(a), "body": b, "createdAt": at} for a, b, at in talk.get(n, [])]},
+                                             "reviews": {"nodes": []}, "reviewThreads": {"nodes": []}}
+                                   for n in map(int, re.findall(r"pullRequest\(number: (\d+)\)", query))}}
         if "query ReviewerCandidates" in query:
             people = [{"login": "ezyang", "name": "Edward Z. Yang"}, {"login": "albanD", "name": "Alban D"}]
             return {"repository": {"pullRequest": {"suggestedReviewers": [{"isAuthor": False, "isCommenter": False, "reviewer": people[0]}]},

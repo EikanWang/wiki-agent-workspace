@@ -261,9 +261,13 @@ stand (their order and names are yours to change, ⚙ → Priority → Categorie
 priority level first**, then your sort:
 1. **Not reviewed yet** (*top*) — you have not reviewed or commented on it;
 2. **New activity since your comments** (*high*) — since your latest review, review comment, reply or comment,
-   someone else reviewed, replied or commented, new commits were pushed, or your review was requested again (bots and
-   GitHub Actions do not count); the row says what (↻ new comments, new commits…);
-3. **Commented, nothing new** (*medium*) — ✓ commented, and nothing happened since.
+   something for you happened: new commits were pushed, your review was requested again, or someone **addressed you**
+   — replied in a review thread you wrote in, @mentioned you (not just quoting a line that mentions you), or quoted
+   your text ("> …"). Bots and GitHub Actions do not count. The row says what (↻ replies to you, mentions you, quotes
+   you, new commits, review requested again; *new comments* when GitHub could not be asked whether the new comments
+   are for you — then the PR is shown here to be safe);
+3. **Commented, nothing new** (*medium*) — ✓ commented, and nothing for you since: other people's reviews and
+   comments that do not reply to, mention or quote you keep a PR here.
 
 **Priority levels.** Every row ends with its level badge (*P0 Urgent*, *P1 High*, *P2 Normal*, *P3 Low* by default; a
 pale badge is the default level, ✎ set by hand, 🤖 decided by the agent). Hover it for why; click it to **set the
@@ -279,7 +283,7 @@ level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR'
 - **Hard rules** — *if* conditions (all must match) *then* a level: review asked by, asked by a **core maintainer**
   of the repository, asked by a **maintainer or code owner**, asked by someone at Meta (the GitHub profile's company),
   author is a maintainer, author, repository, label, title contains, size, days since opened / last updated, CI (failing,
-  passing, running, none), draft, review decision, your activity (todo / news / quiet). When several match, the
+  passing, running, none), draft, review decision, your activity (todo / news / quiet — the three sections above). When several match, the
   most urgent wins. (The older "PyTorch Meta maintainers" / priority people became such rules, ★ / un-★ became
   levels set by hand.)
 - **Defer a review** — ⏰ on a PR (on hover in the list, or **⏰ Defer review** in the PR tab's buttons, where a deferred PR says until when, with **Back now**): in 3 hours, tomorrow

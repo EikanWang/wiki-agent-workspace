@@ -2101,7 +2101,7 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   const sectionsOf = (repo: string) => page.locator(`[data-testid="review-group"][data-repo="${repo}"] [data-testid="review-section"]`)
     .evaluateAll((els) => els.map((e) => e.getAttribute("data-category")));
   await expect.poll(() => sectionsOf("pytorch/pytorch")).toEqual(["todo", "news"]);
-  await expect.poll(() => sectionsOf("intel/torch-xpu-ops")).toEqual(["quiet"]);
+  await expect.poll(() => sectionsOf("intel/torch-xpu-ops")).toEqual(["quiet"]); // carol commented after you, not to you
   await expect(page.locator('[data-repo="intel/torch-xpu-ops"] [data-category="quiet"] [data-testid="review-pr"]')).toHaveAttribute("data-number", "201");
   await expect(page.locator('[data-repo="intel/torch-xpu-ops"]').getByTestId("review-quiet")).toBeVisible();
   // the categories are indented under their repository, their PRs further still
@@ -2123,9 +2123,9 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   await expect.poll(() => sectionsOf("pytorch/pytorch")).toEqual(["todo", "news"]);
   await expect(page.getByTestId("activity-reviews-badge")).toHaveText("4");
   await expect.poll(() => sectionsOf("intel/torch-xpu-ops")).toEqual(["quiet"]);
-  // the Meta maintainer's request (new activity since your comment) says so, with its level from the hard rule
+  // the Meta maintainer's request (bob @mentioned you after your comment) says so, with its level from the hard rule
   const r104 = page.locator('[data-repo="pytorch/pytorch"] [data-category="news"] [data-testid="review-pr"][data-number="104"]');
-  await expect(r104.getByTestId("review-since-mine")).toContainText("new comments");
+  await expect(r104.getByTestId("review-since-mine")).toContainText("mentions you");
   await expect(r104.getByTestId("review-level")).toHaveAttribute("data-level", "P1");
   // every priority label sits at the right edge of its row (short titles, long titles, badges): one right edge
   await expect.poll(async () => {
