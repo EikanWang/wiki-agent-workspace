@@ -17,7 +17,7 @@ import { defClick } from "./DefinitionPeek";
 export interface GhThread {
   id: string; resolved: boolean; outdated: boolean; resolved_by: string | null; path: string; line: number | null; original_line: number | null;
   start_line: number | null; side: "LEFT" | "RIGHT"; start_side: string | null; subject: "LINE" | "FILE"; total: number; diff_hunk: string | null;
-  comments: { id: number; author: string | null; body: string; created_at: string | null; url: string | null }[];
+  comments: { id: number; author: string | null; body: string; created_at: string | null; url: string | null; avatar?: string | null; association?: string | null }[];
 }
 /** A comment written here, published with the next review. */
 export interface GhDraft {

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "backend"))
-from conftest import make_settings, make_workspace  # noqa: E402
+from conftest import fake_conversation, make_settings, make_workspace  # noqa: E402
 
 import uvicorn  # noqa: E402
 
@@ -239,8 +239,46 @@ def add_fake_review_queue(app) -> None:
                      "comments": {"totalCount": 1, "nodes": [{"databaseId": 503, "author": {"login": "alice"}, "createdAt": "2026-11-08T03:00:00Z",
                                                               "path": "c10/xpu/stub.cpp", "line": 11, "originalLine": 11, "body": "Only without a driver.",
                                                               "diffHunk": "@@ -10,3 +10,4 @@\n+  if (ok)", "outdated": False, "url": None, "replyTo": {"databaseId": 501}}]}}],
-        "comments": [{"databaseId": 801, "author": {"login": "pytorch-bot"}, "body": "<!-- drci -->\n<details><summary>CI started</summary>2 jobs</details>", "createdAt": "2026-11-07T00:00:00Z", "url": None}],
+        "comments": [{"databaseId": 801, "author": {"__typename": "Bot", "login": "pytorch-bot"}, "body": "<!-- drci -->\n<details><summary>CI started</summary>2 jobs</details>", "createdAt": "2026-11-07T00:00:00Z", "url": None}],
     }
+
+    def who(login, bot=False):
+        return {"__typename": "Bot" if bot else "User", "login": login, "avatarUrl": None}
+
+    def commit(sha, msg, at, ci="SUCCESS", login="alice"):
+        return {"__typename": "PullRequestCommit", "commit": {"oid": sha * 5 + sha[:5], "abbreviatedOid": sha[:7], "messageHeadline": msg, "committedDate": at,
+                                                             "url": None, "statusCheckRollup": {"state": ci}, "author": {"name": login, "avatarUrl": None, "user": {"login": login}}}}
+
+    def event(kind, at, actor="alice", bot=False, **kw):
+        return {"__typename": kind, "createdAt": at, "actor": who(actor, bot), **kw}
+    # the rest of a PR's timeline on GitHub's Conversation tab (as on a PyTorch PR): commits, a force push, labels, a
+    # review request, a cross-reference, a rename, an assignment; and its side column
+    timeline = {
+        "events": [commit("aaaaaaa", "Lazy-load the Level Zero stub", "2026-11-06T00:00:00Z"),
+                   commit("bbbbbbb", "Add a null check", "2026-11-06T00:10:00Z", ci="FAILURE"),
+                   event("RenamedTitleEvent", "2026-11-06T00:20:00Z", previousTitle="Fix the lazy stub", currentTitle="[xpu] Fix the lazy Level Zero stub"),
+                   event("ReviewRequestedEvent", "2026-11-06T01:00:00Z", requestedReviewer={"__typename": "User", "login": "bob"}),
+                   event("ReviewRequestedEvent", "2026-11-06T01:00:01Z", requestedReviewer={"__typename": "User", "login": "e2e-user"}),
+                   event("LabeledEvent", "2026-11-06T01:01:00Z", "pytorch-bot", True, label={"name": "module: xpu", "color": "0e8a16"}),
+                   event("LabeledEvent", "2026-11-06T01:01:01Z", "pytorch-bot", True, label={"name": "open source", "color": "ededed"}),
+                   event("UnlabeledEvent", "2026-11-06T01:01:02Z", "pytorch-bot", True, label={"name": "in progress", "color": "FF8400"}),
+                   event("AssignedEvent", "2026-11-06T02:00:00Z", "metadev", assignee={"__typename": "User", "login": "alice"}),
+                   event("HeadRefForcePushedEvent", "2026-11-07T12:00:00Z", beforeCommit={"abbreviatedOid": "bbbbbbb", "url": None},
+                         afterCommit={"abbreviatedOid": "abc1234", "url": None}, ref={"name": "fix-101"}),
+                   event("CrossReferencedEvent", "2026-11-08T05:00:00Z", "carol", willCloseTarget=False, isCrossRepository=True,
+                         source={"__typename": "PullRequest", "number": 201, "title": "Speed up GEMM tiling", "url": "https://github.com/intel/torch-xpu-ops/pull/201",
+                                 "state": "OPEN", "isDraft": False, "repository": {"nameWithOwner": "intel/torch-xpu-ops"}})],
+        "assignees": [{"login": "alice", "avatarUrl": None}], "milestone": {"title": "2.10.0", "url": "https://github.com/pytorch/pytorch/milestone/1"},
+        "closing": [{"number": 555, "title": "XPU OOM on large batch", "url": "https://github.com/pytorch/pytorch/issues/555", "state": "OPEN",
+                     "repository": {"nameWithOwner": "pytorch/pytorch"}}],
+        "participants": [{"login": u, "avatarUrl": None} for u in ("alice", "bob", "carol", "pytorch-bot", "e2e-user")]}
+    # PR #104: a long timeline (rebases and merge attempts): its middle is hidden until "Load more…"
+    long_events = []
+    for i in range(80):
+        long_events.append(commit(f"{i:07x}", f"Step {i} of the codegen fix", f"2026-11-0{1 + i // 24}T{i % 24:02d}:00:00Z", login="alice"))
+        long_events.append({"__typename": "IssueComment", "id": f"IC_l{i}", "databaseId": 3000 + i, "author": who("pytorchmergebot", True), "authorAssociation": "MEMBER",
+                            "body": f"Successfully rebased (step {i})", "createdAt": f"2026-11-0{1 + i // 24}T{i % 24:02d}:30:00Z", "url": None})
+    long_timeline = {"reviews": [], "comments": [], "pending": [], "events": long_events}
     keys = {"MarkViewed": "markFileAsViewed", "MarkUnviewed": "unmarkFileAsViewed", "Resolve": "resolveReviewThread", "Unresolve": "unresolveReviewThread",
             "AddReview": "addPullRequestReview", "AddThread": "addPullRequestReviewThread", "Submit": "submitPullRequestReview", "DeleteReview": "deletePullRequestReview",
             "MarkReady": "markPullRequestReadyForReview", "ToDraft": "convertPullRequestToDraft"}
@@ -281,10 +319,9 @@ def add_fake_review_queue(app) -> None:
         if "query CopilotThreads" in query:
             return {"repository": {f"p{n}": {"reviewThreads": {"nodes": copilot_threads if n == 107 else []}}
                                    for n in map(int, re.findall(r"pullRequest\(number: (\d+)\)", query))}}
-        if "query PrConversation" in query:
-            return {"repository": {"pullRequest": {"reviews": {"totalCount": len(state["reviews"]), "nodes": state["reviews"]},
-                                                    "comments": {"totalCount": len(state["comments"]), "nodes": state["comments"]},
-                                                    "pending": {"nodes": []}}}}
+        if "query PrConversation" in query or "query PrTimeline" in query:
+            conv = long_timeline if int(variables["number"]) == 104 else {"reviews": state["reviews"], "comments": state["comments"], "pending": [], **timeline}
+            return fake_conversation(conv, query, variables)
         if "query Issue" in query:
             return {"repository": {"nameWithOwner": "pytorch/pytorch", "issue": issue if int(variables["number"]) == 555 else None}}
         if "query AddressedToYou" in query:
@@ -339,12 +376,14 @@ def add_fake_review_queue(app) -> None:
             return {"repository": {"nameWithOwner": src["repository"]["nameWithOwner"], "isPrivate": False, "pullRequest": {
                 **src, "id": f"PR_e2e{n}", "body": "This PR **fixes** the lazy stub.\n\n- adds a check\n\nFollows #103 (see `#999` in code), fixes #555. cc @bob, not mail@example.com"
                 + (" prio-hint:P0" if n == 201 else ""),  # (the fake agent's priority decision for #201)
-               "state": "OPEN", "mergeable": "MERGEABLE",
+               "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "allCommits": {"totalCount": 2},
+                "authorAssociation": "CONTRIBUTOR", "author": {"__typename": "User", "login": "alice", "avatarUrl": None},
                 "baseRefName": "main", "headRefName": f"fix-{n}",
                 "latestReviews": {"nodes": [{"author": {"login": "bob"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-08T00:00:00Z", "url": "u"}]},
                 "commits": {"nodes": [{"commit": {"oid": state["heads"].get(n, "abc"), "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
                     {"__typename": "CheckRun", "name": "xpu-test", "conclusion": "FAILURE", "status": "COMPLETED", "detailsUrl": None},
-                    {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED", "detailsUrl": None}]}}}}]}}}}
+                    {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED", "detailsUrl": None},
+                    {"__typename": "CheckRun", "name": "docs-build", "conclusion": "SKIPPED", "status": "COMPLETED", "detailsUrl": None}]}}}}]}}}}
         if "repo:" in variables.get("q", ""):
             return {"search": {"issueCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": watched if "repo:pytorch/ao" in variables["q"] else []}}
         return {"rateLimit": {"remaining": 4999}, "search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes},

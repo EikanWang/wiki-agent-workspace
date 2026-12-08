@@ -62,6 +62,16 @@ async def test_first_load_from_the_cache_then_the_same_fetch_in_the_background(r
     assert "repo" not in json.dumps(ev) and "pytorch" not in json.dumps(ev)
     # the tab's normal reload: in memory now (fetched in this process)
     assert (await api.get(BASE)).json()["cache"]["source"] == "memory"
+    # a copy saved by an older version of the app (another shape of the data) is not shown: GitHub answers
+    meta = gc._pr_dir(h.ctx, "pytorch/pytorch#7") / "meta.json"
+    m = json.loads(meta.read_text())
+    assert m["versions"] == gc.VERSIONS
+    meta.write_text(json.dumps({**m, "versions": {}}))
+    github_hub._pr_cache.clear()
+    assert not gc.has(h.ctx, "pytorch/pytorch#7", "comments")
+    assert (await api.get(BASE, params={"cached": "true"})).json()["cache"]["source"] == "github"
+    assert (await api.get(f"{BASE}/comments", params={"cached": "true"})).json()["cache"]["source"] == "github"
+    assert gc.has(h.ctx, "pytorch/pytorch#7", "comments")  # saved again in the current shape
 
 
 async def test_a_change_on_github_reaches_the_tab_and_the_agent_copy_stays_consistent(running_app, workspace):

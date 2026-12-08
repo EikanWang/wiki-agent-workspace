@@ -2637,7 +2637,7 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   await expect(conv.getByTestId("pr-conv-item").last()).toContainText("requested changes");
   await expect(conv.getByTestId("pr-conv-item").last()).toContainText("Please add a test.");
   // the review's line comment is shown in it, with its code (as on GitHub); bots' HTML is rendered, not shown raw
-  await expect(conv.getByTestId("pr-conv-line")).toContainText("c10/xpu/stub.cpp:11");
+  await expect(conv.getByTestId("pr-conv-line").getByTestId("pr-conv-path")).toHaveText("c10/xpu/stub.cpp");
   await expect(conv.getByTestId("pr-conv-line")).toContainText("Is ok ever false?");
   // a reply is shown in the thread of the comment it answers (its reply-only review is not listed separately)
   await expect(conv.getByTestId("pr-conv-line").getByTestId("pr-conv-reply")).toContainText("alice");
@@ -2722,7 +2722,7 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   expect(resolvedResponse.request().postDataJSON()).toEqual({ resolved: true });
   await expect(overviewResolution).toHaveAttribute("data-resolved", "1");
   await expect(overviewResolution).toContainText("Resolved by e2e-user");
-  await expect(lineComment.getByTestId("pr-conv-resolve")).toHaveText("Unresolve");
+  await expect(lineComment.getByTestId("pr-conv-resolve")).toHaveText("Unresolve conversation");
   await lineComment.getByTestId("pr-conv-resolve").scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath("overview-resolve-desktop.png") });
   const desktopViewport = page.viewportSize()!;
@@ -2735,6 +2735,9 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   const resolvedThread = page.locator('[data-testid="pr-file"][data-file="c10/xpu/stub.cpp"]').getByTestId("gh-thread");
   await expect(resolvedThread).toHaveAttribute("data-resolved", "1");
   await page.getByTestId("pr-tab-overview").click();
+  // a resolved thread starts folded, as on GitHub: "Show resolved" opens it
+  await expect(page.getByTestId("pr-conv-line").first().getByTestId("pr-conv-resolve")).toHaveCount(0);
+  await page.getByTestId("pr-conv-line").first().getByTestId("pr-conv-toggle").click();
   const unresolveResponse = page.waitForResponse((response) => /\/threads\/[^/]+\/resolve$/.test(response.url()) && response.request().method() === "POST");
   await page.getByTestId("pr-conv-line").first().getByTestId("pr-conv-resolve").click();
   const unresolvedResponse = await unresolveResponse;
@@ -2864,6 +2867,111 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   // close the PR tab
   await page.locator('[data-testid="doc-tab"][data-ws="github"]').getByTestId("doc-tab-close").click();
   await expect(page.locator('[data-testid="doc-tab"][data-ws="github"]')).toHaveCount(0);
+  await signOut(page);
+});
+
+test("GitHub PR tab: the Overview reads like GitHub's Conversation tab — timeline events, merge box, side column, Write / Preview, Load more", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-reviews").click();
+  await page.locator('[data-testid="review-pr"][data-number="101"] .review-pr-title').click();
+  // the header: state, who wants to merge how many commits from which branch into which
+  await expect(page.getByTestId("pr-state")).toHaveText("Open");
+  await expect(page.getByTestId("pr-meta")).toContainText("alice wants to merge 2 commits into main from fix-101");
+  // the description is the first comment box; then everything in time order, events as one-line items
+  const conv = page.getByTestId("pr-conversation");
+  await expect(conv.getByTestId("pr-desc-box")).toContainText("alice commented");
+  await expect(conv.getByTestId("pr-desc-box")).toContainText("Contributor");
+  const order = async () => conv.locator(':scope > [data-testid]').evaluateAll((els) => els.map((e) => `${e.getAttribute("data-testid")}:${e.getAttribute("data-kind") ?? ""}`));
+  await expect.poll(async () => (await order()).slice(0, 10)).toEqual(["pr-desc-box:", "pr-conv-event:commits", "pr-conv-event:renamed", "pr-conv-event:review_requested", "pr-conv-event:labels",
+    "pr-conv-event:assigned", "pr-conv-item:comment", "pr-conv-event:force_pushed", "pr-conv-item:review", "pr-conv-event:cross_referenced"]); // (then comments other tests posted)
+  const ev = (kind: string) => conv.locator(`[data-testid="pr-conv-event"][data-kind="${kind}"]`);
+  await expect(ev("commits")).toContainText("alice added 2 commits");
+  await expect(ev("commits").getByTestId("pr-conv-commit")).toHaveText([/Lazy-load the Level Zero stub/, /Add a null check/]);
+  await expect(ev("commits").getByTestId("pr-conv-commit-ci").first()).toHaveAttribute("data-state", "success");
+  await expect(ev("commits").getByTestId("pr-conv-commit").last().getByTestId("pr-conv-commit-ci")).toHaveAttribute("data-state", "failure");
+  await expect(ev("renamed")).toContainText("changed the title Fix the lazy stub [xpu] Fix the lazy Level Zero stub");
+  await expect(ev("review_requested")).toContainText("alice requested a review from bob and e2e-user");
+  await expect(ev("labels")).toContainText("pytorch-botbot added module: xpuopen source and removed in progress labels");
+  await expect(ev("assigned")).toContainText("metadev assigned alice");
+  await expect(ev("force_pushed")).toContainText("alice force-pushed the fix-101 branch from bbbbbbb to abc1234");
+  await expect(ev("cross_referenced")).toContainText("carol mentioned this pull request");
+  await expect(ev("cross_referenced").locator('a[data-pr="intel/torch-xpu-ops/201"]')).toContainText("Speed up GEMM tiling");
+  // a comment from a bot, a review with its line comment: the code it is about, the reply in its thread
+  await expect(conv.locator('[data-testid="pr-conv-item"][data-kind="comment"]').first()).toContainText("pytorch-botbot commented");
+  const reviewItem = conv.locator('[data-testid="pr-conv-item"][data-kind="review"]');
+  await expect(reviewItem).toContainText("bob requested changes");
+  if ((await reviewItem.getByTestId("pr-conv-line").getAttribute("data-resolved")) === "1") await reviewItem.getByTestId("pr-conv-toggle").click(); // (resolved by an earlier test: folded)
+  await expect(reviewItem.getByTestId("pr-conv-hunk")).toContainText("if (ok)");
+  await expect(reviewItem.getByTestId("pr-conv-first")).toContainText("Is ok ever false?");
+  await expect(reviewItem.getByTestId("pr-conv-reply").filter({ hasText: "Only without a driver." })).toHaveCount(1); // (an earlier test replied too)
+  // the merge box: reviews, checks (failing first, a skipped one), conflicts
+  const merge = page.getByTestId("pr-merge-box");
+  await expect(merge.getByTestId("pr-merge-reviews")).toContainText("Review required");
+  await expect(merge.getByTestId("pr-merge-checks")).toContainText("Some checks were not successful");
+  await expect(merge.getByTestId("pr-merge-checks")).toContainText("1 failing, 1 skipped, and 1 successful checks");
+  await expect(merge.getByTestId("pr-checks").locator("li")).toHaveCount(3);
+  await expect(merge.getByTestId("pr-checks").locator("li").first()).toHaveAttribute("data-state", "failure");
+  await expect(merge.getByTestId("pr-checks").locator("li").first().getByTestId("pr-ci-ask-one")).toBeVisible();
+  await expect(merge.getByTestId("pr-ci-open")).toBeVisible();
+  await expect(merge.getByTestId("pr-merge-state")).toContainText("This branch has no conflicts with the base branch");
+  await expect(merge.getByTestId("pr-merge-state")).toContainText("Merging is blocked");
+  await merge.getByTestId("pr-checks-toggle").click();
+  await expect(merge.getByTestId("pr-checks")).toHaveCount(0);
+  await merge.getByTestId("pr-checks-toggle").click();
+  // the side column, in GitHub's order (the app's Contributors after it)
+  const side = page.locator(".ghc-side > section");
+  await expect.poll(() => side.evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")))).toEqual(
+    ["pr-reviewers", "pr-assignees", "pr-labels", "pr-milestone", "pr-development", "pr-participants", "pr-contributors"]);
+  await expect(page.locator('[data-testid="pr-review-item"][data-state="CHANGES_REQUESTED"]')).toContainText("bob");
+  await expect(page.getByTestId("pr-requested")).toContainText("e2e-user");
+  await expect(page.getByTestId("pr-assignees")).toContainText("alice");
+  await expect(page.getByTestId("pr-labels").locator(".ghc-chip")).toHaveText("module: xpu");
+  await expect(page.getByTestId("pr-milestone")).toContainText("2.10.0");
+  await expect(page.getByTestId("pr-development")).toContainText("XPU OOM on large batch");
+  await expect(page.getByTestId("pr-participants")).toContainText("5 participants");
+  await expect(page.getByTestId("pr-participants").getByTestId("gh-avatar")).toHaveCount(5);
+  // the comment box: Write / Preview (rendered like the comments), the text stays
+  await page.getByTestId("pr-conv-text").fill("Looks **good**, see #555");
+  await page.getByTestId("pr-conv-preview-tab").click();
+  await expect(page.getByTestId("pr-conv-preview").locator("strong")).toHaveText("good");
+  await expect(page.getByTestId("pr-conv-preview").locator('a[data-pr="pytorch/pytorch/555"]')).toBeVisible();
+  await page.getByTestId("pr-conv-write").click();
+  await expect(page.getByTestId("pr-conv-text")).toHaveValue("Looks **good**, see #555");
+  await page.getByTestId("pr-conv-text").fill("");
+  // a line comment's file opens in Files
+  await reviewItem.getByTestId("pr-conv-path").click();
+  await expect(page.getByTestId("pr-tab-files")).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("pr-tab-overview").click();
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 1440, height: 2400 }); // the whole Overview at once
+  await page.getByTestId("pr-overview").evaluate((el) => { el.scrollTop = 0; });
+  await page.screenshot({ path: test.info().outputPath("overview-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.screenshot({ path: test.info().outputPath("overview-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: test.info().outputPath("overview-mobile.png") });
+  await page.setViewportSize(viewport);
+  // a long timeline: its first and last items, "Load more…" for the middle (60 at a time)
+  await page.locator('[data-testid="review-pr"][data-number="104"] .review-pr-title').click();
+  await expect(page.getByTestId("pr-title")).toContainText("[inductor] XPU codegen fix");
+  const more = page.getByTestId("pr-timeline-more");
+  await expect(more).toContainText("70 hidden items");
+  await expect(conv.getByTestId("pr-conv-item")).toHaveCount(45);
+  await expect(conv).not.toContainText("Successfully rebased (step 40)");
+  await more.getByTestId("pr-timeline-load").click();
+  await expect(more).toContainText("10 hidden items");
+  await expect(conv).toContainText("Successfully rebased (step 40)");
+  await more.getByTestId("pr-timeline-load").click();
+  await expect(more).toHaveCount(0);
+  await expect(conv.getByTestId("pr-conv-item")).toHaveCount(80);
+  const steps = await conv.getByTestId("pr-conv-item").evaluateAll((els) => els.map((e) => Number(/step (\d+)/.exec(e.textContent ?? "")?.[1])));
+  expect(steps).toEqual([...Array(80).keys()]); // each once, in order
+  for (let i = 0; i < 2; i++) await page.locator('[data-testid="doc-tab"][data-ws="github"]').first().getByTestId("doc-tab-close").click();
   await signOut(page);
 });
 

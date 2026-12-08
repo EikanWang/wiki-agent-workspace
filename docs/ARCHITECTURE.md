@@ -146,6 +146,17 @@ backend/app/
                    .waw-github/<owner>/<repo>/<n>.md of the repo's wiki (github_repo_wikis)
                    · review comments: GET pulls/{n}/comments, drafts in github_pr_drafts, one POST pulls/{n}/reviews
                    (with commit_id of the diff shown) on Finish review, replies via comments/{id}/replies
+                   · the Overview (GitHub's Conversation tab): GET .../comments runs PrThreads (all review threads)
+                   and PrConversation — one query: timelineItems(first: 30) + timelineItems(last: 60) of the shown
+                   item types (comments, reviews with their line comments, commits, pushes, labels, requests,
+                   references, …; not Mentioned / Subscribed), assignees, milestone, closingIssuesReferences,
+                   participants, your pending review (cost 1 point also on big PyTorch PRs). timeline_item /
+                   group_timeline normalise it (consecutive commits = "added N commits"; one person's label /
+                   request / assignment changes within 10 min = one line); a {kind: "more"} item carries the
+                   cursors of the hidden middle, read 60 at a time by GET .../timeline?after=&before= (Load
+                   more…). `conversation` (reviews and comments only) is kept for older readers
+                   (discussion_markdown, participants). PR details add avatars, mergeStateStatus, the commit count
+                   and the checks' counts by state (merge box)
                    · preferences (kv github_hub_prefs: hidden / watched repos, priority requesters, deferred and
                    hidden PRs, codeowned …), the requester of each review request (timeline
                    REVIEW_REQUESTED_EVENT; Meta by profile company)
@@ -181,8 +192,9 @@ backend/app/
                    pr / comments / people per PR, issue per issue (atomic JSON, 0700/0600) and files by commit. Only
                    a tab's first load (cached=true) reads it; the same fetch runs right after in the background and
                    a `github_cache` event (opaque token) tells the tab when it changed; never loaded into _pr_cache
-                   (actions use in-process data); actions mark it stale; prefetch from the review list (≥1000 calls
-                   left), off in tests unless gh_cache_prefetch
+                   (actions use in-process data); actions mark it stale; each part is saved with the version of its
+                   shape (VERSIONS, meta.json "versions"): a copy of another version is not used (fetched again);
+                   prefetch from the review list (≥1000 calls left), off in tests unless gh_cache_prefetch
   gh_monitors.py   Reviews → Monitors: saved GitHub search rules per repository (kv github_monitors), new / updated
                    since last seen; independent of the review queue; /github/monitors…
   codeowned.py     open PRs touching files you own in CODEOWNERS (last matching rule wins; teams not expanded), for
@@ -435,8 +447,10 @@ frontend/src/
                    (useAnswerForms: a rewrite streamed while it runs), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
                    AgentDefaultsDialog, ChatsPage, ChatView
     diff / git     DiffReview (unified/split, ranges, inline threads, review tray), DiffView, CommitPanel
-    PR Review      ReviewsPanel, PrView, PrDiff, DefinitionPeek, AgentFindings, DeferMenu, MonitorsPanel,
-                   ReviewPriority, ReviewLearning, ReviewSkills, CommentStyles, LocalRepo, GhUser, GithubRate
+    PR Review      ReviewsPanel, PrView, PrConversation (the Overview as GitHub's Conversation tab: timeline,
+                   merge box, comment box, side column; Octicons), PrDiff, DefinitionPeek, AgentFindings, DeferMenu,
+                   MonitorsPanel, ReviewPriority, ReviewLearning, ReviewSkills, CommentStyles, LocalRepo, GhUser
+                   (+ GhAvatar), GithubRate
     PR Development DevPanel, MyPrs, DevSetupDialog, DevView, DevTabs, DevAgentPanel, DevChanges, DevTerminal,
                    DevPrState, DevBench; webide/ (the web editor: WebIde workbench — explorer, search, problems,
                    tabs, quick open, status bar — around a trimmed Monaco build (monaco.ts), languages.ts, lsp.ts:
