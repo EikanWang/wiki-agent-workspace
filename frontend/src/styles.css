@@ -1895,7 +1895,6 @@ body.uml-dragging, body.uml-dragging .uml-box { cursor: grabbing; user-select: n
 /* the side list's bar sits after the list, right of its scrollbar (like the Explorer / editor bar of PR Development),
    not over the scrollbar's edge */
 .sidebar > .resizer.right { position: relative; right: auto; top: auto; bottom: auto; flex: none; width: 6px; background: var(--border); opacity: 1; }
-.sidebar > .resizer.right::before { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; }
 .sidebar > .resizer.right:hover, body.resizing .sidebar > .resizer.right { background: var(--primary); opacity: 1; }
 .activity-badge.unread { background: var(--red); color: #fff; }
 .unread-badge { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; flex: none; }
