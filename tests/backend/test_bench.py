@@ -177,7 +177,9 @@ async def test_runs_definitions_locks_compare_ab(running_app, rsettings, tmp_pat
     second = await wait_bench(api, (await api.post(f"/api/v1/dev/workspaces/{dev}/bench/run", json={"name": "b1"})).json()["id"])
     assert second["status"] == "passed" and second["dirty"]
     cmp = (await api.get("/api/v1/bench/compare", params={"b": second["id"]})).json()
-    assert cmp["a"]["id"] == first["id"] and cmp["regressions"] == 1
+    assert cmp["a"]["id"] == first["id"]
+    wall = next((m for m in cmp["metrics"] if m["name"] == "wall_s"), None)
+    assert cmp["regressions"] == 1 + (wall is not None and wall["verdict"] == "regression")  # (wall time: noisy on a busy host)
     v = next(m for m in cmp["metrics"] if m["name"] == "v")
     assert v["verdict"] == "regression" and round(v["change_pct"]) == 100
     assert next(m for m in cmp["metrics"] if m["name"] == "j")["verdict"] == "same"
