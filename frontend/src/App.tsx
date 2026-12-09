@@ -730,7 +730,7 @@ export default function App() {
 
   // Recent agent sessions: every conversation of the window; opening one shows it where it lives (the list stays in the sidebar)
   const [convFilters] = useConvFilters();
-  const conversations = useConversations(!!authed && (sidebarView === "sessions" || view === "sessions"), convFilters.reviews);
+  const conversations = useConversations(!!authed && (sidebarView === "sessions" || view === "sessions"), convFilters.reviews, convFilters.hidden);
   const [convOpen, setConvOpen] = useState<string | null>(null);
   const [convJump, setConvJump] = useState(0); // remounts the chat panes so that they show the chosen chat
   const [devFocus, setDevFocus] = useState<{ id: string; at: number } | null>(null);

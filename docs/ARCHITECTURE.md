@@ -131,7 +131,8 @@ backend/app/
                    on stdin listing changed Codex / Claude transcripts (one ssh call per machine and refresh)
   dashboard.py     status / health of app sessions (jobs) of chosen folders — /agent-dashboard
   conversations.py every recent agent conversation of the window (discussions, chats, side questions of all parts;
-                   no subagents, PR auto-reviews only on request) with its context; user names / pins — /conversations
+                   no subagents, PR auto-reviews only on request) with its context; rename / pin / archive (kv marks) and
+                   delete — /conversations
 
   gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
                    GitHub's headers, shared with other processes of the same login (locked JSON file), priorities

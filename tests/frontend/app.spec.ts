@@ -7559,13 +7559,36 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await expect(card(side)).toHaveCount(0);
     await page.getByTestId("conv-sides").check();
     await page.getByTestId("conv-search").fill("");
-    // name a session (what it is for) and pin it: first in the list
+    // ⚙ parts shown: leave out a part of the app (asked from the server without it; stays after a reload)
+    await pg.getByTestId("conv-parts").click();
+    const asked = page.waitForRequest((r) => r.url().includes("/api/v1/conversations?") && r.url().includes("exclude=local"));
+    await page.getByTestId("conv-part-local").uncheck();
+    await asked;
+    await expect(card(local)).toHaveCount(0);
+    await expect(page.getByTestId("conv-area-local")).toHaveCount(0);
+    await expect(card(main)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("conv-parts-menu")).toHaveCount(0);
+    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ 7 of 8 parts");
+    await page.reload();
+    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ 7 of 8 parts");
+    await expect(page.getByTestId("conversations-panel").getByTestId("conv-parts")).toHaveText("⚙ 7/8");
+    await expect(card(main)).toBeVisible();
+    await expect(card(local)).toHaveCount(0);
+    await expect(page.getByTestId("conversations-panel").locator(`[data-thread="${local}"]`)).toHaveCount(0);
+    await pg.getByTestId("conv-parts").click();
+    await page.getByTestId("conv-parts-all").click();
+    await expect(card(local)).toBeVisible();
+    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ Parts shown");
+    await page.keyboard.press("Escape");
+    // rename a session (a chat's conversation: the chat itself is renamed) and pin it: first in the list
     await card(local).hover();
     await card(local).getByTestId("conv-label").click();
     await page.getByTestId("conv-label-input").fill("Check the build scripts");
     await page.getByTestId("conv-label-input").press("Enter");
     await expect(card(local).getByTestId("conv-topic")).toHaveText("Check the build scripts");
-    await expect(card(local)).toContainText("Build scripts here — What builds here?");
+    await expect(card(local).locator(".conv-sub")).toHaveText("What builds here?");
+    await expect(card(local).getByTestId("conv-label")).toHaveAttribute("title", "Rename (renames the chat)");
     await card(local).hover();
     await card(local).getByTestId("conv-pin").click();
     await expect(pg.getByTestId("conv-item").first()).toHaveAttribute("data-thread", local);
@@ -7591,6 +7614,27 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await expect(page.getByTestId("chats-page").getByTestId("chat-title")).toHaveText("CRI cache with the wiki");
     await page.getByTestId("conv-show-all").click();
     await page.getByTestId("conv-search").fill("");
+    // archive: out of the list (still there under "archived"), unarchive brings it back
+    await card(side).hover();
+    await card(side).getByTestId("conv-archive").click();
+    await expect(card(side)).toHaveCount(0);
+    await page.getByTestId("conv-archived").check();
+    await expect(pg.getByTestId("conv-item")).toHaveCount(1);
+    await expect(card(side).getByTestId("conv-pin")).toHaveCount(0);
+    await card(side).hover();
+    await card(side).getByTestId("conv-archive").click();
+    await expect(pg.getByText("No archived sessions.")).toBeVisible();
+    await page.getByTestId("conv-archived").uncheck();
+    await expect(card(side)).toBeVisible();
+    // delete (after a confirmation): gone for good, and the empty chat leaves Local files' chats
+    await card(local).hover();
+    await card(local).getByTestId("conv-delete").click();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("Check the build scripts");
+    await page.getByTestId("confirm-ok").click();
+    await expect(card(local)).toHaveCount(0);
+    await expect(page.getByTestId("conversations-panel").locator(`[data-thread="${local}"]`)).toHaveCount(0);
+    expect((await (await page.request.get("/api/v1/conversations?archived=true")).json()).items).toEqual([]);
+    await expect(card(main)).toBeVisible();
     expect(errs).toEqual([]);
   } finally {
     await call("PATCH", `/conversations/${local}`, { label: "", pinned: false });

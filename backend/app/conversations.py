@@ -7,8 +7,12 @@ and never show. Agent reviews of pull requests the user did not follow up on are
 
 Each item says what it is about at a glance: its part of the app and its context (the wiki folder and page, the local
 folder / file and the machine, the pull request, the development workspace, the repository), its topic (the chat's
-title, else the first question) and the user's own label for it (kv `conversation_labels`: {thread id: {label,
-pinned}}; pinned ones are listed first).
+title, else the first question) and the user's own marks (kv `conversation_labels`: {thread id: {label, pinned,
+archived}}): pinned ones are listed first, archived ones only on request (`archived`).
+
+A conversation can be renamed (a chat's own title when it is the chat's conversation, else a name kept in the
+marks), archived (left out of the list, nothing else changes) or deleted (the discussion, its messages and its side
+questions; a chat left without a conversation is archived from Chats).
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from .db import iso
 from .deps import AppContext, require_auth, require_auth_mutating
-from .errors import not_found
+from .errors import ApiError, bad_request, not_found
 from .kv import kv_get, kv_put
 
 router = APIRouter()
@@ -177,7 +181,8 @@ def _review_threads(ctx: AppContext) -> set[str]:
     return out
 
 
-def recent(ctx: AppContext, *, owner: bool, limit: int = 200, reviews: bool = False) -> list[dict[str, Any]]:
+def recent(ctx: AppContext, *, owner: bool, limit: int = 200, reviews: bool = False,
+           exclude: frozenset[str] = frozenset(), archived: bool = False) -> list[dict[str, Any]]:
     from sqlalchemy import func
 
     from .models import AgentSession, DevWorkspace, Document, Job, Message, Thread
@@ -203,7 +208,9 @@ def recent(ctx: AppContext, *, owner: bool, limit: int = 200, reviews: bool = Fa
             if t.document_id not in about_of:
                 about_of[t.document_id] = _about(ctx, docs[t.document_id].workspace_id, wss, docs[t.document_id], owner, disc, devs)
             about = about_of[t.document_id]
-            if about is None:
+            if about is None or about.get("area") in exclude:
+                continue
+            if bool(marks.get(t.id, {}).get("archived")) != archived:
                 continue
             if t.id in review_ids and stats[t.id][1] <= 2:  # an agent review nobody followed up on
                 continue
@@ -265,42 +272,141 @@ def recent(ctx: AppContext, *, owner: bool, limit: int = 200, reviews: bool = Fa
                           if sess is not None else None),
                 "label": mark.get("label") or None,
                 "pinned": bool(mark.get("pinned")),
+                "archived": bool(mark.get("archived")),
             })
     return out
 
 
 @router.get("/conversations")
 def list_conversations(request: Request, limit: int = Query(200, ge=1, le=1000), reviews: bool = Query(False),
+                       exclude: str = Query("", description="comma-separated areas to leave out (e.g. pr,dev)"),
+                       archived: bool = Query(False, description="the archived conversations instead"),
                        ctx: AppContext = Depends(require_auth)):
     """The window's agent conversations (discussions, chats and their side questions), newest activity first."""
     from .deps import is_hub_owner
 
-    return {"items": recent(ctx, owner=is_hub_owner(ctx, request), limit=limit, reviews=reviews)}
+    skip = frozenset(a.strip() for a in exclude.split(",") if a.strip())
+    return {"items": recent(ctx, owner=is_hub_owner(ctx, request), limit=limit, reviews=reviews, exclude=skip, archived=archived)}
 
 
 class LabelIn(BaseModel):
     label: str | None = Field(None, max_length=120)
     pinned: bool | None = None
+    archived: bool | None = None
+    # rename: the chat's own title when this is the chat's conversation, else the label
+    name: str | None = Field(None, max_length=200)
+
+
+def _visible(ctx: AppContext, request: Request, thread_id: str) -> tuple[Any, Any, dict[str, Any]]:
+    """The thread, its document and what it is about, if the user may see it in the list (else 404)."""
+    from .deps import is_hub_owner
+    from .models import DevWorkspace, Document, Thread
+
+    wss = _workspaces(ctx)
+    with ctx.db.read() as s:
+        t = s.get(Thread, thread_id)
+        doc = s.get(Document, t.document_id) if t is not None else None
+        devs = {r.document_id: r for r in s.query(DevWorkspace).filter(DevWorkspace.document_id == doc.id).all()} if doc else {}
+        if doc is not None:
+            s.expunge(doc)
+            s.expunge(t)
+    about = _about(ctx, doc.workspace_id, wss, doc, is_hub_owner(ctx, request), _disc_docs(ctx), devs) \
+        if doc is not None and doc.workspace_id in wss else None
+    if about is None:
+        raise not_found("conversation not found", "THREAD_NOT_FOUND")
+    return t, doc, {**about, "snapshots": wss[doc.workspace_id]["snapshots"]}
+
+
+def _is_side(t: Any) -> tuple[bool, str | None]:
+    try:
+        tg = json.loads(t.target_json) if t.target_json else {}
+    except ValueError:
+        tg = {}
+    return (True, tg.get("of")) if isinstance(tg, dict) and tg.get("kind") == "side" else (False, None)
+
+
+def _chat_own(ctx: AppContext, t: Any, doc: Any) -> bool:
+    """Whether `t` is its chat's conversation (the one non-side thread of a chat document): its name is the chat's title."""
+    from .chats import is_chat_path
+    from .models import Thread
+
+    if not is_chat_path(doc.path) or _is_side(t)[0]:
+        return False
+    with ctx.db.read() as s:
+        others = [x for x in s.query(Thread).filter(Thread.document_id == doc.id, Thread.id != t.id).all() if not _is_side(x)[0]]
+    return not others
 
 
 @router.patch("/conversations/{thread_id}")
-def label_conversation(thread_id: str, body: LabelIn, ctx: AppContext = Depends(require_auth_mutating)):
-    """Name a conversation (what it is for, shown first in the list) and/or pin it to the top."""
-    from .models import Thread
+def label_conversation(thread_id: str, body: LabelIn, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    """Rename a conversation, name it (shown first in the list), pin it to the top and / or archive it (out of the list)."""
+    from .chats import chat_snapshot_path
 
-    with ctx.db.read() as s:
-        if s.get(Thread, thread_id) is None:
-            raise not_found("conversation not found", "THREAD_NOT_FOUND")
+    t, doc, about = _visible(ctx, request, thread_id)
     marks = labels(ctx)
     mark = dict(marks.get(thread_id, {}))
+    title = None
+    if body.name is not None:
+        name = " ".join(body.name.split())
+        if _chat_own(ctx, t, doc):
+            if not name:
+                raise bad_request("a chat needs a title", "INVALID_TITLE")
+            p = chat_snapshot_path(about["snapshots"], doc.workspace_id, doc.path)
+            if p is None or not p.is_file():
+                raise not_found("chat not found", "FILE_NOT_FOUND")
+            rest = p.read_text(encoding="utf-8").split("\n", 1)
+            p.write_text(f"# {name}\n" + (rest[1] if len(rest) > 1 else ""), encoding="utf-8")
+            title = name
+            mark["label"] = ""
+        else:
+            mark["label"] = name[:120]
     if body.label is not None:
         mark["label"] = body.label.strip()
     if body.pinned is not None:
         mark["pinned"] = body.pinned
+    if body.archived is not None:
+        mark["archived"] = body.archived
+        if body.archived:
+            mark["pinned"] = False
     mark = {k: v for k, v in mark.items() if v}
     if mark:
         marks[thread_id] = mark
     else:
         marks.pop(thread_id, None)
     kv_put(ctx, LABELS_KEY, marks)
-    return {"thread_id": thread_id, "label": mark.get("label") or None, "pinned": bool(mark.get("pinned"))}
+    return {"thread_id": thread_id, "label": mark.get("label") or None, "pinned": bool(mark.get("pinned")),
+            "archived": bool(mark.get("archived")), "chat_title": title}
+
+
+@router.delete("/conversations/{thread_id}")
+def delete_conversation(thread_id: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    """Delete a conversation for good: the discussion, its messages and its side questions. The agent's own session
+    (CLI history) and the work it did are not touched; a chat left without a conversation leaves Chats (archived)."""
+    from .chats import is_chat_path
+    from .models import AnchorHistory, Document, Job, Message, MessageRendering, ReviewComment, Thread
+
+    t, doc, _ = _visible(ctx, request, thread_id)
+    with ctx.db.write() as s:
+        threads = s.query(Thread).filter(Thread.document_id == doc.id).all()
+        sides = [x.id for x in threads if _is_side(x) == (True, thread_id)]
+        ids = [thread_id, *sides]
+        if s.query(Job).filter(Job.thread_id.in_(ids), Job.status.in_(ACTIVE)).count():
+            raise ApiError(409, "CONVERSATION_BUSY", "The agent is still working in this conversation: stop it first")
+        msg_ids = [m for (m,) in s.query(Message.id).filter(Message.thread_id.in_(ids)).all()]
+        if msg_ids:
+            s.query(MessageRendering).filter(MessageRendering.message_id.in_(msg_ids)).delete(synchronize_session=False)
+        s.query(Message).filter(Message.thread_id.in_(ids)).delete(synchronize_session=False)
+        s.query(AnchorHistory).filter(AnchorHistory.thread_id.in_(ids)).delete(synchronize_session=False)
+        s.query(Job).filter(Job.thread_id.in_(ids)).update({Job.thread_id: None}, synchronize_session=False)
+        s.query(ReviewComment).filter(ReviewComment.thread_id.in_(ids)).update({ReviewComment.thread_id: None}, synchronize_session=False)
+        s.query(Thread).filter(Thread.id.in_(ids)).delete(synchronize_session=False)
+        left = len(threads) - len(ids)
+        chat_archived = is_chat_path(doc.path) and left == 0
+        if chat_archived:
+            d = s.get(Document, doc.id)
+            if d is not None:
+                d.hidden = True
+    marks = labels(ctx)
+    if any(marks.pop(x, None) is not None for x in ids):
+        kv_put(ctx, LABELS_KEY, marks)
+    return {"deleted": ids, "chat_archived": chat_archived}

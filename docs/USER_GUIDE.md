@@ -1055,7 +1055,23 @@ Each card says at a glance what the session is for and where it is:
 
 Click a card (or ↑ ↓ Enter) to switch to it: it opens where it lives, and the list stays in the sidebar for the next
 switch. Filter by words, by part of the app (chips with counts), side questions on/off, or *working / needs you* only.
-**✎** names a session (e.g. "CRI cache with xe-has-kb"), shown first; **📌** pins it to the top.
+Hover a card for its actions:
+
+- **✎ Rename** — e.g. "CRI cache with xe-has-kb", shown first. For a chat's own conversation (Chats, Local files,
+  Machines, Repo Insights / AI Radar chats) this renames the chat itself, so the new name shows there too; any other
+  session (a page discussion, a side question, a PR or development task) keeps the name in this list only.
+- **📌 Pin** — to the top, under *Pinned*.
+- **🗄 Archive** — takes the session out of this list (and unpins it); nothing else changes, it is still where it
+  lives. Tick **archived** in the toolbar to see the archived sessions; **↩** puts one back.
+- **🗑 Delete** — after a confirmation, deletes the discussion and all its messages for good, together with its side
+  questions. A chat left without a conversation is archived from its list. Files the agent changed, commits and
+  the agent CLI's own session history are not touched. A session the agent is working in cannot be deleted: stop
+  it first.
+
+**⚙ Parts shown** (on the page and in the sidebar) chooses the parts of the app whose sessions are listed at all —
+untick *Reviews*, for example, and no PR review session appears on the page, in the sidebar or in the activity
+button's count. The button then says how many parts are shown ("7 of 8 parts"); **Show all parts** brings them all
+back. The choice is kept for your account; at least one part stays ticked.
 
 ## Agents (monitor)
 

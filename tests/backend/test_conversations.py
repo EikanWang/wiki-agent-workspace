@@ -54,7 +54,8 @@ async def test_recent_conversations_across_the_app_with_side_questions_labels_an
 
     # named and pinned: listed first; an empty name and no pin clear it
     r = await api.patch(f"/api/v1/conversations/{page_thread}", json={"label": "  Dynamo basics ", "pinned": True})
-    assert r.status_code == 200 and r.json() == {"thread_id": page_thread, "label": "Dynamo basics", "pinned": True}
+    assert r.status_code == 200 and r.json() == {"thread_id": page_thread, "label": "Dynamo basics", "pinned": True, "archived": False,
+                                                "chat_title": None}
     items = (await api.get("/api/v1/conversations")).json()["items"]
     assert items[0]["thread_id"] == page_thread and items[0]["label"] == "Dynamo basics" and items[0]["pinned"]
     await api.patch(f"/api/v1/conversations/{page_thread}", json={"label": "", "pinned": False})
@@ -62,7 +63,59 @@ async def test_recent_conversations_across_the_app_with_side_questions_labels_an
     assert items[-1]["thread_id"] == page_thread and items[-1]["label"] is None and not items[-1]["pinned"]
     assert (await api.patch("/api/v1/conversations/nope", json={"pinned": True})).status_code == 404
     assert [x["thread_id"] for x in (await api.get("/api/v1/conversations?limit=2")).json()["items"]] == [local_thread, side]
+    # parts of the app left out: the limit counts only what is shown
+    r = (await api.get("/api/v1/conversations?limit=2&exclude=local,wiki")).json()["items"]
+    assert [x["thread_id"] for x in r] == [side, main] and {x["area"] for x in r} == {"chat"}
 
+    # rename: a chat's conversation renames the chat itself; another conversation gets the name as its label
+    r = await api.patch(f"/api/v1/conversations/{main}", json={"name": "  CRI cache   sizing "})
+    assert r.status_code == 200 and r.json()["chat_title"] == "CRI cache sizing" and r.json()["label"] is None
+    chats = (await api.get("/api/v1/chats")).json()
+    assert any(c["path"] == chat["path"] and c["title"] == "CRI cache sizing" for c in chats.get("chats", chats.get("items", [])))
+    by = {x["thread_id"]: x for x in (await api.get("/api/v1/conversations")).json()["items"]}
+    assert by[main]["chat_title"] == "CRI cache sizing" and by[side]["chat_title"] == "CRI cache sizing"
+    assert (await api.patch(f"/api/v1/conversations/{main}", json={"name": "  "})).status_code == 400
+    r = await api.patch(f"/api/v1/conversations/{side}", json={"name": "Size question"})
+    assert r.json()["label"] == "Size question" and r.json()["chat_title"] is None
+    await api.patch(f"/api/v1/conversations/{side}", json={"name": ""})
+
+    # archive: out of the list (and unpinned), listed with archived=true; unarchive brings it back
+    await api.patch(f"/api/v1/conversations/{page_thread}", json={"pinned": True})
+    r = await api.patch(f"/api/v1/conversations/{page_thread}", json={"archived": True})
+    assert r.json()["archived"] and not r.json()["pinned"]
+    assert page_thread not in {x["thread_id"] for x in (await api.get("/api/v1/conversations")).json()["items"]}
+    arch = (await api.get("/api/v1/conversations?archived=true")).json()["items"]
+    assert [x["thread_id"] for x in arch] == [page_thread] and arch[0]["archived"]
+    assert (await api.get(f"/api/v1/documents/{doc['document_id']}/threads")).status_code == 200  # still where it lives
+    await api.patch(f"/api/v1/conversations/{page_thread}", json={"archived": False})
+    assert page_thread in {x["thread_id"] for x in (await api.get("/api/v1/conversations")).json()["items"]}
+
+    # delete a wiki discussion: gone from its page too; its marks go with it
+    await api.patch(f"/api/v1/conversations/{page_thread}", json={"label": "x"})
+    r = await api.delete(f"/api/v1/conversations/{page_thread}")
+    assert r.status_code == 200 and r.json() == {"deleted": [page_thread], "chat_archived": False}
+    ts = (await api.get(f"/api/v1/documents/{doc['document_id']}/threads")).json()
+    assert page_thread not in {t["id"] for t in (ts["threads"] if isinstance(ts, dict) else ts)}
+    assert (await api.delete(f"/api/v1/conversations/{page_thread}")).status_code == 404
+    assert page_thread not in (await api.get("/api/v1/conversations?archived=true")).text
+
+    # deleting a chat's conversation takes its side questions along, and the empty chat leaves Chats
+    r = await api.delete(f"/api/v1/conversations/{main}")
+    assert r.status_code == 200 and set(r.json()["deleted"]) == {main, side} and r.json()["chat_archived"]
+    assert {x["thread_id"] for x in (await api.get("/api/v1/conversations")).json()["items"]} == {local_thread}
+    chats = (await api.get("/api/v1/chats")).json()
+    assert chat["path"] not in str(chats)
+
+
+async def test_archived_chat_leaves_the_list(running_app):
+    h = await running_app()
+    api = h.api
+    chat = (await api.post("/api/v1/chats", json={"title": "Gone"})).json()
+    cd = (await api.get(f"/api/v1/documents/open?path={chat['path']}")).json()
+    r = await api.post(f"/api/v1/documents/{cd['document_id']}/threads", json={"whole_document": True, "version_sha256": cd["sha256"],
+                       "question": "Hello?"})
+    await api.wait_job(r.json()["job_id"])
+    assert r.json()["thread_id"] in {x["thread_id"] for x in (await api.get("/api/v1/conversations")).json()["items"]}
     # an archived chat leaves the list
     assert (await api.delete(f"/api/v1/chats?path={chat['path']}")).status_code == 200
-    assert {x["thread_id"] for x in (await api.get("/api/v1/conversations")).json()["items"]} == {local_thread, page_thread}
+    assert (await api.get("/api/v1/conversations")).json()["items"] == []

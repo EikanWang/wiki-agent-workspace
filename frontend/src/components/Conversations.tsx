@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
-import { ApiError, get, patch } from "../api";
+import { ApiError, del, get, patch } from "../api";
+import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
 import { ChatIcon, CodeIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, WikiIcon } from "./Icons";
 
@@ -33,6 +34,7 @@ export interface Conversation {
   agent: { provider: string; model: string | null; variant: string | null; name: string | null } | null;
   label: string | null;
   pinned: boolean;
+  archived?: boolean;
 }
 
 export const AREAS: { id: ConvArea; label: string; icon: (p: { size?: number }) => React.ReactElement }[] = [
@@ -125,19 +127,21 @@ function StateDot({ c }: { c: Conversation }) {
   return <span className={`conv-state conv-state-${c.state}`} title={STATE_LABEL[c.state]} data-testid="conv-state">{STATE_LABEL[c.state]}</span>;
 }
 
-/** The window's conversations, re-read every few seconds while shown (`reviews`: with the agent reviews of PRs). */
-export function useConversations(active: boolean, reviews: boolean) {
+/** The window's conversations, re-read every few seconds while shown (`reviews`: with the agent reviews of PRs;
+ * `archived`: the archived ones instead). */
+export function useConversations(active: boolean, reviews: boolean, hidden: ConvArea[] = [], archived = false) {
+  const exclude = [...hidden].sort().join(",");
   const [items, setItems] = useState<Conversation[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
-      const r = await get<{ items: Conversation[] }>(`/conversations?limit=300${reviews ? "&reviews=true" : ""}`);
+      const r = await get<{ items: Conversation[] }>(`/conversations?limit=300${reviews ? "&reviews=true" : ""}${exclude ? `&exclude=${exclude}` : ""}${archived ? "&archived=true" : ""}`);
       setItems(r.items);
       setError(null);
     } catch (e) {
       setError((e as ApiError).message);
     }
-  }, [reviews]);
+  }, [reviews, exclude, archived]);
   useEffect(() => {
     if (!active) return;
     void load();
@@ -147,12 +151,56 @@ export function useConversations(active: boolean, reviews: boolean) {
   return { items, error, reload: load };
 }
 
-export interface ConvFilters { q: string; areas: ConvArea[]; sides: boolean; reviews: boolean; busy: boolean }
+/** `hidden`: the parts of the app whose sessions are never listed (a setting); `areas`: the chips picked to narrow the list. */
+export interface ConvFilters { q: string; areas: ConvArea[]; sides: boolean; reviews: boolean; busy: boolean; hidden?: ConvArea[] }
 export function useConvFilters() {
-  return usePersistentState<ConvFilters>("conversations.filters", { q: "", areas: [], sides: true, reviews: false, busy: false });
+  return usePersistentState<ConvFilters>("conversations.filters", { q: "", areas: [], sides: true, reviews: false, busy: false, hidden: [] });
+}
+
+/** ⚙ Parts shown: tick the parts of the app whose sessions the list (page, sidebar, activity badge) shows. */
+function PartsMenu({ f, setF, compact = false }: { f: ConvFilters; setF: (u: (p: ConvFilters) => ConvFilters) => void; compact?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const hidden = f.hidden ?? [];
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const toggle = (a: ConvArea) => setF((p) => {
+    const h = p.hidden ?? [];
+    const next = h.includes(a) ? h.filter((x) => x !== a) : [...h, a];
+    if (next.length === AREAS.length) return p; // at least one part stays shown
+    return { ...p, hidden: next, areas: p.areas.filter((x) => !next.includes(x)) };
+  });
+  return (
+    <div className="conv-parts" ref={ref}>
+      <button className={`btn small ${hidden.length ? "conv-parts-on" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}
+        title="Choose the parts of the app whose sessions are listed" data-testid="conv-parts">
+        ⚙ {hidden.length ? (compact ? `${AREAS.length - hidden.length}/${AREAS.length}` : `${AREAS.length - hidden.length} of ${AREAS.length} parts`) : compact ? "" : "Parts shown"}
+      </button>
+      {open && (
+        <div className="conv-parts-menu" role="menu" data-testid="conv-parts-menu">
+          <div className="muted conv-parts-hint">List the sessions of:</div>
+          {AREAS.map((a) => (
+            <label key={a.id} className={`conv-parts-item area-${a.id}`}>
+              <input type="checkbox" checked={!hidden.includes(a.id)} disabled={!hidden.includes(a.id) && hidden.length === AREAS.length - 1}
+                onChange={() => toggle(a.id)} data-testid={`conv-part-${a.id}`} />
+              <a.icon size={13} /> {a.label}
+            </label>
+          ))}
+          {hidden.length > 0 && <button className="link-btn" onClick={() => setF((p) => ({ ...p, hidden: [] }))} data-testid="conv-parts-all">Show all parts</button>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function matches(c: Conversation, f: ConvFilters): boolean {
+  if (f.hidden?.includes(c.area)) return false;
   if (f.areas.length && !f.areas.includes(c.area)) return false;
   if (!f.sides && c.side) return false;
   if (f.busy && c.state !== "running" && c.state !== "needs_you") return false;
@@ -176,10 +224,15 @@ const dayOf = (iso: string) => {
  * conversation is for (your name for it, its chat's title or its first question) and where it is (folder, page,
  * machine, pull request…); clicking one opens it where it lives. ↑/↓ and Enter switch from the keyboard.
  */
-export default function ConversationsPage({ items, error, onOpen, onChanged }: {
+export default function ConversationsPage({ items: recentItems, error: recentError, onOpen, onChanged }: {
   items: Conversation[] | null; error: string | null; onOpen: (c: Conversation) => void; onChanged: () => void;
 }) {
   const [f, setF] = useConvFilters();
+  const [showArchived, setShowArchived] = useState(false);
+  const archivedList = useConversations(showArchived, f.reviews, f.hidden ?? [], true);
+  const items = showArchived ? archivedList.items : recentItems;
+  const [actionErr, setActionErr] = useState<string | null>(null);
+  const error = actionErr ?? (showArchived ? archivedList.error : recentError);
   const [cursor, setCursor] = useState(0);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -199,14 +252,38 @@ export default function ConversationsPage({ items, error, onOpen, onChanged }: {
   }, [cursor]);
 
   const toggleArea = (a: ConvArea) => setF((p) => ({ ...p, areas: p.areas.includes(a) ? p.areas.filter((x) => x !== a) : [...p.areas, a] }));
-  const save = async (c: Conversation, body: { label?: string; pinned?: boolean }) => {
+  const act = async (c: Conversation, run: () => Promise<unknown>) => {
     setBusy(c.thread_id);
+    setActionErr(null);
     try {
-      await patch(`/conversations/${c.thread_id}`, body);
+      await run();
       onChanged();
+      if (showArchived) void archivedList.reload();
+    } catch (e) {
+      setActionErr((e as ApiError).message);
     } finally {
       setBusy(null);
     }
+  };
+  const save = (c: Conversation, body: { name?: string; pinned?: boolean; archived?: boolean }) =>
+    act(c, () => patch(`/conversations/${c.thread_id}`, body));
+  /** what Rename starts from: the session's name, else its chat's title (renaming a chat's conversation renames the chat) */
+  const nameOf = (c: Conversation) => c.label || (!c.side && c.chat_title) || "";
+  const rename = (c: Conversation) => {
+    setEditing(null);
+    if (draft.trim() !== nameOf(c).trim()) void save(c, { name: draft });
+  };
+  const remove = async (c: Conversation) => {
+    const sides = (items ?? []).filter((x) => x.side_of === c.thread_id).length;
+    const ok = await confirmAction({
+      title: "Delete this session?",
+      message: `«${topicOf(c)}» (${AREA[c.area].label}) and all its messages are deleted for good${sides ? `, with its ${sides} side question${sides > 1 ? "s" : ""}` : ""}.`
+        + (c.side ? "" : c.chat_title ? " A chat left without a conversation is archived." : "")
+        + " Files the agent changed stay as they are. To only take it out of this list, archive it instead.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (ok) await act(c, () => del(`/conversations/${c.thread_id}`));
   };
   const onKey = (e: React.KeyboardEvent) => {
     if (editing) return;
@@ -227,8 +304,11 @@ export default function ConversationsPage({ items, error, onOpen, onChanged }: {
           onChange={(e) => setF((p) => ({ ...p, q: e.target.value }))} data-testid="conv-search" />
         <label title="List the side questions of chats (under their chat's topic)"><input type="checkbox" checked={f.sides} onChange={(e) => setF((p) => ({ ...p, sides: e.target.checked }))} data-testid="conv-sides" /> side questions</label>
         <label title="Only the sessions the agent is working in, or that wait for you"><input type="checkbox" checked={f.busy} onChange={(e) => setF((p) => ({ ...p, busy: e.target.checked }))} data-testid="conv-busy" /> working / needs you</label>
-        <label title="Also the agent reviews of pull requests nobody followed up on (Agent review button, batches, automatic reviews)">
-          <input type="checkbox" checked={f.reviews} onChange={(e) => setF((p) => ({ ...p, reviews: e.target.checked }))} data-testid="conv-reviews" /> agent reviews</label>
+        {!f.hidden?.includes("pr") && <label title="Also the agent reviews of pull requests nobody followed up on (Agent review button, batches, automatic reviews)">
+          <input type="checkbox" checked={f.reviews} onChange={(e) => setF((p) => ({ ...p, reviews: e.target.checked }))} data-testid="conv-reviews" /> agent reviews</label>}
+        <label title="The sessions you archived (out of the list; nothing else changed): unarchive or delete them here">
+          <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} data-testid="conv-archived" /> archived</label>
+        <PartsMenu f={f} setF={setF} />
       </div>
       <div className="conv-areas" role="group" aria-label="Parts of the app">
         <button className={`conv-chip ${f.areas.length === 0 ? "active" : ""}`} onClick={() => setF((p) => ({ ...p, areas: [] }))} data-testid="conv-area-all">All</button>
@@ -241,7 +321,7 @@ export default function ConversationsPage({ items, error, onOpen, onChanged }: {
       {error && <div className="banner warn">{error}</div>}
       <div className="conv-list" ref={listRef} data-testid="conv-list">
         {items === null ? <div className="muted pad">Loading…</div> : visible.length === 0 ? (
-          <div className="muted pad">{items.length ? "Nothing matches the filter." : "No agent conversations yet."}</div>
+          <div className="muted pad">{items.length ? "Nothing matches the filter." : showArchived ? "No archived sessions." : f.hidden?.length ? "No sessions in the parts shown (⚙ to choose them)." : "No agent conversations yet."}</div>
         ) : visible.map((c, k) => {
           const A = AREA[c.area];
           const day = c.pinned ? "Pinned" : dayOf(c.last_activity);
@@ -257,21 +337,25 @@ export default function ConversationsPage({ items, error, onOpen, onChanged }: {
                 <span className={`conv-area area-${c.area}`} title={A.label}><A.icon size={13} /> {A.label}</span>
                 {c.pinned && <span className="conv-pin" title="Pinned">📌</span>}
                 {editing === c.thread_id ? (
-                  <input className="conv-label-input" autoFocus value={draft} maxLength={120} placeholder="What is this session for?"
+                  <input className="conv-label-input" autoFocus value={draft} maxLength={120} placeholder="What is this session for?" onFocus={(e) => e.target.select()}
                     onClick={(e) => e.stopPropagation()} onChange={(e) => setDraft(e.target.value)} data-testid="conv-label-input"
                     onKeyDown={(e) => {
                       e.stopPropagation();
-                      if (e.key === "Enter") { setEditing(null); void save(c, { label: draft }); }
+                      if (e.key === "Enter") rename(c);
                       if (e.key === "Escape") setEditing(null);
-                    }} onBlur={() => { if (editing === c.thread_id) { setEditing(null); void save(c, { label: draft }); } }} />
+                    }} onBlur={() => { if (editing === c.thread_id) rename(c); }} />
                 ) : <span className={`conv-topic ${c.label ? "named" : ""}`} title={topic} data-testid="conv-topic">{topic}</span>}
                 <StateDot c={c} />
                 <span className="conv-time muted" title={new Date(c.last_activity).toLocaleString()}>{timeAgo(c.last_activity)}</span>
                 <span className="conv-actions">
-                  <button className="icon-btn small" title="Name this session: what it is for (shown first)" disabled={busy === c.thread_id}
-                    onClick={(e) => { e.stopPropagation(); setDraft(c.label ?? ""); setEditing(c.thread_id); }} data-testid="conv-label">✎</button>
-                  <button className="icon-btn small" title={c.pinned ? "Unpin" : "Pin to the top"} disabled={busy === c.thread_id}
-                    onClick={(e) => { e.stopPropagation(); void save(c, { pinned: !c.pinned }); }} data-testid="conv-pin">{c.pinned ? "⊗" : "📌"}</button>
+                  <button className="icon-btn small" title={!c.side && c.chat_title && !c.label ? "Rename (renames the chat)" : "Rename: what this session is for (shown first)"} disabled={busy === c.thread_id}
+                    onClick={(e) => { e.stopPropagation(); setDraft(nameOf(c)); setEditing(c.thread_id); }} data-testid="conv-label">✎</button>
+                  {!c.archived && <button className="icon-btn small" title={c.pinned ? "Unpin" : "Pin to the top"} disabled={busy === c.thread_id}
+                    onClick={(e) => { e.stopPropagation(); void save(c, { pinned: !c.pinned }); }} data-testid="conv-pin">{c.pinned ? "⊗" : "📌"}</button>}
+                  <button className="icon-btn small" title={c.archived ? "Unarchive: back in the list" : "Archive: out of this list (the session itself stays where it is)"} disabled={busy === c.thread_id}
+                    onClick={(e) => { e.stopPropagation(); void save(c, { archived: !c.archived }); }} data-testid="conv-archive">{c.archived ? "↩" : "🗄"}</button>
+                  <button className="icon-btn small danger" title="Delete this session for good" disabled={busy === c.thread_id || c.state === "running" || c.state === "needs_you"}
+                    onClick={(e) => { e.stopPropagation(); void remove(c); }} data-testid="conv-delete">🗑</button>
                 </span>
               </div>
               <div className="conv-where">
@@ -305,7 +389,8 @@ export function ConversationsPanel({ items, error, active, onOpen, onShowAll }: 
     <div className="conv-panel" data-testid="conversations-panel">
       <div className="dev-panel-head conv-panel-head">
         <span>Agent sessions</span>
-        <button className="btn small" onClick={onShowAll} title="The full page: filters, names, pins" data-testid="conv-show-all">All…</button>
+        <span className="conv-panel-tools"><PartsMenu f={f} setF={setF} compact />
+        <button className="btn small" onClick={onShowAll} title="The full page: filters, names, pins" data-testid="conv-show-all">All…</button></span>
       </div>
       <input type="search" className="conv-panel-search" placeholder="Filter…" value={f.q} onChange={(e) => setF((p) => ({ ...p, q: e.target.value }))} data-testid="conv-panel-search" />
       {error && <div className="banner warn">{error}</div>}
