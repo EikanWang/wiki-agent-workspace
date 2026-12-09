@@ -1100,7 +1100,7 @@ def reset_cache() -> None:
 PR_QUERY = """
 query PrDetail($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    nameWithOwner isPrivate
+    nameWithOwner isPrivate mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
     pullRequest(number: $number) {
       id number title url body state isDraft createdAt updatedAt mergeable mergeStateStatus additions deletions changedFiles
       baseRefName headRefName reviewDecision
@@ -1113,8 +1113,9 @@ query PrDetail($owner: String!, $name: String!, $number: Int!) {
         checkRunCountsByState { state count } statusContextCountsByState { state count }
         nodes {
         __typename
-        ... on CheckRun { name conclusion status detailsUrl }
-        ... on StatusContext { context state targetUrl }
+        ... on CheckRun { name conclusion status detailsUrl startedAt completedAt
+                          checkSuite { app { slug logoUrl(size: 40) } workflowRun { event workflow { name } } } }
+        ... on StatusContext { context state targetUrl description avatarUrl(size: 40) }
       } } } } } }
     }
   }
@@ -1512,9 +1513,14 @@ def _checks(pr: dict[str, Any]) -> tuple[str | None, list[dict[str, Any]]]:
             continue
         if c.get("__typename") == "CheckRun":
             state = (c.get("conclusion") or c.get("status") or "").upper()
-            out.append({"name": c.get("name"), "state": state, "url": c.get("detailsUrl")})
+            suite = c.get("checkSuite") or {}
+            run = suite.get("workflowRun") or {}
+            out.append({"name": c.get("name"), "state": state, "url": c.get("detailsUrl"),
+                        "workflow": ((run.get("workflow") or {}).get("name")), "event": run.get("event"),
+                        "logo": (suite.get("app") or {}).get("logoUrl"), "started_at": c.get("startedAt"), "completed_at": c.get("completedAt")})
         else:
-            out.append({"name": c.get("context"), "state": (c.get("state") or "").upper(), "url": c.get("targetUrl")})
+            out.append({"name": c.get("context"), "state": (c.get("state") or "").upper(), "url": c.get("targetUrl"),
+                        "description": c.get("description"), "logo": c.get("avatarUrl")})
     order = {"FAILURE": 0, "ERROR": 0, "TIMED_OUT": 0, "CANCELLED": 1, "ACTION_REQUIRED": 1, "PENDING": 2, "IN_PROGRESS": 2, "QUEUED": 2}
     out.sort(key=lambda c: (order.get(c["state"], 3), c["name"] or ""))
     return roll.get("state"), out
@@ -1605,6 +1611,9 @@ def fetch_pr(owner: str, repo: str, number: int, graphql: Callable[[str, dict], 
         "head_sha": head.get("oid"),
         "ci": ci, "checks": checks, "check_counts": _check_counts(((head.get("statusCheckRollup") or {}).get("contexts") or {}), checks),
         "node_id": p.get("id"),
+        # the merge button's methods (GitHub's order), and the one GitHub preselects for you
+        "merge_methods": [m for m, k in (("MERGE", "mergeCommitAllowed"), ("SQUASH", "squashMergeAllowed"), ("REBASE", "rebaseMergeAllowed")) if r.get(k, True)],
+        "merge_default": r.get("viewerDefaultMergeMethod"),
     }
     key = f"{owner}/{repo}#{number}".lower()
     memo = _files_memo.get(key)
@@ -3370,6 +3379,115 @@ async def change_reviewers(owner: str, repo: str, number: int, body: ReviewersIn
     return {"requested": pr.get("requested") or [], "reviews": pr.get("reviews") or []}
 
 
+# ---------------------------------------------------------------------- assignees and labels (the side column's ⚙)
+
+ASSIGNEE_QUERY = """
+query AssigneeCandidates($owner: String!, $name: String!, $q: String!) {
+  repository(owner: $owner, name: $name) { assignableUsers(query: $q, first: 12) { nodes { login name } } }
+}"""
+
+LABEL_QUERY = """
+query LabelCandidates($owner: String!, $name: String!, $q: String!) {
+  repository(owner: $owner, name: $name) { labels(query: $q, first: 30, orderBy: {field: NAME, direction: ASC}) { nodes { name color description } } }
+}"""
+
+
+@router.get("/github/pr/{owner}/{repo}/{number}/assignee-candidates")
+async def assignee_candidates(owner: str, repo: str, number: int, q: str = Query("", max_length=40),
+                              auth: tuple[AppContext, str] = Depends(require_owner)):
+    """People who can be assigned to the PR (GitHub's assignable users of the repository), matching `q`; you first."""
+    ctx, owner_login = auth
+    _check_names(owner, repo)
+    q = q.strip().lstrip("@")
+    if not re.fullmatch(r"[\w.-]*", q):
+        return {"candidates": []}
+    d = await asyncio.to_thread(_hooks(ctx)[0], ASSIGNEE_QUERY, {"owner": owner, "name": repo, "q": q})
+    nodes = [u for u in (((d.get("repository") or {}).get("assignableUsers") or {}).get("nodes") or []) if u and u.get("login")]
+    out = [{"login": u["login"], "name": u.get("name"), "me": u["login"].lower() == owner_login.lower()} for u in nodes]
+    if owner_login and not any(c["me"] for c in out) and (not q or q.lower() in owner_login.lower()):
+        out.insert(0, {"login": owner_login, "name": None, "me": True})  # (GitHub says whether you may, when you try)
+    out.sort(key=lambda c: not c["me"])
+    return {"candidates": out[:12]}
+
+
+@router.get("/github/pr/{owner}/{repo}/{number}/label-candidates")
+async def label_candidates(owner: str, repo: str, number: int, q: str = Query("", max_length=60),
+                           auth: tuple[AppContext, str] = Depends(require_owner)):
+    """The repository's labels matching `q` (by name or description)."""
+    ctx, _ = auth
+    _check_names(owner, repo)
+    d = await asyncio.to_thread(_hooks(ctx)[0], LABEL_QUERY, {"owner": owner, "name": repo, "q": q.strip()})
+    nodes = [x for x in (((d.get("repository") or {}).get("labels") or {}).get("nodes") or []) if x and x.get("name")]
+    return {"labels": [{"name": x["name"], "color": x.get("color"), "description": x.get("description")} for x in nodes]}
+
+
+class PeopleIn(BaseModel):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+@router.post("/github/pr/{owner}/{repo}/{number}/assignees")
+async def change_assignees(owner: str, repo: str, number: int, body: PeopleIn, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    """Assign people to the PR (or unassign them), on GitHub at once, as the server's gh account."""
+    ctx, _ = auth
+    _check_names(owner, repo)
+    for x in body.add + body.remove:
+        if not NAME.match(x):
+            raise ApiError(400, "INVALID_LOGIN", f"{x!r} is not a GitHub login")
+    if not body.add and not body.remove:
+        raise ApiError(400, "INVALID_ASSIGNEES", "nobody to assign or unassign")
+    rest = _rest(ctx)
+    path = f"repos/{owner}/{repo}/issues/{number}/assignees"
+    if body.add:
+        r = await asyncio.to_thread(rest, "POST", path, {"assignees": body.add})
+        got = {(a.get("login") or "").lower() for a in (r or {}).get("assignees") or [] if isinstance(a, dict)} if isinstance(r, dict) and "assignees" in r else None
+        missing = [x for x in body.add if got is not None and x.lower() not in got]
+        if missing:  # GitHub leaves out, without an error, people who cannot be assigned
+            raise ApiError(422, "NOT_ASSIGNABLE", f"GitHub did not assign {', '.join(missing)}: they cannot be assigned in {owner}/{repo} "
+                           "(only people with access to the repository can, and assigning others needs triage or write access)")
+    if body.remove:
+        await asyncio.to_thread(rest, "DELETE", path, {"assignees": body.remove})
+    _pr_cache.pop(f"{owner}/{repo}#{number}".lower(), None)
+    _cache_stale(ctx, owner, repo, number)
+    return {"ok": True}
+
+
+class LabelsIn(BaseModel):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+@router.post("/github/pr/{owner}/{repo}/{number}/labels")
+async def change_labels(owner: str, repo: str, number: int, body: LabelsIn, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    """Add labels to the PR (or remove them), on GitHub at once, as the server's gh account. Only existing labels
+    of the repository are added (GitHub would otherwise create them)."""
+    from urllib.parse import quote
+
+    ctx, _ = auth
+    _check_names(owner, repo)
+    names = [x.strip() for x in body.add + body.remove]
+    if not names:
+        raise ApiError(400, "INVALID_LABELS", "no label to add or remove")
+    if any(not x or len(x) > 100 or any(c in x for c in "\r\n") for x in names):
+        raise ApiError(400, "INVALID_LABEL", "a label name is 1 to 100 characters on one line")
+    rest = _rest(ctx)
+    base = f"repos/{owner}/{repo}"
+    if body.add:
+        for x in body.add:
+            try:
+                await asyncio.to_thread(rest, "GET", f"{base}/labels/{quote(x.strip(), safe='')}")
+            except ApiError as exc:
+                if exc.status == 404 or "Not Found" in exc.message:
+                    raise ApiError(404, "NO_SUCH_LABEL", f"{owner}/{repo} has no label {x.strip()!r}")
+                raise
+        await asyncio.to_thread(rest, "POST", f"{base}/issues/{number}/labels", {"labels": [x.strip() for x in body.add]})
+    for x in body.remove:
+        await asyncio.to_thread(rest, "DELETE", f"{base}/issues/{number}/labels/{quote(x.strip(), safe='')}")
+    _pr_cache.pop(f"{owner}/{repo}#{number}".lower(), None)
+    _cache_stale(ctx, owner, repo, number)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------------- CI failures (logs for the agent)
 
 FAILED = ("failure", "timed_out", "startup_failure", "action_required")
@@ -3528,6 +3646,34 @@ async def pr_state(owner: str, repo: str, number: int, body: PrStateIn, auth: tu
     return {"state": pr.get("state"), "draft": pr.get("draft")}
 
 
+class MergeIn(BaseModel):
+    method: str  # MERGE | SQUASH | REBASE
+    title: str | None = None
+    message: str | None = None
+
+
+@router.post("/github/pr/{owner}/{repo}/{number}/merge")
+async def pr_merge(owner: str, repo: str, number: int, body: MergeIn, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    """Merge the pull request on GitHub (the merge button): with a merge commit, squashed or rebased — at the head
+    commit the page showed, so a push made meanwhile is not merged unseen."""
+    ctx, owner_login = auth
+    _check_names(owner, repo)
+    method = body.method.upper()
+    pr = await asyncio.to_thread(_pr_node, ctx, owner, repo, number)
+    if method not in (pr.get("merge_methods") or []):
+        raise ApiError(400, "INVALID_METHOD", f"{owner}/{repo} does not allow {method.lower()} merges")
+    req: dict[str, Any] = {"merge_method": method.lower(), "sha": pr.get("head_sha")}
+    if body.title and body.title.strip() and method != "REBASE":
+        req["commit_title"] = body.title.strip()[:250]
+    if body.message and body.message.strip() and method != "REBASE":
+        req["commit_message"] = body.message.strip()[:65000]
+    res = await asyncio.to_thread(_rest(ctx), "PUT", f"repos/{owner}/{repo}/pulls/{number}/merge", req)
+    _pr_cache.pop(f"{owner}/{repo}#{number}".lower(), None)
+    _cache_stale(ctx, owner, repo, number)
+    _cache.pop(owner_login, None)
+    return {"merged": bool((res or {}).get("merged", True)), "sha": (res or {}).get("sha"), "message": (res or {}).get("message")}
+
+
 ISSUE_QUERY = """
 query Issue($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { nameWithOwner issue(number: $number) {
@@ -3650,8 +3796,28 @@ async def pr_workflows(owner: str, repo: str, number: int, auth: tuple[AppContex
         "workflows": workflows, "ciflow_labels": ciflow, "ciflow_on": on}
 
 
+@router.get("/github/pr/{owner}/{repo}/{number}/workflow-approvals")
+async def workflow_approvals(owner: str, repo: str, number: int, auth: tuple[AppContext, str] = Depends(require_owner)):
+    """Workflow runs of the head commit that wait for a maintainer's approval (GitHub holds the runs of a first-time
+    contributor's PR from a fork until someone with write access approves them)."""
+    ctx, _ = auth
+    _check_names(owner, repo)
+    pr = await asyncio.to_thread(_pr_node, ctx, owner, repo, number)
+    sha = pr.get("head_sha")
+    if not sha or pr.get("state") != "OPEN":
+        return {"runs": []}
+    try:
+        raw = await asyncio.to_thread(_rest(ctx), "GET", f"repos/{owner}/{repo}/actions/runs?head_sha={sha}&status=action_required&per_page=100")
+    except ApiError:
+        return {"runs": []}
+    pages = raw if isinstance(raw, list) else [raw]
+    runs = [r for pg in pages if isinstance(pg, dict) for r in pg.get("workflow_runs") or []
+            if "action_required" in (r.get("status"), r.get("conclusion"))]
+    return {"runs": [{"id": r["id"], "name": r.get("name"), "url": r.get("html_url")} for r in runs]}
+
+
 class CiTriggerIn(BaseModel):
-    action: str  # rerun_failed | rerun | cancel | dispatch | label | unlabel
+    action: str  # rerun_failed | rerun | cancel | approve | dispatch | label | unlabel
     run_id: int | None = None
     workflow_id: int | None = None
     ref: str | None = None
@@ -3667,10 +3833,10 @@ async def trigger_ci(owner: str, repo: str, number: int, body: CiTriggerIn, auth
     rest = _rest(ctx)
     base = f"repos/{owner}/{repo}"
     a = body.action
-    if a in ("rerun_failed", "rerun", "cancel"):
+    if a in ("rerun_failed", "rerun", "cancel", "approve"):
         if not body.run_id:
             raise ApiError(400, "INVALID_RUN", "run_id is required")
-        path = {"rerun_failed": "rerun-failed-jobs", "rerun": "rerun", "cancel": "cancel"}[a]
+        path = {"rerun_failed": "rerun-failed-jobs", "rerun": "rerun", "cancel": "cancel", "approve": "approve"}[a]
         await asyncio.to_thread(rest, "POST", f"{base}/actions/runs/{body.run_id}/{path}", {})
     elif a == "dispatch":
         if not body.workflow_id:
@@ -3695,7 +3861,7 @@ async def trigger_ci(owner: str, repo: str, number: int, body: CiTriggerIn, auth
 
             await asyncio.to_thread(rest, "DELETE", f"{base}/issues/{number}/labels/{quote(lb, safe='')}")
     else:
-        raise ApiError(400, "INVALID_ACTION", "action must be rerun_failed, rerun, cancel, dispatch, label or unlabel")
+        raise ApiError(400, "INVALID_ACTION", "action must be rerun_failed, rerun, cancel, approve, dispatch, label or unlabel")
     _pr_cache.pop(f"{owner}/{repo}#{number}".lower(), None)
     _cache_stale(ctx, owner, repo, number)
     return {"ok": True, "action": a}

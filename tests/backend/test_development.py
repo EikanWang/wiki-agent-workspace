@@ -439,6 +439,12 @@ async def test_existing_pr_workspace(running_app, dev_settings, tmp_path, fake_e
         prompt = s.get(Job, r.json()["job_id"]).prompt
     assert "pull request acme/proj#7" in prompt and "pushes go to branch `fix-thing`" in prompt
     assert "gh api repos/acme/proj/pulls/7/comments" in prompt
+    r = await api.post(f"/api/v1/dev/workspaces/{d['id']}/ask", json={"text": "Rebase this PR", "kind": "rebase"})
+    await api.wait_job(r.json()["job_id"])
+    with h.ctx.db.read() as s:
+        prompt = s.get(Job, r.json()["job_id"]).prompt
+    assert "head of acme/proj#7" in prompt and "Do not push" in prompt
+    assert "Do not commit, push, switch branches, reset or rewrite history" not in prompt
     # pushing updates the PR branch (no force)
     (wt / "lib.py").write_text("def add(a, b):\n    return b + a\n")
     assert (await api.post(f"/api/v1/dev/workspaces/{d['id']}/commit", json={"message": "Address review"})).status_code == 200

@@ -108,11 +108,11 @@ export const DEFAULT_PREFS: Prefs = {
   linkHighlightMs: 1000,
 };
 
-const KEY = "waw.prefs";
+const PREFS_KEY = "waw.prefs";
 
 export function loadPrefs(): Prefs {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return { ...DEFAULT_PREFS };
     const stored = JSON.parse(raw) as Partial<Prefs>;
     if (stored.readerWidth === 820) stored.readerWidth = 0; // migrate the old fixed default to "fill"
@@ -122,9 +122,12 @@ export function loadPrefs(): Prefs {
   }
 }
 
-export function savePrefs(p: Prefs) {
+/** Save what this tab changed (`patch`) over the saved layout, not this tab's whole copy: another open tab may have
+ * changed the rest since (e.g. folded the list), and writing the old copy back would undo it on the next reload. */
+export function savePrefs(p: Prefs, patch: Partial<Prefs>) {
   try {
-    uiSet(KEY, JSON.stringify(p));
+    const saved = localStorage.getItem(PREFS_KEY) !== null ? loadPrefs() : p;
+    uiSet(PREFS_KEY, JSON.stringify({ ...saved, ...patch }));
   } catch {
     /* ignore quota errors */
   }

@@ -66,7 +66,8 @@ Git/GitHub credentials, whoever is signed in.
   and the **Link highlight** (the colour and how many seconds the place a link points at is marked).
 - The layout is remembered for your account, on the server: which panels and lists are folded (or unfolded again),
   their sizes and the **Aa** settings come back after a refresh or a server restart, in another browser and under
-  another address of the server (e.g. its IP instead of its name). Each sign-in (the access token, each GitHub or
+  another address of the server (e.g. its IP instead of its name). With several tabs open, each one saves only what
+  you change in it, so a list folded in one tab is not unfolded again by a change in another. Each sign-in (the access token, each GitHub or
   Google account) has its own layout; the first time, an account takes the layout of the browser you sign in with.
 
 ## Folders (multi-root)
@@ -438,12 +439,25 @@ the first open one).
     to pull requests in the description and comments **open as PR tabs here** (Ctrl/⌘-click: on GitHub; an
     issue number shows a note with a link to GitHub).
   - Below the timeline: the agent review's pending **general comments** (not on GitHub yet), then the **merge
-    box** like GitHub's — the review status (*Review required*, *Changes requested*, *Changes approved*), the
-    checks (*All checks have passed* / *Some checks were not successful* / *Some checks haven't completed yet*,
-    with *N failing, N skipped, and N successful checks*; **Show all checks** lists them, failing first, with
-    **Details** links), and whether the branch merges (*no conflicts*, *conflicts that must be resolved*,
-    *out-of-date*, *still a work in progress* for a draft). Last, **Add a comment** with **Write** / **Preview**
-    (rendered like the comments) and @-mention suggestions; **Comment** posts it on GitHub.
+    box** like GitHub's, top to bottom:
+    - the review status (*Review required*, *Changes reviewed*, *Changes requested*, *Changes approved*), with
+      *N approvals* / *N change requests* rows that unfold to show who;
+    - *N workflows awaiting approval* when GitHub holds the PR's workflow runs for a maintainer (e.g. a first-time
+      contributor's fork), with **Approve workflows to run**;
+    - the checks (*All checks have passed* / *Some checks were not successful* / *Some checks haven't completed
+      yet*, with *N failing, N skipped, and N successful checks*). The chevron lists them in a scrolling list,
+      grouped as GitHub groups them (*failing*, *pending*, *in progress*, *successful*, *skipped*; each group
+      folds). Each row shows *workflow / job (event)* and its status (*Failing after 3m*, *Queued…*), with
+      **Details**;
+    - whether the branch merges (*no conflicts*, *conflicts that must be resolved*, *out-of-date*). A draft shows
+      *This pull request is still a work in progress* with **Ready for review**;
+    - the merge button: the repository's default method (**Merge pull request**, **Squash and merge** or **Rebase
+      and merge**), with **▾** to choose another. It is disabled while GitHub blocks merging (a draft, required
+      reviews or checks, conflicts). A click asks for the commit title and message, and **Confirm** merges on
+      GitHub, at the head commit shown. **View command line instructions** shows the `gh` commands.
+
+    Last comes **Add a comment** with **Write** / **Preview** (rendered like the comments) and @-mention
+    suggestions; **Comment** posts it on GitHub.
   - The Overview's right column, in GitHub's order: **Reviewers** (each with ✓ approved, changes requested,
     commented, or a dot while the request is pending), **Assignees**, **Labels** (in their colours),
     **Milestone**, **Development** (the issues this PR closes when merged), **participants**; then the app's
@@ -453,6 +467,11 @@ the first open one).
     Enter (or a click) request the review on GitHub at once. **×** on a pending request cancels it (confirmed).
     **↻** next to someone who already reviewed **re-requests** their review (as on GitHub, e.g. after you addressed
     their comments); they show *re-requested* until they review again, with **×** to cancel.
+  - **Assignees** and **Labels** have GitHub's **⚙** next to their heading: it opens a menu with a filter box and
+    a check list — who is assigned (and you) and the repository's users who can be assigned, or the repository's
+    labels with their colours and descriptions. A click (or ↑/↓ and Enter) assigns / unassigns, or adds / removes
+    the label, on GitHub at once; Escape or a click elsewhere closes the menu. Only existing labels can be added,
+    and GitHub decides who may be assigned: when it refuses someone, the error says so.
   - **GitHub logins open the account's page** (new tab), as on github.com: authors, reviewers, commenters,
     contributors, *asked by* in Reviews, and `@mentions` in descriptions and comments (apps such as
     `pytorch-bot[bot]` open their app page).
@@ -647,6 +666,12 @@ write code with the agent — a new pull request, or changes to an existing one.
 
 ### Creating one
 
+**Discuss a PR** in the PR Development sidebar accepts `owner/repo#123` or a GitHub PR URL. Open its existing
+workspace (choose one if there are several), or complete the prefilled workspace setup. The agent opens on a new
+project-wide task labelled with the PR. Use **Ask** for a question, **Address review comments** to work through
+feedback, or **Rebase PR** to request a local rebase onto the PR’s latest base. Type your instruction and send it.
+Rebase leaves publishing to you: inspect the result before pushing.
+
 **+** (or *New development workspace*) asks:
 
 - **Runs on** — this server, or a machine of the **Machines** view (editor, agent, builds and tests then run
@@ -668,7 +693,9 @@ write code with the agent — a new pull request, or changes to an existing one.
   state. Click one to open
   it: its workspace if it already has one; otherwise, when the repository is connected to a local folder (a *Local
   folder* workspace, or a known checkout of it — after a confirmation), that folder **switches to the PR's branch**
-  — no clone, no extra worktree; otherwise the setup dialog, prefilled. In a new-branch worktree of the same
+  — no clone, no extra worktree; otherwise the setup dialog, prefilled. **💬** (hover a PR) does the same and then
+  unfolds the agent panel on a new task about that PR, with **Ask** selected — the same as **Discuss a PR**, so you
+  can type "rebase this PR" or "address the review comments" right away. In a new-branch worktree of the same
   repository, **Check out here** does the same in that worktree. The PR's head is on its branch, compared with its
   base; **Push** updates the PR. **Close** (hover a PR in the list) or **Close pull request…** in the workspace's
   *Pull request* tab closes it on GitHub, with an optional comment; **Reopen** brings it back. The branch and your
@@ -1195,6 +1222,8 @@ paragraph would.
   Send, so you can change it first.
 - Links to files in the page open in the app like the links of a text answer. A web link is not opened by the
   page: the app shows its address above the page, and you open it from there in a new tab.
+- The page is shown at its full height, so the conversation's scroll bar is the only one (a page taller than
+  20000 px, or one that sizes itself by the window, scrolls inside its frame).
 - **Expand** shows the page over the whole window (Esc closes it), **Source** shows its HTML, **Download** saves
   it as one `.html` file you can open or share.
 - The page follows the light / dark scheme of your system and uses the app's look.
@@ -1230,7 +1259,15 @@ ask for an HTML answer: the agent writes the page to an `.html` file and gives y
 - **Model**: every session has a model and reasoning effort for its future turns — choose them in the session
   dialog, in the discussion's session box, or in the flat composer. OpenCode and Antigravity list their real models
   (Antigravity's reasoning levels: low … max); for Codex the configured default, profiles and common ids are offered,
-  or type any id. Past answers keep their model.
+  or type any id. Past answers keep their model. OpenCode's levels go from none to max, but each model has only
+  some of them (GPT models: none … xhigh; Claude: low … max). When OpenCode runs as a server, the effort menu shows
+  only the chosen model's levels. Switching to a model that lacks the chosen level resets the level to the default.
+  If a turn still asks for a level the model lacks, the turn does not fail ("Variant unavailable"). The answer uses
+  the model's default level instead, and a note in the answer says so. In Machines, your browser remembers the model
+  you pick for each chat. Follow-ups keep using it until you choose another model or click **default**.
+  Beside an answer’s timestamp, **Model** shows the model reported by the provider; **Requested model** shows the
+  settings recorded for that turn when no provider report is available. **Reasoning** shows its level, or says
+  when the provider’s default level was not reported. Changing the picker does not relabel earlier answers.
 - Jobs on the same session run one after another ("waiting for session"); different sessions run in parallel.
 - **Follow-ups are short**: the agent keeps its own conversation, so a reply sends only your new message when the
   agent already has the discussion — its last turn ran in the same session, no other discussion used that session

@@ -216,6 +216,7 @@ def add_fake_review_queue(app) -> None:
              "comments": {"totalCount": 1, "nodes": [{"databaseId": 6001, "author": {"login": "dan"}, "body": "Same here.", "createdAt": "2026-11-02T00:00:00Z", "url": None}]}}
     posted: list = []  # what "GitHub" received (inspected by tests via /fake-github/posted)
     state = {
+        "approval": True,  # #101's head has a workflow run waiting for a maintainer's approval (until approved)
         "titles": {},  # PR number -> a new title on "GitHub" (the PR changed while the app had it cached)
         "heads": {},  # PR number -> its head commit (default "abc"; #102 has the evidence repository's commits)
         "evidence": None,  # the acceptance repository (tests/acceptance/evidence_repo.py) once seeded
@@ -283,6 +284,9 @@ def add_fake_review_queue(app) -> None:
             "AddReview": "addPullRequestReview", "AddThread": "addPullRequestReviewThread", "Submit": "submitPullRequestReview", "DeleteReview": "deletePullRequestReview",
             "MarkReady": "markPullRequestReadyForReview", "ToDraft": "convertPullRequestToDraft"}
 
+    repo_labels = [{"name": "module: xpu", "color": "0e8a16", "description": "Intel GPU"}, {"name": "open source", "color": "ededed", "description": None},
+                   {"name": "topic: not user facing", "color": "d4c5f9", "description": "No release note"}]
+
     def graphql(query, variables):
         q = query.lstrip()
         if q.startswith("mutation"):
@@ -333,6 +337,11 @@ def add_fake_review_queue(app) -> None:
             people = [{"login": "ezyang", "name": "Edward Z. Yang"}, {"login": "albanD", "name": "Alban D"}]
             return {"repository": {"pullRequest": {"suggestedReviewers": [{"isAuthor": False, "isCommenter": False, "reviewer": people[0]}]},
                                    "assignableUsers": {"nodes": [u for u in people if variables["q"].lower() in (u["login"] + u["name"]).lower()]}}}
+        if "query AssigneeCandidates" in query:
+            people = [{"login": "albanD", "name": "Alban D"}, {"login": "alice", "name": "Alice A."}, {"login": "nobody", "name": "Not Assignable"}]
+            return {"repository": {"assignableUsers": {"nodes": [u for u in people if variables["q"].lower() in (u["login"] + u["name"]).lower()]}}}
+        if "query LabelCandidates" in query:
+            return {"repository": {"labels": {"nodes": [lb for lb in repo_labels if variables["q"].lower() in lb["name"].lower()]}}}
         if "query Mentionable" in query:
             people = [{"login": "albanD", "name": "Alban D"}, {"login": "alice", "name": "Alice A."}, {"login": "ezyang", "name": "Edward Z. Yang"}]
             return {"repository": {"mentionableUsers": {"nodes": [u for u in people if variables["q"].lower() in (u["login"] + u["name"]).lower()]}}}
@@ -373,16 +382,20 @@ def add_fake_review_queue(app) -> None:
             if src is None:  # not a pull request (e.g. issue #555)
                 return {"repository": {"nameWithOwner": "pytorch/pytorch", "isPrivate": False, "pullRequest": None}}
             src = {**src, **({"title": state["titles"][n]} if n in state["titles"] else {})}  # (renamed by a test)
-            return {"repository": {"nameWithOwner": src["repository"]["nameWithOwner"], "isPrivate": False, "pullRequest": {
+            return {"repository": {"nameWithOwner": src["repository"]["nameWithOwner"], "isPrivate": False, "mergeCommitAllowed": True, "squashMergeAllowed": True,
+                                   "rebaseMergeAllowed": False, "viewerDefaultMergeMethod": "SQUASH", "pullRequest": {
                 **src, "id": f"PR_e2e{n}", "body": "This PR **fixes** the lazy stub.\n\n- adds a check\n\nFollows #103 (see `#999` in code), fixes #555. cc @bob, not mail@example.com"
                 + (" prio-hint:P0" if n == 201 else ""),  # (the fake agent's priority decision for #201)
-               "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "allCommits": {"totalCount": 2},
+               "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN" if n == 201 else "BLOCKED", "allCommits": {"totalCount": 2},
                 "authorAssociation": "CONTRIBUTOR", "author": {"__typename": "User", "login": "alice", "avatarUrl": None},
                 "baseRefName": "main", "headRefName": f"fix-{n}",
                 "latestReviews": {"nodes": [{"author": {"login": "bob"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-08T00:00:00Z", "url": "u"}]},
                 "commits": {"nodes": [{"commit": {"oid": state["heads"].get(n, "abc"), "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
-                    {"__typename": "CheckRun", "name": "xpu-test", "conclusion": "FAILURE", "status": "COMPLETED", "detailsUrl": None},
-                    {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED", "detailsUrl": None},
+                    {"__typename": "CheckRun", "name": "xpu-test", "conclusion": "FAILURE", "status": "COMPLETED", "detailsUrl": None,
+                     "startedAt": "2026-11-08T00:00:00Z", "completedAt": "2026-11-08T00:03:00Z",
+                     "checkSuite": {"app": {"slug": "github-actions", "logoUrl": None}, "workflowRun": {"event": "pull_request", "workflow": {"name": "pull"}}}},
+                    {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED", "detailsUrl": None,
+                     "startedAt": "2026-11-08T00:00:00Z", "completedAt": "2026-11-08T00:00:42Z"},
                     {"__typename": "CheckRun", "name": "docs-build", "conclusion": "SKIPPED", "status": "COMPLETED", "detailsUrl": None}]}}}}]}}}}
         if "repo:" in variables.get("q", ""):
             return {"search": {"issueCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": watched if "repo:pytorch/ao" in variables["q"] else []}}
@@ -396,11 +409,48 @@ def add_fake_review_queue(app) -> None:
             return [{"total_count": 2, "check_runs": [
                 {"id": 4242, "name": "xpu-test", "conclusion": "failure", "html_url": "https://github.com/pytorch/pytorch/actions/runs/1/job/4242", "app": {"slug": "github-actions"}},
                 {"id": 4243, "name": "lint", "conclusion": "success", "html_url": None, "app": {"slug": "github-actions"}}]}]
+        if method == "GET" and "status=action_required" in path:  # runs held for a maintainer's approval (#101's head)
+            held = state["approval"] and path.startswith("repos/pytorch/pytorch/") and "head_sha=abc&" in path
+            return [{"workflow_runs": [{"id": 950, "name": "pull", "status": "action_required", "conclusion": None, "html_url": None}] if held else []}]
+        if method == "POST" and re.search(r"/actions/runs/950/approve$", path):
+            posted.append({"method": method, "path": path, "body": body})
+            state["approval"] = False
+            return {}
+        if method == "PUT" and path.endswith("/merge"):
+            posted.append({"method": method, "path": path, "body": body})
+            return {"merged": True, "sha": "m" * 40, "message": "Pull Request successfully merged"}
         if method == "GET" and "/actions/runs?head_sha=" in path:
             return [{"workflow_runs": [{"id": 900, "name": "pull", "status": "completed", "conclusion": "failure", "html_url": None, "run_number": 1, "run_attempt": 1, "event": "pull_request"},
                                        {"id": 901, "name": "lint", "status": "in_progress", "conclusion": None, "html_url": None, "run_number": 1, "run_attempt": 1, "event": "pull_request"}]}]
         if method == "GET" and "/actions/workflows?" in path:
             return [{"workflows": [{"id": 77, "name": "trunk", "path": ".github/workflows/trunk.yml", "state": "active"}]}]
+        m = re.match(r"repos/pytorch/pytorch/labels/(.+)$", path) if method == "GET" else None
+        if m:  # one label of the repository (checked before it is added)
+            from urllib.parse import unquote
+
+            lb = next((x for x in repo_labels if x["name"] == unquote(m.group(1))), None)
+            if lb is None:
+                raise ApiError(502, "GH_ERROR", "GitHub refused: Not Found")
+            return lb
+        m = re.match(r"repos/pytorch/pytorch/issues/101/(assignees|labels)(?:/(.+))?$", path) if method in ("POST", "DELETE") else None
+        if m:  # the side column's ⚙ menus (PR #101)
+            from urllib.parse import unquote
+
+            posted.append({"method": method, "path": path, "body": body})
+            pr101 = next(x for x in nodes if x and x["number"] == 101)
+            if m.group(1) == "assignees":
+                cur = timeline["assignees"]
+                if method == "POST":
+                    cur += [{"login": x, "avatarUrl": None} for x in body["assignees"] if x != "nobody"]
+                else:
+                    cur[:] = [a for a in cur if a["login"] not in body["assignees"]]
+                return {"assignees": [{"login": a["login"]} for a in cur]}
+            labs = pr101["labels"]["nodes"]
+            if method == "POST":
+                labs += [x for x in repo_labels if x["name"] in body["labels"] and not any(lb["name"] == x["name"] for lb in labs)]  # (ciflow/*: recorded only)
+            else:
+                labs[:] = [lb for lb in labs if lb["name"] != unquote(m.group(2))]
+            return [{"name": lb["name"]} for lb in labs]
         if method == "GET" and "/labels?" in path:
             return [{"name": "ciflow/trunk"}, {"name": "ciflow/xpu"}, {"name": "module: xpu"}]
         if "/actions/" in path or re.search(r"/issues/\d+/labels", path):  # CI triggers (recorded)

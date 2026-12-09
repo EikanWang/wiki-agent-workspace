@@ -18,7 +18,7 @@ function read<T>(key: string, fallback: T): T {
   }
 }
 
-function write(key: string, value: unknown): void {
+export function writePersistentState(key: string, value: unknown): void {
   try {
     if (value === "" || value === null || value === undefined) uiSet(PREFIX + key, null);
     else uiSet(PREFIX + key, JSON.stringify({ v: value, t: Date.now() }));
@@ -78,7 +78,7 @@ export function usePersistentState<T>(key: string, initial: T): [T, (v: T | ((pr
     setState((prev) => {
       const next = typeof v === "function" ? (v as (p: T) => T)(prev) : v;
       const k = keyRef.current;
-      write(k, next);
+      writePersistentState(k, next);
       queueMicrotask(() => peers.get(k)?.forEach((f) => f !== self && f(next)));
       return next;
     });
@@ -100,7 +100,7 @@ export function useRestoredScroll(key: string, ready: boolean) {
     const node = el.current;
     if (!node) return;
     let timer: number | undefined;
-    const save = () => write(`scroll.${key}`, Math.round(node.scrollTop));
+    const save = () => writePersistentState(`scroll.${key}`, Math.round(node.scrollTop));
     const onScroll = () => {
       if (restored.current !== key) return; // not before the saved position was applied
       window.clearTimeout(timer);

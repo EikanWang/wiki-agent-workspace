@@ -467,7 +467,6 @@ async def ask_route(dev_id: str, body: AskIn, ctx: AppContext = Depends(require_
 def conversation(dev_id: str, ctx: AppContext = Depends(require_auth)):
     """The workspace's discussion threads (newest last), with messages."""
     from ..annotations import thread_dict
-    from ..renderings import forms_of
 
     row = _svc(ctx).get(dev_id)
     out: list[dict[str, Any]] = []
@@ -476,7 +475,7 @@ def conversation(dev_id: str, ctx: AppContext = Depends(require_auth)):
         for t in threads:
             msgs = s.query(Message).filter_by(thread_id=t.id).order_by(Message.created_at).all()
             jobs = {m.id: j for m in msgs if m.job_id and (j := s.get(Job, m.job_id)) is not None}
-            out.append(thread_dict(t, msgs, jobs, ctx.settings.snapshots_dir, forms_of(s, msgs)))
+            out.append(thread_dict(s, t, msgs, jobs, ctx.settings.snapshots_dir))
     keys = {f"{(a.get('root') or 'wt')}:{a['file']}" for t in out if (a := t.get("target")) and a.get("kind") == "code" and a.get("file")}
     fs = file_sessions(ctx, dev_id)
     for k in keys - set(fs):

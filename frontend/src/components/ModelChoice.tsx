@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AgentSession, ModelList, get } from "../api";
+import { AgentSession, ModelList, get, variantsFor } from "../api";
 
 /** A model / reasoning level chosen for one discussion; null = what the session (or the provider) uses by default. */
 export interface ModelChoiceValue { provider?: string; model?: string; variant?: string }
@@ -73,6 +73,9 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   const ids = list?.models ?? [];
   const model = value?.model ?? "";
   const known = !model || ids.some((m) => m.id === model);
+  const efforts = list ? variantsFor(list, model || dModel) : [];
+  // a level the new model lacks is dropped (else the turn fails with "Variant unavailable")
+  const pickModel = (id: string) => set({ model: id, variant: list && value?.variant && !variantsFor(list, id || dModel).includes(value.variant) ? undefined : value?.variant });
   return (
     <span className="model-choice" data-testid="model-choice" title="Model and reasoning level for this question (default: the session's)">
       {provs && provs.length > 1 && (
@@ -84,16 +87,16 @@ export default function ModelChoice({ value, onChange, session, provider, provid
         <input value={model} placeholder={dModel ?? "model id"} onChange={(e) => set({ model: e.target.value.trim() })} onBlur={() => !model && setCustom(false)}
           className="mono" data-testid="model-choice-input" />
       ) : (
-        <select value={model} onChange={(e) => (e.target.value === "__custom__" ? setCustom(true) : set({ model: e.target.value }))} data-testid="model-choice-model">
+        <select value={model} onChange={(e) => (e.target.value === "__custom__" ? setCustom(true) : pickModel(e.target.value))} data-testid="model-choice-model">
           <option value="">Default{dModel ? ` (${dModel.split("/").pop()})` : ""}</option>
           {ids.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
           <option value="__custom__">Other…</option>
         </select>
       )}
-      {list && list.variants.length > 0 && (
+      {efforts.length > 0 && (
         <select value={value?.variant ?? ""} onChange={(e) => set({ variant: e.target.value })} title="Reasoning level" data-testid="model-choice-effort">
           <option value="">{dVariant ? `Effort: default (${dVariant})` : "Effort: default"}</option>
-          {list.variants.map((v) => <option key={v} value={v}>Effort: {v}</option>)}
+          {[...efforts, ...(value?.variant && !efforts.includes(value.variant) ? [value.variant] : [])].map((v) => <option key={v} value={v}>Effort: {v}</option>)}
         </select>
       )}
       {value && <button className="link-btn small" onClick={() => { setCustom(false); onChange(null); }} title="Back to the default" data-testid="model-choice-reset">default</button>}

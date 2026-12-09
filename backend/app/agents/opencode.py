@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -39,6 +40,8 @@ from .base import (
 )
 
 LONG_PROMPT = 100_000  # bytes; longer prompts are sent on stdin
+# every reasoning level OpenCode models name; each model has some of them (GPT: none … xhigh, Claude: low … max)
+OPENCODE_VARIANTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def _ms_to_iso(ms: Any) -> str | None:
@@ -96,11 +99,58 @@ def _default_from_config(cfg: Any, profile: str | None) -> dict[str, str | None]
     return out
 
 
+VARIANT_UNAVAILABLE = re.compile(r"variant unavailable for \S+?: (\S+)", re.I)
+
+
+def _model_variants(m: dict[str, Any]) -> dict[str, list[str]]:
+    """{"variants": [...]} with the reasoning levels a model offers (v1: a dict keyed by name, v2: a list of {id}), else {}."""
+    v = m.get("variants")
+    names = list(v) if isinstance(v, dict) else [x["id"] for x in v if isinstance(x, dict) and isinstance(x.get("id"), str)] if isinstance(v, list) else []
+    return {"variants": [str(n) for n in names]} if names else {}
+
+
+def _reported_model(ref: Any) -> dict[str, Any] | None:
+    if isinstance(ref, dict) and ref.get("providerID") and ref.get("id"):
+        return {"model": f"{ref['providerID']}/{ref['id']}", "variant": ref.get("variant"), "reported": True}
+    return None
+
+
 class OpenCodeCliTurn(SubprocessTurn):
+    def __init__(self, args: list[str], *a: Any, fallback: list[str] | None = None, v2: bool = False, **kw: Any):
+        super().__init__(args, *a, **kw)
+        self._remote, self._provider = kw.get("remote"), kw.get("provider")
+        self.fallback = fallback  # the same command line without the reasoning level
+        self.message_cli = args[0] if v2 else None
+
     async def events(self) -> AsyncIterator[AgentEvent]:
+        """A reasoning level the model lacks ("Variant unavailable for P/M: max") fails before the turn starts:
+        it runs again once with the model's default level."""
+        streamed = False
+        native_id: str | None = None
+        async for ev in self._attempt():
+            m = VARIANT_UNAVAILABLE.search(str(ev.payload.get("message") or "")) if ev.type == "failed" else None
+            if m and self.fallback is not None and not streamed and not self.cancelled:
+                yield AgentEvent("notice", {"message": f"this model has no '{m.group(1)}' reasoning level: "
+                                                       "answering with its default level instead"})
+                args = self.fallback
+                if native_id and "--session" not in args:  # the failed attempt already made the session
+                    args = [*args[:4], "--session", native_id, *args[4:]]
+                self.args = self._remote.wrap(args, self._provider) if self._remote is not None else args
+                self.fallback, self.stderr_tail = None, []
+                async for ev2 in self._attempt():
+                    if not (ev2.type == "started" and native_id and ev2.payload.get("native_session_id") == native_id):
+                        yield ev2
+                return
+            streamed = streamed or ev.type in ("delta", "tool_activity", "permission_request")
+            if ev.type == "started":
+                native_id = ev.payload.get("native_session_id") or native_id
+            yield ev
+
+    async def _attempt(self) -> AsyncIterator[AgentEvent]:
         await self.start()
         native_id: str | None = None
         failed: AgentEvent | None = None
+        message_id = None
         texts: dict[str, str] = {}
         order: list[str] = []
         async for line in self.lines():
@@ -118,6 +168,7 @@ class OpenCodeCliTurn(SubprocessTurn):
             etype = ev.get("type")
             part = ev.get("part") or {}
             if etype == "text" or part.get("type") == "text":
+                message_id = part.get("messageID") or message_id
                 pid = part.get("id") or f"p{len(order)}"
                 if pid not in texts:
                     order.append(pid)
@@ -161,7 +212,27 @@ class OpenCodeCliTurn(SubprocessTurn):
             err = self.stderr_text() or "opencode produced no output"
             yield AgentEvent("failed", {"code": classify_error(err), "message": err[:4000], "exit_code": rc})
             return
+        # Ask for this exact assistant message, never the session's current selection.
+        if meta := await self._message_model(native_id, message_id):
+            yield AgentEvent("turn_model", meta)
         yield AgentEvent("completed", {"text": full, "exit_code": rc})
+
+    async def _message_model(self, session_id: str | None, message_id: str | None) -> dict[str, Any] | None:
+        if not self.message_cli or not all(isinstance(x, str) and re.fullmatch(r"[\w-]+", x) for x in (session_id, message_id)):
+            return None
+        argv = [self.message_cli, "api", "GET", f"/api/session/{session_id}/message/{message_id}"]
+        if self._remote:
+            argv = replace(self._remote, env_file="").wrap(argv, self._provider)
+        try:
+            code, out, _ = await run_capture(argv, cwd=self.cwd, env=self.env, timeout=5)
+            msg = json.loads(out) if code == 0 else None
+        except (OSError, ProviderError, ValueError):
+            return None
+        if isinstance(msg, dict):
+            msg = msg.get("data", msg)
+        if isinstance(msg, dict) and msg.get("type") == "assistant" and msg.get("id") == message_id:
+            return _reported_model(msg.get("model"))
+        return None
 
 
 class OpenCodeCliAdapter(AgentAdapter):
@@ -238,6 +309,8 @@ class OpenCodeCliAdapter(AgentAdapter):
             args += ["--title", ctx.title[:120]]
         if self.cfg.profile:
             args += ["--agent", self.cfg.profile]
+        pick: list[str] = []  # model and reasoning level
+        plain: list[str] = []  # the same without the reasoning level
         if v2:  # no --variant: the model is "provider/model#variant", so a variant alone needs the default model
             model = ctx.model
             if ctx.variant and not model:
@@ -247,25 +320,28 @@ class OpenCodeCliAdapter(AgentAdapter):
                     model = (await self.remote_default_model(ctx.remote)).get("model")
             if model:
                 base = model.split("#", 1)[0]
-                args += ["--model", f"{base}#{ctx.variant}" if ctx.variant else model]
+                pick = ["--model", f"{base}#{ctx.variant}" if ctx.variant else model]
+                plain = ["--model", base] if ctx.model else []
         else:
             if ctx.model:
-                args += ["--model", ctx.model]
+                pick = plain = ["--model", ctx.model]
             if ctx.variant:
-                args += ["--variant", ctx.variant]
-        args += list(self.cfg.extra_args)
-        args += [f"--file={p}" for p in ctx.attachments]
+                pick = [*pick, "--variant", ctx.variant]
+        tail = list(self.cfg.extra_args)
+        tail += [f"--file={p}" for p in ctx.attachments]
         # one argument is at most 128 KiB (Linux MAX_ARG_STRLEN: "Argument list too long"): a long prompt goes on
         # stdin, which `opencode run` reads as the message when none is given
         stdin = ctx.prompt.encode("utf-8") if len(ctx.prompt.encode("utf-8")) > LONG_PROMPT else None
         if stdin is None:
-            args += ["--", ctx.prompt]
+            tail += ["--", ctx.prompt]
         env = None
         if ctx.skill_roots and ctx.remote is None:
             from ..skills import opencode_env
 
             env = opencode_env(ctx.skill_roots)
-        return OpenCodeCliTurn(args, cwd=ctx.cwd or ctx.workspace, stdin_data=stdin, env=env, remote=ctx.remote, provider="opencode")
+        fallback = [*args, *plain, *tail] if pick != plain else None
+        return OpenCodeCliTurn([*args, *pick, *tail], cwd=ctx.cwd or ctx.workspace, stdin_data=stdin, env=env,
+                               remote=ctx.remote, provider="opencode", fallback=fallback, v2=v2)
 
     async def list_models(self) -> list[dict[str, Any]]:
         if not self.exe:
@@ -279,7 +355,7 @@ class OpenCodeCliAdapter(AgentAdapter):
         return [{"id": ln.strip(), "label": ln.strip()} for ln in out.splitlines() if ln.strip() and "/" in ln and " " not in ln.strip()]
 
     def variants(self) -> list[str]:
-        return ["minimal", "low", "medium", "high", "max"]
+        return list(OPENCODE_VARIANTS)
 
     async def default_model(self, workspace: Path | None = None) -> dict[str, str | None]:
         """`opencode debug config` prints the merged (global + project) config; only its model keys are read."""
@@ -380,7 +456,10 @@ class OpenCodeServerTurn(TurnHandle):
                     sid = props.get("sessionID") or (props.get("info") or {}).get("sessionID") or (props.get("part") or {}).get("sessionID")
                     if sid != self.native_id:
                         continue
-                    if etype == "session.next.text.delta":
+                    if etype in ("session.step.started", "session.next.step.started"):
+                        if meta := _reported_model(props.get("model")):
+                            yield AgentEvent("turn_model", meta)
+                    elif etype == "session.next.text.delta":
                         pid = props.get("textID") or "t"
                         if pid not in texts:
                             order.append(pid)
@@ -616,11 +695,20 @@ class OpenCodeServerAdapter(AgentAdapter):
             pid = p.get("id")
             models = p.get("models") or {}
             items = models.values() if isinstance(models, dict) else models
-            out.extend({"id": f"{pid}/{m['id']}", "label": f"{pid}/{m.get('name') or m['id']}"} for m in items if isinstance(m, dict) and m.get("id") and pid)
+            out.extend(dict({"id": f"{pid}/{m['id']}", "label": f"{pid}/{m.get('name') or m['id']}"}, **_model_variants(m))
+                       for m in items if isinstance(m, dict) and m.get("id") and pid)
+        if not out:  # v2: /provider has no models; /model lists them with their reasoning levels
+            try:
+                r = await self.client().get(self.api("/model"), timeout=20)
+            except httpx.HTTPError:
+                return out
+            items = self._unwrap(r) if r.status_code == 200 else []
+            out = [dict({"id": f"{m['providerID']}/{m['id']}", "label": f"{m['providerID']}/{m.get('name') or m['id']}"}, **_model_variants(m))
+                   for m in items if isinstance(items, list) and isinstance(m, dict) and m.get("id") and m.get("providerID")]
         return out
 
     def variants(self) -> list[str]:
-        return ["minimal", "low", "medium", "high", "max"]
+        return list(OPENCODE_VARIANTS)
 
     async def default_model(self, workspace: Path | None = None) -> dict[str, str | None]:
         none: dict[str, str | None] = {"model": None, "variant": None}

@@ -12,8 +12,8 @@ export interface DevSetupPreset {
 /** "owner/repo#12", "https://github.com/owner/repo/pull/12" → repo + number */
 export function parsePrRef(text: string): { repo: string; number: number } | null {
   const t = text.trim();
-  const m = t.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/) || t.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
-  return m ? { repo: m[1], number: Number(m[2]) } : null;
+  const m = t.match(/^(?:https?:\/\/)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i) || t.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+  return m && Number.isSafeInteger(Number(m[2])) && Number(m[2]) > 0 ? { repo: m[1], number: Number(m[2]) } : null;
 }
 
 /**

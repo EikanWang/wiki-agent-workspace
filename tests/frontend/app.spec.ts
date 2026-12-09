@@ -196,7 +196,7 @@ test("B5: both discussions use the document default session; header shows provid
   await page.getByTestId("reply-input").fill("follow-up");
   await page.getByTestId("reply-send").click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("echo: follow-up", { timeout: 20000 });
-  const ids = await page.locator('[data-testid="message-agent"] .msg-head .muted:not(.msg-time)').allTextContents();
+  const ids = await page.locator('[data-testid="message-agent"] .msg-head .muted:not(.msg-time):not([data-testid=msg-model])').allTextContents();
   expect(new Set(ids).size).toBe(1);
 });
 
@@ -495,6 +495,32 @@ test("layout: folded panels stay folded for the account (reload, browser storage
   await expect(page.getByTestId("sidebar-list-unfold")).toHaveCount(0);
   await expect(page.getByTestId("discussion-panel")).toBeVisible();
   await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(3);
+});
+
+test("layout: a list folded in one tab stays folded after a reload when another open tab changed something else", async ({ page, context }) => {
+  await login(page);
+  const other = await context.newPage();
+  try {
+    await other.goto("/");
+    await openGuide(other);
+    await page.getByTestId("activity-machines").click();
+    await expect(page.getByTestId("machines-panel")).toBeVisible();
+    await page.getByTestId("sidebar-list-fold").click();
+    await expect(page.locator("aside.sidebar")).toHaveAttribute("data-list", "folded");
+    // the other tab still shows its list; folding and showing its outline saves only that, not its old copy of the rest
+    await expect(other.locator("aside.sidebar")).toHaveAttribute("data-list", "open");
+    await other.getByTestId("toc-toggle").click();
+    await expect(other.getByTestId("toc").locator(".toc-item")).toHaveCount(0);
+    await other.getByTestId("toc-toggle").click();
+    await expect(other.getByTestId("toc").locator(".toc-item")).toHaveCount(3);
+  } finally {
+    await other.close();
+  }
+  await page.reload();
+  await expect(page.locator(".machines-center")).toBeVisible({ timeout: 15000 });
+  await expect(page.locator("aside.sidebar")).toHaveAttribute("data-list", "folded");
+  await page.getByTestId("sidebar-list-unfold").click();
+  await page.getByTestId("activity-files").click();
 });
 
 
@@ -2263,6 +2289,21 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   await page.getByTestId("reviews-filter").fill("gemm");
   await expect(page.getByTestId("review-pr")).toHaveCount(1);
   await expect(page.getByTestId("review-pr")).toHaveAttribute("data-number", "201");
+  // #201 can be merged: GitHub's merge button, the repository's methods (no rebase there), then confirm
+  await page.getByTestId("review-pr").click();
+  const mergeBox = page.getByTestId("pr-merge-box");
+  await expect(mergeBox.getByTestId("pr-merge-btn")).toBeEnabled();
+  await mergeBox.getByTestId("pr-merge-method").click();
+  await expect(mergeBox.getByTestId("pr-merge-method-item")).toHaveText([/Create a merge commit/, /Squash and merge/]);
+  await mergeBox.locator('[data-testid="pr-merge-method-item"][data-method="MERGE"]').click();
+  await expect(mergeBox.getByTestId("pr-merge-btn")).toHaveText("Merge pull request");
+  await mergeBox.getByTestId("pr-merge-btn").click();
+  await expect(mergeBox.getByTestId("pr-merge-title")).toHaveValue("Merge pull request #201 from fix-201");
+  await mergeBox.getByTestId("pr-merge-confirm-btn").click();
+  await expect.poll(async () => (await (await page.request.get("/fake-github/posted")).json()).find((x: any) => x.method === "PUT" && x.path.endsWith("/pulls/201/merge"))?.body)
+    .toMatchObject({ merge_method: "merge", sha: "abc", commit_title: "Merge pull request #201 from fix-201" });
+  await expect(mergeBox.getByTestId("pr-merge-confirm")).toHaveCount(0);
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').getByTestId("doc-tab-close").click();
   await page.getByTestId("reviews-filter").fill("");
   // a PR opens as a tab, with a link to GitHub (never contacted from tests)
   await page.locator('[data-testid="review-pr"][data-number="101"]').click();
@@ -2949,20 +2990,44 @@ test("GitHub PR tab: the Overview reads like GitHub's Conversation tab — timel
   await expect(reviewItem.getByTestId("pr-conv-hunk")).toContainText("if (ok)");
   await expect(reviewItem.getByTestId("pr-conv-first")).toContainText("Is ok ever false?");
   await expect(reviewItem.getByTestId("pr-conv-reply").filter({ hasText: "Only without a driver." })).toHaveCount(1); // (an earlier test replied too)
-  // the merge box: reviews, checks (failing first, a skipped one), conflicts
+  // the merge box, as GitHub's: reviews (bob's change request counts for nothing without write access here), a
+  // workflow awaiting approval, checks by group (failing first) with workflow / job (event) and their times, conflicts
   const merge = page.getByTestId("pr-merge-box");
-  await expect(merge.getByTestId("pr-merge-reviews")).toContainText("Review required");
+  await expect(merge.getByTestId("pr-merge-reviews")).toContainText("Changes reviewed");
+  await expect(merge.getByTestId("pr-merge-reviews")).toContainText("No applicable reviews submitted by reviewers with write access.");
+  const changeGroup = merge.locator('[data-testid="pr-merge-review-group"][data-group="changes"]');
+  await expect(changeGroup).toContainText("1 change request");
+  await changeGroup.getByRole("button").click();
+  await expect(changeGroup.locator(".ghc-mb-reviewers")).toContainText("bob");
+  await merge.getByTestId("pr-merge-reviews-toggle").click();
+  await expect(changeGroup.locator(".ghc-mb-reviewers")).toHaveCount(0);
+  await expect(merge.getByTestId("pr-merge-approval")).toContainText("1 workflow awaiting approval");
   await expect(merge.getByTestId("pr-merge-checks")).toContainText("Some checks were not successful");
   await expect(merge.getByTestId("pr-merge-checks")).toContainText("1 failing, 1 skipped, and 1 successful checks");
+  await expect(merge.getByTestId("pr-check-group")).toHaveText([/1 failing check/, /1 successful check/, /1 skipped check/]);
   await expect(merge.getByTestId("pr-checks").locator("li")).toHaveCount(3);
   await expect(merge.getByTestId("pr-checks").locator("li").first()).toHaveAttribute("data-state", "failure");
+  await expect(merge.getByTestId("pr-checks").locator("li").first()).toContainText("pull / xpu-test (pull_request) Failing after 3m");
+  await expect(merge.getByTestId("pr-checks").locator("li").nth(1)).toContainText("lint Successful in 42s");
   await expect(merge.getByTestId("pr-checks").locator("li").first().getByTestId("pr-ci-ask-one")).toBeVisible();
+  await merge.locator('[data-testid="pr-check-group"][data-group="successful"]').getByRole("button").first().click(); // a group folds
+  await expect(merge.getByTestId("pr-checks").locator("li")).toHaveCount(2);
+  await merge.locator('[data-testid="pr-check-group"][data-group="successful"]').getByRole("button").first().click();
   await expect(merge.getByTestId("pr-ci-open")).toBeVisible();
   await expect(merge.getByTestId("pr-merge-state")).toContainText("This branch has no conflicts with the base branch");
   await expect(merge.getByTestId("pr-merge-state")).toContainText("Merging is blocked");
+  // merging is blocked: the merge button (GitHub's default method of the repository) is disabled
+  await expect(merge.getByTestId("pr-merge-btn")).toHaveText("Squash and merge");
+  await expect(merge.getByTestId("pr-merge-btn")).toBeDisabled();
+  await merge.getByTestId("pr-merge-cli-toggle").click();
+  await expect(merge.getByTestId("pr-merge-cli")).toContainText("gh pr merge 101 --repo pytorch/pytorch --squash");
   await merge.getByTestId("pr-checks-toggle").click();
   await expect(merge.getByTestId("pr-checks")).toHaveCount(0);
   await merge.getByTestId("pr-checks-toggle").click();
+  // approve the held workflow runs
+  await merge.getByTestId("pr-approve-workflows").click();
+  await expect.poll(async () => (await (await page.request.get("/fake-github/posted")).json()).some((x: any) => x.method === "POST" && x.path === "repos/pytorch/pytorch/actions/runs/950/approve")).toBe(true);
+  await expect(merge.getByTestId("pr-merge-approval")).toHaveCount(0);
   // the side column, in GitHub's order (the app's Contributors after it)
   const side = page.locator(".ghc-side > section");
   await expect.poll(() => side.evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")))).toEqual(
@@ -2975,6 +3040,47 @@ test("GitHub PR tab: the Overview reads like GitHub's Conversation tab — timel
   await expect(page.getByTestId("pr-development")).toContainText("XPU OOM on large batch");
   await expect(page.getByTestId("pr-participants")).toContainText("5 participants");
   await expect(page.getByTestId("pr-participants").getByTestId("gh-avatar")).toHaveCount(5);
+  // ⚙ Assignees: the menu lists who is assigned (checked) and who can be; a click assigns or unassigns on GitHub
+  const posted = async () => (await (await page.request.get("/fake-github/posted")).json()) as any[];
+  await page.getByTestId("pr-assignees-edit").click();
+  const asg = page.getByTestId("pr-assignees-menu");
+  await expect(asg.getByTestId("pr-assignees-item").first()).toContainText("alice");
+  await expect(asg.getByTestId("pr-assignees-item").first()).toHaveAttribute("aria-selected", "true");
+  await asg.getByTestId("pr-assignees-filter").fill("alb");
+  await expect(asg.getByTestId("pr-assignees-item").filter({ hasText: "albanD" })).toHaveAttribute("aria-selected", "false");
+  await asg.getByTestId("pr-assignees-item").filter({ hasText: "albanD" }).click();
+  await expect(asg.getByTestId("pr-assignees-item").filter({ hasText: "albanD" })).toHaveAttribute("aria-selected", "true");
+  await expect.poll(async () => (await posted()).some((x) => x.path === "repos/pytorch/pytorch/issues/101/assignees" && x.method === "POST" && x.body.assignees[0] === "albanD")).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(asg).toHaveCount(0);
+  await expect(page.getByTestId("pr-assignees").locator(".ghc-people")).toContainText("albanD");
+  // someone GitHub will not assign: the error says why, nothing is shown as assigned
+  await page.getByTestId("pr-assignees-edit").click();
+  await asg.getByTestId("pr-assignees-filter").fill("nobody");
+  await asg.getByTestId("pr-assignees-item").filter({ hasText: "nobody" }).click();
+  await expect(page.getByText(/GitHub did not assign nobody/)).toBeVisible();
+  await expect(asg.getByTestId("pr-assignees-item").filter({ hasText: "nobody" })).toHaveAttribute("aria-selected", "false");
+  await asg.getByTestId("pr-assignees-filter").fill("");
+  await asg.getByTestId("pr-assignees-item").filter({ hasText: "albanD" }).click(); // unassign again
+  await expect.poll(async () => (await posted()).some((x) => x.path === "repos/pytorch/pytorch/issues/101/assignees" && x.method === "DELETE" && x.body.assignees[0] === "albanD")).toBe(true);
+  await page.mouse.click(5, 5); // a click elsewhere closes the menu
+  await expect(asg).toHaveCount(0);
+  await expect(page.getByTestId("pr-assignees").locator(".ghc-people")).not.toContainText("albanD");
+  // ⚙ Labels: the repository's labels, with their colour and description
+  await page.getByTestId("pr-labels-edit").click();
+  const lab = page.getByTestId("pr-labels-menu");
+  await expect(lab.getByTestId("pr-labels-item").filter({ hasText: "module: xpu" })).toHaveAttribute("aria-selected", "true");
+  await lab.getByTestId("pr-labels-filter").fill("topic");
+  await expect(lab.getByTestId("pr-labels-item").filter({ hasText: "topic: not user facing" })).toContainText("No release note");
+  await lab.getByTestId("pr-labels-filter").press("Enter");
+  await expect.poll(async () => (await posted()).some((x) => x.path === "repos/pytorch/pytorch/issues/101/labels" && x.method === "POST" && x.body.labels[0] === "topic: not user facing")).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("pr-labels").locator(".ghc-chip")).toHaveText(["module: xpu", "topic: not user facing"]);
+  await page.getByTestId("pr-labels-edit").click();
+  await lab.getByTestId("pr-labels-item").filter({ hasText: "topic: not user facing" }).click(); // remove it again
+  await expect.poll(async () => (await posted()).some((x) => x.method === "DELETE" && x.path === "repos/pytorch/pytorch/issues/101/labels/topic%3A%20not%20user%20facing")).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("pr-labels").locator(".ghc-chip")).toHaveText("module: xpu");
   // the comment box: Write / Preview (rendered like the comments), the text stays
   await page.getByTestId("pr-conv-text").fill("Looks **good**, see #555");
   await page.getByTestId("pr-conv-preview-tab").click();
@@ -4266,6 +4372,22 @@ test("PR Development: your pull requests of a repository; check one out in a fol
   await expect(page.locator(".dev-toolbar")).toContainText("#5");
   await expect(page.getByTestId("dev-pr-github")).toHaveAttribute("href", "https://github.com/acme/demo/pull/5");
   await expect(fix).toHaveClass(/here/);
+  // its 💬 (shown on hover) opens the agent on a new task about it
+  await page.getByTestId("dev-branch-button").hover();
+  await expect(fix.getByTestId("my-pr-chat")).toBeHidden();
+  await fix.hover();
+  await fix.getByTestId("my-pr-chat").click();
+  await expect(page.getByTestId("dev-agent")).toContainText("acme/demo#5");
+  await expect(page.getByTestId("dev-kind")).toHaveValue("ask");
+  await expect(page.getByTestId("dev-target")).toHaveValue("__new__");
+  await page.getByTestId("dev-kind").selectOption("implement");
+  await page.getByText("Discuss a PR", { exact: true }).click();
+  await page.getByPlaceholder("owner/repo#123 or GitHub PR URL").fill("https://github.com/acme/demo/pull/5");
+  await page.getByRole("button", { name: "Open PR discussion" }).click();
+  await expect(page.getByTestId("dev-agent")).toContainText("acme/demo#5");
+  await expect(page.getByTestId("dev-kind")).toHaveValue("ask");
+  await expect(page.getByTestId("dev-target")).toHaveValue("__new__");
+  await expect(page.getByTestId("dev-kind").locator('option[value="rebase"]')).toHaveText("Rebase PR");
   // close the PR from its Pull request tab (with a comment), then reopen it
   await page.getByTestId("dev-tab-pr").click();
   await page.getByTestId("dev-pr").getByTestId("dev-pr-close").click();
@@ -5952,11 +6074,16 @@ test("Machines: the agent drives a machine — from this server through the app'
   await expect(chat.getByTestId("machine-chat-mode")).toHaveValue("server");
   await expect(chat.getByTestId("local-chat-new")).toContainText("through the app's ssh connection");
   // server mode: the agent runs here and runs the command there with the helper (the fake ssh runs it here)
+  const model = chat.getByTestId("model-choice-model");
+  await model.selectOption("fake/beta");
+  await chat.getByTestId("model-choice-effort").selectOption("high");
   await chat.getByTestId("local-chat-first").fill(`[[run:on-e2e-remote 'echo driven > ${dir}/made.txt; echo DONE-$((40+2))']]`);
   await chat.getByTestId("local-chat-send").click();
   const done = chat.locator('[data-testid="message-agent"][data-status="completed"]');
   await expect(done).toHaveCount(1, { timeout: 20000 });
   await expect(done.first()).toContainText("DONE-42");
+  await expect(done.first().getByTestId("msg-model")).toHaveText("Requested model: fake/beta · Reasoning: high");
+  await expect(model).toHaveValue("fake/beta");
   expect(fs.readFileSync(path.join(dir, "made.txt"), "utf-8")).toBe("driven\n");
   await expect(chat.getByTestId("chat-scope-label")).toHaveText("Machine");
   // switched to "on the machine": remembered for the chat after a reload; the next turn runs the machine's CLI there
@@ -5966,9 +6093,13 @@ test("Machines: the agent drives a machine — from this server through the app'
   await expect(page.getByTestId("machine-chat")).toHaveAttribute("data-mode", "machine", { timeout: 15000 });
   await expect(page.getByTestId("machine-chat").getByTestId("machine-chat-mode")).toHaveValue("machine");
   await expect(page.getByTestId("machine-chat").getByTestId("chat-view")).toBeVisible();
+  await expect(model).toHaveValue("fake/beta");
+  const reply = page.waitForRequest((r) => r.method() === "POST" && /\/threads\/[^/]+\/messages$/.test(r.url()));
   await page.getByTestId("machine-chat").locator(".chat-composer textarea").fill("[[run:pwd]]");
   await page.getByTestId("machine-chat").locator(".chat-composer textarea").press("Enter");
+  expect((await reply).postDataJSON().model_choice.model).toBe("fake/beta");
   await expect(page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
+  await expect(model).toHaveValue("fake/beta");
   // the pane folds and comes back
   await page.getByTestId("machine-chat-splitter-fold").click();
   await expect(page.getByTestId("machine-chat")).toHaveCount(0);
@@ -7020,6 +7151,13 @@ test("deleting agent comments: of one PR (undecided or all) and of several selec
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   await page.getByTestId("activity-reviews").click();
   await page.locator('[data-testid="review-pr"][data-number="102"] .review-pr-title').click();
+  // a draft's merge box, as GitHub's: still a work in progress, Ready for review; the merge button is disabled
+  const mergeBox = page.getByTestId("pr-merge-box");
+  await expect(mergeBox.getByTestId("pr-merge-state")).toContainText("This pull request is still a work in progress");
+  await expect(mergeBox.getByTestId("pr-merge-state")).toContainText("Draft pull requests cannot be merged.");
+  await expect(mergeBox.getByTestId("pr-merge-btn")).toBeDisabled();
+  await mergeBox.getByTestId("pr-merge-ready").click();
+  await expect.poll(async () => (await (await page.request.get("/fake-github/posted")).json()).some((x: any) => x.mutation === "MarkReady" && x.variables.id === "PR_e2e102")).toBe(true);
   await page.getByTestId("pr-tab-files").click();
   const drafts = page.locator('[data-testid="pr-draft"][data-finding]');
   await expect(drafts.first()).toBeVisible({ timeout: 15000 });

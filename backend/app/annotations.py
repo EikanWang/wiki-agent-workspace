@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from . import anchors as anchoring
 from . import html_answers
@@ -19,7 +20,7 @@ from .renderings import forms_of
 from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict, not_found, DOCUMENT_VERSION_CONFLICT, INVALID_ANCHOR
-from .models import AgentSession, AnchorHistory, Document, Job, Message, Thread
+from .models import AgentSession, AnchorHistory, Document, Job, JobEvent, Message, Thread
 from .sessions import ModelChoiceIn, SessionService
 from .chats import action_message, build_chat_prompt, build_side_prompt, check_action, is_chat_path
 from .development import is_dev_path
@@ -263,10 +264,34 @@ def message_images(snapshots_dir: Path | None, thread_id: str) -> dict[str, list
 # ---------------------------------------------------------------------- service
 
 
-def thread_dict(t: Thread, messages: list[Message], jobs_by_message: dict[str, Job], snapshots_dir: Path | None = None,
-                forms: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """A discussion for the API; `forms`: the forms of its answers (renderings.forms_of)."""
+def turn_models(s: Session, messages: list[Message]) -> dict[str, dict[str, Any]]:
+    """Per-job attribution, including historical turns recorded before the UI displayed it."""
+    ids = [m.job_id for m in messages if m.role == "agent" and m.job_id]
+    result: dict[str, dict[str, Any]] = {}
+    if not ids:
+        return result
+    events = s.query(JobEvent).filter(JobEvent.job_id.in_(ids), JobEvent.type.in_(("running", "notice", "turn_model")))
+    for event in events.order_by(JobEvent.job_id, JobEvent.seq):
+        p = json.loads(event.payload_json)
+        if event.type == "running" and "model" in p:
+            result[event.job_id] = {"model": p["model"], "variant": p.get("variant"), "reported": False}
+        elif event.type == "turn_model":
+            result[event.job_id] = p
+        elif event.type == "notice" and event.job_id in result:
+            # These notices are also present on older turns that retried or failed to switch models.
+            note = p.get("message", "")
+            if note.startswith("this model has no '") and note.endswith("answering with its default level instead"):
+                result[event.job_id]["variant"] = None
+            elif note.startswith("could not switch model to "):
+                result.pop(event.job_id)
+    return result
+
+
+def thread_dict(s: Session, t: Thread, messages: list[Message], jobs_by_message: dict[str, Job], snapshots_dir: Path | None = None) -> dict[str, Any]:
+    """A discussion for the API."""
     images = message_images(snapshots_dir, t.id)
+    forms = forms_of(s, messages)
+    models = turn_models(s, messages)
     return {
         "id": t.id,
         "document_id": t.document_id,
@@ -286,7 +311,8 @@ def thread_dict(t: Thread, messages: list[Message], jobs_by_message: dict[str, J
                 "error_code": (jobs_by_message[m.id].error_code if m.id in jobs_by_message else None),
                 "error_message": (jobs_by_message[m.id].error_message if m.id in jobs_by_message else None),
                 "images": images.get(m.id, []),
-                **((forms or {}).get(m.id) or {}),
+                "turn_model": models.get(m.job_id) if m.role == "agent" else None,
+                **forms.get(m.id, {}),
             }
             for m in messages
         ],
@@ -329,7 +355,7 @@ class ThreadService:
                         j = s.get(Job, m.job_id)
                         if j:
                             jobs[m.id] = j
-                d = thread_dict(t, msgs, jobs, self.docs.snapshots_dir, forms_of(s, msgs))
+                d = thread_dict(s, t, msgs, jobs, self.docs.snapshots_dir)
                 if t.anchor_state in ("document", "page"):
                     d["anchor_state"] = t.anchor_state
                     d["current_start"] = None

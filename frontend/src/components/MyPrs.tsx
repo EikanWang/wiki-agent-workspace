@@ -28,14 +28,16 @@ const readJson = <T,>(k: string, d: T): T => { try { return JSON.parse(localStor
 /**
  * Your pull requests, grouped by repository and its local folder: every repository you develop here (and those you
  * add by name or from a local checkout). Click a PR to open it: its workspace if it has one, otherwise the
- * repository's local folder switches to its branch (no clone), otherwise the setup dialog.
+ * repository's local folder switches to its branch (no clone), otherwise the setup dialog. Its 💬 (on hover) does
+ * the same and then opens the agent panel on a new task about that PR (like "Discuss a PR").
  */
 export default function MyPrs({ list, activeId, onOpen, onSetup, onCreated }: {
   list: DevWorkspace[];
   activeId: string | null;
-  onOpen: (id: string) => void;
-  onSetup: (preset: DevSetupPreset) => void;
-  onCreated: (d: DevWorkspace) => void;
+  /** discuss: also open the agent panel on a new task about the PR */
+  onOpen: (id: string, discuss?: boolean) => void;
+  onSetup: (preset: DevSetupPreset, discuss?: boolean) => void;
+  onCreated: (d: DevWorkspace, discuss?: boolean) => void;
 }) {
   const [open, setOpen] = useState(() => localStorage.getItem("waw.dev.myprs.open") !== "0");
   useEffect(() => { uiSet("waw.dev.myprs.open", open ? "1" : "0"); }, [open]);
@@ -102,12 +104,12 @@ export default function MyPrs({ list, activeId, onOpen, onSetup, onCreated }: {
     ?? list.find((d) => d.mode === "folder" && d.status === "ready" && sameRepo(d, repo))
     ?? (source ? list.find((d) => d.mode === "folder" && d.status === "ready" && d.worktree_path === source) : undefined) ?? null;
 
-  const checkoutIn = async (ws: DevWorkspace, repo: string, p: MyPr) => {
+  const checkoutIn = async (ws: DevWorkspace, repo: string, p: MyPr, discuss = false) => {
     setBusy(`${repo}#${p.number}`);
     setErr(null);
     try {
       await post(`/dev/workspaces/${ws.id}/checkout-pr`, { number: p.number });
-      onOpen(ws.id);
+      onOpen(ws.id, discuss);
       void loadOne({ repo }).catch(() => undefined);
     } catch (e) {
       setErr((e as ApiError).message);
@@ -115,18 +117,18 @@ export default function MyPrs({ list, activeId, onOpen, onSetup, onCreated }: {
       setBusy(null);
     }
   };
-  const openPr = async (g: Group, p: MyPr) => {
+  const openPr = async (g: Group, p: MyPr, discuss = false) => {
     const existing = p.workspaces[0];
-    if (existing) return onOpen(existing.id);
+    if (existing) return onOpen(existing.id, discuss);
     setErr(null);
     const ws = folderOf(g.repo, g.source);
-    if (ws) return void checkoutIn(ws, g.repo, p);
-    if (!g.source) return onSetup({ mode: "pr", github_repo: g.repo, pr_number: p.number });
+    if (ws) return void checkoutIn(ws, g.repo, p, discuss);
+    if (!g.source) return onSetup({ mode: "pr", github_repo: g.repo, pr_number: p.number }, discuss);
     if (!(await confirmAction({ title: `Switch ${g.source} to #${p.number}?`, message: `Your local checkout of ${g.repo} switches to the pull request's branch ${p.headRefName} (uncommitted changes go along; git refuses if they would be overwritten). It opens as a workspace that works in that folder directly.`, confirmLabel: "Switch the folder", danger: false }))) return;
     setBusy(`${g.repo}#${p.number}`);
     try {
       const wiki = localStorage.getItem("waw.devWiki") || undefined;
-      onCreated(await post<DevWorkspace>("/dev/workspaces", { host: "local", source_repo: g.source, mode: "folder", github_repo: g.repo, pr_number: p.number, wiki_workspace_id: wiki }));
+      onCreated(await post<DevWorkspace>("/dev/workspaces", { host: "local", source_repo: g.source, mode: "folder", github_repo: g.repo, pr_number: p.number, wiki_workspace_id: wiki }), discuss);
     } catch (e) {
       setErr((e as ApiError).message);
     } finally {
@@ -209,6 +211,9 @@ export default function MyPrs({ list, activeId, onOpen, onSetup, onCreated }: {
                             </span>
                             {label ? <span className="muted small">switching…</span> : p.workspaces.length > 0 && <span className="chip" title="Has a workspace here">{here ? "here" : "open"}</span>}
                           </button>
+                          <button className="icon-btn small my-pr-chat" onClick={() => void openPr(g, p, true)} disabled={busy !== null}
+                            title={`Chat with the agent about this PR (#${p.number}): opens it${p.workspaces.length || here ? "" : ws || source ? " (its branch is checked out in the folder)" : " (set up a workspace first)"}, then a new task in the agent panel`}
+                            aria-label={`Chat with the agent about #${p.number}`} data-testid="my-pr-chat">💬</button>
                           {hidden.has(hideKey(r.repo, p.number)) ? (
                             <button className="btn small" onClick={() => setHiddenOne(r.repo, p.number, false)} title="Show it in this list again" data-testid="my-pr-restore">Restore</button>
                           ) : (

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, ModelList, get, put } from "../api";
+import { ApiError, ModelList, get, put, variantsFor } from "../api";
 import { forgetModelLists } from "./ModelChoice";
 
 interface Defaults { provider: string | null; model: string | null; variant: string | null; effective_provider: string | null; configured_provider: string | null }
@@ -62,11 +62,11 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
                 placeholder={list?.default_model && !model ? `the agent's own default (${list.default_model})` : "the agent's own default"} data-testid="agent-defaults-model" />
               <datalist id="agent-defaults-models">{ids.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</datalist>
             </label>
-            {list && list.variants.length > 0 && (
+            {list && variantsFor(list, model).length > 0 && (
               <label className="dev-field"><span className="label">Reasoning level</span>
                 <select value={variant} onChange={(e) => setVariant(e.target.value)} data-testid="agent-defaults-variant">
                   <option value="">The agent's own default</option>
-                  {list.variants.map((v) => <option key={v} value={v}>{v}</option>)}
+                  {[...variantsFor(list, model), ...(variant && !variantsFor(list, model).includes(variant) ? [variant] : [])].map((v) => <option key={v} value={v}>{v}</option>)}
                 </select>
               </label>
             )}

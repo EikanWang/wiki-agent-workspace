@@ -1272,6 +1272,40 @@ async def test_trigger_ci_rerun_cancel_dispatch_and_ciflow_labels(running_app):
     assert (await api.post(f"{base}/ci", json={"action": "rerun"})).json()["error"]["code"] == "INVALID_RUN"
 
 
+async def test_workflow_runs_awaiting_approval_and_merging(running_app):
+    github_hub.reset_cache()
+    rest_calls: list = []
+
+    def rest(m, p, b=None):
+        rest_calls.append((m, p, b))
+        if "status=action_required" in p:
+            return [{"workflow_runs": [{"id": 9, "name": "pull", "status": "action_required", "conclusion": None, "html_url": "u9"},
+                                       {"id": 8, "name": "lint", "status": "completed", "conclusion": "success", "html_url": "u8"}]}]
+        if p.endswith("/merge"):
+            return {"merged": True, "sha": "m1", "message": "Pull Request successfully merged"}
+        return {}
+
+    h = await running_app()
+    as_github(h, "EikanWang")
+    h.ctx.extra["gh_owner"] = lambda: "EikanWang"
+    h.ctx.extra["gh_graphql"] = fake_pr_detail([])
+    h.ctx.extra["gh_pr_files"] = lambda o, r, n: []
+    h.ctx.extra["gh_rest"] = rest
+    api = h.api
+    base = "/api/v1/github/pr/pytorch/pytorch/7"
+    pr = (await api.get(base)).json()["pr"]
+    assert pr["merge_methods"] == ["MERGE", "SQUASH", "REBASE"]
+    assert (await api.get(f"{base}/workflow-approvals")).json() == {"runs": [{"id": 9, "name": "pull", "url": "u9"}]}
+    assert "head_sha=abc&status=action_required" in rest_calls[-1][1]
+    assert (await api.post(f"{base}/ci", json={"action": "approve", "run_id": 9})).status_code == 200
+    assert rest_calls[-1] == ("POST", "repos/pytorch/pytorch/actions/runs/9/approve", {})
+    r = await api.post(f"{base}/merge", json={"method": "squash", "title": "Fix it (#7)", "message": ""})
+    assert r.status_code == 200, r.text
+    assert r.json()["merged"] is True
+    assert rest_calls[-1] == ("PUT", "repos/pytorch/pytorch/pulls/7/merge", {"merge_method": "squash", "sha": "abc", "commit_title": "Fix it (#7)"})
+    assert (await api.post(f"{base}/merge", json={"method": "fast-forward"})).json()["error"]["code"] == "INVALID_METHOD"
+
+
 async def test_pr_file_content_for_expanding_the_diff(running_app, settings):
     import base64
 

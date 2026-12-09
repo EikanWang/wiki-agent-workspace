@@ -406,6 +406,7 @@ export interface Anchor {
 }
 
 export interface Message {
+  turn_model?: { model: string | null; variant: string | null; reported: boolean } | null;
   id: string;
   role: "user" | "agent" | "system";
   content: string;
@@ -479,9 +480,15 @@ export interface AgentSession {
   updated_at: string;
 }
 
+/** The reasoning levels to offer for `model` (or the default one): the model's own when the provider lists them. */
+export function variantsFor(list: ModelList, model?: string | null): string[] {
+  const id = (model || list.default_model || "").split("#")[0];
+  return list.models.find((m) => m.id === id)?.variants ?? list.variants;
+}
+
 export interface ModelList {
   provider: string;
-  models: { id: string; label: string; default?: boolean }[];
+  models: { id: string; label: string; default?: boolean; variants?: string[] }[];
   variants: string[];
   can_select_model: boolean;
   /** what the provider uses when the session sets no model (from the provider's own config); null when unknown */

@@ -82,7 +82,7 @@ class NativeSession:
 
 @dataclass
 class AgentEvent:
-    type: str  # started|delta|tool_activity|permission_request|completed|failed|cancelled|notice
+    type: str  # started|delta|tool_activity|turn_model|permission_request|completed|failed|cancelled|notice
     payload: dict[str, Any] = field(default_factory=dict)
 
 

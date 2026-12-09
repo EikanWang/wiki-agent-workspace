@@ -502,6 +502,10 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
       <div className="msg-head">
         <span className="who">{m.role === "user" ? "You" : "Agent"}</span>
         <span className="muted small msg-time" title={m.role === "user" ? "Asked" : "Answer started"} data-testid="msg-time">{utc8(m.created_at)}</span>
+        {isAgent && (m.turn_model || m.status === "completed") && <span className="muted small" data-testid="msg-model"
+          title={m.turn_model?.reported ? "Reported by the provider for this answer" : "Settings recorded for the original turn"}>
+          {m.turn_model ? <>{m.turn_model.reported ? "Model" : "Requested model"}: {m.turn_model.model ?? "provider default"} · Reasoning: {m.turn_model.variant ?? "provider default (level not reported)"}</> : "Model and reasoning not recorded"}
+        </span>}
         {session && <span className="muted small">{session.provider} #{session.short_id ?? statusLabel(session.status)}</span>}
         {isAgent && status !== "completed" && <span className={`chip status ${status}`}>{jobStatusLabel(status)}</span>}
         {forms.st && content && <><span className="spacer" /><AnswerFormToggle shown={forms.st.shown} form={forms.st.form} busy={forms.busy} onChoose={(f) => void forms.choose(f)} /></>}

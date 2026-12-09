@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnswerFormat, ApiError, get, post } from "../api";
 import { useConversationFormat } from "../answerFormat";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
@@ -564,7 +564,135 @@ export function PrTimeline({ pr, repo, apiBase, timeline, threads, me, canAsk, o
   );
 }
 
-/** GitHub's merge box: reviews, checks (with Run CI and Ask agent about failures) and whether the branch merges. */
+type CheckRow = PrData["pr"]["checks"][number];
+
+/** GitHub's groups of checks in the merge box, in its order. */
+const CHECK_GROUPS: [string, string, (s: string) => boolean][] = [
+  ["failing", "failing", (s) => STATE_CLASS[s] === "failure" && s !== "CANCELLED"],
+  ["cancelled", "cancelled", (s) => s === "CANCELLED"],
+  ["pending", "pending", (s) => STATE_CLASS[s] === "pending" && s !== "IN_PROGRESS"],
+  ["in-progress", "in progress", (s) => s === "IN_PROGRESS"],
+  ["successful", "successful", (s) => STATE_CLASS[s] === "success"],
+  ["skipped", "skipped", (s) => !STATE_CLASS[s] || STATE_CLASS[s] === "none"],
+];
+
+const took = (a?: string | null, b?: string | null) => {
+  const t = a && b ? (Date.parse(b) - Date.parse(a)) / 1000 : NaN;
+  if (!(t >= 0)) return "";
+  return t < 60 ? `${Math.round(t)}s` : t < 3600 ? `${Math.round(t / 60)}m` : `${Math.floor(t / 3600)}h ${Math.round((t % 3600) / 60)}m`;
+};
+
+/** A check's status line, worded as GitHub's merge box words it. */
+function checkStatus(c: CheckRow): string {
+  if (c.description) return c.description;
+  const d = took(c.started_at, c.completed_at);
+  switch (c.state) {
+    case "SUCCESS": return d ? `Successful in ${d}` : "Successful";
+    case "FAILURE": case "ERROR": case "TIMED_OUT": case "STARTUP_FAILURE": return d ? `Failing after ${d}` : "Failing";
+    case "CANCELLED": return d ? `Cancelled after ${d}` : "Cancelled";
+    case "SKIPPED": return "Skipped";
+    case "NEUTRAL": return d ? `Completed in ${d}` : "Neutral";
+    case "ACTION_REQUIRED": return "Action required";
+    case "IN_PROGRESS": return "In progress — This check has started…";
+    case "QUEUED": case "PENDING": case "WAITING": case "REQUESTED": case "EXPECTED": return "Queued — Waiting to run this check…";
+    default: return c.state.toLowerCase().replace(/_/g, " ");
+  }
+}
+
+const MERGE_TEXT: Record<string, [string, string, string]> = {
+  MERGE: ["Merge pull request", "Create a merge commit", "All commits from this branch will be added to the base branch via a merge commit."],
+  SQUASH: ["Squash and merge", "Squash and merge", "The commits from this branch will be combined into one commit in the base branch."],
+  REBASE: ["Rebase and merge", "Rebase and merge", "The commits from this branch will be rebased and added to the base branch."],
+};
+
+/** GitHub's merge button: the chosen method, ▾ to choose another, then a confirm step with the commit's title and
+ *  message; and "You can also merge this with the command line". */
+function MergeButton({ pr, apiBase, enabled, onChanged, onError }: { pr: Pr; apiBase: string; enabled: boolean; onChanged: () => void; onError: (m: string) => void }) {
+  const methods = pr.merge_methods?.length ? pr.merge_methods : ["MERGE", "SQUASH", "REBASE"];
+  const [method, setMethod] = useState(methods.includes(pr.merge_default ?? "") ? pr.merge_default! : methods[0]);
+  const [menu, setMenu] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [cli, setCli] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const out = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setMenu(false); };
+    document.addEventListener("mousedown", out);
+    return () => document.removeEventListener("mousedown", out);
+  }, [menu]);
+  const start = () => {
+    setTitle(method === "SQUASH" ? `${pr.title} (#${pr.number})` : `Merge pull request #${pr.number} from ${pr.head}`);
+    setMessage(method === "MERGE" ? pr.title : "");
+    setConfirm(true);
+  };
+  const merge = async () => {
+    setBusy(true);
+    try {
+      await post(`${apiBase}/merge`, { method, title: method === "REBASE" ? null : title, message: method === "REBASE" ? null : message });
+      setConfirm(false);
+      onChanged();
+      void loadReviews(true);
+    } catch (e) {
+      onError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const label = MERGE_TEXT[method]?.[0] ?? method;
+  return (
+    <div className="ghc-mb-merge" data-testid="pr-merge-actions">
+      {confirm ? (
+        <div className="ghc-mb-confirm" data-testid="pr-merge-confirm">
+          {method !== "REBASE" && (
+            <>
+              <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Commit title" data-testid="pr-merge-title" />
+              <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={3} placeholder="Add an optional extended description…" aria-label="Commit message" data-testid="pr-merge-message" />
+            </>
+          )}
+          <div className="ghc-mb-confirm-foot">
+            <button className="ghc-btn primary" disabled={busy || (method !== "REBASE" && !title.trim())} onClick={() => void merge()} data-testid="pr-merge-confirm-btn">
+              {busy ? "Merging…" : `Confirm ${label.toLowerCase().replace("merge pull request", "merge")}`}
+            </button>
+            <button className="ghc-btn" disabled={busy} onClick={() => setConfirm(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <div className="ghc-mb-merge-row">
+          <div className="ghc-split" ref={box}>
+            <button className={`ghc-btn ${enabled ? "primary" : ""}`} disabled={!enabled} onClick={start} data-testid="pr-merge-btn" data-method={method}>{label}</button>
+            <button className={`ghc-btn ${enabled ? "primary" : ""} ghc-split-caret`} disabled={!enabled && methods.length < 2} onClick={() => setMenu((v) => !v)}
+              aria-label="Select merge method" aria-expanded={menu} data-testid="pr-merge-method"><Octicon name="triangle-down" size={16} /></button>
+            {menu && (
+              <ul className="ghc-merge-menu" role="menu" data-testid="pr-merge-menu">
+                {methods.map((m) => (
+                  <li key={m} role="menuitemradio" aria-checked={m === method} onClick={() => { setMethod(m); setMenu(false); }} data-testid="pr-merge-method-item" data-method={m}>
+                    <span className="ghc-menu-check">{m === method ? <Octicon name="check" size={16} /> : null}</span>
+                    <span><b>{MERGE_TEXT[m]?.[1] ?? m}</b><span className="ghc-mb-sub">{MERGE_TEXT[m]?.[2]}</span></span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <span className="ghc-mb-cli-hint">You can also merge this with the command line. <button className="link-btn ghc-link" onClick={() => setCli((v) => !v)} aria-expanded={cli} data-testid="pr-merge-cli-toggle">View command line instructions.</button></span>
+        </div>
+      )}
+      {cli && (
+        <div className="ghc-mb-cli" data-testid="pr-merge-cli">
+          <div><b>Check out the branch and test the changes:</b></div>
+          <pre>{`gh pr checkout ${pr.number} --repo ${pr.repo}`}</pre>
+          <div><b>Merge it {MERGE_TEXT[method] ? `(${MERGE_TEXT[method][1].toLowerCase()})` : ""}:</b></div>
+          <pre>{`gh pr merge ${pr.number} --repo ${pr.repo} --${method === "MERGE" ? "merge" : method.toLowerCase()}`}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** GitHub's merge box: reviews, workflows awaiting approval, checks (grouped by state, with Run CI and Ask agent
+ *  about failures), whether the branch merges (Ready for review for a draft), and the merge button. */
 export function MergeBox({ pr, apiBase, canAsk, onAsk, onChanged, onError }: { pr: Pr; apiBase: string; canAsk: boolean; onAsk: AskFn; onChanged: () => void; onError: (m: string) => void }) {
   const counts = pr.check_counts ?? (() => {
     const c = { failing: 0, successful: 0, skipped: 0, pending: 0, total: pr.checks.length };
@@ -578,13 +706,52 @@ export function MergeBox({ pr, apiBase, canAsk, onAsk, onChanged, onError }: { p
     return c;
   })();
   const [showChecks, setShowChecks] = useState(counts.failing > 0 || counts.pending > 0);
-  const approvals = pr.reviews.filter((r) => r.state === "APPROVED").length;
-  const changes = pr.reviews.filter((r) => r.state === "CHANGES_REQUESTED").length;
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
+  const [showReviews, setShowReviews] = useState<string | null>(null);
+  const [awaiting, setAwaiting] = useState<{ id: number; name: string | null; url: string | null }[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const open = pr.state === "OPEN";
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    get<{ runs: { id: number; name: string | null; url: string | null }[] }>(`${apiBase}/workflow-approvals`)
+      .then((r) => { if (live) setAwaiting(r.runs); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [apiBase, open, pr.head_sha]);
+  const approveRuns = async () => {
+    setBusy("approve");
+    try {
+      for (const r of awaiting) await post(`${apiBase}/ci`, { action: "approve", run_id: r.id });
+      setAwaiting([]);
+      window.setTimeout(onChanged, 2500); // GitHub needs a moment to start them
+    } catch (e) {
+      onError((e as ApiError).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const markReady = async () => {
+    setBusy("ready");
+    try {
+      await post(`${apiBase}/state`, { action: "ready" });
+      onChanged();
+      void loadReviews(true);
+    } catch (e) {
+      onError((e as ApiError).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const approvers = pr.reviews.filter((r) => r.state === "APPROVED");
+  const changers = pr.reviews.filter((r) => r.state === "CHANGES_REQUESTED");
   const n = (v: number, one: string, many = `${one}s`) => `${v} ${v === 1 ? one : many}`;
-  const review: [string, string, string, string] | null = pr.review_decision === "APPROVED" ? ["check", "success", "Changes approved", `${n(approvals, "approving review")} by reviewers with write access.`]
-    : pr.review_decision === "CHANGES_REQUESTED" ? ["x", "failure", "Changes requested", `${n(changes, "review")} requesting changes by reviewers with write access.`]
-    : pr.review_decision === "REVIEW_REQUIRED" ? ["dot-fill", "pending", "Review required", "At least 1 approving review is required by reviewers with write access."]
-    : approvals ? ["check", "success", "Approved", `${n(approvals, "approving review")}.`] : null;
+  const review: [string, string, string, string] | null = pr.review_decision === "APPROVED" ? ["check", "success", "Changes approved", `${n(approvers.length, "approving review")} by reviewers with write access.`]
+    : pr.review_decision === "CHANGES_REQUESTED" ? ["file-diff", "failure", "Changes requested", `${n(changers.length, "review")} requesting changes by reviewers with write access.`]
+    : pr.review_decision === "REVIEW_REQUIRED" && pr.reviews.length ? ["code-review", "none", "Changes reviewed", "No applicable reviews submitted by reviewers with write access."]
+    : pr.review_decision === "REVIEW_REQUIRED" ? ["code-review", "pending", "Review required", "At least 1 approving review is required by reviewers with write access."]
+    : approvers.length ? ["check", "success", "Approved", `${n(approvers.length, "approving review")}.`] : null;
+  const reviewGroups = ([["approved", "check", "success", approvers, n(approvers.length, "approval")],
+    ["changes", "file-diff", "failure", changers, n(changers.length, "change request")]] as const).filter((g) => g[3].length > 0);
   const parts = [counts.failing && `${counts.failing} failing`, counts.pending && `${counts.pending} pending`, counts.skipped && `${counts.skipped} skipped`,
     counts.successful && `${counts.successful} successful`].filter(Boolean) as string[];
   const checksLine = parts.length ? `${parts.length > 1 ? `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}` : parts[0]} check${counts.total === 1 ? "" : "s"}` : "";
@@ -601,6 +768,7 @@ export function MergeBox({ pr, apiBase, canAsk, onAsk, onChanged, onError }: { p
     : pr.mergeable === "MERGEABLE" ? ["check", "success", "This branch has no conflicts with the base branch",
       pr.merge_state === "BLOCKED" ? "Merging is blocked until the requirements above are met." : pr.merge_state === "UNSTABLE" ? "Some checks failed, but merging is allowed." : "Merging can be performed automatically."]
     : ["dot", "none", "Checking for the ability to merge automatically…", "GitHub has not computed it yet; ↻ checks again."];
+  const canMerge = open && !pr.draft && pr.mergeable === "MERGEABLE" && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(pr.merge_state ?? "");
   const tone = merged ? "merged" : pr.state === "CLOSED" ? "closed" : pr.draft ? "draft" : conflict || counts.failing || pr.review_decision === "CHANGES_REQUESTED" ? "blocked" : "open";
   const row = (testId: string, icon: string, cls: string, title: string, sub: ReactNode, extra?: ReactNode) => (
     <div className="ghc-mb-row" data-testid={testId} data-state={cls}>
@@ -609,39 +777,81 @@ export function MergeBox({ pr, apiBase, canAsk, onAsk, onChanged, onError }: { p
       {extra}
     </div>
   );
+  const groups = CHECK_GROUPS.map(([key, word, test]) => [key, word, pr.checks.slice(0, 80).filter((c) => test(c.state))] as const).filter((g) => g[2].length > 0);
   return (
     <div className="ghc-merge" data-testid="pr-merge-box">
       <span className={`ghc-merge-icon ${tone}`}><Octicon name={merged ? "git-merge" : pr.state === "CLOSED" ? "git-pull-request-closed" : pr.draft ? "git-pull-request-draft" : "git-merge"} size={24} /></span>
       <div className="ghc-box ghc-merge-box ghc-caret">
-        {review && row("pr-merge-reviews", review[0], review[1], review[2], review[3])}
+        {review && (
+          <div className="ghc-mb-section">
+            {row("pr-merge-reviews", review[0], review[1], review[2], review[3], reviewGroups.length > 0 && (
+              <button className="icon-btn ghc-mb-chevron" onClick={() => setShowReviews((v) => (v === null ? reviewGroups[0][0] : null))} aria-expanded={showReviews !== null}
+                aria-label={showReviews !== null ? "Hide reviews" : "Show reviews"} data-testid="pr-merge-reviews-toggle"><Octicon name={showReviews !== null ? "chevron-up" : "chevron-down"} size={16} /></button>
+            ))}
+            {reviewGroups.map(([key, icon, cls, list, text]) => (
+              <div key={key} className="ghc-mb-sub-row" data-testid="pr-merge-review-group" data-group={key}>
+                <button className="ghc-mb-group" onClick={() => setShowReviews((v) => (v === key ? null : key))} aria-expanded={showReviews === key}>
+                  <span className={`ghc-ci ${cls}`}><Octicon name={icon} size={16} /></span> {text} <Octicon name={showReviews === key ? "chevron-down" : "chevron-right"} size={12} />
+                </button>
+                {showReviews === key && (
+                  <ul className="ghc-mb-reviewers">
+                    {list.map((r, i) => <li key={i}><GhAvatar login={r.author} url={r.avatar} size={20} link /> <GhUser login={r.author} /></li>)}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {open && awaiting.length > 0 && row("pr-merge-approval", "alert", "pending", `${n(awaiting.length, "workflow")} awaiting approval`,
+          <>{awaiting.length === 1 ? "This workflow requires" : "These workflows require"} approval from a maintainer. <a className="ghc-link" href="https://docs.github.com/actions/managing-workflow-runs/approving-workflow-runs-from-public-forks" target="_blank" rel="noreferrer">Learn more about approving workflows.</a></>,
+          <button className="ghc-btn ghc-mb-action" disabled={busy !== null} onClick={() => void approveRuns()} title={awaiting.map((r) => r.name).join(", ")} data-testid="pr-approve-workflows">
+            {busy === "approve" ? "Approving…" : "Approve workflows to run"}
+          </button>)}
         <div className="ghc-mb-section">
           {row("pr-merge-checks", checks[0], checks[1], checks[2], checksLine,
-            pr.checks.length > 0 && <button className="link-btn small ghc-mb-toggle" onClick={() => setShowChecks((v) => !v)} aria-expanded={showChecks} data-testid="pr-checks-toggle">{showChecks ? "Hide all checks" : "Show all checks"}</button>)}
+            pr.checks.length > 0 && <button className="icon-btn ghc-mb-chevron" onClick={() => setShowChecks((v) => !v)} aria-expanded={showChecks}
+              aria-label={showChecks ? "Hide all checks" : "Show all checks"} title={showChecks ? "Hide all checks" : "Show all checks"} data-testid="pr-checks-toggle">
+              <Octicon name={showChecks ? "chevron-up" : "chevron-down"} size={16} /></button>)}
           {showChecks && pr.checks.length > 0 && (
-            <ul className="ghc-checks pr-checks" data-testid="pr-checks">
-              {pr.checks.slice(0, 80).map((c, i) => {
-                const k = STATE_CLASS[c.state] ?? "none";
-                const ic = k === "success" ? "check" : k === "failure" ? "x" : k === "pending" ? "dot-fill" : "skip";
-                return (
-                  <li key={i} data-state={k}>
-                    <span className={`ghc-ci ${k}`} title={c.state.toLowerCase()}><Octicon name={ic} size={14} /></span>
-                    <span className="ghc-check-name" title={c.name ?? ""}>{c.name}</span>
-                    <span className="muted small ghc-check-state">{c.state.toLowerCase().replace(/_/g, " ")}</span>
-                    {k === "failure" && c.name && <CiAsk apiBase={apiBase} canAsk={canAsk} onAsk={onAsk} checks={[c.name]} label={c.name} compact />}
-                    <span className="spacer" />
-                    {c.url && <a className="small" href={c.url} target="_blank" rel="noreferrer">Details</a>}
-                  </li>
-                );
-              })}
-              {counts.total > pr.checks.length && <li className="muted small"><a href={`${pr.url}/checks`} target="_blank" rel="noreferrer">… {counts.total - pr.checks.length} more on GitHub</a></li>}
-            </ul>
+            <div className="ghc-checks-wrap" data-testid="pr-checks-groups">
+              {groups.map(([key, word, list]) => (
+                <div key={key} className="ghc-check-group" data-testid="pr-check-group" data-group={key}>
+                  <button className="ghc-mb-group" onClick={() => setFolded((f) => ({ ...f, [key]: !f[key] }))} aria-expanded={!folded[key]}>
+                    {list.length} {word} check{list.length === 1 ? "" : "s"} <Octicon name={folded[key] ? "chevron-right" : "chevron-down"} size={12} />
+                  </button>
+                  {!folded[key] && (
+                    <ul className="ghc-checks pr-checks" data-testid="pr-checks">
+                      {list.map((c, i) => {
+                        const k = STATE_CLASS[c.state] ?? "none";
+                        const ic = k === "success" ? "check" : k === "failure" ? (c.state === "CANCELLED" ? "skip" : "x") : k === "pending" ? "dot-fill" : "skip";
+                        const name = c.workflow ? `${c.workflow} / ${c.name}${c.event ? ` (${c.event})` : ""}` : c.name;
+                        return (
+                          <li key={i} data-state={k}>
+                            <span className={`ghc-ci ${k}`} title={c.state.toLowerCase()}><Octicon name={ic} size={16} /></span>
+                            {c.logo ? <img className="ghc-check-logo" src={c.logo} alt="" width={20} height={20} /> : <span className="ghc-check-logo" />}
+                            <span className="ghc-check-text" title={`${name ?? ""} — ${checkStatus(c)}`}>
+                              <span className="ghc-check-name">{name}</span> <span className="ghc-check-state">{checkStatus(c)}</span>
+                            </span>
+                            {k === "failure" && c.name && <CiAsk apiBase={apiBase} canAsk={canAsk} onAsk={onAsk} checks={[c.name]} label={c.name} compact />}
+                            {c.url && <a className="ghc-link ghc-check-details" href={c.url} target="_blank" rel="noreferrer">Details</a>}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              ))}
+              {counts.total > pr.checks.length && <div className="ghc-mb-group muted"><a className="ghc-link" href={`${pr.url}/checks`} target="_blank" rel="noreferrer">… {counts.total - pr.checks.length} more checks on GitHub</a></div>}
+            </div>
           )}
           <div className="ghc-mb-ci">
             <CiControls apiBase={apiBase} onChanged={onChanged} onError={onError} />
             {counts.failing > 0 && <CiAsk apiBase={apiBase} canAsk={canAsk} onAsk={onAsk} label="all failing checks" />}
           </div>
         </div>
-        {row("pr-merge-state", mergeRow[0], mergeRow[1], mergeRow[2], mergeRow[3])}
+        {row("pr-merge-state", mergeRow[0], mergeRow[1], mergeRow[2], mergeRow[3],
+          open && pr.draft && <button className="ghc-btn ghc-mb-action" disabled={busy !== null} onClick={() => void markReady()} data-testid="pr-merge-ready">{busy === "ready" ? "Marking…" : "Ready for review"}</button>)}
+        {open && <MergeButton key={pr.head_sha ?? ""} pr={pr} apiBase={apiBase} enabled={canMerge} onChanged={onChanged} onError={onError} />}
       </div>
     </div>
   );
@@ -791,24 +1001,114 @@ function Reviewers({ apiBase, reviews, requested, avatars, onChanged, onError }:
   );
 }
 
+interface MenuItem { key: string; label: string; sub?: string | null; color?: string | null }
+
+/** A side-column heading with GitHub's ⚙ menu: a filter box and a check list; a click adds or removes the item on
+ *  GitHub at once. `load` gives the items matching the filter (the selected ones are listed first). */
+function SideMenu({ title, testid, selected, load, apply, children }: {
+  title: string; testid: string; selected: MenuItem[]; load: (q: string) => Promise<MenuItem[]>;
+  apply: (key: string, on: boolean) => Promise<boolean>; children: ReactNode;
+}) {
+  const [q, setQ] = useState<string | null>(null);
+  const [items, setItems] = useState<MenuItem[]>([]);
+  const [sel, setSel] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const seq = useRef(0);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (q === null) return;
+    const n = ++seq.current;
+    const t = window.setTimeout(() => {
+      load(q.trim()).then((r) => { if (n === seq.current) { setItems(r); setSel(0); } }).catch(() => undefined);
+    }, q ? 200 : 0);
+    return () => window.clearTimeout(t);
+  }, [q, load]);
+  useEffect(() => {
+    if (q === null) return;
+    const out = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setQ(null); };
+    document.addEventListener("mousedown", out);
+    return () => document.removeEventListener("mousedown", out);
+  }, [q]);
+  const [over, setOver] = useState<Record<string, boolean>>({}); // changed here, until the PR is reloaded
+  const selKeys = selected.map((s) => s.key.toLowerCase()).join("\n");
+  useEffect(() => setOver({}), [selKeys]);
+  const was = new Set(selKeys ? selKeys.split("\n") : []);
+  const on = new Set([...was].filter((k) => over[k] !== false));
+  Object.entries(over).forEach(([k, v]) => { if (v) on.add(k); });
+  const ql = (q ?? "").trim().toLowerCase();
+  const match = (x: MenuItem) => !ql || `${x.label} ${x.sub ?? ""}`.toLowerCase().includes(ql); // (also while the search runs)
+  const shown = [...selected.filter(match), ...items.filter((x) => !was.has(x.key.toLowerCase()) && match(x))];
+  const toggle = async (x: MenuItem) => {
+    const k = x.key.toLowerCase();
+    const want = !on.has(k);
+    setBusy(x.key);
+    try { if (await apply(x.key, want)) setOver((o) => ({ ...o, [k]: want })); } finally { setBusy(null); }
+  };
+  return (
+    <section className="ghc-side-section" data-testid={testid}>
+      <div className="ghc-side-head" ref={box}>
+        <h4>{title}</h4>
+        <button className="icon-btn small" onClick={() => setQ(q === null ? "" : null)} title={`Edit ${title.toLowerCase()}`} aria-label={`Edit ${title.toLowerCase()}`}
+          aria-expanded={q !== null} data-testid={`${testid}-edit`}><Octicon name="gear" size={14} /></button>
+        {q !== null && (
+          <div className="ghc-side-menu" data-testid={`${testid}-menu`}>
+            <input autoFocus value={q} onChange={(e) => { setQ(e.target.value); setSel(0); }} placeholder="Filter" data-testid={`${testid}-filter`}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setQ(null);
+                else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setSel((i) => (shown.length ? (i + (e.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length : 0)); }
+                else if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); const c = shown[sel]; if (c && !busy) void toggle(c); }
+              }} />
+            <ul role="listbox" aria-multiselectable="true">
+              {shown.map((x, i) => (
+                <li key={x.key} role="option" aria-selected={on.has(x.key.toLowerCase())} className={i === sel ? "on" : ""} data-testid={`${testid}-item`}
+                  onMouseEnter={() => setSel(i)} onMouseDown={(e) => { e.preventDefault(); if (!busy) void toggle(x); }}>
+                  <span className="ghc-menu-check">{busy === x.key ? "…" : on.has(x.key.toLowerCase()) ? <Octicon name="check" size={14} /> : null}</span>
+                  {x.color !== undefined && <span className="ghc-menu-dot" style={{ background: `#${(x.color || "ededed").replace(/^#/, "")}` }} />}
+                  <span className="ghc-menu-text"><b>{x.label}</b>{x.sub ? <span className="muted small"> {x.sub}</span> : null}</span>
+                </li>
+              ))}
+              {shown.length === 0 && <li className="muted small">Nothing matches</li>}
+            </ul>
+          </div>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 /** The side column, in GitHub's order: Reviewers, Assignees, Labels, Milestone, Development, Participants (then the
  * app's own sections, given as children). */
 export function PrSidebar({ pr, details, apiBase, onChanged, onError, children }: {
   pr: Pr; details: ConvDetails | undefined; apiBase: string; onChanged: () => void; onError: (m: string) => void; children?: ReactNode;
 }) {
+  const loadPeople = useCallback((q: string) => get<{ candidates: { login: string; name: string | null; me: boolean }[] }>(`${apiBase}/assignee-candidates?q=${encodeURIComponent(q)}`)
+    .then((r) => r.candidates.map((c) => ({ key: c.login, label: c.login, sub: c.me ? "(you)" : c.name }))), [apiBase]);
+  const loadLabels = useCallback((q: string) => get<{ labels: { name: string; color: string | null; description: string | null }[] }>(`${apiBase}/label-candidates?q=${encodeURIComponent(q)}`)
+    .then((r) => r.labels.map((l) => ({ key: l.name, label: l.name, sub: l.description, color: l.color }))), [apiBase]);
+  const change = (what: "assignees" | "labels") => async (key: string, on: boolean) => {
+    try {
+      await post(`${apiBase}/${what}`, on ? { add: [key] } : { remove: [key] });
+      onChanged();
+      return true;
+    } catch (e) {
+      onError((e as ApiError).message);
+      return false;
+    }
+  };
   return (
     <div className="ghc-side">
       <Reviewers apiBase={apiBase} reviews={pr.reviews} requested={pr.requested.filter(Boolean) as string[]} avatars={pr.avatars ?? {}} onChanged={onChanged} onError={onError} />
-      <section className="ghc-side-section" data-testid="pr-assignees">
-        <h4>Assignees</h4>
+      <SideMenu title="Assignees" testid="pr-assignees" selected={(details?.assignees ?? []).map((a) => ({ key: a.login, label: a.login }))}
+        load={loadPeople} apply={change("assignees")}>
         {!details?.assignees.length ? <div className="muted small">No one assigned</div> : (
           <ul className="ghc-people">{details.assignees.map((a) => <li key={a.login}><GhAvatar login={a.login} url={a.avatar} size={20} link /> <GhUser login={a.login} /></li>)}</ul>
         )}
-      </section>
-      <section className="ghc-side-section" data-testid="pr-labels">
-        <h4>Labels</h4>
+      </SideMenu>
+      <SideMenu title="Labels" testid="pr-labels" selected={pr.labels.map((l) => ({ key: l.name, label: l.name, color: l.color }))}
+        load={loadLabels} apply={change("labels")}>
         {pr.labels.length === 0 ? <div className="muted small">None yet</div> : <div className="ghc-chips">{pr.labels.map((l) => <LabelChip key={l.name} l={l} />)}</div>}
-      </section>
+      </SideMenu>
       <section className="ghc-side-section" data-testid="pr-milestone">
         <h4>Milestone</h4>
         {details?.milestone ? <a className="small ghc-milestone" href={details.milestone.url ?? undefined} target="_blank" rel="noreferrer"><Octicon name="milestone" size={14} /> {details.milestone.title}</a>

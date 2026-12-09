@@ -8,7 +8,9 @@ var h=a.getAttribute("href")||"";if(!h||h.charAt(0)==="#"||/^(data|blob|javascri
 var web=/^(https?|mailto):/i.test(h);
 if(!framed){if(web){a.target="_blank";a.rel="noopener noreferrer"}return}
 e.preventDefault();post({waw:web?"link":"open",href:h})});
-function size(){post({waw:"height",height:Math.ceil(Math.max(document.documentElement.offsetHeight,document.body?document.body.scrollHeight:0))})}
+function size(){var d=document.documentElement;post({waw:"height",height:Math.ceil(Math.max(d.getBoundingClientRect().height,d.offsetHeight,document.body?document.body.scrollHeight:0))})}
+// the app sizes the frame to the page ("fit"): no scroll bar of its own, which would narrow the page and change its height, again and again
+addEventListener("message",function(e){var m=e.data;if(framed&&e.source===parent&&m&&m.waw==="fit")document.documentElement.style.overflowY=m.on?"hidden":""});
 function tab(b){var bar=b.closest(".tabs")||b.parentNode,all=[].slice.call(bar.querySelectorAll("[data-tab]")),
 names=all.map(function(x){return x.getAttribute("data-tab")}),on=b.getAttribute("data-tab");
 all.forEach(function(x){x.classList.toggle("active",x===b)});

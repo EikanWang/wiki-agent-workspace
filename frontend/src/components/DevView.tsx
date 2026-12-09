@@ -20,7 +20,8 @@ const WebIde = lazy(() => import("./webide/WebIde"));
  * A development workspace: the VS Code editor (code-server through the app) on the left, the agent on the right,
  * and below the editor: builds/tests, the worktree's changes (commit, push) and the pull request.
  */
-export default function DevView({ devId, workspaces, sessions, onSessionsChanged, onArchived, onOpenPrReview, projectsFolded, onShowProjects }: {
+export default function DevView({ devId, workspaces, sessions, onSessionsChanged, onArchived, onOpenPrReview, projectsFolded, onShowProjects, discussPr, onDiscussionOpened }: {
+  discussPr: boolean; onDiscussionOpened: () => void;
   /** the list of workspaces (the sidebar) is folded: » in the toolbar shows it */
   projectsFolded?: boolean;
   onShowProjects?: () => void;
@@ -42,6 +43,7 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
   const [bottomHeight, setBottomHeight] = usePersistentState<number | null>(`dev.bottomHeight`, null);
   const agentPane = usePane("dev.agent", 380, 240, 1400);
   const agentOpen = !agentPane.folded;
+  useEffect(() => { if (discussPr && !agentOpen) agentPane.setFolded(false); }, [discussPr, agentOpen]);
   const setAgentOpen = (open: boolean) => { agentPane.setFolded(!open); if (!open) setMainFoldedRaw(false); };
   // the middle (explorer, editor, bottom panel) folded: the agent panel takes the whole width
   const [mainFoldedRaw, setMainFoldedRaw] = usePersistentState(`dev.mainFolded`, false);
@@ -314,6 +316,7 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
         {agentOpen && dev.status === "ready" && (
           <aside className="dev-side" style={{ width: agentPane.size }}>
             <DevAgentPanel dev={dev} sessions={sessions} threads={threads} fileSessions={fileSessions} onReload={loadThreads} onSessionsChanged={onSessionsChanged}
+              discussPr={discussPr} onDiscussionOpened={onDiscussionOpened}
               onTurnFinished={() => setRefresh((n) => n + 1)} files={web ? files : null} focusThread={focusThread}
               onRevealAnchor={web ? (a) => setReveal({ anchor: a, at: Date.now() }) : undefined} onFold={() => setAgentOpen(false)} />
           </aside>

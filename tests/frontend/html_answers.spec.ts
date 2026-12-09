@@ -99,6 +99,16 @@ test("HTML mode: the switch is sent with a new conversation; the page of an answ
   await expect(frame.locator("#pa")).toBeHidden();
   const inner = await frame.locator("html").evaluate((el) => (el as HTMLElement).offsetHeight);
   await expect.poll(async () => Math.abs(((await frameEl.boundingBox())?.height ?? 0) - inner)).toBeLessThan(3);
+  // a page taller than the window: the frame takes all of it, so the conversation's scroll bar is the only one
+  await frame.locator("body").evaluate((b) => { const d = document.createElement("div"); d.id = "tall"; d.style.height = "2500px"; b.append(d); });
+  const tall = await frame.locator("html").evaluate((el) => (el as HTMLElement).offsetHeight);
+  expect(tall).toBeGreaterThan(page.viewportSize()!.height);
+  await expect.poll(async () => Math.abs(((await frameEl.boundingBox())?.height ?? 0) - tall)).toBeLessThan(3);
+  expect(await frame.locator("html").evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+  // and the frame shows no scroll bar of its own (one appearing would narrow the page, change its height, and so on)
+  await expect.poll(() => frame.locator("html").evaluate((el) => getComputedStyle(el).overflowY)).toBe("hidden");
+  await frame.locator("#tall").evaluate((d) => d.remove());
+  await expect.poll(async () => Math.abs(((await frameEl.boundingBox())?.height ?? 0) - inner)).toBeLessThan(3);
 
   // waw.prompt: the page's choice goes into the reply box, for the user to send
   await frame.locator("#pick").click();

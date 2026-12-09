@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, DevInfo, DevWorkspace, WorkspaceInfo, del, get, subscribeGlobal } from "../api";
 import { chooseAction } from "./Confirm";
-import DevSetupDialog, { DevSetupPreset } from "./DevSetupDialog";
+import DevSetupDialog, { DevSetupPreset, parsePrRef } from "./DevSetupDialog";
 import { PlusIcon } from "./Icons";
 import MyPrs from "./MyPrs";
 
@@ -11,7 +11,7 @@ export default function DevPanel({ activeId, workspaces, onOpen, preset, onPrese
   onFold?: () => void;
   activeId: string | null;
   workspaces: WorkspaceInfo[];
-  onOpen: (id: string) => void;
+  onOpen: (id: string, discuss?: boolean) => void;
   /** open the setup dialog prefilled (e.g. "Open in Development" from a PR tab) */
   preset: DevSetupPreset | null;
   onPresetUsed: () => void;
@@ -20,6 +20,10 @@ export default function DevPanel({ activeId, workspaces, onOpen, preset, onPrese
   const [info, setInfo] = useState<DevInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [setup, setSetup] = useState<DevSetupPreset | null>(null);
+  const [discussSetup, setDiscussSetup] = useState(false);
+  const [prRef, setPrRef] = useState("");
+  const pr = parsePrRef(prRef);
+  const matches = list?.filter((d) => pr && d.pr_number === pr.number && d.github_repo?.toLowerCase() === pr.repo.toLowerCase()) ?? [];
   const load = useCallback(async () => {
     try {
       const r = await get<{ workspaces: DevWorkspace[] }>("/dev/workspaces");
@@ -66,7 +70,21 @@ export default function DevPanel({ activeId, workspaces, onOpen, preset, onPrese
       </div>
       {info && !info.editor.available && <div className="warn small dev-hint">{info.editor.install_hint}</div>}
       {err && <div className="error-text small">{err}</div>}
-      <MyPrs list={list ?? []} activeId={activeId} onOpen={onOpen} onSetup={(p) => setSetup(p)} onCreated={(d) => { void load(); onOpen(d.id); }} />
+      <details className="dev-hint">
+        <summary>Discuss a PR</summary>
+        <form onSubmit={(e) => {
+          e.preventDefault();
+          if (!pr || !list || !info || matches.length > 1) return;
+          if (matches.length) onOpen(matches[0].id, true);
+          else { setDiscussSetup(true); setSetup({ mode: "pr", github_repo: pr.repo, pr_number: pr.number }); }
+        }}>
+          <label>Pull request <input value={prRef} onChange={(e) => setPrRef(e.target.value)} placeholder="owner/repo#123 or GitHub PR URL" /></label>
+          {matches.length > 1 ? matches.map((d) => <button type="button" className="btn small" key={d.id} onClick={() => onOpen(d.id, true)}>{d.name} · {d.host} · {d.worktree_path}</button>)
+            : <button className="btn small" disabled={!pr || !info || !list}>{matches.length ? "Open PR discussion" : "Set up PR discussion…"}</button>}
+        </form>
+      </details>
+      <MyPrs list={list ?? []} activeId={activeId} onOpen={onOpen} onSetup={(p, discuss) => { setDiscussSetup(!!discuss); setSetup(p); }}
+        onCreated={(d, discuss) => { void load(); onOpen(d.id, discuss); }} />
       <div className="dev-list">
         {list?.length === 0 && (
           <div className="muted small dev-hint">
@@ -95,8 +113,8 @@ export default function DevPanel({ activeId, workspaces, onOpen, preset, onPrese
         ))}
       </div>
       {setup && info && (
-        <DevSetupDialog info={info} workspaces={workspaces} preset={setup} onClose={() => setSetup(null)}
-          onCreated={(d) => { setSetup(null); void load(); onOpen(d.id); }} />
+        <DevSetupDialog info={info} workspaces={workspaces} preset={setup} onClose={() => { setSetup(null); setDiscussSetup(false); }}
+          onCreated={(d) => { setSetup(null); void load(); onOpen(d.id, discussSetup); setDiscussSetup(false); }} />
       )}
     </div>
   );

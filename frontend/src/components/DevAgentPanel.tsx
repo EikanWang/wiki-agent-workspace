@@ -19,6 +19,7 @@ export const DEV_KINDS: { id: string; label: string; hint: string; pr?: boolean 
   { id: "explain", label: "Explain", hint: "Explain code; no changes" },
   { id: "verify", label: "Verify against wiki", hint: "Check the branch's changes against the wiki's requirements; no changes" },
   { id: "review", label: "Address review comments", hint: "Read the PR's review comments and address them", pr: true },
+  { id: "rebase", label: "Rebase PR", hint: "Rebase this PR locally onto its current base; leave the push for review", pr: true },
   { id: "ci", label: "Fix failing CI", hint: "Find the failing checks' logs, reproduce and fix", pr: true },
   { id: "handoff", label: "Write handoff", hint: "Hand off to the reviewer: changes, dependencies, what is proven and what is not (attached to the next commit)" },
 ];
@@ -50,7 +51,8 @@ interface Skill { name: string; description: string; path: string; folder: strin
  * continues the chosen task or starts a new one, with the current file, all open files or the files selected in the
  * explorer as context. The agent gets the skills of every connected folder and project.
  */
-export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {}, onReload, onSessionsChanged, onTurnFinished, files, focusThread, onRevealAnchor, onFold }: {
+export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {}, onReload, onSessionsChanged, onTurnFinished, files, focusThread, onRevealAnchor, onFold, discussPr, onDiscussionOpened }: {
+  discussPr: boolean; onDiscussionOpened: () => void;
   /** fold the panel (a strip at the right edge shows it again) */
   onFold?: () => void;
   dev: DevWorkspace;
@@ -70,11 +72,18 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
 }) {
   const [text, setText] = usePersistentState(`dev.compose.${dev.id}`, "");
   const pics = usePictures();
-  const [kind, setKind] = usePersistentState(`dev.kind.${dev.id}`, "implement");
+  const [selectedKind, setKind] = usePersistentState(`dev.kind.${dev.id}`, "implement");
   const [scope, setScope] = usePersistentState<FileScope>(`dev.scope.${dev.id}`, "current");
   const [target, setTarget] = useState<string>("__last__"); // a thread id, "__new__", or the latest task
   // like a wiki document's discussions: those of the file shown in the editor, or all tasks of the workspace
   const [view, setView] = usePersistentState<"file" | "all">(`dev.view.${dev.id}`, "file");
+  const composer = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!discussPr) return;
+    setView("all"); setTarget("__new__"); setScope("none"); setKind("ask");
+    composer.current?.focus();
+    onDiscussionOpened();
+  }, [discussPr, onDiscussionOpened, setView, setScope, setKind]);
   const activeFile = files?.active ?? null;
   const fileView = view === "file" && !!activeFile;
   const [busy, setBusy] = useState(false);
@@ -137,6 +146,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   };
   const [answerFormat, setAnswerFormat] = useConversationFormat(targetThread);
   const kinds = DEV_KINDS.filter((k) => !k.pr || dev.pr_number);
+  const kind = kinds.some((k) => k.id === selectedKind) ? selectedKind : "ask";
   const chosen = scopeFiles(scope, files);
 
   const send = async () => {
@@ -152,6 +162,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
         model_choice: modelChoice ?? undefined, images: pics.urls, answer_format: targetThread ? undefined : answerFormat,
       });
       setModelChoice(null);
+      if (kind === "rebase") setKind("ask");
       setText("");
       pics.clear();
       setJobId(r.job_id);
@@ -174,6 +185,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
     <div className="dev-agent" data-testid="dev-agent">
       <div className="dev-agent-head">
         <b>Agent</b>
+        {dev.pr_number && <span className="chip">{dev.github_repo}#{dev.pr_number}</span>}
         {files && (
           <span className="mode-switch" role="tablist" aria-label="Which discussions">
             <button role="tab" aria-selected={view === "file"} className={view === "file" ? "active" : ""} onClick={() => setView("file")}
@@ -292,7 +304,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
           </div>
         )}
         <PictureStrip pics={pics} />
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder={`${DEV_KINDS.find((k) => k.id === kind)?.hint ?? ""} (${PASTE_HINT})`}
+        <textarea ref={composer} value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder={`${DEV_KINDS.find((k) => k.id === kind)?.hint ?? ""} (${PASTE_HINT})`}
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} data-testid="dev-input" />
         <div className="row">
           <ModelChoice value={modelChoice} onChange={setModelChoice} session={lastSession ?? null} />

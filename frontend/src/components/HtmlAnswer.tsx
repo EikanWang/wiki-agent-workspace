@@ -120,6 +120,10 @@ function PageCard({ src, html }: { src: string; html: string }) {
   const inline = useRef<HTMLIFrameElement>(null);
   const full = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(320);
+  // a page sized by the frame (100vh plus a margin) grows a little each time the frame does: stop following it
+  const growth = useRef({ height: 320, at: 0, streak: 0, frozen: false });
+  // the page scrolls itself only when the frame cannot take all of it (frozen, or taller than MAX_HEIGHT)
+  const fit = (on: boolean) => inline.current?.contentWindow?.postMessage({ waw: "fit", on }, "*");
   const [source, setSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -144,7 +148,21 @@ function PageCard({ src, html }: { src: string; html: string }) {
         } : null;
         card.current?.dispatchEvent(new CustomEvent(PAGE_SELECT, { bubbles: true, detail }));
       } else if (d.waw === "height" && typeof d.height === "number" && Number.isFinite(d.height)) {
-        if (fromInline) setHeight(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.ceil(d.height))));
+        if (!fromInline) return;
+        const h = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.ceil(d.height)));
+        const g = growth.current;
+        const old = g.height;
+        let next = h;
+        if (g.frozen) next = old;
+        else if (h > old) {
+          const now = performance.now();
+          g.streak = h - old <= 64 && now - g.at < 400 ? g.streak + 1 : 0;
+          g.at = now;
+          if (g.streak >= 8) { g.frozen = true; next = Math.max(old, Math.round(window.innerHeight * 0.8)); }
+        } else g.streak = 0;
+        g.height = next;
+        setHeight(next);
+        fit(!g.frozen && next < MAX_HEIGHT);
       } else if (d.waw === "prompt" && typeof d.text === "string" && d.text.trim()) {
         const text = d.text.slice(0, 20000);
         setExpanded(false);

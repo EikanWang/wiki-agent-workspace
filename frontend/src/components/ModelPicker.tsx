@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AgentSession, ApiError, ModelList, get, put } from "../api";
+import { AgentSession, ApiError, ModelList, get, put, variantsFor } from "../api";
 
 /** Choose the model (and reasoning variant) used for future app-driven turns of one agent session. */
 export default function ModelPicker({ session, onChanged, compact = false }: { session: AgentSession; onChanged: (s: AgentSession) => void; compact?: boolean }) {
@@ -33,6 +33,7 @@ export default function ModelPicker({ session, onChanged, compact = false }: { s
 
   const known = list?.models ?? [];
   const inList = !model || known.some((m) => m.id === model);
+  const efforts = list ? variantsFor(list, model) : [];
   return (
     <div className={`model-picker ${compact ? "compact" : ""}`} data-testid="model-picker">
       <label className="small">
@@ -46,8 +47,11 @@ export default function ModelPicker({ session, onChanged, compact = false }: { s
                 setCustom(true);
                 return;
               }
+              // a level the new model lacks is dropped (else its turns fail with "Variant unavailable")
+              const v = list && variant && !variantsFor(list, e.target.value).includes(variant) ? "" : variant;
               setModel(e.target.value);
-              void save(e.target.value, variant);
+              setVariant(v);
+              void save(e.target.value, v);
             }}
             data-testid="model-select"
           >
@@ -65,12 +69,12 @@ export default function ModelPicker({ session, onChanged, compact = false }: { s
           </span>
         )}
       </label>
-      {list && list.variants.length > 0 && (
+      {list && efforts.length > 0 && (
         <label className="small">
           Effort{" "}
           <select value={variant} disabled={busy} onChange={(e) => { setVariant(e.target.value); void save(model, e.target.value); }} data-testid="variant-select">
             <option value="">{list.default_variant ? `default (${list.default_variant})` : "default"}</option>
-            {list.variants.map((v) => (
+            {[...efforts, ...(variant && !efforts.includes(variant) ? [variant] : [])].map((v) => (
               <option key={v} value={v}>{v}</option>
             ))}
           </select>

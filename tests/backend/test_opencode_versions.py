@@ -79,6 +79,35 @@ async def test_turns_here_follow_the_installed_version(running_app, settings, fa
     assert (await api.get("/api/v1/providers/opencode/models")).json()["default_model"] == "fake/alpha"
 
 
+async def test_a_level_the_model_lacks_falls_back_to_its_default(running_app, settings, fake_env: Path):
+    (fake_env / "opencode_version").write_text("opencode v2.4.6")
+    api = (await running_app(settings)).api
+    doc = await api.open_doc()
+    a = anchor_for(doc["text"], "TorchDynamo")
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "one"})
+    assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "completed"
+    sid, tid = r.json()["session_id"], r.json()["thread_id"]
+    await api.put(f"/api/v1/agent-sessions/{sid}/model", json={"model": "fake/gpt", "variant": "max"})
+    r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "two"})
+    events = await api.wait_job(r.json()["job_id"])
+    assert events[-1]["type"] == "completed", events
+    runs = [c for c in map(json.loads, (fake_env / "opencode_calls.log").read_text().splitlines()) if c[:1] == ["run"]][-2:]
+    assert runs[0][runs[0].index("--model") + 1] == "fake/gpt#max" and runs[1][runs[1].index("--model") + 1] == "fake/gpt", runs
+    assert any("no 'max' reasoning level" in str(e) for e in events), events
+    threads_url = f"/api/v1/documents/{doc['document_id']}/threads"
+    messages = (await api.get(threads_url)).json()["threads"][0]["messages"]
+    assert messages[-1]["turn_model"] == {"model": "fake/gpt", "variant": None, "reported": False}
+    (fake_env / "assistant_message.json").write_text(json.dumps({"type": "assistant", "id": "msg_reported",
+        "model": {"providerID": "fake", "id": "gpt", "variant": "medium"}}))
+    r = await api.post(f"/api/v1/threads/{tid}/messages", json={"text": "three"})
+    assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "completed"
+    messages = (await api.get(threads_url)).json()["threads"][0]["messages"]
+    assert messages[-1]["turn_model"] == {"model": "fake/gpt", "variant": "medium", "reported": True}
+    assert messages[-3]["turn_model"]["variant"] is None
+    variants = (await api.get("/api/v1/providers/opencode/models")).json()["variants"]
+    assert "xhigh" in variants and "none" in variants
+
+
 def test_monitor_send_follows_the_version(monkeypatch):
     from backend.app import monitor
 

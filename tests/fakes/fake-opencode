@@ -93,6 +93,9 @@ def main(argv):
     if argv[:2] == ["session", "list"]:
         print(json.dumps([{"id": s["id"], "title": s["title"], "updated": s["updated"], "created": s["updated"], "directory": s["directory"]} for s in load()]))
         return 0
+    if argv[:2] == ["api", "GET"] and (STATE / "assistant_message.json").exists():
+        print(json.dumps({"data": json.loads((STATE / "assistant_message.json").read_text())}))
+        return 0
     if argv[:2] == ["api", "PATCH"] and not v1():
         sid = argv[2].rsplit("/", 1)[-1]
         ss = load()
@@ -143,6 +146,9 @@ def main(argv):
         if a == "--model":  # v2: "provider/model#variant"
             model, _, variant = args[i + 1].partition("#")
             (STATE / "opencode_last_model").write_text(model)
+            if variant == "max" and "gpt" in model:  # like OpenCode v2: a level the model does not offer
+                print(f"Error: Variant unavailable for {model}: max", file=sys.stderr)
+                return 1
             if variant:
                 (STATE / "opencode_last_variant").write_text(variant)
             i += 2
@@ -362,7 +368,10 @@ def main(argv):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("# Distilled\n\n" + "".join(f"- {q}\n" for q in asked))
         text = f"Wrote {rel} from {len(asked)} question(s)."
-    emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})
+    part = {"id": "prt_1", "type": "text", "text": text}
+    if (STATE / "assistant_message.json").exists():
+        part["messageID"] = "msg_reported"
+    emit({"type": "text", "sessionID": session, "part": part})
     emit({"type": "step_finish", "sessionID": session, "part": {"type": "step-finish", "reason": "stop"}})
     ss = load()
     for x in ss:

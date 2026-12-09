@@ -125,7 +125,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       setBusy(false);
     }
   };
-  const [modelChoice, setModelChoice] = useState<ModelChoiceValue | null>(null);
+  const [modelChoice, setModelChoice] = usePersistentState<ModelChoiceValue | null>(`chat.model.${doc.document_id}`, null);
   const [answerFormat, setAnswerFormat] = useConversationFormat(thread);
   const chatSession = thread?.last_session_id ? sessions.find((x) => x.id === thread.last_session_id) ?? null : null;
   const send = () => {
@@ -134,7 +134,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
     void run(async () => {
       if (thread) await onSend(thread.id, q, modelChoice, pics.urls);
       else await onStart(q, modelChoice, pics.urls, answerFormat);
-      setModelChoice(null);
+      if (!machine) setModelChoice(null);
       setText("");
       pics.clear();
     });

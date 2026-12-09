@@ -27,7 +27,11 @@ import { GhRefreshSelect, useGhAutoRefresh } from "../ghRefresh";
 import { LevelMenu } from "./ReviewPriority";
 import { utc8 } from "../time";
 
-interface Check { name: string | null; state: string; url: string | null }
+interface Check {
+  name: string | null; state: string; url: string | null;
+  /** (newer copies) the workflow and event of a GitHub Actions job, the app's logo, the run's times, a status's text */
+  workflow?: string | null; event?: string | null; logo?: string | null; started_at?: string | null; completed_at?: string | null; description?: string | null;
+}
 export interface PrData {
   pr: {
     repo: string; private: boolean; number: number; title: string; url: string; body: string; state: string; draft: boolean;
@@ -38,6 +42,7 @@ export interface PrData {
     /** (from a copy cached by an older version these may be missing) */
     author_avatar?: string | null; author_bot?: boolean; author_association?: string | null; merge_state?: string | null; commits?: number | null;
     check_counts?: { failing: number; successful: number; skipped: number; pending: number; total: number }; avatars?: Record<string, string>;
+    merge_methods?: string[]; merge_default?: string | null;
   };
   files: PrFile[];
   wiki_workspace_id: string | null;

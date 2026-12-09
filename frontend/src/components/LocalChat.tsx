@@ -6,7 +6,7 @@ import { NamedFileIcon } from "./FileIcon";
 import { useJobStream } from "./DiscussionPanel";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
-import { usePersistentState } from "../persist";
+import { usePersistentState, writePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { utc8 } from "../time";
 import SessionPicker from "./SessionPicker";
@@ -170,6 +170,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
         { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id, answer_format: firstFormat },
         { idempotencyKey: newIdempotencyKey(), workspace: c.workspace_id });
+      if (drive && firstModel) writePersistentState(`chat.model.${d.document_id}`, firstModel);
       setFirst("");
       firstPics.clear();
       setFirstModel(null);

@@ -116,9 +116,8 @@ export default function App() {
   const [showFonts, setShowFonts] = useState(false);
   const updatePrefs = useCallback((patch: Partial<Prefs>) => {
     setPrefs((p) => {
-      const next = { ...p, ...patch };
-      savePrefs(next);
-      return next;
+      savePrefs(p, patch);
+      return { ...p, ...patch };
     });
   }, []);
   const isNarrow = useMemo(() => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches, []);
@@ -128,7 +127,7 @@ export default function App() {
   const listOpen = prefs.listOpen !== false;
   const resizeSidebar = useCallback((dx: number) => setPrefs((p) => ({ ...p, sidebarWidth: Math.min(600, Math.max(160, p.sidebarWidth + dx)) })), []);
   const resizePanel = useCallback((dx: number) => setPrefs((p) => ({ ...p, panelWidth: Math.min(900, Math.max(260, p.panelWidth - dx)) })), []);
-  const persistPrefs = useCallback(() => setPrefs((p) => { savePrefs(p); return p; }), []);
+  const persistPrefs = useCallback(() => setPrefs((p) => { savePrefs(p, { sidebarWidth: p.sidebarWidth, panelWidth: p.panelWidth }); return p; }), []);
   const [watcherReady, setWatcherReady] = useState(true);
   const [pendingFragment, setPendingFragment] = useState<string | null>(null);
   const [showRecent, setShowRecent] = useState(false);
@@ -139,6 +138,7 @@ export default function App() {
   // PR Development: the development workspace shown in the center (its editor stays loaded while you look elsewhere)
   const [devId, setDevId] = useState<string | null>(() => localStorage.getItem("waw.devActive"));
   const [devPreset, setDevPreset] = useState<DevSetupPreset | null>(null);
+  const [discussDev, setDiscussDev] = useState<string | null>(null);
   // Local files: any folder / file of the server, browsed and edited like a file manager
   const [localOpen, setLocalOpen] = useState<{ path: string; at: number } | null>(null);
   const [localRenamed, setLocalRenamed] = useState<{ from: string; to: string | null; at: number } | null>(null);
@@ -1206,7 +1206,7 @@ export default function App() {
           )}
           {sidebarView === "development" && (
             <div className="sidebar-content">
-              <DevPanel activeId={view === "development" ? devId : null} workspaces={workspaces} onOpen={(id) => openDev(id || null)}
+              <DevPanel activeId={view === "development" ? devId : null} workspaces={workspaces} onOpen={(id, discuss) => { openDev(id || null); setDiscussDev(discuss ? id : null); }}
                 preset={devPreset} onPresetUsed={() => setDevPreset(null)} onFold={() => updatePrefs({ listOpen: false })} />
             </div>
           )}
@@ -1442,6 +1442,7 @@ export default function App() {
         <section className="center dev-center" style={{ display: view === "development" ? undefined : "none" }}>
           {devId && (
             <DevView key={devId} devId={devId} workspaces={workspaces} sessions={sessions} onSessionsChanged={() => void refreshSessions()}
+              discussPr={discussDev === devId} onDiscussionOpened={() => setDiscussDev(null)}
               projectsFolded={!sidebarOpen || !listOpen} onShowProjects={() => { updatePrefs({ sidebarOpen: true, listOpen: true, sidebarView: "development" }); }}
               onArchived={() => openDev(null)}
               onOpenPrReview={hub?.available ? (r, n) => { updatePrefs({ sidebarView: "reviews" }); openPr(r, n); } : undefined} />

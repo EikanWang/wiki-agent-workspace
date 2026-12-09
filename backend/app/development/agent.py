@@ -25,7 +25,7 @@ from .targets import TargetError
 SNAPSHOT_MAX_AGE = 600  # seconds
 _snap: dict[str, float] = {}  # "<host>:<wiki ws id>" -> last sync
 
-KINDS = ("ask", "explain", "fix", "tests", "implement", "review", "ci", "verify", "perf", "handoff")
+KINDS = ("ask", "explain", "fix", "tests", "implement", "review", "rebase", "ci", "verify", "perf", "handoff")
 # turns that change code: they follow the shared evidence-handoff skill and end with a waw-handoff block
 HANDOFF_KINDS = ("fix", "tests", "implement", "review", "ci", "handoff")
 
@@ -45,6 +45,11 @@ KIND_INSTRUCTIONS = {
     "review": "Address the pull request's review comments: read the unresolved comments (e.g. `gh api repos/{repo}/pulls/{n}/comments` "
               "and `gh pr view {n} --repo {repo} --comments`), change the code where a comment is right, and for each comment "
               "say what you did or why you disagree.",
+    "rebase": "Rebase this PR locally. Confirm the live base repository, base branch and head of {repo}#{n}, and fetch the latest base "
+              "from that repository (the head can be on a fork). Verify the current branch is the workspace branch and contains the PR head. "
+              "If it doesn't match, the worktree is dirty, or a Git operation is in progress, stop and explain. "
+              "Rebase onto the fetched base. If a conflict cannot be resolved confidently, stop and identify the files. "
+              "Report the old and new HEAD and the relevant test results. Do not push.",
     "ci": "Fix the pull request's failing CI: find the failing checks (`gh pr checks {n} --repo {repo}`) and their logs "
           "(`gh run view <run id> --repo {repo} --log-failed`), reproduce the failure locally when feasible, fix it, and run "
           "the relevant tests.",
@@ -201,8 +206,11 @@ def build_dev_prompt(*, row: DevWorkspace, host_label: str, wiki: str | None, qu
             "picking one. The wiki is read-only for you: never modify it. End your answer with a section **Wiki references** "
             "listing the wiki pages you relied on (paths relative to the wiki folder) and one line each on what you took from "
             "them, and say explicitly when the wiki does not cover something.")
-    rules = ["Edit files only inside the worktree.",
-             "Do not commit, push, switch branches, reset or rewrite history: the user reviews the diff and commits from the app."]
+    rules = ["Edit files only inside the worktree."]
+    if kind == "rebase":
+        rules.append("Only the requested local rebase may rewrite history. Do not switch branches, discard changes, or push.")
+    else:
+        rules.append("Do not commit, push, switch branches, reset or rewrite history: the user reviews the diff and commits from the app.")
     if cfg.get("build_command"):
         rules.append(f"Build command: `{cfg['build_command']}`.")
     if cfg.get("test_command"):
@@ -296,6 +304,8 @@ async def dev_turn(ctx: AppContext, row: DevWorkspace, *, question: str, kind: s
     """(prompt, job context additions) for a turn of this development workspace's conversation."""
     if row.status != "ready" or not row.worktree_path:
         raise ApiError(409, "DEV_NOT_READY", f"the development workspace is {row.status}")
+    if kind == "rebase" and not (row.pr_number and row.github_repo):
+        raise ApiError(409, "PR_REQUIRED", "Open a pull request workspace before requesting a rebase.")
     svc = DevService(ctx)
     if context and context.get("files"):
         context = {**context, "files": await _file_contents(ctx, row, context["files"])}

@@ -323,8 +323,8 @@ class JobManager:
                     else:
                         texts[pid] += ev.payload.get("text", "")
                     self._emit(job_id, "delta", {"part_id": pid, "text": ev.payload.get("text", ""), "replace": bool(ev.payload.get("replace"))})
-                elif ev.type == "tool_activity":
-                    self._emit(job_id, "tool_activity", ev.payload)
+                elif ev.type in ("tool_activity", "turn_model"):
+                    self._emit(job_id, ev.type, ev.payload)
                 elif ev.type == "notice":
                     self._emit(job_id, "notice", ev.payload)
                 elif ev.type == "permission_request":
