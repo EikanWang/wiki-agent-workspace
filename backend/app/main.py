@@ -394,6 +394,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import dashboard
 
     api.include_router(dashboard.router)
+    from . import conversations
+
+    api.include_router(conversations.router)
     from . import monitor
 
     api.include_router(monitor.router)

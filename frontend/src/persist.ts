@@ -18,6 +18,11 @@ function read<T>(key: string, fallback: T): T {
   }
 }
 
+/** The value remembered under `key` (outside a component), or `fallback`. */
+export function readPersistentState<T>(key: string, fallback: T): T {
+  return read(key, fallback);
+}
+
 export function writePersistentState(key: string, value: unknown): void {
   try {
     if (value === "" || value === null || value === undefined) uiSet(PREFIX + key, null);

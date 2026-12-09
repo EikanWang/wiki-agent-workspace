@@ -34,7 +34,8 @@ import { RefCandidate, RefContext, RefPicker } from "./components/Refs";
 import WorkspaceMenu from "./components/WorkspaceMenu";
 import AccountMenu from "./components/AccountMenu";
 import ReviewsPanel, { loadReviews, reviewBadge, useReviews } from "./components/ReviewsPanel";
-import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, TerminalIcon, WikiIcon } from "./components/Icons";
+import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, SessionsIcon, TerminalIcon, WikiIcon } from "./components/Icons";
+import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, useConversations } from "./components/Conversations";
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import InsightsView, { InsightsPanel } from "./components/Insights";
@@ -45,7 +46,7 @@ import LocalPanel from "./components/LocalPanel";
 import LocalChat, { LocalAsk, LocalChatTarget } from "./components/LocalChat";
 import type { LocalQuote } from "./components/LocalEditor";
 import { FoldStrip, Splitter, usePane } from "./components/Split";
-import { usePersistentState } from "./persist";
+import { usePersistentState, writePersistentState } from "./persist";
 import { ActivityButtons, orderOf } from "./components/ActivityOrder";
 const LocalEditor = lazy(() => import("./components/LocalEditor"));
 import DevPanel from "./components/DevPanel";
@@ -71,10 +72,10 @@ const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
 const FOLD_STRIP_PX = 22;
 const SIDEBAR_VIEW_NAMES: Record<Prefs["sidebarView"], string> = {
-  files: "Wiki", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines",
+  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines",
 };
 
-type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines";
+type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "sessions";
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
@@ -449,6 +450,7 @@ export default function App() {
       else if (ui.view === "development" && localStorage.getItem("waw.devActive")) setView("development");
       else if (ui.view === "local") { setLocalUsed(true); setView("local"); }
       else if (ui.view === "agents") setView("agents");
+      else if (ui.view === "sessions") setView("sessions");
       else if (ui.view === "diff" && ui.diff && (!ui.diff.ws || ui.diff.ws === getWorkspace())) openDiff(ui.diff.path, ui.diff.isDir);
       setUiRestored(true);
     })();
@@ -725,6 +727,66 @@ export default function App() {
     if (uiRestored && sidebarView === "terminal" && (view === "document" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
+
+  // Recent agent sessions: every conversation of the window; opening one shows it where it lives (the list stays in the sidebar)
+  const [convFilters] = useConvFilters();
+  const conversations = useConversations(!!authed && (sidebarView === "sessions" || view === "sessions"), convFilters.reviews);
+  const [convOpen, setConvOpen] = useState<string | null>(null);
+  const [convJump, setConvJump] = useState(0); // remounts the chat panes so that they show the chosen chat
+  const [devFocus, setDevFocus] = useState<{ id: string; at: number } | null>(null);
+  const openConversation = useCallback((c: Conversation) => {
+    const x = c.context as Record<string, string | number | boolean | null>;
+    setConvOpen(c.thread_id);
+    if (c.area === "local" || c.area === "machine" || c.area === "insights" || (c.area === "radar" && !c.context.item)) setConvJump((n) => n + 1);
+    if (c.side) {
+      writePersistentState(`chat.focusSide.${c.document_id}`, c.thread_id);
+      setTimeout(() => window.dispatchEvent(new Event("waw-focus-side")), 0);
+    }
+    const chatOf = (key: string) => writePersistentState(key, c.path);
+    switch (c.area) {
+      case "pr":
+        restoreThreadRef.current = c.thread_id;
+        openPr(String(x.repo), Number(x.number));
+        return;
+      case "dev":
+        openDev(String(x.dev_id));
+        setDevFocus({ id: c.thread_id, at: Date.now() });
+        return;
+      case "chat":
+        openChats({ ws: c.workspace_id, path: c.path });
+        return;
+      case "local":
+        chatOf(`local.chat.${x.target}`);
+        chatLocal(String(x.target), x.kind === "file" ? "file" : "folder");
+        return;
+      case "machine":
+        chatOf(`machine.chat.${x.machine}`);
+        setMachineName(String(x.machine));
+        if (machineChatPane.folded) machineChatPane.setFolded(false);
+        setView("machines");
+        return;
+      case "insights":
+        if (x.chat) {
+          chatOf(`trend.chat.${x.repo}`);
+          localStorage.setItem("waw.insights.tab", "chat");
+        }
+        setInsightsRepo(String(x.repo));
+        setView("insights");
+        return;
+      case "radar":
+        if (!x.item) {
+          if (x.chat) chatOf("trend.chat.AI Radar");
+          setRadarNav(x.chat ? { tab: "chat" } : radarNav);
+          setView("radar");
+          return;
+        }
+    }
+    if (c.workspace_id !== getWorkspace()) switchWorkspace(c.workspace_id, false);
+    restoreThreadRef.current = c.thread_id;
+    if (!panelOpen) updatePrefs({ panelOpen: true });
+    void openDocument(c.path).then((ok) => { if (ok) setMobilePane("chat"); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openPr, openDev, openChats, openDocument, switchWorkspace, machineChatPane, radarNav, panelOpen]);
 
   // ---------------------------------------------------------------- global events
   useEffect(() => {
@@ -1067,7 +1129,7 @@ export default function App() {
       {boot.settings.watcher_error && <div className="banner warn">{boot.settings.watcher_error}</div>}
       {!watcherReady && <div className="banner">The file watcher is still indexing this workspace; until it finishes, use the ↻ button in the file tree to see new files and changes.</div>}
 
-      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
+      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
         <aside className={`sidebar with-activity ${listOpen ? "" : "list-folded"}`} data-list={listOpen ? "open" : "folded"}>
           {!sidebarOpen && (
             <button className="sidebar-strip" onClick={() => setSidebarOpen(() => true)} title="Show the sidebar" aria-label="Show the sidebar" data-testid="sidebar-unhide">
@@ -1076,14 +1138,20 @@ export default function App() {
           )}
           <nav className="activity-bar" aria-label="Sidebar views">
             <ActivityButtons order={orderOf(prefs.activityOrder)} onOrder={(o) => updatePrefs({ activityOrder: o })} buttons={{
-              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
+              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
                 <WikiIcon size={20} />
+              </button>,
+              sessions: <button className={sidebarView === "sessions" ? "active" : ""} onClick={() => { if (sidebarView === "sessions" && view === "sessions") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "sessions", listOpen: true }); setView("sessions"); }}
+                title="Agent sessions: every recent discussion and chat (side questions included) of all parts — switch to one in a click" aria-label="Agent sessions" aria-pressed={sidebarView === "sessions"} data-testid="activity-sessions">
+                <SessionsIcon size={20} />
+                {(conversations.items ?? []).some((c) => c.state === "needs_you") ? <span className="activity-badge alarm" title="A session waits for you">!</span>
+                  : (conversations.items ?? []).some((c) => c.state === "running") ? <span className="activity-badge quiet" title="Sessions the agent is working in">{(conversations.items ?? []).filter((c) => c.state === "running").length}</span> : null}
               </button>,
               local: <button className={sidebarView === "local" ? "active" : ""} onClick={() => { if (sidebarView === "local") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "local", listOpen: true }); setLocalUsed(true); setView("local"); }} title="Local files: browse and edit any folder or file on the server, like a file manager" aria-label="Local files" aria-pressed={sidebarView === "local"} data-testid="activity-local">
                 <FilesIcon size={20} />
               </button>,
               reviews: hub?.available ? (
-                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
+                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
                   <PullRequestIcon size={20} />
                   {reviewBadge(reviews.queue) > 0 && <span className="activity-badge" data-testid="activity-reviews-badge">{reviewBadge(reviews.queue)}</span>}
                 </button>
@@ -1175,6 +1243,12 @@ export default function App() {
             <div className="sidebar-content">
               <LocalPanel activePath={view === "local" ? localActive : null} onOpen={(p) => { setLocalUsed(true); setView("local"); setLocalOpen({ path: p, at: Date.now() }); }}
                 onClosedFile={(from, to) => setLocalRenamed({ from, to, at: Date.now() })} onChat={chatLocal} />
+            </div>
+          )}
+          {sidebarView === "sessions" && (
+            <div className="sidebar-content">
+              <ConversationsPanel items={conversations.items} error={conversations.error} active={view === "sessions" ? null : convOpen} onOpen={openConversation}
+                onShowAll={() => setView("sessions")} />
             </div>
           )}
           {sidebarView === "agents" && (
@@ -1364,13 +1438,13 @@ export default function App() {
 
         {view === "insights" && authed && (
           <section className="center insights-center">
-            <InsightsView repo={insightsRepo} sessions={sessions}
+            <InsightsView key={convJump} repo={insightsRepo} sessions={sessions}
               onOpenPrReview={hub?.available ? (r, n, t) => { updatePrefs({ sidebarView: "reviews", listOpen: true }); setView("document"); openPr(r, n, t ? `#${n} ${t}` : undefined); } : undefined} />
           </section>
         )}
         {view === "radar" && authed && (
           <section className="center insights-center">
-            <RadarView nav={radarNav} onNav={setRadarNav} sessions={sessions} owner={!!hub?.available} onRead={async (r) => {
+            <RadarView key={convJump} nav={radarNav} onNav={setRadarNav} sessions={sessions} owner={!!hub?.available} onRead={async (r) => {
               fromRadar.current = true;
               if (r.pr) { openPr(r.pr.repo, r.pr.number); return; }
               if (await openDocument(r.path)) setDocTabs((tabs) => tabs.map((t) => (t.path === r.path ? { ...t, title: r.title } : t)));
@@ -1396,7 +1470,7 @@ export default function App() {
                       other={{ label: "machine page", onFold: () => setMachineMainFolded(true) }} />}
                     {!machineChatPane.folded && (
                       <div className="local-chat-pane machine-chat-pane" style={mainFolded ? undefined : { width: machineChatPane.size }}>
-                        <LocalChat key={currentMachine.name} target={{ path: currentMachine.name, kind: "folder" }} sessions={sessions} workspaces={workspaces}
+                        <LocalChat key={`${currentMachine.name}#${convJump}`} target={{ path: currentMachine.name, kind: "folder" }} sessions={sessions} workspaces={workspaces}
                           drive={{ name: currentMachine.name, label: currentMachine.label ?? currentMachine.name, local: currentMachine.source === "server" }}
                           onSessionsChanged={refreshSessions} onClose={() => machineChatPane.setFolded(true)} />
                       </div>
@@ -1411,6 +1485,11 @@ export default function App() {
         {addMachine && (
           <MachineDialog machines={machinesState.machines} allowed={machinesState.allowed} onClose={() => setAddMachine(false)}
             onSaved={async (m) => { setAddMachine(false); await machinesState.reload(); setMachineName(m.name); updatePrefs({ sidebarView: "machines", listOpen: true }); setView("machines"); }} />
+        )}
+        {view === "sessions" && authed && (
+          <section className="center sessions-center">
+            <ConversationsPage items={conversations.items} error={conversations.error} onOpen={openConversation} onChanged={() => void conversations.reload()} />
+          </section>
         )}
         <section className="center agents-center" style={{ display: view === "agents" ? undefined : "none" }}>
           {authed && <AgentMonitor watched={watched} onWatched={setWatched} visible={view === "agents"} onAlarms={setAlarms} autoVersion={autoVersion} />}
@@ -1429,7 +1508,7 @@ export default function App() {
                     other={{ label: "file editor", onFold: () => setLocalEditorFolded(true) }} />}
                   {!localChatPane.folded && (
                     <div className="local-chat-pane" style={{ width: localChatPane.size }}>
-                      <LocalChat key={localChat.path} target={localChat} sessions={sessions} workspaces={workspaces} onSessionsChanged={refreshSessions} onClose={() => setLocalChat(null)}
+                      <LocalChat key={`${localChat.path}#${convJump}`} target={localChat} sessions={sessions} workspaces={workspaces} onSessionsChanged={refreshSessions} onClose={() => setLocalChat(null)}
                         ask={localAsk} onAskTaken={() => setLocalAsk(null)} />
                     </div>
                   )}
@@ -1442,7 +1521,7 @@ export default function App() {
         <section className="center dev-center" style={{ display: view === "development" ? undefined : "none" }}>
           {devId && (
             <DevView key={devId} devId={devId} workspaces={workspaces} sessions={sessions} onSessionsChanged={() => void refreshSessions()}
-              discussPr={discussDev === devId} onDiscussionOpened={() => setDiscussDev(null)}
+              discussPr={discussDev === devId} onDiscussionOpened={() => setDiscussDev(null)} focus={devFocus}
               projectsFolded={!sidebarOpen || !listOpen} onShowProjects={() => { updatePrefs({ sidebarOpen: true, listOpen: true, sidebarView: "development" }); }}
               onArchived={() => openDev(null)}
               onOpenPrReview={hub?.available ? (r, n) => { updatePrefs({ sidebarView: "reviews" }); openPr(r, n); } : undefined} />

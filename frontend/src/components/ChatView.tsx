@@ -7,7 +7,7 @@ import { Resizer } from "./Layout";
 import SelectionAsk, { focusAtEnd, withQuote } from "./SelectionAsk";
 import ContextFolders from "./ContextFolders";
 import { confirmAction } from "./Confirm";
-import { usePersistentState } from "../persist";
+import { readPersistentState, usePersistentState, writePersistentState } from "../persist";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
@@ -73,6 +73,22 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   const resizeSide = useCallback((dx: number) => setSideWidth((w) => Math.min(900, Math.max(280, w - dx))), [setSideWidth]);
   const [activeSideId, setActiveSideId] = useState<string | null>(null);
   const activeSide = sides.find((t) => t.id === activeSideId) ?? null;
+  // a side question opened from elsewhere (Recent agent sessions): shown once its chat's threads are there
+  const sideIds = sides.map((t) => t.id).join(",");
+  const [focusAsk, setFocusAsk] = useState(0);
+  useEffect(() => {
+    const on = () => setFocusAsk((n) => n + 1);
+    window.addEventListener("waw-focus-side", on);
+    return () => window.removeEventListener("waw-focus-side", on);
+  }, []);
+  useEffect(() => {
+    const want = readPersistentState<string | null>(`chat.focusSide.${doc.document_id}`, null);
+    if (!want || !sides.some((t) => t.id === want)) return;
+    writePersistentState(`chat.focusSide.${doc.document_id}`, null);
+    setActiveSideId(want);
+    setSideOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.document_id, sideIds, focusAsk]);
   const messagesRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const title = (doc.text.split("\n", 1)[0] || "Chat").replace(/^#\s*/, "");

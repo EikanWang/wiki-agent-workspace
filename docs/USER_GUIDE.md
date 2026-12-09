@@ -1038,6 +1038,25 @@ asked to start long jobs detached (tmux, nohup) and check on them, and to say wh
 destructive; its own permission rules apply as usual. An unreachable machine shows up as the ssh error in the
 agent's answer.
 
+## Agent sessions (recent conversations)
+
+The **Agent sessions** button of the activity bar (speech bubbles) lists every recent agent conversation of the
+window, newest first: discussions of Wiki pages, Chats **with their side questions**, Local files and Machines chats,
+Reviews and PR Development discussions, Repo Insights and AI Radar. Subagents are not listed; agent reviews of PRs
+nobody followed up on are hidden unless you tick **agent reviews**.
+
+Each card says at a glance what the session is for and where it is:
+
+- the part of the app (colored badge) and the **topic**: your name for it, else the chat's title, else its first question;
+- the context: wiki folder › page › section, folder or file (and which machine), PR `owner/repo#N`, development
+  workspace and branch, repository…;
+- for a side question, `↳ side question of «chat — question»` and the quoted passage;
+- whether the agent is working or waits for you, the model, the number of messages and the last answer.
+
+Click a card (or ↑ ↓ Enter) to switch to it: it opens where it lives, and the list stays in the sidebar for the next
+switch. Filter by words, by part of the app (chips with counts), side questions on/off, or *working / needs you* only.
+**✎** names a session (e.g. "CRI cache with xe-has-kb"), shown first; **📌** pins it to the top.
+
 ## Agents (monitor)
 
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in

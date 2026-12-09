@@ -20,8 +20,10 @@ const WebIde = lazy(() => import("./webide/WebIde"));
  * A development workspace: the VS Code editor (code-server through the app) on the left, the agent on the right,
  * and below the editor: builds/tests, the worktree's changes (commit, push) and the pull request.
  */
-export default function DevView({ devId, workspaces, sessions, onSessionsChanged, onArchived, onOpenPrReview, projectsFolded, onShowProjects, discussPr, onDiscussionOpened }: {
+export default function DevView({ devId, workspaces, sessions, onSessionsChanged, onArchived, onOpenPrReview, projectsFolded, onShowProjects, discussPr, onDiscussionOpened, focus = null }: {
   discussPr: boolean; onDiscussionOpened: () => void;
+  /** a task to show in the agent panel (opened from Recent agent sessions) */
+  focus?: { id: string; at: number } | null;
   /** the list of workspaces (the sidebar) is folded: » in the toolbar shows it */
   projectsFolded?: boolean;
   onShowProjects?: () => void;
@@ -63,6 +65,13 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
   const [files, setFiles] = useState<EditorFiles | null>(null);
   const [focusThread, setFocusThread] = useState<{ id: string; at: number } | null>(null);
   const [reveal, setReveal] = useState<{ anchor: CodeAnchor; at: number } | null>(null);
+  const hasFocused = threads.some((t) => t.id === focus?.id);
+  useEffect(() => {
+    if (!focus || !hasFocused) return;
+    setAgentOpen(true);
+    setFocusThread({ ...focus });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.at, hasFocused]);
   const loadThreads = useCallback(async () => {
     try {
       const r = await get<{ threads: Thread[]; file_sessions?: Record<string, string> }>(`/dev/workspaces/${devId}/conversation`);

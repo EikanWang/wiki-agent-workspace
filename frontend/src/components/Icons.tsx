@@ -21,4 +21,5 @@ export const TerminalIcon = (p: { size?: number }) => <S {...p}><rect x="1.8" y=
 export const InsightsIcon = (p: { size?: number }) => <S {...p}><path d="M2.5 13.5h11" /><path d="M3.5 11l3-3.5 2.5 2 4-5" /><circle cx="12.5" cy="4.5" r="1.2" /></S>;
 export const ServerIcon = (p: { size?: number }) => <S {...p}><rect x="2.2" y="2.5" width="11.6" height="4.5" rx="1" /><rect x="2.2" y="9" width="11.6" height="4.5" rx="1" /><path d="M4.6 4.75h.2M4.6 11.25h.2M7.5 4.75h4M7.5 11.25h4" /></S>;
 export const DashboardIcon = (p: { size?: number }) => <S {...p}><path d="M2 13.5h12" /><path d="M3.5 13.5V9M6.5 13.5V5.5M9.5 13.5V7.5M12.5 13.5V3" /></S>;
+export const SessionsIcon = (p: { size?: number }) => <S {...p}><path d="M4.5 2.5h8a1 1 0 011 1v5" /><path d="M2.5 5.5a1 1 0 011-1h7a1 1 0 011 1v5a1 1 0 01-1 1H6.5l-2.5 2v-2h-.5a1 1 0 01-1-1z" /><path d="M5 7.2h4M5 9.2h2.5" /></S>;
 export const RadarIcon = (p: { size?: number }) => <S {...p}><circle cx="8" cy="8" r="6" /><circle cx="8" cy="8" r="3" /><path d="M8 8l4.2-4.2" /><circle cx="10.6" cy="10.2" r=".8" /></S>;

@@ -6459,7 +6459,7 @@ test("activity bar: drag the icons into the order you like, or move them with th
   await login(page);
   const order = () => page.getByTestId("activity-slot").evaluateAll((els) => els.map((e) => e.getAttribute("data-activity")));
   const initial = await order();
-  expect(initial.slice(0, 2)).toEqual(["files", "local"]);
+  expect(initial.slice(0, 2)).toEqual(["files", "sessions"]);
   expect(initial.slice(-5)).toEqual(["agents", "terminal", "insights", "radar", "machines"]);
   // drag Agents onto the top half of Wiki: it goes first
   const wiki = page.locator('[data-activity="files"]');
@@ -7502,4 +7502,100 @@ test("Reviews: PRs waiting for their author (Copilot's must-fix comments) are ke
   await page.getByTestId("reviews-refresh").click();
   await expect(row(108)).toHaveCount(0, { timeout: 15000 });
   await signOut(page);
+});
+
+test("Agent sessions: every recent discussion and chat (side questions too) in one list — what each is for, filter, name, pin, switch", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const dir = path.join(path.dirname(workspaceDir()), "localconv");
+  fs.mkdirSync(dir, { recursive: true });
+  const call = (method: string, url: string, body?: unknown) => page.evaluate(async ([method, url, body]) => {
+    const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+    const r = await fetch(`/api/v1${url}`, { method, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return r.json();
+  }, [method, url, body] as const);
+  const waitDone = (thread: string) => expect.poll(async () => {
+    const items = (await (await page.request.get("/api/v1/conversations")).json()).items as { thread_id: string; state: string }[];
+    return items.find((x) => x.thread_id === thread)?.state;
+  }, { timeout: 20000 }).toBe("idle");
+  const chat = await call("POST", "/chats", { title: "CRI cache with the wiki" });
+  const cd = await call("GET", `/documents/open?path=${encodeURIComponent(chat.path)}`);
+  const main = (await call("POST", `/documents/${cd.document_id}/threads`, { whole_document: true, version_sha256: cd.sha256, question: "How does the CRI cache work?" })).thread_id;
+  await waitDone(main);
+  const side = (await call("POST", `/documents/${cd.document_id}/threads`, { version_sha256: cd.sha256, question: "Why that size?", quote: "echo", side_of: main })).thread_id;
+  await waitDone(side);
+  const lc = await call("POST", "/local/chats", { path: dir, title: "Build scripts here" });
+  const ld = await call("GET", `/documents/open?path=${encodeURIComponent(lc.path)}`);
+  const local = (await call("POST", `/documents/${ld.document_id}/threads`, { whole_document: true, version_sha256: ld.sha256, question: "What builds here?" })).thread_id;
+  await waitDone(local);
+  try {
+    await page.getByTestId("activity-sessions").click();
+    const pg = page.getByTestId("conversations-page");
+    const card = (t: string) => pg.locator(`[data-testid="conv-item"][data-thread="${t}"]`);
+    // what each one is for, and where it is
+    await expect(card(main).locator(".conv-area")).toHaveText("Chats");
+    await expect(card(main).getByTestId("conv-topic")).toHaveText("CRI cache with the wiki");
+    await expect(card(main).locator(".conv-where")).toContainText("whole folder");
+    await expect(card(main)).toContainText("How does the CRI cache work?");
+    await expect(card(side).getByTestId("conv-topic")).toHaveText("Why that size?");
+    await expect(card(side).locator(".conv-sideof")).toContainText("side question of «CRI cache with the wiki — How does the CRI cache work?»");
+    await expect(card(local).locator(".conv-area")).toHaveText("Local files");
+    await expect(card(local).locator(".conv-where")).toContainText("this server");
+    await expect(card(local).locator(".conv-where")).toContainText(dir);
+    // newest first
+    const order = await pg.getByTestId("conv-item").evaluateAll((els) => els.map((e) => e.getAttribute("data-thread")));
+    expect(order.indexOf(local)).toBeLessThan(order.indexOf(side));
+    expect(order.indexOf(side)).toBeLessThan(order.indexOf(main));
+    // filters: a part of the app, words, side questions
+    await page.getByTestId("conv-area-local").click();
+    await expect(card(main)).toHaveCount(0);
+    await expect(card(local)).toBeVisible();
+    await page.getByTestId("conv-area-all").click();
+    await page.getByTestId("conv-search").fill("cri cache");
+    await expect(card(local)).toHaveCount(0);
+    await expect(card(main)).toBeVisible();
+    await page.getByTestId("conv-sides").uncheck();
+    await expect(card(side)).toHaveCount(0);
+    await page.getByTestId("conv-sides").check();
+    await page.getByTestId("conv-search").fill("");
+    // name a session (what it is for) and pin it: first in the list
+    await card(local).hover();
+    await card(local).getByTestId("conv-label").click();
+    await page.getByTestId("conv-label-input").fill("Check the build scripts");
+    await page.getByTestId("conv-label-input").press("Enter");
+    await expect(card(local).getByTestId("conv-topic")).toHaveText("Check the build scripts");
+    await expect(card(local)).toContainText("Build scripts here — What builds here?");
+    await card(local).hover();
+    await card(local).getByTestId("conv-pin").click();
+    await expect(pg.getByTestId("conv-item").first()).toHaveAttribute("data-thread", local);
+    await expect(pg.locator(".conv-day").first()).toHaveText("Pinned");
+    // switch: the chat opens where it lives; the list stays in the sidebar
+    await card(main).click();
+    await expect(page.getByTestId("chats-page").getByTestId("chat-title")).toHaveText("CRI cache with the wiki");
+    const panel = page.getByTestId("conversations-panel");
+    await expect(panel.locator(`[data-testid="conv-mini"][data-thread="${main}"]`)).toHaveClass(/active/);
+    // a side question: its chat with the side question shown
+    await panel.locator(`[data-testid="conv-mini"][data-thread="${side}"]`).click();
+    await expect(page.getByTestId("chat-side").locator(".panel-title")).toContainText("Side question");
+    await expect(page.getByTestId("chat-side").locator('[data-testid="message-agent"]').first()).toContainText("Why that size?");
+    // a local folder's chat: Local files, that chat
+    await panel.locator(`[data-testid="conv-mini"][data-thread="${local}"]`).click();
+    await expect(page.getByTestId("local-chat")).toHaveAttribute("data-path", dir);
+    await expect(page.getByTestId("local-chat").locator('[data-testid="message-agent"]').first()).toContainText("echo: What builds here?");
+    // back to the whole list: ↑ ↓ Enter switch from the keyboard
+    await page.getByTestId("conv-show-all").click();
+    await page.getByTestId("conv-search").fill("cri cache");
+    await page.getByTestId("conv-search").press("ArrowDown");
+    await page.getByTestId("conv-search").press("Enter");
+    await expect(page.getByTestId("chats-page").getByTestId("chat-title")).toHaveText("CRI cache with the wiki");
+    await page.getByTestId("conv-show-all").click();
+    await page.getByTestId("conv-search").fill("");
+    expect(errs).toEqual([]);
+  } finally {
+    await call("PATCH", `/conversations/${local}`, { label: "", pinned: false });
+    await call("DELETE", `/chats?path=${encodeURIComponent(chat.path)}`);
+    await call("DELETE", `/chats?path=${encodeURIComponent(lc.path)}`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
