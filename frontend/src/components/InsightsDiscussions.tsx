@@ -8,7 +8,7 @@ import { usePersistentState } from "../persist";
 interface DiscussionDoc { workspace_id: string; path: string; document_id: string }
 export type Started = DiscussionDoc & { thread_id: string; job_id: string };
 /** what starts a discussion about the material: its quote / question / folders (the server adds the material) */
-export type DiscussBody = { quote?: string; question?: string; dirs?: string[]; answer_format?: AnswerFormat };
+export type DiscussBody = { quote?: string; question?: string; dirs?: string[]; answer_format?: AnswerFormat; days?: number };
 
 const PENDING = ["queued", "running", "waiting_provider_permission", "waiting_for_session"];
 

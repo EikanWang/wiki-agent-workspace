@@ -23,8 +23,10 @@ import secrets
 import sqlite3
 import threading
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 from ..errors import ApiError
 from ..kv import kv_get, kv_put
@@ -46,6 +48,7 @@ WINDOW_DAYS = 30  # what is older than this is not new (a feed showing old posts
 ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 URL = re.compile(r"^https?://\S+$")
+GITHUB_PAGE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([^/?#\s]+)/?(?:[?#]\S*)?$", re.I)
 _lock = threading.Lock()
 _fetching: dict[str, Any] = {"task": None, "people": None}
 
@@ -61,6 +64,12 @@ def _url(v: Any, what: str) -> str | None:
     return v
 
 
+def _github_login(v: str) -> str:
+    """A GitHub login as typed: `ezyang`, `@ezyang` or the profile's address `https://github.com/ezyang`."""
+    m = GITHUB_PAGE.match(v)
+    return m.group(1) if m else v
+
+
 def _profile(x: Any) -> dict[str, Any]:
     if not isinstance(x, dict):
         raise ApiError(400, "INVALID_PERSON", "a profile is an object")
@@ -73,6 +82,10 @@ def _profile(x: Any) -> dict[str, Any]:
     if out["page"]:
         out["pattern"] = str(x.get("pattern") or "/").strip()[:200] or "/"
     if kind == "github":
+        handle = _github_login(handle or str(x.get("url") or "").strip())
+        out["handle"] = handle or None
+        if out["url"] and GITHUB_PAGE.match(out["url"]):
+            out["url"] = None
         if not LOGIN.match(handle):
             raise ApiError(400, "INVALID_PERSON", f"GitHub: {handle!r} is not a GitHub login")
         out["url"] = out["url"] or f"https://github.com/{handle}"
@@ -458,6 +471,264 @@ async def fetch_with_radar(ctx: Any) -> None:
         log.warning("radar people: the fetch failed")
 
 
+# ---------------------------------------------------------------------- finding a GitHub user's other profiles
+
+PROFILE = """query($login: String!) { user(login: $login) { login name bio company location websiteUrl twitterUsername url
+  socialAccounts(first: 20) { nodes { provider url displayName } } } }"""
+MAX_SITES = 4  # sites read for their feed and the profiles they link
+NOT_USERS = {"orgs", "sponsors", "topics", "features", "about", "login", "settings", "marketplace", "explore", "site", "apps"}
+
+
+class _Links(HTMLParser):
+    """A page's <link rel="alternate"> feeds, its rel="me" links (the identities the site's owner claims) and its other
+    links with their text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.feeds: list[str] = []
+        self.me: list[str] = []
+        self.links: list[tuple[str, str]] = []
+        self._a: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k.lower(): (v or "") for k, v in attrs}
+        rel = a.get("rel", "").lower().split()
+        if tag == "link" and "alternate" in rel and re.search(r"(rss|atom)\+xml", a.get("type", ""), re.I) and a.get("href"):
+            self.feeds.append(a["href"])
+        if tag in ("a", "link") and "me" in rel and a.get("href"):
+            self.me.append(a["href"])
+        elif tag == "a" and a.get("href") and len(self.links) < 1000:
+            self.links.append((a["href"], ""))
+            self._a = []
+
+    def handle_data(self, data: str) -> None:
+        if self._a is not None:
+            self._a.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._a is not None and self.links:
+            self.links[-1] = (self.links[-1][0], "".join(self._a).strip()[:80])
+            self._a = None
+
+
+def classify(url: str) -> dict[str, Any] | None:
+    """A profile for a profile's address: its kind, handle and — where the site has one — its feed (None: not a profile)."""
+    url = url.strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower().removeprefix("www.").removeprefix("m.")
+    seg = [s for s in u.path.split("/") if s]
+    out: dict[str, Any] = {"kind": "other", "handle": None, "url": url, "feed": None}
+    if not host or "." not in host or u.scheme.lower() not in ("http", "https"):
+        return None
+    if host in ("github.com", "gist.github.com"):
+        return None
+    if host in ("x.com", "twitter.com") and seg:
+        out.update(kind="x", handle=seg[0].lstrip("@"))
+    elif host == "bsky.app" and len(seg) >= 2 and seg[0] == "profile":
+        out.update(kind="bluesky", handle=seg[1], feed=f"https://bsky.app/profile/{seg[1]}/rss")
+    elif host.endswith("linkedin.com"):
+        out.update(kind="linkedin", handle=seg[1] if len(seg) >= 2 and seg[0] in ("in", "company") else None)
+    elif host in ("facebook.com", "fb.com") and seg:
+        out.update(kind="facebook", handle=seg[0])
+    elif host in ("youtube.com", "youtu.be"):
+        out["kind"] = "youtube"
+        if len(seg) >= 2 and seg[0] == "channel" and re.match(r"^UC[\w-]{10,}$", seg[1]):
+            out.update(handle=seg[1], feed=f"https://www.youtube.com/feeds/videos.xml?channel_id={seg[1]}")
+        elif seg and seg[0].startswith("@"):
+            out["handle"] = seg[0]
+    elif host == "medium.com" and seg and seg[0].startswith("@"):
+        out.update(kind="blog", handle=seg[0], feed=f"https://medium.com/feed/{seg[0]}")
+    elif host.endswith(".tumblr.com") and host.count(".") == 2:
+        sub = host.split(".")[0]
+        out.update(kind="blog", handle=sub, url=f"https://{sub}.tumblr.com", feed=f"https://{sub}.tumblr.com/rss")
+    elif host.endswith("reddit.com") and len(seg) >= 2 and seg[0] in ("u", "user"):
+        out.update(handle=seg[1], feed=f"https://www.reddit.com/user/{seg[1]}/.rss")
+    elif host in ("instagram.com", "threads.net", "threads.com", "tiktok.com", "twitch.tv", "npmjs.com", "huggingface.co") and seg:
+        out["handle"] = seg[-1].lstrip("@")
+    elif len(seg) == 1 and re.match(r"^@[\w.]+$", seg[0]):  # a Mastodon (fediverse) profile: https://<instance>/@<user>
+        out.update(kind="mastodon", handle=f"{seg[0][1:]}@{host}", feed=f"https://{host}/{seg[0]}.rss")
+    else:
+        out["kind"] = "blog"
+    return out
+
+
+def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    def key(p: dict[str, Any]) -> tuple[str, str]:
+        if p.get("handle"):
+            return p["kind"], (p.get("handle") or "").lower()
+        return p["kind"], re.sub(r"^https?://(www\.)?", "", (p.get("url") or "").lower()).rstrip("/")
+    return key(a) == key(b)
+
+
+def _bare(handle: str | None) -> str:
+    """A handle without its @ and its Mastodon instance, to compare with the person's other handles."""
+    return (handle or "").lstrip("@").split("@")[0].lower()
+
+
+def _github_of(href: str) -> str | None:
+    m = re.match(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]{1,39})(?:[/?#]|$)", href, re.I)
+    return m.group(1) if m and m.group(1).lower() not in NOT_USERS and LOGIN.match(m.group(1)) else None
+
+
+async def _gh_user(ctx: Any, login: str) -> dict[str, Any]:
+    try:
+        d = await asyncio.to_thread(src_._gql(ctx), PROFILE, {"login": login})
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ApiError(502, "GITHUB_ERROR", f"GitHub: {getattr(exc, 'message', None) or exc}") from exc
+    u = (d or {}).get("user")
+    if not u:
+        raise ApiError(404, "GITHUB_USER_NOT_FOUND", f"GitHub has no user {login}")
+    return u
+
+
+async def discover(ctx: Any, start: str) -> dict[str, Any]:
+    """A person's profiles from one of them — a GitHub login (or its address), or the address of their site or of a
+    profile elsewhere: their GitHub profile's website, X account and social accounts, and what their own sites link —
+    rel="me" links, links to a profile with one of their handles, and their blog on the site's domain (each site read
+    for its feed). Nothing is guessed from the name, and others' profiles the sites link are left out."""
+    start = str(start or "").strip()
+    login = _github_login(start.lstrip("@"))
+    found: list[dict[str, Any]] = []
+    notes: list[str] = []
+    read: set[str] = set()
+    gh_votes: dict[str, int] = {}
+
+    def add(p: dict[str, Any] | None, where: str) -> None:
+        if not p:
+            return
+        old = next((x for x in found if _same(x, p)), None)
+        if old:
+            old["found"] = list(dict.fromkeys(old["found"] + [where]))
+            old["feed"] = old.get("feed") or p.get("feed")
+        else:
+            found.append({**p, "found": [where]})
+
+    def handles() -> set[str]:
+        return {h for h in [_bare(login if LOGIN.match(login) else "")] + [_bare(x.get("handle")) for x in found if x["kind"] != "blog" or x.get("handle")] if h}
+
+    pages: list[tuple[str, str, _Links]] = []  # (site, its host, what it links)
+
+    def scan(site: str, host: str, parser: _Links) -> None:
+        base = ".".join(host.split(".")[-2:])
+        mine = handles()
+        for href, text in parser.links:
+            href = urljoin(site, href)
+            if _github_of(href):
+                continue
+            p = classify(href)
+            if not p:
+                continue
+            phost = (urlsplit(p["url"]).hostname or "").lower().removeprefix("www.")
+            if p.get("handle") and _bare(p["handle"]) in mine:  # a profile with one of their handles
+                add(p, f"linked from {host}")
+            elif (p["kind"] == "blog" and phost != host and phost.endswith("." + base)
+                  and (phost.startswith("blog.") or re.search(r"\bblog\b", text, re.I))):  # their blog on their domain
+                add({**p, "url": f"{urlsplit(p['url']).scheme}://{urlsplit(p['url']).netloc}"}, f"linked from {host}")
+
+    def bare_url(url: str) -> str:
+        return re.sub(r"^https?://(www\.)?", "", url.lower()).rstrip("/")
+
+    async def read_sites() -> None:
+        for page in pages:  # a handle learnt since (their GitHub login) may match more of what was read
+            scan(*page)
+        while len(read) < MAX_SITES:
+            site = next((x for x in found if x["kind"] == "blog" and not x.get("feed") and bare_url(x["url"]) not in read), None)
+            if site is None:
+                return
+            read.add(bare_url(site["url"]))
+            host = (urlsplit(site["url"]).hostname or "").lower().removeprefix("www.")
+            try:
+                parser = _Links()
+                parser.feed(await src_.http_get(ctx, site["url"]))
+            except Exception as exc:  # noqa: BLE001 - an unreachable site leaves it a link
+                notes.append(f"{site['url']}: not read ({getattr(exc, 'message', None) or exc.__class__.__name__})")
+                continue
+            if parser.feeds:
+                site["feed"] = urljoin(site["url"], parser.feeds[0])
+            for href in parser.me[:20]:
+                href = urljoin(site["url"], href)
+                if (g := _github_of(href)):
+                    gh_votes[g] = gh_votes.get(g, 0) + 100
+                add(classify(href), f'rel="me" on {host}')
+            for href, _ in parser.links:
+                if (g := _github_of(urljoin(site["url"], href))):
+                    gh_votes[g] = gh_votes.get(g, 0) + 1
+            pages.append((site["url"], host, parser))
+            scan(site["url"], host, parser)
+
+    u: dict[str, Any] | None = None
+    gh_where = "GitHub"
+    if LOGIN.match(login):
+        u = await _gh_user(ctx, login)
+    else:
+        first = classify(start) if re.match(r"^(?:https?://)?[\w-]+(?:\.[\w-]+)+(?:[/?#]\S*)?$", start, re.I) else None
+        if not first:
+            raise ApiError(400, "INVALID_PERSON", f"{start!r} is not a GitHub login, nor the address of a site or a profile")
+        add(first, "the address given")
+        await read_sites()
+        if gh_votes:
+            login = max(gh_votes, key=lambda k: gh_votes[k])
+            gh_where = f"linked from {urlsplit(first['url']).hostname}"
+            try:
+                u = await _gh_user(ctx, login)
+            except ApiError as exc:
+                notes.append(f"GitHub {login}: {exc.message}")
+        elif first["kind"] != "blog":
+            notes.append(f"Nothing to read on a {NETWORK.get(first['kind'], 'web')} profile: give their GitHub login or their site to find more")
+    if u:
+        login = u.get("login") or login
+        if u.get("twitterUsername"):
+            add({"kind": "x", "handle": u["twitterUsername"], "url": f"https://x.com/{u['twitterUsername']}", "feed": None}, "GitHub profile")
+        for a in ((u.get("socialAccounts") or {}).get("nodes") or []):
+            if a and a.get("url"):
+                add(classify(a["url"]), "GitHub social accounts")
+        if u.get("websiteUrl"):
+            add(classify(u["websiteUrl"]), "GitHub profile (website)")
+        await read_sites()
+    for p in found:
+        p["monitor"] = "feed" if p.get("feed") else "link"
+    gh = [{"kind": "github", "handle": login, "url": f"https://github.com/{login}", "feed": None, "found": [gh_where], "monitor": "github"}] if u else []
+    u = u or {}
+    return {"login": login if gh else "", "name": u.get("name") or (login if gh else ""), "bio": u.get("bio") or "",
+            "company": u.get("company") or "", "location": u.get("location") or "",
+            "url": u.get("url") or (f"https://github.com/{login}" if gh else ""), "profiles": gh + found, "notes": notes}
+
+
+# ---------------------------------------------------------------------- a summary of a person's activity (the agent)
+
+SUMMARY_PREFIX = "person-summary:"  # the radar discussion key of a summary of a person: person-summary:<person id>
+
+
+def summary_material(ctx: Any, pid: str, days: int) -> tuple[str, str, str]:
+    """(title, material, question) of a summary of what a person did and posted in the last `days` days."""
+    p = next((x for x in load(ctx) if x["id"] == pid), None)
+    if p is None:
+        raise ApiError(404, "PERSON_NOT_FOUND", "no such person")
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    its = [x for x in items(ctx, pid) if src_._recent(_when(x) or None, since)][:400]
+    lines = [f"Person: {p['name']}"] + ([f"Note of the user: {p['note']}"] if p.get("note") else []) + ["Profiles:"]
+    for x in p["profiles"]:
+        watched = "monitored" if x["kind"] == "github" or x.get("feed") or x.get("page") else "NOT monitored (a link only: no feed or page)"
+        lines.append(f"- {NETWORK[x['kind']]}: {x.get('handle') or ''} {x.get('url') or ''} — {watched}".replace("  ", " "))
+    lines.append(f"Their items of the last {days} days ({len(its)}, newest first; where, date, what, title, link, summary):")
+    for x in its:
+        net = NETWORK.get((x.get("extra") or {}).get("network") or "", "?")
+        what = (x.get("extra") or {}).get("what") or ""
+        lines.append(f"- [{net}] {(_when(x) or '')[:10]} {what}: {x['title']} <{x['url']}>" + (f" — {src_._clean(x.get('summary'), 300)}" if x.get("summary") else ""))
+    q = (f"Summarize what {p['name']} did and posted in the last {days} days across their profiles: the main themes (grouped by theme, "
+         "not by site), the notable work and posts with their links, and what of it may matter to me. Then say which profiles are "
+         "not monitored or had nothing, so I know what the picture leaves out. Work from the items given; open a link only when an "
+         "item's title is not enough.")
+    return f"AI Radar · {p['name']}: summary", "Material: the activity of a person the user follows privately in AI Radar:\n" + "\n".join(lines), q
+
+
 # ---------------------------------------------------------------------- private chats and the backup
 
 def mark_private_chat(ctx: Any, workspace_id: str, norm: str) -> None:
@@ -488,7 +759,8 @@ def private_chat_files(ctx: Any) -> set[Path]:
 def scrub_export(conn: sqlite3.Connection) -> None:
     """Removes from a copy of the database (the backup) the people, their state and marks, and the private chats with
     their threads, messages and agent jobs."""
-    conn.execute("DELETE FROM kv_settings WHERE key IN (?, ?, ?) OR key LIKE ?", (KEY, STATE_KEY, MARKS_KEY, f"insights_disc:@radar:{DISC_PREFIX}%"))
+    conn.execute("DELETE FROM kv_settings WHERE key IN (?, ?, ?) OR key LIKE ? OR key LIKE ?",
+                 (KEY, STATE_KEY, MARKS_KEY, f"insights_disc:@radar:{DISC_PREFIX}%", f"insights_disc:@radar:{SUMMARY_PREFIX}%"))
     for (key,) in conn.execute("SELECT key FROM kv_settings WHERE key LIKE ?", (f"{PRIVATE_CHAT}%",)).fetchall():
         ws, _, norm = key[len(PRIVATE_CHAT):].partition(":")
         docs = [r[0] for r in conn.execute("SELECT id FROM documents WHERE workspace_id = ? AND path = ?", (ws, norm))]

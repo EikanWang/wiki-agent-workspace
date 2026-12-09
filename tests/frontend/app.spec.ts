@@ -6100,6 +6100,31 @@ test("Machines: the agent drives a machine — from this server through the app'
   expect((await reply).postDataJSON().model_choice.model).toBe("fake/beta");
   await expect(page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
   await expect(model).toHaveValue("fake/beta");
+  // links of the answer to the machine's folders and files open there, in Local files (over ssh)
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").fill(`See [the folder](${dir}) and [made.txt](${dir}/made.txt#L1)`);
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").press("Enter");
+  const answer = page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]').nth(2);
+  await expect(answer).toBeVisible({ timeout: 20000 });
+  await answer.getByRole("link", { name: "made.txt" }).click();
+  await expect(page.locator(`[data-testid="local-tab"][data-path="e2e-remote:${dir}/made.txt"]`)).toBeVisible();
+  await expect(page.getByTestId("local-monaco")).toContainText("driven");
+  await page.getByTestId("activity-machines").click();
+  await page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]').nth(2).getByRole("link", { name: "the folder" }).click();
+  const opened = page.locator(`[data-testid="local-root"][data-path="e2e-remote:${dir}"]`);
+  await expect(opened).toHaveClass(/selected/);
+  await expect(page.locator(`[data-testid="local-item"][data-path="e2e-remote:${dir}/made.txt"]`)).toBeVisible();
+  await opened.hover();
+  await opened.getByTestId("local-close-root").click();
+  await expect(opened).toHaveCount(0);
+  await page.getByTestId("activity-machines").click();
+  // the same from a link in an HTML page of the answer
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").fill(`Page:\n\n\`\`\`waw-html\n<!doctype html><html><head><title>P</title></head><body><a id="f" href="${dir}/made.txt">made</a></body></html>\n\`\`\``);
+  await page.getByTestId("machine-chat").locator(".chat-composer textarea").press("Enter");
+  const paged = page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]').nth(3);
+  await expect(paged).toBeVisible({ timeout: 20000 });
+  await paged.frameLocator('[data-testid="html-answer-frame"]').locator("#f").click();
+  await expect(page.locator(`[data-testid="local-tab"][data-path="e2e-remote:${dir}/made.txt"]`)).toBeVisible();
+  await page.getByTestId("activity-machines").click();
   // the pane folds and comes back
   await page.getByTestId("machine-chat-splitter-fold").click();
   await expect(page.getByTestId("machine-chat")).toHaveCount(0);
@@ -7127,6 +7152,31 @@ test("AI Radar · People: the owner follows a person (GitHub activity, a feed) p
   const general = JSON.stringify(await (await page.request.get(`/api/v1/radar/items?day=${day}`)).json());
   expect(general).not.toContain("Ada on engines");
   expect(general).not.toContain("ada/engine");
+  // a GitHub user's other profiles, found from what they published; then a summary of their activity by the agent
+  await page.getByTestId("radar-person-add").click();
+  const ed2 = page.getByTestId("radar-person-editor");
+  await ed2.getByTestId("radar-person-start").fill("https://github.com/grace");
+  await ed2.getByTestId("radar-person-start-find").click();
+  await expect(ed2.getByTestId("radar-person-found")).toContainText("Found 4 more profiles");
+  await expect(ed2.getByTestId("radar-person-name")).toHaveValue("Grace Hopper");
+  await expect(ed2.getByTestId("radar-person-note")).toHaveValue("Compilers. · Arlington");
+  const kinds = await ed2.getByTestId("radar-profile-kind").evaluateAll((els) => els.map((e) => (e as HTMLSelectElement).value));
+  expect(kinds).toEqual(["github", "x", "bluesky", "blog", "mastodon"]);
+  await expect(ed2.getByTestId("radar-profile-handle").first()).toHaveValue("grace");
+  const blog = ed2.getByTestId("radar-person-profile-edit").nth(3);
+  await expect(blog.getByTestId("radar-profile-feed")).toHaveValue("https://grace.example/atom.xml");
+  await expect(blog.getByTestId("radar-profile-found")).toContainText("GitHub profile (website)");
+  await expect(ed2.getByTestId("radar-person-profile-edit").nth(4).getByTestId("radar-profile-found")).toContainText('rel="me" on grace.example');
+  await expect(ed2.getByTestId("radar-person-profile-edit").nth(1).getByTestId("radar-profile-found")).toContainText("a link only");
+  await ed2.getByTestId("radar-person-save").click();
+  const view2 = page.locator('[data-testid="radar-person-view"]').filter({ hasText: "Grace Hopper" });
+  await expect(view2.getByTestId("radar-person-profile")).toHaveCount(5);
+  await view2.getByTestId("radar-person-fetch").click();
+  await expect(view2.getByTestId("radar-person-item").filter({ hasText: "Grace on compilers" })).toHaveCount(2, { timeout: 20000 });
+  await view2.getByTestId("radar-person-summary-days").selectOption("30");
+  await view2.getByTestId("radar-person-summary").click();
+  await expect(disc.getByTestId("message-user").first()).toContainText("Summarize what Grace Hopper did and posted in the last 30 days", { timeout: 15000 });
+  await expect(disc.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 30000 });
   // another login (the token): no People page, and the API refuses
   await page.getByTestId("activity-files").click();
   await signOut(page);
@@ -7581,6 +7631,26 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await expect(card(local)).toBeVisible();
     await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ Parts shown");
     await page.keyboard.press("Escape");
+    // ⚙ in the sidebar: hide the side questions (page, sidebar and the page's own checkbox follow; kept after a reload)
+    const panel = page.getByTestId("conversations-panel");
+    await expect(panel.locator(`[data-thread="${side}"]`)).toBeVisible();
+    await panel.getByTestId("conv-parts").click();
+    await panel.getByTestId("conv-part-sides").uncheck();
+    await expect(panel.locator(`[data-thread="${side}"]`)).toHaveCount(0);
+    await expect(card(side)).toHaveCount(0);
+    await expect(page.getByTestId("conv-sides")).not.toBeChecked();
+    await page.keyboard.press("Escape");
+    await expect(panel.getByTestId("conv-parts")).toHaveText("⚙ no ↳");
+    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ no side questions");
+    await page.reload();
+    await expect(card(main)).toBeVisible();
+    await expect(card(side)).toHaveCount(0);
+    await expect(panel.locator(`[data-thread="${side}"]`)).toHaveCount(0);
+    await panel.getByTestId("conv-parts").click();
+    await panel.getByTestId("conv-parts-all").click();
+    await expect(panel.locator(`[data-thread="${side}"]`)).toBeVisible();
+    await expect(card(side)).toBeVisible();
+    await page.keyboard.press("Escape");
     // rename a session (a chat's conversation: the chat itself is renamed) and pin it: first in the list
     await card(local).hover();
     await card(local).getByTestId("conv-label").click();
@@ -7596,7 +7666,6 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     // switch: the chat opens where it lives; the list stays in the sidebar
     await card(main).click();
     await expect(page.getByTestId("chats-page").getByTestId("chat-title")).toHaveText("CRI cache with the wiki");
-    const panel = page.getByTestId("conversations-panel");
     await expect(panel.locator(`[data-testid="conv-mini"][data-thread="${main}"]`)).toHaveClass(/active/);
     // a side question: its chat with the side question shown
     await panel.locator(`[data-testid="conv-mini"][data-thread="${side}"]`).click();
@@ -7606,6 +7675,27 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await panel.locator(`[data-testid="conv-mini"][data-thread="${local}"]`).click();
     await expect(page.getByTestId("local-chat")).toHaveAttribute("data-path", dir);
     await expect(page.getByTestId("local-chat").locator('[data-testid="message-agent"]').first()).toContainText("echo: What builds here?");
+    // rename from the sidebar: ✎ on hover (Enter saves, Escape leaves it), F2 from the keyboard
+    const mini = panel.locator(`[data-testid="conv-mini"][data-thread="${local}"]`);
+    await page.getByTestId("local-chat").hover();
+    await expect(mini.getByTestId("conv-mini-rename")).toBeHidden();
+    await mini.hover();
+    await mini.getByTestId("conv-mini-rename").click();
+    await expect(mini.getByTestId("conv-mini-label-input")).toHaveValue("Check the build scripts");
+    await mini.getByTestId("conv-mini-label-input").fill("Build scripts of src");
+    await mini.getByTestId("conv-mini-label-input").press("Enter");
+    await expect(mini.getByTestId("conv-mini-topic")).toHaveText("📌 Build scripts of src");
+    await expect(page.getByTestId("local-chat")).toBeVisible();
+    await mini.hover();
+    await mini.getByTestId("conv-mini-rename").click();
+    await mini.getByTestId("conv-mini-label-input").fill("not kept");
+    await mini.getByTestId("conv-mini-label-input").press("Escape");
+    await expect(mini.getByTestId("conv-mini-topic")).toHaveText("📌 Build scripts of src");
+    await mini.focus();
+    await mini.press("F2");
+    await mini.getByTestId("conv-mini-label-input").fill("Check the build scripts");
+    await mini.getByTestId("conv-mini-label-input").press("Enter");
+    await expect(mini.getByTestId("conv-mini-topic")).toHaveText("📌 Check the build scripts");
     // back to the whole list: ↑ ↓ Enter switch from the keyboard
     await page.getByTestId("conv-show-all").click();
     await page.getByTestId("conv-search").fill("cri cache");

@@ -1,6 +1,6 @@
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import SkillsChip from "./SkillsChip";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSession, AnswerFormat, ApiError, OpenDocument, Thread, del, getWorkspace } from "../api";
 import DiscussionPanel, { LiveJob, MessageView } from "./DiscussionPanel";
 import { Resizer } from "./Layout";
@@ -12,6 +12,8 @@ import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
+import { RefContext, useRefOpen } from "./Refs";
+import { splitLocal } from "../localPath";
 
 export const CHAT_PREFIX = ".waw-chat/";
 export const isChatPath = (p: string | null | undefined) => !!p && p.startsWith(CHAT_PREFIX);
@@ -172,7 +174,15 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
     });
   };
 
+  // on a machine (Machines chat, or Local files chat of a machine folder) an absolute path the agent links to is the
+  // machine's: `/a/b` → `machine:/a/b`, opened in Local files over ssh
+  const followRef = useRefOpen();
+  const onHost = machine ?? (local ? splitLocal(local).machine : null);
+  const refOpen = useMemo(() => (followRef && onHost
+    ? (href: string) => followRef(href.startsWith("/") ? `${onHost}:${href}` : href)
+    : followRef), [followRef, onHost]);
   return (
+    <RefContext.Provider value={refOpen}>
     <div className="chat-wrap">
     <div className="chat-view" data-testid="chat-view">
       <header className="chat-head">
@@ -293,5 +303,6 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
         </div>
       )}
     </div>
+    </RefContext.Provider>
   );
 }

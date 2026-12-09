@@ -276,7 +276,7 @@ def read_new(body: ReadNewIn, ctx: AppContext = Depends(require_auth_mutating)):
 
 def _private_key(ctx: AppContext, request: Request, key: str) -> bool:
     """Whether the discussion is about a monitored person's item (then only the owner may see or start it)."""
-    if not key.startswith(pp.DISC_PREFIX):
+    if not key.startswith((pp.DISC_PREFIX, pp.SUMMARY_PREFIX)):
         return False
     if not is_hub_owner(ctx, request):
         raise ApiError(403, "NOT_GITHUB_OWNER", "only the server's owner signed in with GitHub can see this")
@@ -298,10 +298,13 @@ class DiscussIn(BaseModel):
     question: str = Field("", max_length=8_000)
     dirs: list[str] = Field(default_factory=list, max_length=30)
     answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.ThreadCreateIn)
+    days: int = Field(30, ge=1, le=365)  # person-summary:<id>: the days summarized
 
 
-def _material(ctx: AppContext, key: str) -> tuple[str, str, str]:
+def _material(ctx: AppContext, key: str, days: int = 30) -> tuple[str, str, str]:
     """(title, the material for the agent, the default question) of a discussion key."""
+    if key.startswith(pp.SUMMARY_PREFIX):
+        return pp.summary_material(ctx, key[len(pp.SUMMARY_PREFIX):], days)
     if key.startswith("digest:"):
         _, kind, day = (key.split(":", 2) + ["", ""])[:3]
         d = store.digest(ctx, kind, _day(day)) if kind in ("daily", "weekly") else None
@@ -351,7 +354,7 @@ def _material(ctx: AppContext, key: str) -> tuple[str, str, str]:
         q = (f"What is this post / activity of {who} about, and why might it matter to me? Read it at its link first (it may need a login: "
              "then say so and work from the summary).")
         return f"AI Radar · {who}: {it['title'][:80]}", "Material: an item of a person the user follows privately in AI Radar:\n" + "\n".join(lines), q
-    raise ApiError(400, "INVALID_KEY", "digest:daily:<day>, report:<id> or item:<id>")
+    raise ApiError(400, "INVALID_KEY", "digest:daily:<day>, report:<id>, item:<id>, person-item:<id> or person-summary:<id>")
 
 
 @router.post("/radar/discuss", status_code=201)
@@ -368,7 +371,7 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
 
     key = body.discussion.strip()
     private = _private_key(ctx, request, key)
-    title, brief, q = _material(ctx, key)
+    title, brief, q = _material(ctx, key, body.days)
     if ctx.workspaces is None:
         raise ApiError(409, "NO_WIKI", "no wiki folder is open")
     shared = discussion_doc(ctx, DISC, key)
@@ -384,7 +387,8 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
         pp.mark_private_chat(ctx, rt.id, chat["path"])
         snap = chat_snapshot_path(rt.docs.snapshots_dir, rt.id, chat["path"])
         if snap is not None:
-            snap.write_text(f"# {title[:160]}\n\nA private discussion of a post by someone you follow in AI Radar.\n", encoding="utf-8")
+            what = "the activity" if key.startswith(pp.SUMMARY_PREFIX) else "a post"
+            snap.write_text(f"# {title[:160]}\n\nA private discussion of {what} of someone you follow in AI Radar.\n", encoding="utf-8")
         mark_discussion(ctx, DISC, key, rt.id, chat["path"])
     else:
         chat = new_chat(rt.docs, title[:160])
@@ -488,6 +492,17 @@ def person_items(pid: str, owner: tuple[AppContext, str] = Depends(require_owner
     ctx = owner[0]
     pp.get(ctx, pid)
     return {"items": pp.with_marks(ctx, pp.items(ctx, pid))}
+
+
+class DiscoverIn(BaseModel):
+    login: str = Field(..., max_length=500)  # a GitHub login (or its address), or the address of their site or a profile
+
+
+@router.post("/radar/people/discover")
+async def discover_person(body: DiscoverIn, owner: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    """A person's name and bio and the profiles they published themselves, from their GitHub login or their site, with a
+    feed where the site has one."""
+    return await pp.discover(owner[0], body.login)
 
 
 class PeopleMarksIn(BaseModel):

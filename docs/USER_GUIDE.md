@@ -1038,6 +1038,13 @@ asked to start long jobs detached (tmux, nohup) and check on them, and to say wh
 destructive; its own permission rules apply as usual. An unreachable machine shows up as the ssh error in the
 agent's answer.
 
+**Links to the machine's folders and files open there.** In a chat on a machine (this pane, or a Local files chat
+of a folder on a machine) a link of the answer to an absolute path — `/local_disk/…/spec-v0.md`, or a folder — is
+the machine's: a click opens it in **Local files**, over ssh. A file opens in the editor (a `#L120` line part is
+ignored for now); a folder is unfolded and highlighted in the sidebar's tree — in the open folder that holds it, or
+opened as a new folder of the list (✕ closes it again; nothing is deleted). A link to a page of an open wiki folder
+still opens that page. **Back** returns to the chat.
+
 ## Agent sessions (recent conversations)
 
 The **Agent sessions** button of the activity bar (speech bubbles) lists every recent agent conversation of the
@@ -1060,6 +1067,8 @@ Hover a card for its actions:
 - **✎ Rename** — e.g. "CRI cache with xe-has-kb", shown first. For a chat's own conversation (Chats, Local files,
   Machines, Repo Insights / AI Radar chats) this renames the chat itself, so the new name shows there too; any other
   session (a page discussion, a side question, a PR or development task) keeps the name in this list only.
+  The sidebar's short list has the same **✎** on each row when you hover it (or select a row and press **F2**):
+  type the name, **Enter** saves it, **Escape** leaves it unchanged. Pin, archive and delete are on the page only.
 - **📌 Pin** — to the top, under *Pinned*.
 - **🗄 Archive** — takes the session out of this list (and unpins it); nothing else changes, it is still where it
   lives. Tick **archived** in the toolbar to see the archived sessions; **↩** puts one back.
@@ -1070,8 +1079,10 @@ Hover a card for its actions:
 
 **⚙ Parts shown** (on the page and in the sidebar) chooses the parts of the app whose sessions are listed at all —
 untick *Reviews*, for example, and no PR review session appears on the page, in the sidebar or in the activity
-button's count. The button then says how many parts are shown ("7 of 8 parts"); **Show all parts** brings them all
-back. The choice is kept for your account; at least one part stays ticked.
+button's count. Its last switch, **↳ Side questions**, hides the side questions of chats the same way (it is the
+page's *side questions* checkbox, reachable from the sidebar too). The button then says what is left out
+("7 of 8 parts · no side questions"; "7/8 · no ↳" in the sidebar); **Show all** brings everything back. The choice
+is kept for your account; at least one part stays ticked.
 
 ## Agents (monitor)
 
@@ -1505,7 +1516,7 @@ interests. A **•** on the icon means a new digest.
   repositories, minimum stars or points …), see its last fetch, fetch it now, remove one you added, or **Add source** (an RSS / Atom feed, or a page of links with the path its posts start with).
 - **People** 🔒 (only when you are signed in with GitHub as the account the server's `gh` uses — the same owner as PR
   Review): follow people, not only projects. **+ Person** takes a name, a note and their profiles:
-  - **GitHub** (their login): their public activity through the app's GitHub login — new repositories, releases of
+  - **GitHub** (their login, e.g. `ezyang`, or their profile address `https://github.com/ezyang`): their public activity through the app's GitHub login — new repositories, releases of
     their repositories, pull requests and issues they open, repositories they star (nothing of private repositories).
   - **X / Twitter, Facebook, LinkedIn, Bluesky, Mastodon, YouTube, a blog or any other site**: a **feed** (RSS / Atom)
     or a public **page** whose new links are watched (its first fetch only notes what is there). X, Facebook and
@@ -1513,19 +1524,34 @@ interests. A **•** on the icon means a new digest.
     RSSHub instance) or a nitter instance (`https://<nitter>/<handle>/rss`); **Suggest feed** fills an address from the
     handle for you to edit (Bluesky, Mastodon and YouTube have feeds of their own). Nothing logs in to these sites and
     no paid API is used; a profile without a feed or page is kept as a link.
+  - **🔍 Find all their profiles** (at the top of the form: type one of their accounts, a GitHub login such as
+    `ezyang` or the address of their site or a profile such as `ezyang.com`), or **🔍 Find profiles** next to the
+    GitHub login, sets the person up from it. It reads their GitHub profile (found from the links of their site when
+    you start from the site) and adds the other profiles *they published themselves*: the website and X account of
+    their GitHub profile, its social accounts, and what their own sites link — `rel="me"` links, links to a profile
+    with one of their handles (`twitter.com/ezyang`, `linkedin.com/in/ezyang` …) and their blog on the site's domain
+    (`blog.ezyang.com`); up to four sites are read. It fills the name and the note (bio, company, location) when they
+    are empty, and a feed where the site has one: the site's own RSS / Atom feed, Bluesky, Mastodon, Tumblr, YouTube
+    channels, Medium and Reddit. Each added profile says where it was found; X, LinkedIn and Facebook stay links until
+    you give a bridge's feed. Nothing is guessed from the name, and profiles of others the site links (co-authors,
+    friends) are left out, so someone who links no profile gets none, and an old homepage can list accounts they no
+    longer use. Check the list, remove what you don't want, then **Follow** / **Save**.
 
   The people are fetched with **Fetch & digest** and the schedule (turn a person off to skip them), or with **⟳ Fetch
   now** on one person / **Fetch all**. Each person has a timeline (newest first: the network, the date, the summary),
   with ☆ / ○ marks, *Unread* and *Starred* filters, **Mark shown read**, each profile's last fetch and error, and
-  **💬 Explain** for a discussion with the agent that only you can open. **Edit** and **Remove** (which deletes their
-  items and marks) are on the person's page.
+  **💬 Explain** for a discussion with the agent that only you can open. **✨ Summary** (*last 7 / 30 / 90 days*) asks
+  the agent, in that same private panel, to summarize what the person did and posted across all their profiles: the
+  themes, the notable work with links, what may matter to you, and which profiles are not monitored (so you know what
+  the summary leaves out). It works from the items already fetched, so **⟳ Fetch now** first for the latest. **Edit**
+  and **Remove** (which deletes their items and marks) are on the person's page.
 
   **Private**: other logins (the access token, other allowed GitHub or Google accounts) see no People page and the
   API refuses them. The people and their posts are not in AI Radar's items, counts, digests, reports or chats, and are
   never sent to the digest model — unless you tick **Include in the daily digests** for a person (off by default; their
   new items then go to the model and into the digests, which every login sees). They are kept in
   `<state dir>/radar-people/` (outside the radar's data folder and any wiki folder) and are left out of the backup
-  export, together with the discussions of their posts.
+  export, together with the discussions of their posts and the summaries.
 
 ## Keyboard
 

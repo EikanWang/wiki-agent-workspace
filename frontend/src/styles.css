@@ -2423,6 +2423,11 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .conv-mini-topic, .conv-mini-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-mini-topic { font-size: 13px; }
 .conv-mini-where { font-size: 11.5px; }
+.conv-mini-state { display: inline-flex; align-items: center; gap: 3px; }
+.conv-mini-rename { visibility: hidden; padding: 0 3px; line-height: 1.2; }
+.conv-mini:hover .conv-mini-rename, .conv-mini:focus-visible .conv-mini-rename, .conv-mini-rename:focus-visible { visibility: visible; }
+.conv-mini.editing { cursor: default; }
+.conv-mini-input { font-weight: 400; font-size: 13px; padding: 1px 5px; }
 .conv-mini-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; }
 .conv-parts { position: relative; display: inline-block; }
 .conv-parts > .btn { white-space: nowrap; }
@@ -2432,5 +2437,6 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .conv-parts-item { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; font-size: 13px; cursor: pointer; white-space: nowrap; }
 .conv-parts-item:hover { background: var(--accent); }
 .conv-parts-item .ui-icon { color: var(--area); }
+.conv-parts-sides { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 7px; border-radius: 0 0 6px 6px; }
 .conv-parts-menu .link-btn { align-self: flex-start; margin: 4px 6px 2px; font-size: 12px; }
 .conv-panel-tools { display: inline-flex; gap: 4px; align-items: center; }

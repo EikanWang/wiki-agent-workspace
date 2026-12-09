@@ -31,6 +31,7 @@ import { isChatPath } from "./components/ChatView";
 import ChatsPage, { ChatTarget } from "./components/ChatsPage";
 import { ConfirmHost, confirmAction } from "./components/Confirm";
 import { RefCandidate, RefContext, RefPicker } from "./components/Refs";
+import { splitLocal } from "./localPath";
 import WorkspaceMenu from "./components/WorkspaceMenu";
 import AccountMenu from "./components/AccountMenu";
 import ReviewsPanel, { loadReviews, reviewBadge, useReviews } from "./components/ReviewsPanel";
@@ -142,6 +143,7 @@ export default function App() {
   const [discussDev, setDiscussDev] = useState<string | null>(null);
   // Local files: any folder / file of the server, browsed and edited like a file manager
   const [localOpen, setLocalOpen] = useState<{ path: string; at: number } | null>(null);
+  const [localReveal, setLocalReveal] = useState<{ path: string; at: number } | null>(null);
   const [localRenamed, setLocalRenamed] = useState<{ from: string; to: string | null; at: number } | null>(null);
   const [localActive, setLocalActive] = useState<string | null>(null);
   const [localUsed, setLocalUsed] = useState(false);
@@ -587,9 +589,31 @@ export default function App() {
     // after the document is there: set before, the one shown until then would look for the place and give up
     setPendingFragment(c.fragment || null);
   }, [openDocument, switchWorkspace, pushNav]);
+  /** A folder or file on a machine (`machine:/path`, from a chat on that machine): in Local files, over ssh — a folder
+   * is shown in the sidebar's tree (opened there if no open folder holds it), a file opens in the editor. */
+  const openOnMachine = useCallback(async (machine: string, path: string) => {
+    const at = `${machine}:${path.replace(/\/+$/, "") || "/"}`;
+    pushNav();
+    setLocalUsed(true);
+    setView("local");
+    updatePrefs({ sidebarView: "local", listOpen: true });
+    const folder = await get(`/local/list?path=${encodeURIComponent(at)}&hidden=false`).then(() => true, () => false);
+    if (folder) setLocalReveal({ path: at, at: Date.now() });
+    else setLocalOpen({ path: at, at: Date.now() });
+  }, [pushNav, updatePrefs]);
   const openRef = useCallback((href: string) => {
     void (async () => {
       try {
+        const remote = splitLocal(href.split("#")[0]);
+        if (remote.machine) {
+          // a page of an open wiki folder still opens there; anything else is the machine's
+          const r = await post<{ results: { target: string; candidates: RefCandidate[] }[] }>("/refs/resolve", { targets: [href.slice(remote.machine.length + 1)], from_path: null });
+          const docs = (r.results[0]?.candidates ?? []).filter((c) => c.kind === "doc");
+          if (docs.length === 1) await goToRef(docs[0]);
+          else if (docs.length > 1) setRefPick({ target: href, candidates: docs });
+          else await openOnMachine(remote.machine, remote.path);
+          return;
+        }
         const from = docPathRef.current;
         const r = await post<{ results: { target: string; candidates: RefCandidate[] }[] }>("/refs/resolve", { targets: [href], from_path: from && !isChatPath(from) ? from : null });
         const cands = r.results[0]?.candidates ?? [];
@@ -600,7 +624,7 @@ export default function App() {
         notify((e as ApiError).message);
       }
     })();
-  }, [goToRef, notify]);
+  }, [goToRef, notify, openOnMachine]);
 
   useEffect(() => {
     localStorage.setItem(tabsKey(namedRef.current), JSON.stringify(docTabs));
@@ -731,6 +755,7 @@ export default function App() {
   // Recent agent sessions: every conversation of the window; opening one shows it where it lives (the list stays in the sidebar)
   const [convFilters] = useConvFilters();
   const conversations = useConversations(!!authed && (sidebarView === "sessions" || view === "sessions"), convFilters.reviews, convFilters.hidden);
+  const convShown = (conversations.items ?? []).filter((c) => convFilters.sides || !c.side);
   const [convOpen, setConvOpen] = useState<string | null>(null);
   const [convJump, setConvJump] = useState(0); // remounts the chat panes so that they show the chosen chat
   const [devFocus, setDevFocus] = useState<{ id: string; at: number } | null>(null);
@@ -1144,8 +1169,8 @@ export default function App() {
               sessions: <button className={sidebarView === "sessions" ? "active" : ""} onClick={() => { if (sidebarView === "sessions" && view === "sessions") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "sessions", listOpen: true }); setView("sessions"); }}
                 title="Agent sessions: every recent discussion and chat (side questions included) of all parts — switch to one in a click" aria-label="Agent sessions" aria-pressed={sidebarView === "sessions"} data-testid="activity-sessions">
                 <SessionsIcon size={20} />
-                {(conversations.items ?? []).some((c) => c.state === "needs_you") ? <span className="activity-badge alarm" title="A session waits for you">!</span>
-                  : (conversations.items ?? []).some((c) => c.state === "running") ? <span className="activity-badge quiet" title="Sessions the agent is working in">{(conversations.items ?? []).filter((c) => c.state === "running").length}</span> : null}
+                {convShown.some((c) => c.state === "needs_you") ? <span className="activity-badge alarm" title="A session waits for you">!</span>
+                  : convShown.some((c) => c.state === "running") ? <span className="activity-badge quiet" title="Sessions the agent is working in">{convShown.filter((c) => c.state === "running").length}</span> : null}
               </button>,
               local: <button className={sidebarView === "local" ? "active" : ""} onClick={() => { if (sidebarView === "local") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "local", listOpen: true }); setLocalUsed(true); setView("local"); }} title="Local files: browse and edit any folder or file on the server, like a file manager" aria-label="Local files" aria-pressed={sidebarView === "local"} data-testid="activity-local">
                 <FilesIcon size={20} />
@@ -1241,14 +1266,14 @@ export default function App() {
           )}
           {sidebarView === "local" && (
             <div className="sidebar-content">
-              <LocalPanel activePath={view === "local" ? localActive : null} onOpen={(p) => { setLocalUsed(true); setView("local"); setLocalOpen({ path: p, at: Date.now() }); }}
+              <LocalPanel activePath={view === "local" ? localActive : null} reveal={localReveal} onOpen={(p) => { setLocalUsed(true); setView("local"); setLocalOpen({ path: p, at: Date.now() }); }}
                 onClosedFile={(from, to) => setLocalRenamed({ from, to, at: Date.now() })} onChat={chatLocal} />
             </div>
           )}
           {sidebarView === "sessions" && (
             <div className="sidebar-content">
               <ConversationsPanel items={conversations.items} error={conversations.error} active={view === "sessions" ? null : convOpen} onOpen={openConversation}
-                onShowAll={() => setView("sessions")} />
+                onShowAll={() => setView("sessions")} onChanged={() => void conversations.reload()} />
             </div>
           )}
           {sidebarView === "agents" && (

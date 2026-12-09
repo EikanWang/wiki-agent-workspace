@@ -304,6 +304,10 @@ def add_fake_review_queue(app) -> None:
                    "Resolve": {"thread": {"id": variables.get("id"), "isResolved": True}},
                    "Unresolve": {"thread": {"id": variables.get("id"), "isResolved": False}}}.get(name, {"clientMutationId": None, "thread": {"id": "T"}})
             return {keys[name]: res}
+        if "socialAccounts" in query:  # AI Radar · People: finding a person's other profiles
+            return {"user": {"login": variables["login"], "name": "Grace Hopper", "bio": "Compilers.", "company": None, "location": "Arlington",
+                             "websiteUrl": "https://grace.example", "twitterUsername": "grace_h", "url": f"https://github.com/{variables['login']}",
+                             "socialAccounts": {"nodes": [{"provider": "BLUESKY", "url": "https://bsky.app/profile/grace.bsky.social"}]}}}
         if "user(login:" in query:  # AI Radar · People: a person's public GitHub activity
             import datetime as _dt
 
@@ -583,6 +587,13 @@ def add_fake_review_queue(app) -> None:
             return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>Ada</title><item><title>Ada on engines</title>'
                     f"<link>https://x.example/ada/status/1</link><guid>https://x.example/ada/status/1</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
                     "<description>Engines are neat.</description></item></channel></rss>")
+        if url == "https://grace.example":  # AI Radar · People: a person's site (its feed, its owner's other profiles)
+            return '<html><head><link rel="alternate" type="application/atom+xml" href="/atom.xml"><link rel="me" href="https://hachyderm.example/@grace"></head></html>'
+        if url in ("https://grace.example/atom.xml", "https://bsky.app/profile/grace.bsky.social/rss"):
+            where = "blog" if "grace.example" in url else "Bluesky"
+            return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>Grace</title><item><title>Grace on compilers ({where})</title>'
+                    f"<link>{url}#1</link><guid>{url}#1</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"
+                    "<description>Compilers are neat.</description></item></channel></rss>")
         if "openai.com" in url:
             return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>OpenAI</title><item><title>Introducing Model Y</title>'
                     f"<link>https://openai.example/y</link><guid>https://openai.example/y</guid><pubDate>{now.strftime('%a, %d %b %Y %H:%M:%S +0000')}</pubDate>"

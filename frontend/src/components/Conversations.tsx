@@ -162,6 +162,8 @@ function PartsMenu({ f, setF, compact = false }: { f: ConvFilters; setF: (u: (p:
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const hidden = f.hidden ?? [];
+  const parts = hidden.length ? (compact ? `${AREAS.length - hidden.length}/${AREAS.length}` : `${AREAS.length - hidden.length} of ${AREAS.length} parts`) : "";
+  const label = [parts, f.sides ? "" : compact ? "no ↳" : "no side questions"].filter(Boolean).join(" · ") || (compact ? "" : "Parts shown");
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
@@ -178,9 +180,9 @@ function PartsMenu({ f, setF, compact = false }: { f: ConvFilters; setF: (u: (p:
   });
   return (
     <div className="conv-parts" ref={ref}>
-      <button className={`btn small ${hidden.length ? "conv-parts-on" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}
-        title="Choose the parts of the app whose sessions are listed" data-testid="conv-parts">
-        ⚙ {hidden.length ? (compact ? `${AREAS.length - hidden.length}/${AREAS.length}` : `${AREAS.length - hidden.length} of ${AREAS.length} parts`) : compact ? "" : "Parts shown"}
+      <button className={`btn small ${hidden.length || !f.sides ? "conv-parts-on" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}
+        title="Choose the parts of the app whose sessions are listed, and whether side questions are" data-testid="conv-parts">
+        ⚙ {label}
       </button>
       {open && (
         <div className="conv-parts-menu" role="menu" data-testid="conv-parts-menu">
@@ -192,7 +194,10 @@ function PartsMenu({ f, setF, compact = false }: { f: ConvFilters; setF: (u: (p:
               <a.icon size={13} /> {a.label}
             </label>
           ))}
-          {hidden.length > 0 && <button className="link-btn" onClick={() => setF((p) => ({ ...p, hidden: [] }))} data-testid="conv-parts-all">Show all parts</button>}
+          <label className="conv-parts-item conv-parts-sides" title="The side questions asked about a chat's answers (listed under their chat)">
+            <input type="checkbox" checked={f.sides} onChange={(e) => setF((p) => ({ ...p, sides: e.target.checked }))} data-testid="conv-part-sides" /> ↳ Side questions
+          </label>
+          {(hidden.length > 0 || !f.sides) && <button className="link-btn" onClick={() => setF((p) => ({ ...p, hidden: [], sides: true }))} data-testid="conv-parts-all">Show all</button>}
         </div>
       )}
     </div>
@@ -267,8 +272,6 @@ export default function ConversationsPage({ items: recentItems, error: recentErr
   };
   const save = (c: Conversation, body: { name?: string; pinned?: boolean; archived?: boolean }) =>
     act(c, () => patch(`/conversations/${c.thread_id}`, body));
-  /** what Rename starts from: the session's name, else its chat's title (renaming a chat's conversation renames the chat) */
-  const nameOf = (c: Conversation) => c.label || (!c.side && c.chat_title) || "";
   const rename = (c: Conversation) => {
     setEditing(null);
     if (draft.trim() !== nameOf(c).trim()) void save(c, { name: draft });
@@ -348,7 +351,7 @@ export default function ConversationsPage({ items: recentItems, error: recentErr
                 <StateDot c={c} />
                 <span className="conv-time muted" title={new Date(c.last_activity).toLocaleString()}>{timeAgo(c.last_activity)}</span>
                 <span className="conv-actions">
-                  <button className="icon-btn small" title={!c.side && c.chat_title && !c.label ? "Rename (renames the chat)" : "Rename: what this session is for (shown first)"} disabled={busy === c.thread_id}
+                  <button className="icon-btn small" title={renameTitle(c)} disabled={busy === c.thread_id}
                     onClick={(e) => { e.stopPropagation(); setDraft(nameOf(c)); setEditing(c.thread_id); }} data-testid="conv-label">✎</button>
                   {!c.archived && <button className="icon-btn small" title={c.pinned ? "Unpin" : "Pin to the top"} disabled={busy === c.thread_id}
                     onClick={(e) => { e.stopPropagation(); void save(c, { pinned: !c.pinned }); }} data-testid="conv-pin">{c.pinned ? "⊗" : "📌"}</button>}
@@ -379,12 +382,36 @@ export default function ConversationsPage({ items: recentItems, error: recentErr
   );
 }
 
-/** The sidebar's short list of the same sessions: switch while the chosen one is shown. */
-export function ConversationsPanel({ items, error, active, onOpen, onShowAll }: {
+/** what Rename starts from: the session's name, else its chat's title (renaming a chat's conversation renames the chat) */
+const nameOf = (c: Conversation) => c.label || (!c.side && c.chat_title) || "";
+const renameTitle = (c: Conversation) => (!c.side && c.chat_title && !c.label ? "Rename (renames the chat)" : "Rename: what this session is for (shown first)");
+
+/** The sidebar's short list of the same sessions: switch while the chosen one is shown; ✎ (on hover, or F2) renames one. */
+export function ConversationsPanel({ items, error, active, onOpen, onShowAll, onChanged }: {
   items: Conversation[] | null; error: string | null; active: string | null; onOpen: (c: Conversation) => void; onShowAll: () => void;
+  /** a session was renamed: reload the list */
+  onChanged?: () => void;
 }) {
   const [f, setF] = useConvFilters();
   const visible = useMemo(() => (items ?? []).filter((c) => matches(c, f)), [items, f]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [renameErr, setRenameErr] = useState<string | null>(null);
+  const startRename = (c: Conversation) => { setRenameErr(null); setDraft(nameOf(c)); setEditing(c.thread_id); };
+  const rename = async (c: Conversation) => {
+    setEditing(null);
+    if (draft.trim() === nameOf(c).trim()) return;
+    setBusy(c.thread_id);
+    try {
+      await patch(`/conversations/${c.thread_id}`, { name: draft });
+      onChanged?.();
+    } catch (e) {
+      setRenameErr((e as ApiError).message);
+    } finally {
+      setBusy(null);
+    }
+  };
   return (
     <div className="conv-panel" data-testid="conversations-panel">
       <div className="dev-panel-head conv-panel-head">
@@ -394,23 +421,40 @@ export function ConversationsPanel({ items, error, active, onOpen, onShowAll }: 
       </div>
       <input type="search" className="conv-panel-search" placeholder="Filter…" value={f.q} onChange={(e) => setF((p) => ({ ...p, q: e.target.value }))} data-testid="conv-panel-search" />
       {error && <div className="banner warn">{error}</div>}
+      {renameErr && <div className="banner warn" data-testid="conv-mini-rename-error">{renameErr}</div>}
       <div className="conv-panel-list">
         {items === null ? <div className="muted pad">Loading…</div> : visible.map((c) => {
           const A = AREA[c.area];
           const where = whereOf(c).slice(0, 2).map((w) => w.text).join(" › ");
           return (
-            <button key={c.thread_id} className={`conv-mini area-${c.area} ${active === c.thread_id ? "active" : ""}`} onClick={() => onOpen(c)}
+            <div key={c.thread_id} className={`conv-mini area-${c.area} ${active === c.thread_id ? "active" : ""} ${editing === c.thread_id ? "editing" : ""}`}
+              role="button" tabIndex={0} onClick={() => { if (editing !== c.thread_id) onOpen(c); }}
+              onKeyDown={(e) => {
+                if (editing === c.thread_id || e.target !== e.currentTarget) return;
+                if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(c); }
+                if (e.key === "F2") { e.preventDefault(); startRename(c); }
+              }}
               title={`${A.label}: ${topicOf(c)}\n${whereOf(c).map((w) => w.text).join(" › ")}`} data-testid="conv-mini" data-thread={c.thread_id}>
               <span className="conv-mini-icon"><A.icon size={14} /></span>
               <span className="conv-mini-body">
-                <span className="conv-mini-topic">{c.side ? "↳ " : ""}{c.pinned ? "📌 " : ""}{topicOf(c)}</span>
+                {editing === c.thread_id ? (
+                  <input className="conv-label-input conv-mini-input" autoFocus value={draft} maxLength={120} placeholder="What is this session for?" onFocus={(e) => e.target.select()}
+                    onClick={(e) => e.stopPropagation()} onChange={(e) => setDraft(e.target.value)} data-testid="conv-mini-label-input"
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") void rename(c);
+                      if (e.key === "Escape") setEditing(null);
+                    }} onBlur={() => { if (editing === c.thread_id) void rename(c); }} />
+                ) : <span className="conv-mini-topic" data-testid="conv-mini-topic">{c.side ? "↳ " : ""}{c.pinned ? "📌 " : ""}{topicOf(c)}</span>}
                 <span className="conv-mini-where muted">{where}</span>
               </span>
               <span className="conv-mini-side">
-                <StateDot c={c} />
+                <span className="conv-mini-state"><StateDot c={c} />
+                  {onChanged && <button className="icon-btn small conv-mini-rename" title={`${renameTitle(c)} — F2`} disabled={busy === c.thread_id}
+                    onClick={(e) => { e.stopPropagation(); startRename(c); }} data-testid="conv-mini-rename">✎</button>}</span>
                 <span className="muted">{timeAgo(c.last_activity)}</span>
               </span>
-            </button>
+            </div>
           );
         })}
       </div>

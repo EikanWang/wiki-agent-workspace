@@ -9,7 +9,12 @@ import { utc8 } from "../time";
 
 type ProfileKind = "github" | "x" | "facebook" | "linkedin" | "bluesky" | "mastodon" | "youtube" | "blog" | "other";
 interface ProfileState { at?: string; ok_at?: string; error?: string | null; new?: number; total?: number }
-export interface Profile { id?: string; kind: ProfileKind; handle?: string | null; url?: string | null; feed?: string | null; page?: string | null; pattern?: string; state?: ProfileState }
+export interface Profile {
+  id?: string; kind: ProfileKind; handle?: string | null; url?: string | null; feed?: string | null; page?: string | null; pattern?: string; state?: ProfileState;
+  /** where "Find profiles" found it (not saved) */
+  found?: string[];
+}
+interface Discovered { login: string; name: string; bio: string; company: string; location: string; url: string; profiles: Profile[]; notes: string[] }
 export interface Person {
   id: string; name: string; note: string; enabled: boolean; include_in_digest: boolean; profiles: Profile[];
   items?: number; unread?: number; starred?: number; latest?: string | null;
@@ -83,17 +88,18 @@ export function PeoplePage({ person, onPerson, sessions }: { person: string | nu
   const [fetchErr, setFetchErr] = useState<string | null>(null);
   const cols = useColumns();
   const open = ov?.people.find((p) => p.id === person) ?? ov?.people[0] ?? null;
-  const [discItem, setDiscItem] = useState<string | null>(null);
-  const [pendingAsk, setPendingAsk] = useState<string | null>(null);
-  const discKey = discItem ? `person-item:${discItem}` : null;
+  const [discKey, setDiscKey] = useState<string | null>(null);
+  const discItem = discKey?.startsWith("person-item:") ? discKey.slice("person-item:".length) : null;
+  const [pendingAsk, setPendingAsk] = useState<{ key: string; days?: number } | null>(null);
   const disc = useInsightsDiscussion("@radar", discKey, sessions, (body) => post<Started>("/radar/discuss", body),
     { label: "timeline", onFold: () => cols.setMainFolded(true) }, "/radar/discussion");
   useEffect(() => {
-    if (pendingAsk && discKey === `person-item:${pendingAsk}`) {
+    if (pendingAsk && discKey === pendingAsk.key) {
       setPendingAsk(null);
-      disc.ask({}).catch((e) => setFetchErr((e as ApiError).message));
+      disc.ask(pendingAsk.days ? { days: pendingAsk.days } : {}).catch((e) => setFetchErr((e as ApiError).message));
     }
   }, [pendingAsk, discKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const askAbout = (key: string, days?: number) => { setDiscKey(key); setPendingAsk({ key, days }); };
   const fetchNow = async (id?: string) => {
     setFetchErr(null);
     try { await post("/radar/people/fetch", id ? { id } : {}); peopleChanged(); } catch (e) { setFetchErr((e as ApiError).message); }
@@ -124,8 +130,9 @@ export function PeoplePage({ person, onPerson, sessions }: { person: string | nu
         {editing ? <PersonEditor key={editing === "new" ? "new" : editing.id} person={editing === "new" ? null : editing}
             onDone={(p) => { setEditing(null); if (p) onPerson(p.id); peopleChanged(); }} />
           : open ? <Timeline key={open.id} person={open} fetching={ov.running && (ov.fetching === null || ov.fetching === open.id)} selected={discItem}
-              onFetch={() => void fetchNow(open.id)} onEdit={() => setEditing(open)} onSelect={setDiscItem}
-              onExplain={(id) => { setDiscItem(id); setPendingAsk(id); }} onRemoved={() => onPerson(null)} />
+              onFetch={() => void fetchNow(open.id)} onEdit={() => setEditing(open)} onSelect={(id) => setDiscKey(`person-item:${id}`)}
+              onExplain={(id) => askAbout(`person-item:${id}`)} onSummary={(days) => askAbout(`person-summary:${open.id}`, days)}
+              summaryOpen={discKey === `person-summary:${open.id}`} onRemoved={() => onPerson(null)} />
           : <div className="insights-report muted" data-testid="radar-people-empty">Add a person: their GitHub login, and for X / Twitter, Facebook, LinkedIn and other sites a feed (RSS / Atom, e.g. from an RSSHub or nitter bridge) or a public page to watch for new posts.</div>}
       </div>} />
   );
@@ -139,10 +146,11 @@ function stateLine(s?: ProfileState) {
   </>);
 }
 
-function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExplain, onRemoved }: {
+function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExplain, onSummary, summaryOpen, onRemoved }: {
   person: Person; fetching: boolean; selected: string | null; onFetch: () => void; onEdit: () => void; onSelect: (id: string) => void;
-  onExplain: (id: string) => void; onRemoved: () => void;
+  onExplain: (id: string) => void; onSummary: (days: number) => void; summaryOpen: boolean; onRemoved: () => void;
 }) {
+  const [days, setDays] = useState(7);
   const [its, setIts] = useState<PersonItem[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "unread" | "starred">("all");
@@ -173,6 +181,14 @@ function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExp
         {person.include_in_digest && <span className="chip" title="Their new items go to the digest model and appear in the daily digests (every login sees those)">in digests</span>}
         {!person.enabled && <span className="chip">off</span>}
         <span className="spacer" />
+        <span className="row nowrap radar-person-summary">
+          <button className={`btn small ${summaryOpen ? "active" : ""}`} disabled={!its?.length}
+            title="The agent summarizes what they did and posted across their profiles (a private discussion in the panel on the right)"
+            onClick={() => onSummary(days)} data-testid="radar-person-summary">✨ Summary</button>
+          <select value={days} onChange={(e) => setDays(Number(e.target.value))} title="The days summarized" data-testid="radar-person-summary-days">
+            {[7, 30, 90].map((d) => <option key={d} value={d}>last {d} days</option>)}
+          </select>
+        </span>
         <button className="btn small" disabled={fetching} onClick={onFetch} data-testid="radar-person-fetch">{fetching ? "Fetching…" : "⟳ Fetch now"}</button>
         <button className="btn small" onClick={onEdit} data-testid="radar-person-edit">Edit</button>
         <button className="btn small" onClick={() => void remove()} data-testid="radar-person-remove">Remove</button>
@@ -243,10 +259,44 @@ function PersonEditor({ person, onDone }: { person: Person | null; onDone: (p: P
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (i: number, patch: Partial<Profile>) => setProfiles((ps) => ps.map((p, k) => (k === i ? { ...p, ...patch } : p)));
+  const [finding, setFinding] = useState(false);
+  const [found, setFound] = useState<string | null>(null);
+  const [start, setStart] = useState("");
+  const bare = (u?: string | null) => (u ?? "").toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+  const same = (a: Profile, b: Profile) => a.kind === b.kind && (a.handle && b.handle ? a.handle.replace(/^@/, "").toLowerCase() === b.handle.replace(/^@/, "").toLowerCase()
+    : !!a.url && bare(a.url) === bare(b.url));
+  /** fills the person from one of their accounts: a GitHub login, or the address of their site or a profile */
+  const find = async (login: string) => {
+    setFinding(true);
+    setErr(null);
+    setFound(null);
+    try {
+      const d = await post<Discovered>("/radar/people/discover", { login });
+      if (!name.trim()) setName(d.name);
+      if (!note.trim()) setNote([d.bio, d.company, d.location].filter(Boolean).join(" · ").slice(0, 1000));
+      const gh = d.profiles.find((p) => p.kind === "github");
+      // the GitHub row it started from (or an empty one) becomes their GitHub profile
+      const typed = (q: Profile) => q.kind === "github" && !!gh && [login, ""].includes(String(q.handle ?? "").trim());
+      const fresh = d.profiles.filter((p) => !profiles.some((q) => same(p, q) || (p.kind === "github" && typed(q))));
+      const at = profiles.findIndex(typed);
+      setProfiles([...profiles.map((q, k) => (k === at ? { ...q, handle: d.login, found: gh?.found } : q)), ...fresh]
+        .filter((q) => q.kind !== "github" || String(q.handle ?? "").trim() || !gh).slice(0, 20));
+      const feeds = fresh.filter((p) => p.feed).length;
+      const who = d.login || d.name || "they";
+      setFound((fresh.length ? `Found ${fresh.length} more profile${fresh.length > 1 ? "s" : ""} that ${who} published (${feeds} with a feed, fetched from the next Fetch). Check them, then ${person ? "Save" : "Follow"}.`
+        : `Nothing more: ${who} published no other profile on GitHub or their site.`)
+        + (d.notes.length ? ` ${d.notes.join("; ")}` : ""));
+    } catch (e) {
+      setErr((e as ApiError).message);
+    } finally {
+      setFinding(false);
+    }
+  };
   const save = async () => {
     setBusy(true);
     setErr(null);
-    const body = { name, note, enabled, include_in_digest: digest, profiles: profiles.filter((p) => p.handle || p.url || p.feed || p.page) };
+    const body = { name, note, enabled, include_in_digest: digest, profiles: profiles.filter((p) => p.handle || p.url || p.feed || p.page)
+      .map(({ found: _f, ...p }) => { const { monitor: _m, ...rest } = p as Profile & { monitor?: string }; return rest; }) };
     try {
       onDone(person ? await put<Person>(`/radar/people/${person.id}`, body) : await post<Person>("/radar/people", body));
     } catch (e) {
@@ -259,7 +309,14 @@ function PersonEditor({ person, onDone }: { person: Person | null; onDone: (p: P
     <form className="insights-report insights-settings radar-person-editor" data-testid="radar-person-editor" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <b>{person ? `Edit ${person.name}` : "Follow a person"}</b>
       <div className="muted small">🔒 {PRIVATE_NOTE}</div>
-      <div className="row"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="name" data-testid="radar-person-name" autoFocus /></div>
+      <div className="row nowrap">
+        <input value={start} onChange={(e) => setStart(e.target.value)} placeholder="Set up from one account: GitHub login, or their site's or a profile's address (ezyang, ezyang.com)"
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (start.trim()) void find(start.trim()); } }} data-testid="radar-person-start" />
+        <button type="button" className="btn small" disabled={finding || !start.trim()} onClick={() => void find(start.trim())}
+          title="Find the name, the bio and every profile they published themselves: their GitHub profile's website, X account and social accounts, and what their own sites link (rel=&quot;me&quot;, profiles with their handle, their blog), each with its feed. Nothing is guessed from the name."
+          data-testid="radar-person-start-find">{finding ? "Finding…" : "🔍 Find all their profiles"}</button>
+      </div>
+      <div className="row"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="name" data-testid="radar-person-name" /></div>
       <div className="row"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="note (optional): who they are, why you follow them" data-testid="radar-person-note" /></div>
       <div className="small strong">Profiles</div>
       {profiles.map((p, i) => {
@@ -270,10 +327,14 @@ function PersonEditor({ person, onDone }: { person: Person | null; onDone: (p: P
               <select value={p.kind} onChange={(e) => set(i, { kind: e.target.value as ProfileKind })} data-testid="radar-profile-kind">
                 {KINDS.map(([k, l, ic]) => <option key={k} value={k}>{ic} {l}</option>)}
               </select>
-              <input value={p.handle ?? ""} onChange={(e) => set(i, { handle: e.target.value })} placeholder={p.kind === "github" ? "GitHub login" : p.kind === "mastodon" ? "user@instance" : p.kind === "youtube" ? "channel id (UC…)" : "handle (optional)"}
+              <input value={p.handle ?? ""} onChange={(e) => set(i, { handle: e.target.value })} placeholder={p.kind === "github" ? "GitHub login or profile address (ezyang, https://github.com/ezyang)" : p.kind === "mastodon" ? "user@instance" : p.kind === "youtube" ? "channel id (UC…)" : "handle (optional)"}
                 data-testid="radar-profile-handle" />
+              {p.kind === "github" && <button type="button" className="btn small" disabled={finding || !String(p.handle ?? "").trim()} onClick={() => void find(String(p.handle).trim())}
+                title="Read their GitHub profile and add the other profiles they published: its website, X account and social accounts, and what their own sites link (rel=&quot;me&quot;, profiles with their handle, their blog). Nothing is guessed from the name."
+                data-testid="radar-profile-discover">{finding ? "Finding…" : "🔍 Find profiles"}</button>}
               <button type="button" className="icon-btn small" onClick={() => setProfiles((ps) => ps.filter((_, k) => k !== i))} title="Remove this profile" data-testid="radar-profile-remove">🗑</button>
             </div>
+            {p.found && <div className="muted small" data-testid="radar-profile-found">found in: {p.found.join(", ")}{p.kind !== "github" && !p.feed && !p.page ? " · a link only until you give a feed or a page" : ""}</div>}
             {p.kind !== "github" && (<>
               <div className="row nowrap">
                 <input className="mono" value={p.feed ?? ""} onChange={(e) => set(i, { feed: e.target.value })} placeholder="feed URL (RSS / Atom)" data-testid="radar-profile-feed" />
@@ -296,6 +357,7 @@ function PersonEditor({ person, onDone }: { person: Person | null; onDone: (p: P
       <label className="small"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Fetch with Fetch & digest and the schedule</label>
       <label className="small"><input type="checkbox" checked={digest} onChange={(e) => setDigest(e.target.checked)} data-testid="radar-person-digest" /> Include in the daily digests
         <span className="muted"> — off by default: their new items would be sent to the digest model and appear in the digests, which every login sees</span></label>
+      {found && <div className="banner small" data-testid="radar-person-found">{found}</div>}
       {err && <div className="error-text small" role="alert">{err}</div>}
       <div className="row">
         <button className="btn small primary" disabled={busy || !name.trim()} data-testid="radar-person-save">{person ? "Save" : "Follow"}</button>

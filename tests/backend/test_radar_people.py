@@ -66,6 +66,19 @@ class GitHub:
         self.calls: list[dict] = []
 
     def __call__(self, q, v):
+        if "socialAccounts" in q and v["login"].lower() == "ez":  # a profile with only a website, which links the rest
+            return {"user": {"login": "ez", "name": "Edward Z", "bio": None, "company": None, "location": "New York", "websiteUrl": "http://ez.example",
+                             "twitterUsername": None, "url": "https://github.com/ez", "socialAccounts": {"nodes": []}}}
+        if "socialAccounts" in q:  # finding the person's other profiles
+            if v["login"] != "ada":
+                return {"user": None}
+            return {"user": {"login": "ada", "name": "Ada Lovelace", "bio": "Engines.", "company": "@engines", "location": "London",
+                             "websiteUrl": "ada.example", "twitterUsername": "ada_l", "url": "https://github.com/ada",
+                             "socialAccounts": {"nodes": [
+                                 {"provider": "TWITTER", "url": "https://twitter.com/ada_l"},
+                                 {"provider": "BLUESKY", "url": "https://bsky.app/profile/ada.bsky.social"},
+                                 {"provider": "LINKEDIN", "url": "https://www.linkedin.com/in/ada-l/"},
+                                 {"provider": "GENERIC", "url": "https://github.com/ada"}]}}}
         if "user(login:" in q:
             self.calls.append(v)
             return {"user": gh_user() if v["login"] == "ada" else None}
@@ -154,6 +167,15 @@ async def test_people_are_the_owners_only_and_validated(running_app, tmp_path):
     assert p["id"].startswith("ada-lovelace-") and p["include_in_digest"] is False and p["enabled"] is True
     gh = p["profiles"][0]
     assert gh["handle"] == "ada" and gh["url"] == "https://github.com/ada"
+    # the profile's address pasted instead of the login: the login is taken from it
+    for typed in ("https://github.com/ezyang", "github.com/ezyang/", "https://www.github.com/ezyang?tab=repositories", "@ezyang"):
+        r = await api.post("/api/v1/radar/people", json={"name": "Edward", "profiles": [{"kind": "github", "handle": typed}]})
+        assert r.status_code == 201, (typed, r.text)
+        g = r.json()["profiles"][0]
+        assert g["handle"] == "ezyang" and g["url"] == "https://github.com/ezyang", typed
+        assert (await api.delete(f"/api/v1/radar/people/{r.json()['id']}")).status_code in (200, 204)
+    r = await api.post("/api/v1/radar/people", json={"name": "X", "profiles": [{"kind": "github", "handle": "https://github.com/ezyang/pytorch"}]})
+    assert r.status_code == 400 and "not a GitHub login" in r.json()["error"]["message"]
     assert [x["kind"] for x in p["profiles"]] == ["github", "x", "blog", "linkedin"] and p["profiles"][2]["pattern"] == "/posts/"
     # the people are not in the radar's settings (every login reads those)
     assert "Ada" not in json.dumps((await api.get("/api/v1/radar/settings")).json())
@@ -298,3 +320,84 @@ async def test_a_missing_github_user_is_a_profile_error(running_app, tmp_path):
     assert out == {"people": 1, "new": 0, "errors": 1}
     st_ = pp.fetch_state(h.ctx)[f"{p['id']}/{p['profiles'][0]['id']}"]
     assert "no user nobody" in st_["error"] and "ok_at" not in st_
+
+
+async def test_finding_a_github_users_profiles_and_a_summary_of_their_activity(running_app, tmp_path):
+    h, web, *_ = await make(running_app, tmp_path)
+    api = h.api
+    web.pages["https://ada.example"] = ('<html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml">'
+                                        '<link rel="me" href="https://sigmoid.social/@ada"></head>'
+                                        '<body><a rel="me noopener" href="https://www.youtube.com/channel/UCabcdefghijklmn">YouTube</a>'
+                                        '<a href="https://x.com/someone-else">a friend</a></body></html>')
+    as_login(h, "token")
+    assert (await api.post("/api/v1/radar/people/discover", json={"login": "ada"})).status_code == 403
+    as_login(h, "github:ada-owner")
+    r = await api.post("/api/v1/radar/people/discover", json={"login": "https://github.com/ada"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["name"] == "Ada Lovelace" and d["bio"] == "Engines."
+    by = {p["kind"]: p for p in d["profiles"]}
+    assert [p["kind"] for p in d["profiles"]].count("x") == 1  # the profile's X account and the social account are one
+    assert by["x"]["handle"] == "ada_l" and set(by["x"]["found"]) == {"GitHub profile", "GitHub social accounts"} and by["x"]["monitor"] == "link"
+    assert by["bluesky"]["feed"] == "https://bsky.app/profile/ada.bsky.social/rss" and by["bluesky"]["monitor"] == "feed"
+    assert by["linkedin"]["handle"] == "ada-l" and by["linkedin"]["feed"] is None
+    assert by["blog"]["url"] == "https://ada.example" and by["blog"]["feed"] == "https://ada.example/feed.xml"
+    assert by["mastodon"]["handle"] == "ada@sigmoid.social" and by["mastodon"]["feed"] == "https://sigmoid.social/@ada.rss"
+    assert by["youtube"]["feed"] == "https://www.youtube.com/feeds/videos.xml?channel_id=UCabcdefghijklmn"
+    assert 'rel="me" on ada.example' in by["youtube"]["found"]
+    assert "someone-else" not in r.text  # only the links the site marks as its owner's
+    assert [p["kind"] for p in d["profiles"]].count("github") == 1
+    assert (await api.post("/api/v1/radar/people/discover", json={"login": "nobody"})).status_code == 404
+    assert (await api.post("/api/v1/radar/people/discover", json={"login": "not a login!"})).status_code == 400
+    # what was found can be saved as it is
+    r = await api.post("/api/v1/radar/people", json={"name": d["name"], "profiles": d["profiles"]})
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    assert len(r.json()["profiles"]) == len(d["profiles"])
+
+    # a summary of their activity: a private discussion with the items of the days asked
+    web.pages["https://bsky.app/profile/ada.bsky.social/rss"] = rss([("Ada on looms", "https://bsky.app/profile/ada.bsky.social/post/1", 2, "Looms."),
+                                                                     ("Ada long ago", "https://bsky.app/profile/ada.bsky.social/post/0", 20, "Old.")])
+    await pp.fetch_all(h.ctx, pid)
+    d = await api.post("/api/v1/radar/discuss", json={"discussion": f"person-summary:{pid}", "days": 7})
+    assert d.status_code == 201, d.text
+    await api.wait_job(d.json()["job_id"])
+    assert "ai-radar-private-" in d.json()["path"]
+    from backend.app.models import Job
+    with h.ctx.db.read() as s:
+        prompt = s.get(Job, d.json()["job_id"]).prompt
+    assert "Summarize what Ada Lovelace did and posted in the last 7 days" in prompt
+    assert "Ada on looms" in prompt and "Ada long ago" not in prompt and "New repository ada/engine" in prompt
+    assert "LinkedIn: ada-l https://www.linkedin.com/in/ada-l/ — NOT monitored" in prompt
+    as_login(h, "token")
+    assert (await api.post("/api/v1/radar/discuss", json={"discussion": f"person-summary:{pid}"})).status_code == 403
+    assert (await api.get("/api/v1/radar/discussion", params={"key": f"person-summary:{pid}"})).status_code == 403
+
+
+async def test_finding_profiles_from_the_plain_links_of_their_site_and_from_the_site_itself(running_app, tmp_path):
+    h, web, *_ = await make(running_app, tmp_path)
+    api = h.api
+    web.pages["http://ez.example"] = ('<html><body><a href="http://blog.ez.example">Blog</a> · <a href="https://twitter.com/ez">Twitter</a> · '
+                                      '<a href="https://www.facebook.com/ez">FB</a> · <a href="https://ez.tumblr.com">Tumblr</a> · '
+                                      '<a href="https://github.com/ez">GitHub</a> <a href="https://github.com/ez/thesis">thesis</a> · '
+                                      '<a href="http://www.linkedin.com/in/ez">LinkedIn</a> · <a href="https://plus.google.com/u/0/1/posts">G+</a> · '
+                                      '<a href="http://stenowiki.ez.example/">a wiki</a> · joint work with <a href="https://twitter.com/coauthor">a friend</a> '
+                                      '<a href="https://github.com/coauthor">their code</a></body></html>')
+    web.pages["http://blog.ez.example"] = ('<html><head><link rel=alternate type=application/rss+xml href=https://blog.ez.example/feed.xml></head>'
+                                           '<body><a href="https://twitter.com/ez">me</a></body></html>')
+    as_login(h, "github:ada-owner")
+    want = {("x", "ez", None), ("facebook", "ez", None), ("linkedin", "ez", None),
+            ("blog", "ez", "https://ez.tumblr.com/rss"), ("blog", None, "https://blog.ez.example/feed.xml"), ("blog", None, None)}
+    for start in ("ez", "http://ez.example"):  # their GitHub login, or their site (which links their GitHub)
+        r = await api.post("/api/v1/radar/people/discover", json={"login": start})
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["login"] == "ez" and d["name"] == "Edward Z" and d["location"] == "New York"
+        ps = d["profiles"]
+        assert ps[0]["kind"] == "github" and ps[0]["handle"] == "ez"
+        assert {(p["kind"], p.get("handle"), p.get("feed")) for p in ps[1:]} == want, ps
+        assert "coauthor" not in r.text and "stenowiki" not in r.text and "plus.google" not in r.text  # others' profiles, other pages
+        assert next(p for p in ps if p["kind"] == "x")["found"][0] == "linked from ez.example"
+    r = await api.post("/api/v1/radar/people/discover", json={"login": "https://x.com/someone"})
+    assert r.status_code == 200 and r.json()["login"] == "" and [p["kind"] for p in r.json()["profiles"]] == ["x"] and r.json()["notes"]
+    assert (await api.post("/api/v1/radar/people/discover", json={"login": "not a site"})).status_code == 400

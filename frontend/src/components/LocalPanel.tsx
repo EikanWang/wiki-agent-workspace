@@ -1,6 +1,6 @@
 import { UploadButton, dropUpload } from "./UploadButton";
 import { UploadTarget } from "../upload";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, get, post, put } from "../api";
 import { NamedFileIcon } from "./FileIcon";
 import FolderPicker from "./FolderPicker";
@@ -14,8 +14,10 @@ interface Item { name: string; path: string; dir: boolean; size: number; link: b
  * browsed and edited like a file manager (no wiki features). Open folders stay in the list (server-side); a file can
  * be opened by its path.
  */
-export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }: {
+export default function LocalPanel({ activePath, reveal, onOpen, onClosedFile, onChat }: {
   activePath: string | null;
+  /** a folder to show (a link of an answer): unfolded down to it in the open folder that holds it, else opened */
+  reveal?: { path: string; at: number } | null;
   onOpen: (path: string) => void;
   /** a file / folder was deleted or renamed: tabs under it react */
   onClosedFile: (oldPath: string, newPath: string | null) => void;
@@ -76,6 +78,28 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
     return n;
   });
   const parentOf = parentOfLocal;
+  const [shown, setShown] = useState<string | null>(null);
+  const revealed = useRef(0);
+  useEffect(() => {
+    if (!reveal || !roots || revealed.current === reveal.at) return;
+    revealed.current = reveal.at;
+    const p = reveal.path;
+    const under = (r: string) => p === r || p.startsWith(r.endsWith("/") ? r : `${r}/`);
+    const root = roots.filter((r) => r.exists && under(r.path)).sort((a, b) => b.path.length - a.path.length)[0];
+    setShown(p);
+    if (!root) { void addRoot(p); return; }
+    const chain: string[] = [];
+    for (let d = p; d !== root.path && d.length > root.path.length; d = parentOf(d)) chain.unshift(d);
+    chain.unshift(root.path);
+    setOpen((o) => { const n = new Set(o); chain.forEach((d) => n.add(d)); return n; });
+    for (const d of chain) void load(d);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal, roots]);
+  useEffect(() => {
+    if (!shown) return;
+    const row = document.querySelector(`.local-panel [data-path="${CSS.escape(shown)}"]`);
+    if (row) row.scrollIntoView({ block: "nearest" });
+  }, [shown, dirs, roots]);
   const create = async (dir: string, kind: "file" | "dir") => {
     const name = window.prompt(kind === "file" ? `New file in ${dir}:` : `New folder in ${dir}:`);
     if (!name?.trim()) return;
@@ -121,7 +145,7 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
     if (!items.length) return <div className="muted small local-row" style={{ paddingLeft: depth * 12 + 20 }}>(empty)</div>;
     return items.map((it) => (
       <div key={it.path}>
-        <div className={`local-row ${it.path === activePath ? "selected" : ""}`} style={{ paddingLeft: depth * 12 + 6 }} title={it.path}
+        <div className={`local-row ${it.path === activePath || it.path === shown ? "selected" : ""}`} style={{ paddingLeft: depth * 12 + 6 }} title={it.path}
           onClick={() => (it.dir ? toggle(it.path) : onOpen(it.path))} data-testid="local-item" data-path={it.path} {...drop(it.dir ? it.path : parentOf(it.path))}>
           <span className="local-twisty">{it.dir ? (open.has(it.path) ? "▾" : "▸") : ""}</span>
           <NamedFileIcon name={it.name} dir={it.dir} link={it.link} open={it.dir && open.has(it.path)} />
@@ -168,7 +192,7 @@ export default function LocalPanel({ activePath, onOpen, onClosedFile, onChat }:
         )}
         {roots?.map((r) => (
           <div key={r.path}>
-            <div className="local-row root" onClick={() => toggle(r.path)} title={r.error ? `${r.path}\n${r.error}` : r.path} data-testid="local-root" data-path={r.path} {...(r.exists ? drop(r.path) : {})}>
+            <div className={`local-row root ${r.path === shown ? "selected" : ""}`} onClick={() => toggle(r.path)} title={r.error ? `${r.path}\n${r.error}` : r.path} data-testid="local-root" data-path={r.path} {...(r.exists ? drop(r.path) : {})}>
               <span className="local-twisty">{open.has(r.path) ? "▾" : "▸"}</span>
               <b className="local-name">{r.name}</b>
               {r.machine && <span className="chip local-machine" title={`on the machine ${r.machine} (over ssh)`} data-testid="local-root-machine">{r.machine}</span>}
