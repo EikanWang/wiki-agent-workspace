@@ -269,6 +269,8 @@ class CodexAdapter(AgentAdapter):
             common += ["-c", "sandbox_workspace_write.network_access=true"]
             if ctx.writable:
                 common += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps([str(p) for p in ctx.writable])]
+        if ctx.web_search:  # (Codex's `--search` as a config override: exec has no flag for it)
+            common += ["-c", 'web_search="live"']
         if ctx.native_session_id:
             args = [exe, "exec", "resume", *common, "-c", f'sandbox_mode="{sandbox}"', ctx.native_session_id, "-"]
         else:

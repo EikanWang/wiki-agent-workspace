@@ -571,7 +571,7 @@ class ThreadService:
         fmt = html_answers.effective(asked, structured=body.pr_review or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt)
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
-                   "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path)}
+                   "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                         on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -700,7 +700,7 @@ class ThreadService:
                                   root=str(self.docs.root), links=self._links(doc.path))
         context = {"document_id": doc.id, "document_path": doc.path, "sha256": sha, "quote": t.cur_quote,
                    "attachments": image_attachments(self.docs, doc.path) + thread_attachments(self.docs.snapshots_dir, t),
-                   **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path)}
+                   **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         # (not for PR Development, whose turns carry the editor's current file / selection, nor for chats that add
         # fresh data every turn: Control Center and Repo Insights)
@@ -817,6 +817,14 @@ class ThreadService:
         from .radar import settings as radar_settings
 
         return {"_cwd": str(radar_settings.data_dir(self.ctx))}
+
+    def _web_search(self, path: str) -> dict[str, Any]:
+        """{"_web_search": True} for a chat that searches the web: an AI Radar summary of a person (their X / Facebook posts)."""
+        from .kv import kv_get
+        from .radar import people as radar_people
+
+        key = kv_get(self.ctx, f"insights_disc_doc:{self.ctx.workspace_id}:{path}", None)
+        return {"_web_search": True} if isinstance(key, str) and key.startswith(radar_people.SUMMARY_PREFIX) else {}
 
     def _trend_ctx(self) -> dict[str, Any]:
         from .insights import settings as insights_settings

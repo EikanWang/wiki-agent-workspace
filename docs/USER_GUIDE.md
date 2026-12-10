@@ -1533,8 +1533,13 @@ interests. A **•** on the icon means a new digest.
     or a public **page** whose new links are watched (its first fetch only notes what is there). X, Facebook and
     LinkedIn have no public feeds: use a bridge — RSSHub (`https://rsshub.app/twitter/user/<handle>`, or your own
     RSSHub instance) or a nitter instance (`https://<nitter>/<handle>/rss`); **Suggest feed** fills an address from the
-    handle for you to edit (Bluesky, Mastodon and YouTube have feeds of their own). Nothing logs in to these sites and
-    no paid API is used; a profile without a feed or page is kept as a link.
+    handle for you to edit (Bluesky, Mastodon and YouTube have feeds of their own). A profile without a feed or a page
+    is read from its public page instead: **LinkedIn** — the posts and articles its public profile shows (only theirs,
+    not the others' posts the page lists); **X** — the public timeline X's embedded timelines use (X often refuses it
+    with "too many requests", shown as the profile's error, and tried again at the next fetch); a **blog** or site —
+    its new links on the same site (its first read only notes what is there). The profile's row says "read from its
+    page". Nothing logs in to these sites and no paid API is used, so **Facebook** and the other sites that show
+    nothing to a visitor stay links until you give a feed or a page.
   - **🔍 Find all their profiles** (at the top of the form: type one of their accounts, a GitHub login such as
     `ezyang` or the address of their site or a profile such as `ezyang.com`), or **🔍 Find profiles** next to the
     GitHub login, sets the person up from it. It reads their GitHub profile (found from the links of their site when
@@ -1543,8 +1548,8 @@ interests. A **•** on the icon means a new digest.
     with one of their handles (`twitter.com/ezyang`, `linkedin.com/in/ezyang` …) and their blog on the site's domain
     (`blog.ezyang.com`); up to four sites are read. It fills the name and the note (bio, company, location) when they
     are empty, and a feed where the site has one: the site's own RSS / Atom feed, Bluesky, Mastodon, Tumblr, YouTube
-    channels, Medium and Reddit. Each added profile says where it was found; X, LinkedIn and Facebook stay links until
-    you give a bridge's feed. Nothing is guessed from the name, and profiles of others the site links (co-authors,
+    channels, Medium and Reddit. Each added profile says where it was found and how it will be read; Facebook stays a
+    link until you give a bridge's feed. Nothing is guessed from the name, and profiles of others the site links (co-authors,
     friends) are left out, so someone who links no profile gets none, and an old homepage can list accounts they no
     longer use. Check the list, remove what you don't want, then **Follow** / **Save**.
 
@@ -1554,7 +1559,12 @@ interests. A **•** on the icon means a new digest.
   **💬 Explain** for a discussion with the agent that only you can open. **✨ Summary** (*last 7 / 30 / 90 days*) asks
   the agent, in that same private panel, to summarize what the person did and posted across all their profiles: the
   themes, the notable work with links, what may matter to you, and which profiles are not monitored (so you know what
-  the summary leaves out). It works from the items already fetched, so **⟳ Fetch now** first for the latest. **Edit**
+  the summary leaves out). For their **X** and **Facebook** accounts, which the app can't read without logging in, the
+  agent also searches the web for their posts of those days and lists what it finds apart, under *Found by search*,
+  each post marked **found by search** with its link, its date and how sure the agent is. Search results can be old,
+  incomplete or about someone else, so treat them as leads. This needs an agent with a web search tool (OpenCode's,
+  or Codex's live search, which the app turns on for these turns); without one the agent says so. The rest of the
+  summary works from the items already fetched, so **⟳ Fetch now** first for the latest. **Edit**
   and **Remove** (which deletes their items and marks) are on the person's page.
 
   **Private**: other logins (the access token, other allowed GitHub or Google accounts) see no People page and the

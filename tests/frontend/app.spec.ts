@@ -7203,7 +7203,7 @@ test("AI Radar · People: the owner follows a person (GitHub activity, a feed) p
   await expect(blog.getByTestId("radar-profile-feed")).toHaveValue("https://grace.example/atom.xml");
   await expect(blog.getByTestId("radar-profile-found")).toContainText("GitHub profile (website)");
   await expect(ed2.getByTestId("radar-person-profile-edit").nth(4).getByTestId("radar-profile-found")).toContainText('rel="me" on grace.example');
-  await expect(ed2.getByTestId("radar-person-profile-edit").nth(1).getByTestId("radar-profile-found")).toContainText("a link only");
+  await expect(ed2.getByTestId("radar-person-profile-edit").nth(1).getByTestId("radar-profile-found")).toContainText("read from its page: X's public timeline");
   await ed2.getByTestId("radar-person-save").click();
   const view2 = page.locator('[data-testid="radar-person-view"]').filter({ hasText: "Grace Hopper" });
   await expect(view2.getByTestId("radar-person-profile")).toHaveCount(5);

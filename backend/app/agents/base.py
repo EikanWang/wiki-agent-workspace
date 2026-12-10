@@ -109,6 +109,8 @@ class TurnContext:
     # gets them for the turn
     network: bool = False
     writable: list[Path] = field(default_factory=list)
+    # the turn may search the web (a person's summary in AI Radar): Codex's live web search and the network
+    web_search: bool = False
 
 
 class TurnHandle(ABC):

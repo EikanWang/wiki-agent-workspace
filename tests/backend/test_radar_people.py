@@ -214,7 +214,8 @@ async def test_fetching_people_privacy_digests_discussions_and_the_backup(runnin
     assert person["items"] == 6 and person["unread"] == 6 and ov["unread"] == 6
     state = {x["kind"]: x["state"] for x in person["profiles"]}
     assert state["github"]["new"] == 5 and state["x"]["new"] == 1 and state["blog"]["new"] == 0 and state["blog"]["total"] == 1
-    assert all(state[k]["error"] is None for k in ("github", "x", "blog")) and state["linkedin"] == {}  # (a link only: nothing to fetch)
+    assert all(state[k]["error"] is None for k in ("github", "x", "blog"))
+    assert "HTTP 404" in state["linkedin"]["error"]  # (no feed: its public page is read, and the fake web has none)
     # kept apart, outside the radar's data folder (where the radar chat's agent works) and the snapshots
     f = h.ctx.settings.state_dir / "radar-people" / f"{pid}.json"
     assert f.is_file() and oct(f.stat().st_mode & 0o777) == "0o600"
@@ -338,7 +339,7 @@ async def test_finding_a_github_users_profiles_and_a_summary_of_their_activity(r
     assert d["name"] == "Ada Lovelace" and d["bio"] == "Engines."
     by = {p["kind"]: p for p in d["profiles"]}
     assert [p["kind"] for p in d["profiles"]].count("x") == 1  # the profile's X account and the social account are one
-    assert by["x"]["handle"] == "ada_l" and set(by["x"]["found"]) == {"GitHub profile", "GitHub social accounts"} and by["x"]["monitor"] == "link"
+    assert by["x"]["handle"] == "ada_l" and set(by["x"]["found"]) == {"GitHub profile", "GitHub social accounts"} and by["x"]["monitor"] == "crawl"
     assert by["bluesky"]["feed"] == "https://bsky.app/profile/ada.bsky.social/rss" and by["bluesky"]["monitor"] == "feed"
     assert by["linkedin"]["handle"] == "ada-l" and by["linkedin"]["feed"] is None
     assert by["blog"]["url"] == "https://ada.example" and by["blog"]["feed"] == "https://ada.example/feed.xml"
@@ -368,7 +369,25 @@ async def test_finding_a_github_users_profiles_and_a_summary_of_their_activity(r
         prompt = s.get(Job, d.json()["job_id"]).prompt
     assert "Summarize what Ada Lovelace did and posted in the last 7 days" in prompt
     assert "Ada on looms" in prompt and "Ada long ago" not in prompt and "New repository ada/engine" in prompt
-    assert "LinkedIn: ada-l https://www.linkedin.com/in/ada-l/ — NOT monitored" in prompt
+    assert "LinkedIn: ada-l https://www.linkedin.com/in/ada-l/ — monitored by reading its public page" in prompt
+    # their X account (no Facebook): the agent also searches the web for its posts, marked as found by search
+    assert "Also search the web for their recent posts (the last 7 days" in prompt and "X @ada_l (https://x.com/ada_l)" in prompt
+    assert "Facebook" not in prompt.split("Also search the web")[1].split(":", 1)[1].split(".")[0] and "**found by search**" in prompt
+    with h.ctx.db.read() as s:
+        assert json.loads(s.get(Job, d.json()["job_id"]).context_json)["_web_search"] is True
+    other = (await api.post("/api/v1/radar/people", json={"name": "Grace", "profiles": [{"kind": "github", "handle": "grace"},
+                                                                                        {"kind": "facebook", "handle": "grace.h"}]})).json()
+    assert pp.search_targets(other) == ["Facebook @grace.h (https://www.facebook.com/grace.h)"]
+    _, _, q = pp.summary_material(h.ctx, other["id"], 30)
+    assert "Facebook @grace.h" in q
+    plain = (await api.post("/api/v1/radar/people", json={"name": "Plain", "profiles": [{"kind": "github", "handle": "plain"}]})).json()
+    assert "search the web" not in pp.summary_material(h.ctx, plain["id"], 30)[2]
+    # a post's discussion (not a summary) does not search
+    item = (await api.get(f"/api/v1/radar/people/{pid}/items")).json()["items"][0]
+    e = await api.post("/api/v1/radar/discuss", json={"discussion": f"person-item:{item['id']}"})
+    await api.wait_job(e.json()["job_id"])
+    with h.ctx.db.read() as s:
+        assert "_web_search" not in json.loads(s.get(Job, e.json()["job_id"]).context_json)
     as_login(h, "token")
     assert (await api.post("/api/v1/radar/discuss", json={"discussion": f"person-summary:{pid}"})).status_code == 403
     assert (await api.get("/api/v1/radar/discussion", params={"key": f"person-summary:{pid}"})).status_code == 403
@@ -401,3 +420,64 @@ async def test_finding_profiles_from_the_plain_links_of_their_site_and_from_the_
     r = await api.post("/api/v1/radar/people/discover", json={"login": "https://x.com/someone"})
     assert r.status_code == 200 and r.json()["login"] == "" and [p["kind"] for p in r.json()["profiles"]] == ["x"] and r.json()["notes"]
     assert (await api.post("/api/v1/radar/people/discover", json={"login": "not a site"})).status_code == 400
+
+
+def ld(*posts) -> str:
+    graph = [{"@type": t, "author": {"@type": "Person", "url": f"https://www.linkedin.com/in/{who}"}, "datePublished": ago(d),
+              "url": f"https://www.linkedin.com/{'pulse' if t == 'Article' else 'posts'}/{who}_{n}?trk=x", **({"headline": text} if t == "Article" else {"text": text})}
+             for t, who, n, d, text in posts]
+    return f'<html><script type="application/ld+json">{json.dumps({"@graph": graph})}</script></html>'
+
+
+def timeline(*tweets) -> str:
+    entries = [{"type": "tweet", "content": {"tweet": {"id_str": i, "full_text": text, "user": {"screen_name": who},
+                                                       "created_at": (NOW - dt.timedelta(days=d)).strftime("%a %b %d %H:%M:%S +0000 %Y"),
+                                                       **({"retweeted_status": {}} if rt else {})}}} for i, who, d, text, rt in tweets]
+    return f'<script id="__NEXT_DATA__" type="application/json">{json.dumps({"props": {"pageProps": {"timeline": {"entries": entries}}}})}</script>'
+
+
+async def test_profiles_without_a_feed_are_read_from_their_public_pages(running_app, tmp_path):
+    h, web, *_ = await make(running_app, tmp_path)
+    api = h.api
+    as_login(h, "github:ada-owner")
+    web.pages["https://www.linkedin.com/in/ada"] = ld(("DiscussionForumPosting", "ada", 1, 2, "On engines\nA long post."),
+                                                      ("Article", "ada", 2, 5, "Notes on the engine"),
+                                                      ("DiscussionForumPosting", "ada", 3, 60, "Too old"),
+                                                      ("DiscussionForumPosting", "someone", 4, 1, "Someone else's post"))
+    web.pages["https://syndication.twitter.com/srv/timeline-profile/screen-name/ada_l"] = timeline(
+        ("11", "ada_l", 1, "A tweet", False), ("12", "ada_l", 1, "A repost", True), ("13", "other", 1, "Theirs", False))
+    web.pages["https://ada.example"] = '<a href="/notes/one">Notes one</a><a href="https://elsewhere.example/x/y">elsewhere</a>'
+    web.pages["https://www.facebook.com/ada"] = "<html>log in</html>"
+    p = (await api.post("/api/v1/radar/people", json={"name": "Ada", "profiles": [
+        {"kind": "linkedin", "url": "https://www.linkedin.com/in/ada/"}, {"kind": "x", "handle": "ada_l"},
+        {"kind": "blog", "url": "https://ada.example"}, {"kind": "facebook", "handle": "ada"}]})).json()
+    assert [pp.crawl_mode(x) for x in p["profiles"]] == ["linkedin", "x", "site", None]
+    await pp.fetch_all(h.ctx, p["id"])
+    its = (await api.get(f"/api/v1/radar/people/{p['id']}/items")).json()["items"]
+    assert sorted(x["title"] for x in its) == ["A tweet", "Notes on the engine", "On engines"], its
+    post = next(x for x in its if x["title"] == "On engines")
+    assert post["url"] == "https://www.linkedin.com/posts/ada_1" and post["extra"]["network"] == "linkedin" and "A long post" in post["summary"]
+    assert next(x for x in its if x["title"] == "A tweet")["url"] == "https://x.com/ada_l/status/11"
+    state = {x["kind"]: x["state"] for x in (await api.get("/api/v1/radar/people")).json()["people"][0]["profiles"]}
+    assert state["blog"]["total"] == 1 and state["blog"]["new"] == 0 and state["facebook"] == {}  # the site's first read is its baseline
+    # the site's new link; X refusing for now is a profile error that says so
+    web.pages["https://ada.example"] = '<a href="/notes/one">Notes one</a><a href="/notes/two">Notes two</a>'
+    web.pages["https://syndication.twitter.com/srv/timeline-profile/screen-name/ada_l"] = RuntimeError("…: HTTP 429")
+    await pp.fetch_all(h.ctx, p["id"])
+    state = {x["kind"]: x["state"] for x in (await api.get("/api/v1/radar/people")).json()["people"][0]["profiles"]}
+    assert state["blog"]["new"] == 1 and "too many requests" in state["x"]["error"]
+    assert "Notes two" in [x["title"] for x in (await api.get(f"/api/v1/radar/people/{p['id']}/items")).json()["items"]]
+
+
+def test_codex_searches_the_web_when_the_turn_asks_for_it(tmp_path):
+    from backend.app.agents.base import TurnContext
+    from backend.app.agents.codex import CodexAdapter
+    from backend.app.config import ProviderConfig
+
+    a = CodexAdapter(ProviderConfig(bin="/bin/true"))
+    t = asyncio.run(a.resume_turn(TurnContext(prompt="x", workspace=tmp_path, native_session_id=None, web_search=True)))
+    assert 'web_search="live"' in t.args and t.args.index('web_search="live"') < t.args.index("-")
+    t = asyncio.run(a.resume_turn(TurnContext(prompt="x", workspace=tmp_path, native_session_id="s1", web_search=True)))
+    assert 'web_search="live"' in t.args
+    t = asyncio.run(a.resume_turn(TurnContext(prompt="x", workspace=tmp_path, native_session_id=None)))
+    assert not any("web_search" in x for x in t.args)

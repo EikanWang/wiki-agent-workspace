@@ -133,9 +133,18 @@ export function PeoplePage({ person, onPerson, sessions }: { person: string | nu
               onFetch={() => void fetchNow(open.id)} onEdit={() => setEditing(open)} onSelect={(id) => setDiscKey(`person-item:${id}`)}
               onExplain={(id) => askAbout(`person-item:${id}`)} onSummary={(days) => askAbout(`person-summary:${open.id}`, days)}
               summaryOpen={discKey === `person-summary:${open.id}`} onRemoved={() => onPerson(null)} />
-          : <div className="insights-report muted" data-testid="radar-people-empty">Add a person: their GitHub login, and for X / Twitter, Facebook, LinkedIn and other sites a feed (RSS / Atom, e.g. from an RSSHub or nitter bridge) or a public page to watch for new posts.</div>}
+          : <div className="insights-report muted" data-testid="radar-people-empty">Add a person: their GitHub login, and for X / Twitter, Facebook, LinkedIn and other sites a feed (RSS / Atom, e.g. from an RSSHub or nitter bridge) or a public page to watch for new posts. Without one, LinkedIn's public posts, X's public timeline and a site's new links are read from the profile's page.</div>}
       </div>} />
   );
+}
+
+/** how a profile without a feed or a page is read from its public page (the server's `crawl_mode`); null: a link only */
+function crawlMode(p: Profile): string | null {
+  if (p.kind === "github" || p.feed || p.page) return null;
+  if (p.kind === "linkedin" && (p.handle || /linkedin\.com\/in\/[^/?#]+/i.test(p.url ?? ""))) return "its public LinkedIn posts and articles";
+  if (p.kind === "x" && p.handle) return "X's public timeline (X often refuses it)";
+  if (p.kind === "blog" && p.url) return "new links on the site";
+  return null;
 }
 
 function stateLine(s?: ProfileState) {
@@ -183,7 +192,7 @@ function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExp
         <span className="spacer" />
         <span className="row nowrap radar-person-summary">
           <button className={`btn small ${summaryOpen ? "active" : ""}`} disabled={!its?.length}
-            title="The agent summarizes what they did and posted across their profiles (a private discussion in the panel on the right)"
+            title="The agent summarizes what they did and posted across their profiles, and searches the web for their recent X and Facebook posts (marked &quot;found by search&quot;). A private discussion in the panel on the right."
             onClick={() => onSummary(days)} data-testid="radar-person-summary">✨ Summary</button>
           <select value={days} onChange={(e) => setDays(Number(e.target.value))} title="The days summarized" data-testid="radar-person-summary-days">
             {[7, 30, 90].map((d) => <option key={d} value={d}>last {d} days</option>)}
@@ -201,7 +210,9 @@ function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExp
               <td className="nowrap">{KIND_ICON[x.kind]} {KIND_LABEL[x.kind]}</td>
               <td className="small mono">{x.url ? <a href={x.url} target="_blank" rel="noreferrer">{x.handle ? `@${x.handle}` : x.url}</a> : x.handle ? `@${x.handle}` : ""}
                 {x.feed && <div className="muted">feed: {x.feed}</div>}{x.page && <div className="muted">page: {x.page} (links under {x.pattern})</div>}</td>
-              <td className="small" data-testid="radar-person-profile-state">{x.kind !== "github" && !x.feed && !x.page ? <span className="muted">a link only (no feed or page to fetch)</span> : stateLine(x.state)}</td>
+              <td className="small" data-testid="radar-person-profile-state">{x.kind !== "github" && !x.feed && !x.page && !crawlMode(x)
+                ? <span className="muted">a link only (its site shows nothing without logging in: give a feed or a page)</span>
+                : <>{crawlMode(x) && <span className="muted" data-testid="radar-person-profile-crawl">read from its page: {crawlMode(x)} · </span>}{stateLine(x.state)}</>}</td>
             </tr>
           ))}
         </tbody>
@@ -334,7 +345,7 @@ function PersonEditor({ person, onDone }: { person: Person | null; onDone: (p: P
                 data-testid="radar-profile-discover">{finding ? "Finding…" : "🔍 Find profiles"}</button>}
               <button type="button" className="icon-btn small" onClick={() => setProfiles((ps) => ps.filter((_, k) => k !== i))} title="Remove this profile" data-testid="radar-profile-remove">🗑</button>
             </div>
-            {p.found && <div className="muted small" data-testid="radar-profile-found">found in: {p.found.join(", ")}{p.kind !== "github" && !p.feed && !p.page ? " · a link only until you give a feed or a page" : ""}</div>}
+            {p.found && <div className="muted small" data-testid="radar-profile-found">found in: {p.found.join(", ")}{p.kind !== "github" && !p.feed && !p.page ? (crawlMode(p) ? ` · read from its page: ${crawlMode(p)}` : " · a link only until you give a feed or a page") : ""}</div>}
             {p.kind !== "github" && (<>
               <div className="row nowrap">
                 <input className="mono" value={p.feed ?? ""} onChange={(e) => set(i, { feed: e.target.value })} placeholder="feed URL (RSS / Atom)" data-testid="radar-profile-feed" />

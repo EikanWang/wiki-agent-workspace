@@ -292,7 +292,8 @@ class JobManager:
                                attachments=attachments,
                                remote=remote, skill_roots=[] if remote else skill_roots,
                                path=[Path(p) for p in context.get("_path") or []] if not remote else [],
-                               network=bool(context.get("_network")), writable=[Path(p) for p in context.get("_writable") or []])
+                               network=bool(context.get("_network")), writable=[Path(p) for p in context.get("_writable") or []],
+                               web_search=bool(context.get("_web_search")))
             handle = await adapter.resume_turn(turn)
             if turn.path and isinstance(handle, SubprocessTurn):
                 handle.prepend_path(turn.path)

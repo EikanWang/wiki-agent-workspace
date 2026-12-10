@@ -1,6 +1,7 @@
 """AI Radar · People: the people the owner follows — their public GitHub activity (through the app's `gh`) and what they
 post elsewhere (X / Twitter, Facebook, LinkedIn, Bluesky, Mastodon, YouTube, a blog …) through feed URLs the owner gives
-(e.g. an RSSHub or nitter bridge) or a public page watched for new links. No logged-in scraping, no paid APIs.
+(e.g. an RSSHub or nitter bridge) or a public page watched for new links; without either, what the profile's public page
+shows (LinkedIn's posts, X's public timeline, a site's new links: `crawl_mode`). No logged-in scraping, no paid APIs.
 
 Private to the owner (the server's gh account signed in with GitHub, as PR Review): only the `/radar/people…` routes
 show it, and they refuse everyone else. Nothing of it is in the general radar's items, counts or chats, nor in the
@@ -369,12 +370,105 @@ async def _feed(ctx: Any, p: dict[str, Any], prof: dict[str, Any], since: dt.dat
 
 
 async def _page(ctx: Any, p: dict[str, Any], prof: dict[str, Any]) -> list[dict[str, Any]]:
-    links = src_.page_links(await src_.http_get(ctx, prof["page"]), prof["page"], prof.get("pattern") or "/")
+    page = prof.get("page") or prof["url"]
+    links = src_.page_links(await src_.http_get(ctx, page), page, prof.get("pattern") or "/")
+    if not prof.get("page"):  # their site crawled: its own new links, not the sites it links
+        host = (urlsplit(page).hostname or "").lower().removeprefix("www.")
+        links = [x for x in links if (urlsplit(x[0]).hostname or "").lower().removeprefix("www.") == host]
     return [_item(p, prof, f"page:{url}", "post", title, url, summary) for url, title, summary in links]
 
 
+LD_JSON = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S | re.I)
+NEXT_DATA = re.compile(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S | re.I)
+
+
+def crawl_mode(prof: dict[str, Any]) -> str | None:
+    """How a profile without a feed or a page is read from its public page: "linkedin" (the posts and articles its
+    public profile shows), "x" (the public timeline X's embeds use) or "site" (the site's new links); None: it stays a
+    link (Facebook and the others show nothing without logging in)."""
+    if prof["kind"] == "github" or prof.get("feed") or prof.get("page"):
+        return None
+    if prof["kind"] == "linkedin" and _linkedin_handle(prof):
+        return "linkedin"
+    if prof["kind"] == "x" and prof.get("handle"):
+        return "x"
+    if prof["kind"] == "blog" and prof.get("url"):
+        return "site"
+    return None
+
+
+def _linkedin_handle(prof: dict[str, Any]) -> str | None:
+    m = re.match(r"^https?://(?:[\w-]+\.)?linkedin\.com/in/([^/?#]+)", prof.get("url") or "", re.I)
+    return (m.group(1) if m else None) or prof.get("handle")
+
+
+def linkedin_posts(text: str, handle: str) -> list[dict[str, Any]]:
+    """The posts and articles of a LinkedIn public profile, from its schema.org data (only those it says are theirs:
+    the page also shows others' posts)."""
+    out = []
+    for block in LD_JSON.findall(text):
+        try:
+            d = json.loads(block)
+        except ValueError:
+            continue
+        for x in (d.get("@graph") if isinstance(d, dict) and isinstance(d.get("@graph"), list) else [d]):
+            if not isinstance(x, dict) or x.get("@type") not in ("Article", "DiscussionForumPosting", "SocialMediaPosting"):
+                continue
+            author = (x.get("author") or {}).get("url") if isinstance(x.get("author"), dict) else ""
+            if not re.search(rf"/in/{re.escape(handle)}/?$", str(author or ""), re.I):
+                continue
+            url = str(x.get("url") or x.get("mainEntityOfPage") or "").split("?")[0]
+            body = str(x.get("text") or "")
+            title = str(x.get("headline") or "").strip() or body.strip().split("\n")[0]
+            if url and title:
+                out.append({"url": url, "title": title, "summary": body if body.strip() != title else "",
+                            "published": src_._iso(x.get("datePublished")), "what": "article" if x["@type"] == "Article" else "post"})
+    return out
+
+
+def x_posts(text: str, handle: str) -> list[dict[str, Any]]:
+    """The posts of an X account's public timeline (the page X's embedded timelines load), without its reposts."""
+    m = NEXT_DATA.search(text)
+    try:
+        d = json.loads(m.group(1)) if m else {}
+    except ValueError:
+        d = {}
+    entries = (((d.get("props") or {}).get("pageProps") or {}).get("timeline") or {}).get("entries") or []
+    out = []
+    for e in entries:
+        t = ((e or {}).get("content") or {}).get("tweet") or {}
+        who = ((t.get("user") or {}).get("screen_name") or "")
+        if not t.get("id_str") or who.lower() != handle.lower() or "retweeted_status" in t:
+            continue
+        body = str(t.get("full_text") or t.get("text") or "")
+        try:
+            when = dt.datetime.strptime(t.get("created_at") or "", "%a %b %d %H:%M:%S %z %Y").isoformat()
+        except ValueError:
+            when = None
+        out.append({"url": f"https://x.com/{who}/status/{t['id_str']}", "title": body.split("\n")[0] or f"Post {t['id_str']}", "summary": body,
+                    "published": when, "what": "post"})
+    return out
+
+
+async def _crawl(ctx: Any, p: dict[str, Any], prof: dict[str, Any], mode: str, since: dt.datetime) -> list[dict[str, Any]]:
+    if mode == "linkedin":
+        h = _linkedin_handle(prof) or ""
+        got = linkedin_posts(await src_.http_get(ctx, f"https://www.linkedin.com/in/{h}"), h)
+    else:
+        h = prof["handle"]
+        try:
+            got = x_posts(await src_.http_get(ctx, f"https://syndication.twitter.com/srv/timeline-profile/screen-name/{h}"), h)
+        except RuntimeError as exc:
+            if "HTTP 429" in str(exc):
+                raise RuntimeError("X refused its public timeline for now (HTTP 429, too many requests): tried again at the next fetch") from exc
+            raise
+    return [_item(p, prof, f"crawl:{x['url']}", x["what"], x["title"], x["url"], x["summary"], x["published"])
+            for x in got if src_._recent(x["published"], since)]
+
+
 async def fetch_person(ctx: Any, p: dict[str, Any], sem: asyncio.Semaphore | None = None) -> dict[str, int]:
-    """Every profile of a person (a page's first fetch: what is there is the baseline, not new)."""
+    """Every profile of a person (a page's first fetch: what is there is the baseline, not new); a profile without a
+    feed or a page is read from its public page where it can be (`crawl_mode`)."""
     sem = sem or asyncio.Semaphore(4)
     day = store.today(ctx)
     now = dt.datetime.now(dt.timezone.utc)
@@ -385,8 +479,12 @@ async def fetch_person(ctx: Any, p: dict[str, Any], sem: asyncio.Semaphore | Non
     async def one(prof: dict[str, Any]) -> None:
         key = f"{p['id']}/{prof['id']}"
         first_page = not (state.get(key) or {}).get("page_ok_at")
+        mode = crawl_mode(prof)
         jobs = ([_github(ctx, p, prof, since)] if prof["kind"] == "github" else []) + ([_feed(ctx, p, prof, since)] if prof.get("feed") else [])
-        if prof.get("page"):
+        if mode in ("linkedin", "x"):
+            jobs.append(_crawl(ctx, p, prof, mode, since))
+        is_page_job = bool(prof.get("page")) or mode == "site"
+        if is_page_job:
             jobs.append(_page(ctx, p, prof))
         if not jobs:
             return
@@ -397,7 +495,7 @@ async def fetch_person(ctx: Any, p: dict[str, Any], sem: asyncio.Semaphore | Non
         async with sem:
             res = await asyncio.gather(*jobs, return_exceptions=True)
         for i, r in enumerate(res):
-            is_page = bool(prof.get("page")) and i == len(jobs) - 1
+            is_page = is_page_job and i == len(jobs) - 1
             if isinstance(r, BaseException):
                 errors.append(getattr(r, "message", None) or f"{r.__class__.__name__}: {r}")
                 continue
@@ -693,7 +791,7 @@ async def discover(ctx: Any, start: str) -> dict[str, Any]:
             add(classify(u["websiteUrl"]), "GitHub profile (website)")
         await read_sites()
     for p in found:
-        p["monitor"] = "feed" if p.get("feed") else "link"
+        p["monitor"] = "feed" if p.get("feed") else ("crawl" if crawl_mode(p) else "link")
     gh = [{"kind": "github", "handle": login, "url": f"https://github.com/{login}", "feed": None, "found": [gh_where], "monitor": "github"}] if u else []
     u = u or {}
     return {"login": login if gh else "", "name": u.get("name") or (login if gh else ""), "bio": u.get("bio") or "",
@@ -704,6 +802,21 @@ async def discover(ctx: Any, start: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------- a summary of a person's activity (the agent)
 
 SUMMARY_PREFIX = "person-summary:"  # the radar discussion key of a summary of a person: person-summary:<person id>
+CRAWLED = {"linkedin": "the posts and articles LinkedIn shows publicly", "x": "X's public timeline, often refused",
+           "site": "new links on the site"}
+SEARCHED = ("x", "facebook")  # the networks a summary also searches the web for (none can be read without logging in)
+FOUND_BY_SEARCH = "found by search"
+
+
+def search_targets(p: dict[str, Any]) -> list[str]:
+    """The person's X and Facebook accounts a summary searches the web for: "X @ezyang (https://x.com/ezyang)"."""
+    out = []
+    for x in p["profiles"]:
+        if x["kind"] in SEARCHED and (x.get("handle") or x.get("url")):
+            h = x.get("handle")
+            url = x.get("url") or (f"https://x.com/{h}" if x["kind"] == "x" else f"https://www.facebook.com/{h}")
+            out.append(f"{NETWORK[x['kind']]} " + (f"@{h} " if h else "") + f"({url})")
+    return list(dict.fromkeys(out))
 
 
 def summary_material(ctx: Any, pid: str, days: int) -> tuple[str, str, str]:
@@ -715,7 +828,9 @@ def summary_material(ctx: Any, pid: str, days: int) -> tuple[str, str, str]:
     its = [x for x in items(ctx, pid) if src_._recent(_when(x) or None, since)][:400]
     lines = [f"Person: {p['name']}"] + ([f"Note of the user: {p['note']}"] if p.get("note") else []) + ["Profiles:"]
     for x in p["profiles"]:
-        watched = "monitored" if x["kind"] == "github" or x.get("feed") or x.get("page") else "NOT monitored (a link only: no feed or page)"
+        watched = ("monitored" if x["kind"] == "github" or x.get("feed") or x.get("page")
+                   else f"monitored by reading its public page ({CRAWLED[m]})" if (m := crawl_mode(x))
+                   else "NOT monitored (a link only: its site shows nothing without logging in)")
         lines.append(f"- {NETWORK[x['kind']]}: {x.get('handle') or ''} {x.get('url') or ''} — {watched}".replace("  ", " "))
     lines.append(f"Their items of the last {days} days ({len(its)}, newest first; where, date, what, title, link, summary):")
     for x in its:
@@ -726,6 +841,16 @@ def summary_material(ctx: Any, pid: str, days: int) -> tuple[str, str, str]:
          "not by site), the notable work and posts with their links, and what of it may matter to me. Then say which profiles are "
          "not monitored or had nothing, so I know what the picture leaves out. Work from the items given; open a link only when an "
          "item's title is not enough.")
+    targets = search_targets(p)
+    if targets:
+        q += (f"\n\nAlso search the web for their recent posts (the last {days} days, since {since.date().isoformat()}) on these "
+              f"accounts, which the app cannot read without logging in: {'; '.join(targets)}. Use your web search tool (for example "
+              "\"from:<handle>\" or \"site:x.com/<handle>\" queries, and news or blogs that quote their posts), and never log in to a site. "
+              "Keep only posts by these accounts themselves, not by people with the same name, and leave out what is already in the items. "
+              f"Mark everything that comes from this search as **{FOUND_BY_SEARCH}** — next to each such post, with its link and its date "
+              "as the search showed it (or \"date unknown\") — and list them apart from the monitored items, under a heading \"Found by "
+              "search (X, Facebook)\". Search results can be old, incomplete or wrong: say how sure you are of each. If you have no web "
+              "search tool, or the search finds nothing, say so in one line.")
     return f"AI Radar · {p['name']}: summary", "Material: the activity of a person the user follows privately in AI Radar:\n" + "\n".join(lines), q
 
 
