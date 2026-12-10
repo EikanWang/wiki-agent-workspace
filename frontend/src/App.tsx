@@ -1294,7 +1294,10 @@ export default function App() {
           {sidebarView === "machines" && (
             <div className="sidebar-content">
               <MachinesPanel machines={machinesState.machines} active={view === "machines" ? currentMachine?.name ?? null : null}
-                onOpen={(n) => { setMachineName(n); setView("machines"); }} onAdd={() => setAddMachine(true)} />
+                onOpen={(n) => { setMachineName(n); setView("machines"); }} onAdd={() => setAddMachine(true)}
+                onChat={(n) => { setMachineName(n); setView("machines"); machineChatPane.setFolded(false); }}
+                onTerminal={(t) => { void refreshTerminals(); setActiveTerminal(t.id); updatePrefs({ sidebarView: "terminal", listOpen: true }); setView("terminal"); }}
+                onRenamed={machinesState.reload} />
             </div>
           )}
           {sidebarView === "terminal" && (

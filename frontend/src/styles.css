@@ -1364,6 +1364,7 @@ body.resizing-h iframe { pointer-events: none; }
 .terminals-item .icon-btn { visibility: hidden; }
 .terminals-item:hover .icon-btn, .terminals-item.selected .icon-btn { visibility: visible; }
 .terminals-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.machines-rename { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; border: 1px solid var(--accent); border-radius: 4px; background: var(--bg); color: var(--fg); }
 .terminals-label, .terminals-cwd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .terminals-item:not(.live) { opacity: 0.65; }
 .term-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
@@ -1448,8 +1449,9 @@ body.resizing-h iframe { pointer-events: none; }
 .priority-rule.off { opacity: 0.6; }
 .priority-id { width: 46px; }
 .priority-descs { display: flex; flex-direction: column; gap: 3px; padding-left: 30px; }
-.priority-cond { padding-left: 10px; }
-.priority-cond input { flex: 1; }
+.priority-cond { padding-left: 10px; flex-wrap: wrap; gap: 4px; }
+.priority-cond select { max-width: 100%; }
+.priority-settings .priority-cond input:not([type=checkbox]):not([type=radio]):not([type=color]) { flex: 1 1 180px; min-width: 140px; }
 .priority-cat-level { width: 70px; }
 .priority-models { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .pr-agent-view { margin: 4px 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; }

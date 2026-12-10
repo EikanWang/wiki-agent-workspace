@@ -422,11 +422,16 @@ def _mentions(text: str | None, owner: str) -> bool:
 
 
 # Bump when mention_by changes: answers kept from older rules are worked out again.
-MENTION_RULES = 3
+MENTION_RULES = 4
 
 
 def mention_by(node: dict[str, Any], owner: str) -> dict[str, Any]:
-    """{"by": "person", "who": login} when a person wrote the mention, else {"by": "bot"}; with a person also
+    """{"by": "person", "who": login} when a person wrote the mention, else {"by": "bot"}."""
+    return _mention_scan(node, owner)[0]
+
+
+def _mention_scan(node: dict[str, Any], owner: str) -> tuple[dict[str, Any], list[str]]:
+    """(mention_by's answer, every person who mentioned you directly, in order). With a person the answer has also
     `last_at` / `last_who`: the latest time someone other than you mentioned you directly (a hidden PR comes back after it).
 
     A person's version of the description counts only when it brings in a line with the mention that was not in the
@@ -434,12 +439,15 @@ def mention_by(node: dict[str, Any], owner: str) -> dict[str, Any]:
     dropping pytorch-bot's cc line and bringing it back later, edited by the author."""
     me = owner.lower()
     first: list[str | None] = []
+    people: list[str] = []
     last: tuple[str, str | None] | None = None
 
     def person(who: str | None, at: str | None) -> None:
         nonlocal last
         if not first:
             first.append(who)
+        if who and who.lower() != me and who.lower() not in (x.lower() for x in people):
+            people.append(who)
         if at and (who or "").lower() != me and (last is None or at > last[0]):
             last = (at, who)
 
@@ -464,11 +472,11 @@ def mention_by(node: dict[str, Any], owner: str) -> dict[str, Any]:
         if t and _mentions(t.get("body"), owner) and not is_bot(t.get("author")):
             person((t.get("author") or {}).get("login"), t.get("createdAt"))
     if not first:
-        return {"by": "bot"}
+        return {"by": "bot"}, people
     out: dict[str, Any] = {"by": "person", "who": first[0]}
     if last:
         out.update(last_at=last[0], last_who=last[1])
-    return out
+    return out, people
 
 
 def mention_key(owner: str) -> str:
@@ -477,15 +485,16 @@ def mention_key(owner: str) -> str:
 
 def classify_mentions(graphql: Callable[[str, dict], dict], owner: str, items: list[dict[str, Any]],
                       known: dict[str, dict[str, Any]], also: set[str] | None = None) -> dict[str, dict[str, Any]]:
-    """Who mentioned the owner in the PRs that only mention them, and in the mentioning PRs of `also` (PRs you hid,
-    review requested or not) (`known`: earlier answers, reused while a PR has not changed). Sets `mention_by` (and
-    `mention_who`) on the PRs that only mention you, `mentioned_at` / `mentioned_at_by` (the latest direct mention by
-    someone else) on all of them; returns the answers to keep. A PR that could not be read counts as mentioned by a
+    """Who mentioned the owner in the PRs that mention them (review requested or not; `also`: kept for the callers,
+    PRs you hid) (`known`: earlier answers, reused while a PR has not changed). Sets `mention_by` (and `mention_who`)
+    on the PRs that only mention you, `mentioned_by` (every person who mentioned you directly, for the priority rules)
+    and `mentioned_at` / `mentioned_at_by` (the latest direct mention by someone else) on all of them; returns the
+    answers to keep. A PR that could not be read counts as mentioned by a
     person (shown)."""
     out: dict[str, dict[str, Any]] = {}
     todo: dict[str, list[dict[str, Any]]] = {}
     for p in items:
-        if not p.get("mentioned") or (p.get("review_requested") and f"{p['repo']}#{p['number']}".lower() not in (also or set())):
+        if not p.get("mentioned"):
             continue
         key = f"{p['repo']}#{p['number']}".lower()
         hit = known.get(key)
@@ -515,7 +524,8 @@ def classify_mentions(graphql: Callable[[str, dict], dict], owner: str, items: l
             for p in part:
                 node = r.get(f"p{p['number']}")
                 if node:
-                    out[f"{p['repo']}#{p['number']}".lower()] = {**mention_by(node, owner), "updated_at": p.get("updated_at"), "rules": MENTION_RULES}
+                    by, people = _mention_scan(node, owner)
+                    out[f"{p['repo']}#{p['number']}".lower()] = {**by, "people": people, "updated_at": p.get("updated_at"), "rules": MENTION_RULES}
             i += len(part)
     for p in items:
         hit = out.get(f"{p['repo']}#{p['number']}".lower())
@@ -523,6 +533,8 @@ def classify_mentions(graphql: Callable[[str, dict], dict], owner: str, items: l
             p["mention_by"] = hit["by"]
             if hit.get("who"):
                 p["mention_who"] = hit["who"]
+        if hit and hit.get("people"):
+            p["mentioned_by"] = hit["people"]
         if hit and hit.get("last_at"):
             p.update(mentioned_at=hit["last_at"], mentioned_at_by=hit.get("last_who"))
     return out

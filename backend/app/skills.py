@@ -39,14 +39,15 @@ def _frontmatter(text: str) -> dict[str, str]:
 
 
 def connected_folders(db: Any) -> list[Path]:
-    """Folders connected to the app besides the open ones: every reference folder (wiki folders' and PR repositories'
-    `context:*`), every repository's connected local checkout (`local_repo:*`) and every PR repository's wiki."""
+    """Folders connected to the app besides the open ones: every repository's connected local checkout (`local_repo:*`)
+    and every PR repository's wiki. Not the reference folders (`context:*`): those belong to a chat, a wiki folder or a
+    repository, and only the turns they apply to get their skills (`kv.reference_dirs`, the job's `_ref_folders`)."""
     from .models import GithubRepoWiki, KvSetting, Workspace
 
     out: list[Path] = []
     try:
         with db.read() as s:
-            for row in s.query(KvSetting).filter(KvSetting.key.like("context:%") | KvSetting.key.like("local_repo:%")).all():
+            for row in s.query(KvSetting).filter(KvSetting.key.like("local_repo:%")).all():
                 try:
                     v = json.loads(row.value)
                 except ValueError:
@@ -186,15 +187,17 @@ def _route() -> None:
 
     @router.get("/agent-skills")
     def agent_skills_route(doc_id: str | None = Query(None, max_length=36), ctx: AppContext = Depends(require_auth)):
-        """The skills an agent turn of this folder gets (and of this document: a PR's connected local checkout)."""
+        """The skills an agent turn of this folder gets (and of this document: a PR's connected local checkout, the
+        reference folders of its chat, repository and wiki folder)."""
         extra: list[str] = []
         if doc_id and ctx.documents is not None:
             from .annotations import ThreadService
 
             doc = ctx.documents.get_document(doc_id)
-            extra = ThreadService(ctx)._skill_ctx(doc).get("_skill_folders", [])
+            svc = ThreadService(ctx)
+            extra = {**svc._skill_ctx(doc), "_ref_folders": svc._refs(doc.path)}
         assert ctx.jobs is not None
-        folders = ctx.jobs.skill_folders(ctx.workspace_root, None, {"_skill_folders": extra})
+        folders = ctx.jobs.skill_folders(ctx.workspace_root, None, extra if doc_id else {})
         return {"skills": discover(folders), "folders": [str(f) for f in folders]}
 
 

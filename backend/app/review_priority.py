@@ -54,7 +54,7 @@ DEFAULT_AGENT: dict[str, Any] = {"enabled": False, "summary": {"provider": None,
 
 # hard-rule fields: kind decides the operators and the value's type
 FIELDS: dict[str, str] = {
-    "requested_by": "list", "requested_by_meta": "bool", "requested_by_core": "bool", "requested_by_maintainer": "bool",
+    "requested_by": "list", "mentioned_by": "list", "requested_by_meta": "bool", "requested_by_core": "bool", "requested_by_maintainer": "bool",
     "author_maintainer": "bool", "author": "list", "repo": "list", "label": "list",
     "title": "text", "size": "number", "age_days": "number", "idle_days": "number", "ci": "list",
     "draft": "bool", "review_decision": "list", "my_activity": "list", "copilot_blocked": "bool",
@@ -206,6 +206,8 @@ def _value(p: dict[str, Any], field: str) -> Any:
         return _days(p.get("updated_at"))
     if field == "label":
         return [lb["name"] for lb in p.get("labels") or []]
+    if field == "mentioned_by":
+        return list(p.get("mentioned_by") or [])
     if field == "draft":
         return bool(p.get("draft"))
     if field in ("requested_by_meta", "requested_by_core", "requested_by_maintainer", "author_maintainer", "copilot_blocked"):
@@ -230,7 +232,7 @@ def _match(p: dict[str, Any], c: dict[str, Any]) -> bool:
         hit = have in states
     elif f == "repo":
         hit = str(have or "").lower() in wanted
-    elif f == "label":
+    elif f in ("label", "mentioned_by"):
         hit = any(x.lower() in wanted for x in have)
     elif f == "my_activity":
         hit = (have or "todo") in wanted
@@ -392,6 +394,7 @@ def decision_prompt(pr: dict[str, Any], item: dict[str, Any], prefs: dict[str, A
     order = [lv["id"] for lv in prefs["priority_levels"]]
     meta = [f"Repository: {pr['repo']}", f"Pull request: #{pr['number']} {pr['title']}", f"Author: {person(pr.get('author'), item.get('author_roles'), None)}",
             f"Review requested by: {person(item.get('requested_by'), item.get('requested_by_roles'), item.get('requested_by_company'))}", f"Draft: {'yes' if pr.get('draft') else 'no'}",
+            *([f"@mentioned you: {', '.join(item['mentioned_by'])}"] if item.get("mentioned_by") else []),
             f"Labels: {', '.join(lb['name'] for lb in pr.get('labels') or []) or 'none'}",
             f"Size: +{pr.get('additions', 0)} −{pr.get('deletions', 0)} in {pr.get('changed_files', len(files))} files",
             f"CI: {pr.get('ci') or 'none'}", f"Review decision: {pr.get('review_decision') or 'none'}",

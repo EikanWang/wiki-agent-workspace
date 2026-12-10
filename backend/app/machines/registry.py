@@ -242,12 +242,32 @@ class MachineRegistry:
         through = [h.name for h in self.dev.all_hosts() if name in h.via]
         return {"workspaces": ws, "machines": through}
 
+    LABELS_KEY = "machine_labels"
+
+    def labels(self) -> dict[str, str]:
+        """{machine name: the name you gave it in the list}"""
+        from ..kv import kv_get
+
+        return dict(kv_get(self.ctx, self.LABELS_KEY, {}) or {})
+
+    def set_label(self, name: str, label: str | None) -> None:
+        from ..kv import kv_put
+
+        labels = self.labels()
+        label = " ".join((label or "").split())[:80]
+        if label and label != name:
+            labels[name] = label
+        elif labels.pop(name, None) is None:
+            return
+        kv_put(self.ctx, self.LABELS_KEY, labels)
+        self._changed(name)
+
     def to_dict(self, r: Machine) -> dict[str, Any]:
         h = self.dev.host(r.name)
         shadowed = r.source == "ui" and any(c.name == r.name for c in self.dev.hosts)
         used = self.users(r.name)
         return {
-            "name": r.name, "kind": r.kind, "source": r.source, "editable": r.source == "ui" and not shadowed, "shadowed": shadowed,
+            "name": r.name, "label": self.labels().get(r.name), "kind": r.kind, "source": r.source, "editable": r.source == "ui" and not shadowed, "shadowed": shadowed,
             "ssh": r.ssh, "port": r.port, "user": r.user, "identity_file": r.identity_file, "via": _loads(r.via_json, []),
             "options": _loads(r.options_json, {}), "ssh_args": list(h.ssh_args) if h else [],
             "work_dir": r.work_dir, "code_server": r.code_server, "opencode": r.opencode, "codex": r.codex,

@@ -60,6 +60,8 @@ def test_hard_rules_or_agent_the_most_urgent_wins_hand_beats_both():
     (("ci", "in", ["failing"]), {"ci": "FAILURE"}, True), (("ci", "in", ["none"]), {"ci": None}, True), (("ci", "in", ["running"]), {}, False),
     (("draft", "is", True), {"draft": True}, True), (("review_decision", "in", ["CHANGES_REQUESTED"]), {}, False),
     (("my_activity", "in", ["news", "todo"]), {}, True),
+    (("mentioned_by", "in", ["Carol", "dave"]), {"mentioned_by": ["alice", "carol"]}, True), (("mentioned_by", "in", ["carol"]), {}, False),
+    (("mentioned_by", "not_in", ["carol"]), {"mentioned_by": ["carol"]}, False),
 ])
 def test_every_rule_field(cond, kw, hit):
     c = rp.clean_rules([rule("P0", cond)], ["P0", "P1", "P2", "P3"])[0]["conditions"][0]

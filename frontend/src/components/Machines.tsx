@@ -4,7 +4,7 @@ import { writeClipboard } from "../clipboard";
 import { MachineBench } from "./DevBench";
 import { confirmAction } from "./Confirm";
 import FolderPicker from "./FolderPicker";
-import { PlusIcon } from "./Icons";
+import { ChatIcon, PlusIcon, TerminalIcon } from "./Icons";
 import { StickyMods, TerminalView } from "./TerminalPanel";
 
 /**
@@ -47,21 +47,64 @@ function statusClass(s: string): string {
   return s === "online" ? "ok" : s === "unknown" || s === "skipped" ? "" : "bad";
 }
 
-export function MachinesPanel({ machines, active, onOpen, onAdd }: {
+/**
+ * The machine list; on hover each machine has 💬 (its agent chat, next to its page), a terminal on it and ✎ (the name
+ * shown for it: F2 too; its real name, which workspaces refer to, stays).
+ */
+export function MachinesPanel({ machines, active, onOpen, onAdd, onChat, onTerminal, onRenamed }: {
   machines: MachineInfo[];
   active: string | null;
   onOpen: (name: string) => void;
   onAdd: () => void;
+  onChat: (name: string) => void;
+  onTerminal: (t: TerminalInfo) => void;
+  onRenamed: () => Promise<void> | void;
 }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const group = (kind: "machine" | "bastion") => machines.filter((m) => m.kind === kind);
+  const act = async (name: string, fn: () => Promise<void>) => {
+    setBusy(name);
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr(`${name}: ${(e as ApiError).message}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const startRename = (m: MachineInfo) => { setErr(null); setDraft(m.label ?? m.name); setEditing(m.name); };
+  const rename = (m: MachineInfo) => {
+    setEditing(null);
+    if (draft.trim() === (m.label ?? m.name)) return;
+    void act(m.name, async () => { await put(`/machines/${m.name}/label`, { label: draft.trim() || null }); await onRenamed(); });
+  };
+  const stop = (fn: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); fn(); };
   const item = (m: MachineInfo) => (
-    <div key={m.name} className={`list-item terminals-item ${m.name === active ? "selected" : ""}`} onClick={() => onOpen(m.name)} role="button"
+    <div key={m.name} className={`list-item terminals-item ${m.name === active ? "selected" : ""}`} onClick={() => { if (editing !== m.name) onOpen(m.name); }} role="button"
+      tabIndex={0} onKeyDown={(e) => { if (e.key === "F2" && editing !== m.name) { e.preventDefault(); startRename(m); } }}
       title={m.ssh_command ?? "this server"} data-testid="machines-item" data-name={m.name} data-status={m.status}>
       <span className={`machine-dot ${statusClass(m.status)}`} aria-hidden="true" />
       <span className="terminals-text">
-        <span className="terminals-label">{m.label ?? m.name}{m.source === "config" ? <span className="muted small"> · config</span> : null}</span>
+        {editing === m.name ? (
+          <input className="machines-rename" value={draft} autoFocus maxLength={80} placeholder={m.name} aria-label={`Name shown for ${m.name}`}
+            onClick={(e) => e.stopPropagation()} onChange={(e) => setDraft(e.target.value)} onBlur={() => rename(m)}
+            onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") rename(m); if (e.key === "Escape") setEditing(null); }} data-testid="machines-rename-input" />
+        ) : (
+          <span className="terminals-label">{m.label ?? m.name}{m.label && m.label !== m.name && m.source !== "server" ? <span className="muted small"> · {m.name}</span> : null}{m.source === "config" ? <span className="muted small"> · config</span> : null}</span>
+        )}
         <span className="muted small mono terminals-cwd">{m.ssh ? `${m.via.length ? m.via.join(" → ") + " → " : ""}${m.ssh}` : "local"} · {STATUS_TEXT[m.status] ?? m.status}</span>
       </span>
+      {m.kind === "machine" && <>
+        <button className="icon-btn small" title="Discuss with the agent on this machine" aria-label={`Chat on ${m.name}`} onClick={stop(() => onChat(m.name))} data-testid="machines-chat"><ChatIcon /></button>
+        <button className="icon-btn small" title="Open a terminal on this machine" aria-label={`Terminal on ${m.name}`} disabled={busy === m.name}
+          onClick={stop(() => void act(m.name, async () => { onTerminal(await post<TerminalInfo>(`/machines/${m.name}/terminals`, {})); }))} data-testid="machines-terminal"><TerminalIcon /></button>
+      </>}
+      <button className="icon-btn small" title="Rename (F2): the name shown for it" aria-label={`Rename ${m.name}`} disabled={busy === m.name}
+        onClick={stop(() => startRename(m))} data-testid="machines-rename">✎</button>
     </div>
   );
   return (
@@ -76,6 +119,7 @@ export function MachinesPanel({ machines, active, onOpen, onAdd }: {
         {group("bastion").length > 0 && <div className="muted small pad-x machines-group">Bastions</div>}
         {group("bastion").map(item)}
       </div>
+      {err && <div className="error-text small pad-x" role="alert" data-testid="machines-error">{err}</div>}
     </div>
   );
 }

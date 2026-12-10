@@ -387,12 +387,12 @@ class JobManager:
     def skill_folders(self, root: Path | None, cwd: Path | None, context: dict[str, Any]) -> list[Path]:
         """Folders whose skills a turn should have: its working folder and session folder, the projects the request
         names (`_skill_folders`: the file / folder a chat is about, dev worktree / checkout / wiki, a PR's local
-        checkout — each with its project root), every open folder and every connected folder (reference folders,
-        repositories' local checkouts, PR repositories' wikis)."""
+        checkout — each with its project root), the reference folders of this discussion (`_ref_folders`), every open
+        folder and every connected folder (repositories' local checkouts, PR repositories' wikis)."""
         from ..skills import connected_folders
 
         folders: list[Path] = []
-        for p in [*[Path(x) for x in context.get("_skill_folders") or []], cwd, root,
+        for p in [*[Path(x) for x in context.get("_skill_folders") or []], cwd, root, *[Path(x) for x in context.get("_ref_folders") or []],
                   *([rt.root for rt in self.registry.runtimes.values()] if self.registry is not None else []),
                   *connected_folders(self.db)]:
             if p is not None and p not in folders:

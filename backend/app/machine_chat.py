@@ -186,7 +186,7 @@ def facts(caps: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
-async def turn_context(ctx: Any, about: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+async def turn_context(ctx: Any, about: dict[str, Any], refs: list[str] | None = None) -> tuple[str | None, dict[str, Any]]:
     """(the reference wiki folder as the agent sees it, job context additions) for a turn of a machine chat; the
     context's `drive` is what build_prompt needs."""
     from .development.targets import TargetError, target_for
@@ -208,7 +208,7 @@ async def turn_context(ctx: Any, about: dict[str, Any]) -> tuple[str | None, dic
         t = target_for(dev, name)
         if mode == "machine":
             cwd = about["cwd"] if str(about["cwd"]).startswith("/") else await t.expand(str(about["cwd"]))
-            wiki, extra = await local_context(ctx, {k: v for k, v in about.items() if k not in ("drive", "mode")} | {"machine": name, "cwd": cwd})
+            wiki, extra = await local_context(ctx, {k: v for k, v in about.items() if k not in ("drive", "mode")} | {"machine": name, "cwd": cwd}, refs)
             return wiki, {**extra, "drive": {**drive, "cwd": cwd}}
         folder = agent_dir(ctx, name)
         helpers = write_helpers(folder, t)

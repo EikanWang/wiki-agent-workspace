@@ -30,7 +30,7 @@ async def reviews(ctx: AppContext) -> dict[str, Any]:
     data = await asyncio.to_thread(hub.review_queue_data, ctx, hit[1], prefs)
     fields = ("repo", "number", "title", "url", "author", "state", "ci", "draft", "labels", "review_decision",
               "review_requested", "mentioned", "updated_at", "requested", "requested_by", "my_review", "my_activity",
-              "since_mine", "approved_no_news", "mention_by", "mention_who", "level", "level_rank", "level_source", "level_reasons", "priority",
+              "since_mine", "approved_no_news", "mention_by", "mention_who", "mentioned_by", "level", "level_rank", "level_source", "level_reasons", "priority",
               "author_roles", "owned_count", "deferred", "hidden_pr", "hidden_ended")
     rows = [{"queue_group": group, **{key: row.get(key) for key in fields}}
             for group in ("items", "watched", "deferred", "bot_cc", "hidden_prs") for row in data.get(group, [])]

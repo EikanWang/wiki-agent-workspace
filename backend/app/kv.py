@@ -80,11 +80,17 @@ def chat_scopes(ctx: AppContext, doc_path: str, workspace_id: str) -> list[str]:
     return [f"chat:{workspace_id}:{norm}"] + ([f"insights:{repo.lower()}"] if repo else [])
 
 
-def extra_context(ctx: AppContext, doc_path: str, workspace_id: str) -> str | None:
+def reference_dirs(ctx: AppContext, doc_path: str, workspace_id: str) -> list[str]:
+    """The reference folders that apply to a document's discussions: the chat's own, its repository's (a Repo
+    Insights chat), its PR repository's and its wiki folder's — those, and only those, give a turn their skills."""
     dirs: list[str] = []
     for sc in chat_scopes(ctx, doc_path, workspace_id) + scopes_for(doc_path, workspace_id):
         dirs += [d for d in context_dirs(ctx, sc) if d not in dirs]
-    parts = [context_prompt(dirs)]
+    return dirs
+
+
+def extra_context(ctx: AppContext, doc_path: str, workspace_id: str) -> str | None:
+    parts = [context_prompt(reference_dirs(ctx, doc_path, workspace_id))]
     from .documents import PR_PREFIX, is_pr_path
 
     if is_pr_path(doc_path):  # a PR tab: its repository's connected local checkout comes first

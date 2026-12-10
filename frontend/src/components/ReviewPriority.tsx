@@ -20,12 +20,13 @@ export const CATEGORY_HINT: Record<string, string> = {
 
 type Kind = "list" | "text" | "number" | "bool";
 export const FIELDS: { key: string; label: string; kind: Kind; hint?: string }[] = [
-  { key: "requested_by", label: "review asked by", kind: "list", hint: "GitHub logins" },
+  { key: "requested_by", label: "review asked by", kind: "list", hint: "GitHub logins, comma-separated" },
+  { key: "mentioned_by", label: "@mentioned you", kind: "list", hint: "GitHub logins, comma-separated" },
   { key: "requested_by_core", label: "asked by a core maintainer of the repository", kind: "bool" },
   { key: "requested_by_maintainer", label: "asked by a maintainer or code owner of the repository", kind: "bool" },
   { key: "requested_by_meta", label: "asked by someone at Meta (GitHub profile's company)", kind: "bool" },
   { key: "author_maintainer", label: "author is a maintainer or code owner", kind: "bool" },
-  { key: "author", label: "author", kind: "list", hint: "GitHub logins" },
+  { key: "author", label: "author", kind: "list", hint: "GitHub logins, comma-separated" },
   { key: "repo", label: "repository", kind: "list", hint: "owner/name" },
   { key: "label", label: "label", kind: "list", hint: "label names" },
   { key: "title", label: "title", kind: "text" },
@@ -43,6 +44,18 @@ const OPS: Record<Kind, [string, string][]> = {
   number: [[">=", "≥"], ["<=", "≤"]], bool: [["is", "is"]],
 };
 const kindOf = (f: string): Kind => FIELDS.find((x) => x.key === f)?.kind ?? "list";
+const splitList = (t: string) => t.split(",").map((x) => x.trim().replace(/^@/, "")).filter(Boolean);
+
+/** A list value typed as text ("alice, bob"): what you type stays as typed (commas, spaces) while the list follows it. */
+function ListInput({ value, onChange, placeholder }: { value: string[]; onChange: (v: string[]) => void; placeholder: string }) {
+  const [text, setText] = useState(value.join(", "));
+  useEffect(() => { // changed from outside (Undo, Reset, another field): show it
+    if (splitList(text).join(",") !== value.join(",")) setText(value.join(", "));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value.join(",")]);
+  return <input value={text} placeholder={placeholder} onChange={(e) => { setText(e.target.value); onChange(splitList(e.target.value)); }}
+    aria-label="Value" data-testid="priority-cond-value" title={placeholder} />;
+}
 
 const toChoice = (m: AgentModel): ModelChoiceValue | null => (m.provider || m.model || m.variant ? { provider: m.provider ?? undefined, model: m.model ?? undefined, variant: m.variant ?? undefined } : null);
 const fromChoice = (v: ModelChoiceValue | null): AgentModel => ({ provider: v?.provider ?? null, model: v?.model ?? null, variant: v?.variant ?? null });
@@ -161,7 +174,7 @@ export function PrioritySettings({ prefs, save, status }: {
           {r.conditions.map((c, j) => {
             const k = kindOf(c.field);
             return (
-              <div key={j} className="row nowrap priority-cond">
+              <div key={j} className="row priority-cond">
                 <span className="muted small">{j === 0 ? "if" : "and"}</span>
                 <select value={c.field} onChange={(e) => setCond(i, j, newCond(e.target.value))} aria-label="Field" data-testid="priority-cond-field">
                   {FIELDS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
@@ -171,9 +184,11 @@ export function PrioritySettings({ prefs, save, status }: {
                 </select>
                 {k === "bool" ? (
                   <select value={c.value ? "yes" : "no"} onChange={(e) => setCond(i, j, { value: e.target.value === "yes" })} aria-label="Value"><option value="yes">yes</option><option value="no">no</option></select>
+                ) : k === "list" ? (
+                  <ListInput value={Array.isArray(c.value) ? c.value : []} onChange={(v) => setCond(i, j, { value: v })} placeholder={FIELDS.find((f) => f.key === c.field)?.hint ?? ""} />
                 ) : (
-                  <input value={Array.isArray(c.value) ? c.value.join(", ") : String(c.value)} placeholder={FIELDS.find((f) => f.key === c.field)?.hint ?? ""}
-                    onChange={(e) => setCond(i, j, { value: k === "list" ? e.target.value.split(",").map((x) => x.trim()).filter(Boolean) : k === "number" ? Number(e.target.value) || 0 : e.target.value })}
+                  <input value={String(c.value)} placeholder={FIELDS.find((f) => f.key === c.field)?.hint ?? ""}
+                    onChange={(e) => setCond(i, j, { value: k === "number" ? Number(e.target.value) || 0 : e.target.value })}
                     aria-label="Value" data-testid="priority-cond-value" />
                 )}
                 <button className="icon-btn small" onClick={() => setRule(i, { conditions: r.conditions.filter((_, x) => x !== j) })} disabled={r.conditions.length <= 1} title="Remove this condition">×</button>

@@ -83,6 +83,10 @@ class AssignIn(BaseModel):
     recipes: list[str] = Field(max_length=200)
 
 
+class LabelIn(BaseModel):
+    label: str | None = Field(None, max_length=80)  # empty / None: back to the machine's name
+
+
 class TerminalIn(BaseModel):
     cwd: str | None = Field(None, max_length=4096)  # on the machine; default: the home folder
     label: str | None = Field(None, max_length=80)
@@ -94,7 +98,7 @@ def _fields(body: MachineIn) -> dict[str, Any]:
 
 def _local_entry(ctx: AppContext) -> dict[str, Any]:
     saved = kv_get(ctx, LOCAL_KEY, {}) or {}
-    return {"name": LOCAL, "kind": "machine", "source": "server", "editable": False, "label": "This server", "ssh": None,
+    return {"name": LOCAL, "kind": "machine", "source": "server", "editable": False, "label": reg(ctx).labels().get(LOCAL) or "This server", "ssh": None,
             "status": "online", "capabilities": saved.get("capabilities"), "probed_at": saved.get("probed_at"), "via": [],
             "used_by": {"workspaces": [], "machines": []}}
 
@@ -128,10 +132,22 @@ async def update_machine(name: str, body: MachineIn, ctx: AppContext = Depends(r
     return await reg(ctx).update(name, _fields(body))
 
 
+@router.put("/machines/{name}/label")
+def rename_machine(name: str, body: LabelIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """The name shown for a machine (any of them: this server, the config file's, the app's); its name, which
+    workspaces and bastions refer to, stays."""
+    r = reg(ctx)
+    if name != LOCAL:
+        r.row(name)  # (404 when there is no such machine)
+    r.set_label(name, body.label)
+    return _local_entry(ctx) if name == LOCAL else r.to_dict(r.row(name))
+
+
 @router.delete("/machines/{name}")
 async def delete_machine(name: str, ctx: AppContext = Depends(require_auth_mutating)):
     _not_local(name)
     await reg(ctx).delete(name)
+    reg(ctx).set_label(name, None)
     ctx.extra["recipes"].forget_machine(name)
     return {"ok": True}
 

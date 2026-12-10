@@ -529,7 +529,7 @@ class ThreadService:
             from .local_chat import build_local_prompt, turn_context
 
             side_of = target is not None and target["kind"] == "side"
-            wiki, dev_extra = await turn_context(self.ctx, local)
+            wiki, dev_extra = await turn_context(self.ctx, local, self._refs(doc.path))
             prompt = build_local_prompt(about=local, question=body.question, prior=None, extra=self._extra(doc.path), brief=body.chat_brief,
                                         links=self._links(None), quote=body.quote if side_of else None,
                                         main=self._messages(target["of"]) if side_of and target else None, wiki=wiki,
@@ -571,7 +571,7 @@ class ThreadService:
         fmt = html_answers.effective(asked, structured=body.pr_review or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt)
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
-                   "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra}
+                   "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                         on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -671,7 +671,7 @@ class ThreadService:
         elif local:
             from .local_chat import build_local_prompt, turn_context
 
-            wiki, dev_extra = await turn_context(self.ctx, local)
+            wiki, dev_extra = await turn_context(self.ctx, local, self._refs(doc.path))
             prompt = build_local_prompt(about=local, question=shown, prior=prior, extra=self._extra(doc.path), links=self._links(None),
                                         quote=t.cur_quote if side is not None else None,
                                         main=self._messages(str(side.get("of") or "")) if side is not None else None, wiki=wiki,
@@ -700,7 +700,7 @@ class ThreadService:
                                   root=str(self.docs.root), links=self._links(doc.path))
         context = {"document_id": doc.id, "document_path": doc.path, "sha256": sha, "quote": t.cur_quote,
                    "attachments": image_attachments(self.docs, doc.path) + thread_attachments(self.docs.snapshots_dir, t),
-                   **self._skill_ctx(doc), **dev_extra}
+                   **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         # (not for PR Development, whose turns carry the editor's current file / selection, nor for chats that add
         # fresh data every turn: Control Center and Repo Insights)
@@ -787,7 +787,7 @@ class ThreadService:
         row = DevService(self.ctx).for_document(doc)
         if row is None:
             raise not_found("development workspace not found", "DEV_WORKSPACE_NOT_FOUND")
-        return await dev_turn(self.ctx, row, question=question, kind=kind or "ask", context=context, prior=prior)
+        return await dev_turn(self.ctx, row, question=question, kind=kind or "ask", context=context, prior=prior, refs=self._refs(doc.path))
 
     def _trend(self, doc: Document) -> str | None:
         """The repository of a trend chat (an agent on the Repo Insights data), else None."""
@@ -882,6 +882,12 @@ class ThreadService:
         from .chats import chat_about
 
         return chat_about(self.ctx, self.docs.workspace_id, doc.path)
+
+    def _refs(self, doc_path: str) -> list[str]:
+        """The reference folders of this discussion (its chat's, its repository's, its wiki folder's): their skills."""
+        from .kv import reference_dirs
+
+        return reference_dirs(self.ctx, doc_path, self.docs.workspace_id)
 
     def _skill_ctx(self, doc: Document) -> dict[str, Any]:
         """The project the discussion belongs to, whose skills come first: the folder of the document discussed, the

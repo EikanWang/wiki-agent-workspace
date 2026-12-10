@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from backend.app import github_hub
+from backend.app import review_priority as rp
 from backend.app.errors import ApiError
 from backend.app.models import LoginSession
 from conftest import fake_conversation
@@ -25,6 +26,8 @@ def pr(n, repo="pytorch/pytorch", *, draft=False, ci="SUCCESS", team=None, user=
 
 def fake_github(pages, calls):
     def graphql(query, variables):
+        if "MentionWho" in query:  # who mentioned you (not counted: `calls` are the searches)
+            return {"repository": {}}
         calls.append(variables)
         i = 0 if variables.get("after") is None else int(variables["after"])
         nodes, more = pages[i], i + 1 < len(pages)
@@ -173,6 +176,19 @@ def test_mention_answers_from_older_rules_are_worked_out_again():
     item = dict(p)
     github_hub.classify_mentions(graphql, "EikanWang", [item], out)
     assert len(calls) == 1 and item["mention_by"] == "bot"
+
+
+def test_who_mentioned_you_also_in_review_requests_for_the_priority_rules():
+    # a review asked by someone else, and two people @-mention you (a bot's cc line and your own text do not count)
+    p = {"repo": "pytorch/pytorch", "number": 8, "mentioned": True, "review_requested": True, "updated_at": "t1"}
+    node = _who(body="x", author="alice", comments=[("pytorch-bot", "cc @EikanWang"), ("bob", "@EikanWang ptal"), ("EikanWang", "@EikanWang note"),
+                                                    ("carol", "cc @eikanwang"), ("bob", "@EikanWang again")])
+    item = dict(p)
+    github_hub.classify_mentions(lambda q, v: {"repository": {"p8": node}}, "EikanWang", [item], {})
+    assert item["mentioned_by"] == ["bob", "carol"] and "mention_by" not in item  # (asked for your review: not a "mention only" PR)
+    prefs = rp.normalize({**github_hub.DEFAULT_PREFS, "priority_meta": False,
+                          "priority_rules": [{"id": "m", "enabled": True, "level": "P1", "conditions": [{"field": "mentioned_by", "op": "in", "value": ["Carol"]}]}]})
+    assert rp.hard_level(item, prefs)[0] == "P1"
 
 
 async def test_review_queue_keeps_bot_cc_mentions_apart(running_app):

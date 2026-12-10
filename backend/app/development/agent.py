@@ -251,10 +251,11 @@ def local_skill_folders(ctx: AppContext, row: DevWorkspace) -> list[Path]:
     return folders
 
 
-async def sync_skills(ctx: AppContext, row: DevWorkspace) -> dict[str, str]:
-    """Copy the skill folders of every connected folder of this window to the SSH host (read-only), refreshed when they
-    changed. Returns {local skill folder: its copy on the host}."""
-    return await sync_skills_to(ctx, DevService(ctx).target(row), local_skill_folders(ctx, row))
+async def sync_skills(ctx: AppContext, row: DevWorkspace, refs: list[str] | None = None) -> dict[str, str]:
+    """Copy the skill folders of every connected folder of this window (and the discussion's reference folders `refs`)
+    to the SSH host (read-only), refreshed when they changed. Returns {local skill folder: its copy on the host}."""
+    folders = local_skill_folders(ctx, row)
+    return await sync_skills_to(ctx, DevService(ctx).target(row), folders + [p for p in map(Path, refs or []) if p not in folders])
 
 
 async def sync_skills_to(ctx: AppContext, t: Any, folders: list[Path]) -> dict[str, str]:
@@ -300,8 +301,9 @@ async def sync_skills_to(ctx: AppContext, t: Any, folders: list[Path]) -> dict[s
 
 
 async def dev_turn(ctx: AppContext, row: DevWorkspace, *, question: str, kind: str, context: dict[str, Any] | None,
-                   prior: list[dict[str, str]] | None) -> tuple[str, dict[str, Any]]:
-    """(prompt, job context additions) for a turn of this development workspace's conversation."""
+                   prior: list[dict[str, str]] | None, refs: list[str] | None = None) -> tuple[str, dict[str, Any]]:
+    """(prompt, job context additions) for a turn of this development workspace's conversation; `refs`: the reference
+    folders of the discussion (on an SSH host their skills are copied there with the rest)."""
     if row.status != "ready" or not row.worktree_path:
         raise ApiError(409, "DEV_NOT_READY", f"the development workspace is {row.status}")
     if kind == "rebase" and not (row.pr_number and row.github_repo):
@@ -342,7 +344,7 @@ async def dev_turn(ctx: AppContext, row: DevWorkspace, *, question: str, kind: s
         rex = t.remote_exec(row.worktree_path)
         assert rex is not None
         try:
-            skill_map = await sync_skills(ctx, row)
+            skill_map = await sync_skills(ctx, row, refs)
         except (ApiError, TargetError):
             skill_map = {}
         extra["_remote"] = {"ssh_prefix": rex.ssh_prefix, "bins": rex.bins, "cwd": rex.cwd, "machine": t.name, "pre": rex.pre,

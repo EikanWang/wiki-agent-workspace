@@ -56,7 +56,10 @@ def review_folders(ctx: Any, repo: str | None) -> tuple[list[Path], str | None, 
     link = get_link(ctx, repo) if repo else None
     checkout = str(link["path"]) if link else None
     assert ctx.jobs is not None
-    folders = ctx.jobs.skill_folders(root, None, {"_skill_folders": [checkout] if checkout else []})
+    from .kv import context_dirs
+
+    refs = context_dirs(ctx, f"repo:{repo.lower()}") if repo else []  # the repository's reference folders
+    folders = ctx.jobs.skill_folders(root, None, {"_skill_folders": [checkout] if checkout else [], "_ref_folders": refs})
     return folders, wiki, checkout
 
 

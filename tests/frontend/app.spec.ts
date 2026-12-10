@@ -2438,6 +2438,22 @@ test("GitHub review hub: priority requests, hide a repository, watch a repositor
   await meta.locator('input[type="checkbox"]').check();
   await page.getByTestId("priority-save").click();
   await expect(level(104)).toHaveAttribute("data-level", "P1", { timeout: 10000 });
+  // a rule on particular people: the logins box is wide enough to type in and keeps the commas as you type
+  await page.getByTestId("priority-rule-add").click();
+  const mine = page.getByTestId("priority-rule").last();
+  await mine.getByTestId("priority-rule-level").selectOption("P0");
+  await mine.getByTestId("priority-cond-field").selectOption("requested_by");
+  const who = mine.getByTestId("priority-cond-value");
+  expect((await who.boundingBox())!.width).toBeGreaterThan(120);
+  await who.pressSequentially("someone, @metadev");
+  await expect(who).toHaveValue("someone, @metadev");
+  await expect(mine.getByTestId("priority-cond-field").locator("option", { hasText: "@mentioned you" })).toHaveCount(1);
+  await page.getByTestId("priority-save").click();
+  await expect(level(104)).toHaveAttribute("data-level", "P0", { timeout: 10000 });
+  await expect(level(101)).toHaveAttribute("data-level", "P2");
+  await mine.getByTestId("priority-rule-remove").click();
+  await page.getByTestId("priority-save").click();
+  await expect(level(104)).toHaveAttribute("data-level", "P1", { timeout: 10000 });
   // status next to the CI signal; set a level by hand — it comes first in its section — and back to rules / agent
   await expect(page.locator('[data-testid="review-pr"][data-number="101"] [data-testid="pr-status"]')).toHaveText("Ready");
   await level(103).click();
@@ -6059,6 +6075,26 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   await page.getByTestId("machine-terminal").click();
   await expect(page.getByTestId("terminals-panel")).toBeVisible();
   await expect(page.locator('[data-testid="terminals-item"]', { hasText: `box-${tag}` })).toBeVisible();
+  // straight from the list, on hover: rename (the real name stays), the agent chat, a terminal; a bastion only renames
+  await page.getByTestId("activity-machines").click();
+  const box = page.locator(`[data-testid="machines-item"][data-name="box-${tag}"]`);
+  await page.locator(`[data-testid="machines-item"][data-name="jump-${tag}"]`).hover();
+  await expect(page.locator(`[data-testid="machines-item"][data-name="jump-${tag}"] [data-testid="machines-chat"]`)).toHaveCount(0);
+  await box.hover();
+  await box.getByTestId("machines-rename").click();
+  await box.getByTestId("machines-rename-input").fill(`GPU box ${tag}`);
+  await box.getByTestId("machines-rename-input").press("Enter");
+  await expect(box.locator(".terminals-label")).toHaveText(`GPU box ${tag} · box-${tag}`);
+  await expect(page.getByTestId("machine-view").locator("h2")).toHaveText(`GPU box ${tag}`);
+  await page.locator(`[data-testid="machines-item"][data-name="local"]`).click();
+  await box.hover();
+  await box.getByTestId("machines-chat").click();
+  await expect(page.getByTestId("machine-view").locator("h2")).toHaveText(`GPU box ${tag}`);
+  await expect(page.locator(".machine-chat-pane")).toBeVisible();
+  await box.hover();
+  await box.getByTestId("machines-terminal").click();
+  await expect(page.getByTestId("terminals-panel")).toBeVisible();
+  await expect(page.locator('[data-testid="terminals-item"]', { hasText: `box-${tag}` })).toHaveCount(2);
   await page.getByTestId("activity-files").click();
 });
 

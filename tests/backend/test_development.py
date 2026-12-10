@@ -1579,3 +1579,28 @@ async def test_graphs_calls_deps_operator_path_and_impact(running_app, dev_setti
     im2 = (await api.post(g, json={"kind": "impact"})).json()
     assert by_col(im2, 1) == ["square", "twice"] and by_col(im2, 3) == ["math_test.cc"]
     assert (await api.post(g, json={"kind": "deps"})).json()["error"]["code"] == "INVALID_PATH"
+
+
+async def test_a_chats_reference_folders_give_their_skills_to_that_chat_only(running_app, dev_settings, tmp_path, fake_env, workspace):
+    ref = tmp_path / "ref-of-a"
+    ref.mkdir()
+    _skill(ref, ".claude/skills", "only-in-a", "From chat A's reference folder.")
+    h = await running_app(dev_settings)
+    api = h.api
+    a = (await api.post("/api/v1/chats", json={"title": "a"})).json()
+    b = (await api.post("/api/v1/chats", json={"title": "b"})).json()
+    scope = f"chat:{h.ctx.workspace_id}:{a['path']}"
+    assert (await api.put("/api/v1/agent-context", params={"scope": scope}, json={"dirs": [str(ref)]})).status_code == 200
+
+    async def turn(chat):
+        d = await api.open_doc(chat["path"])
+        r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"version_sha256": d["sha256"], "question": "q", "whole_document": True})
+        await api.wait_job(r.json()["job_id"])
+        skills = (await api.get("/api/v1/agent-skills", params={"doc_id": d["document_id"]})).json()["skills"]
+        return (fake_env / "opencode_last_prompt").read_text(), [s["name"] for s in skills]
+
+    prompt, names = await turn(a)
+    assert "only-in-a" in prompt and "only-in-a" in names and str(ref) in prompt
+    prompt, names = await turn(b)  # another chat: neither the folder nor its skills
+    assert "only-in-a" not in prompt and "only-in-a" not in names and str(ref) not in prompt
+    assert "only-in-a" not in [s["name"] for s in (await api.get("/api/v1/agent-skills")).json()["skills"]]  # nor the window's

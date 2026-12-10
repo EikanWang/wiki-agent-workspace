@@ -82,13 +82,13 @@ def wiki_root(ctx: Any, about: dict[str, str]) -> str | None:
     return str(rt.root) if rt is not None else None
 
 
-async def turn_context(ctx: Any, about: dict[str, str]) -> tuple[str | None, dict[str, Any]]:
+async def turn_context(ctx: Any, about: dict[str, str], refs: list[str] | None = None) -> tuple[str | None, dict[str, Any]]:
     """(the reference wiki folder as the agent sees it, job context additions) for a turn of a local chat. On a
     machine: the wiki's read-only snapshot there, the window's skills copied there, and the CLI run over ssh."""
     if about.get("drive"):  # a machine chat (Machines view)
         from .machine_chat import turn_context as drive_context
 
-        return await drive_context(ctx, about)
+        return await drive_context(ctx, about, refs)
     root = wiki_root(ctx, about)
     machine = about.get("machine")
     if not machine:
@@ -111,7 +111,7 @@ async def turn_context(ctx: Any, about: dict[str, str]) -> tuple[str | None, dic
     folders: list[Path] = [Path(root)] if root else []
     if ctx.workspaces is not None:
         folders += [rt.root for rt in ctx.workspaces.runtimes.values() if rt.root not in folders]
-    folders += [p for p in connected_folders(ctx.db) if p not in folders]
+    folders += [p for p in [*map(Path, refs or []), *connected_folders(ctx.db)] if p not in folders]
     try:
         skill_map = await sync_skills_to(ctx, t, folders)
     except (ApiError, TargetError):

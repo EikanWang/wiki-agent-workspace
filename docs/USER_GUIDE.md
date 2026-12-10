@@ -298,8 +298,10 @@ level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR'
   of the repository, asked by a **maintainer or code owner**, asked by someone at Meta (the GitHub profile's company),
   author is a maintainer, author, repository, label, title contains, size, days since opened / last updated, CI (failing,
   passing, running, none), draft, review decision, your activity (todo / news / quiet — the three sections above), waiting
-  for the author (Copilot's must-fix comments). When several match, the
-  most urgent wins. (The older "PyTorch Meta maintainers" / priority people became such rules, ★ / un-★ became
+  for the author (Copilot's must-fix comments), and **@mentioned you** (any of these people @-mentioned you in the
+  description, a comment or a review; bots' cc lines and quoted lines do not count). Logins are typed comma-separated
+  (`alice, @bob`). When several match, the most urgent wins; for "P1 when one of these people asks for my review *or*
+  @-mentions me", add two rules with the same logins: *review asked by* and *@mentioned you*. (The older "PyTorch Meta maintainers" / priority people became such rules, ★ / un-★ became
   levels set by hand.)
 - **Defer a review** — ⏰ on a PR (on hover in the list, or **⏰ Defer review** in the PR tab's buttons, where a deferred PR says until when, with **Back now**): in 3 hours, tomorrow
   09:00, next Monday 09:00, in a week, in a month, a date and time you pick, or *until there is new activity*; with
@@ -852,15 +854,18 @@ pushes or switches branches — that stays with you. The session's model and eff
   view (each file has its own discussions and agent session), or a selection.
 
 The agent gets the skills of the project the folder or file belongs to first (that folder, then its parents up to the
-repository root), then those of every open folder and every connected folder: reference folders (⧉ / *+ folders*),
-repositories' local checkouts and PR repositories' wikis.
+repository root), then those of the reference folders that apply to this discussion (⧉ / *+ folders*), then those of
+every open folder and every connected folder (repositories' local checkouts and PR repositories' wikis).
 
 ### Skills
 
 Every agent turn — wiki discussions, folder chats, PR tabs and PR Development — gets the **skills of the current
 folder and of every connected folder and project**: every folder open in the window (and their project roots, e.g.
 the repository a wiki sub-folder belongs to), plus for PR Development the worktree, its source checkout and the
-reference wiki, and for a PR tab the PR's connected local checkout. Skills are the `SKILL.md` files (any depth) under
+reference wiki, and for a PR tab the PR's connected local checkout. **Reference folders** give their skills only where
+they apply: a chat's own (**Reference folders** in its header) to that chat alone, a wiki folder's (⧉) to that
+folder's discussions and chats, a repository's to its PRs (or, in Repo Insights, to its discussions and chats); adding
+one to a chat does not change the skills of any other session. Skills are the `SKILL.md` files (any depth) under
 `.opencode/skills`, `.claude/skills`, `.agents/skills` and `.codex/skills`.
 
 - **OpenCode** loads them as its own skills for the turn (`skills.paths` in its configuration for that run).
@@ -947,6 +952,12 @@ wherever this server can: as the place a development workspace runs, for a termi
 Terminal, or **+ New terminal on a machine…** in the Terminal sidebar), for folders and chats in **Local files**
 (**🖥**), and for the Agents monitor (**+ on a machine…**); next to its page, an agent drives it for you (see
 [The agent on a machine](#the-agent-on-a-machine)). A red **!** on the icon means a machine is not reachable.
+
+On hover, each machine of the list has three buttons: **💬** opens its page with the agent's chat next to it (unfolded
+if you had folded it), the **terminal** icon opens a new terminal on it in the Terminal view, and **✎** (or **F2**) renames it in
+place — any machine, including this server and the config file's. Renaming changes only the name shown (its real name
+follows in grey); workspaces, bastions and the config file keep using the real name. Clear the field to go back to it.
+Bastions have only ✎.
 
 - **Add machine** — a name, the SSH destination (`host`, `user@host` or an alias of your `~/.ssh/config`), and
   optionally port, user, key, the bastions it is reached through, and extra ssh options (only harmless ones are

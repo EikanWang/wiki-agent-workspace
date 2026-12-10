@@ -253,6 +253,27 @@ async def test_machines_crud_and_validation(running_app, m_settings, tmp_path, f
     assert (await api.delete("/api/v1/machines/local")).status_code == 400
 
 
+async def test_rename_any_machine_keeps_its_name(running_app, m_settings, tmp_path, fake_env):
+    h = await running_app(m_settings)
+    api = h.api
+    await add(api, name="m1", ssh="m1.internal")
+    for name, shown in (("m1", "  GPU   box "), ("cfgbox", "Config box"), ("local", "My laptop")):
+        r = await api.put(f"/api/v1/machines/{name}/label", json={"label": shown})
+        assert r.status_code == 200 and r.json()["name"] == name and r.json()["label"] == " ".join(shown.split())
+    ms = {m["name"]: m for m in (await api.get("/api/v1/machines")).json()["machines"]}
+    assert (ms["m1"]["label"], ms["cfgbox"]["label"], ms["local"]["label"]) == ("GPU box", "Config box", "My laptop")
+    assert ms["cfgbox"]["editable"] is False  # (renaming is not editing: the config file's entry is untouched)
+    # empty: back to the name ("This server" for this one); an unknown machine: 404
+    assert (await api.put("/api/v1/machines/m1/label", json={"label": ""})).json()["label"] is None
+    assert (await api.put("/api/v1/machines/local/label", json={"label": None})).json()["label"] == "This server"
+    assert (await api.put("/api/v1/machines/nope/label", json={"label": "x"})).status_code == 404
+    # removing a machine forgets its name
+    await api.put("/api/v1/machines/m1/label", json={"label": "old"})
+    await api.delete("/api/v1/machines/m1")
+    await add(api, name="m1", ssh="m1.internal")
+    assert (await api.get("/api/v1/machines/m1")).json()["label"] is None
+
+
 async def test_machines_survive_restart_and_config_mirror(running_app, m_settings, tmp_path, fake_env):
     h = await running_app(m_settings)
     await add(h.api, name="m1", ssh="m1.internal")
