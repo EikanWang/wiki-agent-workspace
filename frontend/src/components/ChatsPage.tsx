@@ -179,7 +179,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
               <textarea autoFocus rows={4} value={first} onChange={(e) => setFirst(e.target.value)} placeholder={scope === "control_center" ? "What needs attention?" : `Ask anything about ${project?.name ?? "the project"} (${COMPOSER_HINT}; ${PASTE_HINT})`}
                 {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="chat-first" />
               <div className="chat-composer-bar">
-                <ModelChoice value={firstModel} onChange={setFirstModel} />
+                <ModelChoice value={firstModel} onChange={setFirstModel} systems />
                 <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
                 <span className="spacer" />
                 <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length) || (scope === "control_center" && !sources.length)} onClick={() => void startNew()} data-testid="chat-first-send">{busy ? "Starting…" : "Send"}</button>

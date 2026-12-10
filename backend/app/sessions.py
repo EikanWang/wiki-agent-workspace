@@ -53,6 +53,7 @@ class ModelChoiceIn(BaseModel):
     provider: str | None = Field(None, max_length=40)
     model: str | None = Field(None, max_length=300)
     variant: str | None = Field(None, max_length=40)
+    agent_system: str | None = Field(None, max_length=64)  # an agent system answers instead (wiki discussions, folder chats)
 
 
 # set while creating sessions for a development workspace on a machine: its turns run the machine's own CLI, so this
@@ -125,6 +126,8 @@ class SessionService:
         """A session that runs with the chosen model: `base` when it already does, else a new one (other discussions
         of `base` keep their model)."""
         assert self.ctx.providers is not None
+        if choice.agent_system:
+            raise ApiError(400, "AGENT_SYSTEM_NOT_HERE", "an agent system can answer wiki discussions and folder chats only")
         model, variant = clean_model(choice.model, choice.variant)
         provider = choice.provider or (base.provider if base else None) or self.ctx.providers.default_provider()
         if not provider:

@@ -1131,7 +1131,30 @@ of the common agent frameworks (OpenAI Agents SDK, LangGraph, CrewAI, AutoGen):
 | **review** | B reviews each final answer of A: approves it or sends it back with feedback, up to *Review rounds* times |
 
 With nothing selected, the inspector shows the system: its description (told to every agent), the **entry agent** (★,
-the one that gets the task), the most turns of a run and the most review rounds, and **Delete the system**.
+the one that gets the task), the most turns of a run and the most review rounds, the systems that use it as a module,
+and **Delete the system** (refused while another system uses it as a module).
+
+### Modules (teams inside a team)
+
+A **module** is another of your agent systems placed in this one as a single box (▣, double border): from outside it
+works like one agent, inside it is a whole team with its own workflow. Click **+ Module**, then pick in the inspector
+which system it runs, its name and role (what the other agents are told), and optionally **Turns inside it per run, at
+most**. Modules can contain modules, up to 6 levels; a system cannot contain itself, directly or through its modules
+(the save is refused and says which systems would contain each other).
+
+- Work given to a module — a delegation, a handoff, an answer to review — goes to the **entry agent** of the system it
+  runs; that agent's final answer is the module's answer.
+- The links you draw **from** the module box (delegate, handoff, review) are given to that entry agent: in its brief
+  the outer agents have names starting with `../` (one `../` per level up), e.g. `../fin`.
+- The agents inside see only their own team; the outer agents see the module as one teammate (its name, role and the
+  names of its members).
+- A module can review: its entry agent gets the answer, may work with its team, and gives the verdict.
+- The same system can be a module in several systems, or twice in one: each module box is its own instance, with its
+  own agent sessions for the run (a module remembers its earlier calls in the same run).
+
+**Open the module ›** in the inspector (or double-clicking the box) shows the system it runs, with breadcrumbs back;
+edits there change every system that uses it. A run takes a copy of the whole tree of modules when it starts, so
+editing a module during a run does not change that run.
 
 ### Deploying and following a run
 
@@ -1139,15 +1162,41 @@ The **▶ Deploy & runs** tab starts a run: type the task and click **▶ Run** 
 too with `POST /api/v1/agent-systems/<id>/runs` and `{"task": "…"}` (signed in, with the CSRF token). The run shows
 the graph with each agent's state (working, waiting, done, failed), every turn in order — who, why (the task, a
 delegation, a handoff, a review, a revision), what it was given, its answer and where it routed the work — and the
-final **Result**. All agents of a run share one working folder (shown at the top): they put their files there.
+final **Result**. A module in the graph shows the state of the work inside it; click it to see its agents (the
+breadcrumbs go back up), and the turns inside modules are named by their path (*Build › Test › Tester*). All agents
+of a run, at every level, share one working folder (shown at the top): they put their files there.
 
 An agent asks for a delegation or a handoff with a small `waw-route` block at the end of its answer; the app checks it
 against your links and asks the agent again when it names an agent it is not linked to. Each agent keeps one agent
 session for the whole run (it remembers its earlier turns); these sessions are not listed in the session pickers.
 
-A run stops at the entry agent's final answer, at the turn limit, when a turn fails, or when you click **■ Stop**. An
-agent with *wait for my approval* pauses the run before each of its turns: **Approve** (with an optional note for it)
-or **Stop the run**. A run still going when the server restarts is shown as *interrupted*. Finished runs can be deleted.
+A run stops at the entry agent's final answer, at the turn limit (one budget for every level: the turns inside modules
+count too), at a module's own turn limit, when a turn fails, or when you click **■ Stop**. When agents work in
+parallel and one turn fails, the others are stopped. An agent with *wait for my approval* pauses before each of its
+turns: **Approve** (with an optional note for it) or **Stop the run**. Each waiting turn has its own box, so agents
+working in parallel can wait at the same time and you approve them one by one (scripts:
+`POST /api/v1/agent-runs/<id>/approve` with `{"step": <n>}`; without `step`, the turn waiting the longest). A run
+still going when the server restarts is shown as *interrupted*. Finished runs can be deleted.
+
+### An agent system as the answerer of a discussion
+
+In a **wiki discussion** (a question about a passage, a page or a picture of a document) and in a **folder chat**
+(Chats, with its side questions), the agent menu of the model picker also lists your agent systems (▣ *name*). Pick
+one and send: the question becomes a run of that system. Its entry agent gets the prompt the discussion builds anyway
+— the passage or chat, the links to cite, the answer form (Markdown or HTML page), the pictures you pasted — and the
+run's result is the answer. Each agent of the system still gets only the skills you ticked for it.
+
+- While the team works, the answer shows its progress: who works, who delegates or hands off to whom, who waits for
+  your approval (approve it in Agent systems). The answer's header says **▣ *system*** with **open the run**, which
+  shows that run in the Agent systems view. When the run ends, its result replaces the progress lines.
+- **Stop** on the answer stops the run.
+- The next question of the discussion (a reply, or a retry) goes to the same system without choosing it again: a new
+  run that goes on with the earlier run's agent sessions and shared folder, so the team remembers the discussion.
+  Choosing another agent, model or session for a reply answers it with that agent instead, and the discussion leaves
+  the team. A side question of a chat a system answers is answered by that system too, in a run of its own.
+- The runs are listed with the system's other runs, named by the question; the run view says which discussion asked.
+- Not for PR reviews, PR Development, Repo Insights, AI Radar or Local / machine chats, whose answers have their own
+  structure or context (the app refuses an agent system there).
 
 ## Agents (monitor)
 

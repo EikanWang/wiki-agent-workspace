@@ -11,7 +11,8 @@ from pathlib import Path
 
 
 def route(obj: dict) -> str:
-    return "```waw-route\n" + json.dumps(obj) + "\n```"
+    # backticks as \u0060 in the JSON: a route can carry, in a task, the route of the agent it is given to
+    return "```waw-route\n" + json.dumps(obj).replace("`", "\\u0060") + "\n```"
 
 
 async def wait_run(api, rid: str, until=("completed", "failed", "cancelled", "interrupted"), timeout: float = 60) -> dict:
@@ -197,3 +198,276 @@ async def test_an_agent_on_a_machine_acts_there_through_the_helpers(running_app,
         c = json.loads(db.get(Job, run["steps"][0]["job_id"]).context_json)
     assert c["_cwd"] == run["folder"] and c["_network"] is True and "_remote" not in c
     assert any("me@box" in json.loads(x) for x in (fake_env / "ssh_calls.log").read_text().splitlines())
+
+
+def module(i: str, system_id: str, **kw) -> dict:
+    return {"id": i, "name": i.title(), "role": f"the {i} team", "type": "module", "system_id": system_id, **kw}
+
+
+async def test_modules_are_checked_when_a_system_is_saved_and_deleted(running_app):
+    h = await running_app()
+    api = h.api
+    inner = await design(api, {"name": "Inner", "entry": "w", "agents": [agent("w")]})
+    outer = await design(api, {"name": "Outer", "entry": "m", "agents": [module("m", inner["id"], instructions="x", skills=["/a/SKILL.md"])]})
+    m = outer["agents"][0]
+    assert m["type"] == "module" and m["system_id"] == inner["id"] and m["skills"] == [] and m["instructions"] == ""
+    assert outer["agents"][0]["max_turns"] is None and (await api.get(f"/api/v1/agent-systems/{inner['id']}")).json()["used_by"] == [
+        {"id": outer["id"], "name": "Outer"}]
+    rows = {r["name"]: r for r in (await api.get("/api/v1/agent-systems")).json()["systems"]}
+    assert rows["Outer"]["modules"] == 1 and rows["Inner"]["modules"] == 0
+    bad = [({"name": "Outer", "agents": [{"id": "m", "name": "M", "type": "module"}]}, "does not say"),
+           ({"name": "Outer", "agents": [module("m", "nope")]}, "does not exist"),
+           ({"name": "Outer", "agents": [module("m", outer["id"])]}, "cannot contain itself")]
+    for body, msg in bad:
+        r = await api.put(f"/api/v1/agent-systems/{outer['id']}", json=body)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_MODULE" and msg in r.text, r.text
+    # Inner cannot contain Outer, which contains Inner
+    r = await api.put(f"/api/v1/agent-systems/{inner['id']}", json={"name": "Inner", "agents": [agent("w"), module("back", outer["id"])]})
+    assert r.status_code == 400 and "contain each other: Inner → Outer → Inner" in r.text, r.text
+    # nesting depth: a chain of systems, each with a module running the previous one
+    prev = inner["id"]
+    for k in range(6):
+        prev = (await design(api, {"name": f"L{k + 1}", "entry": "m", "agents": [module("m", prev)]}))["id"]
+    r = await api.post("/api/v1/agent-systems", json={"template": "blank"})
+    r = await api.put(f"/api/v1/agent-systems/{r.json()['id']}", json={"name": "L7", "entry": "m", "agents": [module("m", prev)]})
+    assert r.status_code == 400 and "7 levels deep; at most 6" in r.text, r.text
+    # a level added at the bottom deepens every system above it
+    leaf = await design(api, {"name": "Leaf", "agents": [agent("x")]})
+    r = await api.put(f"/api/v1/agent-systems/{inner['id']}", json={"name": "Inner", "entry": "w", "agents": [agent("w"), module("leaf", leaf["id"])]})
+    assert r.status_code == 400 and '"L6" would nest modules 7 levels deep' in r.json()["error"]["message"], r.text
+    # a system used as a module cannot be deleted
+    r = await api.delete(f"/api/v1/agent-systems/{inner['id']}")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "MODULE_IN_USE" and "Outer" in r.text
+    # a run snapshots the whole tree; an empty module system is refused before the run starts
+    await api.put(f"/api/v1/agent-systems/{leaf['id']}", json={"name": "Leaf", "agents": []})
+    lone = await design(api, {"name": "Lone", "entry": "m", "agents": [module("m", leaf["id"])]})
+    r = await api.post(f"/api/v1/agent-systems/{lone['id']}/runs", json={"task": "x"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "EMPTY_SYSTEM" and "Leaf" in r.text
+
+
+async def test_nested_modules_work_as_one_agent_each_with_their_own_team(running_app):
+    h = await running_app()
+    api = h.api
+    test = await design(api, {"name": "Testing", "entry": "tester", "agents": [agent("tester")]})
+    research = await design(api, {"name": "Research team", "entry": "planner", "agents": [agent("planner"), agent("searcher")],
+                                  "edges": [{"source": "planner", "target": "searcher", "kind": "delegate"}]})
+    build = await design(api, {"name": "Build team", "entry": "coder", "agents": [agent("coder"), agent("reviewer"), module("test", test["id"])],
+                               "edges": [{"source": "coder", "target": "test", "kind": "delegate"},
+                                         {"source": "coder", "target": "reviewer", "kind": "review"}]})
+    top = await design(api, {"name": "Release", "entry": "lead", "agents": [agent("lead"), module("research", research["id"]), module("build", build["id"])],
+                             "edges": [{"source": "lead", "target": "research", "kind": "delegate"},
+                                       {"source": "lead", "target": "build", "kind": "delegate"}]})
+    task = "Ship it.\n" + route({"delegate": [
+        {"to": "research", "task": "Look.\n" + route({"delegate": [{"to": "searcher", "task": "find papers"}]})},
+        {"to": "build", "task": "Make.\n" + route({"delegate": [{"to": "test", "task": "run the tests"}]})}]})
+    r = await api.post(f"/api/v1/agent-systems/{top['id']}/runs", json={"task": task})
+    assert r.status_code == 201, r.text
+    run = await wait_run(api, r.json()["id"])
+    assert run["status"] == "completed", (run["error"], [(x["key"], x["kind"], x["status"], x["error"]) for x in run["steps"]])
+    got = {(x["key"], x["path"], x["kind"]) for x in run["steps"]}
+    assert got == {("lead", "", "task"), ("research/planner", "research", "delegated"), ("research/searcher", "research", "delegated"),
+                   ("research/planner", "research", "results"), ("build/coder", "build", "delegated"),
+                   ("build/test/tester", "build/test", "delegated"), ("build/coder", "build", "results"),
+                   ("build/reviewer", "build", "review"), ("lead", "", "results"),
+                   # the lead's echo of the results quotes the tasks it gave, with their inner routes: it is asked to fix it
+                   ("lead", "", "fix")}
+    assert run["turns"] == 10 and [x["key"] for x in run["steps"]][-1] == "lead"
+    by = {(x["key"], x["kind"]): x for x in run["steps"]}
+    assert by[("build/test/tester", "delegated")]["source"] == "build/coder"
+    assert "A task delegated to you by Coder (build/coder):\nrun the tests" in by[("build/test/tester", "delegated")]["text"]
+    assert "A task delegated to you by Lead (lead):\nLook." in by[("research/planner", "delegated")]["text"]
+    lead_results = by[("lead", "results")]["message"]
+    assert "## From Research (research)" in lead_results and "## From Build (build)" in lead_results and "From Searcher" in lead_results
+    assert set(run["sessions"]) == {"lead", "research/planner", "research/searcher", "build/coder", "build/reviewer", "build/test/tester"}
+    assert len(set(run["sessions"].values())) == 6
+    snap = {a["id"]: a for a in run["system"]["agents"]}
+    assert snap["build"]["system"]["name"] == "Build team" and snap["build"]["system"]["agents"][2]["system"]["name"] == "Testing"
+    p = prompts(h, run)
+    assert "- Research (id research) — the research team; a module: a team of 2 (Planner, Searcher) that works as one teammate" in p["lead"][0]
+    assert "You may delegate tasks to: Research (research); Build (build)." in p["lead"][0]
+    assert "the module Test (build/test) of the agent system \"Build team\"" in p["tester"][0] and "You are its entry agent" in p["tester"][0]
+    assert "Your answers go to whoever in this team gave you the work." in p["searcher"][0] and "Lead" not in p["searcher"][0]
+    assert "You may delegate tasks to: Test (test)." in p["coder"][0] and "reviewed by Reviewer (reviewer)" in p["coder"][0]
+
+
+async def test_links_of_a_module_box_are_its_entry_agents_and_each_module_has_its_own_sessions_and_cap(running_app):
+    h = await running_app()
+    api = h.api
+    inner = await design(api, {"name": "Inner", "entry": "worker", "agents": [agent("worker"), agent("helper")],
+                               "edges": [{"source": "worker", "target": "helper", "kind": "delegate"}]})
+    top = await design(api, {"name": "Top", "entry": "m", "agents": [module("m", inner["id"]), agent("fin")],
+                             "edges": [{"source": "m", "target": "fin", "kind": "handoff", "note": "when done"}]})
+    r = await api.post(f"/api/v1/agent-systems/{top['id']}/runs", json={"task": "Go.\n" + route({"handoff": {"to": "../fin", "message": "finish"}})})
+    run = await wait_run(api, r.json()["id"])
+    assert run["status"] == "completed", run["error"]
+    assert [(x["key"], x["kind"]) for x in run["steps"]] == [("m/worker", "task"), ("fin", "handoff")]
+    assert run["result"].startswith("echo: Work handed off to you by Worker (m/worker):\nfinish")
+    w = prompts(h, run)["worker"][0]
+    assert "You may hand the work off to: Fin (../fin) — when done." in w and "You may delegate tasks to: Helper (helper)." in w
+    assert "Names starting with ../ are outside your team" in w
+    # the same system used by two module nodes: two instances, each with its own sessions
+    two = await design(api, {"name": "Two", "entry": "lead", "agents": [agent("lead"), module("m1", inner["id"]), module("m2", inner["id"])],
+                             "edges": [{"source": "lead", "target": "m1", "kind": "delegate"}, {"source": "lead", "target": "m2", "kind": "delegate"}]})
+    r = await api.post(f"/api/v1/agent-systems/{two['id']}/runs", json={"task": route({"delegate": [{"to": "m1", "task": "a"}, {"to": "m2", "task": "b"}]})})
+    run = await wait_run(api, r.json()["id"])
+    assert run["status"] == "completed", run["error"]
+    assert {"m1/worker", "m2/worker"} <= set(run["sessions"]) and run["sessions"]["m1/worker"] != run["sessions"]["m2/worker"]
+    # a module's cap on its turns ends the run when the work inside it needs more
+    capped = await design(api, {"name": "Capped", "entry": "m", "agents": [module("m", inner["id"], max_turns=1)]})
+    r = await api.post(f"/api/v1/agent-systems/{capped['id']}/runs", json={"task": route({"delegate": [{"to": "helper", "task": "help"}]})})
+    run = await wait_run(api, r.json()["id"])
+    assert run["status"] == "failed" and "the module M (m) reached its limit of 1 turns" in run["error"]
+    assert [x["key"] for x in run["steps"]] == ["m/worker"]
+
+
+async def test_a_module_reviews_and_parallel_approvals_wait_each_at_its_own_gate(running_app):
+    h = await running_app()
+    api = h.api
+    crit = await design(api, {"name": "Critics", "entry": "chief", "agents": [agent("chief")]})
+    s = await design(api, {"name": "Doc", "entry": "writer", "agents": [agent("writer"), module("crit", crit["id"])],
+                           "edges": [{"source": "writer", "target": "crit", "kind": "review"}]})
+    task = route({"verdict": "revise", "feedback": "add an example"}) + "\n" + route({"final": True})
+    r = await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": task})
+    run = await wait_run(api, r.json()["id"])
+    assert run["status"] == "completed", run["error"]
+    assert [(x["key"], x["kind"]) for x in run["steps"]] == [("writer", "task"), ("crit/chief", "review"), ("writer", "revise"), ("crit/chief", "review")]
+    assert run["steps"][2]["message"] == "add an example" and "Review feedback from Crit (crit)" in run["result"]
+    c = prompts(h, run)["chief"][0]
+    assert "You review the final answers of Writer (../writer)." in c and '{"verdict": "approve"}' in c
+    # two agents with approval delegated in parallel: both wait, each is approved on its own
+    par = await design(api, {"name": "Par", "entry": "lead", "agents": [agent("lead"), agent("a", approval=True), agent("b", approval=True)],
+                             "edges": [{"source": "lead", "target": "a", "kind": "delegate"}, {"source": "lead", "target": "b", "kind": "delegate"}]})
+    r = await api.post(f"/api/v1/agent-systems/{par['id']}/runs", json={"task": route({"delegate": [{"to": "a", "task": "x"}, {"to": "b", "task": "y"}]})})
+    rid = r.json()["id"]
+    for _ in range(300):
+        run = (await api.get(f"/api/v1/agent-runs/{rid}")).json()
+        if len(run.get("waitings") or []) == 2:
+            break
+        await asyncio.sleep(0.1)
+    assert run["status"] == "waiting" and {w["agent"] for w in run["waitings"]} == {"a", "b"} and run["waiting"] == run["waitings"][0]
+    step_b = next(w["step"] for w in run["waitings"] if w["agent"] == "b")
+    assert (await api.post(f"/api/v1/agent-runs/{rid}/approve", json={"step": 999})).status_code == 409
+    r = await api.post(f"/api/v1/agent-runs/{rid}/approve", json={"step": step_b, "note": "for b"})
+    assert r.status_code == 200 and r.json()["step"] == step_b
+    for _ in range(300):
+        run = (await api.get(f"/api/v1/agent-runs/{rid}")).json()
+        if [w["agent"] for w in run["waitings"]] == ["a"] and any(x["agent"] == "b" and x["status"] == "completed" for x in run["steps"]):
+            break
+        await asyncio.sleep(0.1)
+    assert run["status"] == "waiting" and [w["agent"] for w in run["waitings"]] == ["a"]
+    assert (await api.post(f"/api/v1/agent-runs/{rid}/approve", json={"note": "for a"})).status_code == 200
+    run = await wait_run(api, rid)
+    assert run["status"] == "completed" and run["waitings"] == [] and run["waiting"] is None
+    p = prompts(h, run)
+    assert "Note from the user, who approved this turn: for a" in p["a"][0] and "for b" in p["b"][0]
+
+
+async def test_a_wiki_discussion_answered_by_an_agent_system_continues_with_the_same_team(running_app):
+    from conftest import anchor_for
+    from backend.app.models import Job
+
+    h = await running_app()
+    api = h.api
+    team = await design(api, {"name": "Docs team", "entry": "lead", "agents": [agent("lead"), agent("helper")],
+                              "edges": [{"source": "lead", "target": "helper", "kind": "delegate"}]})
+    doc = await api.open_doc()
+    anchor = anchor_for(doc["text"], "captures PyTorch operations")
+    question = "Why capture?\n" + route({"delegate": [{"to": "helper", "task": "look it up"}]})
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads",
+                       json={**anchor, "version_sha256": doc["sha256"], "question": question, "model_choice": {"agent_system": team["id"]}})
+    assert r.status_code == 201, r.text
+    out = r.json()
+    events = await api.wait_job(out["job_id"])
+    types = [e["type"] for e in events]
+    assert types[-1] == "completed", events[-3:]
+    sysev = next(e["payload"] for e in events if e["type"] == "agent_system")
+    assert sysev["system_id"] == team["id"] and sysev["name"] == "Docs team"
+    progress = [e["payload"]["text"] for e in events if e["type"] == "delta"]
+    assert progress and progress[0].startswith("**▣ Docs team** is working on it")
+    assert any("Lead — the question → delegates to helper" in p for p in progress)
+    assert any("Helper — delegated by Lead" in p for p in progress)
+    run = (await api.get(f"/api/v1/agent-runs/{sysev['run_id']}")).json()
+    assert run["status"] == "completed" and run["title"] == question and run["discussion"]["thread_id"] == out["thread_id"]
+    assert [(x["agent"], x["kind"]) for x in run["steps"]] == [("lead", "task"), ("helper", "delegated"), ("lead", "results")]
+    assert "docs/guide.md" in run["task"] and "Why capture?" in run["task"]  # the prompt the discussion builds
+    assert events[-1]["payload"]["text"] == run["result"]
+    t = (await api.threads(doc["document_id"]))["threads"][0]
+    ans = t["messages"][1]
+    assert ans["content"] == run["result"] and ans["agent_system"] == sysev and ans["status"] == "completed"
+    p = prompts(h, run)
+    assert "this run answers the user's question in one of their discussions" in p["lead"][0]
+    with h.ctx.db.read() as db:
+        relay = db.get(Job, out["job_id"])
+        assert relay.kind == "agentsys-answer" and relay.session_id == out["session_id"]
+    # the next question goes to the same team: a new run with the earlier run's sessions and folder
+    r = await api.post(f"/api/v1/threads/{out['thread_id']}/messages", json={"text": "And then?"})
+    assert r.status_code == 201, r.text
+    events = await api.wait_job(r.json()["job_id"])
+    run2_id = next(e["payload"]["run_id"] for e in events if e["type"] == "agent_system")
+    run2 = (await api.get(f"/api/v1/agent-runs/{run2_id}")).json()
+    assert run2["status"] == "completed" and run2["resumed_from"] == run["id"] and run2["folder"] == run["folder"]
+    assert run2["sessions"]["lead"] == run["sessions"]["lead"] and "And then?" in run2["task"]
+    with h.ctx.db.read() as db:
+        assert db.get(Job, run2["steps"][0]["job_id"]).session_id == run["sessions"]["lead"]
+    runs = (await api.get(f"/api/v1/agent-systems/{team['id']}/runs")).json()["runs"]
+    assert [x["title"] for x in runs] == ["And then?", question]
+    # choosing a session (another agent) answers with it, and the discussion leaves the team
+    r = await api.post(f"/api/v1/threads/{out['thread_id']}/messages", json={"text": "Plain agent?", "session_id": out["session_id"]})
+    events = await api.wait_job(r.json()["job_id"])
+    assert events[-1]["payload"]["text"].endswith("Plain agent?") and not any(e["type"] == "agent_system" for e in events)
+    r = await api.post(f"/api/v1/threads/{out['thread_id']}/messages", json={"text": "Still plain?"})
+    events = await api.wait_job(r.json()["job_id"])
+    with h.ctx.db.read() as db:
+        assert db.get(Job, r.json()["job_id"]).kind == "turn"
+    # where systems do not answer, and systems that do not exist
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads",
+                       json={**anchor, "version_sha256": doc["sha256"], "question": "x", "pr_review": True, "model_choice": {"agent_system": team["id"]}})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "AGENT_SYSTEM_NOT_HERE"
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads",
+                       json={**anchor, "version_sha256": doc["sha256"], "question": "x", "model_choice": {"agent_system": "nope"}})
+    assert r.status_code == 404
+
+
+async def test_a_folder_chat_with_a_system_its_side_questions_and_stopping_the_answer(running_app):
+    from test_chats import start_chat
+
+    h = await running_app()
+    api = h.api
+    team = await design(api, {"name": "Chat team", "entry": "lead", "agents": [agent("lead")]})
+    _, d = await start_chat(api, "Team chat")
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": "Hello team", "model_choice": {"agent_system": team["id"]}})
+    assert r.status_code == 201, r.text
+    chat = r.json()
+    events = await api.wait_job(chat["job_id"])
+    assert events[-1]["type"] == "completed" and "Hello team" in events[-1]["payload"]["text"]
+    first_run = next(e["payload"]["run_id"] for e in events if e["type"] == "agent_system")
+    # a side question of that chat is answered by the same system, in a run of its own
+    t = (await api.threads(d["document_id"]))["threads"][0]
+    side = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"version_sha256": d["sha256"], "question": "Why?",
+                          "quote": "Hello", "side_of": chat["thread_id"], "side_message_id": t["messages"][1]["id"]})
+    assert side.status_code == 201, side.text
+    events = await api.wait_job(side.json()["job_id"])
+    side_run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert side_run["id"] != first_run and side_run["resumed_from"] is None and side_run["status"] == "completed"
+    # Stop on the answer stops the run
+    r = await api.post(f"/api/v1/threads/{chat['thread_id']}/messages", json={"text": "Take your time [[sleep:20]]"})
+    job = r.json()["job_id"]
+    from backend.app.kv import kv_get
+
+    run_id = None
+    for _ in range(100):
+        m = kv_get(h.ctx, f"agent_system_thread:{chat['thread_id']}", None)
+        if m and m["run_id"] != first_run:
+            run_id = m["run_id"]
+            run = (await api.get(f"/api/v1/agent-runs/{run_id}")).json()
+            if run["steps"] and run["steps"][0]["status"] == "running":
+                break
+        await asyncio.sleep(0.1)
+    assert (await api.post(f"/api/v1/jobs/{job}/cancel")).status_code == 200
+    events = await api.wait_job(job)
+    assert events[-1]["type"] == "cancelled"
+    run = (await api.get(f"/api/v1/agent-runs/{run_id}")).json()
+    assert run["status"] == "cancelled" and run["steps"][0]["status"] in ("cancelled", "failed")
+    t = next(x for x in (await api.threads(d["document_id"]))["threads"] if x["id"] == chat["thread_id"])
+    assert t["messages"][-1]["status"] == "cancelled"

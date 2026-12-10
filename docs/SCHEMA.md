@@ -196,6 +196,8 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `context:repo:<repo>`, `context:ws:<ws>`, `context:chat:<ws>:<path>` | Extra reference folders (JSON array of absolute server paths) named in the agent's prompt for that repository's PR tabs, that wiki folder's documents, or that chat. |
 | `chat_starred:<ws>` | The folder's starred chats (their `.waw-chat/…` paths). |
 | `chat_about:<ws>:<path>` | What a chat is about: `{path, kind}`. |
+| `agent_systems`, `agent_system_runs`, `agent_system_run:<id>` | Agent systems (`{id: design}`; a node of type `module` names the system it runs in `system_id`); the index of runs (newest first, at most 200); a run (snapshot of the module tree, steps, sessions by agent address, shared folder, result; a discussion's run also has `discussion`, `title`, `attachments`, `resumed_from`). |
+| `agent_system_thread:<thread>` | The agent system answering a discussion and its last run (`{system_id, run_id}`): the next question of the discussion goes to that system, continuing that run's sessions and folder; removed when another agent answers. |
 | `chat_scope:<ws>:<path>`, `chat_control:<ws>:<path>` | A chat's scope (`wiki`, the default, or `control_center`); a Control Center chat's evidence `{sources}` (reviews / insights / agents). |
 | `chat_local:<ws>:<path>`, `local_chats` | A Local chat (`{path, kind, cwd, machine?, wiki?}`); the list of them. A machine chat uses the same record with `drive` (the machine it drives) and `mode` (`server` or `machine`; `machine` set in machine mode). |
 | `machine_chats` | The machine chats (Machines view; `[{workspace_id, path}]`), listed apart from `local_chats`. |
@@ -344,7 +346,7 @@ a rendering. At most one row per message and form; the message's own form has no
 | `id` | UUID, PK | Job id (used by `GET /jobs/{id}/events`). |
 | `session_id` | FK `agent_sessions.id` | Session the turn runs in; jobs on the same session are serialized. |
 | `thread_id` | FK `threads.id`, nullable | Discussion (NULL for jobs that belong to none, e.g. previews). |
-| `kind` | `turn` \| `preview` \| `review` \| `commit_draft` \| `dev_draft` \| `priority` \| `render` | Discussion turn, isolated preview run, triage of a submitted review, commit message draft, PR Development draft, PR Review priority turn, an answer rewritten in the other form (`message_renderings`; its thread is the answer's, so it goes with the discussion). |
+| `kind` | `turn` \| `preview` \| `review` \| `commit_draft` \| `dev_draft` \| `priority` \| `render` \| `agentsys` \| `agentsys-answer` | Discussion turn, isolated preview run, triage of a submitted review, commit message draft, PR Development draft, PR Review priority turn, an answer rewritten in the other form (`message_renderings`; its thread is the answer's, so it goes with the discussion), a turn of an agent of an agent system's run, a discussion's answer given by an agent system's run (no CLI of its own: it relays the run's progress and result, does not take the session's lock, and stopping it stops the run). |
 | `status` | `queued` \| `running` \| `waiting_provider_permission` \| `completed` \| `failed` \| `cancelled` \| `interrupted` | `interrupted` = server stopped while the job was unfinished; never auto-retried. |
 | `error_code` | nullable | Stable code (`PROVIDER_AUTH_REQUIRED`, `SESSION_NOT_FOUND`, `SESSION_BUSY`, `PROVIDER_UNAVAILABLE`, `CANCELLED`, `INTERRUPTED`, …). |
 | `error_message` | nullable | Provider's actual error text (never secrets). |
@@ -363,7 +365,7 @@ Everything streamed to the browser is persisted first, so a reconnecting client 
 | `id` | INTEGER, PK autoincrement | Row id. |
 | `job_id` | FK `jobs.id` | Job. |
 | `seq` | INTEGER | Monotonic per job, starting at 1; unique `(job_id, seq)`. |
-| `type` | TEXT | `queued`, `waiting`, `running`, `started`, `delta`, `tool_activity`, `notice`, `permission_request`, `lock_violation`, `completed`, `failed`, `cancelled`. |
+| `type` | TEXT | `queued`, `waiting`, `running`, `started`, `delta`, `tool_activity`, `notice`, `permission_request`, `lock_violation`, `agent_system` (an `agentsys-answer` job: `{system_id, name, run_id}` of the run answering), `completed`, `failed`, `cancelled`. |
 | `payload_json` | JSON | Event data (`text`/`part_id`/`replace` for deltas, `code`/`message`/`hint` for failures, …). |
 | `created_at` | DATETIME | When emitted. |
 

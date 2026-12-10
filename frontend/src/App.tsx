@@ -743,6 +743,21 @@ export default function App() {
   const setAgentSys = useCallback((id: string | null) => { setAgentSysRaw(id); if (id) localStorage.setItem("waw.agentSystem", id); else localStorage.removeItem("waw.agentSystem"); }, []);
   const [agentSysVersion, setAgentSysVersion] = useState(0);
   const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
+  // "open the run" on an answer given by an agent system: its run in the Agent systems view
+  const [agentRun, setAgentRun] = useState<{ run: string; at: number } | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ system_id: string; run_id: string }>).detail;
+      if (!d?.system_id) return;
+      setAgentSys(d.system_id);
+      setAgentRun({ run: d.run_id, at: Date.now() });
+      updatePrefs({ sidebarView: "agentsys", listOpen: true });
+      setView("agentsys");
+    };
+    window.addEventListener("waw:open-agent-run", on);
+    return () => window.removeEventListener("waw:open-agent-run", on);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setAgentSys]);
   const [machineName, setMachineName] = useState<string>(() => localStorage.getItem("waw.machine") || "local");
   useEffect(() => { localStorage.setItem("waw.machine", machineName); }, [machineName]);
   const [addMachine, setAddMachine] = useState(false);
@@ -1303,7 +1318,7 @@ export default function App() {
           )}
           {sidebarView === "agentsys" && (
             <div className="sidebar-content">
-              <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setView("agentsys"); }} />
+              <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setAgentRun(null); setView("agentsys"); }} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1497,7 +1512,7 @@ export default function App() {
         {view === "agentsys" && authed && (
           <section className="center agentsys-center">
             {agentSys ? <AgentSystemView id={agentSys} machines={machinesState.machines} onChanged={bumpAgentSys}
-              onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
+              onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} onOpenSystem={(id) => { setAgentRun(null); setAgentSys(id); }} openRun={agentRun} />
               : <div className="agentsys-empty muted">Pick an agent system in the list, or make a new one from a template.</div>}
           </section>
         )}

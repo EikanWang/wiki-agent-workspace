@@ -405,8 +405,17 @@ export interface Anchor {
   heading: string | null;
 }
 
+/** The agent system whose run gave an answer (an agent system chosen as the answerer of a discussion). */
+export interface AnswerSystem { system_id: string; name: string; run_id: string }
+
+/** Asks the app to show a run in the Agent systems view (App listens). */
+export function openAgentRun(a: AnswerSystem) {
+  window.dispatchEvent(new CustomEvent("waw:open-agent-run", { detail: a }));
+}
+
 export interface Message {
   turn_model?: { model: string | null; variant: string | null; reported: boolean } | null;
+  agent_system?: AnswerSystem | null;
   id: string;
   role: "user" | "agent" | "system";
   content: string;
@@ -566,7 +575,7 @@ export function subscribeJob(jobId: string, after: number, onEvent: (ev: JobEven
       /* ignore */
     }
   };
-  for (const t of ["queued", "waiting", "running", "started", "delta", "tool_activity", "notice", "permission_request", "completed", "failed", "cancelled"]) {
+  for (const t of ["queued", "waiting", "running", "started", "delta", "tool_activity", "notice", "permission_request", "agent_system", "completed", "failed", "cancelled"]) {
     es.addEventListener(t, handler as EventListener);
   }
   es.onerror = () => {

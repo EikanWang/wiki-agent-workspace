@@ -1045,7 +1045,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
         </select>
       </div>
       <div className="sel-row">
-        <ModelChoice value={modelChoice} onChange={setModelChoice} provider={defaultProvider}
+        <ModelChoice value={modelChoice} onChange={setModelChoice} provider={defaultProvider} systems
           session={session === "__default__" ? defaultSess ?? null : session === "new" ? null : sessions.find((x) => x.id === session) ?? null} />
         <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
       </div>

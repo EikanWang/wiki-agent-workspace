@@ -5,29 +5,35 @@ import MarkdownView from "./MarkdownView";
 import ModelChoice from "./ModelChoice";
 
 export type LinkKind = "delegate" | "handoff" | "review";
+/** A node of a system: an agent, or a module (type "module") that runs another saved system (system_id) and works as
+ * one agent; in a run's snapshot a module carries the copy of that system (system). */
 export interface AgentDef {
   id: string; name: string; role: string; instructions: string; provider: string | null; model: string | null; variant: string | null;
   machine: string; skills: string[]; web_search: boolean; read_only: boolean; approval: boolean; x: number; y: number;
+  type?: "agent" | "module"; system_id?: string | null; max_turns?: number | null; system?: SystemDef;
 }
 export interface LinkDef { id: string; source: string; target: string; kind: LinkKind; note: string }
 export interface SystemDef {
   id: string; name: string; description: string; agents: AgentDef[]; edges: LinkDef[]; entry: string | null;
-  limits: { max_turns: number; max_rounds: number }; updated?: string;
+  limits: { max_turns: number; max_rounds: number }; updated?: string; used_by?: { id: string; name: string }[];
 }
-interface SystemRow { id: string; name: string; description: string; agents: number; updated: string | null }
+interface SystemRow { id: string; name: string; description: string; agents: number; modules?: number; updated: string | null }
 interface Template { id: string; title: string; about: string }
 interface Skill { name: string; description: string; path: string; folder: string }
 interface Options { skills: Skill[]; providers: string[]; default_provider: string | null }
 interface Step {
-  n: number; agent: string; kind: string; source: string | null; message: string; status: string; text: string; error: string | null;
-  route: Record<string, unknown> | null; started: string; ended: string | null; job_id: string | null;
+  n: number; agent: string; path?: string; key?: string; kind: string; source: string | null; message: string; status: string; text: string;
+  error: string | null; route: Record<string, unknown> | null; started: string; ended: string | null; job_id: string | null;
 }
+interface Waiting { step?: number; agent: string; path?: string; key?: string; kind: string; message: string }
 interface Run {
   id: string; system_id: string; name: string; task: string; status: string; created: string; finished: string | null; turns: number;
   steps: Step[]; result: string | null; error: string | null; folder: string; system: SystemDef;
-  waiting: { agent: string; kind: string; message: string } | null;
+  waiting: Waiting | null; waitings?: Waiting[];
+  /** a run answering a discussion: the question (title), where it was asked, the run it continues */
+  title?: string | null; discussion?: { thread_id: string; document_path: string } | null; resumed_from?: string | null;
 }
-type RunRow = Pick<Run, "id" | "task" | "status" | "created" | "finished" | "turns" | "error">;
+type RunRow = Pick<Run, "id" | "task" | "title" | "status" | "created" | "finished" | "turns" | "error">;
 
 const W = 176;
 const H = 66;
@@ -41,6 +47,30 @@ const STEP_TEXT: Record<string, string> = {
   revise: "revision", fix: "asked to fix its route",
 };
 const RUNNING = (s: string) => s === "running" || s === "waiting";
+const isModule = (a: AgentDef) => a.type === "module";
+
+/** The level of a run's snapshot reached by following the module nodes of `path`. */
+function levelAt(tree: SystemDef, path: string[]): SystemDef {
+  let s = tree;
+  for (const id of path) {
+    const n = s.agents.find((a) => a.id === id);
+    if (!n?.system) break;
+    s = n.system;
+  }
+  return s;
+}
+
+/** The names along the address of a node of a run (`build/test/tester` → "Build › Test › Tester"). */
+function nameAt(tree: SystemDef, key: string): string {
+  let s: SystemDef | undefined = tree;
+  const names: string[] = [];
+  for (const id of key.split("/")) {
+    const n: AgentDef | undefined = s?.agents.find((a) => a.id === id);
+    names.push(n?.name ?? id);
+    s = n?.system;
+  }
+  return names.join(" › ");
+}
 
 /** The agent systems in the sidebar, and a new one from a template. */
 export function AgentSystemsPanel({ active, onOpen, version }: { active: string | null; onOpen: (id: string) => void; version: number }) {
@@ -85,7 +115,8 @@ export function AgentSystemsPanel({ active, onOpen, version }: { active: string 
         <div key={r.id} className={`list-item ${r.id === active ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => onOpen(r.id)}
           onKeyDown={(e) => { if (e.key === "Enter") onOpen(r.id); }} data-testid="agentsys-item" title={r.description}>
           <span className="terminals-text"><span className="terminals-label">{r.name}</span>
-            <span className="muted small">{r.agents} agent{r.agents === 1 ? "" : "s"}</span></span>
+            <span className="muted small">{r.agents - (r.modules ?? 0)} agent{r.agents - (r.modules ?? 0) === 1 ? "" : "s"}
+                  {r.modules ? ` · ${r.modules} module${r.modules === 1 ? "" : "s"}` : ""}</span></span>
         </div>
       ))}
     </div>
@@ -104,9 +135,10 @@ function clip(ax: number, ay: number, bx: number, by: number): [number, number] 
 type Sel = { t: "agent"; id: string } | { t: "edge"; id: string } | null;
 
 /** The graph of a system: agents as boxes, links as arrows. Editable (drag boxes, drag from ● to link) or read-only with each agent's state in a run. */
-function Graph({ sys, sel, onSel, onMove, onLink, kind, states }: {
+function Graph({ sys, sel, onSel, onMove, onLink, kind, states, moduleText, onOpen }: {
   sys: SystemDef; sel: Sel; onSel?: (s: Sel) => void; onMove?: (id: string, x: number, y: number) => void;
   onLink?: (from: string, to: string) => void; kind?: LinkKind; states?: Record<string, string>;
+  moduleText?: (a: AgentDef) => string; onOpen?: (a: AgentDef) => void;
 }) {
   const ref = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
@@ -171,9 +203,11 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states }: {
         {sys.agents.map((a) => {
           const st = states?.[a.id];
           const selected = sel?.t === "agent" && sel.id === a.id;
+          const mod = isModule(a);
           return (
-            <g key={a.id} transform={`translate(${a.x},${a.y})`} className={`agentsys-node ${selected ? "selected" : ""} ${st ? "st-" + st : ""}`}
-              data-testid="agentsys-node" data-agent={a.id}
+            <g key={a.id} transform={`translate(${a.x},${a.y})`} className={`agentsys-node ${mod ? "module" : ""} ${selected ? "selected" : ""} ${st ? "st-" + st : ""}`}
+              data-testid="agentsys-node" data-agent={a.id} data-module={mod ? "1" : undefined}
+              onDoubleClick={(e) => { if (mod && onOpen) { e.stopPropagation(); onOpen(a); } }}
               onPointerDown={(e) => {
                 if (!onMove) return;
                 const [x, y] = at(e);
@@ -184,12 +218,17 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states }: {
               }}
               onClick={(e) => { e.stopPropagation(); onSel?.({ t: "agent", id: a.id }); }}>
               <rect width={W} height={H} rx={8} />
-              <text x={10} y={20} className="name">{sys.entry === a.id ? "★ " : ""}{a.name.length > 20 ? a.name.slice(0, 19) + "…" : a.name}</text>
+              {mod && <rect x={4} y={4} width={W - 8} height={H - 8} rx={6} className="inner" />}
+              <text x={10} y={20} className="name">{sys.entry === a.id ? "★ " : ""}{mod ? "▣ " : ""}{a.name.length > 20 ? a.name.slice(0, 19) + "…" : a.name}</text>
               <text x={10} y={38} className="role">{a.role.length > 27 ? a.role.slice(0, 26) + "…" : a.role || "(no role)"}</text>
-              <text x={10} y={56} className="meta">
-                {a.machine === "local" ? "this server" : a.machine}{a.skills.length ? ` · ${a.skills.length} skill${a.skills.length > 1 ? "s" : ""}` : ""}
-                {a.approval ? " · ⏸" : ""}{a.read_only ? " · ro" : ""}{a.web_search ? " · web" : ""}{st ? ` · ${st}` : ""}
-              </text>
+              {mod ? (
+                <text x={10} y={56} className="meta">{(moduleText?.(a) ?? "module").slice(0, 34)}{st ? ` · ${st}` : ""}</text>
+              ) : (
+                <text x={10} y={56} className="meta">
+                  {a.machine === "local" ? "this server" : a.machine}{a.skills.length ? ` · ${a.skills.length} skill${a.skills.length > 1 ? "s" : ""}` : ""}
+                  {a.approval ? " · ⏸" : ""}{a.read_only ? " · ro" : ""}{a.web_search ? " · web" : ""}{st ? ` · ${st}` : ""}
+                </text>
+              )}
               {onLink && (
                 <circle cx={W} cy={H / 2} r={7} className="port" data-testid="agentsys-port"
                   onPointerDown={(e) => { e.stopPropagation(); const [x, y] = at(e); setLinking({ from: a.id, x, y }); }}>
@@ -211,25 +250,37 @@ function slug(name: string, taken: string[]): string {
   return id;
 }
 
-/** An agent system: its design (agents, links, skills, machines) and its runs. */
-export default function AgentSystemView({ id, machines, onChanged, onDeleted }: {
-  id: string; machines: MachineInfo[]; onChanged: () => void; onDeleted: () => void;
+/** An agent system: its design (agents, modules, links, skills, machines) and its runs. Opening a module shows the
+ * system it runs, with breadcrumbs back to the systems it was opened from. */
+export default function AgentSystemView({ id, machines, onChanged, onDeleted, onOpenSystem, openRun }: {
+  id: string; machines: MachineInfo[]; onChanged: () => void; onDeleted: () => void; onOpenSystem?: (id: string) => void;
+  /** a run to show (from "open the run" on a discussion's answer); `at` makes the same run open again */
+  openRun?: { run: string; at: number } | null;
 }) {
   const [sys, setSys] = useState<SystemDef | null>(null);
   const [opts, setOpts] = useState<Options | null>(null);
+  const [all, setAll] = useState<SystemRow[]>([]);
   const [tab, setTab] = useState<"design" | "runs">("design");
   const [sel, setSel] = useState<Sel>(null);
   const [kind, setKind] = useState<LinkKind>("delegate");
   const [save, setSave] = useState<"saved" | "saving" | "dirty" | string>("saved");
+  const [hint, setHint] = useState<string | null>(null);
+  const [trail, setTrail] = useState<{ id: string; name: string }[]>([]);
+  const navTo = useRef<string | null>(null); // the system being opened from a module or a breadcrumb (keeps the trail)
   const timer = useRef<number | null>(null);
   const latest = useRef<SystemDef | null>(null);
   useEffect(() => {
     setSys(null);
     setSel(null);
     setSave("saved");
+    setHint(null);
+    if (navTo.current !== id) setTrail([]);
+    navTo.current = null;
     get<SystemDef>(`/agent-systems/${id}`).then(setSys).catch((e) => setSave((e as ApiError).message));
+    get<{ systems: SystemRow[] }>("/agent-systems").then((r) => setAll(r.systems)).catch(() => undefined);
   }, [id]);
   useEffect(() => { get<Options>("/agent-systems-options").then(setOpts).catch(() => undefined); }, []);
+  useEffect(() => { if (openRun) setTab("runs"); }, [openRun]);
   const flush = useCallback(async () => {
     const s = latest.current;
     if (!s) return;
@@ -257,6 +308,31 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted }: 
     timer.current = window.setTimeout(() => void flush(), 600);
   };
   if (!sys) return <div className="agentsys-view"><div className="muted">{save !== "saved" ? save : "Loading…"}</div></div>;
+  const openSystem = async (target: string, nextTrail: { id: string; name: string }[]) => {
+    if (!onOpenSystem || target === sys.id) return;
+    if (timer.current) { window.clearTimeout(timer.current); await flush(); }
+    setTrail(nextTrail);
+    navTo.current = target;
+    onOpenSystem(target);
+  };
+  const openModule = (a: AgentDef) => { if (a.system_id) void openSystem(a.system_id, [...trail, { id: sys.id, name: sys.name }]); };
+  const others = all.filter((r) => r.id !== sys.id);
+  const moduleText = (a: AgentDef) => {
+    const r = all.find((x) => x.id === a.system_id);
+    return `module · ${r ? r.name : "missing system"}${a.max_turns ? ` · ≤${a.max_turns} turns` : ""}`;
+  };
+  const addModule = () => {
+    const target = others[0];
+    if (!target) { setHint("Make another agent system first: a module runs a saved system as one agent."); return; }
+    setHint(null);
+    const n = sys.agents.length;
+    const aid = slug(target.name, sys.agents.map((a) => a.id));
+    const a: AgentDef = { id: aid, name: target.name.slice(0, 80), role: target.description.split("\n")[0].slice(0, 300), instructions: "", provider: null,
+      model: null, variant: null, machine: "local", skills: [], web_search: false, read_only: false, approval: false, type: "module", system_id: target.id,
+      max_turns: null, x: 40 + (n % 3) * 220, y: 40 + Math.floor(n / 3) * 120 };
+    edit((s) => ({ ...s, agents: [...s.agents, a], entry: s.entry ?? aid }));
+    setSel({ t: "agent", id: aid });
+  };
   const agent = sel?.t === "agent" ? sys.agents.find((a) => a.id === sel.id) : undefined;
   const link = sel?.t === "edge" ? sys.edges.find((e) => e.id === sel.id) : undefined;
   const setAgent = (aid: string, patch: Partial<AgentDef>) => edit((s) => ({ ...s, agents: s.agents.map((a) => (a.id === aid ? { ...a, ...patch } : a)) }));
@@ -308,6 +384,14 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted }: 
   const machineNames = machines.filter((m) => m.kind !== "bastion" && m.name !== "local").map((m) => m.name);
   return (
     <div className="agentsys-view" data-testid="agentsys-view">
+      {trail.length > 0 && (
+        <nav className="agentsys-crumbs small" data-testid="agentsys-crumbs">
+          {trail.map((t, i) => (
+            <span key={`${t.id}-${i}`}><button className="link-btn" onClick={() => void openSystem(t.id, trail.slice(0, i))}>{t.name}</button> › </span>
+          ))}
+          <b>{sys.name}</b> <span className="muted">(a module: edits here change every system that uses it)</span>
+        </nav>
+      )}
       <div className="agentsys-head">
         <input className="agentsys-name" value={sys.name} maxLength={120} onChange={(e) => edit((s) => ({ ...s, name: e.target.value }))} aria-label="Name of the system"
           data-testid="agentsys-name" />
@@ -324,14 +408,16 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted }: 
           <div className="agentsys-canvas">
             <div className="agentsys-toolbar">
               <button className="btn" onClick={addAgent} data-testid="agentsys-add-agent">+ Agent</button>
+              <button className="btn" onClick={addModule} data-testid="agentsys-add-module" title="Add a module: another agent system, working as one agent here">+ Module</button>
               <label className="small">New links:{" "}
                 <select value={kind} onChange={(e) => setKind(e.target.value as LinkKind)} data-testid="agentsys-link-kind">
                   <option value="delegate">delegate</option><option value="handoff">handoff</option><option value="review">review</option>
                 </select>
               </label>
               <span className="muted small">Drag an agent to move it; drag from its ● to another agent to link them.</span>
+              {hint && <span className="error-text small">{hint}</span>}
             </div>
-            <Graph sys={sys} sel={sel} onSel={setSel} kind={kind} onLink={addLink}
+            <Graph sys={sys} sel={sel} onSel={setSel} kind={kind} onLink={addLink} moduleText={moduleText} onOpen={openModule}
               onMove={(aid, x, y) => setSys((s) => {
                 if (!s) return s;
                 const next = { ...s, agents: s.agents.map((a) => (a.id === aid ? { ...a, x, y } : a)) };
@@ -342,11 +428,14 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted }: 
               })} />
             <div className="agentsys-legend small">
               {(Object.keys(KIND_TEXT) as LinkKind[]).map((k) => <span key={k}><span className={`agentsys-swatch ${k}`} /> A {KIND_TEXT[k]} B</span>)}
-              <span>★ entry agent (gets the task) · ⏸ waits for your approval</span>
+              <span>★ entry agent (gets the task) · ⏸ waits for your approval · ▣ module: another system working as one agent (double-click to open it)</span>
             </div>
           </div>
           <div className="agentsys-inspector" data-testid="agentsys-inspector">
-            {agent ? (
+            {agent && isModule(agent) ? (
+              <ModuleForm key={agent.id} a={agent} sys={sys} others={others} onChange={(p) => setAgent(agent.id, p)} onId={(v) => renameId(agent.id, v)}
+                onEntry={() => edit((s) => ({ ...s, entry: agent.id }))} onRemove={() => removeAgent(agent.id)} onOpen={onOpenSystem ? () => openModule(agent) : undefined} />
+            ) : agent ? (
               <AgentForm key={agent.id} a={agent} sys={sys} opts={opts} machines={machineNames} onChange={(p) => setAgent(agent.id, p)}
                 onId={(v) => renameId(agent.id, v)} onEntry={() => edit((s) => ({ ...s, entry: agent.id }))} onRemove={() => removeAgent(agent.id)} />
             ) : link ? (
@@ -380,7 +469,7 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted }: 
                 </label>
                 <label>Entry agent (gets the task)
                   <select value={sys.entry ?? ""} onChange={(e) => edit((s) => ({ ...s, entry: e.target.value || null }))} data-testid="agentsys-entry">
-                    {sys.agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                    {sys.agents.map((a) => <option key={a.id} value={a.id}>{a.name}{isModule(a) ? " (module)" : ""}</option>)}
                   </select>
                 </label>
                 <div className="agentsys-row">
@@ -394,15 +483,59 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted }: 
                   </label>
                 </div>
                 <p className="muted small">Click an agent or a link to edit it. Each agent keeps one agent session for the whole run; all agents
-                  of a run share a working folder.</p>
+                  of a run share a working folder. When this system is run, its turn limit counts the turns of its modules too.</p>
+                {!!sys.used_by?.length && (
+                  <p className="small" data-testid="agentsys-used-by">Used as a module in:{" "}
+                    {sys.used_by.map((u, i) => (
+                      <span key={u.id}>{i ? ", " : ""}{onOpenSystem ? <button className="link-btn" onClick={() => void openSystem(u.id, [])}>{u.name}</button> : u.name}</span>
+                    ))}. It works there as one agent; a run of those systems uses this design as it is when the run starts.
+                  </p>
+                )}
                 <button className="btn danger" onClick={() => void remove()} data-testid="agentsys-delete">Delete the system</button>
               </div>
             )}
           </div>
         </div>
       ) : (
-        <Runs sys={sys} />
+        <Runs sys={sys} openRun={openRun ?? null} />
       )}
+    </div>
+  );
+}
+
+function ModuleForm({ a, sys, others, onChange, onId, onEntry, onRemove, onOpen }: {
+  a: AgentDef; sys: SystemDef; others: SystemRow[]; onChange: (p: Partial<AgentDef>) => void; onId: (v: string) => void;
+  onEntry: () => void; onRemove: () => void; onOpen?: () => void;
+}) {
+  const [idDraft, setIdDraft] = useState(a.id);
+  const mine = sys.edges.filter((e) => e.source === a.id || e.target === a.id);
+  const target = others.find((r) => r.id === a.system_id);
+  return (
+    <div className="agentsys-form" data-testid="agentsys-module-form">
+      <h4>Module {sys.entry === a.id ? <span className="chip">★ entry</span> : <button className="link-btn small" onClick={onEntry}>make it the entry</button>}</h4>
+      <p className="muted small">A module runs another agent system and works here as one agent: the work given to it goes to that system's entry
+        agent, whose final answer is the module's answer; the links you draw from this box are given to that entry agent.</p>
+      <div className="agentsys-row">
+        <label>Name<input value={a.name} maxLength={80} onChange={(e) => onChange({ name: e.target.value })} data-testid="agentsys-agent-name" /></label>
+        <label>Id<input value={idDraft} maxLength={40} onChange={(e) => setIdDraft(e.target.value)} onBlur={() => { onId(idDraft); setIdDraft(a.id); }}
+          className="mono" title="What the other agents call it in their routes" /></label>
+      </div>
+      <label>Role (one line, told to the other agents)<input value={a.role} maxLength={300} onChange={(e) => onChange({ role: e.target.value })}
+        data-testid="agentsys-agent-role" /></label>
+      <label>Runs the agent system
+        <select value={a.system_id ?? ""} onChange={(e) => onChange({ system_id: e.target.value || null })} data-testid="agentsys-module-system">
+          {!target && <option value={a.system_id ?? ""}>(missing system)</option>}
+          {others.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>
+      </label>
+      {target && <p className="muted small">{target.description || "(no description)"} · {target.agents} node{target.agents === 1 ? "" : "s"}</p>}
+      <label>Turns inside it per run, at most (empty: only the run's limit)
+        <input type="number" min={1} max={500} value={a.max_turns ?? ""} data-testid="agentsys-module-max-turns"
+          onChange={(e) => onChange({ max_turns: e.target.value ? Math.max(1, Math.min(500, Number(e.target.value) || 1)) : null })} />
+      </label>
+      {onOpen && a.system_id && <button className="btn" onClick={onOpen} data-testid="agentsys-module-open">Open the module ›</button>}
+      {mine.length > 0 && <p className="muted small">Links: {mine.map((e) => `${e.source} ${e.kind} → ${e.target}`).join(" · ")}</p>}
+      <button className="btn danger" onClick={onRemove} data-testid="agentsys-agent-delete">Delete the module</button>
     </div>
   );
 }
@@ -479,13 +612,16 @@ function routeText(r: Record<string, unknown> | null): string | null {
   return null;
 }
 
-function Runs({ sys }: { sys: SystemDef }) {
+function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: number } | null }) {
   const [rows, setRows] = useState<RunRow[]>([]);
   const [task, setTask] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(openRun?.run ?? null);
+  useEffect(() => { if (openRun) setOpen(openRun.run); }, [openRun]);
   const [run, setRun] = useState<Run | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [note, setNote] = useState("");
+  const [notes, setNotes] = useState<Record<number, string>>({});
+  const [runPath, setRunPath] = useState<string[]>([]);
+  useEffect(() => setRunPath([]), [open]);
   const loadRows = useCallback(async () => {
     try {
       const r = await get<{ runs: RunRow[] }>(`/agent-systems/${sys.id}/runs`);
@@ -535,12 +671,27 @@ function Runs({ sys }: { sys: SystemDef }) {
       setErr((e as ApiError).message);
     }
   };
+  // the state of every node of the run by its address; a module takes the state of its latest turn inside, or
+  // running / waiting while any turn inside it is
   const states = useMemo(() => {
     const out: Record<string, string> = {};
-    for (const st of run?.steps ?? []) out[st.agent] = st.status === "completed" ? "done" : st.status;
-    return out;
+    const busy: Record<string, string> = {};
+    for (const st of run?.steps ?? []) {
+      const s = st.status === "completed" ? "done" : st.status;
+      const parts = (st.key ?? st.agent).split("/");
+      for (let i = 1; i <= parts.length; i++) {
+        const k = parts.slice(0, i).join("/");
+        out[k] = s;
+        if (s === "waiting" || (s === "running" && busy[k] !== "waiting")) busy[k] = s;
+      }
+    }
+    return { ...out, ...busy };
   }, [run]);
-  const who = (aid: string | null) => (aid ? run?.system.agents.find((a) => a.id === aid)?.name ?? aid : "");
+  const who = (key: string | null) => (key && run ? nameAt(run.system, key) : key ?? "");
+  const level = run ? levelAt(run.system, runPath) : null;
+  const prefix = runPath.join("/");
+  const levelStates = level ? Object.fromEntries(level.agents.map((a) => [a.id, states[prefix ? `${prefix}/${a.id}` : a.id]]).filter(([, v]) => v)) : {};
+  const waitings = run ? (run.waitings ?? (run.waiting ? [run.waiting] : [])) : [];
   return (
     <div className="agentsys-runs" data-testid="agentsys-runs">
       <div className="agentsys-start">
@@ -555,7 +706,7 @@ function Runs({ sys }: { sys: SystemDef }) {
           {rows.map((r) => (
             <div key={r.id} className={`list-item ${r.id === open ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => setOpen(r.id)}
               onKeyDown={(e) => { if (e.key === "Enter") setOpen(r.id); }} data-testid="agentsys-run-item" data-status={r.status}>
-              <span className="terminals-text"><span className="terminals-label">{r.task.slice(0, 80)}</span>
+              <span className="terminals-text"><span className="terminals-label">{(r.title ?? r.task).slice(0, 80)}</span>
                 <span className="muted small"><span className={`agentsys-status ${r.status}`}>{r.status}</span> · {r.turns} turn{r.turns === 1 ? "" : "s"} · {new Date(r.created).toLocaleString()}</span></span>
             </div>
           ))}
@@ -569,27 +720,52 @@ function Runs({ sys }: { sys: SystemDef }) {
               {RUNNING(run.status) && <button className="btn danger" onClick={() => void act(() => post(`/agent-runs/${run.id}/cancel`))} data-testid="agentsys-stop">■ Stop</button>}
               {!RUNNING(run.status) && <button className="btn" onClick={() => void act(async () => { await del(`/agent-runs/${run.id}`); setOpen(null); })}>Delete the run</button>}
             </div>
-            {run.waiting && (
-              <div className="agentsys-waiting" data-testid="agentsys-waiting">
-                <b>{who(run.waiting.agent)}</b> waits for your approval before its turn ({STEP_TEXT[run.waiting.kind] ?? run.waiting.kind}).
-                <details><summary>What it was given</summary><pre>{run.waiting.message}</pre></details>
-                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="A note for it (optional)" />
-                <button className="btn primary" onClick={() => void act(async () => { await post(`/agent-runs/${run.id}/approve`, { approve: true, note }); setNote(""); })}
-                  data-testid="agentsys-approve">Approve</button>
-                <button className="btn" onClick={() => void act(() => post(`/agent-runs/${run.id}/approve`, { approve: false, note }))}>Stop the run</button>
-              </div>
+            {waitings.map((w) => {
+              const n = w.step ?? 0;
+              const note = notes[n] ?? "";
+              return (
+                <div key={n} className="agentsys-waiting" data-testid="agentsys-waiting" data-step={w.step}>
+                  <b>{who(w.key ?? w.agent)}</b> waits for your approval before its turn ({STEP_TEXT[w.kind] ?? w.kind}).
+                  <details><summary>What it was given</summary><pre>{w.message}</pre></details>
+                  <input value={note} onChange={(e) => setNotes((v) => ({ ...v, [n]: e.target.value }))} placeholder="A note for it (optional)" />
+                  <button className="btn primary" onClick={() => void act(async () => {
+                    await post(`/agent-runs/${run.id}/approve`, { approve: true, note, step: w.step ?? null });
+                    setNotes((v) => { const c = { ...v }; delete c[n]; return c; });
+                  })} data-testid="agentsys-approve">Approve</button>
+                  <button className="btn" onClick={() => void act(() => post(`/agent-runs/${run.id}/approve`, { approve: false, note, step: w.step ?? null }))}>Stop the run</button>
+                </div>
+              );
+            })}
+            {runPath.length > 0 && (
+              <nav className="agentsys-crumbs small" data-testid="agentsys-run-crumbs">
+                <button className="link-btn" onClick={() => setRunPath([])}>{run.system.name}</button>
+                {runPath.map((m, i) => (
+                  <span key={i}> › {i < runPath.length - 1
+                    ? <button className="link-btn" onClick={() => setRunPath(runPath.slice(0, i + 1))}>{levelAt(run.system, runPath.slice(0, i)).agents.find((a) => a.id === m)?.name ?? m}</button>
+                    : <b>{levelAt(run.system, runPath.slice(0, i)).agents.find((a) => a.id === m)?.name ?? m}</b>}</span>
+                ))}
+              </nav>
             )}
-            <Graph sys={run.system} sel={null} states={states} />
+            {level && (
+              <Graph sys={level} sel={null} states={levelStates}
+                moduleText={(a) => `module · ${a.system?.name ?? "?"} · ${a.system?.agents.length ?? 0} nodes`}
+                onSel={(x) => { const a = x?.t === "agent" ? level.agents.find((n) => n.id === x.id) : undefined; if (a && isModule(a) && a.system) setRunPath([...runPath, a.id]); }} />
+            )}
+            {level?.agents.some(isModule) && <p className="muted small">Click a module to see the agents inside it.</p>}
             {run.error && <div className="error-text" data-testid="agentsys-run-error">{run.error}</div>}
             {run.result != null && (
               <div className="agentsys-result" data-testid="agentsys-result"><h4>Result</h4><MarkdownView text={run.result} /></div>
             )}
-            <details open={!run.result}><summary>The task</summary><pre className="agentsys-task-text">{run.task}</pre></details>
+            {run.discussion && (
+              <p className="muted small" data-testid="agentsys-run-discussion">Answers a question asked in a discussion of <code>{run.discussion.document_path}</code>
+                {run.resumed_from ? " — it goes on with the agents' sessions and folder of the discussion's earlier run" : ""}. Its result is the answer there.</p>
+            )}
+            <details open={!run.result && !run.discussion}><summary>{run.discussion ? "The task (the prompt the discussion built)" : "The task"}</summary><pre className="agentsys-task-text">{run.task}</pre></details>
             <ol className="agentsys-steps">
               {run.steps.map((st) => (
-                <li key={st.n} className={`agentsys-step ${st.status}`} data-testid="agentsys-step" data-agent={st.agent} data-kind={st.kind}>
+                <li key={st.n} className={`agentsys-step ${st.status}`} data-testid="agentsys-step" data-agent={st.agent} data-key={st.key ?? st.agent} data-kind={st.kind}>
                   <div className="agentsys-step-head">
-                    <b>{who(st.agent)}</b> <span className="muted small">· {STEP_TEXT[st.kind] ?? st.kind}{st.source ? ` from ${who(st.source)}` : ""}</span>
+                    <b>{who(st.key ?? st.agent)}</b> <span className="muted small">· {STEP_TEXT[st.kind] ?? st.kind}{st.source ? ` from ${who(st.source)}` : ""}</span>
                     <span className={`agentsys-status ${st.status}`}>{st.status}</span>
                     {routeText(st.route) && <span className="chip">{routeText(st.route)}</span>}
                   </div>

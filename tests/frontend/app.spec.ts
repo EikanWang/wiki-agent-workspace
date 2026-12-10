@@ -7821,3 +7821,114 @@ test("Agent systems: design a team from a template, add and link an agent, run i
   await page.getByTestId("agentsys-delete").click();
   await expect(page.locator('[data-testid="agentsys-item"]', { hasText: `Team ${tag}` })).toHaveCount(0);
 });
+
+test("Agent systems: a module runs another system as one agent; open it from the design and from the run", async ({ page }) => {
+  await login(page);
+  page.on("dialog", (d) => void d.accept());
+  await page.getByTestId("activity-agentsys").click();
+  const tag = Date.now().toString(36);
+  // the inner system: a writer and a critic
+  await page.getByTestId("agentsys-template").selectOption("critic");
+  await page.getByTestId("agentsys-create").click();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue("Writer and critic");
+  await page.getByTestId("agentsys-name").fill(`Inner ${tag}`);
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  // the outer system: its lead, and the inner system as a module, made the entry
+  await page.getByTestId("agentsys-template").selectOption("blank");
+  await page.getByTestId("agentsys-create").click();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue("New agent system");
+  await page.getByTestId("agentsys-name").fill(`Outer ${tag}`);
+  await page.getByTestId("agentsys-add-module").click();
+  const form = page.getByTestId("agentsys-module-form");
+  await expect(form).toBeVisible();
+  await page.getByTestId("agentsys-module-system").selectOption({ label: `Inner ${tag}` });
+  await page.getByTestId("agentsys-agent-name").fill("Docs team");
+  await form.getByText("make it the entry").click();
+  const view = page.getByTestId("agentsys-view");
+  const mod = view.locator('[data-testid="agentsys-node"][data-module="1"]');
+  await expect(mod).toHaveCount(1);
+  await expect(mod).toContainText(`module · Inner ${tag}`);
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: `Outer ${tag}` })).toContainText("1 module");
+  // open the module: the inner system, with breadcrumbs back
+  await page.getByTestId("agentsys-module-open").click();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue(`Inner ${tag}`);
+  await expect(page.getByTestId("agentsys-crumbs")).toContainText(`Outer ${tag}`);
+  await view.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await expect(page.getByTestId("agentsys-used-by")).toContainText(`Outer ${tag}`);
+  await page.getByTestId("agentsys-crumbs").getByRole("button", { name: `Outer ${tag}` }).click();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue(`Outer ${tag}`);
+  await expect(page.getByTestId("agentsys-crumbs")).toHaveCount(0);
+  // a run: the module's writer gets the task, its critic reviews; the run graph opens the module
+  await page.getByTestId("agentsys-tab-runs").click();
+  await page.getByTestId("agentsys-task").fill("Write a limerick");
+  await page.getByTestId("agentsys-run").click();
+  await expect(page.getByTestId("agentsys-run-status")).toHaveText("completed", { timeout: 30000 });
+  const steps = page.getByTestId("agentsys-step");
+  await expect(steps).toHaveCount(2);
+  await expect(steps.nth(0)).toHaveAttribute("data-key", /^inner-[a-z0-9-]+\/writer$/);
+  await expect(steps.nth(0)).toContainText("Docs team › Writer");
+  const run = page.getByTestId("agentsys-run-view");
+  await run.locator('[data-testid="agentsys-node"][data-module="1"]').click();
+  await expect(page.getByTestId("agentsys-run-crumbs")).toContainText("Docs team");
+  await expect(run.locator('[data-testid="agentsys-node"][data-agent="critic"]')).toHaveClass(/st-done/);
+  // a system used as a module cannot be deleted; the outer one first, then the inner one
+  await page.getByTestId("agentsys-tab-design").click();
+  await page.locator('[data-testid="agentsys-item"]', { hasText: `Inner ${tag}` }).click();
+  await view.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await expect(page.getByTestId("agentsys-save")).toContainText("module of");
+  await page.locator('[data-testid="agentsys-item"]', { hasText: `Outer ${tag}` }).click();
+  await view.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await page.locator('[data-testid="agentsys-item"]', { hasText: `Inner ${tag}` }).click();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue(`Inner ${tag}`);
+  await view.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
+});
+
+test("Agent systems: a folder chat answered by an agent system, its follow-up goes to the same team, open the run", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const tag = Date.now().toString(36);
+  const call = (method: string, url: string, body?: unknown) => page.evaluate(async ([method, url, body]) => {
+    const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+    const r = await fetch(`/api/v1${url}`, { method, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return r.json();
+  }, [method, url, body] as const);
+  const team = await call("POST", "/agent-systems", { template: "critic", name: `Chat team ${tag}` });
+  try {
+    const root = page.getByTestId("tree-root").first();
+    await root.locator(".tree-root").hover();
+    await page.getByTestId("tree-chats-root").click();
+    const start = page.getByTestId("chat-new-page");
+    await expect(start).toBeVisible();
+    await start.getByTestId("model-choice-provider").selectOption({ label: `▣ Chat team ${tag}` });
+    await expect(start.getByTestId("model-choice-system")).toContainText("2 agents");
+    await page.getByTestId("chat-first").fill(`Team question ${tag}`);
+    await page.keyboard.press("Enter");
+    const chat = page.getByTestId("chat-view");
+    const answers = chat.locator('[data-testid="message-agent"][data-status="completed"]');
+    await expect(answers).toHaveCount(1, { timeout: 30000 });
+    await expect(answers.first()).toContainText(`Team question ${tag}`);
+    await expect(answers.first().getByTestId("msg-agent-system")).toContainText(`Chat team ${tag}`);
+    // the next question goes to the same team (the picker is back on its default)
+    await page.getByTestId("chat-input").fill("And then?");
+    await page.getByTestId("chat-send").click();
+    await expect(answers).toHaveCount(2, { timeout: 30000 });
+    await expect(answers.nth(1).getByTestId("msg-agent-system")).toContainText(`Chat team ${tag}`);
+    // "open the run": the run in the Agent systems view, with the writer's turn and the critic's review
+    await answers.nth(1).getByTestId("msg-open-run").click();
+    await expect(page.getByTestId("agentsys-name")).toHaveValue(`Chat team ${tag}`);
+    await expect(page.getByTestId("agentsys-run-status")).toHaveText("completed");
+    await expect(page.getByTestId("agentsys-run-discussion")).toContainText("goes on with the agents' sessions");
+    await expect(page.getByTestId("agentsys-step")).toHaveCount(2);
+    await expect(page.locator('[data-testid="agentsys-run-item"]')).toHaveCount(2);
+    await expect(page.locator('[data-testid="agentsys-run-item"]').first()).toContainText("And then?");
+  } finally {
+    await call("DELETE", `/agent-systems/${team.id}`);
+  }
+  expect(errs).toEqual([]);
+});

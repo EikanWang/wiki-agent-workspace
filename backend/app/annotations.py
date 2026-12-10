@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from . import agent_systems
 from . import anchors as anchoring
 from . import html_answers
 from .renderings import forms_of
@@ -287,11 +288,21 @@ def turn_models(s: Session, messages: list[Message]) -> dict[str, dict[str, Any]
     return result
 
 
+def answer_systems(s: Session, messages: list[Message]) -> dict[str, dict[str, Any]]:
+    """Job id → {system_id, name, run_id} of the answers given by an agent system's run."""
+    ids = [m.job_id for m in messages if m.role == "agent" and m.job_id]
+    if not ids:
+        return {}
+    rows = s.query(JobEvent).filter(JobEvent.job_id.in_(ids), JobEvent.type == "agent_system").all()
+    return {r.job_id: json.loads(r.payload_json) for r in rows}
+
+
 def thread_dict(s: Session, t: Thread, messages: list[Message], jobs_by_message: dict[str, Job], snapshots_dir: Path | None = None) -> dict[str, Any]:
     """A discussion for the API."""
     images = message_images(snapshots_dir, t.id)
     forms = forms_of(s, messages)
     models = turn_models(s, messages)
+    systems_ = answer_systems(s, messages)
     return {
         "id": t.id,
         "document_id": t.document_id,
@@ -312,6 +323,7 @@ def thread_dict(s: Session, t: Thread, messages: list[Message], jobs_by_message:
                 "error_message": (jobs_by_message[m.id].error_message if m.id in jobs_by_message else None),
                 "images": images.get(m.id, []),
                 "turn_model": models.get(m.job_id) if m.role == "agent" else None,
+                "agent_system": systems_.get(m.job_id) if m.role == "agent" and m.job_id else None,
                 **forms.get(m.id, {}),
             }
             for m in messages
@@ -455,7 +467,15 @@ class ThreadService:
             body.start, body.end = res.start, res.end
             body.prefix = res.prefix if res.prefix is not None else body.prefix
             body.suffix = res.suffix if res.suffix is not None else body.suffix
-        if body.model_choice is not None:
+        sys_id = body.model_choice.agent_system if body.model_choice is not None else None
+        if not sys_id and target is not None and target["kind"] == "side" and body.model_choice is None and body.side_of:
+            main_sys = agent_systems.thread_system(self.ctx, body.side_of)  # a side question of a chat a system answers
+            sys_id = main_sys["system_id"] if main_sys else None
+        if sys_id:
+            self._check_system_here(doc, body.pr_review)
+            agent_systems.prepare(self.ctx, sys_id)
+            sess = await self._session_for_new_thread(doc, None if body.session_id == "new" else body.session_id)
+        elif body.model_choice is not None:
             # a model chosen for this discussion: the session it starts from, if it already runs that model, else a new one
             base = None
             if body.session_id and body.session_id != "new":
@@ -573,8 +593,11 @@ class ThreadService:
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
                    "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
-        job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
-                                        on_complete=self._handoff_hook(dev_extra, agent_msg_id))
+        if sys_id:
+            job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id)
+        else:
+            job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
+                                            on_complete=self._handoff_hook(dev_extra, agent_msg_id))
         with self.ctx.db.write() as s:
             m = s.get(Message, agent_msg_id)
             if m:
@@ -604,7 +627,16 @@ class ThreadService:
             sess = self.sessions.get(t.last_session_id)
         else:
             sess = await self._session_for_new_thread(doc, None)
-        if body.model_choice is not None:
+        # an agent system: chosen now, or the one that answered this discussion (unless another agent is chosen now)
+        mapped = agent_systems.thread_system(self.ctx, thread_id)
+        sys_id = body.model_choice.agent_system if body.model_choice is not None else None
+        if not sys_id and mapped and body.model_choice is None and not body.session_id and body.chat_action is None:
+            sys_id = mapped["system_id"]
+        resume = mapped["run_id"] if mapped and sys_id == mapped["system_id"] else None
+        if sys_id:
+            self._check_system_here(doc, False)
+            agent_systems.prepare(self.ctx, sys_id)
+        elif body.model_choice is not None:
             sess = await self.sessions.session_for_model(sess, body.model_choice, self._session_title(doc))
         sess = await self._session_where(doc, sess, explicit=bool(body.session_id))
         self._check_chat_session(doc, sess)
@@ -706,20 +738,38 @@ class ThreadService:
         # fresh data every turn: Control Center and Repo Insights)
         fresh_data = bool(trend) or (is_chat_path(doc.path) and not local and self._chat_scope(doc) != "wiki")
         same = {"local_wiki": dev_extra.get("local_wiki")} if local else None  # (a reference wiki chosen since: the full prompt)
-        if not is_dev_path(doc.path) and not fresh_data and body.chat_action is None and self._continues(thread_id, sess.id, sha, same):
+        if not sys_id and not is_dev_path(doc.path) and not fresh_data and body.chat_action is None and self._continues(thread_id, sess.id, sha, same):
             # the agent's own conversation already holds this discussion: send just the new message
             prompt = followup_prompt(shown if is_chat_path(doc.path) or local or trend else body.text, doc.path)
             context["followup"] = True
         fmt = html_answers.effective(asked, structured=body.chat_action is not None or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt, said)
         context["answer_format"] = fmt
-        job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
-                                        on_complete=self._handoff_hook(dev_extra, agent_msg_id))
+        if sys_id:
+            job_id = self._system_answer(sys_id, prompt, context, title=shown, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id, resume=resume)
+        else:
+            job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
+                                            on_complete=self._handoff_hook(dev_extra, agent_msg_id))
+            agent_systems.forget_thread(self.ctx, thread_id)  # another agent answers it now
         with self.ctx.db.write() as s:
             m = s.get(Message, agent_msg_id)
             if m:
                 m.job_id = job_id
         return {"message_id": user_msg_id, "job_id": job_id, "session_id": sess.id, "agent_message_id": agent_msg_id}
+
+    def _check_system_here(self, doc: Document, pr_review: bool) -> None:
+        """Agent systems answer wiki page / passage discussions and folder chats (with their side questions) only."""
+        if (pr_review or is_dev_path(doc.path) or is_pr_path(doc.path) or is_radar_path(doc.path)
+                or self._trend(doc) or self._radar(doc) or self._local(doc)):
+            raise bad_request("an agent system can answer wiki discussions and folder chats only", "AGENT_SYSTEM_NOT_HERE")
+
+    def _system_answer(self, sys_id: str, prompt: str, context: dict[str, Any], *, title: str, sess: AgentSession, thread_id: str,
+                       agent_msg_id: str, resume: str | None = None) -> str:
+        """The question answered by a run of the agent system (agent_systems.answer): its job."""
+        keep = ("document_id", "document_path", "sha256", "quote", "answer_format")
+        return agent_systems.answer(self.ctx, sys_id, prompt, title=title, session_id=sess.id, thread_id=thread_id,
+                                    agent_message_id=agent_msg_id, document_path=str(context.get("document_path") or ""),
+                                    attachments=list(context.get("attachments") or []), context={k: context.get(k) for k in keep}, resume=resume)
 
     def _chat_scope(self, doc: Document) -> str:
         from .chats import chat_scope

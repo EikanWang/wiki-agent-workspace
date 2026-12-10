@@ -2,7 +2,7 @@ import { SessionOptions } from "./SessionOptions";
 import SkillsChip from "./SkillsChip";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
-import { AgentSession, AnswerFormat, AnswerForms, ApiError, JobEvent, Message, Thread, get, post, subscribeJob, getWorkspace } from "../api";
+import { AgentSession, AnswerFormat, AnswerForms, AnswerSystem, ApiError, JobEvent, Message, Thread, get, openAgentRun, post, subscribeJob, getWorkspace } from "../api";
 import DiffView from "./DiffView";
 import { AgentAnswer, AnswerFormatSwitch, proseOf } from "./HtmlAnswer";
 import { RefsMenu } from "./Refs";
@@ -31,6 +31,8 @@ export interface LiveJob {
   error: { code: string; message: string; hint?: string } | null;
   permission: Record<string, any> | null;
   lastSeq: number;
+  /** an agent system's run gives this answer */
+  system?: AnswerSystem | null;
 }
 
 export function useJobStream(jobId: string | null, onFinished: (job: LiveJob) => void): LiveJob | null {
@@ -77,6 +79,9 @@ export function useJobStream(jobId: string | null, onFinished: (job: LiveJob) =>
             break;
           case "notice":
             next.activity.push(p.message ?? "");
+            break;
+          case "agent_system":
+            next.system = { system_id: p.system_id, name: p.name, run_id: p.run_id };
             break;
           case "permission_request":
             next.status = "waiting_provider_permission";
@@ -497,16 +502,22 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
   const failed = status === "failed" || status === "cancelled" || status === "interrupted";
   const forms = useAnswerForms(m, isAgent && m.status === "completed" && !streamed && !!m.thread_id);
   const r = forms.rendering;
+  const team = isAgent ? (m.agent_system ?? live?.system ?? null) : null;
   return (
     <div className={`msg ${m.role} ${status}`} data-testid={`message-${m.role}`} data-status={status} data-message-id={m.id}>
       <div className="msg-head">
         <span className="who">{m.role === "user" ? "You" : "Agent"}</span>
         <span className="muted small msg-time" title={m.role === "user" ? "Asked" : "Answer started"} data-testid="msg-time">{utc8(m.created_at)}</span>
-        {isAgent && (m.turn_model || m.status === "completed") && <span className="muted small" data-testid="msg-model"
+        {team && (
+          <span className="small msg-team" data-testid="msg-agent-system" title="An agent system answered: its agents worked together on the question">
+            ▣ {team.name} <button className="link-btn small" onClick={() => openAgentRun(team)} data-testid="msg-open-run">open the run</button>
+          </span>
+        )}
+        {isAgent && !team && (m.turn_model || m.status === "completed") && <span className="muted small" data-testid="msg-model"
           title={m.turn_model?.reported ? "Reported by the provider for this answer" : "Settings recorded for the original turn"}>
           {m.turn_model ? <>{m.turn_model.reported ? "Model" : "Requested model"}: {m.turn_model.model ?? "provider default"} · Reasoning: {m.turn_model.variant ?? "provider default (level not reported)"}</> : "Model and reasoning not recorded"}
         </span>}
-        {session && <span className="muted small">{session.provider} #{session.short_id ?? statusLabel(session.status)}</span>}
+        {session && !team && <span className="muted small">{session.provider} #{session.short_id ?? statusLabel(session.status)}</span>}
         {isAgent && status !== "completed" && <span className={`chip status ${status}`}>{jobStatusLabel(status)}</span>}
         {forms.st && content && <><span className="spacer" /><AnswerFormToggle shown={forms.st.shown} form={forms.st.form} busy={forms.busy} onChoose={(f) => void forms.choose(f)} /></>}
       </div>

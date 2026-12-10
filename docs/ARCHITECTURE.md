@@ -134,12 +134,28 @@ backend/app/
                    no subagents, PR auto-reviews only on request) with its context; rename / pin / archive (kv marks) and
                    delete — /conversations
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
-                   machine, web search / read only / approval) linked by delegate / handoff / review; kv
-                   agent_systems, agent_system_runs, agent_system_run:<id>. A run is an asyncio task (Orchestrator):
-                   one hidden session per agent (origin agentsys), turns via JobManager (kind agentsys, `_cwd` the
-                   run's shared folder, `_skill_list` = only the agent's skills), routes read from a ```waw-route
-                   block and checked against the links; an agent on an SSH machine works as a server-mode machine
-                   chat (on-<name> helpers); runs alive at a restart show as interrupted — /agent-systems, /agent-runs
+                   machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
+                   module (type "module", system_id of another saved system, optional max_turns) that works as one
+                   agent — validate() refuses modules containing each other and nesting over MAX_DEPTH (6), delete
+                   refuses a system used as a module; kv agent_systems, agent_system_runs, agent_system_run:<id>. A
+                   run snapshots the module tree (each module node gets "system") and is an asyncio task
+                   (Orchestrator): a Scope per level (path `build/test`), enter() sends a module's work to its
+                   system's entry, whose links include the module box's (outer targets named `../id`); one hidden
+                   session per agent per module instance (keyed by path, origin agentsys), one run-wide turn budget
+                   plus per-module caps, parallel delegations stop their siblings when one fails, approval gates per
+                   step (run.waitings); turns via JobManager (kind agentsys, `_cwd` the run's shared folder,
+                   `_skill_list` = only the agent's skills), routes read from a ```waw-route block and checked
+                   against the links; an agent on an SSH machine works as a server-mode machine chat (on-<name>
+                   helpers); runs alive at a restart show as interrupted — /agent-systems, /agent-runs.
+                   A discussion answered by a system (model_choice.agent_system; wiki discussions and folder chats,
+                   annotations._check_system_here): answer() starts a run whose task is the discussion's prompt
+                   (run.discussion, title, attachments; DISCUSSION_TAIL tells whoever gives the final answer to follow
+                   the request's form) under a relay job (JobManager.enqueue_external, kind agentsys-answer: no CLI,
+                   no session lock) that emits `agent_system` {system_id, name, run_id}, the run's progress as a
+                   replaced delta after each change (_LISTENERS) and the result as its text; cancelling the job
+                   cancels the run. kv agent_system_thread:<thread> {system_id, run_id}: the discussion's next question
+                   goes to that system, in a run resumed from the last one (its folder and the sessions whose agent
+                   CLI still matches); another agent answering removes it
 
   gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
                    GitHub's headers, shared with other processes of the same login (locked JSON file), priorities
@@ -296,7 +312,9 @@ backend/app/
     registry.py    ProviderRegistry: builds adapters from config, caches capabilities, default provider / model
     jobs.py        JobManager: per-session serialization, event persistence (seq), SSE replay, cancel,
                    permission relay, lock-aware turns (per session's root; read-only: Codex sandbox, Antigravity
-                   plan mode), skills, turns on machines, interrupted-on-restart/shutdown
+                   plan mode), skills, turns on machines, interrupted-on-restart/shutdown; external jobs
+                   (enqueue_external: work done elsewhere — an agent system's run answering a discussion — reported
+                   through emit(), stopped through its cancel callback, no session lock)
   terminal/
     tmux.py        app-owned tmux server (socket name kept in <state_dir>/tmux-socket, generated tmux.conf)
     pty.py         PTY wrapper around `tmux attach` with asyncio reader/writer, resize

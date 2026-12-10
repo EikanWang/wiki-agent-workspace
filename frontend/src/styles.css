@@ -2472,6 +2472,11 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .agentsys-node text.name { font-weight: 600; font-size: 13px; }
 .agentsys-node text.role, .agentsys-node text.meta { fill: var(--muted); }
 .agentsys-node text.meta { font-size: 11px; }
+.agentsys-node.module rect.inner { fill: none; stroke: var(--border); stroke-width: 1; }
+.agentsys-node.module text.name { fill: var(--primary); }
+.msg-team { color: var(--primary); display: inline-flex; gap: 6px; align-items: center; }
+.agentsys-crumbs { padding: 6px 12px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.agentsys-run .agentsys-crumbs { padding: 0; }
 .agentsys-node .port { fill: var(--primary); stroke: var(--bg); stroke-width: 2; cursor: crosshair; }
 .agentsys-node.st-running rect { stroke: var(--primary); stroke-width: 2.5; stroke-dasharray: 5 3; }
 .agentsys-node.st-waiting rect { stroke: var(--warn); stroke-width: 2.5; }

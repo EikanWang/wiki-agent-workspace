@@ -1,8 +1,20 @@
 import { useEffect, useState } from "react";
 import { AgentSession, ModelList, get, variantsFor } from "../api";
 
-/** A model / reasoning level chosen for one discussion; null = what the session (or the provider) uses by default. */
-export interface ModelChoiceValue { provider?: string; model?: string; variant?: string }
+/** A model / reasoning level chosen for one discussion; null = what the session (or the provider) uses by default.
+ * `agent_system`: one of your agent systems answers instead (wiki discussions and folder chats). */
+export interface ModelChoiceValue { provider?: string; model?: string; variant?: string; agent_system?: string }
+
+interface SystemItem { id: string; name: string; description: string; agents: number }
+let sysList: Promise<SystemItem[]> | null = null;
+/** The saved agent systems (read again when the menu opens, so new ones show up). */
+function agentSystems(fresh = false): Promise<SystemItem[]> {
+  if (!sysList || fresh) {
+    sysList = get<{ systems: SystemItem[] }>("/agent-systems").then((r) => r.systems);
+    sysList.catch(() => { sysList = null; });
+  }
+  return sysList;
+}
 
 const cache = new Map<string, Promise<ModelList>>();
 function models(provider: string): Promise<ModelList> {
@@ -36,7 +48,7 @@ function availableProviders() {
  * (or the provider's configured default) — and shows what that is; choosing another runs the discussion in a
  * session with that model (a new one unless the session already uses it), so other discussions keep theirs.
  */
-export default function ModelChoice({ value, onChange, session, provider, providers }: {
+export default function ModelChoice({ value, onChange, session, provider, providers, systems }: {
   value: ModelChoiceValue | null;
   onChange: (v: ModelChoiceValue | null) => void;
   /** the session the question would use by default (its model is the default shown) */
@@ -45,9 +57,13 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   provider?: string | null;
   /** providers to choose from (more than one: a provider menu) */
   providers?: string[];
+  /** the agent menu also offers the agent systems (they answer wiki discussions and folder chats) */
+  systems?: boolean;
 }) {
   const [avail, setAvail] = useState<{ names: string[]; dflt: string | null } | null>(null);
+  const [teams, setTeams] = useState<SystemItem[]>([]);
   useEffect(() => { if (!providers) void availableProviders().then(setAvail).catch(() => undefined); }, [providers]);
+  useEffect(() => { if (systems) void agentSystems().then(setTeams).catch(() => undefined); }, [systems]);
   const provs = providers ?? avail?.names;
   const baseProvider = session?.provider ?? provider ?? avail?.dflt ?? provs?.[0] ?? null;
   const prov = value?.provider ?? baseProvider;
@@ -61,6 +77,35 @@ export default function ModelChoice({ value, onChange, session, provider, provid
     return () => { alive = false; };
   }, [prov]);
   if (!prov) return null;
+  const team = value?.agent_system ? teams.find((t) => t.id === value.agent_system) : undefined;
+  const pickAgent = (v: string) => {
+    if (v.startsWith("sys:")) { setCustom(false); onChange({ agent_system: v.slice(4) }); return; }
+    if (value?.agent_system) { onChange(v === baseProvider ? null : { provider: v }); return; }
+    set({ provider: v, model: undefined, variant: undefined });
+  };
+  const agentMenu = (provs && provs.length > 1) || (systems && teams.length > 0) ? (
+    <select value={value?.agent_system ? `sys:${value.agent_system}` : prov} onChange={(e) => pickAgent(e.target.value)}
+      onFocus={() => { if (systems) void agentSystems(true).then(setTeams).catch(() => undefined); }} data-testid="model-choice-provider"
+      title={systems ? "The agent that answers, or one of your agent systems (a team of agents)" : undefined}>
+      {systems && teams.length > 0 ? <optgroup label="Agents">{(provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}</optgroup>
+        : (provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}
+      {systems && teams.length > 0 && (
+        <optgroup label="Agent systems">
+          {teams.map((t) => <option key={t.id} value={`sys:${t.id}`}>▣ {t.name}</option>)}
+        </optgroup>
+      )}
+      {value?.agent_system && !team && <option value={`sys:${value.agent_system}`}>▣ (agent system)</option>}
+    </select>
+  ) : null;
+  if (value?.agent_system) {
+    return (
+      <span className="model-choice" data-testid="model-choice" title="An agent system answers: its entry agent gets the question with its context">
+        {agentMenu}
+        <span className="muted small" data-testid="model-choice-system">{team ? `${team.agents} agents · each question is a run` : "agent system"}</span>
+        <button className="link-btn small" onClick={() => onChange(null)} title="Back to the default agent" data-testid="model-choice-reset">default</button>
+      </span>
+    );
+  }
   // what "default" means here: the session's model, else the provider's configured one
   const sameProv = !session || session.provider === prov;
   const dModel = (sameProv ? session?.model : null) ?? list?.default_model ?? null;
@@ -78,11 +123,7 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   const pickModel = (id: string) => set({ model: id, variant: list && value?.variant && !variantsFor(list, id || dModel).includes(value.variant) ? undefined : value?.variant });
   return (
     <span className="model-choice" data-testid="model-choice" title="Model and reasoning level for this question (default: the session's)">
-      {provs && provs.length > 1 && (
-        <select value={prov} onChange={(e) => set({ provider: e.target.value, model: undefined, variant: undefined })} data-testid="model-choice-provider">
-          {provs.map((p) => <option key={p} value={p}>{p}</option>)}
-        </select>
-      )}
+      {agentMenu}
       {custom || !known ? (
         <input value={model} placeholder={dModel ?? "model id"} onChange={(e) => set({ model: e.target.value.trim() })} onBlur={() => !model && setCustom(false)}
           className="mono" data-testid="model-choice-input" />

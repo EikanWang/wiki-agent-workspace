@@ -38,6 +38,7 @@ class JobManager:
         self._cancel_requested: set[str] = set()
         self._pending_permissions: dict[str, dict[str, Any]] = {}
         self._on_complete: dict[str, Any] = {}
+        self._external_cancel: dict[str, Any] = {}  # job id → how to stop an external job's work
         self._shutting_down = False
         self.locks = None       # LockService of the primary root, set by main
         self.documents = None   # DocumentService of the primary root, set by main
@@ -174,6 +175,55 @@ class JobManager:
         if lock is None:
             lock = self._locks[session_id] = asyncio.Lock()
         return lock
+
+    # ------------------------------------------------------------------ external jobs
+    def enqueue_external(self, *, session_id: str, thread_id: str | None, prompt: str, context: dict[str, Any],
+                         agent_message_id: str | None, kind: str, runner, cancel) -> str:
+        """A job whose work is done elsewhere (an agent system's run answering a discussion): `runner(emit)` reports
+        its progress through `emit(type, payload)` and returns (status, text, error code, error message); `cancel()`
+        stops the work. It does not take the session's lock (the work runs its own turns) and runs no CLI itself."""
+        job_id = new_id()
+        with self.db.write() as s:
+            s.add(Job(id=job_id, session_id=session_id, thread_id=thread_id, kind=kind, status="queued", prompt=prompt,
+                      context_json=json.dumps(context, ensure_ascii=False), agent_message_id=agent_message_id))
+        self._external_cancel[job_id] = cancel
+        self._emit(job_id, "queued", {"status": "queued", "thread_id": thread_id, "session_id": session_id})
+        self._tasks[job_id] = asyncio.get_running_loop().create_task(self._run_external(job_id, runner))
+        return job_id
+
+    async def _run_external(self, job_id: str, runner) -> None:
+        with self.db.write() as s:
+            job = s.get(Job, job_id)
+            assert job is not None
+            job.status = "running"
+            job.started_at = utcnow()
+            thread_id, kind = job.thread_id, job.kind
+            if job.agent_message_id:
+                m = s.get(Message, job.agent_message_id)
+                if m:
+                    m.status = "running"
+        self._emit(job_id, "running", {"status": "running", "thread_id": thread_id})
+        try:
+            status, text, code, message = await runner(lambda etype, payload: self._emit(job_id, etype, payload))
+        except asyncio.CancelledError:
+            status, text, code, message = "cancelled", "", "CANCELLED", "stopped"
+        except Exception as exc:  # pragma: no cover - defensive
+            log.exception("external job %s crashed", job_id)
+            status, text, code, message = "failed", "", "INTERNAL_ERROR", str(exc)[:500]
+        finally:
+            self._tasks.pop(job_id, None)
+            self._external_cancel.pop(job_id, None)
+            self._cancel_requested.discard(job_id)
+        if status == "completed":
+            self._finish(job_id, "completed", None, None, text)
+            self._emit(job_id, "completed", {"status": "completed", "text": text, "thread_id": thread_id, "kind": kind})
+        elif status == "cancelled":
+            self._finish(job_id, "cancelled", "CANCELLED", message or "cancelled by user", text)
+            self._emit(job_id, "cancelled", {"status": "cancelled", "text": text, "thread_id": thread_id})
+        else:
+            self._finish(job_id, "failed", code or "FAILED", message or "failed", text)
+            self._emit(job_id, "failed", {"status": "failed", "code": code or "FAILED", "message": message or "failed", "text": text,
+                                         "thread_id": thread_id, "hint": "See the run in Agent systems; ask again to retry."})
 
     # ------------------------------------------------------------------ run
     async def _run(self, job_id: str) -> None:
@@ -554,6 +604,11 @@ class JobManager:
             raise not_found("job not found", "JOB_NOT_FOUND")
         if job.status in TERMINAL:
             return {"job_id": job_id, "status": job.status}
+        stop = self._external_cancel.get(job_id)
+        if stop is not None:  # its work stops; the job settles as cancelled when it has
+            self._cancel_requested.add(job_id)
+            stop()
+            return {"job_id": job_id, "status": "cancelling"}
         self._cancel_requested.add(job_id)
         handle = self._handles.get(job_id)
         if handle is not None:
