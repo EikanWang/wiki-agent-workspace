@@ -35,10 +35,11 @@ import { splitLocal } from "./localPath";
 import WorkspaceMenu from "./components/WorkspaceMenu";
 import AccountMenu from "./components/AccountMenu";
 import ReviewsPanel, { loadReviews, reviewBadge, useReviews } from "./components/ReviewsPanel";
-import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, SessionsIcon, TerminalIcon, WikiIcon } from "./components/Icons";
+import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, NetworkIcon, RadarIcon, ServerIcon, SessionsIcon, TerminalIcon, WikiIcon } from "./components/Icons";
 import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, useConversations } from "./components/Conversations";
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
+import AgentSystemView, { AgentSystemsPanel } from "./components/AgentSystems";
 import InsightsView, { InsightsPanel } from "./components/Insights";
 import TerminalsPanel from "./components/TerminalsPanel";
 import { useGhAutoRefresh } from "./ghRefresh";
@@ -73,10 +74,10 @@ const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
 const FOLD_STRIP_PX = 22;
 const SIDEBAR_VIEW_NAMES: Record<Prefs["sidebarView"], string> = {
-  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines",
+  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines", agentsys: "Agent systems",
 };
 
-type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "sessions";
+type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "agentsys" | "sessions";
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
@@ -446,6 +447,7 @@ export default function App() {
       else if (prefs.sidebarView === "insights") setView("insights");
       else if (prefs.sidebarView === "radar") setView("radar");
       else if (prefs.sidebarView === "machines") setView("machines");
+      else if (prefs.sidebarView === "agentsys") setView("agentsys");
       else if (prefs.sidebarView === "terminal") setView("terminal"); // the Terminal activity: the terminals
       else if (ui.view === "terminal") setView("terminal");
       else if (ui.view === "chats") openChats(ui.chat ?? { ws: getWorkspace() ?? "", path: null });
@@ -537,7 +539,7 @@ export default function App() {
       if (t?.closest(".xterm, .monaco-editor")) return;
       e.preventDefault();
       updatePrefs({ sidebarView: "files", listOpen: true });
-      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "machines" ? "document" : v));
+      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "machines" || v === "agentsys" ? "document" : v));
       setSearchFocus((k) => k + 1);
     };
     window.addEventListener("keydown", onKey);
@@ -737,6 +739,10 @@ export default function App() {
   const [radarNav, setRadarNav] = useState<RadarNav>(() => { try { return JSON.parse(localStorage.getItem("waw.radar.nav") || "") as RadarNav; } catch { return { tab: "digest" }; } });
   useEffect(() => { localStorage.setItem("waw.radar.nav", JSON.stringify(radarNav)); }, [radarNav]);
   const machinesState = useMachines(!!authed);
+  const [agentSys, setAgentSysRaw] = useState<string | null>(() => localStorage.getItem("waw.agentSystem"));
+  const setAgentSys = useCallback((id: string | null) => { setAgentSysRaw(id); if (id) localStorage.setItem("waw.agentSystem", id); else localStorage.removeItem("waw.agentSystem"); }, []);
+  const [agentSysVersion, setAgentSysVersion] = useState(0);
+  const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
   const [machineName, setMachineName] = useState<string>(() => localStorage.getItem("waw.machine") || "local");
   useEffect(() => { localStorage.setItem("waw.machine", machineName); }, [machineName]);
   const [addMachine, setAddMachine] = useState(false);
@@ -747,7 +753,7 @@ export default function App() {
     const keep = fromRadar.current && sidebarView === "radar" && view === "document";
     fromRadar.current = false;
     if (keep) return;
-    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
+    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines" || sidebarView === "agentsys") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     if (uiRestored && sidebarView === "terminal" && (view === "document" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -1154,7 +1160,7 @@ export default function App() {
       {boot.settings.watcher_error && <div className="banner warn">{boot.settings.watcher_error}</div>}
       {!watcherReady && <div className="banner">The file watcher is still indexing this workspace; until it finishes, use the ↻ button in the file tree to see new files and changes.</div>}
 
-      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
+      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
         <aside className={`sidebar with-activity ${listOpen ? "" : "list-folded"}`} data-list={listOpen ? "open" : "folded"}>
           {!sidebarOpen && (
             <button className="sidebar-strip" onClick={() => setSidebarOpen(() => true)} title="Show the sidebar" aria-label="Show the sidebar" data-testid="sidebar-unhide">
@@ -1163,7 +1169,7 @@ export default function App() {
           )}
           <nav className="activity-bar" aria-label="Sidebar views">
             <ActivityButtons order={orderOf(prefs.activityOrder)} onOrder={(o) => updatePrefs({ activityOrder: o })} buttons={{
-              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
+              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
                 <WikiIcon size={20} />
               </button>,
               sessions: <button className={sidebarView === "sessions" ? "active" : ""} onClick={() => { if (sidebarView === "sessions" && view === "sessions") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "sessions", listOpen: true }); setView("sessions"); }}
@@ -1176,7 +1182,7 @@ export default function App() {
                 <FilesIcon size={20} />
               </button>,
               reviews: hub?.available ? (
-                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
+                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
                   <PullRequestIcon size={20} />
                   {reviewBadge(reviews.queue) > 0 && <span className="activity-badge" data-testid="activity-reviews-badge">{reviewBadge(reviews.queue)}</span>}
                 </button>
@@ -1209,6 +1215,10 @@ export default function App() {
                 title="Machines: this server and SSH machines to work on — connection checks, host keys, keys, what they have" aria-label="Machines" aria-pressed={sidebarView === "machines"} data-testid="activity-machines">
                 <ServerIcon size={20} />
                 {machinesState.machines.some((m) => m.status !== "online" && m.status !== "unknown") && <span className="activity-badge alarm" title="A machine is not reachable">!</span>}
+              </button>,
+              agentsys: <button className={sidebarView === "agentsys" ? "active" : ""} onClick={() => { if (sidebarView === "agentsys") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "agentsys", listOpen: true }); setView("agentsys"); }}
+                title="Agent systems: design teams of agents (roles, skills, machines, how they work together) and run them on a task" aria-label="Agent systems" aria-pressed={sidebarView === "agentsys"} data-testid="activity-agentsys">
+                <NetworkIcon size={20} />
               </button>,
             }} />
             <span className="activity-spacer" />
@@ -1289,6 +1299,11 @@ export default function App() {
           {sidebarView === "radar" && (
             <div className="sidebar-content">
               <RadarPanel nav={view === "radar" ? radarNav : null} onNav={(n) => { setRadarNav(n); setView("radar"); }} owner={!!hub?.available} />
+            </div>
+          )}
+          {sidebarView === "agentsys" && (
+            <div className="sidebar-content">
+              <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setView("agentsys"); }} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1477,6 +1492,13 @@ export default function App() {
               if (r.pr) { openPr(r.pr.repo, r.pr.number); return; }
               if (await openDocument(r.path)) setDocTabs((tabs) => tabs.map((t) => (t.path === r.path ? { ...t, title: r.title } : t)));
             }} />
+          </section>
+        )}
+        {view === "agentsys" && authed && (
+          <section className="center agentsys-center">
+            {agentSys ? <AgentSystemView id={agentSys} machines={machinesState.machines} onChanged={bumpAgentSys}
+              onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
+              : <div className="agentsys-empty muted">Pick an agent system in the list, or make a new one from a template.</div>}
           </section>
         )}
         {view === "machines" && authed && (

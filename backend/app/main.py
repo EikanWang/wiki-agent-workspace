@@ -397,6 +397,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import conversations
 
     api.include_router(conversations.router)
+    from . import agent_systems
+
+    api.include_router(agent_systems.router)
     from . import monitor
 
     api.include_router(monitor.router)

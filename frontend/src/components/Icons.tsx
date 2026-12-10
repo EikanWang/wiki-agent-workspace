@@ -23,3 +23,4 @@ export const ServerIcon = (p: { size?: number }) => <S {...p}><rect x="2.2" y="2
 export const DashboardIcon = (p: { size?: number }) => <S {...p}><path d="M2 13.5h12" /><path d="M3.5 13.5V9M6.5 13.5V5.5M9.5 13.5V7.5M12.5 13.5V3" /></S>;
 export const SessionsIcon = (p: { size?: number }) => <S {...p}><path d="M4.5 2.5h8a1 1 0 011 1v5" /><path d="M2.5 5.5a1 1 0 011-1h7a1 1 0 011 1v5a1 1 0 01-1 1H6.5l-2.5 2v-2h-.5a1 1 0 01-1-1z" /><path d="M5 7.2h4M5 9.2h2.5" /></S>;
 export const RadarIcon = (p: { size?: number }) => <S {...p}><circle cx="8" cy="8" r="6" /><circle cx="8" cy="8" r="3" /><path d="M8 8l4.2-4.2" /><circle cx="10.6" cy="10.2" r=".8" /></S>;
+export const NetworkIcon = (p: { size?: number }) => <S {...p}><rect x="5.6" y="1.8" width="4.8" height="3.4" rx=".8" /><rect x="1.6" y="10.8" width="4.8" height="3.4" rx=".8" /><rect x="9.6" y="10.8" width="4.8" height="3.4" rx=".8" /><path d="M8 5.2v2.6M4 10.8V7.8h8v3" /></S>;

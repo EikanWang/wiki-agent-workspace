@@ -6521,13 +6521,13 @@ test("activity bar: drag the icons into the order you like, or move them with th
   const order = () => page.getByTestId("activity-slot").evaluateAll((els) => els.map((e) => e.getAttribute("data-activity")));
   const initial = await order();
   expect(initial.slice(0, 2)).toEqual(["files", "sessions"]);
-  expect(initial.slice(-5)).toEqual(["agents", "terminal", "insights", "radar", "machines"]);
+  expect(initial.slice(-6)).toEqual(["agents", "terminal", "insights", "radar", "machines", "agentsys"]);
   // drag Agents onto the top half of Wiki: it goes first
   const wiki = page.locator('[data-activity="files"]');
   await page.locator('[data-activity="agents"]').dragTo(wiki, { targetPosition: { x: 18, y: 4 } });
   await expect.poll(order).toEqual(["agents", ...initial.filter((x) => x !== "agents")]);
-  // drag Wiki below Machines: it goes last
-  await wiki.dragTo(page.locator('[data-activity="machines"]'), { targetPosition: { x: 18, y: 32 } });
+  // drag Wiki below Agent systems: it goes last
+  await wiki.dragTo(page.locator('[data-activity="agentsys"]'), { targetPosition: { x: 18, y: 32 } });
   const dragged = ["agents", ...initial.filter((x) => x !== "agents" && x !== "files"), "files"];
   await expect.poll(order).toEqual(dragged);
   // the buttons still work where they are now
@@ -6544,7 +6544,7 @@ test("activity bar: drag the icons into the order you like, or move them with th
   await page.getByTestId("activity-files").click({ button: "right" });
   await expect(page.getByTestId("activity-move-down")).toBeDisabled();
   await page.getByTestId("activity-move-up").click();
-  await expect.poll(async () => (await order()).slice(-2)).toEqual(["files", "machines"]);
+  await expect.poll(async () => (await order()).slice(-2)).toEqual(["files", "agentsys"]);
   // Escape closes the menu; reset brings back the default order
   await page.getByTestId("activity-terminal").click({ button: "right" });
   await page.keyboard.press("Escape");
@@ -7768,4 +7768,56 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await call("DELETE", `/chats?path=${encodeURIComponent(lc.path)}`);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Agent systems: design a team from a template, add and link an agent, run it, see each agent's turn and the result", async ({ page }) => {
+  await login(page);
+  page.on("dialog", (d) => void d.accept());
+  await page.getByTestId("activity-agentsys").click();
+  await expect(page.getByTestId("agentsys-panel")).toBeVisible();
+  await page.getByTestId("agentsys-template").selectOption("critic");
+  await page.getByTestId("agentsys-create").click();
+  const view = page.getByTestId("agentsys-view");
+  await expect(view.getByTestId("agentsys-node")).toHaveCount(2);
+  await expect(view.getByTestId("agentsys-edge")).toHaveCount(1);
+  const tag = Date.now().toString(36);
+  await page.getByTestId("agentsys-name").fill(`Team ${tag}`);
+  // a third agent, linked from the writer by dragging from its port
+  await page.getByTestId("agentsys-add-agent").click();
+  await expect(page.getByTestId("agentsys-agent-form")).toBeVisible();
+  await page.getByTestId("agentsys-agent-name").fill("Editor");
+  await page.getByTestId("agentsys-agent-role").fill("Polishes the text");
+  await page.getByTestId("agentsys-link-kind").selectOption("handoff");
+  const port = view.locator('[data-testid="agentsys-node"][data-agent="writer"] [data-testid="agentsys-port"]');
+  const target = view.locator('[data-testid="agentsys-node"][data-agent="agent-3"] rect');
+  const a = (await port.boundingBox())!;
+  const b = (await target.boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 40, b.y + 30, { steps: 8 });
+  await page.mouse.up();
+  await expect(view.locator('[data-testid="agentsys-edge"][data-edge="writer-handoff-agent-3"]')).toBeVisible();
+  await expect(page.getByTestId("agentsys-edge-kind")).toHaveValue("handoff");
+  await page.getByTestId("agentsys-edge-note").fill("when the draft is approved");
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: `Team ${tag}` })).toBeVisible();
+  // the link and the new agent are saved
+  await page.reload();
+  await expect(page.getByTestId("agentsys-view").getByTestId("agentsys-node")).toHaveCount(3);
+  await expect(page.getByTestId("agentsys-view").getByTestId("agentsys-edge")).toHaveCount(2);
+  // deploy: a run on a task
+  await page.getByTestId("agentsys-tab-runs").click();
+  await page.getByTestId("agentsys-task").fill("Write a haiku about kernels");
+  await page.getByTestId("agentsys-run").click();
+  await expect(page.getByTestId("agentsys-run-status")).toHaveText("completed", { timeout: 30000 });
+  const steps = page.getByTestId("agentsys-step");
+  await expect(steps).toHaveCount(2);
+  await expect(steps.nth(0)).toHaveAttribute("data-agent", "writer");
+  await expect(steps.nth(1)).toHaveAttribute("data-kind", "review");
+  await expect(page.getByTestId("agentsys-result")).toContainText("Write a haiku about kernels");
+  await expect(page.locator('[data-testid="agentsys-run-item"][data-status="completed"]')).toHaveCount(1);
+  await page.getByTestId("agentsys-tab-design").click();
+  await page.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: `Team ${tag}` })).toHaveCount(0);
 });

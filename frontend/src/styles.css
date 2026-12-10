@@ -2442,3 +2442,96 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .conv-parts-sides { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 7px; border-radius: 0 0 6px 6px; }
 .conv-parts-menu .link-btn { align-self: flex-start; margin: 4px 6px 2px; font-size: 12px; }
 .conv-panel-tools { display: inline-flex; gap: 4px; align-items: center; }
+
+/* Agent systems: the designer (graph + inspector) and the runs */
+.agentsys-panel { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.agentsys-new { display: flex; gap: 6px; padding: 8px 12px 4px; }
+.agentsys-new select { flex: 1; min-width: 0; }
+.agentsys-about { padding: 2px 12px 8px; }
+.agentsys-center { min-height: 0; display: flex; }
+.agentsys-empty { margin: auto; }
+.agentsys-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.agentsys-head { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.agentsys-name { font-size: 16px; font-weight: 600; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 3px 6px; min-width: 120px; flex: 0 1 320px; }
+.agentsys-name:hover, .agentsys-name:focus { border-color: var(--border); }
+.agentsys-tabs { display: flex; gap: 4px; }
+.agentsys-tabs button { border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 4px 12px; cursor: pointer; }
+.agentsys-tabs button.active { background: var(--accent); border-color: var(--primary); }
+.agentsys-save { margin-left: auto; }
+.agentsys-save.error { color: var(--red); }
+.agentsys-design { display: flex; flex: 1; min-height: 0; }
+.agentsys-canvas { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.agentsys-toolbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex-wrap: wrap; }
+.agentsys-graph-box { flex: 1; overflow: auto; min-height: 220px; background: var(--card); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; }
+.agentsys-graph { display: block; touch-action: none; user-select: none; }
+.agentsys-node { cursor: grab; }
+.agentsys-node rect { fill: var(--bg); stroke: var(--border); stroke-width: 1.5; }
+.agentsys-node.selected rect { stroke: var(--primary); stroke-width: 2.5; }
+.agentsys-node text { fill: var(--fg); font-size: 12px; pointer-events: none; }
+.agentsys-node text.name { font-weight: 600; font-size: 13px; }
+.agentsys-node text.role, .agentsys-node text.meta { fill: var(--muted); }
+.agentsys-node text.meta { font-size: 11px; }
+.agentsys-node .port { fill: var(--primary); stroke: var(--bg); stroke-width: 2; cursor: crosshair; }
+.agentsys-node.st-running rect { stroke: var(--primary); stroke-width: 2.5; stroke-dasharray: 5 3; }
+.agentsys-node.st-waiting rect { stroke: var(--warn); stroke-width: 2.5; }
+.agentsys-node.st-done rect { stroke: var(--green); stroke-width: 2; }
+.agentsys-node.st-failed rect, .agentsys-node.st-cancelled rect { stroke: var(--red); stroke-width: 2; }
+.agentsys-edge { cursor: pointer; }
+.agentsys-edge line { stroke-width: 2; }
+.agentsys-edge line.hit { stroke: transparent; stroke-width: 12; }
+.agentsys-edge text { font-size: 11px; fill: var(--muted); }
+.agentsys-edge.delegate line:not(.hit), .agentsys-edge-draft.delegate { stroke: var(--primary); }
+.agentsys-edge.handoff line:not(.hit), .agentsys-edge-draft.handoff { stroke: var(--green); }
+.agentsys-edge.review line:not(.hit), .agentsys-edge-draft.review { stroke: var(--warn); stroke-dasharray: 6 4; }
+.agentsys-edge.selected line:not(.hit) { stroke-width: 3.5; }
+.agentsys-edge-draft { stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+.agentsys-arrowhead.delegate { fill: var(--primary); }
+.agentsys-arrowhead.handoff { fill: var(--green); }
+.agentsys-arrowhead.review { fill: var(--warn); }
+.agentsys-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 6px 12px; color: var(--muted); }
+.agentsys-swatch { display: inline-block; width: 18px; height: 3px; vertical-align: middle; }
+.agentsys-swatch.delegate { background: var(--primary); }
+.agentsys-swatch.handoff { background: var(--green); }
+.agentsys-swatch.review { background: var(--warn); }
+.agentsys-inspector { width: 360px; flex: none; border-left: 1px solid var(--border); overflow: auto; padding: 10px 12px; }
+.agentsys-form { display: flex; flex-direction: column; gap: 8px; }
+.agentsys-form h4 { margin: 0; display: flex; gap: 8px; align-items: center; }
+.agentsys-form label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.agentsys-form input:not([type="checkbox"]), .agentsys-form textarea, .agentsys-form select { border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; background: var(--bg); }
+.agentsys-form textarea { resize: vertical; }
+.agentsys-row { display: flex; gap: 8px; }
+.agentsys-row > label { flex: 1; min-width: 0; }
+.agentsys-checks { display: flex; flex-direction: column; gap: 2px; }
+.agentsys-checks label, .agentsys-skills label { flex-direction: row; align-items: center; gap: 6px; }
+.agentsys-skills { max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; display: flex; flex-direction: column; gap: 2px; }
+.agentsys-skills label.missing { color: var(--warn); }
+.agentsys-runs { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 10px 12px; gap: 6px; }
+.agentsys-start { display: flex; gap: 8px; align-items: flex-end; }
+.agentsys-start textarea { flex: 1; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--bg); resize: vertical; }
+.agentsys-runs-body { display: flex; flex: 1; min-height: 0; gap: 12px; }
+.agentsys-run-list { width: 260px; flex: none; overflow: auto; border-right: 1px solid var(--border); }
+.agentsys-run { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.agentsys-run .agentsys-graph-box { flex: none; max-height: 320px; }
+.agentsys-run-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.agentsys-status { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--accent); }
+.agentsys-status.completed { background: var(--new-bg); color: var(--new); }
+.agentsys-status.failed, .agentsys-status.cancelled, .agentsys-status.interrupted { background: var(--warn-bg); color: var(--red); }
+.agentsys-status.waiting { background: var(--warn-bg); color: var(--warn); }
+.agentsys-waiting { border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.agentsys-waiting details { flex-basis: 100%; }
+.agentsys-waiting input { flex: 1; min-width: 160px; border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; background: var(--bg); }
+.agentsys-result { border: 1px solid var(--green); border-radius: 8px; padding: 8px 12px; }
+.agentsys-result h4 { margin: 0 0 4px; }
+.agentsys-run pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 300px; overflow: auto; background: var(--card); padding: 6px 8px; border-radius: 6px; }
+.agentsys-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; }
+.agentsys-step { border-left: 3px solid var(--border); padding-left: 10px; }
+.agentsys-step.running { border-left-color: var(--primary); }
+.agentsys-step.waiting { border-left-color: var(--warn); }
+.agentsys-step.completed { border-left-color: var(--green); }
+.agentsys-step.failed, .agentsys-step.cancelled { border-left-color: var(--red); }
+.agentsys-step-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 900px) {
+  .agentsys-design, .agentsys-runs-body { flex-direction: column; }
+  .agentsys-inspector, .agentsys-run-list { width: auto; border-left: none; border-right: none; max-height: 45vh; }
+}

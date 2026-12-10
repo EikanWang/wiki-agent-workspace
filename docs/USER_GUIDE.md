@@ -47,7 +47,8 @@ Git/GitHub credentials, whoever is signed in.
 - The **activity bar** at the left edge switches the sidebar: **Wiki** (the file tree of the wiki folders),
   [**Local files**](#local-files), [**Reviews**](#reviews-github) (GitHub, when signed in as the server's owner),
   [**PR Development**](#pr-development), [**Agents**](#agents-monitor), **Terminal**, [**Repo
-  Insights**](#repo-insights), [**AI Radar**](#ai-radar) and [**Machines**](#machines). Drag an icon to reorder
+  Insights**](#repo-insights), [**AI Radar**](#ai-radar), [**Machines**](#machines) and [**Agent
+  systems**](#agent-systems-teams-of-agents). Drag an icon to reorder
   them, or right-click one for **Move up**, **Move down** and **Reset to the default order**; the order is kept.
 - **Terminal** is the wiki's Terminal view on its own: the server's terminals are listed in the sidebar (**+** opens
   one in your home folder, **+ New terminal in a folder…** one where you choose, **+ New terminal on a machine…** an
@@ -1094,6 +1095,59 @@ button's count. Its last switch, **↳ Side questions**, hides the side question
 page's *side questions* checkbox, reachable from the sidebar too). The button then says what is left out
 ("7 of 8 parts · no side questions"; "7/8 · no ↳" in the sidebar); **Show all** brings everything back. The choice
 is kept for your account; at least one part stays ticked.
+
+## Agent systems (teams of agents)
+
+The **Agent systems** button of the activity bar (three linked boxes) is where you design a team of agents, each with
+its own responsibility, and run it on a task. The sidebar lists your systems; pick a template and click **+ New**:
+
+- **Blank** — one agent to start from;
+- **Supervisor and workers** — a lead plans, delegates to a researcher and a coder (in parallel) and combines their
+  answers; a reviewer checks the coder's work;
+- **Pipeline** — spec writer → implementer → tester, each handing the work on;
+- **Writer and critic** — a writer drafts, a critic sends the draft back with feedback until it approves it.
+
+### Designing
+
+The **Design** tab shows the agents as boxes and their links as arrows. Drag a box to move it; drag from its **●** to
+another agent to link them, with the kind chosen in **New links**. Changes are saved as you go ("saved" at the top
+right). Click an agent to edit it in the inspector on the right:
+
+- **Name**, **Id** (how the other agents call it), **Role** (one line) and **Instructions**;
+- **Agent and model** — OpenCode, Codex… and the model and reasoning level; empty means your default agent;
+- **Works on** — this server, or one of your Machines: the agent CLI runs here and runs its commands on the machine
+  over ssh (`on-<machine>`, `put-…`, `get-…`), like a Machines chat in *server* mode;
+- **web search**, **read only**, and **wait for my approval before each turn**;
+- **Skills** — tick the skills (SKILL.md) of the open folders this agent gets. An agent of a system is told about
+  *only* the skills you ticked for it, not every skill of the folders, so each one sees what its role needs.
+
+Click a link to change its kind, add a note on when to use it (the agents are told), or delete it. The kinds are those
+of the common agent frameworks (OpenAI Agents SDK, LangGraph, CrewAI, AutoGen):
+
+| Link A → B | What happens |
+|---|---|
+| **delegate** | A sends B a task, gets B's answer back and goes on (several delegations at once run in parallel) |
+| **handoff** | A passes the work on and stops; B's final answer is the result |
+| **review** | B reviews each final answer of A: approves it or sends it back with feedback, up to *Review rounds* times |
+
+With nothing selected, the inspector shows the system: its description (told to every agent), the **entry agent** (★,
+the one that gets the task), the most turns of a run and the most review rounds, and **Delete the system**.
+
+### Deploying and following a run
+
+The **▶ Deploy & runs** tab starts a run: type the task and click **▶ Run** (Ctrl+Enter). Scripts can start one
+too with `POST /api/v1/agent-systems/<id>/runs` and `{"task": "…"}` (signed in, with the CSRF token). The run shows
+the graph with each agent's state (working, waiting, done, failed), every turn in order — who, why (the task, a
+delegation, a handoff, a review, a revision), what it was given, its answer and where it routed the work — and the
+final **Result**. All agents of a run share one working folder (shown at the top): they put their files there.
+
+An agent asks for a delegation or a handoff with a small `waw-route` block at the end of its answer; the app checks it
+against your links and asks the agent again when it names an agent it is not linked to. Each agent keeps one agent
+session for the whole run (it remembers its earlier turns); these sessions are not listed in the session pickers.
+
+A run stops at the entry agent's final answer, at the turn limit, when a turn fails, or when you click **■ Stop**. An
+agent with *wait for my approval* pauses the run before each of its turns: **Approve** (with an optional note for it)
+or **Stop the run**. A run still going when the server restarts is shown as *interrupted*. Finished runs can be deleted.
 
 ## Agents (monitor)
 

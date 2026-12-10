@@ -451,6 +451,9 @@ class JobManager:
     def _with_skills(self, prompt: str, root: Path | None, cwd: Path | None, context: dict[str, Any]) -> tuple[str, list[Path]]:
         from .. import skills as sk
 
+        if "_skill_list" in context:
+            # an agent of an agent system: only the skills it was given, already listed in its prompt
+            return prompt, []
         remote = context.get("_remote")
         if remote:
             # on an SSH host: the skills of every connected folder were copied there (`skill_map`: local skill folder →

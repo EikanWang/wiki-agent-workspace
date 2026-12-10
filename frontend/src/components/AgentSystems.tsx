@@ -1,0 +1,607 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type React from "react";
+import { ApiError, MachineInfo, del, get, post, put } from "../api";
+import MarkdownView from "./MarkdownView";
+import ModelChoice from "./ModelChoice";
+
+export type LinkKind = "delegate" | "handoff" | "review";
+export interface AgentDef {
+  id: string; name: string; role: string; instructions: string; provider: string | null; model: string | null; variant: string | null;
+  machine: string; skills: string[]; web_search: boolean; read_only: boolean; approval: boolean; x: number; y: number;
+}
+export interface LinkDef { id: string; source: string; target: string; kind: LinkKind; note: string }
+export interface SystemDef {
+  id: string; name: string; description: string; agents: AgentDef[]; edges: LinkDef[]; entry: string | null;
+  limits: { max_turns: number; max_rounds: number }; updated?: string;
+}
+interface SystemRow { id: string; name: string; description: string; agents: number; updated: string | null }
+interface Template { id: string; title: string; about: string }
+interface Skill { name: string; description: string; path: string; folder: string }
+interface Options { skills: Skill[]; providers: string[]; default_provider: string | null }
+interface Step {
+  n: number; agent: string; kind: string; source: string | null; message: string; status: string; text: string; error: string | null;
+  route: Record<string, unknown> | null; started: string; ended: string | null; job_id: string | null;
+}
+interface Run {
+  id: string; system_id: string; name: string; task: string; status: string; created: string; finished: string | null; turns: number;
+  steps: Step[]; result: string | null; error: string | null; folder: string; system: SystemDef;
+  waiting: { agent: string; kind: string; message: string } | null;
+}
+type RunRow = Pick<Run, "id" | "task" | "status" | "created" | "finished" | "turns" | "error">;
+
+const W = 176;
+const H = 66;
+const KIND_TEXT: Record<LinkKind, string> = {
+  delegate: "delegates to — sends a task, gets the answer back, goes on",
+  handoff: "hands off to — passes the work on and stops",
+  review: "is reviewed by — approves or sends back with feedback",
+};
+const STEP_TEXT: Record<string, string> = {
+  task: "the task", delegated: "delegated", handoff: "handed off", results: "the answers of its delegates", review: "review",
+  revise: "revision", fix: "asked to fix its route",
+};
+const RUNNING = (s: string) => s === "running" || s === "waiting";
+
+/** The agent systems in the sidebar, and a new one from a template. */
+export function AgentSystemsPanel({ active, onOpen, version }: { active: string | null; onOpen: (id: string) => void; version: number }) {
+  const [rows, setRows] = useState<SystemRow[] | null>(null);
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [tpl, setTpl] = useState("supervisor");
+  const [err, setErr] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const r = await get<{ systems: SystemRow[]; templates: Template[] }>("/agent-systems");
+      setRows(r.systems);
+      setTemplates(r.templates);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load, version]);
+  const create = async () => {
+    setErr(null);
+    try {
+      const s = await post<SystemDef>("/agent-systems", { template: tpl });
+      await load();
+      onOpen(s.id);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  return (
+    <div className="agentsys-panel" data-testid="agentsys-panel">
+      <div className="panel-head"><span className="panel-title">Agent systems</span></div>
+      <div className="agentsys-new">
+        <select value={tpl} onChange={(e) => setTpl(e.target.value)} aria-label="Template" data-testid="agentsys-template"
+          title={templates.find((t) => t.id === tpl)?.about}>
+          {templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+        </select>
+        <button className="btn primary" onClick={() => void create()} data-testid="agentsys-create">+ New</button>
+      </div>
+      {templates.find((t) => t.id === tpl) && <div className="muted small agentsys-about">{templates.find((t) => t.id === tpl)!.about}</div>}
+      {err && <div className="error-text">{err}</div>}
+      {rows?.length === 0 && <div className="muted small agentsys-about">No agent system yet: pick a template and click <b>+ New</b>.</div>}
+      {rows?.map((r) => (
+        <div key={r.id} className={`list-item ${r.id === active ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => onOpen(r.id)}
+          onKeyDown={(e) => { if (e.key === "Enter") onOpen(r.id); }} data-testid="agentsys-item" title={r.description}>
+          <span className="terminals-text"><span className="terminals-label">{r.name}</span>
+            <span className="muted small">{r.agents} agent{r.agents === 1 ? "" : "s"}</span></span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Where the segment from (ax, ay) to the centre of the box at (bx, by) enters that box. */
+function clip(ax: number, ay: number, bx: number, by: number): [number, number] {
+  const dx = ax - bx;
+  const dy = ay - by;
+  if (!dx && !dy) return [bx, by];
+  const t = Math.min(Math.abs(dx) > 0 ? W / 2 / Math.abs(dx) : Infinity, Math.abs(dy) > 0 ? H / 2 / Math.abs(dy) : Infinity);
+  return [bx + dx * Math.min(1, t), by + dy * Math.min(1, t)];
+}
+
+type Sel = { t: "agent"; id: string } | { t: "edge"; id: string } | null;
+
+/** The graph of a system: agents as boxes, links as arrows. Editable (drag boxes, drag from ● to link) or read-only with each agent's state in a run. */
+function Graph({ sys, sel, onSel, onMove, onLink, kind, states }: {
+  sys: SystemDef; sel: Sel; onSel?: (s: Sel) => void; onMove?: (id: string, x: number, y: number) => void;
+  onLink?: (from: string, to: string) => void; kind?: LinkKind; states?: Record<string, string>;
+}) {
+  const ref = useRef<SVGSVGElement>(null);
+  const [drag, setDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
+  const [linking, setLinking] = useState<{ from: string; x: number; y: number } | null>(null);
+  const linked = useRef(false); // the click that ends a link drag must not clear the new link's selection
+  const width = Math.max(640, ...sys.agents.map((a) => a.x + W + 40));
+  const height = Math.max(320, ...sys.agents.map((a) => a.y + H + 40));
+  const at = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top] as const;
+  };
+  const byId = new Map(sys.agents.map((a) => [a.id, a]));
+  const move = (e: React.PointerEvent) => {
+    if (drag && onMove) {
+      const [x, y] = at(e);
+      onMove(drag.id, Math.max(0, Math.round(x - drag.dx)), Math.max(0, Math.round(y - drag.dy)));
+    } else if (linking) {
+      const [x, y] = at(e);
+      setLinking({ ...linking, x, y });
+    }
+  };
+  const up = () => { setDrag(null); setLinking(null); };
+  return (
+    <div className="agentsys-graph-box">
+      <svg ref={ref} width={width} height={height} className={`agentsys-graph ${linking ? "linking" : ""}`} onPointerMove={move} onPointerUp={up}
+        onPointerLeave={up} onClick={(e) => { if (linked.current) linked.current = false; else if (e.target === ref.current) onSel?.(null); }} data-testid="agentsys-graph">
+        <defs>
+          {(["delegate", "handoff", "review"] as LinkKind[]).map((k) => (
+            <marker key={k} id={`agentsys-arrow-${k}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0L10 5L0 10z" className={`agentsys-arrowhead ${k}`} />
+            </marker>
+          ))}
+        </defs>
+        {sys.edges.map((e) => {
+          const a = byId.get(e.source);
+          const b = byId.get(e.target);
+          if (!a || !b) return null;
+          const back = sys.edges.some((o) => o.source === e.target && o.target === e.source);
+          const ax0 = a.x + W / 2;
+          const ay0 = a.y + H / 2;
+          const bx0 = b.x + W / 2;
+          const by0 = b.y + H / 2;
+          const len = Math.hypot(bx0 - ax0, by0 - ay0) || 1;
+          const off = back ? 8 : 0;
+          const ox = (-(by0 - ay0) / len) * off;
+          const oy = ((bx0 - ax0) / len) * off;
+          const [sx, sy] = clip(bx0 + ox, by0 + oy, ax0 + ox, ay0 + oy);
+          const [tx, ty] = clip(ax0 + ox, ay0 + oy, bx0 + ox, by0 + oy);
+          const selected = sel?.t === "edge" && sel.id === e.id;
+          return (
+            <g key={e.id} className={`agentsys-edge ${e.kind} ${selected ? "selected" : ""}`} onClick={(ev) => { ev.stopPropagation(); onSel?.({ t: "edge", id: e.id }); }}
+              data-testid="agentsys-edge" data-edge={e.id}>
+              <line x1={sx} y1={sy} x2={tx} y2={ty} className="hit" />
+              <line x1={sx} y1={sy} x2={tx} y2={ty} markerEnd={`url(#agentsys-arrow-${e.kind})`} />
+              <text x={(sx + tx) / 2 + ox} y={(sy + ty) / 2 + oy - 4} textAnchor="middle">{e.kind}</text>
+            </g>
+          );
+        })}
+        {linking && byId.get(linking.from) && (
+          <line className={`agentsys-edge-draft ${kind}`} x1={byId.get(linking.from)!.x + W} y1={byId.get(linking.from)!.y + H / 2} x2={linking.x} y2={linking.y} />
+        )}
+        {sys.agents.map((a) => {
+          const st = states?.[a.id];
+          const selected = sel?.t === "agent" && sel.id === a.id;
+          return (
+            <g key={a.id} transform={`translate(${a.x},${a.y})`} className={`agentsys-node ${selected ? "selected" : ""} ${st ? "st-" + st : ""}`}
+              data-testid="agentsys-node" data-agent={a.id}
+              onPointerDown={(e) => {
+                if (!onMove) return;
+                const [x, y] = at(e);
+                setDrag({ id: a.id, dx: x - a.x, dy: y - a.y });
+              }}
+              onPointerUp={(e) => {
+                if (linking && linking.from !== a.id) { e.stopPropagation(); linked.current = true; onLink?.(linking.from, a.id); setLinking(null); }
+              }}
+              onClick={(e) => { e.stopPropagation(); onSel?.({ t: "agent", id: a.id }); }}>
+              <rect width={W} height={H} rx={8} />
+              <text x={10} y={20} className="name">{sys.entry === a.id ? "★ " : ""}{a.name.length > 20 ? a.name.slice(0, 19) + "…" : a.name}</text>
+              <text x={10} y={38} className="role">{a.role.length > 27 ? a.role.slice(0, 26) + "…" : a.role || "(no role)"}</text>
+              <text x={10} y={56} className="meta">
+                {a.machine === "local" ? "this server" : a.machine}{a.skills.length ? ` · ${a.skills.length} skill${a.skills.length > 1 ? "s" : ""}` : ""}
+                {a.approval ? " · ⏸" : ""}{a.read_only ? " · ro" : ""}{a.web_search ? " · web" : ""}{st ? ` · ${st}` : ""}
+              </text>
+              {onLink && (
+                <circle cx={W} cy={H / 2} r={7} className="port" data-testid="agentsys-port"
+                  onPointerDown={(e) => { e.stopPropagation(); const [x, y] = at(e); setLinking({ from: a.id, x, y }); }}>
+                  <title>Drag to another agent to link them</title>
+                </circle>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+function slug(name: string, taken: string[]): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "agent";
+  let id = base;
+  for (let k = 2; taken.includes(id); k++) id = `${base}-${k}`;
+  return id;
+}
+
+/** An agent system: its design (agents, links, skills, machines) and its runs. */
+export default function AgentSystemView({ id, machines, onChanged, onDeleted }: {
+  id: string; machines: MachineInfo[]; onChanged: () => void; onDeleted: () => void;
+}) {
+  const [sys, setSys] = useState<SystemDef | null>(null);
+  const [opts, setOpts] = useState<Options | null>(null);
+  const [tab, setTab] = useState<"design" | "runs">("design");
+  const [sel, setSel] = useState<Sel>(null);
+  const [kind, setKind] = useState<LinkKind>("delegate");
+  const [save, setSave] = useState<"saved" | "saving" | "dirty" | string>("saved");
+  const timer = useRef<number | null>(null);
+  const latest = useRef<SystemDef | null>(null);
+  useEffect(() => {
+    setSys(null);
+    setSel(null);
+    setSave("saved");
+    get<SystemDef>(`/agent-systems/${id}`).then(setSys).catch((e) => setSave((e as ApiError).message));
+  }, [id]);
+  useEffect(() => { get<Options>("/agent-systems-options").then(setOpts).catch(() => undefined); }, []);
+  const flush = useCallback(async () => {
+    const s = latest.current;
+    if (!s) return;
+    timer.current = null;
+    setSave("saving");
+    try {
+      const { id: sid, agents, edges, entry, limits, name, description } = s;
+      await put(`/agent-systems/${sid}`, { name, description, agents, edges, entry, limits });
+      setSave((v) => (latest.current === s ? "saved" : v));
+      onChanged();
+    } catch (e) {
+      setSave((e as ApiError).message);
+    }
+  }, [onChanged]);
+  useEffect(() => () => { if (timer.current) { window.clearTimeout(timer.current); void flush(); } }, [flush]);
+  const edit = (fn: (s: SystemDef) => SystemDef) => {
+    setSys((cur) => {
+      if (!cur) return cur;
+      const next = fn(cur);
+      latest.current = next;
+      return next;
+    });
+    setSave("dirty");
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => void flush(), 600);
+  };
+  if (!sys) return <div className="agentsys-view"><div className="muted">{save !== "saved" ? save : "Loading…"}</div></div>;
+  const agent = sel?.t === "agent" ? sys.agents.find((a) => a.id === sel.id) : undefined;
+  const link = sel?.t === "edge" ? sys.edges.find((e) => e.id === sel.id) : undefined;
+  const setAgent = (aid: string, patch: Partial<AgentDef>) => edit((s) => ({ ...s, agents: s.agents.map((a) => (a.id === aid ? { ...a, ...patch } : a)) }));
+  const addAgent = () => {
+    const n = sys.agents.length;
+    const aid = slug(`agent ${n + 1}`, sys.agents.map((a) => a.id));
+    const a: AgentDef = { id: aid, name: `Agent ${n + 1}`, role: "", instructions: "", provider: null, model: null, variant: null, machine: "local",
+      skills: [], web_search: false, read_only: false, approval: false, x: 40 + (n % 3) * 220, y: 40 + Math.floor(n / 3) * 120 };
+    edit((s) => ({ ...s, agents: [...s.agents, a], entry: s.entry ?? aid }));
+    setSel({ t: "agent", id: aid });
+  };
+  const removeAgent = (aid: string) => {
+    edit((s) => {
+      const agents = s.agents.filter((a) => a.id !== aid);
+      return { ...s, agents, edges: s.edges.filter((e) => e.source !== aid && e.target !== aid), entry: s.entry === aid ? agents[0]?.id ?? null : s.entry };
+    });
+    setSel(null);
+  };
+  const renameId = (old: string, raw: string) => {
+    const nid = raw.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 40);
+    if (!nid || nid === old || sys.agents.some((a) => a.id === nid)) return;
+    edit((s) => ({
+      ...s, entry: s.entry === old ? nid : s.entry, agents: s.agents.map((a) => (a.id === old ? { ...a, id: nid } : a)),
+      edges: s.edges.map((e) => {
+        const source = e.source === old ? nid : e.source;
+        const target = e.target === old ? nid : e.target;
+        return { ...e, source, target, id: `${source}-${e.kind}-${target}` };
+      }),
+    }));
+    setSel({ t: "agent", id: nid });
+  };
+  const addLink = (from: string, to: string) => {
+    const lid = `${from}-${kind}-${to}`;
+    if (!sys.edges.some((e) => e.id === lid)) edit((s) => ({ ...s, edges: [...s.edges, { id: lid, source: from, target: to, kind, note: "" }] }));
+    setSel({ t: "edge", id: lid });
+  };
+  const remove = async () => {
+    if (!window.confirm(`Delete the agent system "${sys.name}"? Its runs stay in the list of runs until you delete them.`)) return;
+    try {
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = null;
+      latest.current = null;
+      await del(`/agent-systems/${sys.id}`);
+      onDeleted();
+    } catch (e) {
+      setSave((e as ApiError).message);
+    }
+  };
+  const machineNames = machines.filter((m) => m.kind !== "bastion" && m.name !== "local").map((m) => m.name);
+  return (
+    <div className="agentsys-view" data-testid="agentsys-view">
+      <div className="agentsys-head">
+        <input className="agentsys-name" value={sys.name} maxLength={120} onChange={(e) => edit((s) => ({ ...s, name: e.target.value }))} aria-label="Name of the system"
+          data-testid="agentsys-name" />
+        <nav className="agentsys-tabs">
+          <button className={tab === "design" ? "active" : ""} onClick={() => setTab("design")} data-testid="agentsys-tab-design">Design</button>
+          <button className={tab === "runs" ? "active" : ""} onClick={async () => { if (timer.current) { window.clearTimeout(timer.current); await flush(); } setTab("runs"); }}
+            data-testid="agentsys-tab-runs">▶ Deploy &amp; runs</button>
+        </nav>
+        <span className={`muted small agentsys-save ${save !== "saved" && save !== "saving" && save !== "dirty" ? "error" : ""}`} data-testid="agentsys-save">
+          {save === "saved" ? "saved" : save === "saving" || save === "dirty" ? "saving…" : save}</span>
+      </div>
+      {tab === "design" ? (
+        <div className="agentsys-design">
+          <div className="agentsys-canvas">
+            <div className="agentsys-toolbar">
+              <button className="btn" onClick={addAgent} data-testid="agentsys-add-agent">+ Agent</button>
+              <label className="small">New links:{" "}
+                <select value={kind} onChange={(e) => setKind(e.target.value as LinkKind)} data-testid="agentsys-link-kind">
+                  <option value="delegate">delegate</option><option value="handoff">handoff</option><option value="review">review</option>
+                </select>
+              </label>
+              <span className="muted small">Drag an agent to move it; drag from its ● to another agent to link them.</span>
+            </div>
+            <Graph sys={sys} sel={sel} onSel={setSel} kind={kind} onLink={addLink}
+              onMove={(aid, x, y) => setSys((s) => {
+                if (!s) return s;
+                const next = { ...s, agents: s.agents.map((a) => (a.id === aid ? { ...a, x, y } : a)) };
+                latest.current = next;
+                if (timer.current) window.clearTimeout(timer.current);
+                timer.current = window.setTimeout(() => void flush(), 600);
+                return next;
+              })} />
+            <div className="agentsys-legend small">
+              {(Object.keys(KIND_TEXT) as LinkKind[]).map((k) => <span key={k}><span className={`agentsys-swatch ${k}`} /> A {KIND_TEXT[k]} B</span>)}
+              <span>★ entry agent (gets the task) · ⏸ waits for your approval</span>
+            </div>
+          </div>
+          <div className="agentsys-inspector" data-testid="agentsys-inspector">
+            {agent ? (
+              <AgentForm key={agent.id} a={agent} sys={sys} opts={opts} machines={machineNames} onChange={(p) => setAgent(agent.id, p)}
+                onId={(v) => renameId(agent.id, v)} onEntry={() => edit((s) => ({ ...s, entry: agent.id }))} onRemove={() => removeAgent(agent.id)} />
+            ) : link ? (
+              <div className="agentsys-form">
+                <h4>Link</h4>
+                <p className="small">{sys.agents.find((a) => a.id === link.source)?.name} {KIND_TEXT[link.kind].split(" — ")[0]} {sys.agents.find((a) => a.id === link.target)?.name}</p>
+                <label>Kind
+                  <select value={link.kind} data-testid="agentsys-edge-kind" onChange={(e) => {
+                    const k = e.target.value as LinkKind;
+                    const nid = `${link.source}-${k}-${link.target}`;
+                    if (sys.edges.some((x) => x.id === nid)) return;
+                    edit((s) => ({ ...s, edges: s.edges.map((x) => (x.id === link.id ? { ...x, kind: k, id: nid } : x)) }));
+                    setSel({ t: "edge", id: nid });
+                  }}>
+                    <option value="delegate">delegate</option><option value="handoff">handoff</option><option value="review">review</option>
+                  </select>
+                </label>
+                <p className="muted small">{KIND_TEXT[link.kind].split(" — ")[1]}</p>
+                <label>When to use it (told to the agents)
+                  <input value={link.note} maxLength={500} onChange={(e) => edit((s) => ({ ...s, edges: s.edges.map((x) => (x.id === link.id ? { ...x, note: e.target.value } : x)) }))}
+                    placeholder="e.g. anything about CUDA kernels" data-testid="agentsys-edge-note" />
+                </label>
+                <button className="btn danger" onClick={() => { edit((s) => ({ ...s, edges: s.edges.filter((x) => x.id !== link.id) })); setSel(null); }}
+                  data-testid="agentsys-edge-delete">Delete the link</button>
+              </div>
+            ) : (
+              <div className="agentsys-form">
+                <h4>System</h4>
+                <label>Description (told to every agent)
+                  <textarea rows={3} value={sys.description} maxLength={5000} onChange={(e) => edit((s) => ({ ...s, description: e.target.value }))} />
+                </label>
+                <label>Entry agent (gets the task)
+                  <select value={sys.entry ?? ""} onChange={(e) => edit((s) => ({ ...s, entry: e.target.value || null }))} data-testid="agentsys-entry">
+                    {sys.agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                </label>
+                <div className="agentsys-row">
+                  <label>Turns per run, at most
+                    <input type="number" min={1} max={500} value={sys.limits.max_turns} data-testid="agentsys-max-turns"
+                      onChange={(e) => edit((s) => ({ ...s, limits: { ...s.limits, max_turns: Math.max(1, Math.min(500, Number(e.target.value) || 1)) } }))} />
+                  </label>
+                  <label>Review rounds, at most
+                    <input type="number" min={1} max={20} value={sys.limits.max_rounds}
+                      onChange={(e) => edit((s) => ({ ...s, limits: { ...s.limits, max_rounds: Math.max(1, Math.min(20, Number(e.target.value) || 1)) } }))} />
+                  </label>
+                </div>
+                <p className="muted small">Click an agent or a link to edit it. Each agent keeps one agent session for the whole run; all agents
+                  of a run share a working folder.</p>
+                <button className="btn danger" onClick={() => void remove()} data-testid="agentsys-delete">Delete the system</button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <Runs sys={sys} />
+      )}
+    </div>
+  );
+}
+
+function AgentForm({ a, sys, opts, machines, onChange, onId, onEntry, onRemove }: {
+  a: AgentDef; sys: SystemDef; opts: Options | null; machines: string[]; onChange: (p: Partial<AgentDef>) => void; onId: (v: string) => void;
+  onEntry: () => void; onRemove: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const [idDraft, setIdDraft] = useState(a.id);
+  const skills = opts?.skills ?? [];
+  const known = new Set(skills.map((s) => s.path));
+  const shown = skills.filter((s) => !q || `${s.name} ${s.description} ${s.folder}`.toLowerCase().includes(q.toLowerCase()));
+  const missing = a.skills.filter((p) => !known.has(p));
+  const toggle = (p: string) => onChange({ skills: a.skills.includes(p) ? a.skills.filter((x) => x !== p) : [...a.skills, p] });
+  const mine = sys.edges.filter((e) => e.source === a.id || e.target === a.id);
+  return (
+    <div className="agentsys-form" data-testid="agentsys-agent-form">
+      <h4>Agent {sys.entry === a.id ? <span className="chip">★ entry</span> : <button className="link-btn small" onClick={onEntry} data-testid="agentsys-make-entry">make it the entry</button>}</h4>
+      <div className="agentsys-row">
+        <label>Name<input value={a.name} maxLength={80} onChange={(e) => onChange({ name: e.target.value })} data-testid="agentsys-agent-name" /></label>
+        <label>Id<input value={idDraft} maxLength={40} onChange={(e) => setIdDraft(e.target.value)} onBlur={() => { onId(idDraft); setIdDraft(a.id); }}
+          className="mono" title="What the other agents call it in their routes" /></label>
+      </div>
+      <label>Role (one line)<input value={a.role} maxLength={300} onChange={(e) => onChange({ role: e.target.value })} placeholder="e.g. Writes and tests SYCL kernels"
+        data-testid="agentsys-agent-role" /></label>
+      <label>Instructions
+        <textarea rows={5} value={a.instructions} maxLength={20000} onChange={(e) => onChange({ instructions: e.target.value })}
+          placeholder="How it works, what it must and must not do, what its answer contains" data-testid="agentsys-agent-instructions" />
+      </label>
+      <label>Agent and model</label>
+      <ModelChoice value={a.provider || a.model || a.variant ? { provider: a.provider ?? undefined, model: a.model ?? undefined, variant: a.variant ?? undefined } : null}
+        onChange={(v) => onChange({ provider: v?.provider ?? null, model: v?.model ?? null, variant: v?.variant ?? null })}
+        provider={opts?.default_provider} providers={opts?.providers.length ? opts.providers : undefined} />
+      <label>Works on
+        <select value={a.machine} onChange={(e) => onChange({ machine: e.target.value })} data-testid="agentsys-agent-machine">
+          <option value="local">this server</option>
+          {machines.map((m) => <option key={m} value={m}>{m}</option>)}
+          {a.machine !== "local" && !machines.includes(a.machine) && <option value={a.machine}>{a.machine} (unknown)</option>}
+        </select>
+      </label>
+      {a.machine !== "local" && <p className="muted small">The agent CLI runs on this server and runs its commands on {a.machine} over ssh (as a machine chat in server mode).</p>}
+      <div className="agentsys-checks">
+        <label><input type="checkbox" checked={a.web_search} onChange={(e) => onChange({ web_search: e.target.checked })} /> web search</label>
+        <label><input type="checkbox" checked={a.read_only} onChange={(e) => onChange({ read_only: e.target.checked })} /> read only</label>
+        <label><input type="checkbox" checked={a.approval} onChange={(e) => onChange({ approval: e.target.checked })} data-testid="agentsys-agent-approval" /> wait for my approval before each turn</label>
+      </div>
+      <label>Skills ({a.skills.length} given)
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Filter the ${skills.length} skills of the open folders`} data-testid="agentsys-skill-filter" />
+      </label>
+      <div className="agentsys-skills" data-testid="agentsys-skills">
+        {missing.map((p) => (
+          <label key={p} className="missing" title={p}><input type="checkbox" checked onChange={() => toggle(p)} /> {p.split("/").slice(-2, -1)[0]} <span className="muted small">(not found now)</span></label>
+        ))}
+        {[...shown].sort((x, y) => Number(a.skills.includes(y.path)) - Number(a.skills.includes(x.path))).slice(0, 200).map((s) => (
+          <label key={s.path} title={`${s.description}\n${s.path}`}>
+            <input type="checkbox" checked={a.skills.includes(s.path)} onChange={() => toggle(s.path)} data-testid="agentsys-skill" data-skill={s.name} /> {s.name}
+            <span className="muted small"> · {s.folder.split("/").slice(-2).join("/")}</span>
+          </label>
+        ))}
+        {!skills.length && <span className="muted small">No skill in the open folders.</span>}
+      </div>
+      {mine.length > 0 && <p className="muted small">Links: {mine.map((e) => `${e.source} ${e.kind} → ${e.target}`).join(" · ")}</p>}
+      <button className="btn danger" onClick={onRemove} data-testid="agentsys-agent-delete">Delete the agent</button>
+    </div>
+  );
+}
+
+function routeText(r: Record<string, unknown> | null): string | null {
+  if (!r) return null;
+  if (Array.isArray(r.delegate)) return "→ delegates to " + (r.delegate as { to?: string }[]).map((t) => t.to).join(", ");
+  if (r.handoff && typeof r.handoff === "object") return "→ hands off to " + String((r.handoff as { to?: string }).to);
+  if (typeof r.verdict === "string") return r.verdict === "revise" ? "✗ asks for a revision" : "✓ approves";
+  return null;
+}
+
+function Runs({ sys }: { sys: SystemDef }) {
+  const [rows, setRows] = useState<RunRow[]>([]);
+  const [task, setTask] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [run, setRun] = useState<Run | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const loadRows = useCallback(async () => {
+    try {
+      const r = await get<{ runs: RunRow[] }>(`/agent-systems/${sys.id}/runs`);
+      setRows(r.runs);
+      setOpen((o) => o ?? r.runs[0]?.id ?? null);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  }, [sys.id]);
+  useEffect(() => { void loadRows(); }, [loadRows]);
+  useEffect(() => {
+    if (!open) { setRun(null); return; }
+    let alive = true;
+    let t: number | undefined;
+    const tick = async () => {
+      try {
+        const r = await get<Run>(`/agent-runs/${open}`);
+        if (!alive) return;
+        setRun(r);
+        if (RUNNING(r.status)) t = window.setTimeout(() => void tick(), 1500);
+        else void loadRows();
+      } catch (e) {
+        if (alive) setErr((e as ApiError).message);
+      }
+    };
+    void tick();
+    return () => { alive = false; window.clearTimeout(t); };
+  }, [open, loadRows]);
+  const start = async () => {
+    setErr(null);
+    try {
+      const r = await post<Run>(`/agent-systems/${sys.id}/runs`, { task });
+      setTask("");
+      setOpen(r.id);
+      await loadRows();
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  const act = async (fn: () => Promise<unknown>) => {
+    setErr(null);
+    try {
+      await fn();
+      if (open) setRun(await get<Run>(`/agent-runs/${open}`));
+      await loadRows();
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  const states = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const st of run?.steps ?? []) out[st.agent] = st.status === "completed" ? "done" : st.status;
+    return out;
+  }, [run]);
+  const who = (aid: string | null) => (aid ? run?.system.agents.find((a) => a.id === aid)?.name ?? aid : "");
+  return (
+    <div className="agentsys-runs" data-testid="agentsys-runs">
+      <div className="agentsys-start">
+        <textarea rows={3} value={task} onChange={(e) => setTask(e.target.value)} placeholder={`The task for ${sys.agents.find((a) => a.id === sys.entry)?.name ?? "the entry agent"}…`}
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && task.trim()) void start(); }} data-testid="agentsys-task" />
+        <button className="btn primary" disabled={!task.trim() || !sys.agents.length} onClick={() => void start()} data-testid="agentsys-run">▶ Run</button>
+      </div>
+      <p className="muted small">Scripts can start a run too: <code>POST /api/v1/agent-systems/{sys.id}/runs</code> with <code>{"{\"task\": \"…\"}"}</code>.</p>
+      {err && <div className="error-text">{err}</div>}
+      <div className="agentsys-runs-body">
+        <div className="agentsys-run-list">
+          {rows.map((r) => (
+            <div key={r.id} className={`list-item ${r.id === open ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => setOpen(r.id)}
+              onKeyDown={(e) => { if (e.key === "Enter") setOpen(r.id); }} data-testid="agentsys-run-item" data-status={r.status}>
+              <span className="terminals-text"><span className="terminals-label">{r.task.slice(0, 80)}</span>
+                <span className="muted small"><span className={`agentsys-status ${r.status}`}>{r.status}</span> · {r.turns} turn{r.turns === 1 ? "" : "s"} · {new Date(r.created).toLocaleString()}</span></span>
+            </div>
+          ))}
+          {!rows.length && <div className="muted small">No run yet.</div>}
+        </div>
+        {run && (
+          <div className="agentsys-run" data-testid="agentsys-run-view">
+            <div className="agentsys-run-head">
+              <span className={`agentsys-status ${run.status}`} data-testid="agentsys-run-status">{run.status}</span>
+              <span className="muted small">{run.turns} turn{run.turns === 1 ? "" : "s"} · shared folder <code>{run.folder}</code></span>
+              {RUNNING(run.status) && <button className="btn danger" onClick={() => void act(() => post(`/agent-runs/${run.id}/cancel`))} data-testid="agentsys-stop">■ Stop</button>}
+              {!RUNNING(run.status) && <button className="btn" onClick={() => void act(async () => { await del(`/agent-runs/${run.id}`); setOpen(null); })}>Delete the run</button>}
+            </div>
+            {run.waiting && (
+              <div className="agentsys-waiting" data-testid="agentsys-waiting">
+                <b>{who(run.waiting.agent)}</b> waits for your approval before its turn ({STEP_TEXT[run.waiting.kind] ?? run.waiting.kind}).
+                <details><summary>What it was given</summary><pre>{run.waiting.message}</pre></details>
+                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="A note for it (optional)" />
+                <button className="btn primary" onClick={() => void act(async () => { await post(`/agent-runs/${run.id}/approve`, { approve: true, note }); setNote(""); })}
+                  data-testid="agentsys-approve">Approve</button>
+                <button className="btn" onClick={() => void act(() => post(`/agent-runs/${run.id}/approve`, { approve: false, note }))}>Stop the run</button>
+              </div>
+            )}
+            <Graph sys={run.system} sel={null} states={states} />
+            {run.error && <div className="error-text" data-testid="agentsys-run-error">{run.error}</div>}
+            {run.result != null && (
+              <div className="agentsys-result" data-testid="agentsys-result"><h4>Result</h4><MarkdownView text={run.result} /></div>
+            )}
+            <details open={!run.result}><summary>The task</summary><pre className="agentsys-task-text">{run.task}</pre></details>
+            <ol className="agentsys-steps">
+              {run.steps.map((st) => (
+                <li key={st.n} className={`agentsys-step ${st.status}`} data-testid="agentsys-step" data-agent={st.agent} data-kind={st.kind}>
+                  <div className="agentsys-step-head">
+                    <b>{who(st.agent)}</b> <span className="muted small">· {STEP_TEXT[st.kind] ?? st.kind}{st.source ? ` from ${who(st.source)}` : ""}</span>
+                    <span className={`agentsys-status ${st.status}`}>{st.status}</span>
+                    {routeText(st.route) && <span className="chip">{routeText(st.route)}</span>}
+                  </div>
+                  <details><summary className="small">What it was given</summary><pre>{st.message}</pre></details>
+                  {st.text ? <MarkdownView text={st.text} /> : st.status === "running" ? <span className="muted small">working…</span> : null}
+                  {st.error && <div className="error-text">{st.error}</div>}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

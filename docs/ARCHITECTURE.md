@@ -133,6 +133,13 @@ backend/app/
   conversations.py every recent agent conversation of the window (discussions, chats, side questions of all parts;
                    no subagents, PR auto-reviews only on request) with its context; rename / pin / archive (kv marks) and
                    delete — /conversations
+  agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
+                   machine, web search / read only / approval) linked by delegate / handoff / review; kv
+                   agent_systems, agent_system_runs, agent_system_run:<id>. A run is an asyncio task (Orchestrator):
+                   one hidden session per agent (origin agentsys), turns via JobManager (kind agentsys, `_cwd` the
+                   run's shared folder, `_skill_list` = only the agent's skills), routes read from a ```waw-route
+                   block and checked against the links; an agent on an SSH machine works as a server-mode machine
+                   chat (on-<name> helpers); runs alive at a restart show as interrupted — /agent-systems, /agent-runs
 
   gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
                    GitHub's headers, shared with other processes of the same login (locked JSON file), priorities
