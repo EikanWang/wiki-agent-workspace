@@ -132,7 +132,16 @@ class Settings:
     # extra root folders opened in the same window: [{"root": "/path", "name": "optional"}]
     workspaces: list[dict[str, str]] = field(default_factory=list)
     default_provider: str | None = None
-    agent_env_script: str | None = None  # [agents] env_script: sourced for every agent process
+    # [agents] env_script: sourced for every agent process; a list = one script per API key, the next one used when a
+    # key cannot run agents (agents.base.switch_key)
+    agent_env_script: str | list[str] | None = None
+    agent_key_retry_minutes: float = 30.0  # [agents] key_retry_minutes: a failed key is tried again after this
+    # [agents] key_files: one file per API key; key_switch_command (gets the next file on stdin) puts it in use,
+    # key_target is the file it writes (which key is in use), key_models the model id prefixes the keys are for
+    agent_key_files: list[str] = field(default_factory=list)
+    agent_key_switch_command: str = ""
+    agent_key_target: str = ""
+    agent_key_models: list[str] = field(default_factory=list)
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
     access_token: str = ""
     server_secret: str = ""
@@ -245,7 +254,11 @@ class Settings:
                 "access_token": self.access_token,
                 "server_secret": self.server_secret,
             },
-            "agents": {"default_provider": self.default_provider or "", **({"env_script": self.agent_env_script} if self.agent_env_script else {})},
+            "agents": {"default_provider": self.default_provider or "", **({"env_script": self.agent_env_script} if self.agent_env_script else {}),
+                       **({"key_retry_minutes": self.agent_key_retry_minutes} if self.agent_key_retry_minutes != 30.0 else {}),
+                       **({"key_files": self.agent_key_files, "key_switch_command": self.agent_key_switch_command} if self.agent_key_files else {}),
+                       **({"key_target": self.agent_key_target} if self.agent_key_target else {}),
+                       **({"key_models": self.agent_key_models} if self.agent_key_models else {})},
         }
         if self.shell:
             d["terminal"]["shell"] = self.shell
@@ -395,6 +408,8 @@ def load_settings(path: Path | None = None, env: dict[str, str] | None = None) -
 
     default_provider = agents.get("default_provider") or None
     agent_env_script = agents.get("env_script") or None
+    if isinstance(agent_env_script, list):
+        agent_env_script = [str(x) for x in agent_env_script if x] or None
     if not default_provider:
         default_provider = detect_default_provider(providers)
 
@@ -421,6 +436,11 @@ def load_settings(path: Path | None = None, env: dict[str, str] | None = None) -
         workspace_root=workspace_root,
         default_provider=default_provider,
         agent_env_script=agent_env_script,
+        agent_key_retry_minutes=float(agents.get("key_retry_minutes", 30) or 0),
+        agent_key_files=[str(x) for x in (agents.get("key_files") or []) if x],
+        agent_key_switch_command=str(agents.get("key_switch_command") or ""),
+        agent_key_target=str(agents.get("key_target") or ""),
+        agent_key_models=[str(x) for x in (agents.get("key_models") or []) if x],
         providers=providers,
         access_token=access_token,
         server_secret=server_secret,

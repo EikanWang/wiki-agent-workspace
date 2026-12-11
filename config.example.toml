@@ -59,6 +59,14 @@ cache_mb = 2048
 [agents]
 default_provider = "opencode"   # or "codex"; detected automatically at setup when empty
 env_script = ""   # e.g. "~/set_tokens.sh": sourced for every agent process (e.g. exports API tokens); re-read when it changes
+# Several API keys, switched by the server when the provider rejects one (auth, quota, billing, throttling):
+# key files, for agents whose background service reads its key from a file (OpenCode v2 with {file:…}):
+key_files = []            # e.g. ["~/.config/bedrock-keys/key1.token", "~/.config/bedrock-keys/key2.token"] (0600 each)
+key_switch_command = ""   # e.g. "bedrock-token-refresh": gets the next key file on stdin; exit ≠ 0 = key refused
+key_target = ""           # e.g. "~/.config/bedrock.token": the file the command writes (shows which key is in use)
+key_models = []           # e.g. ["bedrock-runtime-"]: model id prefixes the keys are for (empty: every turn)
+# or env scripts, for CLIs that read the key from their environment: env_script = ["~/key_a.sh", "~/key_b.sh"]
+key_retry_minutes = 30    # a failed key is skipped this long
 
 [agents.opencode]
 enabled = true

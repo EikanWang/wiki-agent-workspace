@@ -257,6 +257,39 @@ def put_agent_defaults(body: AgentDefaultsIn, ctx: AppContext = Depends(require_
     return get_agent_defaults(ctx)
 
 
+class AgentKeyIn(BaseModel):
+    index: int = Field(..., ge=1, le=100)
+
+
+@router.get("/agent-keys")
+def get_agent_keys(ctx: AppContext = Depends(require_auth)):
+    """The API keys ([agents] key_files, or env_script as a list), the one agents run with, and those skipped since
+    they failed — kept by the server, so they can be seen and changed while no agent works. Never key values."""
+    from .agents.base import key_status
+
+    return key_status()
+
+
+@router.post("/agent-keys/use")
+async def use_agent_key(body: AgentKeyIn, ctx: AppContext = Depends(require_auth_mutating)):
+    from .agents.base import key_status, use_key
+
+    why = await use_key(body.index)
+    if why:
+        raise bad_request(f"API key {body.index} could not be put in use: {why}", "KEY_SWITCH_FAILED")
+    return key_status()
+
+
+@router.post("/agent-keys/reset")
+async def reset_agent_keys(ctx: AppContext = Depends(require_auth_mutating)):
+    from .agents.base import key_status, reset_keys
+
+    why = await reset_keys()
+    if why:
+        raise bad_request(f"API key 1 could not be put in use: {why}", "KEY_SWITCH_FAILED")
+    return key_status()
+
+
 @router.get("/providers/{provider}/models")
 async def list_models(provider: str, ctx: AppContext = Depends(require_auth)):
     assert ctx.providers is not None

@@ -199,9 +199,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     primary = reg.primary
     ctx.documents, ctx.locks, ctx.watcher = primary.docs, primary.locks, primary.watcher
     ctx.workspace_id, ctx.workspace_root = primary.id, primary.root
-    from .agents.base import configure_env_script
+    from .agents.base import configure_env_script, configure_key_files
 
-    configure_env_script(settings.agent_env_script)
+    configure_env_script(settings.agent_env_script, settings.agent_key_retry_minutes)
+    configure_key_files(settings.agent_key_files, settings.agent_key_switch_command, settings.agent_key_target,
+                        settings.agent_key_models)
     ctx.providers = ProviderRegistry(settings)
     from .kv import kv_get
 

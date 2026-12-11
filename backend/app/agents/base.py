@@ -8,7 +8,10 @@ permission_request, completed, failed, cancelled.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -18,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
 
+log = logging.getLogger(__name__)
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 class ProviderError(Exception):
     def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
@@ -176,36 +181,312 @@ def resolve_executable(configured: str | None, default_name: str) -> str | None:
 
 # ---------------------------------------------------------------------- agent environment script
 
+# Several API keys, two ways ([agents] in the configuration):
+# * key files (`key_files` + `key_switch_command`): each key is a file; switching runs the command with the next file
+#   on stdin (e.g. bedrock-token-refresh: it checks the key, writes the token file the agent's background service
+#   reads and reloads the service). `env_script` stays one script. A refused key counts as failed.
+# * env scripts (`env_script` as a list): each key is a script sourced for the agent processes; switching sources the
+#   next one (CLIs that take the key from their own environment).
+# `_env_script` is the script in use (the agents monitor sources it for the TUI too).
+_env_scripts: list[str] = []
 _env_script: str | None = None
-_env_cache: tuple[tuple[float, int] | None, float, dict[str, str]] = (None, 0.0, {})
+_env_cache: tuple[tuple[str, float, int] | None, float, dict[str, str]] = (None, 0.0, {})
 # the script may read its values from other files (e.g. `export TOKEN="$(cat ~/.config/token)"`), whose changes its
 # own mtime does not show: it is sourced again once its variables are this old
 ENV_SCRIPT_TTL = 5.0
+_key_files: list[str] = []
+_switch_command: list[str] = []
+_key_target: str | None = None   # the file the command writes: which key is in use is read from it
+_key_models: list[str] = []      # model id prefixes the keys are for (empty: every turn)
+_active_file: str | None = None  # the key file last switched to (when there is no target to read)
+_switch_lock: asyncio.Lock | None = None
+KEY_SWITCH_TIMEOUT = 180.0
+EXTERNAL_KEY = "<external>"      # the target holds a key that is none of the key files
+# a key that could not run an agent is skipped for this long ([agents] key_retry_minutes)
+KEY_RETRY_AFTER = 1800.0
+_key_failed: dict[str, tuple[float, str]] = {}  # key -> (time.monotonic() it failed, why)
+_manual_key: str | None = None  # the key the user chose in the app (use_key), preferred while it works
+# provider errors that say the key itself cannot run agents (auth, quota, billing, throttling); with
+# PROVIDER_AUTH_REQUIRED. Bedrock's wording among them ("not authorized to perform", "explicit deny", quota).
+_KEY_FAILURE = re.compile(
+    r"\b(401|402|403|429)\b|unauthori[sz]ed|not authorized to perform|explicit deny|access ?denied|forbidden"
+    r"|quota|payment required|insufficient_quota|credit balance|billing|too many requests|rate.?limit|throttl"
+    r"|expired ?token|token (has )?expired|security token|invalid.?api.?key|incorrect api key|invalid_x?_?api_key",
+    re.I)
+_SECRETISH = re.compile(r"[A-Za-z0-9+/=_.-]{32,}")
 
 
-def configure_env_script(path: str | None) -> None:
-    """[agents] env_script: a shell script sourced for every agent process (e.g. one that exports API tokens)."""
-    global _env_script, _env_cache
-    _env_script = str(Path(path).expanduser()) if path else None
+def configure_env_script(path: str | list[str] | None, retry_minutes: float | None = None) -> None:
+    """[agents] env_script: a shell script sourced for every agent process (e.g. one that exports API tokens), or a
+    list of them: the first usable one is sourced, the next one when its key cannot run agents (`switch_key`)."""
+    global _env_scripts, _env_script, _env_cache, _key_failed, _manual_key, KEY_RETRY_AFTER
+    paths = [path] if isinstance(path, str) else list(path or [])
+    _env_scripts = [str(Path(p).expanduser()) for p in paths if p]
+    _env_script = _env_scripts[0] if _env_scripts else None
+    _key_failed = {}
+    _manual_key = None
+    if retry_minutes is not None:
+        KEY_RETRY_AFTER = max(0.0, float(retry_minutes)) * 60
     _env_cache = (None, 0.0, {})
 
 
+def configure_key_files(files: list[str] | None, command: str | None, target: str | None = None,
+                        models: list[str] | None = None) -> None:
+    """[agents] key_files / key_switch_command / key_target / key_models (see the comment above)."""
+    global _key_files, _switch_command, _key_target, _key_models, _active_file, _key_failed, _manual_key, _switch_lock
+    _key_files = [str(Path(p).expanduser()) for p in (files or []) if p]
+    _switch_command = [str(Path(a).expanduser()) if a.startswith("~") else a for a in shlex.split(command or "")]
+    _key_target = str(Path(target).expanduser()) if target else None
+    _key_models = [m for m in (models or []) if m]
+    _key_failed = {}
+    _manual_key = None
+    _switch_lock = None
+    _active_file = _key_files[0] if _key_files else None
+
+
+def key_mode() -> str | None:
+    """"files", "scripts", or None (one key: nothing to switch)."""
+    if _key_files:
+        return "files"
+    return "scripts" if len(_env_scripts) > 1 else None
+
+
+def _keys() -> list[str]:
+    return _key_files or _env_scripts
+
+
+def _preferred() -> str | None:
+    """The key to use next: the user's choice, else the first one whose key has not failed within KEY_RETRY_AFTER;
+    when every one has, the one that failed longest ago (they are tried in turn)."""
+    keys = _keys()
+    now = time.monotonic()
+    for k in [k for k, (at, _) in _key_failed.items() if now - at >= KEY_RETRY_AFTER]:
+        del _key_failed[k]
+    ok = [k for k in keys if k not in _key_failed]
+    if _manual_key in ok:
+        ok.insert(0, _manual_key)
+    return ok[0] if ok else (min(keys, key=lambda k: _key_failed[k][0]) if keys else None)
+
+
+def _file_in_target() -> str | None:
+    """The key file whose content the target holds now; EXTERNAL_KEY for another key (e.g. one refreshed by hand)."""
+    try:
+        cur = Path(_key_target).read_bytes().strip() if _key_target else b""
+    except OSError:
+        cur = b""
+    if not cur:
+        return None
+    for f in _key_files:
+        try:
+            if Path(f).read_bytes().strip() == cur:
+                return f
+        except OSError:
+            continue
+    return EXTERNAL_KEY
+
+
+def _pick_env_script() -> str | None:
+    global _env_script
+    _env_script = (_env_scripts[0] if _env_scripts else None) if key_mode() != "scripts" else _preferred()
+    return _env_script
+
+
+def active_key() -> str | None:
+    """The key agents run with now: a key file (or EXTERNAL_KEY), an env script, or None when there is no pool."""
+    mode = key_mode()
+    if mode == "files":
+        return (_file_in_target() if _key_target else None) or _active_file
+    if mode == "scripts":
+        return _pick_env_script()
+    return None
+
+
+def active_env_script() -> str | None:
+    return _pick_env_script()
+
+
+def key_label(key: str | None) -> str:
+    """How a key is named to the user: its place in the list and its file name (never its value)."""
+    if not key:
+        return "no key"
+    if key == EXTERNAL_KEY:
+        return f"the key in {Path(_key_target or '').name} (not one of key_files)"
+    keys = _keys()
+    n = keys.index(key) + 1 if key in keys else 0
+    return f"API key {n} ({Path(key).name})" if len(keys) > 1 else f"the API key ({Path(key).name})"
+
+
+def key_applies(model: str | None) -> bool:
+    """The keys are for this turn's model ([agents] key_models prefixes; unknown model: yes)."""
+    return not _key_models or not model or any(model.startswith(p) for p in _key_models)
+
+
+def is_key_failure(code: str | None, message: str | None) -> bool:
+    """The provider rejected the key itself (it cannot run any agent), not the request."""
+    return code == "PROVIDER_AUTH_REQUIRED" or bool(_KEY_FAILURE.search(message or ""))
+
+
+def _clean(reason: str, secret: bytes = b"") -> str:
+    """An error to show and keep: no colours, never a key (its value, or anything that looks like one)."""
+    t = _ANSI_RE.sub("", reason)
+    if secret.strip():
+        t = t.replace(secret.strip().decode("utf-8", "replace"), "<key>")
+    return _SECRETISH.sub("<redacted>", t).strip()[:300]
+
+
+async def _run_switch(key_file: str) -> tuple[bool, str]:
+    """Run key_switch_command with the key file on stdin. Its output is not kept (it may show part of the key); the
+    last lines of its error output say why it refused."""
+    if not _switch_command:
+        return False, "no [agents] key_switch_command is configured"
+    try:
+        data = Path(key_file).read_bytes()
+    except OSError as exc:
+        return False, f"cannot read {Path(key_file).name}: {exc.strerror}"
+    if not data.strip():
+        return False, f"{Path(key_file).name} is empty"
+    try:
+        proc = await asyncio.create_subprocess_exec(*_switch_command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                                    stderr=subprocess.PIPE, env=agent_env(None), start_new_session=True)
+    except OSError as exc:
+        return False, f"cannot run {_switch_command[0]}: {exc.strerror}"
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(data), timeout=KEY_SWITCH_TIMEOUT)
+    except TimeoutError:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+        return False, f"{Path(_switch_command[0]).name} timed out after {KEY_SWITCH_TIMEOUT:g}s"
+    tail = "\n".join(err.decode("utf-8", "replace").strip().splitlines()[-3:])
+    if proc.returncode != 0:
+        return False, _clean(tail, data) or f"{Path(_switch_command[0]).name} exited with status {proc.returncode}"
+    return True, ""
+
+
+async def _activate(key_file: str) -> tuple[bool, str]:
+    global _active_file
+    ok, why = await _run_switch(key_file)
+    if ok:
+        _active_file = key_file
+        log.warning("agent API key switched to %s", key_label(key_file))
+    else:
+        _key_failed[key_file] = (time.monotonic(), f"refused by {Path(_switch_command[0]).name if _switch_command else 'the switch'}: {why}")
+        log.warning("switching the agent API key to %s failed: %s", key_label(key_file), why)
+    return ok, why
+
+
+def _lock() -> asyncio.Lock:
+    global _switch_lock
+    if _switch_lock is None:
+        _switch_lock = asyncio.Lock()
+    return _switch_lock
+
+
+async def switch_key(used: str | None, reason: str) -> tuple[str, str] | None:
+    """The key `used` (the one a failed agent turn ran with) cannot run agents: skip it for KEY_RETRY_AFTER and use
+    the next one. Returns (old label, new label) when another key is in use now, else None (one key, or every other
+    one failed recently or was refused). Decided by the server from the provider's error — not by the agent."""
+    mode = key_mode()
+    if used is None or mode is None:
+        return None
+    if mode == "scripts":
+        if used not in _env_scripts:
+            return None
+        _key_failed[used] = (time.monotonic(), _clean(reason))
+        new = _pick_env_script()
+        if new is None or new == used or new in _key_failed:
+            log.warning("agent key %s failed and no other key is usable now", key_label(used))
+            return None
+        log.warning("agent key %s failed; switched to %s", key_label(used), key_label(new))
+        return key_label(used), key_label(new)
+    async with _lock():  # turns failing together switch once
+        cur = active_key()
+        if cur != used and cur is not None and cur not in _key_failed:
+            return key_label(used), key_label(cur)  # another turn switched already
+        if used in _key_files:
+            _key_failed[used] = (time.monotonic(), _clean(reason))
+        while True:
+            cand = [f for f in _key_files if f not in _key_failed and f != used]
+            if _manual_key in cand:
+                cand.insert(0, _manual_key)
+            if not cand:
+                log.warning("agent key %s failed and no other key is usable now", key_label(used))
+                return None
+            if (await _activate(cand[0]))[0]:
+                return key_label(used), key_label(cand[0])
+
+
+async def reset_keys() -> str | None:
+    """Forget every failure and the user's choice: back to the first key. Returns why switching to it failed."""
+    global _manual_key
+    _key_failed.clear()
+    _manual_key = None
+    if key_mode() == "files" and active_key() != _key_files[0]:
+        async with _lock():
+            ok, why = await _activate(_key_files[0])
+            return None if ok else why
+    _pick_env_script()
+    return None
+
+
+async def use_key(index: int) -> str | None:
+    """The user chose key `index` (1-based) in the app: it is used (and its failure forgotten) until it fails again or
+    the keys are reset. Returns why it could not be used."""
+    global _manual_key
+    keys = _keys()
+    if not 1 <= index <= len(keys):
+        return f"there is no API key {index}"
+    key = keys[index - 1]
+    _key_failed.pop(key, None)
+    if key_mode() == "files":
+        async with _lock():
+            ok, why = await _activate(key)
+        if not ok:
+            return why
+    _manual_key = key
+    _pick_env_script()
+    return None
+
+
+def key_status() -> dict[str, Any]:
+    """The keys (file names only, never values), the one in use, and those skipped since they failed."""
+    keys = _keys() if key_mode() else []
+    active = active_key()
+    now = time.monotonic()
+    return {
+        "mode": key_mode(),
+        "active": key_label(active) if active else None,
+        "retry_minutes": KEY_RETRY_AFTER / 60,
+        "switch_command": Path(_switch_command[0]).name if _switch_command and key_mode() == "files" else None,
+        "target": _key_target if key_mode() == "files" else None,
+        "models": list(_key_models),
+        "keys": [{"index": i + 1, "label": key_label(k), "script": k, "exists": os.path.isfile(k), "active": k == active,
+                  "chosen": k == _manual_key, "failed": k in _key_failed,
+                  "retry_in_seconds": max(0, int(KEY_RETRY_AFTER - (now - _key_failed[k][0]))) if k in _key_failed else None,
+                  "error": _key_failed[k][1] if k in _key_failed else None}
+                 for i, k in enumerate(keys)],
+    }
+
+
 def _script_vars() -> dict[str, str]:
-    """Variables the script sets or changes, re-read when the script file changes and at most ENV_SCRIPT_TTL
+    """Variables the script in use sets or changes, re-read when the script file changes and at most ENV_SCRIPT_TTL
     seconds after the last read (tokens can be rotated without restarting the server, also in files the script
     reads)."""
     global _env_cache
-    if not _env_script:
+    script = _pick_env_script()
+    if not script:
         return {}
     try:
-        st = os.stat(_env_script)
+        st = os.stat(script)
     except OSError:
         return {}
-    stamp = (st.st_mtime, st.st_size)
+    stamp = (script, st.st_mtime, st.st_size)
     if _env_cache[0] == stamp and time.monotonic() - _env_cache[1] < ENV_SCRIPT_TTL:
         return _env_cache[2]
     try:
-        p = subprocess.run(["bash", "-c", 'set -a; . "$1" >/dev/null 2>&1; env -0', "_", _env_script],
+        p = subprocess.run(["bash", "-c", 'set -a; . "$1" >/dev/null 2>&1; env -0', "_", script],
                            capture_output=True, timeout=30, check=False, env=dict(os.environ))
     except (OSError, subprocess.TimeoutExpired):
         return _env_cache[2]

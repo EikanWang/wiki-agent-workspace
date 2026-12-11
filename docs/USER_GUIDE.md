@@ -1466,6 +1466,39 @@ ask for an HTML answer: the agent writes the page to an `.html` file and gives y
   wherever Markdown is shown — answers, documents, PR text — with the source folded under them, and open in the same
   dialog. Agents are told they can draw them, so you can ask for example "draw the sequence of `torch.xpu.manual_seed`".
 
+### Several API keys
+
+You can give the agents several API keys; when the provider rejects the one in use (not authorized, expired token,
+quota, billing, throttling), the **server** switches to the next one by itself — a broken key cannot run an agent,
+so nothing here depends on the agent. If the agent had not answered or acted yet, the turn runs again with the new
+key and its activity says *"API key 1 … cannot run agents: switched to API key 2 …"*; if it had, the turn ends with
+that note and your next question uses the new key. A failed key is skipped for `key_retry_minutes` (30 by default).
+When no other key is usable, the turn fails and says so (no endless retries). Settings: [CONFIGURATION.md](CONFIGURATION.md#agents).
+
+- **Key files** — for OpenCode v2, whose background service reads the key from a file (`"apiKey":
+  "{file:~/.config/bedrock.token}"` in its `opencode.json`). Put each key in its own 0600 file and name the command
+  that puts a key in use; it gets the key on stdin:
+
+  ```toml
+  [agents]
+  key_files = ["~/.config/bedrock-keys/key1.token", "~/.config/bedrock-keys/key2.token"]
+  key_switch_command = "bedrock-token-refresh"   # checks the key, writes ~/.config/bedrock.token, reloads OpenCode
+  key_target = "~/.config/bedrock.token"
+  key_models = ["bedrock-runtime-"]              # only Bedrock models' failures switch keys
+  ```
+
+  A key the command refuses (e.g. Bedrock rejects it) counts as failed and the next one is tried. Your own OpenCode
+  TUI uses the same file, so it switches too. The server does not switch back to key 1 by itself while another key
+  works.
+- **Key scripts** — for CLIs that read the key from their environment (Codex, OpenCode v1): `env_script =
+  ["~/key_a.sh", "~/key_b.sh"]`, one script per key. Not for OpenCode server mode (`opencode serve` keeps the
+  environment it was started with).
+
+Account menu → **Default agent and model…** → **API keys** shows each key (its file's name, never its value), the
+one in use and the failed ones with their error; **Use** puts a key in use by hand (for key files: runs the switch
+command, and shows its error if it refuses), **Reset** forgets the failures and goes back to key 1. It works while
+no agent can run.
+
 ## Editing a file yourself
 
 **✎ Edit** in the document header (Markdown and any text/source file; Word, PowerPoint and PDF are read-only) opens an editor

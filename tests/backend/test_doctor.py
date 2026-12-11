@@ -41,6 +41,24 @@ def test_a_good_installation_and_what_breaks_it(tmp_path, workspace):
     assert "✗ Wiki folder (primary)" in text and "→ chmod 600" in text and "problem(s)" in text
 
 
+def test_api_key_files_and_their_switch_command(tmp_path, workspace):
+    s = make_settings(tmp_path, workspace)
+    s.state_dir.mkdir(parents=True)
+    k1, k2 = tmp_path / "key1.token", tmp_path / "key2.token"
+    k1.write_text("x")
+    os.chmod(k1, 0o600)
+    k2.write_text("y")
+    os.chmod(k2, 0o644)
+    s.agent_key_files = [str(k1), str(k2), str(tmp_path / "key3.token")]
+    s.agent_key_switch_command = "no-such-switch-command --flag"
+    c = by_name(run_checks(s, quick=True))
+    assert c["API key file 1 of 3"].level == "ok" and c["API key file 2 of 3"].level == "warn"
+    assert "chmod 600" in c["API key file 2 of 3"].fix and c["API key file 3 of 3"].level == "fail"
+    assert c["API key switch command"].level == "fail" and "no-such-switch-command not found" in c["API key switch command"].message
+    s.agent_key_switch_command = "/bin/true"
+    assert by_name(run_checks(s, quick=True))["API key switch command"].level == "ok"
+
+
 def test_github_sign_in_from_the_one_click_setup(tmp_path, workspace):
     s = make_settings(tmp_path, workspace)
     s.state_dir.mkdir(parents=True)

@@ -1204,8 +1204,8 @@ async def open_terminal(provider: str, sid: str, machine: str | None = MachineQ,
     cwd = snap.directory if snap.directory and Path(snap.directory).is_dir() else str(Path.home())
     from .agents import base as agents_base
 
-    if agents_base._env_script:  # the env script (tokens) for the TUI too — sourced, so no secret is on a command line
-        argv = ["bash", "-c", '. "$1" >/dev/null 2>&1; shift; exec "$@"', "_", agents_base._env_script, *argv]
+    if (es := agents_base.active_env_script()):  # the env script (tokens) for the TUI too — sourced, so no secret is on a command line
+        argv = ["bash", "-c", '. "$1" >/dev/null 2>&1; shift; exec "$@"', "_", es, *argv]
     return ctx.terminals.create(cwd, label, command=argv)
 
 

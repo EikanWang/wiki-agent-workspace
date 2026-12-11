@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
-import { ApiError, ModelList, get, put, variantsFor } from "../api";
+import { ApiError, ModelList, get, post, put, variantsFor } from "../api";
 import { forgetModelLists } from "./ModelChoice";
+
+interface AgentKey { index: number; label: string; script: string; exists: boolean; active: boolean; chosen: boolean; failed: boolean; retry_in_seconds: number | null; error: string | null }
+interface AgentKeys { mode: "files" | "scripts" | null; active: string | null; retry_minutes: number; switch_command: string | null; target: string | null; models: string[]; keys: AgentKey[] }
 
 interface Defaults { provider: string | null; model: string | null; variant: string | null; effective_provider: string | null; configured_provider: string | null }
 
@@ -15,7 +18,15 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
   const [list, setList] = useState<ModelList | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [keys, setKeys] = useState<AgentKeys | null>(null);
+  const keyAction = (path: string, body?: unknown) => {
+    setBusy(true);
+    setErr(null);
+    return post<AgentKeys>(path, body).then(setKeys).catch((e) => setErr((e as ApiError).message))
+      .finally(() => { setBusy(false); get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined); });
+  };
   useEffect(() => {
+    get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined);
     get<Defaults>("/agent-defaults").then((r) => { setD(r); setProvider(r.provider ?? ""); setModel(r.model ?? ""); setVariant(r.variant ?? ""); })
       .catch((e) => setErr((e as ApiError).message));
     get<{ providers: Record<string, { available: boolean }> }>("/bootstrap")
@@ -71,6 +82,27 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
               </label>
             )}
           </>
+        )}
+        {keys && keys.mode && (
+          <div className="dev-field" data-testid="agent-keys">
+            <span className="label">API keys (<code>{keys.mode === "files" ? "[agents] key_files" : "[agents] env_script"}</code>)</span>
+            <div className="muted small">When the provider rejects a key (authorization, quota, billing, throttling), the server switches to the
+              next one by itself{keys.mode === "files" ? <> by running <code>{keys.switch_command}</code> with it{keys.target ? <> (it writes <code>{keys.target}</code>)</> : null}; a key it refuses counts as failed</> : null},
+              and runs the turn again if the agent had not started working.{keys.models.length ? <> Only for models starting with {keys.models.map((m) => <code key={m}> {m}</code>)}.</> : null}
+              {" "}A failed key is tried again after {keys.retry_minutes} minutes.</div>
+            {keys.active && !keys.keys.some((k) => k.active) && <div className="small" data-testid="agent-key-external">In use: <b>{keys.active}</b></div>}
+            {keys.keys.map((k) => (
+              <div key={k.index} className="row small" data-testid={`agent-key-${k.index}`}>
+                <span className="mono" title={k.script}>{k.label}</span>
+                {k.active && <b>in use{k.chosen ? " (chosen)" : ""}</b>}
+                {!k.exists && <span className="error-text">file missing</span>}
+                {k.failed && <span className="error-text" title={k.error ?? ""}>failed · retried in {Math.ceil((k.retry_in_seconds ?? 0) / 60)} min</span>}
+                <span className="spacer" />
+                {!k.active && <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/use", { index: k.index })}>Use</button>}
+              </div>
+            ))}
+            <div className="row"><span className="spacer" /><button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/reset")} title="Forget failures and your choice: the first key again">Reset</button></div>
+          </div>
         )}
         {err && <div className="error-text" role="alert">{err}</div>}
         <div className="row"><span className="spacer" /><button className="btn" onClick={onClose}>Cancel</button>

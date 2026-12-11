@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Fake [agents] key_switch_command (like bedrock-token-refresh): reads a key on stdin, refuses one starting with
+"revoked" (exit 2, its error naming the key, which the server must never show), else writes it to $FAKE_KEY_TARGET.
+Every call is logged to $FAKE_AGENT_STATE/key_switch.log."""
+import os
+import sys
+from pathlib import Path
+
+key = sys.stdin.read().strip()
+state = Path(os.environ.get("FAKE_AGENT_STATE", "/tmp/fake-agent-state"))
+state.mkdir(parents=True, exist_ok=True)
+with (state / "key_switch.log").open("a") as fh:
+    fh.write(key + "\n")
+print(f"saved token ...{key[-4:]}")  # like the real tool: part of the key on stdout
+if key.startswith("revoked"):
+    print(f"error: Bedrock rejected the token {key} (HTTP 403); NOT saved.", file=sys.stderr)
+    sys.exit(2)
+target = Path(os.environ["FAKE_KEY_TARGET"])
+tmp = target.with_suffix(".tmp")
+tmp.write_text(key)
+tmp.replace(target)

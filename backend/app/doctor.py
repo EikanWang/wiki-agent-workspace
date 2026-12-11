@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -149,10 +150,27 @@ def run_checks(settings: Settings, *, url: str | None = None, quick: bool = Fals
     claude = shutil.which("claude")
     add("agents", "Claude Code (Agents monitor)", "ok" if claude else "warn", claude or "not found: its sessions are not monitored (optional)",
         "npm install -g --prefix ~/.local @anthropic-ai/claude-code (only to monitor / continue Claude Code sessions)")
-    if settings.agent_env_script:
-        es = Path(settings.agent_env_script).expanduser()
-        add("agents", "Agent env script", "ok" if es.is_file() else "fail", str(es) + ("" if es.is_file() else " does not exist"),
-            "fix agents.env_script in the configuration (or remove it)")
+    scripts = [settings.agent_env_script] if isinstance(settings.agent_env_script, str) else list(settings.agent_env_script or [])
+    for i, script in enumerate(scripts):
+        es = Path(script).expanduser()
+        add("agents", "Agent env script" + (f" (API key {i + 1} of {len(scripts)})" if len(scripts) > 1 else ""), "ok" if es.is_file() else "fail",
+            str(es) + ("" if es.is_file() else " does not exist"), "fix agents.env_script in the configuration (or remove it)")
+    files = list(settings.agent_key_files or [])
+    for i, kf in enumerate(files):
+        p = Path(kf).expanduser()
+        if not p.is_file():
+            add("agents", f"API key file {i + 1} of {len(files)}", "fail", f"{p} does not exist", "create it (one key, mode 0600) or remove it from agents.key_files")
+        else:
+            loose = p.stat().st_mode & 0o077
+            add("agents", f"API key file {i + 1} of {len(files)}", "warn" if loose else "ok",
+                str(p) + (" is readable by other users" if loose else ""), f"chmod 600 {p}")
+    if files:
+        argv = shlex.split(settings.agent_key_switch_command or "")
+        exe = (str(Path(argv[0]).expanduser()) if argv and "/" in argv[0] else shutil.which(argv[0])) if argv else None
+        ok = bool(exe) and os.access(exe, os.X_OK)
+        add("agents", "API key switch command", "ok" if ok else "fail",
+            (exe or "") if ok else ("not set" if not argv else f"{argv[0]} not found"),
+            "set agents.key_switch_command (it gets the next key file on stdin, e.g. \"bedrock-token-refresh\")")
 
     # ---------------------------------------------------------------- GitHub (PR Review, PR Development)
     gh = shutil.which("gh")

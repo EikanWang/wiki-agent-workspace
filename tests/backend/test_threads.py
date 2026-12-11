@@ -722,6 +722,119 @@ async def test_agent_env_script_is_sourced_for_agent_processes(running_app, sett
     configure_env_script(None)
 
 
+async def test_a_rejected_api_key_switches_to_the_next_one_and_the_turn_runs_again(running_app, settings, tmp_path, fake_env):
+    from backend.app.agents import base
+
+    k1, k2, k3 = (tmp_path / f"key{i}.sh" for i in (1, 2, 3))
+    k1.write_text("export WAW_TEST_TOKEN=revoked-1\n")
+    k2.write_text("export WAW_TEST_TOKEN=revoked-2\n")
+    k3.write_text("export WAW_TEST_TOKEN=good-3\n")
+    settings.agent_env_script = [str(k1), str(k2), str(k3)]
+    h = await running_app(settings)
+    api = h.api
+    assert (await api.get("/api/v1/agent-keys")).json()["active"] == "API key 1 (key1.sh)"
+    doc = await api.open_doc()
+    a = anchor_for(doc["text"], "TorchDynamo")
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q"})
+    ev = await api.wait_job(r.json()["job_id"])
+    assert ev[-1]["type"] == "completed"  # decided by the server from the provider's error, not by the agent
+    notices = [e["payload"]["message"] for e in ev if e["type"] == "notice"]
+    assert any("API key 1 (key1.sh) cannot run agents" in n and "switched to API key 2" in n for n in notices)
+    assert any("switched to API key 3" in n for n in notices)
+    assert (fake_env / "opencode_tokens.log").read_text().split() == ["revoked-1", "revoked-2", "good-3"]
+    st = (await api.get("/api/v1/agent-keys")).json()
+    assert st["active"] == "API key 3 (key3.sh)" and [k["failed"] for k in st["keys"]] == [True, True, False]
+    assert "not authorized" in st["keys"][0]["error"]
+    # the next turn starts with the working key; after the retry time the first key is preferred again
+    assert base.agent_env()["WAW_TEST_TOKEN"] == "good-3"
+    for s, (at, why) in list(base._key_failed.items()):
+        base._key_failed[s] = (at - base.KEY_RETRY_AFTER, why)
+    assert base.agent_env()["WAW_TEST_TOKEN"] == "revoked-1"
+    # chosen by the user in the app, without any agent
+    st = (await api.post("/api/v1/agent-keys/use", json={"index": 2})).json()
+    assert st["active"] == "API key 2 (key2.sh)" and base.agent_env()["WAW_TEST_TOKEN"] == "revoked-2"
+    st = (await api.post("/api/v1/agent-keys/reset")).json()
+    assert st["active"] == "API key 1 (key1.sh)"
+    # every key rejected: the turn fails once per key and says so, no endless loop
+    k3.write_text("export WAW_TEST_TOKEN=revoked-3\n")
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q2"})
+    ev = await api.wait_job(r.json()["job_id"])
+    assert ev[-1]["type"] == "failed" and "No other API key is usable now" in ev[-1]["payload"]["message"]
+    assert (fake_env / "opencode_tokens.log").read_text().split()[3:] == ["revoked-1", "revoked-2", "revoked-3"]
+    base.configure_env_script(None)
+
+
+async def test_key_files_switch_through_the_switch_command_and_a_refused_key_is_skipped(running_app, settings, tmp_path,
+                                                                                         fake_env, monkeypatch):
+    """Keys as files: the agent's background service reads the key from a file (key_target), so the server switches by
+    running key_switch_command with the next key file on stdin; a key the command refuses counts as failed."""
+    from backend.app.agents import base
+    from conftest import FAKES
+
+    target = tmp_path / "bedrock.token"
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "key1.token").write_text("quota-1\n")    # in use, its quota runs out
+    (keys / "key2.token").write_text("revoked-2\n")  # the switch command refuses it
+    (keys / "key3.token").write_text("good-3\n")
+    target.write_text("quota-1")
+    monkeypatch.setenv("FAKE_KEY_TARGET", str(target))
+    settings.agent_key_files = [str(keys / f"key{i}.token") for i in (1, 2, 3)]
+    settings.agent_key_switch_command = str(FAKES / "fake-key-switch")
+    settings.agent_key_target = str(target)
+    h = await running_app(settings)
+    api = h.api
+    st = (await api.get("/api/v1/agent-keys")).json()
+    assert st["mode"] == "files" and st["active"] == "API key 1 (key1.token)" and st["switch_command"] == "fake-key-switch"
+    doc = await api.open_doc()
+    a = anchor_for(doc["text"], "TorchDynamo")
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q"})
+    ev = await api.wait_job(r.json()["job_id"])
+    assert ev[-1]["type"] == "completed"
+    notices = [e["payload"]["message"] for e in ev if e["type"] == "notice"]
+    assert any("API key 1 (key1.token) cannot run agents" in n and "switched to API key 3 (key3.token)" in n for n in notices)
+    assert (fake_env / "key_switch.log").read_text().split() == ["revoked-2", "good-3"]  # key 2 tried, refused
+    assert (fake_env / "opencode_keys.log").read_text().split() == ["quota-1", "good-3"]
+    assert target.read_text() == "good-3"
+    st = (await api.get("/api/v1/agent-keys")).json()
+    assert st["active"] == "API key 3 (key3.token)" and [k["failed"] for k in st["keys"]] == [True, True, False]
+    assert "quota exceeded" in st["keys"][0]["error"]
+    assert "refused by fake-key-switch" in st["keys"][1]["error"] and "HTTP 403" in st["keys"][1]["error"]
+    body = json.dumps(st) + json.dumps(ev)
+    assert "revoked-2" not in body and "good-3" not in body and "quota-1" not in body  # never a key value
+    # the user picks a key in the app (no agent involved): the command runs; a refused one stays failed
+    r = await api.post("/api/v1/agent-keys/use", json={"index": 2})
+    assert r.status_code == 400 and "HTTP 403" in r.json()["error"]["message"] and "revoked-2" not in r.text
+    assert target.read_text() == "good-3"
+    (keys / "key1.token").write_text("good-1\n")  # key 1 renewed
+    st = (await api.post("/api/v1/agent-keys/reset")).json()
+    assert st["active"] == "API key 1 (key1.token)" and target.read_text() == "good-1"
+    # a key put in the target by hand (not one of the files) is shown as such and replaced on its first failure
+    target.write_text("quota-hand")
+    assert (await api.get("/api/v1/agent-keys")).json()["active"].startswith("the key in bedrock.token")
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q2"})
+    ev = await api.wait_job(r.json()["job_id"])
+    assert ev[-1]["type"] == "completed" and target.read_text() == "good-1"
+    # turns of models the keys are not for leave the keys alone
+    base.configure_key_files(settings.agent_key_files, settings.agent_key_switch_command, str(target), ["bedrock-runtime-"])
+    target.write_text("quota-again")
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q3"})
+    ev = await api.wait_job(r.json()["job_id"])
+    assert ev[-1]["type"] == "failed" and target.read_text() == "quota-again"  # fake/alpha is no bedrock-runtime- model
+    base.configure_key_files(None, None)
+
+
+def test_key_failures_are_told_apart_from_other_errors():
+    from backend.app.agents.base import is_key_failure
+
+    assert is_key_failure("PROVIDER_AUTH_REQUIRED", "")
+    for m in ("ThrottlingException: Too many requests", "HTTP 429", "insufficient_quota", "Payment Required",
+              "explicit deny in an identity-based policy", "The security token included in the request is expired"):
+        assert is_key_failure("PROVIDER_FAILED", m), m
+    for m in ("session is busy", "File not found: a.png", "opencode exited with status 1", "line 4290 of the log"):
+        assert not is_key_failure("PROVIDER_FAILED", m), m
+
+
 async def test_a_turn_on_an_ssh_host_gets_its_pictures_copied_there(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

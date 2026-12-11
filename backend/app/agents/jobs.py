@@ -16,6 +16,7 @@ from ..errors import ApiError, conflict, not_found
 from ..events import EventBus
 from ..models import AgentSession, Job, JobEvent, Message
 from .base import AgentAdapter, AgentEvent, ProviderError, SubprocessTurn, TurnContext, TurnHandle
+from . import base as agents_base
 from .registry import ProviderRegistry
 
 log = logging.getLogger("waw.jobs")
@@ -39,6 +40,7 @@ class JobManager:
         self._pending_permissions: dict[str, dict[str, Any]] = {}
         self._on_complete: dict[str, Any] = {}
         self._external_cancel: dict[str, Any] = {}  # job id → how to stop an external job's work
+        self._key_notes: dict[str, str] = {}  # job id → what switching API keys did, added to its error
         self._shutting_down = False
         self.locks = None       # LockService of the primary root, set by main
         self.documents = None   # DocumentService of the primary root, set by main
@@ -287,9 +289,15 @@ class JobManager:
             kind = job.kind
         self._emit(job_id, "running", {"status": "running", "provider": provider, "native_session_id": native_id, "model": model, "variant": variant})
 
+        used_key: str | None = None  # the API key (key file or env script) the turn runs with
+        mode: str | None = None
+        adapter: AgentAdapter | None = None
+        root: Path | None = None
+        remote = None
         try:
-            adapter: AgentAdapter = self.providers.get(provider)
+            adapter = self.providers.get(provider)
             caps = await self.providers.capabilities(provider)
+            mode = caps.mode
             if not caps.available and not context.get("_remote"):  # a remote turn runs the machine's own CLI
                 raise ProviderError("PROVIDER_UNAVAILABLE", caps.error or f"{provider} is not available")
             cwd = Path(context["_cwd"]) if context.get("_cwd") else None
@@ -344,10 +352,14 @@ class JobManager:
                                path=[Path(p) for p in context.get("_path") or []] if not remote else [],
                                network=bool(context.get("_network")), writable=[Path(p) for p in context.get("_writable") or []],
                                web_search=bool(context.get("_web_search")))
+            used_key = agents_base.active_key()
             handle = await adapter.resume_turn(turn)
             if turn.path and isinstance(handle, SubprocessTurn):
                 handle.prepend_path(turn.path)
         except ProviderError as exc:
+            if await self._switch_key(job_id, used_key, mode, exc.code, exc.message, worked=False,
+                                      model=model, adapter=adapter, root=root, remote=remote is not None):
+                return await self._run_locked(job_id)
             self._finish(job_id, "failed", exc.code, exc.message, "")
             self._emit(job_id, "failed", {"status": "failed", "code": exc.code, "message": _ANSI.sub("", exc.message), "thread_id": thread_id})
             return
@@ -356,6 +368,7 @@ class JobManager:
         texts: dict[str, str] = {}
         order: list[str] = []
         final: AgentEvent | None = None
+        worked = False  # the agent answered or acted: a re-run with another key could repeat it
         events = handle.events()
         try:
             async for ev in events:
@@ -365,6 +378,7 @@ class JobManager:
                         self._bind_native_id(job_id, nid)
                     self._emit(job_id, "started", {"status": "running", "native_session_id": nid})
                 elif ev.type == "delta":
+                    worked = True
                     pid = ev.payload.get("part_id", "t")
                     if pid not in texts:
                         order.append(pid)
@@ -375,10 +389,12 @@ class JobManager:
                         texts[pid] += ev.payload.get("text", "")
                     self._emit(job_id, "delta", {"part_id": pid, "text": ev.payload.get("text", ""), "replace": bool(ev.payload.get("replace"))})
                 elif ev.type in ("tool_activity", "turn_model"):
+                    worked = worked or ev.type == "tool_activity"
                     self._emit(job_id, ev.type, ev.payload)
                 elif ev.type == "notice":
                     self._emit(job_id, "notice", ev.payload)
                 elif ev.type == "permission_request":
+                    worked = True
                     req = dict(ev.payload)
                     req["job_id"] = job_id
                     self._pending_permissions[job_id] = req
@@ -430,6 +446,11 @@ class JobManager:
         else:
             code = final.payload.get("code", "PROVIDER_FAILED")
             msg = _ANSI.sub("", final.payload.get("message", "provider failed"))
+            if await self._switch_key(job_id, used_key, mode, code, msg, worked=worked or bool(text),
+                                      model=model, adapter=adapter, root=root, remote=remote is not None):
+                return await self._run_locked(job_id)
+            if (note := self._key_notes.pop(job_id, None)):
+                msg = f"{msg}\n\n{note}"
             self._finish(job_id, "failed", code, msg, text)
             self._emit(job_id, "failed", {"status": "failed", "code": code, "message": msg, "text": text, "thread_id": thread_id,
                                          "hint": self._hint_for(code, provider)})
@@ -535,6 +556,43 @@ class JobManager:
         if not p.is_file():
             return None
         return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    async def _switch_key(self, job_id: str, used: str | None, mode: str | None, code: str | None, message: str | None,
+                          worked: bool, model: str | None = None, adapter: AgentAdapter | None = None,
+                          root: Path | None = None, remote: bool = False) -> bool:
+        """The turn failed because its API key cannot run agents (several keys configured): the server switches to the
+        next key itself, from the provider's error — key files: [agents] key_switch_command with the next file, env
+        scripts: the next script. True: run the turn again with it (the agent had not answered or acted yet). Left
+        alone: turns whose model the keys are not for (key_models); with env scripts, OpenCode server mode (`opencode
+        serve` has its own environment); with key files, turns on an SSH machine (it has its own key)."""
+        kmode = agents_base.key_mode()
+        if (used is None or kmode is None or job_id in self._cancel_requested or not agents_base.is_key_failure(code, message)
+                or (kmode == "scripts" and mode == "server") or (kmode == "files" and remote)):
+            return False
+        if model is None and adapter is not None and agents_base.key_status()["models"]:
+            try:
+                model = (await adapter.default_model(root)).get("model")
+            except Exception:  # pragma: no cover - the provider's default stays unknown
+                model = None
+        if not agents_base.key_applies(model):
+            return False
+        if kmode == "files":
+            self._emit(job_id, "notice", {"message": f"{agents_base.key_label(used)} cannot run agents: switching to the next API key"})
+        switched = await agents_base.switch_key(used, message or code or "")
+        if switched is None:
+            if len(agents_base.key_status()["keys"]) > 1 or kmode == "files":
+                self._key_notes[job_id] = ("No other API key is usable now (each failed recently or was refused); a failed key is "
+                                           f"tried again {agents_base.KEY_RETRY_AFTER / 60:g} minutes after its failure. Add or fix a key, "
+                                           "then choose it in the account menu → Default agent and model… → API keys.")
+            return False
+        old, new = switched
+        if worked:
+            self._key_notes[job_id] = f"{old} cannot run agents; the next turns use {new}. Ask again to continue."
+            self._emit(job_id, "notice", {"message": f"{old} cannot run agents: switched to {new} for the next turns"})
+            return False
+        self._emit(job_id, "notice", {"message": f"{old} cannot run agents ({(message or code or '').strip()[:160]}): "
+                                                 f"switched to {new}, running the turn again"})
+        return True
 
     @staticmethod
     def _hint_for(code: str, provider: str) -> str:

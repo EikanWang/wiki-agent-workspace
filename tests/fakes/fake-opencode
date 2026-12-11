@@ -6,6 +6,8 @@ opencode_version says otherwise (e.g. "1.18.3": `run` takes --dir and --variant,
 Prompt directives:
   [[fail:msg]]  [[auth]]  [[busy]]  [[sleep:N]]  [[edit:rel:::old:::new]]  [[write:rel:::content]]
   [[permission]]  [[noid]]  [[run:shell command]] — otherwise replies "echo: <user message>".
+A WAW_TEST_TOKEN starting with "revoked" makes `run` fail like a provider rejecting the key; so does a key starting
+with "quota" in the file $FAKE_KEY_TARGET (the key a background service reads, see fake-key-switch).
 Scripted structured output: review_object.json (state dir) is an agent review's waw-review object (its "comments"
 come from the diff as usual unless it has its own); handoff.json is appended as a waw-handoff block to turns asked for a handoff.
 """
@@ -113,6 +115,19 @@ def main(argv):
     (STATE / "opencode_last_env.json").write_text(json.dumps(dict(os.environ)))
     if os.environ.get("WAW_TEST_TOKEN"):
         (STATE / "opencode_last_token").write_text(os.environ["WAW_TEST_TOKEN"])
+        with (STATE / "opencode_tokens.log").open("a") as fh:
+            fh.write(os.environ["WAW_TEST_TOKEN"] + "\n")
+        if os.environ["WAW_TEST_TOKEN"].startswith("revoked"):  # a key the provider rejects (Bedrock's wording)
+            print("Error: AccessDeniedException: User is not authorized to perform: bedrock:InvokeModel", file=sys.stderr)
+            return 1
+    key_file = os.environ.get("FAKE_KEY_TARGET")  # like a background service reading its key from a file
+    if key_file and os.path.exists(key_file):
+        key = Path(key_file).read_text().strip()
+        with (STATE / "opencode_keys.log").open("a") as fh:
+            fh.write(key + "\n")
+        if key.startswith("quota"):
+            print("Error: ServiceQuotaExceededException: quota exceeded for this API key", file=sys.stderr)
+            return 1
     if os.environ.get("OPENCODE_CONFIG_CONTENT"):
         (STATE / "opencode_last_config_content").write_text(os.environ["OPENCODE_CONFIG_CONTENT"])
     session = None
