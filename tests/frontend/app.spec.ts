@@ -108,6 +108,9 @@ function gitCommitAll(ws: string, msg: string) {
 async function ensureThreadList(page: Page) {
   // the panel restores the last open discussion; go back to the list when needed
   const back = page.locator('.panel-head .icon-btn[title="Back to the discussion list"]');
+  // (restored asynchronously: wait until the panel shows the list or a discussion)
+  await expect(page.getByTestId("thread-item").first().or(back)).toBeVisible({ timeout: 5000 }).catch(() => undefined);
+  await page.waitForTimeout(300);
   if ((await back.count()) > 0) await back.click();
 }
 
