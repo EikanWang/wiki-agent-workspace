@@ -159,7 +159,13 @@ backend/app/
                    CLI still matches); another agent answering removes it. A Local / machine chat's run has `workdir`
                    {path, machine, remote} (annotations._chat_workdir): its agents' `_cwd` is the chat's folder (a
                    machine agent's drive cwd too); when the chat's agent runs on the machine (remote), the agents
-                   keep the run folder and are told the folder there, reached through their helpers
+                   keep the run folder and are told the folder there, reached through their helpers.
+                   Designer helpers: PUT /agent-systems/<id>/name (rename only, from the side list's ✎); the skills
+                   offered (/agent-systems-options: the app's own skills in <state>/agent-systems/skills/<name>/
+                   SKILL.md, flagged own, then those of the window's folders); POST /agent-system-skills makes one
+                   (name a-z0-9-, one-line description, file 0600; refused if the name is taken), GET/PUT
+                   /agent-system-skills/file reads / saves an offered SKILL.md only over the sha256 it was read as
+                   (skills.write_skill_file, shared with review_skills)
 
   gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
                    GitHub's headers, shared with other processes of the same login (locked JSON file), priorities
@@ -280,7 +286,8 @@ backend/app/
   review_skills.py  the skills an agent PR review of a repository gets (jobs.skill_folders of its wiki root and
                    connected checkout; GET /github/review-skills, review-related flagged, git-tracked noted) and
                    editing one (GET/PUT /github/review-skills/file: only SKILL.md files some review gets, a PUT
-                   names the sha256 it replaces and keeps the frontmatter; answers with the list again)
+                   names the sha256 it replaces and keeps the frontmatter, skills.write_skill_file; answers with
+                   the list again)
   evidence.py      evidence-linked findings: validation of the structured review (`waw-review` object) and the
                    implementation handoff (`waw-handoff`), review rounds keyed by stable finding ids (new / resolved
                    / changed / outstanding), handoff storage and binding to commits, the prompt parts for both entry

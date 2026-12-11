@@ -2499,7 +2499,7 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .agentsys-swatch.delegate { background: var(--primary); }
 .agentsys-swatch.handoff { background: var(--green); }
 .agentsys-swatch.review { background: var(--warn); }
-.agentsys-inspector { width: 360px; flex: none; border-left: 1px solid var(--border); overflow: auto; padding: 10px 12px; }
+.agentsys-inspector { width: 360px; flex: none; overflow: auto; padding: 10px 12px; }
 .agentsys-form { display: flex; flex-direction: column; gap: 8px; }
 .agentsys-form h4 { margin: 0; display: flex; gap: 8px; align-items: center; }
 .agentsys-form label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
@@ -2511,12 +2511,24 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .agentsys-checks label, .agentsys-skills label { flex-direction: row; align-items: center; gap: 6px; }
 .agentsys-skills { max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; display: flex; flex-direction: column; gap: 2px; }
 .agentsys-skills label.missing { color: var(--warn); }
+.agentsys-skill-row { display: flex; align-items: center; gap: 4px; }
+.agentsys-skill-row > label { flex: 1; min-width: 0; }
+.agentsys-skill-edit { visibility: hidden; flex: none; }
+.agentsys-skill-row:hover .agentsys-skill-edit, .agentsys-skill-edit:focus-visible { visibility: visible; }
+.agentsys-new-skill { align-self: flex-start; }
+.agentsys-skill-box { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--card); }
+.agentsys-skill-path { word-break: break-all; }
+.agentsys-row-buttons { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.agentsys-item { align-items: center; }
+.agentsys-rename { visibility: hidden; flex: none; }
+.agentsys-item:hover .agentsys-rename, .agentsys-rename:focus-visible { visibility: visible; }
+.agentsys-rename-input { font: inherit; border: 1px solid var(--primary); border-radius: 4px; padding: 1px 4px; background: var(--bg); color: var(--fg); min-width: 0; }
 .agentsys-runs { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 10px 12px; gap: 6px; }
 .agentsys-start { display: flex; gap: 8px; align-items: flex-end; }
 .agentsys-start textarea { flex: 1; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--bg); resize: vertical; }
-.agentsys-runs-body { display: flex; flex: 1; min-height: 0; gap: 12px; }
-.agentsys-run-list { width: 260px; flex: none; overflow: auto; border-right: 1px solid var(--border); }
-.agentsys-run { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.agentsys-runs-body { display: flex; flex: 1; min-height: 0; }
+.agentsys-run-list { width: 260px; flex: none; overflow: auto; }
+.agentsys-run { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding-left: 12px; }
 .agentsys-run .agentsys-graph-box { flex: none; max-height: 320px; }
 .agentsys-run-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .agentsys-status { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--accent); }
@@ -2538,5 +2550,7 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .agentsys-step-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 @media (max-width: 900px) {
   .agentsys-design, .agentsys-runs-body { flex-direction: column; }
-  .agentsys-inspector, .agentsys-run-list { width: auto; border-left: none; border-right: none; max-height: 45vh; }
+  .agentsys-inspector, .agentsys-run-list { width: auto !important; border-left: none; border-right: none; max-height: 45vh; }
+  .agentsys-design > .splitter:not(.folded), .agentsys-runs-body > .splitter:not(.folded) { display: none; }
+  .agentsys-run { padding-left: 0; }
 }

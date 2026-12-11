@@ -34,7 +34,14 @@ def _frontmatter(text: str) -> dict[str, str]:
     for line in m.group(1).splitlines():
         k, sep, v = line.partition(":")
         if sep and k.strip() in ("name", "description"):
-            out[k.strip()] = v.strip().strip("'\"")
+            v = v.strip()
+            if len(v) > 1 and v[0] == v[-1] == '"':
+                try:
+                    out[k.strip()] = str(json.loads(v))  # a double-quoted value (as the designer writes them)
+                    continue
+                except ValueError:
+                    pass
+            out[k.strip()] = v.strip("'\"")
     return out
 
 
@@ -149,6 +156,35 @@ def prompt_section(skills: list[dict[str, Any]], path_map: dict[str, str] | None
     return ("SKILLS of the current folder and of every folder and project connected to this session (in addition to "
             "your own). Each entry is: name: description — path of its SKILL.md. When the task matches a skill, read "
             "its SKILL.md first and follow it (paths in it are relative to the skill's folder):\n" + "\n".join(lines))
+
+
+def file_sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_skill_file(p: Path, text: str, base_sha256: str) -> str:
+    """Save a SKILL.md only over the version it was read as (409 FILE_CHANGED otherwise), keeping its frontmatter;
+    returns the new version's sha256."""
+    from .errors import ApiError
+
+    cur = file_sha(p.read_bytes())
+    if cur != base_sha256:
+        raise ApiError(409, "FILE_CHANGED", f"{p} changed on disk since it was opened; reload it", {"current_sha256": cur})
+    if not _FRONT.match(text):
+        raise ApiError(400, "NO_FRONTMATTER", "keep the --- name: / description: --- header at the top: the agent picks a "
+                       "skill by its name and description")
+    data = text.encode("utf-8")
+    tmp = p.with_name(".SKILL.md.waw-tmp")
+    try:
+        tmp.write_bytes(data)
+        tmp.chmod(p.stat().st_mode & 0o777)
+        tmp.replace(p)
+    except PermissionError:
+        tmp.unlink(missing_ok=True)
+        raise ApiError(403, "PERMISSION_DENIED", f"cannot write {p}")
+    return file_sha(data)
 
 
 def opencode_env(roots: list[Path], base: dict[str, str] | None = None) -> dict[str, str]:

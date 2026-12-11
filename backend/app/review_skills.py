@@ -153,20 +153,6 @@ def write_review_skill(body: SkillWriteIn, auth: tuple[Any, str] = Depends(requi
 
     ctx, _ = auth
     p = _allowed(ctx, body.path)
-    cur = _sha(p.read_bytes())
-    if cur != body.base_sha256:
-        raise ApiError(409, "FILE_CHANGED", f"{p} changed on disk since it was opened; reload it", {"current_sha256": cur})
-    if not sk._FRONT.match(body.text):
-        raise ApiError(400, "NO_FRONTMATTER", "keep the --- name: / description: --- header at the top: the agent picks a "
-                       "skill by its name and description")
-    data = body.text.encode("utf-8")
-    tmp = p.with_name(".SKILL.md.waw-tmp")
-    try:
-        tmp.write_bytes(data)
-        tmp.chmod(p.stat().st_mode & 0o777)
-        tmp.replace(p)
-    except PermissionError:
-        tmp.unlink(missing_ok=True)
-        raise ApiError(403, "PERMISSION_DENIED", f"cannot write {p}")
+    sha = sk.write_skill_file(p, body.text, body.base_sha256)
     repo = body.repo.lower() if body.repo and _REPO.match(body.repo) else None
-    return {"sha256": _sha(data), **_listing(ctx, repo)}
+    return {"sha256": sha, **_listing(ctx, repo)}

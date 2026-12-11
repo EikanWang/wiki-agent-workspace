@@ -1107,19 +1107,34 @@ its own responsibility, and run it on a task. The sidebar lists your systems; pi
 - **Pipeline** — spec writer → implementer → tester, each handing the work on;
 - **Writer and critic** — a writer drafts, a critic sends the draft back with feedback until it approves it.
 
+To rename a system, hover over it in the list and click **✎** (or double-click its name), type the new name and press
+**Enter**; **Esc** or clicking elsewhere keeps the old one. The open system's title and breadcrumbs follow. You can also
+rename it in the name field at the top of the open system.
+
 ### Designing
 
 The **Design** tab shows the agents as boxes and their links as arrows. Drag a box to move it; drag from its **●** to
 another agent to link them, with the kind chosen in **New links**. Changes are saved as you go ("saved" at the top
-right). Click an agent to edit it in the inspector on the right:
+right). Click an agent to edit it in the inspector on the right. Drag the bar between the canvas and the inspector to
+make the inspector wider or narrower, or click its arrow to fold it away and give the canvas the room. The width and
+the folding are remembered. The inspector shows:
 
 - **Name**, **Id** (how the other agents call it), **Role** (one line) and **Instructions**;
 - **Agent and model** — OpenCode, Codex… and the model and reasoning level; empty means your default agent;
 - **Works on** — this server, or one of your Machines: the agent CLI runs here and runs its commands on the machine
   over ssh (`on-<machine>`, `put-…`, `get-…`), like a Machines chat in *server* mode;
 - **web search**, **read only**, and **wait for my approval before each turn**;
-- **Skills** — tick the skills (SKILL.md) of the open folders this agent gets. An agent of a system is told about
-  *only* the skills you ticked for it, not every skill of the folders, so each one sees what its role needs.
+- **Skills** — tick the skills (SKILL.md) this agent gets: the app's own skills (marked *app skill*) and those of the
+  open folders. An agent of a system is told about *only* the skills you ticked for it, not every skill of the folders,
+  so each one sees what its role needs.
+  - **+ New skill** makes a skill: a name (lower-case letters, digits and dashes), a one-line description that says
+    when to use it (the agent picks a skill by it) and the instructions (Markdown). It is saved as the app's own skill
+    in `<state_dir>/agent-systems/skills/<name>/SKILL.md` (the inspector shows the full path), ticked
+    for this agent at once and listed for every other agent of every system.
+  - **✎** next to a skill (on hover) opens its SKILL.md to edit it, app skills and folder skills alike. A change
+    applies to every agent that has the skill, from its next turn. If the file changed on disk since you opened it,
+    **Save** is refused instead of overwriting the newer version; **Reload** shows that version (your edits there are
+    dropped).
 
 Click a link to change its kind, add a note on when to use it (the agents are told), or delete it. The kinds are those
 of the common agent frameworks (OpenAI Agents SDK, LangGraph, CrewAI, AutoGen):
@@ -1158,7 +1173,8 @@ editing a module during a run does not change that run.
 
 ### Deploying and following a run
 
-The **▶ Deploy & runs** tab starts a run: type the task and click **▶ Run** (Ctrl+Enter). Scripts can start one
+The **▶ Deploy & runs** tab starts a run: type the task and click **▶ Run** (Ctrl+Enter). The bar between the list
+of runs and the open run resizes or folds the list, like the inspector's. Scripts can start one
 too with `POST /api/v1/agent-systems/<id>/runs` and `{"task": "…"}` (signed in, with the CSRF token). The run shows
 the graph with each agent's state (working, waiting, done, failed), every turn in order — who, why (the task, a
 delegation, a handoff, a review, a revision), what it was given, its answer and where it routed the work — and the

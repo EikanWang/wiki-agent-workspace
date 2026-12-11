@@ -743,6 +743,7 @@ export default function App() {
   const setAgentSys = useCallback((id: string | null) => { setAgentSysRaw(id); if (id) localStorage.setItem("waw.agentSystem", id); else localStorage.removeItem("waw.agentSystem"); }, []);
   const [agentSysVersion, setAgentSysVersion] = useState(0);
   const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
+  const [agentSysRenamed, setAgentSysRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   // "open the run" on an answer given by an agent system: its run in the Agent systems view
   const [agentRun, setAgentRun] = useState<{ run: string; at: number } | null>(null);
   useEffect(() => {
@@ -1318,7 +1319,8 @@ export default function App() {
           )}
           {sidebarView === "agentsys" && (
             <div className="sidebar-content">
-              <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setAgentRun(null); setView("agentsys"); }} />
+              <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setAgentRun(null); setView("agentsys"); }}
+                onRenamed={(id, name) => setAgentSysRenamed({ id, name, at: Date.now() })} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1512,7 +1514,8 @@ export default function App() {
         {view === "agentsys" && authed && (
           <section className="center agentsys-center">
             {agentSys ? <AgentSystemView id={agentSys} machines={machinesState.machines} onChanged={bumpAgentSys}
-              onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} onOpenSystem={(id) => { setAgentRun(null); setAgentSys(id); }} openRun={agentRun} />
+              onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} onOpenSystem={(id) => { setAgentRun(null); setAgentSys(id); }} openRun={agentRun}
+              renamed={agentSysRenamed} />
               : <div className="agentsys-empty muted">Pick an agent system in the list, or make a new one from a template.</div>}
           </section>
         )}

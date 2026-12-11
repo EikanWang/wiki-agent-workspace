@@ -29,6 +29,10 @@ their working folder). An agent on an SSH machine runs here and acts on the mach
 (`on-<machine>`, `put-…`, `get-…`), like a machine chat in server mode. Approval gates are per step, so agents
 working in parallel can wait for the user's approval at the same time.
 
+An agent gets only the skills ticked for it: those of the window's folders, or the app's own skills made in the
+designer (`<state>/agent-systems/skills/<name>/SKILL.md`, offered to every agent). The designer edits a SKILL.md only
+over the version it read.
+
 Storage: kv `agent_systems` ({id: system}), `agent_system_runs` (index, newest first) and `agent_system_run:<id>`.
 A run in progress lives in this process; after a restart it is shown as interrupted.
 """
@@ -43,7 +47,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from .db import new_id
@@ -1093,6 +1097,21 @@ def put_system(sid: str, body: SystemIn, ctx: AppContext = Depends(require_auth_
     return s
 
 
+class NameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+@router.put("/agent-systems/{sid}/name")
+def rename_system(sid: str, body: NameIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Only the name (the side list's ✎): the rest of the design stays as saved."""
+    name = body.name.strip()
+    if not name:
+        raise bad_request("a system needs a name", "NO_NAME")
+    s = system(ctx, sid) | {"name": name, "updated": _now()}
+    _save_system(ctx, sid, s)
+    return s
+
+
 @router.delete("/agent-systems/{sid}")
 def delete_system(sid: str, ctx: AppContext = Depends(require_auth_mutating)):
     system(ctx, sid)
@@ -1165,13 +1184,106 @@ def delete_run(rid: str, ctx: AppContext = Depends(require_auth_mutating)):
     return {"deleted": rid}
 
 
-@router.get("/agent-systems-options")
-async def options(ctx: AppContext = Depends(require_auth)):
-    """What the designer offers: the agents (providers available here) and the skills of the window's folders."""
+def skills_dir(ctx: Any) -> Path:
+    """The app's own skills, made in the designer (`<state>/agent-systems/skills/<name>/SKILL.md`)."""
+    return Path(ctx.settings.state_dir) / "agent-systems" / "skills"
+
+
+def offered_skills(ctx: Any) -> list[dict[str, Any]]:
+    """The skills the designer offers: the app's own (`own`), then those of the window's folders."""
     from . import skills as sk
 
-    assert ctx.jobs is not None and ctx.providers is not None
+    assert ctx.jobs is not None
+    d = skills_dir(ctx)
+    own = sk.discover_in_roots([d]) if d.is_dir() else []
     found = sk.discover(ctx.jobs.skill_folders(ctx.workspace_root, None, {}))
+    paths = {s["path"] for s in own}
+    return [{"name": s["name"], "description": s["description"], "path": s["path"], "folder": s["folder"], "own": o}
+            for o, group in ((True, own), (False, [x for x in found if x["path"] not in paths])) for s in group]
+
+
+def _offered_path(ctx: Any, path: str) -> tuple[Path, dict[str, Any]]:
+    p = Path(path)
+    if p.name != "SKILL.md" or not p.is_absolute():
+        raise ApiError(400, "NOT_A_SKILL", "only a skill's SKILL.md can be edited here")
+    for s in offered_skills(ctx):
+        if s["path"] == str(p):
+            return p, s
+    raise ApiError(404, "SKILL_NOT_FOUND", f"{p} is not a skill the agent systems offer")
+
+
+@router.get("/agent-systems-options")
+async def options(ctx: AppContext = Depends(require_auth)):
+    """What the designer offers: the agents (providers available here) and the skills (the app's own and those of the
+    window's folders)."""
+    assert ctx.providers is not None
     caps = await ctx.providers.summary()
-    return {"skills": [{"name": s["name"], "description": s["description"], "path": s["path"], "folder": s["folder"]} for s in found],
+    return {"skills": offered_skills(ctx), "skills_dir": str(skills_dir(ctx)),
             "providers": [n for n, c in caps.items() if c.get("available")], "default_provider": ctx.providers.default_provider()}
+
+
+SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+MAX_SKILL = 512 * 1024
+
+
+class SkillIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=400)
+    instructions: str = Field("", max_length=MAX_SKILL - 1024)
+
+
+class SkillFileIn(BaseModel):
+    path: str = Field(max_length=4096)
+    text: str = Field(max_length=MAX_SKILL)
+    base_sha256: str = Field(min_length=64, max_length=64)
+
+
+@router.post("/agent-system-skills", status_code=201)
+def create_skill(body: SkillIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """A new skill of the app's own (`<state>/agent-systems/skills/<name>/SKILL.md`), offered to every agent."""
+    from . import skills as sk
+
+    name = body.name.strip()
+    if not SKILL_NAME.match(name):
+        raise bad_request("a skill's name is lower-case letters, digits and dashes (e.g. kernel-bench)", "BAD_SKILL_NAME")
+    desc = " ".join(body.description.split())
+    if not desc:
+        raise bad_request("describe when the skill applies: the agent picks a skill by its description", "NO_DESCRIPTION")
+    if any(s["name"] == name for s in offered_skills(ctx)):
+        raise ApiError(409, "SKILL_EXISTS", f"there is already a skill named {name}")
+    folder = skills_dir(ctx) / name
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    p = folder / "SKILL.md"
+    data = f"---\nname: {name}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n---\n\n{body.instructions.strip()}\n".encode()
+    try:
+        with open(p, "xb") as f:
+            f.write(data)
+    except FileExistsError:
+        raise ApiError(409, "SKILL_EXISTS", f"there is already a skill named {name}")
+    p.chmod(0o600)
+    return {"skill": next(s for s in offered_skills(ctx) if s["path"] == str(p)), "sha256": sk.file_sha(data),
+            "skills": offered_skills(ctx)}
+
+
+@router.get("/agent-system-skills/file")
+def read_skill(path: str = Query(..., max_length=4096), ctx: AppContext = Depends(require_auth)):
+    """A SKILL.md the designer offers, to edit it."""
+    import os
+
+    from . import skills as sk
+
+    p, s = _offered_path(ctx, path)
+    data = p.read_bytes()
+    if len(data) > MAX_SKILL:
+        raise ApiError(413, "FILE_TOO_LARGE", "SKILL.md is too large to edit here")
+    return {"path": str(p), "text": data.decode("utf-8", "replace"), "sha256": sk.file_sha(data),
+            "writable": os.access(p, os.W_OK), "own": s["own"]}
+
+
+@router.put("/agent-system-skills/file")
+def write_skill(body: SkillFileIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Save a SKILL.md, only over the version it was read as: the next turn of every agent given it reads the new text."""
+    from . import skills as sk
+
+    p, _ = _offered_path(ctx, body.path)
+    return {"sha256": sk.write_skill_file(p, body.text, body.base_sha256), "skills": offered_skills(ctx)}

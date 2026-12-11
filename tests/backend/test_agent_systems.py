@@ -551,3 +551,59 @@ async def test_a_machine_chat_takes_a_system_whose_agents_all_work_on_that_machi
     r = await api.post(f"/api/v1/documents/{ld['document_id']}/threads", json={"whole_document": True, "version_sha256": ld["sha256"],
                        "question": "x", "model_choice": {"agent_system": on_box["id"]}})
     assert r.status_code == 400 and "this chat's folder is on this server" in r.json()["error"]["message"] and "Ops works on box" in r.text
+
+
+async def test_renaming_a_system_and_skills_made_in_the_designer(running_app, workspace: Path):
+    ws_skill = workspace / ".opencode" / "skills" / "wiki-style"
+    ws_skill.mkdir(parents=True)
+    (ws_skill / "SKILL.md").write_text("---\nname: wiki-style\ndescription: How wiki pages are written\n---\nx\n")
+    h = await running_app()
+    api = h.api
+    s = (await api.post("/api/v1/agent-systems", json={"template": "critic"})).json()
+    # the side list's rename changes only the name
+    r = await api.put(f"/api/v1/agent-systems/{s['id']}/name", json={"name": "  Docs team "})
+    assert r.status_code == 200 and r.json()["name"] == "Docs team" and r.json()["agents"] == s["agents"]
+    assert (await api.put(f"/api/v1/agent-systems/{s['id']}/name", json={"name": "   "})).status_code == 400
+    assert (await api.put("/api/v1/agent-systems/nope/name", json={"name": "x"})).status_code == 404
+    assert {x["id"]: x["name"] for x in (await api.get("/api/v1/agent-systems")).json()["systems"]}[s["id"]] == "Docs team"
+    # a skill of the app's own, next to the folder's skills
+    body = {"name": "kernel-bench", "description": "Benchmark a GPU kernel: \"warm\" runs\nfirst", "instructions": "Run it 5 times."}
+    r = await api.post("/api/v1/agent-system-skills", json=body)
+    assert r.status_code == 201, r.text
+    made = r.json()["skill"]
+    p = Path(made["path"])
+    assert p == Path(h.ctx.settings.state_dir) / "agent-systems" / "skills" / "kernel-bench" / "SKILL.md"
+    assert made["own"] is True and made["name"] == "kernel-bench" and "Benchmark a GPU kernel" in made["description"]
+    assert (p.stat().st_mode & 0o777) == 0o600 and p.read_text().endswith("Run it 5 times.\n")
+    opts = (await api.get("/api/v1/agent-systems-options")).json()
+    assert [(x["name"], x["own"]) for x in opts["skills"]][:2] == [("kernel-bench", True), ("wiki-style", False)]
+    assert opts["skills_dir"] == str(p.parent.parent)
+    for bad, code in (({**body, "name": "Kernel Bench"}, 400), ({**body, "description": "  "}, 400),
+                      (body, 409), ({**body, "name": "wiki-style"}, 409), ({**body, "name": "../x"}, 400)):
+        assert (await api.post("/api/v1/agent-system-skills", json=bad)).status_code == code, bad
+    # editing: only a skill the designer offers, only over the version read
+    f = (await api.get("/api/v1/agent-system-skills/file", params={"path": str(p)})).json()
+    assert f["own"] is True and f["writable"] is True and "Run it 5 times." in f["text"]
+    new = f["text"].replace("Run it 5 times.", "Run it 10 times.")
+    r = await api.put("/api/v1/agent-system-skills/file", json={"path": str(p), "text": new, "base_sha256": f["sha256"]})
+    assert r.status_code == 200 and p.read_text() == new and (p.stat().st_mode & 0o777) == 0o600
+    r = await api.put("/api/v1/agent-system-skills/file", json={"path": str(p), "text": new + "more", "base_sha256": f["sha256"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "FILE_CHANGED" and p.read_text() == new
+    sha = (await api.get("/api/v1/agent-system-skills/file", params={"path": str(p)})).json()["sha256"]
+    r = await api.put("/api/v1/agent-system-skills/file", json={"path": str(p), "text": "no header", "base_sha256": sha})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "NO_FRONTMATTER"
+    folder_skill = str(ws_skill / "SKILL.md")
+    assert (await api.get("/api/v1/agent-system-skills/file", params={"path": folder_skill})).json()["own"] is False
+    other = workspace / "elsewhere" / "SKILL.md"
+    other.parent.mkdir()
+    other.write_text("---\nname: elsewhere\ndescription: x\n---\n")
+    assert (await api.get("/api/v1/agent-system-skills/file", params={"path": str(other)})).status_code == 404
+    assert (await api.get("/api/v1/agent-system-skills/file", params={"path": "/etc/passwd"})).status_code == 400
+    # an agent given the skill gets it, with its edited text on disk; the others don't
+    t = await design(api, {"name": "Bench", "entry": "lead", "agents": [agent("lead", skills=[str(p)]), agent("helper")],
+                           "edges": [{"source": "lead", "target": "helper", "kind": "delegate"}]})
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{t['id']}/runs", json={"task": "bench it\n" + route({"delegate": [{"to": "helper", "task": "help"}]})})).json()["id"])
+    assert run["status"] == "completed", run["error"]
+    lead = prompts(h, run)["lead"][0]
+    assert f'- kernel-bench: Benchmark a GPU kernel: "warm" runs first — {p}' in lead
+    assert "kernel-bench" not in prompts(h, run)["helper"][0]

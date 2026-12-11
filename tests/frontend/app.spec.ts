@@ -7888,6 +7888,110 @@ test("Agent systems: a module runs another system as one agent; open it from the
   await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
 });
 
+test("Agent systems: rename from the list, resize and fold the inspector and the run list, make a skill and edit it", async ({ page }) => {
+  await login(page);
+  page.on("dialog", (d) => void d.accept());
+  const call = (method: string, url: string, body?: unknown) => page.evaluate(async ([method, url, body]) => {
+    const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+    const r = await fetch(`/api/v1${url}`, { method, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return r.json();
+  }, [method, url, body] as const);
+  await page.getByTestId("activity-agentsys").click();
+  const tag = Date.now().toString(36);
+  await page.getByTestId("agentsys-template").selectOption("critic");
+  await page.getByTestId("agentsys-create").click();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue("Writer and critic");
+  await page.getByTestId("agentsys-name").fill(`Team ${tag}`);
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  // rename from the side list: ✎ shows on hover; Esc cancels, Enter saves, and the open system's title follows
+  const item = page.locator('[data-testid="agentsys-item"]', { hasText: `Team ${tag}` });
+  const pen = item.getByTestId("agentsys-rename");
+  await expect(pen).toBeHidden();
+  await item.hover();
+  await expect(pen).toBeVisible();
+  await pen.click();
+  const input = page.getByTestId("agentsys-rename-input");
+  await input.fill("not this");
+  await input.press("Escape");
+  await expect(input).toHaveCount(0);
+  await expect(item).toBeVisible();
+  await item.locator(".terminals-label").dblclick();
+  await input.fill(`Renamed ${tag}`);
+  await input.press("Enter");
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: `Renamed ${tag}` })).toBeVisible();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue(`Renamed ${tag}`);
+  // an edit of the design afterwards keeps the new name
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  await page.getByTestId("agentsys-agent-role").fill(`Writes ${tag}`);
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await page.reload();
+  await expect(page.getByTestId("agentsys-name")).toHaveValue(`Renamed ${tag}`);
+  // the inspector: drag its splitter, the width is remembered; fold it and show it again
+  const insp = page.getByTestId("agentsys-inspector");
+  const w0 = (await insp.boundingBox())!.width;
+  const bar = page.getByTestId("agentsys-inspector-splitter");
+  const bb = (await bar.boundingBox())!;
+  await page.mouse.move(bb.x + bb.width / 2, bb.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(bb.x + bb.width / 2 - 120, bb.y + 20, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await insp.boundingBox())!.width)).toBeGreaterThan(w0 + 80);
+  const w1 = (await insp.boundingBox())!.width;
+  await page.reload();
+  await expect.poll(async () => Math.round((await page.getByTestId("agentsys-inspector").boundingBox())!.width)).toBe(Math.round(w1));
+  await bar.hover();
+  await page.getByTestId("agentsys-inspector-splitter-fold").click();
+  await expect(page.getByTestId("agentsys-inspector")).toHaveCount(0);
+  await page.getByTestId("agentsys-inspector-splitter-fold").click();
+  await expect(page.getByTestId("agentsys-inspector")).toBeVisible();
+  // a new skill of the app's own, ticked for the writer at once and offered to the critic too
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  await page.getByTestId("agentsys-new-skill").click();
+  await page.getByTestId("agentsys-new-skill-name").fill(`style ${tag}`);
+  await expect(page.getByTestId("agentsys-new-skill-name")).toHaveValue(`style-${tag}`);
+  await page.getByTestId("agentsys-new-skill-description").fill("How the team writes");
+  await page.getByTestId("agentsys-new-skill-instructions").fill("Short sentences.");
+  await page.getByTestId("agentsys-new-skill-create").click();
+  const mine = page.locator(`[data-testid="agentsys-skill"][data-skill="style-${tag}"]`);
+  await expect(mine).toBeChecked();
+  await expect(page.getByTestId("agentsys-skills")).toContainText("app skill");
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await page.locator('[data-testid="agentsys-node"][data-agent="critic"]').click();
+  await expect(mine).not.toBeChecked();
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  await expect(mine).toBeChecked();
+  // edit its SKILL.md; a newer version on disk is not overwritten
+  await page.locator(".agentsys-skill-row", { has: mine }).hover();
+  await page.locator(`[data-testid="agentsys-skill-edit"][data-skill="style-${tag}"]`).click();
+  const text = page.getByTestId("agentsys-skill-text");
+  await expect(text).toHaveValue(/Short sentences\./);
+  await text.fill((await text.inputValue()).replace("Short sentences.", "Short sentences, active voice."));
+  await page.getByTestId("agentsys-skill-save").click();
+  await expect(page.getByTestId("agentsys-skill-saved")).toBeVisible();
+  const opts = await call("GET", "/agent-systems-options") as { skills: { name: string; path: string }[] };
+  const path = opts.skills.find((x) => x.name === `style-${tag}`)!.path;
+  const f = await call("GET", `/agent-system-skills/file?path=${encodeURIComponent(path)}`) as { text: string; sha256: string };
+  expect(f.text).toContain("active voice");
+  await call("PUT", "/agent-system-skills/file", { path, text: f.text + "\nFrom elsewhere.\n", base_sha256: f.sha256 });
+  await text.fill(f.text + "\nFrom here.\n");
+  await page.getByTestId("agentsys-skill-save").click();
+  await expect(page.getByTestId("agentsys-skill-error")).toContainText("changed on disk");
+  await page.getByTestId("agentsys-skill-reload").click();
+  await expect(text).toHaveValue(/From elsewhere\./);
+  // the run list folds too
+  await page.getByTestId("agentsys-tab-runs").click();
+  await expect(page.getByTestId("agentsys-run-list")).toBeVisible();
+  await page.getByTestId("agentsys-runlist-splitter").hover();
+  await page.getByTestId("agentsys-runlist-splitter-fold").click();
+  await expect(page.getByTestId("agentsys-run-list")).toHaveCount(0);
+  await page.getByTestId("agentsys-runlist-splitter-fold").click();
+  await expect(page.getByTestId("agentsys-run-list")).toBeVisible();
+  await page.getByTestId("agentsys-tab-design").click();
+  await page.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
+});
+
 test("Agent systems: a folder chat answered by an agent system, its follow-up goes to the same team, open the run", async ({ page }) => {
   const errs: string[] = [];
   page.on("pageerror", (e) => errs.push(String(e)));

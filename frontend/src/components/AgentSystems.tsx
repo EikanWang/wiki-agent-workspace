@@ -3,6 +3,7 @@ import type React from "react";
 import { ApiError, MachineInfo, del, get, post, put } from "../api";
 import MarkdownView from "./MarkdownView";
 import ModelChoice from "./ModelChoice";
+import { Splitter, usePane } from "./Split";
 
 export type LinkKind = "delegate" | "handoff" | "review";
 /** A node of a system: an agent, or a module (type "module") that runs another saved system (system_id) and works as
@@ -19,8 +20,9 @@ export interface SystemDef {
 }
 interface SystemRow { id: string; name: string; description: string; agents: number; modules?: number; updated: string | null }
 interface Template { id: string; title: string; about: string }
-interface Skill { name: string; description: string; path: string; folder: string }
-interface Options { skills: Skill[]; providers: string[]; default_provider: string | null }
+/** `own`: a skill of the app's own, made in the designer (offered to every agent) */
+interface Skill { name: string; description: string; path: string; folder: string; own?: boolean }
+interface Options { skills: Skill[]; skills_dir?: string; providers: string[]; default_provider: string | null }
 interface Step {
   n: number; agent: string; path?: string; key?: string; kind: string; source: string | null; message: string; status: string; text: string;
   error: string | null; route: Record<string, unknown> | null; started: string; ended: string | null; job_id: string | null;
@@ -73,11 +75,29 @@ function nameAt(tree: SystemDef, key: string): string {
 }
 
 /** The agent systems in the sidebar, and a new one from a template. */
-export function AgentSystemsPanel({ active, onOpen, version }: { active: string | null; onOpen: (id: string) => void; version: number }) {
+export function AgentSystemsPanel({ active, onOpen, version, onRenamed }: {
+  active: string | null; onOpen: (id: string) => void; version: number;
+  /** a system renamed from the list (✎): the open view shows the new name */
+  onRenamed?: (id: string, name: string) => void;
+}) {
   const [rows, setRows] = useState<SystemRow[] | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [tpl, setTpl] = useState("supervisor");
   const [err, setErr] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
+  const rename = async (id: string, raw: string) => {
+    const name = raw.trim();
+    setEditing(null);
+    if (!name || name === rows?.find((r) => r.id === id)?.name) return;
+    setErr(null);
+    try {
+      await put(`/agent-systems/${id}/name`, { name });
+      setRows((rs) => rs?.map((r) => (r.id === id ? { ...r, name } : r)) ?? rs);
+      onRenamed?.(id, name);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
   const load = useCallback(async () => {
     try {
       const r = await get<{ systems: SystemRow[]; templates: Template[] }>("/agent-systems");
@@ -112,11 +132,28 @@ export function AgentSystemsPanel({ active, onOpen, version }: { active: string 
       {err && <div className="error-text">{err}</div>}
       {rows?.length === 0 && <div className="muted small agentsys-about">No agent system yet: pick a template and click <b>+ New</b>.</div>}
       {rows?.map((r) => (
-        <div key={r.id} className={`list-item ${r.id === active ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => onOpen(r.id)}
-          onKeyDown={(e) => { if (e.key === "Enter") onOpen(r.id); }} data-testid="agentsys-item" title={r.description}>
-          <span className="terminals-text"><span className="terminals-label">{r.name}</span>
+        <div key={r.id} className={`list-item agentsys-item ${r.id === active ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => onOpen(r.id)}
+          onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) onOpen(r.id); }} data-testid="agentsys-item" title={r.description}>
+          <span className="terminals-text">
+            {editing?.id === r.id ? (
+              <input className="agentsys-rename-input" value={editing.draft} maxLength={120} autoFocus aria-label="New name of the system"
+                onFocus={(e) => e.currentTarget.select()} onClick={(e) => e.stopPropagation()} onChange={(e) => setEditing({ id: r.id, draft: e.target.value })}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") void rename(r.id, editing.draft);
+                  else if (e.key === "Escape") setEditing(null);
+                }}
+                onBlur={() => setEditing(null)} data-testid="agentsys-rename-input" />
+            ) : (
+              <span className="terminals-label" onDoubleClick={(e) => { e.stopPropagation(); setEditing({ id: r.id, draft: r.name }); }}
+                title="Double-click to rename">{r.name}</span>
+            )}
             <span className="muted small">{r.agents - (r.modules ?? 0)} agent{r.agents - (r.modules ?? 0) === 1 ? "" : "s"}
                   {r.modules ? ` · ${r.modules} module${r.modules === 1 ? "" : "s"}` : ""}</span></span>
+          {editing?.id !== r.id && (
+            <button className="icon-btn small agentsys-rename" title="Rename (Enter saves, Esc cancels)" aria-label={`Rename ${r.name}`}
+              onClick={(e) => { e.stopPropagation(); setEditing({ id: r.id, draft: r.name }); }} data-testid="agentsys-rename">✎</button>
+          )}
         </div>
       ))}
     </div>
@@ -252,10 +289,12 @@ function slug(name: string, taken: string[]): string {
 
 /** An agent system: its design (agents, modules, links, skills, machines) and its runs. Opening a module shows the
  * system it runs, with breadcrumbs back to the systems it was opened from. */
-export default function AgentSystemView({ id, machines, onChanged, onDeleted, onOpenSystem, openRun }: {
+export default function AgentSystemView({ id, machines, onChanged, onDeleted, onOpenSystem, openRun, renamed }: {
   id: string; machines: MachineInfo[]; onChanged: () => void; onDeleted: () => void; onOpenSystem?: (id: string) => void;
   /** a run to show (from "open the run" on a discussion's answer); `at` makes the same run open again */
   openRun?: { run: string; at: number } | null;
+  /** the last system renamed from the side list: its new name replaces the old one here (title, breadcrumbs, modules) */
+  renamed?: { id: string; name: string; at: number } | null;
 }) {
   const [sys, setSys] = useState<SystemDef | null>(null);
   const [opts, setOpts] = useState<Options | null>(null);
@@ -266,6 +305,7 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
   const [save, setSave] = useState<"saved" | "saving" | "dirty" | string>("saved");
   const [hint, setHint] = useState<string | null>(null);
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([]);
+  const inspPane = usePane("agentsys.inspector", 360, 240, 900);
   const navTo = useRef<string | null>(null); // the system being opened from a module or a breadcrumb (keeps the trail)
   const timer = useRef<number | null>(null);
   const latest = useRef<SystemDef | null>(null);
@@ -281,6 +321,15 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
   }, [id]);
   useEffect(() => { get<Options>("/agent-systems-options").then(setOpts).catch(() => undefined); }, []);
   useEffect(() => { if (openRun) setTab("runs"); }, [openRun]);
+  useEffect(() => {
+    if (!renamed) return;
+    const { id: rid, name } = renamed;
+    // a save still pending here must not put the old name back
+    if (latest.current?.id === rid) latest.current = { ...latest.current, name };
+    setSys((s) => (s && s.id === rid ? { ...s, name } : s));
+    setTrail((t) => t.map((x) => (x.id === rid ? { ...x, name } : x)));
+    setAll((rows) => rows.map((x) => (x.id === rid ? { ...x, name } : x)));
+  }, [renamed]);
   const flush = useCallback(async () => {
     const s = latest.current;
     if (!s) return;
@@ -431,12 +480,14 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
               <span>★ entry agent (gets the task) · ⏸ waits for your approval · ▣ module: another system working as one agent (double-click to open it)</span>
             </div>
           </div>
-          <div className="agentsys-inspector" data-testid="agentsys-inspector">
+          <Splitter dir="x" side="after" pane={inspPane} label="inspector" testId="agentsys-inspector-splitter" />
+          {!inspPane.folded && <div className="agentsys-inspector" style={{ width: inspPane.size }} data-testid="agentsys-inspector">
             {agent && isModule(agent) ? (
               <ModuleForm key={agent.id} a={agent} sys={sys} others={others} onChange={(p) => setAgent(agent.id, p)} onId={(v) => renameId(agent.id, v)}
                 onEntry={() => edit((s) => ({ ...s, entry: agent.id }))} onRemove={() => removeAgent(agent.id)} onOpen={onOpenSystem ? () => openModule(agent) : undefined} />
             ) : agent ? (
               <AgentForm key={agent.id} a={agent} sys={sys} opts={opts} machines={machineNames} onChange={(p) => setAgent(agent.id, p)}
+                onSkills={(skills) => setOpts((o) => (o ? { ...o, skills } : o))}
                 onId={(v) => renameId(agent.id, v)} onEntry={() => edit((s) => ({ ...s, entry: agent.id }))} onRemove={() => removeAgent(agent.id)} />
             ) : link ? (
               <div className="agentsys-form">
@@ -494,7 +545,7 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
                 <button className="btn danger" onClick={() => void remove()} data-testid="agentsys-delete">Delete the system</button>
               </div>
             )}
-          </div>
+          </div>}
         </div>
       ) : (
         <Runs sys={sys} openRun={openRun ?? null} />
@@ -540,12 +591,16 @@ function ModuleForm({ a, sys, others, onChange, onId, onEntry, onRemove, onOpen 
   );
 }
 
-function AgentForm({ a, sys, opts, machines, onChange, onId, onEntry, onRemove }: {
+function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, onRemove }: {
   a: AgentDef; sys: SystemDef; opts: Options | null; machines: string[]; onChange: (p: Partial<AgentDef>) => void; onId: (v: string) => void;
+  /** the skills offered changed (one made or edited here) */
+  onSkills: (skills: Skill[]) => void;
   onEntry: () => void; onRemove: () => void;
 }) {
   const [q, setQ] = useState("");
   const [idDraft, setIdDraft] = useState(a.id);
+  const [making, setMaking] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null); // the SKILL.md open in the editor
   const skills = opts?.skills ?? [];
   const known = new Set(skills.map((s) => s.path));
   const shown = skills.filter((s) => !q || `${s.name} ${s.description} ${s.folder}`.toLowerCase().includes(q.toLowerCase()));
@@ -584,22 +639,127 @@ function AgentForm({ a, sys, opts, machines, onChange, onId, onEntry, onRemove }
         <label><input type="checkbox" checked={a.approval} onChange={(e) => onChange({ approval: e.target.checked })} data-testid="agentsys-agent-approval" /> wait for my approval before each turn</label>
       </div>
       <label>Skills ({a.skills.length} given)
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Filter the ${skills.length} skills of the open folders`} data-testid="agentsys-skill-filter" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Filter the ${skills.length} skills`} data-testid="agentsys-skill-filter" />
       </label>
       <div className="agentsys-skills" data-testid="agentsys-skills">
         {missing.map((p) => (
           <label key={p} className="missing" title={p}><input type="checkbox" checked onChange={() => toggle(p)} /> {p.split("/").slice(-2, -1)[0]} <span className="muted small">(not found now)</span></label>
         ))}
         {[...shown].sort((x, y) => Number(a.skills.includes(y.path)) - Number(a.skills.includes(x.path))).slice(0, 200).map((s) => (
-          <label key={s.path} title={`${s.description}\n${s.path}`}>
-            <input type="checkbox" checked={a.skills.includes(s.path)} onChange={() => toggle(s.path)} data-testid="agentsys-skill" data-skill={s.name} /> {s.name}
-            <span className="muted small"> · {s.folder.split("/").slice(-2).join("/")}</span>
-          </label>
+          <div key={s.path} className="agentsys-skill-row">
+            <label title={`${s.description}\n${s.path}`}>
+              <input type="checkbox" checked={a.skills.includes(s.path)} onChange={() => toggle(s.path)} data-testid="agentsys-skill" data-skill={s.name} /> {s.name}
+              <span className="muted small"> · {s.own ? "app skill" : s.folder.split("/").slice(-2).join("/")}</span>
+            </label>
+            <button className="icon-btn small agentsys-skill-edit" title={`Edit ${s.name}'s SKILL.md`} aria-label={`Edit ${s.name}`}
+              onClick={() => { setMaking(false); setEditing(editing === s.path ? null : s.path); }} data-testid="agentsys-skill-edit" data-skill={s.name}>✎</button>
+          </div>
         ))}
-        {!skills.length && <span className="muted small">No skill in the open folders.</span>}
+        {!skills.length && <span className="muted small">No skill yet: make one with + New skill, or open a folder that has skills.</span>}
       </div>
+      {!making && <button className="btn small agentsys-new-skill" onClick={() => { setEditing(null); setMaking(true); }} data-testid="agentsys-new-skill">+ New skill</button>}
+      {making && <NewSkill dir={opts?.skills_dir} onCancel={() => setMaking(false)}
+        onMade={(skill, all) => { onSkills(all); onChange({ skills: [...a.skills.filter((p) => p !== skill.path), skill.path] }); setMaking(false); }} />}
+      {editing && <SkillEditor key={editing} path={editing} users={sys.agents.filter((x) => x.skills.includes(editing)).map((x) => x.name)}
+        onClose={() => setEditing(null)} onSaved={onSkills} />}
       {mine.length > 0 && <p className="muted small">Links: {mine.map((e) => `${e.source} ${e.kind} → ${e.target}`).join(" · ")}</p>}
       <button className="btn danger" onClick={onRemove} data-testid="agentsys-agent-delete">Delete the agent</button>
+    </div>
+  );
+}
+
+/** A new skill of the app's own: written to `<state>/agent-systems/skills/<name>/SKILL.md`, then ticked for the agent. */
+function NewSkill({ dir, onMade, onCancel }: { dir?: string; onMade: (skill: Skill, all: Skill[]) => void; onCancel: () => void }) {
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const make = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await post<{ skill: Skill; skills: Skill[] }>("/agent-system-skills", { name: name.trim(), description, instructions });
+      onMade(r.skill, r.skills);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="agentsys-skill-box" data-testid="agentsys-new-skill-form">
+      <b className="small">New skill</b>
+      <label>Name (lower case, digits, dashes)
+        <input value={name} maxLength={64} onChange={(e) => setName(e.target.value.toLowerCase().replace(/\s+/g, "-"))} placeholder="e.g. kernel-bench"
+          className="mono" data-testid="agentsys-new-skill-name" />
+      </label>
+      <label>Description (when to use it: the agent picks a skill by it)
+        <input value={description} maxLength={400} onChange={(e) => setDescription(e.target.value)} placeholder="e.g. Benchmark a GPU kernel and report the times"
+          data-testid="agentsys-new-skill-description" />
+      </label>
+      <label>Instructions (the body of its SKILL.md, Markdown)
+        <textarea rows={6} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="The steps, commands and checks the agent follows"
+          data-testid="agentsys-new-skill-instructions" />
+      </label>
+      {dir && <span className="muted small">Saved in <code>{dir}</code>, offered to every agent.</span>}
+      {err && <span className="error-text small">{err}</span>}
+      <div className="agentsys-row-buttons">
+        <button className="btn primary small" disabled={busy || !name.trim() || !description.trim()} onClick={() => void make()} data-testid="agentsys-new-skill-create">Create and give it</button>
+        <button className="btn small" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+/** A skill's SKILL.md, edited in place: saved only over the version that was opened. */
+function SkillEditor({ path, users, onClose, onSaved }: { path: string; users: string[]; onClose: () => void; onSaved: (all: Skill[]) => void }) {
+  const [file, setFile] = useState<{ text: string; sha256: string; writable: boolean; own: boolean } | null>(null);
+  const [text, setText] = useState("");
+  const [err, setErr] = useState<{ msg: string; changed?: boolean } | null>(null);
+  const [state, setState] = useState<"" | "saving" | "saved">("");
+  const load = useCallback(async () => {
+    setErr(null);
+    try {
+      const f = await get<{ text: string; sha256: string; writable: boolean; own: boolean }>(`/agent-system-skills/file?path=${encodeURIComponent(path)}`);
+      setFile(f);
+      setText(f.text);
+    } catch (e) {
+      setErr({ msg: (e as ApiError).message });
+    }
+  }, [path]);
+  useEffect(() => { void load(); }, [load]);
+  const saveIt = async () => {
+    if (!file) return;
+    setState("saving");
+    setErr(null);
+    try {
+      const r = await put<{ sha256: string; skills: Skill[] }>("/agent-system-skills/file", { path, text, base_sha256: file.sha256 });
+      setFile({ ...file, text, sha256: r.sha256 });
+      setState("saved");
+      onSaved(r.skills);
+    } catch (e) {
+      const ae = e as ApiError;
+      setState("");
+      setErr({ msg: ae.message, changed: ae.code === "FILE_CHANGED" });
+    }
+  };
+  return (
+    <div className="agentsys-skill-box" data-testid="agentsys-skill-editor">
+      <b className="small">{path.split("/").slice(-2, -1)[0]} <span className="muted">· {file?.own ? "app skill" : "folder skill"}</span></b>
+      <span className="muted small mono agentsys-skill-path">{path}</span>
+      {users.length > 0 && <span className="muted small">Given to {users.join(", ")} here; a change applies to every agent that has it, in every system.</span>}
+      {file && !file.writable && <span className="error-text small">This file is read only for the server.</span>}
+      <textarea rows={12} className="mono" value={text} onChange={(e) => { setText(e.target.value); setState(""); }} disabled={!file}
+        data-testid="agentsys-skill-text" />
+      {err && <span className="error-text small" data-testid="agentsys-skill-error">{err.msg}{err.changed ? " Reload shows the newer version (your edits here are dropped)." : ""}</span>}
+      <div className="agentsys-row-buttons">
+        <button className="btn primary small" disabled={!file || !file.writable || text === file.text || state === "saving"} onClick={() => void saveIt()}
+          data-testid="agentsys-skill-save">{state === "saving" ? "Saving…" : "Save"}</button>
+        {err?.changed && <button className="btn small" onClick={() => void load()} data-testid="agentsys-skill-reload">Reload</button>}
+        <button className="btn small" onClick={onClose}>Close</button>
+        {state === "saved" && <span className="muted small" data-testid="agentsys-skill-saved">saved</span>}
+      </div>
     </div>
   );
 }
@@ -614,6 +774,7 @@ function routeText(r: Record<string, unknown> | null): string | null {
 
 function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: number } | null }) {
   const [rows, setRows] = useState<RunRow[]>([]);
+  const listPane = usePane("agentsys.runlist", 260, 160, 700);
   const [task, setTask] = useState("");
   const [open, setOpen] = useState<string | null>(openRun?.run ?? null);
   useEffect(() => { if (openRun) setOpen(openRun.run); }, [openRun]);
@@ -702,7 +863,7 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
       <p className="muted small">Scripts can start a run too: <code>POST /api/v1/agent-systems/{sys.id}/runs</code> with <code>{"{\"task\": \"…\"}"}</code>.</p>
       {err && <div className="error-text">{err}</div>}
       <div className="agentsys-runs-body">
-        <div className="agentsys-run-list">
+        {!listPane.folded && <div className="agentsys-run-list" style={{ width: listPane.size }} data-testid="agentsys-run-list">
           {rows.map((r) => (
             <div key={r.id} className={`list-item ${r.id === open ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => setOpen(r.id)}
               onKeyDown={(e) => { if (e.key === "Enter") setOpen(r.id); }} data-testid="agentsys-run-item" data-status={r.status}>
@@ -711,7 +872,8 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
             </div>
           ))}
           {!rows.length && <div className="muted small">No run yet.</div>}
-        </div>
+        </div>}
+        <Splitter dir="x" side="before" pane={listPane} label="run list" testId="agentsys-runlist-splitter" />
         {run && (
           <div className="agentsys-run" data-testid="agentsys-run-view">
             <div className="agentsys-run-head">
