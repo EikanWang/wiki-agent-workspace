@@ -511,10 +511,7 @@ class Orchestrator:
         if any(here is not sc for kind in KINDS for out in (True, False) for _, here, _o in self._links(sc, aid, kind, out)):
             rel.append("Names starting with ../ are outside your team (one ../ per level up): use them as written.")
         parts.append("\n".join(rel) if rel else "You work alone: you cannot delegate or hand off.")
-        parts.append(f"SHARED FOLDER: {self.folder} is the working folder of every agent of this run (your current folder "
-                     "on this server). Put the files you produce there and name them by path in your answers; read the "
-                     "files the others put there. Answers between agents are passed as text, so keep them complete but "
-                     "to the point.")
+        parts.append(self._folders())
         mine_skills = [self.skills[p] for p in a.get("skills") or [] if p in self.skills]
         if mine_skills:
             parts.append("SKILLS given to you for your role. Each entry is: name: description — path of its SKILL.md. When "
@@ -525,6 +522,30 @@ class Orchestrator:
             parts.append("You are READ ONLY: do not create, modify or delete files, and run only commands that change nothing.")
         parts.append(self._protocol(sc, aid))
         return "\n\n".join(parts)
+
+    def _workdir(self) -> tuple[str | None, dict[str, Any]]:
+        """(the chat's folder on this server the agents work in, or None; the run's `workdir`) — a Local / machine
+        chat's run works in the chat's own folder, like that chat's single agent."""
+        wd = self.run.get("workdir") or {}
+        return (str(wd["path"]) if wd.get("path") and not wd.get("remote") else None), wd
+
+    def _folders(self) -> str:
+        local, wd = self._workdir()
+        tail = ("Answers between agents are passed as text, so keep them complete but to the point.")
+        if local:
+            return (f"WORKING FOLDER: {local} is the folder of the user's chat and the working folder of every agent of this "
+                    "run (your current folder on this server): work on its files directly, as the user asked. Put notes "
+                    f"and scratch files for the team in the run's shared folder {self.folder}, not in the user's folder. "
+                    "Name files by path in your answers; read the files the others name. " + tail)
+        if wd.get("path"):
+            return (f"THE CHAT'S FOLDER is {wd['path']} on the machine {wd.get('machine')}: work on its files there through "
+                    f"your helpers (cd {wd['path']} first). The user's request may say you run on {wd.get('machine')}: you run "
+                    f"on this server and act on it through the helpers. SHARED FOLDER: {self.folder} (your current folder on "
+                    "this server) is shared by every agent of this run: put notes and files for the team there and name them "
+                    "by path in your answers. " + tail)
+        return (f"SHARED FOLDER: {self.folder} is the working folder of every agent of this run (your current folder "
+                "on this server). Put the files you produce there and name them by path in your answers; read the "
+                "files the others put there. " + tail)
 
     def _protocol(self, sc: Scope, aid: str) -> str:
         ways = []
@@ -612,7 +633,8 @@ class Orchestrator:
 
     async def _context(self, sc: Scope, aid: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
         a = sc.nodes[aid]
-        context: dict[str, Any] = {"_cwd": str(self.folder), "_skill_list": [p for p in a.get("skills") or [] if p in self.skills]}
+        here = self._workdir()[0] or str(self.folder)
+        context: dict[str, Any] = {"_cwd": here, "_skill_list": [p for p in a.get("skills") or [] if p in self.skills]}
         if a.get("web_search"):
             context["_web_search"] = True
         if a.get("read_only"):
@@ -627,7 +649,7 @@ class Orchestrator:
                                                                   "kind": "folder", "cwd": "~"})
         except ApiError as exc:
             raise Stop("failed", f"{self._who(sc, aid)} cannot work on the machine {machine}: {exc.message}")
-        drive = {**extra["drive"], "cwd": str(self.folder)}
+        drive = {**extra["drive"], "cwd": here}
         context |= {"_path": extra.get("_path") or [], "_network": True, "_writable": extra.get("_writable") or []}
         return context, drive
 
@@ -868,9 +890,10 @@ def _reusable_sessions(ctx: Any, tree: dict[str, Any], prev: dict[str, Any]) -> 
 
 
 def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discussion: dict[str, Any] | None = None,
-              attachments: list[str] | None = None, resume: str | None = None) -> dict[str, Any]:
+              attachments: list[str] | None = None, resume: str | None = None, workdir: dict[str, Any] | None = None) -> dict[str, Any]:
     """Starts a run of `sid` on `task`. A discussion's run (`discussion`: thread, message, document) gets `attachments`
-    with its task; `resume`: an earlier run of the same system whose shared folder and agent sessions it goes on with."""
+    with its task; `resume`: an earlier run of the same system whose shared folder and agent sessions it goes on with;
+    `workdir` ({path, machine, remote}): a Local / machine chat's folder, where its agents work."""
     s = prepare(ctx, sid)
     rid = new_id()
     folder = Path(ctx.settings.state_dir) / "agent-systems" / "runs" / rid
@@ -883,7 +906,7 @@ def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discus
     run = {"id": rid, "system_id": sid, "name": s["name"], "system": s, "task": task, "title": (title or "").strip()[:300] or None,
            "status": "running", "created": _now(), "finished": None, "turns": 0, "steps": [], "result": None, "error": None,
            "waiting": None, "waitings": [], "folder": str(folder), "sessions": sessions, "discussion": discussion,
-           "attachments": list(attachments or []), "resumed_from": resume if folder.name != rid else None}
+           "attachments": list(attachments or []), "resumed_from": resume if folder.name != rid else None, "workdir": workdir}
     _LIVE[rid] = run
     _save_run(ctx, run)
     _TASKS[rid] = asyncio.get_running_loop().create_task(Orchestrator(ctx, run).execute())
@@ -952,7 +975,8 @@ def progress(run: dict[str, Any], last: int = 12) -> str:
 
 
 def answer(ctx: Any, sid: str, prompt: str, *, title: str, session_id: str, thread_id: str, agent_message_id: str,
-           document_path: str, attachments: list[str], context: dict[str, Any], resume: str | None = None) -> str:
+           document_path: str, attachments: list[str], context: dict[str, Any], resume: str | None = None,
+           workdir: dict[str, Any] | None = None) -> str:
     """A discussion's question answered by a run of the system `sid`: the job (kind ANSWER_KIND) of the answer, which
     shows the run's progress while it works and its result when it ends; stopping the job stops the run."""
     assert ctx.jobs is not None
@@ -963,7 +987,7 @@ def answer(ctx: Any, sid: str, prompt: str, *, title: str, session_id: str, thre
         if state["stopped"]:
             return "cancelled", "", "CANCELLED", "stopped before the run started"
         try:
-            run = start_run(ctx, sid, prompt, title=title, attachments=attachments, resume=resume,
+            run = start_run(ctx, sid, prompt, title=title, attachments=attachments, resume=resume, workdir=workdir,
                             discussion={"thread_id": thread_id, "message_id": agent_message_id, "document_path": document_path})
         except ApiError as exc:
             return "failed", "", exc.code, exc.message

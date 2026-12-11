@@ -471,3 +471,83 @@ async def test_a_folder_chat_with_a_system_its_side_questions_and_stopping_the_a
     assert run["status"] == "cancelled" and run["steps"][0]["status"] in ("cancelled", "failed")
     t = next(x for x in (await api.threads(d["document_id"]))["threads"] if x["id"] == chat["thread_id"])
     assert t["messages"][-1]["status"] == "cancelled"
+
+
+async def test_a_local_chat_answered_by_a_system_works_in_the_chats_folder(running_app, tmp_path: Path):
+    from backend.app.models import Job
+
+    h = await running_app()
+    api = h.api
+    team = await design(api, {"name": "Local team", "entry": "lead", "agents": [agent("lead"), agent("helper")],
+                              "edges": [{"source": "lead", "target": "helper", "kind": "delegate"}]})
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    lc = (await api.post("/api/v1/local/chats", json={"path": str(proj), "title": "Build scripts"})).json()
+    d = (await api.get(f"/api/v1/documents/open?path={lc['path']}")).json()
+    q = "Write the notes.\n" + route({"delegate": [{"to": "helper", "task": "[[write:notes.txt:::from the team]]"}]})
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": q, "model_choice": {"agent_system": team["id"]}})
+    assert r.status_code == 201, r.text
+    chat = r.json()
+    events = await api.wait_job(chat["job_id"])
+    assert events[-1]["type"] == "completed", events[-1]
+    run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert run["workdir"] == {"path": str(proj), "machine": "local", "remote": False}
+    assert (proj / "notes.txt").read_text() == "from the team"  # the helper wrote into the chat's folder, not the run's
+    assert not (Path(run["folder"]) / "notes.txt").exists()
+    with h.ctx.db.read() as db:
+        assert all(json.loads(db.get(Job, st["job_id"]).context_json)["_cwd"] == str(proj) for st in run["steps"])
+    p = prompts(h, run)
+    assert f"WORKING FOLDER: {proj} is the folder of the user's chat" in p["lead"][0] and f"shared folder {run['folder']}" in p["lead"][0]
+    assert f"the folder that is your working directory ({proj})" in run["task"]  # the prompt the Local chat builds
+    # the follow-up goes on with the same team, in the same folder
+    r = await api.post(f"/api/v1/threads/{chat['thread_id']}/messages", json={"text": "And now?"})
+    events = await api.wait_job(r.json()["job_id"])
+    run2 = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert run2["status"] == "completed" and run2["resumed_from"] == run["id"] and run2["workdir"]["path"] == str(proj)
+
+
+async def test_a_machine_chat_takes_a_system_whose_agents_all_work_on_that_machine(running_app, tmp_path: Path, workspace, fake_env):
+    from test_machine_chat import _start
+
+    h = await _start(running_app, tmp_path, workspace)
+    api = h.api
+    on_box = await design(api, {"name": "Box team", "entry": "ops", "agents": [agent("ops", machine="box")]})
+    mixed = await design(api, {"name": "Mixed team", "entry": "ops", "agents": [agent("ops", machine="box"), agent("here")]})
+    c = (await api.post("/api/v1/machines/box/chats", json={"title": "Drive box"})).json()
+    d = (await api.get(f"/api/v1/documents/open?path={c['path']}")).json()
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": "x", "model_choice": {"agent_system": mixed["id"]}})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "AGENT_SYSTEM_NOT_HERE"
+    assert "on the machine box: every agent of \"Mixed team\" must work there" in r.json()["error"]["message"] and "Here works on this server" in r.text
+    out = tmp_path / "there"
+    out.mkdir()
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": f"[[run:on-box 'echo made > {out}/a.txt' && pwd]]", "model_choice": {"agent_system": on_box["id"]}})
+    assert r.status_code == 201, r.text
+    chat = r.json()
+    events = await api.wait_job(chat["job_id"])
+    assert events[-1]["type"] == "completed", events[-1]
+    assert (out / "a.txt").read_text() == "made\n"
+    run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    scratch = h.ctx.settings.state_dir / "machines" / "chat" / "box"
+    assert run["workdir"] == {"path": str(scratch), "machine": "box", "remote": False}  # server mode: the chat agent's folder
+    assert str(scratch) in run["result"]  # pwd: the team's agent worked in the chat's folder
+    # machine mode (the chat's agent runs on box): the folder is there, the team reaches it through the helpers
+    await api.patch("/api/v1/machines/box/chats", json={"workspace_id": c["workspace_id"], "path": c["path"], "mode": "machine"})
+    r = await api.post(f"/api/v1/threads/{chat['thread_id']}/messages", json={"text": "and there?"})
+    assert r.status_code == 201, r.text
+    events = await api.wait_job(r.json()["job_id"])
+    assert events[-1]["type"] == "completed", events[-1]
+    run2 = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert run2["workdir"]["remote"] is True and run2["workdir"]["machine"] == "box"
+    p = prompts(h, run2)["ops"][0]
+    assert f"THE CHAT'S FOLDER is {run2['workdir']['path']} on the machine box" in p and "you run on this server" in p
+    # a Local chat about a folder of this server: a team working on box cannot answer it
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    lc = (await api.post("/api/v1/local/chats", json={"path": str(proj)})).json()
+    ld = (await api.get(f"/api/v1/documents/open?path={lc['path']}")).json()
+    r = await api.post(f"/api/v1/documents/{ld['document_id']}/threads", json={"whole_document": True, "version_sha256": ld["sha256"],
+                       "question": "x", "model_choice": {"agent_system": on_box["id"]}})
+    assert r.status_code == 400 and "this chat's folder is on this server" in r.json()["error"]["message"] and "Ops works on box" in r.text

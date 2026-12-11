@@ -261,7 +261,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
               placeholder={`${drive ? `Ask the agent to do something on ${name}` : `Ask anything about ${name}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
               {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
             <div className="chat-composer-bar">
-              <ModelChoice value={firstModel} onChange={setFirstModel} session={session} />
+              <ModelChoice value={firstModel} onChange={setFirstModel} session={session} systems />
               <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
               {session ? (
                 <span className="chip" title="This chat continues that agent session (it keeps what was discussed there)" data-testid="local-chat-session-chosen">

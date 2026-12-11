@@ -101,7 +101,7 @@ export default function ModelChoice({ value, onChange, session, provider, provid
     return (
       <span className="model-choice" data-testid="model-choice" title="An agent system answers: its entry agent gets the question with its context">
         {agentMenu}
-        <span className="muted small" data-testid="model-choice-system">{team ? `${team.agents} agents · each question is a run` : "agent system"}</span>
+        <span className="muted small" data-testid="model-choice-system">{team ? `${team.agents} agent${team.agents === 1 ? "" : "s"} · each question is a run` : "agent system"}</span>
         <button className="link-btn small" onClick={() => onChange(null)} title="Back to the default agent" data-testid="model-choice-reset">default</button>
       </span>
     );

@@ -1180,8 +1180,8 @@ still going when the server restarts is shown as *interrupted*. Finished runs ca
 
 ### An agent system as the answerer of a discussion
 
-In a **wiki discussion** (a question about a passage, a page or a picture of a document) and in a **folder chat**
-(Chats, with its side questions), the agent menu of the model picker also lists your agent systems (▣ *name*). Pick
+In a **wiki discussion** (a question about a passage, a page or a picture of a document), in a **folder chat**
+(Chats) and in a **Local files** or **Machines** chat (with their side questions), the agent menu of the model picker also lists your agent systems (▣ *name*). Pick
 one and send: the question becomes a run of that system. Its entry agent gets the prompt the discussion builds anyway
 — the passage or chat, the links to cite, the answer form (Markdown or HTML page), the pictures you pasted — and the
 run's result is the answer. Each agent of the system still gets only the skills you ticked for it.
@@ -1195,8 +1195,16 @@ run's result is the answer. Each agent of the system still gets only the skills 
   Choosing another agent, model or session for a reply answers it with that agent instead, and the discussion leaves
   the team. A side question of a chat a system answers is answered by that system too, in a run of its own.
 - The runs are listed with the system's other runs, named by the question; the run view says which discussion asked.
-- Not for PR reviews, PR Development, Repo Insights, AI Radar or Local / machine chats, whose answers have their own
-  structure or context (the app refuses an agent system there).
+- **Local files chats**: the team works in the chat's own folder, like the chat's single agent — every agent's
+  working folder is that folder, so they read and change its files directly (notes for the team go to the run's shared
+  folder). Every agent of the system must work where that folder is: *this server* for a folder of this server, the
+  machine for a folder on a machine (Agent systems → the agent → **Works on**); otherwise the app says which agents
+  work elsewhere.
+- **Machines chats**: allowed only when every agent of the system works on that machine. The agents run on this server
+  and act on the machine through its helpers (`on-<machine>`, `put-…`, `get-…`), in the chat agent's folder; when the
+  chat runs its agent on the machine itself, they are told the chat's folder there and work on it through the helpers.
+- Not for PR reviews, PR Development, Repo Insights or AI Radar, whose answers have their own structure or context (the
+  app refuses an agent system there).
 
 ## Agents (monitor)
 

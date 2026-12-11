@@ -472,8 +472,7 @@ class ThreadService:
             main_sys = agent_systems.thread_system(self.ctx, body.side_of)  # a side question of a chat a system answers
             sys_id = main_sys["system_id"] if main_sys else None
         if sys_id:
-            self._check_system_here(doc, body.pr_review)
-            agent_systems.prepare(self.ctx, sys_id)
+            self._check_system_here(doc, body.pr_review, agent_systems.prepare(self.ctx, sys_id))
             sess = await self._session_for_new_thread(doc, None if body.session_id == "new" else body.session_id)
         elif body.model_choice is not None:
             # a model chosen for this discussion: the session it starts from, if it already runs that model, else a new one
@@ -594,7 +593,8 @@ class ThreadService:
                    "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         if sys_id:
-            job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id)
+            job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id,
+                                         workdir=self._chat_workdir(doc, dev_extra))
         else:
             job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                             on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -634,8 +634,7 @@ class ThreadService:
             sys_id = mapped["system_id"]
         resume = mapped["run_id"] if mapped and sys_id == mapped["system_id"] else None
         if sys_id:
-            self._check_system_here(doc, False)
-            agent_systems.prepare(self.ctx, sys_id)
+            self._check_system_here(doc, False, agent_systems.prepare(self.ctx, sys_id))
         elif body.model_choice is not None:
             sess = await self.sessions.session_for_model(sess, body.model_choice, self._session_title(doc))
         sess = await self._session_where(doc, sess, explicit=bool(body.session_id))
@@ -746,7 +745,8 @@ class ThreadService:
         prompt = html_answers.with_format(prompt, fmt, said)
         context["answer_format"] = fmt
         if sys_id:
-            job_id = self._system_answer(sys_id, prompt, context, title=shown, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id, resume=resume)
+            job_id = self._system_answer(sys_id, prompt, context, title=shown, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id, resume=resume,
+                                         workdir=self._chat_workdir(doc, dev_extra))
         else:
             job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                             on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -757,19 +757,47 @@ class ThreadService:
                 m.job_id = job_id
         return {"message_id": user_msg_id, "job_id": job_id, "session_id": sess.id, "agent_message_id": agent_msg_id}
 
-    def _check_system_here(self, doc: Document, pr_review: bool) -> None:
-        """Agent systems answer wiki page / passage discussions and folder chats (with their side questions) only."""
+    def _check_system_here(self, doc: Document, pr_review: bool, tree: dict[str, Any]) -> None:
+        """Agent systems answer wiki page / passage discussions, folder chats and Local / machine chats (with their side
+        questions); in a Local or machine chat every agent of the system (`tree`, its snapshot) must work where the
+        chat's folder is: this server, or that machine."""
         if (pr_review or is_dev_path(doc.path) or is_pr_path(doc.path) or is_radar_path(doc.path)
-                or self._trend(doc) or self._radar(doc) or self._local(doc)):
-            raise bad_request("an agent system can answer wiki discussions and folder chats only", "AGENT_SYSTEM_NOT_HERE")
+                or self._trend(doc) or self._radar(doc)):
+            raise bad_request("an agent system can answer wiki discussions, folder chats and Local / machine chats only", "AGENT_SYSTEM_NOT_HERE")
+        about = self._local(doc)
+        if not about:
+            return
+        want = self._chat_machine(about)
+        where = "this server" if want == "local" else f"the machine {want}"
+        off = [f"{a['name']} works on {'this server' if (a.get('machine') or 'local') == 'local' else a.get('machine')}"
+               for _, a in agent_systems.walk(tree) if (a.get("machine") or "local") != want]
+        if off:
+            raise bad_request(f"this chat's folder is on {where}: every agent of \"{tree['name']}\" must work there (Agent systems → "
+                              f"the agent → Works on): " + "; ".join(off[:5]), "AGENT_SYSTEM_NOT_HERE")
+
+    @staticmethod
+    def _chat_machine(about: dict[str, Any]) -> str:
+        """Where a Local / machine chat's folder is: "local" (this server) or the machine's name."""
+        return str(about.get("drive") or about.get("machine") or "local")
+
+    def _chat_workdir(self, doc: Document, dev_extra: dict[str, Any]) -> dict[str, Any] | None:
+        """A Local / machine chat's folder, where the agents of a system answering it work, as that chat's single agent
+        does: on this server its working folder (`_cwd`); when the chat's agent runs on the machine (`_remote`), the
+        folder there, which the agents reach through their helpers."""
+        about = self._local(doc)
+        if not about:
+            return None
+        return {"path": str(dev_extra.get("_cwd") or about.get("cwd") or ""), "machine": self._chat_machine(about),
+                "remote": bool(dev_extra.get("_remote"))}
 
     def _system_answer(self, sys_id: str, prompt: str, context: dict[str, Any], *, title: str, sess: AgentSession, thread_id: str,
-                       agent_msg_id: str, resume: str | None = None) -> str:
+                       agent_msg_id: str, resume: str | None = None, workdir: dict[str, Any] | None = None) -> str:
         """The question answered by a run of the agent system (agent_systems.answer): its job."""
         keep = ("document_id", "document_path", "sha256", "quote", "answer_format")
         return agent_systems.answer(self.ctx, sys_id, prompt, title=title, session_id=sess.id, thread_id=thread_id,
                                     agent_message_id=agent_msg_id, document_path=str(context.get("document_path") or ""),
-                                    attachments=list(context.get("attachments") or []), context={k: context.get(k) for k in keep}, resume=resume)
+                                    attachments=list(context.get("attachments") or []), context={k: context.get(k) for k in keep}, resume=resume,
+                                    workdir=workdir)
 
     def _chat_scope(self, doc: Document) -> str:
         from .chats import chat_scope

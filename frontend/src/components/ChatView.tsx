@@ -275,7 +275,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
           placeholder={`${thread ? "Continue the conversation" : machine ? `Ask the agent to do something on ${machine}` : `Ask about ${radar ? "AI news" : trend ?? (local ? local.split("/").pop() || local : folderName)}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, send, setText, () => setText(""))} data-testid="chat-input" autoFocus />
         <div className="chat-composer-bar">
-          <ModelChoice value={modelChoice} onChange={setModelChoice} session={chatSession} systems={!trend && !local && !machine && !radar} />
+          <ModelChoice value={modelChoice} onChange={setModelChoice} session={chatSession} systems={!trend && !radar} />
           <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
           <span className="spacer" />
           <button className="btn primary" disabled={busy || running || (!text.trim() && !pics.pictures.length)} onClick={send} data-testid="chat-send">{running ? "Agent is answering…" : "Send"}</button>

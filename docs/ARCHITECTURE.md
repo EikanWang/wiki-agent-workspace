@@ -147,15 +147,19 @@ backend/app/
                    `_skill_list` = only the agent's skills), routes read from a ```waw-route block and checked
                    against the links; an agent on an SSH machine works as a server-mode machine chat (on-<name>
                    helpers); runs alive at a restart show as interrupted — /agent-systems, /agent-runs.
-                   A discussion answered by a system (model_choice.agent_system; wiki discussions and folder chats,
-                   annotations._check_system_here): answer() starts a run whose task is the discussion's prompt
+                   A discussion answered by a system (model_choice.agent_system; wiki discussions, folder chats and
+                   Local / machine chats, annotations._check_system_here — in a Local / machine chat every agent must
+                   work on the chat's machine): answer() starts a run whose task is the discussion's prompt
                    (run.discussion, title, attachments; DISCUSSION_TAIL tells whoever gives the final answer to follow
                    the request's form) under a relay job (JobManager.enqueue_external, kind agentsys-answer: no CLI,
                    no session lock) that emits `agent_system` {system_id, name, run_id}, the run's progress as a
                    replaced delta after each change (_LISTENERS) and the result as its text; cancelling the job
                    cancels the run. kv agent_system_thread:<thread> {system_id, run_id}: the discussion's next question
                    goes to that system, in a run resumed from the last one (its folder and the sessions whose agent
-                   CLI still matches); another agent answering removes it
+                   CLI still matches); another agent answering removes it. A Local / machine chat's run has `workdir`
+                   {path, machine, remote} (annotations._chat_workdir): its agents' `_cwd` is the chat's folder (a
+                   machine agent's drive cwd too); when the chat's agent runs on the machine (remote), the agents
+                   keep the run folder and are told the folder there, reached through their helpers
 
   gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
                    GitHub's headers, shared with other processes of the same login (locked JSON file), priorities

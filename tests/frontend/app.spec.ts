@@ -7932,3 +7932,48 @@ test("Agent systems: a folder chat answered by an agent system, its follow-up go
   }
   expect(errs).toEqual([]);
 });
+
+test("Agent systems: a Local files chat answered by an agent system, its agents work in the chat's folder", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const tag = Date.now().toString(36);
+  const call = (method: string, url: string, body?: unknown) => page.evaluate(async ([method, url, body]) => {
+    const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+    const r = await fetch(`/api/v1${url}`, { method, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return r.json();
+  }, [method, url, body] as const);
+  const team = await call("POST", "/agent-systems", { template: "blank", name: `Local team ${tag}` });
+  const dir = path.join(path.dirname(workspaceDir()), `localteam-${tag}`);
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    await page.getByTestId("activity-local").click();
+    await page.getByTestId("local-open-folder").click();
+    await page.getByTestId("folder-picker-path").fill(dir);
+    await page.getByTestId("folder-picker-path").press("Enter");
+    await expect(page.getByTestId("folder-picker-selected")).toContainText(dir);
+    await page.getByTestId("folder-picker-choose").click();
+    const root = page.locator(`[data-testid="local-root"][data-path="${dir}"]`);
+    await root.hover();
+    await root.getByTestId("local-chat-root").click();
+    const start = page.getByTestId("local-chat-new");
+    await expect(start).toContainText(dir);
+    await start.getByTestId("model-choice-provider").selectOption({ label: `▣ Local team ${tag}` });
+    await expect(start.getByTestId("model-choice-system")).toContainText("1 agent ·");
+    await page.getByTestId("local-chat-first").fill("[[write:team-note.txt:::written by the team]]");
+    await page.getByTestId("local-chat-send").click();
+    const answers = page.locator('[data-testid="local-chat"] [data-testid="message-agent"][data-status="completed"]');
+    await expect(answers).toHaveCount(1, { timeout: 30000 });
+    await expect(answers.first().getByTestId("msg-agent-system")).toContainText(`Local team ${tag}`);
+    expect(fs.readFileSync(path.join(dir, "team-note.txt"), "utf-8")).toBe("written by the team");  // in the chat's folder
+    // the follow-up goes to the same team
+    await page.getByTestId("chat-input").fill("And then?");
+    await page.getByTestId("chat-send").click();
+    await expect(answers).toHaveCount(2, { timeout: 30000 });
+    await expect(answers.nth(1).getByTestId("msg-agent-system")).toContainText(`Local team ${tag}`);
+  } finally {
+    await call("DELETE", `/agent-systems/${team.id}`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  expect(errs).toEqual([]);
+});
