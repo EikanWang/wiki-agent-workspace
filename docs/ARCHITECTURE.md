@@ -133,6 +133,12 @@ backend/app/
   conversations.py every recent agent conversation of the window (discussions, chats, side questions of all parts;
                    no subagents, PR auto-reviews only on request) with its context; rename / pin / archive (kv marks) and
                    delete — /conversations
+  workflows/       the workflow engine (docs/WORKFLOWS.md): definition.py (format + validation with field paths),
+                   registry.py / fields.py (typed handlers: agent / task / wait / end), engine.py (durable executor:
+                   wf_* tables, conditional updates on version, op ids run:loop:iteration:node, retries, waits / events
+                   with dedupe, recovery), isolation.py (per-role tool gateway and views), wiki.py / perf.py (the two
+                   templates' handlers), fixtures.py (synthetic worlds), live.py (live adapters from [workflows]),
+                   routes.py (/workflows API; lifespan start / stop, 30 s tick, merge polling), __main__.py (CLI)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one

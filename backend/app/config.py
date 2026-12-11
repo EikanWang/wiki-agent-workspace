@@ -181,6 +181,8 @@ class Settings:
     frontend_dist: Path | None = None
     log_level: str = "INFO"
     development: DevSettings = field(default_factory=DevSettings)
+    # [workflows]: the live adapters of the workflow engine (docs/WORKFLOWS.md); kept as written
+    workflows: dict[str, Any] = field(default_factory=dict)
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -280,6 +282,8 @@ class Settings:
             d["auth"]["google"] = go
         if self.gh_rate:
             d["github"] = {"rate": dict(self.gh_rate)}
+        if self.workflows:
+            d["workflows"] = dict(self.workflows)
         if self.workspaces:
             d["workspaces"] = [{k: v for k, v in w.items() if v} for w in self.workspaces]
         if self.frontend_dist:
@@ -470,6 +474,7 @@ def load_settings(path: Path | None = None, env: dict[str, str] | None = None) -
         frontend_dist=Path(frontend_dist).expanduser() if frontend_dist else None,
         log_level=str(server.get("log_level", "INFO")),
         development=_dev_from(raw.get("development", {}) or {}),
+        workflows=dict(raw.get("workflows", {}) or {}),
     )
 
 

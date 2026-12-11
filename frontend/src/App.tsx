@@ -40,6 +40,7 @@ import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, us
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import AgentSystemView, { AgentSystemsPanel } from "./components/AgentSystems";
+import WorkflowView, { WorkflowsList } from "./components/Workflows";
 import InsightsView, { InsightsPanel } from "./components/Insights";
 import TerminalsPanel from "./components/TerminalsPanel";
 import { useGhAutoRefresh } from "./ghRefresh";
@@ -1321,6 +1322,7 @@ export default function App() {
             <div className="sidebar-content">
               <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setAgentRun(null); setView("agentsys"); }}
                 onRenamed={(id, name) => setAgentSysRenamed({ id, name, at: Date.now() })} />
+              <WorkflowsList active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(`wf:${id}`); setAgentRun(null); setView("agentsys"); }} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1513,10 +1515,11 @@ export default function App() {
         )}
         {view === "agentsys" && authed && (
           <section className="center agentsys-center">
-            {agentSys ? <AgentSystemView id={agentSys} machines={machinesState.machines} onChanged={bumpAgentSys}
+            {agentSys?.startsWith("wf:") ? <WorkflowView key={agentSys} id={agentSys.slice(3)} onChanged={bumpAgentSys} onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
+              : agentSys ? <AgentSystemView id={agentSys} machines={machinesState.machines} onChanged={bumpAgentSys}
               onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} onOpenSystem={(id) => { setAgentRun(null); setAgentSys(id); }} openRun={agentRun}
               renamed={agentSysRenamed} />
-              : <div className="agentsys-empty muted">Pick an agent system in the list, or make a new one from a template.</div>}
+              : <div className="agentsys-empty muted">Pick an agent system or a workflow in the list, or make a new one from a template.</div>}
           </section>
         )}
         {view === "machines" && authed && (

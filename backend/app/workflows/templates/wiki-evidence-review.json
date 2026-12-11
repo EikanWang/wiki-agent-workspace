@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "wiki-evidence-review",
+  "revision": 1,
+  "entry": "review_loop",
+  "nodes": {
+    "review_loop": {
+      "kind": "loop",
+      "entry": "research",
+      "maxIterations": 4,
+      "carry": ["evidence", "sourceDecisions", "draft", "claimDecisions", "findings", "coverage"],
+      "nodes": {
+        "research": {
+          "kind": "agent",
+          "handler": "wiki.research",
+          "next": { "done": { "node": "source_review" } }
+        },
+        "source_review": {
+          "kind": "agent",
+          "handler": "wiki.source_review",
+          "next": { "done": { "node": "source_gate" } }
+        },
+        "source_gate": {
+          "kind": "task",
+          "handler": "wiki.source_gate",
+          "next": {
+            "usable": { "node": "write" },
+            "need_evidence": { "repeat": "research" },
+            "unresolved": { "exit": "unresolved_evidence" }
+          }
+        },
+        "write": {
+          "kind": "agent",
+          "handler": "wiki.write",
+          "next": { "done": { "node": "final_review" } }
+        },
+        "final_review": {
+          "kind": "agent",
+          "handler": "wiki.final_review",
+          "next": { "done": { "node": "review_gate" } }
+        },
+        "review_gate": {
+          "kind": "task",
+          "handler": "wiki.review_gate",
+          "next": {
+            "approved": { "exit": "approved" },
+            "need_evidence": { "repeat": "research" },
+            "rewrite": { "repeat": "write" },
+            "unresolved": { "exit": "unresolved_evidence" }
+          }
+        }
+      },
+      "next": {
+        "approved": "result",
+        "unresolved_evidence": "result",
+        "budget_exhausted": "result"
+      }
+    },
+    "result": { "kind": "end", "handler": "wiki.result" }
+  }
+}

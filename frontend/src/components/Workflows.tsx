@@ -1,0 +1,967 @@
+/* Workflows: a visual editor for versioned workflow definitions (agents, tasks, waits, bounded loops) and the run
+   view of the durable executor (backend/app/workflows, docs/WORKFLOWS.md). The canvas edits the definition; node
+   positions are a separate layout and never change how a run executes. */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type React from "react";
+import { ApiError, del, get, post, put } from "../api";
+
+// --------------------------------------------------------------------------- types
+type Transition = { node?: string; repeat?: string; exit?: string };
+interface WfNode {
+  kind: "agent" | "task" | "wait" | "loop" | "end";
+  handler?: string;
+  next?: Record<string, Transition | string>;
+  inputs?: Record<string, string>;
+  config?: { event?: string; correlateBy?: string[]; timeoutSeconds?: number };
+  entry?: string;
+  maxIterations?: number;
+  carry?: string[];
+  nodes?: Record<string, WfNode>;
+}
+export interface Definition {
+  schemaVersion: number; id: string; revision: number; entry: string; title?: string; description?: string;
+  nodes: Record<string, WfNode>;
+}
+interface Layout { nodes?: Record<string, { x: number; y: number }> }
+interface Problem { path: string; message: string; node?: string; edge?: { from: string; outcome?: string; to?: string; exit?: string } }
+interface HandlerInfo {
+  name: string; kind: string; title: string; doc: string; identity?: string | null;
+  inputs: { name: string; source: string; type: string }[]; writes: { name: string; type: string }[];
+  outcomes: string[]; external: string[];
+  role?: { id: string; title: string; skill: string; tools: string[]; resources: string[] };
+  event?: { type: string; correlation: string[] }; statuses?: Record<string, string>;
+}
+interface Registry { handlers: HandlerInfo[]; fields: { name: string; type: string; doc: string; input: boolean }[]; views: { name: string; type: string; doc: string }[] }
+interface Fixture { name: string; workflow: string; title: string; inputs: Record<string, unknown> }
+interface LiveStatus { model: Record<string, string>; sources: string[]; bench: string[]; github: string }
+interface WfRow { id: string; revision: number; title: string | null; runs: number; updated: string | null }
+interface WfList { workflows: WfRow[]; templates: { id: string; title: string }[]; fixtures: Fixture[]; live: LiveStatus }
+interface RunRow {
+  id: string; workflow: string; revision: number; mode: "fixture" | "live"; fixture: string | null; synthetic: boolean; label: string;
+  status: string; exitReason: string | null; errorCode: string | null; error: string | null; loop: string | null; node: string | null;
+  iteration: number; attempt: number; autopilot: boolean; created: string; updated: string; finished: string | null;
+}
+interface TransitionRow {
+  seq: number; at: string; kind: string; loop: string | null; iteration: number; node: string | null; handler: string | null; attempt: number;
+  opId: string | null; outcome: string | null; route: Record<string, unknown> | null; patch: string[]; decision: Record<string, unknown> | null; note: string | null;
+}
+interface RunDetail extends RunRow {
+  definition: Definition; resolved: Record<string, Record<string, unknown>>; inputs: Record<string, unknown>; state: Record<string, unknown>;
+  output: Record<string, unknown> | null; transitions: TransitionRow[];
+  artifacts: { id: string; kind: string; ref: string; url: string | null; version: number; iteration: number; node: string | null; opId: string | null; data: unknown }[];
+  waits: { id: string; node: string; iteration: number; event: string; correlation: Record<string, unknown>; deadline: number; status: string; eventId: string | null; opId: string }[];
+  events: { id: string; type: string; status: string; deliveries: number; note: string | null; payload: Record<string, unknown>; received: string }[];
+  operations: { opId: string; node: string; iteration: number; status: string; attempts: number; external: Record<string, unknown> | null }[];
+  invocations: { id: string; node: string; iteration: number; attempt: number; role: string; skill: string; skillSha256: string; tools: string[]; artifacts: unknown[]; authz: { tool: string; allowed: boolean; reason?: string }[]; outcome: string | null }[];
+  world?: { kind: string; variant: string; clock: number; prs: { id: number; state: string; head: string; title: string; url?: string }[]; sources: Record<string, number>; published: number };
+}
+
+const W = 168;
+const H = 56;
+const ACTIVE = (s: string) => s === "running" || s === "waiting";
+const KIND_ICON: Record<string, string> = { agent: "◉", task: "⚙", wait: "⏸", loop: "↻", end: "■" };
+
+// --------------------------------------------------------------------------- helpers
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+const tr = (t: Transition | string | undefined): Transition => (typeof t === "string" ? { node: t } : t ?? {});
+/** The canvas key of the node a validation problem is about: "loop.child", or a top-level id. */
+function problemKey(p: Problem): string | null {
+  if (p.edge?.from) return p.edge.from;
+  const m = /^nodes\.([^.]+)(?:\.nodes\.([^.]+))?/.exec(p.path);
+  if (!m) return null;
+  return m[2] ? `${m[1]}.${m[2]}` : m[1];
+}
+function download(name: string, data: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function short(v: unknown, max = 90): string {
+  const s = typeof v === "string" ? v : JSON.stringify(v);
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+}
+function readFile(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = ".json,application/json";
+    inp.onchange = () => {
+      const f = inp.files?.[0];
+      if (!f) return resolve(null);
+      void f.text().then(resolve);
+    };
+    inp.click();
+  });
+}
+
+/** Order the nodes of a scope from its entry along forward edges (then the rest), for the automatic layout. */
+function order(nodes: Record<string, WfNode>, entry: string, loopTargets = false): string[] {
+  const seen: string[] = [];
+  const visit = (id: string) => {
+    if (!nodes[id] || seen.includes(id)) return;
+    seen.push(id);
+    const n = nodes[id];
+    for (const t of Object.values(n.next ?? {})) {
+      if (n.kind === "loop" && loopTargets && typeof t === "string") visit(t);
+      else if (tr(t).node) visit(tr(t).node!);
+    }
+  };
+  visit(entry);
+  for (const id of Object.keys(nodes)) if (!seen.includes(id)) seen.push(id);
+  return seen;
+}
+
+interface Box { key: string; x: number; y: number; w: number; h: number; node: WfNode; loop?: string }
+interface Geometry { boxes: Record<string, Box>; ports: Record<string, { x: number; y: number }>; width: number; height: number }
+
+/** Where everything is drawn: the stored layout, or an automatic one (loop bodies in rows of three). */
+function geometry(d: Definition, layout: Layout): Geometry {
+  const pos = layout.nodes ?? {};
+  const boxes: Record<string, Box> = {};
+  const ports: Record<string, { x: number; y: number }> = {};
+  let x = 40;
+  let width = 0;
+  let height = 0;
+  for (const id of order(d.nodes, d.entry, true)) {
+    const n = d.nodes[id];
+    if (n.kind === "loop") {
+      const body = order(n.nodes ?? {}, n.entry ?? "");
+      const inner: Record<string, { x: number; y: number }> = {};
+      body.forEach((c, i) => {
+        inner[c] = pos[`${id}.${c}`] ?? { x: 30 + (i % 3) * (W + 70), y: 60 + Math.floor(i / 3) * (H + 100) };
+      });
+      const iw = Math.max(...Object.values(inner).map((p) => p.x + W), 200) + 230;
+      const ih = Math.max(...Object.values(inner).map((p) => p.y + H), 100) + 60;
+      const o = pos[id] ?? { x, y: 40 };
+      boxes[id] = { key: id, x: o.x, y: o.y, w: iw, h: ih, node: n };
+      for (const c of body) boxes[`${id}.${c}`] = { key: `${id}.${c}`, x: o.x + inner[c].x, y: o.y + inner[c].y, w: W, h: H, node: n.nodes![c], loop: id };
+      Object.keys(n.next ?? {}).forEach((r, i) => { ports[`${id}:${r}`] = { x: o.x + iw, y: o.y + 40 + i * 26 }; });
+      x = o.x + iw + 160;
+    } else {
+      const o = pos[id] ?? { x, y: 80 };
+      boxes[id] = { key: id, x: o.x, y: o.y, w: W, h: H, node: n };
+      x = o.x + W + 80;
+    }
+  }
+  for (const b of Object.values(boxes)) { width = Math.max(width, b.x + b.w + 120); height = Math.max(height, b.y + b.h + 80); }
+  for (const p of Object.values(ports)) { width = Math.max(width, p.x + 220); height = Math.max(height, p.y + 40); }
+  return { boxes, ports, width, height };
+}
+
+/** Where the segment from (ax, ay) to the centre of box b enters it. */
+function clip(ax: number, ay: number, b: Box): [number, number] {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const dx = ax - cx, dy = ay - cy;
+  if (!dx && !dy) return [cx, cy];
+  const s = Math.min(Math.abs((b.w / 2) / (dx || 1e-9)), Math.abs((b.h / 2) / (dy || 1e-9)));
+  return [cx + dx * s, cy + dy * s];
+}
+
+// --------------------------------------------------------------------------- canvas
+type NodeState = "active" | "waiting" | "visited" | "failed" | undefined;
+
+function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
+  d: Definition; layout: Layout; sel: string | null; onSel: (k: string | null) => void;
+  onMove?: (key: string, x: number, y: number, done: boolean) => void; problems: Problem[]; states?: Record<string, NodeState>; readOnly?: boolean;
+}) {
+  const g = useMemo(() => geometry(d, layout), [d, layout]);
+  const bad = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of problems) { const k = problemKey(p); if (k) s.add(k); }
+    return s;
+  }, [problems]);
+  const badEdges = useMemo(() => new Set(problems.filter((p) => p.edge?.outcome).map((p) => `${p.edge!.from}:${p.edge!.outcome}`)), [problems]);
+  const drag = useRef<{ key: string; dx: number; dy: number; base: { x: number; y: number }; loop?: Box } | null>(null);
+  const svg = useRef<SVGSVGElement>(null);
+  const pt = (e: React.PointerEvent) => {
+    const r = svg.current!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const down = (e: React.PointerEvent, b: Box) => {
+    e.stopPropagation();
+    onSel(b.key);
+    if (readOnly || !onMove) return;
+    const p = pt(e);
+    const loop = b.loop ? g.boxes[b.loop] : undefined;
+    drag.current = { key: b.key, dx: p.x - b.x, dy: p.y - b.y, base: loop ? { x: loop.x, y: loop.y } : { x: 0, y: 0 }, loop };
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+  };
+  const move = (e: React.PointerEvent, done = false) => {
+    const dr = drag.current;
+    if (!dr || !onMove) return;
+    const p = pt(e);
+    onMove(dr.key, Math.max(dr.loop ? 10 : 0, Math.round(p.x - dr.dx - dr.base.x)), Math.max(dr.loop ? 40 : 0, Math.round(p.y - dr.dy - dr.base.y)), done);
+    if (done) drag.current = null;
+  };
+  const edges: React.ReactNode[] = [];
+  const arrow = (id: string, x1: number, y1: number, x2: number, y2: number, cls: string, label: string, curve = 0) => {
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 + curve;
+    const path = curve ? `M${x1},${y1} Q${mx},${my + curve} ${x2},${y2}` : `M${x1},${y1} L${x2},${y2}`;
+    edges.push(
+      <g key={id} className={`wf-edge ${cls}`} data-testid="wf-edge" data-edge={id}>
+        <path d={path} markerEnd={`url(#wf-arrow-${cls.split(" ")[0]})`} fill="none" />
+        <text x={mx} y={curve ? my + curve / 2 + 4 : my - 5} textAnchor="middle">{label}</text>
+      </g>,
+    );
+  };
+  for (const b of Object.values(g.boxes)) {
+    const n = b.node;
+    if (n.kind === "loop") {
+      for (const [reason, target] of Object.entries(n.next ?? {})) {
+        const p = g.ports[`${b.key}:${reason}`];
+        const t = g.boxes[typeof target === "string" ? target : tr(target).node ?? ""];
+        if (!p || !t) continue;
+        const [x2, y2] = clip(p.x, p.y, t);
+        arrow(`${b.key}:${reason}`, p.x + 6, p.y, x2, y2, "exit" + (badEdges.has(`${b.key}:${reason}`) ? " bad" : ""), "");
+      }
+      continue;
+    }
+    const scope = b.loop ? `${b.loop}.` : "";
+    for (const [outcome, raw] of Object.entries(n.next ?? {})) {
+      const t = tr(raw);
+      const id = `${b.key}:${outcome}`;
+      const bad = badEdges.has(id) ? " bad" : "";
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      if (t.node !== undefined) {
+        const target = g.boxes[scope + t.node];
+        if (!target) continue;
+        const [x1, y1] = clip(target.x + target.w / 2, target.y + target.h / 2, b);
+        const [x2, y2] = clip(cx, cy, target);
+        arrow(id, x1, y1, x2, y2, "forward" + bad, outcome);
+      } else if (t.repeat !== undefined) {
+        const target = g.boxes[scope + t.repeat];
+        if (!target) continue;
+        arrow(id, cx, b.y + b.h, target.x + target.w / 2, target.y + target.h, "repeat" + bad, `↻ ${outcome}`, 34);
+      }
+    }
+  }
+  const box = (b: Box) => {
+    const n = b.node;
+    const st = states?.[b.key];
+    const cls = `wf-node k-${n.kind} ${sel === b.key ? "selected" : ""} ${bad.has(b.key) ? "bad" : ""} ${st ? "st-" + st : ""}`;
+    const name = b.key.split(".").pop()!;
+    if (n.kind === "loop") {
+      return (
+        <g key={b.key} className={cls} onPointerDown={(e) => down(e, b)} data-testid="wf-node" data-node={b.key}>
+          <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={14} />
+          <text x={b.x + 14} y={b.y + 22} className="name">↻ {name}</text>
+          <text x={b.x + 14} y={b.y + 38} className="meta">loop · at most {n.maxIterations} iterations · carries {(n.carry ?? []).length} fields</text>
+          {Object.keys(n.next ?? {}).map((r) => {
+            const p = g.ports[`${b.key}:${r}`];
+            return <g key={r}><circle cx={p.x} cy={p.y} r={6} className="wf-port" /><text x={p.x - 10} y={p.y + 4} textAnchor="end" className="meta port-label">exit {r}</text></g>;
+          })}
+        </g>
+      );
+    }
+    const h = n.handler ?? "";
+    // loop exits are labels under the node (the loop's ports on its border lead on): no edges across the loop
+    const exits = Object.entries(n.next ?? {}).filter(([, t]) => tr(t).exit !== undefined);
+    return (
+      <g key={b.key} className={cls} onPointerDown={(e) => down(e, b)} data-testid="wf-node" data-node={b.key}>
+        <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={n.kind === "end" ? 28 : 8} />
+        <text x={b.x + 10} y={b.y + 21} className="name">{KIND_ICON[n.kind]} {name}</text>
+        <text x={b.x + 10} y={b.y + 39} className="meta">{n.kind} · {h}</text>
+        {exits.map(([o, t], i) => (
+          <text key={o} x={b.x + 6} y={b.y + b.h + 14 + i * 14} className={`wf-exit-chip ${badEdges.has(`${b.key}:${o}`) ? "bad" : ""}`}
+            data-testid="wf-exit" data-edge={`${b.key}:${o}`}>⇥ {o} → exit {tr(t).exit || "?"}</text>
+        ))}
+      </g>
+    );
+  };
+  const loops = Object.values(g.boxes).filter((b) => b.node.kind === "loop");
+  const rest = Object.values(g.boxes).filter((b) => b.node.kind !== "loop");
+  return (
+    <div className="agentsys-graph-box wf-graph-box">
+      <svg ref={svg} width={g.width} height={g.height} className="agentsys-graph wf-graph" data-testid="wf-canvas"
+        onPointerMove={(e) => move(e)} onPointerUp={(e) => move(e, true)} onPointerDown={() => onSel(null)}>
+        <defs>
+          {["forward", "repeat", "toexit", "exit"].map((k) => (
+            <marker key={k} id={`wf-arrow-${k}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" className={`wf-arrowhead ${k}`} />
+            </marker>
+          ))}
+        </defs>
+        {loops.map(box)}
+        {edges}
+        {rest.map(box)}
+      </svg>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------- the sidebar list
+export function WorkflowsList({ active, onOpen, version }: { active: string | null; onOpen: (id: string) => void; version: number }) {
+  const [list, setList] = useState<WfList | null>(null);
+  const [tpl, setTpl] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const r = await get<WfList>("/workflows");
+      setList(r);
+      setTpl((t) => t || r.templates[0]?.id || "");
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load, version]);
+  const install = async () => {
+    setErr(null);
+    try {
+      const r = await post<{ definition: Definition }>(`/workflows/templates/${tpl}`);
+      await load();
+      onOpen(r.definition.id);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  const doImport = async () => {
+    const text = await readFile();
+    if (text == null) return;
+    setErr(null);
+    try {
+      const r = await post<{ definition: Definition }>("/workflows/import", { bundle: JSON.parse(text) });
+      await load();
+      onOpen(r.definition.id);
+    } catch (e) {
+      setErr(e instanceof SyntaxError ? `not JSON: ${e.message}` : (e as ApiError).message);
+    }
+  };
+  return (
+    <div className="wf-list" data-testid="wf-list">
+      <div className="panel-head"><span className="panel-title">Workflows</span></div>
+      <div className="agentsys-new">
+        <select value={tpl} onChange={(e) => setTpl(e.target.value)} aria-label="Workflow template" data-testid="wf-template">
+          {list?.templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+        </select>
+      </div>
+      <div className="agentsys-new">
+        <button className="btn primary" onClick={() => void install()} disabled={!tpl} data-testid="wf-install" title="Add the template as a workflow (an unchanged template adds no revision)">+ Add</button>
+        <button className="btn" onClick={() => void doImport()} data-testid="wf-import" title="Import a definition or an exported {definition, layout} file">Import…</button>
+      </div>
+      {err && <div className="error-text" data-testid="wf-list-error">{err}</div>}
+      {list?.workflows.length === 0 && <div className="muted small agentsys-about">No workflow yet: add a template, or import a definition.</div>}
+      {list?.workflows.map((w) => (
+        <div key={w.id} className={`list-item agentsys-item ${`wf:${w.id}` === active ? "selected" : ""}`} role="button" tabIndex={0}
+          onClick={() => onOpen(w.id)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(w.id); }} data-testid="wf-item" data-wf={w.id}>
+          <span className="terminals-text">
+            <span className="terminals-label">{w.title || w.id}</span>
+            <span className="muted small">revision {w.revision} · {w.runs} run{w.runs === 1 ? "" : "s"}</span>
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------- the editor
+export default function WorkflowView({ id, onChanged, onDeleted }: { id: string; onChanged: () => void; onDeleted: () => void }) {
+  const [reg, setReg] = useState<Registry | null>(null);
+  const [meta, setMeta] = useState<WfList | null>(null);
+  const [def, setDef] = useState<Definition | null>(null);
+  const [saved, setSaved] = useState<string>("");
+  const [layout, setLayout] = useState<Layout>({});
+  const [revs, setRevs] = useState<{ revision: number; source: string; created: string }[]>([]);
+  const [problems, setProblems] = useState<{ errors: Problem[]; warnings: Problem[] }>({ errors: [], warnings: [] });
+  const [sel, setSel] = useState<string | null>(null);
+  const [tab, setTab] = useState<"design" | "json" | "runs">("design");
+  const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const [json, setJson] = useState("");
+
+  const load = useCallback(async (revision?: number) => {
+    try {
+      const [r, g, m] = await Promise.all([
+        get<{ definition: Definition; layout: Layout; revisions: typeof revs; errors: Problem[]; warnings: Problem[] }>(`/workflows/${id}${revision ? `?revision=${revision}` : ""}`),
+        get<Registry>("/workflows/registry"), get<WfList>("/workflows"),
+      ]);
+      setDef(r.definition);
+      setSaved(JSON.stringify(r.definition));
+      setLayout(r.layout ?? {});
+      setRevs(r.revisions);
+      setProblems({ errors: r.errors, warnings: r.warnings });
+      setReg(g);
+      setMeta(m);
+      setMsg(null);
+    } catch (e) {
+      setMsg({ text: (e as ApiError).message, error: true });
+    }
+  }, [id]);
+  useEffect(() => { setSel(null); void load(); }, [load]);
+
+  // validate as it is edited
+  useEffect(() => {
+    if (!def) return;
+    const t = window.setTimeout(() => {
+      void post<{ errors: Problem[]; warnings: Problem[] }>("/workflows/validate", { definition: def })
+        .then((r) => setProblems({ errors: r.errors, warnings: r.warnings })).catch(() => undefined);
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [def]);
+  useEffect(() => { if (tab === "json" && def) setJson(JSON.stringify(def, null, 2)); }, [tab]);
+
+  const dirty = !!def && JSON.stringify(def) !== saved;
+  const edit = (f: (d: Definition) => void) => setDef((d) => { if (!d) return d; const c = clone(d); f(c); return c; });
+  const handlers = useMemo(() => Object.fromEntries((reg?.handlers ?? []).map((h) => [h.name, h])), [reg]);
+
+  const save = async () => {
+    if (!def) return;
+    try {
+      const r = await put<{ definition: Definition; created: boolean }>(`/workflows/${id}`, { definition: def, layout });
+      setDef(r.definition);
+      setSaved(JSON.stringify(r.definition));
+      setMsg({ text: r.created ? `saved as revision ${r.definition.revision}` : "no change: the latest revision is the same" });
+      const g = await get<{ revisions: typeof revs }>(`/workflows/${id}`);
+      setRevs(g.revisions);
+      onChanged();
+    } catch (e) {
+      const err = e as ApiError;
+      const ps = (err.details?.problems as Problem[] | undefined) ?? [];
+      if (ps.length) setProblems({ errors: ps, warnings: [] });
+      setMsg({ text: err.message, error: true });
+    }
+  };
+  const layoutTimer = useRef<number | undefined>();
+  const onMove = (key: string, x: number, y: number, done: boolean) => {
+    setLayout((l) => {
+      const n = { ...l, nodes: { ...(l.nodes ?? {}), [key]: { x, y } } };
+      if (done) {
+        window.clearTimeout(layoutTimer.current);
+        layoutTimer.current = window.setTimeout(() => void put(`/workflows/${id}/layout`, { layout: n }).catch(() => undefined), 200);
+      }
+      return n;
+    });
+  };
+  const exportIt = async () => {
+    try {
+      const r = await get<{ definition: Definition; layout: Layout }>(`/workflows/${id}/export${def ? `?revision=${def.revision}` : ""}`);
+      download(`${id}.workflow.json`, r);
+    } catch (e) {
+      setMsg({ text: (e as ApiError).message, error: true });
+    }
+  };
+  const remove = async () => {
+    if (!window.confirm(`Delete the workflow ${id} and all its revisions? Its runs stay (each kept the revision it ran).`)) return;
+    await del(`/workflows/${id}`);
+    onDeleted();
+  };
+  const addNode = (handler: string) => {
+    const h = handlers[handler];
+    if (!h || !def) return;
+    const loopKey = sel ? sel.split(".")[0] : null;
+    const inLoop = loopKey && def.nodes[loopKey]?.kind === "loop" ? loopKey : null;
+    edit((d) => {
+      const scope = inLoop ? d.nodes[inLoop].nodes! : d.nodes;
+      const base = handler.split(".").pop()!.replace(/[^a-z0-9_]/g, "_");
+      let nid = base;
+      for (let i = 2; scope[nid]; i++) nid = `${base}_${i}`;
+      const n: WfNode = { kind: h.kind as WfNode["kind"], handler };
+      if (h.kind !== "end") n.next = Object.fromEntries(h.outcomes.map((o) => [o, { node: "" }]));
+      if (h.kind === "wait" && h.event) n.config = { event: h.event.type, correlateBy: [...h.event.correlation], timeoutSeconds: 86400 };
+      scope[nid] = n;
+      setSel(inLoop ? `${inLoop}.${nid}` : nid);
+    });
+  };
+
+  if (!def) return <div className="agentsys-view">{msg && <div className={msg.error ? "error-text" : "muted"} style={{ padding: 12 }}>{msg.text}</div>}</div>;
+  const fixtures = meta?.fixtures.filter((f) => f.workflow === id) ?? [];
+  return (
+    <div className="agentsys-view wf-view" data-testid="wf-view">
+      <div className="agentsys-head">
+        <span className="agentsys-name wf-title" data-testid="wf-title">{def.title || def.id}</span>
+        <label className="muted small">revision{" "}
+          <select value={def.revision} onChange={(e) => void load(Number(e.target.value))} data-testid="wf-revision" disabled={dirty}
+            title={dirty ? "Save or discard the changes first" : "Open an earlier revision (runs pin the revision they started on)"}>
+            {revs.map((r) => <option key={r.revision} value={r.revision}>{r.revision} ({r.source})</option>)}
+            {!revs.some((r) => r.revision === def.revision) && <option value={def.revision}>{def.revision} (unsaved)</option>}
+          </select>
+        </label>
+        <div className="agentsys-tabs">
+          {(["design", "json", "runs"] as const).map((t) => (
+            <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)} data-testid={`wf-tab-${t}`}>{t === "json" ? "JSON" : t === "design" ? "Design" : "Runs"}</button>
+          ))}
+        </div>
+        <span className={`agentsys-save ${msg?.error ? "error" : ""} small`} data-testid="wf-msg">{msg?.text ?? (dirty ? "unsaved changes" : "")}</span>
+        <button className="btn primary" disabled={!dirty || problems.errors.length > 0} onClick={() => void save()} data-testid="wf-save"
+          title={problems.errors.length ? "Fix the validation errors first" : "Save as a new revision"}>Save</button>
+        {dirty && <button className="btn" onClick={() => void load(def.revision)} data-testid="wf-discard">Discard</button>}
+        <button className="btn" onClick={() => void exportIt()} data-testid="wf-export" title="Download the definition and its layout">Export</button>
+        <button className="btn" onClick={() => void remove()} data-testid="wf-delete">Delete</button>
+      </div>
+      {tab !== "runs" && (problems.errors.length > 0 || problems.warnings.length > 0) && (
+        <ul className="wf-problems" data-testid="wf-problems">
+          {problems.errors.map((p, i) => (
+            <li key={`e${i}`} className="error-text" data-testid="wf-problem" onClick={() => setSel(problemKey(p))}>
+              <code>{p.path}</code> {p.message}{p.edge ? ` (edge ${p.edge.from}${p.edge.outcome ? ` · ${p.edge.outcome}` : ""}${p.edge.to ? ` → ${p.edge.to}` : ""}${p.edge.exit ? ` ⇥ ${p.edge.exit}` : ""})` : ""}
+            </li>
+          ))}
+          {problems.warnings.map((p, i) => <li key={`w${i}`} className="wf-warning" onClick={() => setSel(problemKey(p))}><code>{p.path}</code> {p.message}</li>)}
+        </ul>
+      )}
+      {tab === "design" && (
+        <div className="agentsys-design">
+          <div className="agentsys-canvas">
+            <div className="agentsys-toolbar">
+              <select value="" onChange={(e) => { addNode(e.target.value); e.currentTarget.value = ""; }} aria-label="Add a node" data-testid="wf-add-node">
+                <option value="">+ Add a node{sel && def.nodes[sel.split(".")[0]]?.kind === "loop" ? ` to ${sel.split(".")[0]}` : ""}…</option>
+                {(["agent", "task", "wait", "end"] as const).map((k) => (
+                  <optgroup key={k} label={k}>
+                    {reg?.handlers.filter((h) => h.kind === k).map((h) => <option key={h.name} value={h.name}>{h.title} ({h.name})</option>)}
+                  </optgroup>
+                ))}
+              </select>
+              <button className="btn small" onClick={() => { setLayout({}); void put(`/workflows/${id}/layout`, { layout: {} }); }}
+                title="Forget the node positions and lay the graph out again" data-testid="wf-relayout">Auto layout</button>
+              <span className="muted small">Drag nodes to move them; positions are a layout, not part of the definition.</span>
+            </div>
+            <Canvas d={def} layout={layout} sel={sel} onSel={setSel} onMove={onMove} problems={problems.errors} />
+            <div className="agentsys-legend small">
+              <span><span className="wf-swatch forward" /> next node</span>
+              <span><span className="wf-swatch repeat" /> repeat (next iteration)</span>
+              <span><span className="wf-swatch toexit" /> ⇥ loop exit (through the loop's port)</span>
+              <span>◉ agent · ⚙ task · ⏸ wait · ■ end</span>
+            </div>
+          </div>
+          <div className="agentsys-inspector" data-testid="wf-inspector">
+            {sel && reg ? <Inspector d={def} k={sel} reg={reg} handlers={handlers} edit={edit} problems={problems.errors} onSel={setSel} />
+              : <WorkflowForm d={def} edit={edit} />}
+          </div>
+        </div>
+      )}
+      {tab === "json" && (
+        <div className="wf-json">
+          <p className="muted small">The definition as it is saved and exported (the layout is kept apart). Apply checks it on the canvas; Save stores a new revision.</p>
+          <textarea value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} data-testid="wf-json" />
+          <div><button className="btn" onClick={() => {
+            try { setDef(JSON.parse(json) as Definition); setMsg({ text: "applied (not saved yet)" }); } catch (e) { setMsg({ text: `not JSON: ${(e as Error).message}`, error: true }); }
+          }} data-testid="wf-json-apply">Apply</button></div>
+        </div>
+      )}
+      {tab === "runs" && <Runs wf={id} def={def} fixtures={fixtures} live={meta?.live ?? null} dirty={dirty} onChanged={onChanged} />}
+    </div>
+  );
+}
+
+function WorkflowForm({ d, edit }: { d: Definition; edit: (f: (d: Definition) => void) => void }) {
+  return (
+    <div className="agentsys-form" data-testid="wf-form">
+      <h4>Workflow <code>{d.id}</code></h4>
+      <label>Title<input value={d.title ?? ""} onChange={(e) => edit((x) => { x.title = e.target.value; })} /></label>
+      <label>Description<textarea rows={4} value={d.description ?? ""} onChange={(e) => edit((x) => { x.description = e.target.value; })} /></label>
+      <label>Entry node
+        <select value={d.entry} onChange={(e) => edit((x) => { x.entry = e.target.value; })}>{Object.keys(d.nodes).map((n) => <option key={n}>{n}</option>)}</select>
+      </label>
+      <p className="muted small">Select a node to edit it. Agents return a registered outcome and data; only the routes drawn here decide where the run goes next.</p>
+    </div>
+  );
+}
+
+function Inspector({ d, k, reg, handlers, edit, problems, onSel }: {
+  d: Definition; k: string; reg: Registry; handlers: Record<string, HandlerInfo>; edit: (f: (d: Definition) => void) => void; problems: Problem[]; onSel: (k: string | null) => void;
+}) {
+  const [loopId, childId] = k.includes(".") ? k.split(".") : [null, k];
+  const loop = loopId ? d.nodes[loopId] : null;
+  const n = loop ? loop.nodes?.[childId] : d.nodes[childId];
+  if (!n) return <div className="muted">The node {k} is gone.</div>;
+  const at = (x: Definition): WfNode => (loopId ? x.nodes[loopId].nodes![childId] : x.nodes[childId]);
+  const mine = problems.filter((p) => problemKey(p) === k);
+  const remove = () => {
+    edit((x) => { if (loopId) delete x.nodes[loopId].nodes![childId]; else delete x.nodes[childId]; });
+    onSel(null);
+  };
+  const errs = mine.length > 0 && <ul className="wf-problems inline">{mine.map((p, i) => <li key={i} className="error-text"><code>{p.path.split(".").slice(-2).join(".")}</code> {p.message}</li>)}</ul>;
+  if (n.kind === "loop") return <LoopInspector id={childId} n={n} d={d} reg={reg} edit={(f) => edit((x) => f(x.nodes[childId]))} errs={errs} onRemove={remove} />;
+  const h = handlers[n.handler ?? ""];
+  const siblings = Object.keys(loop ? loop.nodes ?? {} : d.nodes).filter((x) => x !== childId);
+  const reasons = Object.keys(loop?.next ?? {});
+  return (
+    <div className="agentsys-form" data-testid="wf-node-form">
+      <h4>{KIND_ICON[n.kind]} <code>{k}</code> <span className="muted small">{n.kind}</span>
+        <button className="btn small" style={{ marginLeft: "auto" }} onClick={remove} data-testid="wf-node-remove">Remove</button></h4>
+      {errs}
+      <label>Handler
+        <select value={n.handler} onChange={(e) => edit((x) => {
+          const t = at(x);
+          t.handler = e.target.value;
+          const nh = handlers[e.target.value];
+          if (nh && t.kind !== "end") t.next = Object.fromEntries(nh.outcomes.map((o) => [o, t.next?.[o] ?? { node: "" }]));
+          delete t.inputs;
+        })} data-testid="wf-handler">
+          {reg.handlers.filter((x) => x.kind === n.kind).map((x) => <option key={x.name} value={x.name}>{x.title} ({x.name})</option>)}
+          {!h && <option value={n.handler}>{n.handler} (not registered)</option>}
+        </select>
+      </label>
+      {h && <p className="muted small">{h.doc}</p>}
+      {h?.role && (
+        <div className="wf-facts small" data-testid="wf-role">
+          <div><b>Role</b> {h.role.title} <code>{h.role.id}</code></div>
+          <div><b>Skill</b> <code>{h.role.skill}</code> (pinned when a run starts)</div>
+          <div><b>Tools</b> {h.role.tools.length ? h.role.tools.map((t) => <code key={t}>{t} </code>) : "none"}</div>
+          {h.role.resources.length > 0 && <div><b>Resources</b> {h.role.resources.join(", ")}</div>}
+        </div>
+      )}
+      {h?.identity && <div className="wf-facts small"><b>Runs as</b> {h.identity}</div>}
+      {h && h.inputs.length > 0 && (
+        <fieldset className="wf-fieldset"><legend>Inputs</legend>
+          {h.inputs.map((p) => {
+            const options = [...reg.fields.filter((f) => f.type === p.type).map((f) => f.name), ...reg.views.filter((v) => v.type === p.type).map((v) => v.name)];
+            return (
+              <label key={p.name} className="wf-inline">{p.name} <span className="muted small">{p.type}</span>
+                <select value={n.inputs?.[p.name] ?? p.source} onChange={(e) => edit((x) => {
+                  const t = at(x);
+                  const v = { ...(t.inputs ?? {}) };
+                  if (e.target.value === p.source) delete v[p.name]; else v[p.name] = e.target.value;
+                  if (Object.keys(v).length) t.inputs = v; else delete t.inputs;
+                })}>
+                  {[...new Set([p.source, ...options])].map((o) => <option key={o} value={o}>{o}{o === p.source ? " (default)" : ""}</option>)}
+                </select>
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+      {h && h.writes.length > 0 && <div className="wf-facts small"><b>Writes</b> {h.writes.map((w) => <code key={w.name}>{w.name} </code>)}</div>}
+      {n.kind === "wait" && (
+        <fieldset className="wf-fieldset" data-testid="wf-wait-form"><legend>Wait</legend>
+          <label>Event<input value={n.config?.event ?? ""} onChange={(e) => edit((x) => { at(x).config = { ...at(x).config, event: e.target.value }; })} data-testid="wf-wait-event" /></label>
+          <div className="agentsys-checks"><span className="small">Correlate by</span>
+            {(h?.event?.correlation ?? n.config?.correlateBy ?? []).map((c) => (
+              <label key={c}><input type="checkbox" checked={(n.config?.correlateBy ?? []).includes(c)} onChange={(e) => edit((x) => {
+                const cur = new Set(at(x).config?.correlateBy ?? []);
+                if (e.target.checked) cur.add(c); else cur.delete(c);
+                at(x).config = { ...at(x).config, correlateBy: (h?.event?.correlation ?? [...cur]).filter((v) => cur.has(v)) };
+              })} />{c}</label>
+            ))}
+          </div>
+          <label>Timeout (seconds)<input type="number" min={1} value={n.config?.timeoutSeconds ?? ""} data-testid="wf-wait-timeout"
+            onChange={(e) => edit((x) => { at(x).config = { ...at(x).config, timeoutSeconds: Number(e.target.value) }; })} /></label>
+          <p className="muted small">The wait is registered before the run yields; an event that arrives first is kept and matched. When the timeout passes, the node takes its <code>timeout</code> outcome.</p>
+        </fieldset>
+      )}
+      {n.kind === "end" && h?.statuses && (
+        <div className="wf-facts small" data-testid="wf-statuses"><b>Terminal status by exit reason</b>
+          <table className="wf-table"><tbody>{Object.entries(h.statuses).map(([r, s]) => <tr key={r}><td><code>{r}</code></td><td>{s}</td></tr>)}</tbody></table>
+        </div>
+      )}
+      {n.kind !== "end" && (
+        <fieldset className="wf-fieldset" data-testid="wf-routes"><legend>Routes (one per outcome)</legend>
+          {Object.keys({ ...Object.fromEntries((h?.outcomes ?? []).map((o) => [o, 1])), ...(n.next ?? {}) }).map((o) => {
+            const t = tr(n.next?.[o]);
+            const type = t.repeat !== undefined ? "repeat" : t.exit !== undefined ? "exit" : "node";
+            const target = t.node ?? t.repeat ?? t.exit ?? "";
+            const unknown = h && !h.outcomes.includes(o);
+            const set = (nt: Transition) => edit((x) => { at(x).next = { ...(at(x).next ?? {}), [o]: nt }; });
+            return (
+              <div key={o} className={`wf-route ${unknown ? "bad" : ""}`} data-testid="wf-route" data-outcome={o}>
+                <code>{o}</code>
+                {unknown ? <button className="btn small" onClick={() => edit((x) => { delete at(x).next![o]; })}>remove (not an outcome of {n.handler})</button> : <>
+                  <select value={n.next?.[o] === undefined ? "" : type} onChange={(e) => set({ [e.target.value || "node"]: "" })} aria-label={`Route kind for ${o}`}>
+                    {n.next?.[o] === undefined && <option value="">(no route)</option>}
+                    <option value="node">next node</option>
+                    {loop && <option value="repeat">repeat (next iteration)</option>}
+                    {loop && <option value="exit">exit the loop</option>}
+                  </select>
+                  {type === "exit" ? (
+                    <select value={target} onChange={(e) => set({ exit: e.target.value })} aria-label={`Exit reason for ${o}`} data-testid="wf-route-target">
+                      <option value="">…</option>
+                      {[...new Set([...reasons, target].filter(Boolean))].map((r) => <option key={r} value={r}>{r}{reasons.includes(r) ? "" : " (no loop exit)"}</option>)}
+                    </select>
+                  ) : (
+                    <select value={target} onChange={(e) => set({ [type]: e.target.value })} aria-label={`Target for ${o}`} data-testid="wf-route-target">
+                      <option value="">…</option>
+                      {[...new Set([...(type === "repeat" ? Object.keys(loop?.nodes ?? {}) : siblings), target].filter(Boolean))].map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  )}
+                </>}
+              </div>
+            );
+          })}
+        </fieldset>
+      )}
+    </div>
+  );
+}
+
+function LoopInspector({ id, n, d, reg, edit, errs, onRemove }: {
+  id: string; n: WfNode; d: Definition; reg: Registry; edit: (f: (n: WfNode) => void) => void; errs: React.ReactNode; onRemove: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const tops = Object.keys(d.nodes).filter((x) => x !== id);
+  return (
+    <div className="agentsys-form" data-testid="wf-loop-form">
+      <h4>↻ <code>{id}</code> <span className="muted small">loop</span>
+        <button className="btn small" style={{ marginLeft: "auto" }} onClick={onRemove}>Remove</button></h4>
+      {errs}
+      <div className="agentsys-row">
+        <label>Max iterations<input type="number" min={1} max={50} value={n.maxIterations ?? ""} data-testid="wf-loop-max"
+          onChange={(e) => edit((x) => { x.maxIterations = Number(e.target.value); })} /></label>
+        <label>Entry
+          <select value={n.entry} onChange={(e) => edit((x) => { x.entry = e.target.value; })} data-testid="wf-loop-entry">
+            {Object.keys(n.nodes ?? {}).map((c) => <option key={c}>{c}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="muted small">A repeat past the last iteration leaves through <code>budget_exhausted</code>; no further iteration starts.
+        Each repeat starts the next iteration with only the carried fields.</p>
+      <fieldset className="wf-fieldset"><legend>Carried into the next iteration</legend>
+        <div className="agentsys-checks wf-carry" data-testid="wf-loop-carry">
+          {reg.fields.filter((f) => !f.input).map((f) => (
+            <label key={f.name} title={f.doc}><input type="checkbox" checked={(n.carry ?? []).includes(f.name)} onChange={(e) => edit((x) => {
+              const c = new Set(x.carry ?? []);
+              if (e.target.checked) c.add(f.name); else c.delete(f.name);
+              x.carry = reg.fields.map((g) => g.name).filter((g) => c.has(g));
+            })} />{f.name} <span className="muted small">{f.type}</span></label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="wf-fieldset" data-testid="wf-loop-exits"><legend>Exits (reason → next node)</legend>
+        {Object.entries(n.next ?? {}).map(([r, t]) => (
+          <div key={r} className="wf-route">
+            <code>{r}</code>
+            <select value={typeof t === "string" ? t : tr(t).node ?? ""} onChange={(e) => edit((x) => { x.next = { ...(x.next ?? {}), [r]: e.target.value }; })}>
+              <option value="">…</option>
+              {tops.map((s) => <option key={s}>{s}</option>)}
+            </select>
+            {r !== "budget_exhausted" && <button className="icon-btn small" title="Remove this exit" onClick={() => edit((x) => { delete x.next![r]; })}>×</button>}
+          </div>
+        ))}
+        <div className="wf-route">
+          <input value={reason} placeholder="new exit reason" onChange={(e) => setReason(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
+          <button className="btn small" disabled={!reason || !!n.next?.[reason]} onClick={() => { edit((x) => { x.next = { ...(x.next ?? {}), [reason]: tops[0] ?? "" }; }); setReason(""); }}>Add exit</button>
+        </div>
+      </fieldset>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------- runs
+function Badge({ r }: { r: RunRow }) {
+  return r.synthetic
+    ? <span className="wf-badge fixture" data-testid="wf-badge" title="Seeded fixture: scripted models, synthetic sources, fake GitHub and benchmark, controllable clock">FIXTURE · {r.fixture} · synthetic data</span>
+    : <span className="wf-badge live" data-testid="wf-badge" title="Live adapters: real models, sources, GitHub and benchmarks">LIVE</span>;
+}
+
+function Runs({ wf, def, fixtures, live, dirty, onChanged }: { wf: string; def: Definition; fixtures: Fixture[]; live: LiveStatus | null; dirty: boolean; onChanged: () => void }) {
+  const [rows, setRows] = useState<RunRow[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const [run, setRun] = useState<RunDetail | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [autopilot, setAutopilot] = useState(true);
+  const [liveInputs, setLiveInputs] = useState<string | null>(null);
+  const loadRows = useCallback(async () => {
+    try {
+      const r = await get<{ runs: RunRow[] }>(`/workflows/runs/list?workflow=${encodeURIComponent(wf)}`);
+      setRows(r.runs);
+      setOpen((o) => o ?? r.runs[0]?.id ?? null);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  }, [wf]);
+  useEffect(() => { void loadRows(); }, [loadRows]);
+  const refresh = useCallback(async (rid: string) => {
+    const r = await get<RunDetail>(`/workflows/runs/${rid}`);
+    setRun(r);
+    setRows((rs) => rs.map((x) => (x.id === r.id ? { ...x, ...r } : x)));
+    return r;
+  }, []);
+  useEffect(() => {
+    if (!open) { setRun(null); return; }
+    let alive = true;
+    let t: number | undefined;
+    const tick = async () => {
+      try {
+        const r = await refresh(open);
+        if (alive && ACTIVE(r.status) && !(r.status === "waiting" && r.mode === "fixture" && !r.autopilot)) t = window.setTimeout(() => void tick(), 1200);
+      } catch (e) {
+        if (alive) setErr((e as ApiError).message);
+      }
+    };
+    void tick();
+    return () => { alive = false; window.clearTimeout(t); };
+  }, [open, refresh]);
+  const start = async (body: Record<string, unknown>) => {
+    setErr(null);
+    try {
+      const r = await post<RunRow>(`/workflows/${wf}/runs`, { revision: def.revision, ...body });
+      setRows((rs) => [r, ...rs]);
+      setOpen(r.id);
+      onChanged();
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  const act = async (path: string, body: Record<string, unknown> = {}) => {
+    if (!run) return;
+    setErr(null);
+    try {
+      await post(`/workflows/runs/${run.id}/${path}`, body);
+      await refresh(run.id);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  const liveReady = !!live && !!(live.model.provider || live.model.model) && (wf !== "kernel-performance-optimization" || live.bench.length > 0) && (wf !== "wiki-evidence-review" || live.sources.length > 0);
+  return (
+    <div className="wf-runs" data-testid="wf-runs">
+      <div className="wf-start">
+        <span className="small"><b>Seeded fixtures</b> (synthetic data, deterministic):</span>
+        {fixtures.map((f) => (
+          <button key={f.name} className="btn small wf-fixture-btn" disabled={dirty} onClick={() => void start({ mode: "fixture", fixture: f.name, autopilot })}
+            title={dirty ? "Save the definition first (runs pin a saved revision)" : f.title} data-testid="wf-start-fixture" data-fixture={f.name}>▶ {f.name}</button>
+        ))}
+        <label className="small" title="The synthetic world merges the PRs and delivers its events by itself; off: use the fixture controls of the run">
+          <input type="checkbox" checked={autopilot} onChange={(e) => setAutopilot(e.target.checked)} data-testid="wf-autopilot" /> autopilot</label>
+        <span className="wf-sep" />
+        <button className="btn small" disabled={dirty} onClick={() => setLiveInputs((v) => (v == null ? JSON.stringify(fixtures[0]?.inputs ?? {}, null, 2) : null))}
+          data-testid="wf-live-toggle" title={liveReady ? "Start a run on the live adapters" : "The live adapters are not configured: see [workflows] in docs/CONFIGURATION.md"}>▶ Live run…</button>
+      </div>
+      {liveInputs != null && (
+        <div className="wf-live-form" data-testid="wf-live-form">
+          <p className="small">{liveReady ? "Live adapters" : <b className="error-text">Live adapters not fully configured</b>}: model {live?.model.provider ?? "default"}{live?.model.model ? ` / ${live.model.model}` : ""}
+            · sources {live?.sources.join(", ") || "none"} · bench {live?.bench.join(", ") || "none"} · GitHub {live?.github}. The inputs below are the fixture's: replace them with real ones.</p>
+          <textarea rows={8} value={liveInputs} onChange={(e) => setLiveInputs(e.target.value)} spellCheck={false} data-testid="wf-live-inputs" />
+          <button className="btn primary" onClick={() => {
+            try { void start({ mode: "live", inputs: JSON.parse(liveInputs) }); setLiveInputs(null); } catch (e) { setErr(`inputs are not JSON: ${(e as Error).message}`); }
+          }} data-testid="wf-live-start">Start live run</button>
+        </div>
+      )}
+      {err && <div className="error-text" data-testid="wf-run-error">{err}</div>}
+      <div className="wf-runs-body">
+        <div className="wf-run-list">
+          {rows.length === 0 && <div className="muted small">No run yet.</div>}
+          {rows.map((r) => (
+            <div key={r.id} className={`list-item wf-run-item ${r.id === open ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => setOpen(r.id)}
+              onKeyDown={(e) => { if (e.key === "Enter") setOpen(r.id); }} data-testid="wf-run-item">
+              <span className={`wf-status s-${r.status}`}>{r.status}</span>
+              <span className="small">{r.synthetic ? `fixture · ${r.fixture}` : "live"} · r{r.revision}</span>
+              <span className="muted small">{new Date(r.created).toLocaleString()}</span>
+            </div>
+          ))}
+        </div>
+        {run && <RunView run={run} act={act} />}
+      </div>
+    </div>
+  );
+}
+
+function decisionText(d: Record<string, unknown> | null): string {
+  if (!d) return "";
+  return Object.entries(d).filter(([, v]) => v !== null && v !== undefined && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => `${k}: ${short(v, 70)}`).join(" · ");
+}
+
+function RunView({ run, act }: { run: RunDetail; act: (path: string, body?: Record<string, unknown>) => Promise<void> }) {
+  const [sel, setSel] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const loopDef = run.loop ? run.definition.nodes[run.loop] : null;
+  const wait = run.waits.find((w) => w.status === "active");
+  const retries = run.transitions.filter((t) => t.kind === "retry").length;
+  const states = useMemo(() => {
+    const s: Record<string, NodeState> = {};
+    for (const t of run.transitions) if (t.node && t.kind !== "start") s[t.loop ? `${t.loop}.${t.node}` : t.node] = "visited";
+    const key = run.node ? (run.loop ? `${run.loop}.${run.node}` : run.node) : null;
+    if (key) s[key] = run.status === "failed" ? "failed" : run.status === "waiting" ? "waiting" : ACTIVE(run.status) ? "active" : "visited";
+    if (run.loop) s[run.loop] = ACTIVE(run.status) ? "active" : "visited";
+    return s;
+  }, [run]);
+  const iterations = useMemo(() => {
+    const m = new Map<number, TransitionRow[]>();
+    for (const t of run.transitions) m.set(t.iteration, [...(m.get(t.iteration) ?? []), t]);
+    return [...m.entries()];
+  }, [run.transitions]);
+  const shown = sel ? run.transitions.filter((t) => (t.loop ? `${t.loop}.${t.node}` : t.node) === sel || (!sel.includes(".") && t.loop === sel)) : null;
+  const denied = (i: RunDetail["invocations"][number]) => i.authz.filter((a) => !a.allowed);
+  return (
+    <div className="wf-run" data-testid="wf-run">
+      <div className="wf-run-head">
+        <Badge r={run} />
+        <span className={`wf-status s-${run.status}`} data-testid="wf-run-status">{run.status}</span>
+        {run.exitReason && <span className="small">exit <code data-testid="wf-run-exit">{run.exitReason}</code></span>}
+        {run.errorCode && <span className="error-text small" data-testid="wf-run-errorcode">{run.errorCode}: {run.error}</span>}
+        <span className="muted small">{run.workflow} r{run.revision} · <code>{run.id.slice(0, 8)}</code></span>
+      </div>
+      <div className="wf-facts-grid small" data-testid="wf-run-facts">
+        <div><b>Active node</b> <span data-testid="wf-run-node">{!ACTIVE(run.status) ? `none (${run.status} at ${run.node ?? "—"})` : run.node ? `${run.loop ? run.loop + " › " : ""}${run.node}` : "—"}</span></div>
+        <div><b>Iteration</b> <span data-testid="wf-run-iteration">{run.iteration}{loopDef?.maxIterations ? ` of at most ${loopDef.maxIterations}` : ""}</span></div>
+        <div><b>Attempt</b> {run.attempt} · {retries} retr{retries === 1 ? "y" : "ies"} in this run</div>
+        <div><b>Waiting for</b> <span data-testid="wf-run-wait">{wait ? `${wait.event} (${Object.entries(wait.correlation).map(([k, v]) => `${k}=${v}`).join(", ")}) until ${run.world ? `fixture clock ${wait.deadline}` : new Date(wait.deadline * 1000).toLocaleString()}` : "—"}</span></div>
+      </div>
+      {(run.status === "waiting" || ACTIVE(run.status)) && (
+        <div className="wf-controls" data-testid="wf-controls">
+          {run.mode === "fixture" ? <>
+            <span className="small muted">Synthetic world:</span>
+            <button className="btn small" disabled={!wait} onClick={() => void act("fixture", { action: "merge" })} data-testid="wf-fx-merge">Merge the waiting PR</button>
+            <button className="btn small" disabled={!wait} onClick={() => void act("fixture", { action: "push" })} data-testid="wf-fx-push" title="Push a new head to the PR (the merge then is not of the gated head)">Push a changed head</button>
+            <button className="btn small" onClick={() => void act("fixture", { action: "advance_clock", seconds: 86401 })} data-testid="wf-fx-clock">Advance the clock 1 day</button>
+            <button className="btn small" onClick={() => void act("fixture", { action: "continue" })} data-testid="wf-fx-continue">Continue</button>
+          </> : <>
+            <button className="btn small" disabled={!wait} onClick={() => void act("poll")} data-testid="wf-poll" title="Ask GitHub whether the PR is merged">Check the merge on GitHub</button>
+          </>}
+        </div>
+      )}
+      <Canvas d={run.definition} layout={{}} sel={sel} onSel={setSel} problems={[]} states={states} readOnly />
+      {sel && <div className="small muted" style={{ padding: "4px 12px" }}>Showing the transitions of <code>{sel}</code> — <button className="link-btn" onClick={() => setSel(null)}>show all</button></div>}
+      <h4 className="wf-h">Iteration trace</h4>
+      <div className="wf-trace" data-testid="wf-trace">
+        {iterations.map(([it, ts]) => {
+          const list = shown ? ts.filter((t) => shown.includes(t)) : ts;
+          if (!list.length) return null;
+          return (
+            <div key={it} className="wf-iteration" data-testid="wf-iteration" data-iteration={it}>
+              <div className="wf-iteration-head">{it ? `Iteration ${it}` : "Outside the loop"}</div>
+              <table className="wf-table">
+                <thead><tr><th>#</th><th>kind</th><th>node</th><th>outcome</th><th>route</th><th>decision used</th><th>note</th></tr></thead>
+                <tbody>
+                  {list.map((t) => (
+                    <tr key={t.seq} className={`k-${t.kind}`} onClick={() => setExpanded(expanded === t.seq ? null : t.seq)} data-testid="wf-transition" data-kind={t.kind}>
+                      <td>{t.seq}</td><td>{t.kind}{t.attempt > 1 ? ` (attempt ${t.attempt})` : ""}</td><td><code>{t.node}</code></td><td>{t.outcome}</td>
+                      <td>{t.route ? short(t.route, 50) : ""}</td>
+                      <td className="wf-decision">{expanded === t.seq ? <pre>{JSON.stringify({ decision: t.decision, patch: t.patch, opId: t.opId }, null, 1)}</pre> : decisionText(t.decision)}</td>
+                      <td>{t.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        })}
+      </div>
+      <h4 className="wf-h">Artifacts</h4>
+      <table className="wf-table" data-testid="wf-artifacts">
+        <thead><tr><th>kind</th><th>reference</th><th>iteration</th><th>node</th><th>data</th></tr></thead>
+        <tbody>{run.artifacts.map((a) => (
+          <tr key={a.id}><td>{a.kind}</td><td>{a.url && !run.synthetic ? <a href={a.url} target="_blank" rel="noreferrer">{a.ref}</a> : <code>{a.ref}</code>}{run.synthetic ? <span className="muted small"> (synthetic)</span> : ""}</td>
+            <td>{a.iteration}</td><td>{a.node}</td><td className="wf-decision">{short(a.data, 120)}</td></tr>
+        ))}</tbody>
+      </table>
+      <h4 className="wf-h">Agent invocations</h4>
+      <table className="wf-table" data-testid="wf-invocations">
+        <thead><tr><th>iteration</th><th>node</th><th>role</th><th>skill (pinned)</th><th>tools</th><th>denied calls</th><th>outcome</th></tr></thead>
+        <tbody>{run.invocations.map((i) => (
+          <tr key={i.id}><td>{i.iteration}{i.attempt > 1 ? ` · attempt ${i.attempt}` : ""}</td><td>{i.node}</td><td><code>{i.role}</code></td>
+            <td><code>{i.skill}</code> <span className="muted small">{i.skillSha256.slice(0, 10)}</span></td><td>{i.tools.join(", ")}</td>
+            <td>{denied(i).length ? denied(i).map((a) => a.tool).join(", ") : "—"}</td><td>{i.outcome}</td></tr>
+        ))}</tbody>
+      </table>
+      {run.events.length > 0 && <>
+        <h4 className="wf-h">Events</h4>
+        <table className="wf-table" data-testid="wf-events">
+          <thead><tr><th>type</th><th>status</th><th>deliveries</th><th>payload</th><th>note</th></tr></thead>
+          <tbody>{run.events.map((e) => <tr key={e.id}><td>{e.type}</td><td>{e.status}</td><td>{e.deliveries}</td><td className="wf-decision">{short(e.payload, 100)}</td><td>{e.note}</td></tr>)}</tbody>
+        </table>
+      </>}
+      {run.world && (
+        <div className="wf-world small" data-testid="wf-world">
+          <b>Synthetic world</b> ({run.world.kind}{run.world.variant ? ` · ${run.world.variant}` : ""}) · clock {run.world.clock}
+          {run.world.prs.length > 0 && <> · fake PRs: {run.world.prs.map((p) => `#${p.id} ${p.state} @${p.head}`).join(", ")}</>}
+          {run.world.published > 0 && <> · published answers: {run.world.published}</>}
+        </div>
+      )}
+      {run.output && <>
+        <h4 className="wf-h">Result</h4>
+        <pre className="wf-output" data-testid="wf-output">{JSON.stringify(run.output, null, 2)}</pre>
+      </>}
+    </div>
+  );
+}

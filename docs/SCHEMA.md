@@ -658,6 +658,163 @@ A repository's `.waw/bench.toml` is not stored; its definitions win over these b
 | `worktrees_json` | TEXT, nullable | A/B: the temporary worktrees, removed when the run ends. |
 | `started_at`, `finished_at` | DATETIME | Timestamps. |
 
+## `wf_definitions` — workflow definitions (one row per immutable revision)
+
+The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definition adds a revision; runs pin theirs.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `wf_id` | TEXT | The workflow's id (the definition's `id`). Unique with `revision`. |
+| `revision` | INTEGER | 1, 2, …: assigned on save (the latest + 1); an unchanged save or re-import adds none. |
+| `title` | TEXT, nullable | The definition's `title`. |
+| `definition_json` | TEXT | The validated definition (schemaVersion, id, revision, entry, nodes). No layout. |
+| `source` | TEXT | `editor`, `import` or `template`. |
+| `created_at` | DATETIME | When the revision was saved. |
+
+## `wf_layouts` — where the editor draws a workflow
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `wf_id` | TEXT, PK | The workflow. |
+| `layout_json` | TEXT | `{"nodes": {path: {x, y, w?, h?}}}`; never read by the executor. |
+| `updated_at` | DATETIME | Last saved. |
+
+## `wf_runs` — workflow runs and their checkpoint
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `wf_id`, `revision` | TEXT, INTEGER | The pinned definition revision. |
+| `definition_json` | TEXT | That revision as it ran (a deleted or edited workflow does not change it). |
+| `resolved_json` | TEXT | Per handler: its kind, role or execution identity, pinned Skill (`name@revision`) and its SHA-256. |
+| `mode` | TEXT | `fixture` (synthetic data) or `live`. |
+| `fixture` | TEXT, nullable | Fixture runs: the fixture's name (`wiki`, `perf-timeout`, …). |
+| `adapter_json` | TEXT | Live runs: what the adapters are rebuilt from after a restart. |
+| `world_json` | TEXT, nullable | Fixture runs: the synthetic world (sources, PRs, clock, side effects), saved as it changes. |
+| `inputs_json` | TEXT | The run's inputs (question, repository, target, …). |
+| `state_json` | TEXT | The workflow state: the fields written by accepted node results. |
+| `status` | TEXT | `running`, `waiting`, `completed`, `partial`, `blocked`, `failed`. |
+| `exit_reason` | TEXT, nullable | The loop exit taken (`approved`, `target_met`, `merge_timeout`, `budget_exhausted`, …). |
+| `error_code`, `error` | TEXT, nullable | Failed runs: `INVALID_OUTPUT`, `INFRA_RETRIES_EXHAUSTED`, `ACCESS_DENIED`, `SKILL_REVISION_CHANGED`, `NO_TERMINAL_STATUS`; and the message. |
+| `loop_node` | TEXT, nullable | The loop the run is in (`NULL`: top level). |
+| `node` | TEXT, nullable | The node to run next, or the one waiting. |
+| `iteration` | INTEGER | The loop iteration (from 1; 0 outside a loop). |
+| `attempt` | INTEGER | The attempt of the current node (transient failures retry it). |
+| `version` | INTEGER | Raised on each commit; every update is conditional on it (one writer per run). |
+| `output_json` | TEXT, nullable | The end node's result (the answer, or the performance report). |
+| `autopilot` | BOOLEAN | Fixture runs: the synthetic world merges PRs and delivers its own events. |
+| `created_at`, `updated_at`, `finished_at` | DATETIME | Timestamps. |
+
+## `wf_transitions` — the transition and decision log
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | INTEGER, PK | Autoincrement. |
+| `run_id` | TEXT | The run. |
+| `seq` | INTEGER | 1, 2, … within the run. |
+| `at` | DATETIME | When it was committed. |
+| `kind` | TEXT | `start`, `enter` (a loop), `node`, `repeat`, `exit`, `retry`, `wait`, `resume`, `timeout`, `event` (a late or historical event acknowledged), `fail`, `end`. |
+| `loop_node`, `iteration`, `node` | TEXT, INTEGER, TEXT | Where it happened. |
+| `handler` | TEXT, nullable | The node's handler. |
+| `attempt` | INTEGER | The attempt that produced it. |
+| `op_id` | TEXT, nullable | The logical operation (`run:loop:iteration:node`). |
+| `outcome` | TEXT, nullable | The registered outcome returned. |
+| `route_json` | TEXT, nullable | The route taken: `{"node"}`, `{"repeat", "iteration"}`, `{"exit"}`. |
+| `patch_json` | TEXT, nullable | The accepted state patch. |
+| `decision_json` | TEXT, nullable | What the decision used (evidence revisions, commits, medians, invalidations, …). |
+| `note` | TEXT, nullable | A readable reason. |
+
+## `wf_operations` — logical node executions
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `op_id` | TEXT, PK | `run:loop:iteration:node`; the same across retries and restarts. |
+| `run_id` | TEXT | The run. |
+| `node`, `iteration`, `handler` | TEXT, INTEGER, TEXT | What ran. |
+| `status` | TEXT | `started`, `done`, `failed`. |
+| `attempts` | INTEGER | Attempts made. |
+| `external_json` | TEXT, nullable | External identities recorded before acknowledging (e.g. the PRs opened), so a retry reconciles instead of writing again. |
+| `result_json` | TEXT, nullable | The accepted result. |
+| `created_at`, `updated_at` | DATETIME | Timestamps. |
+
+## `wf_artifacts` — artifacts a run made or used
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `run_id` | TEXT | The run. Unique with `kind` and `ref`. |
+| `op_id` | TEXT, nullable | The operation that recorded it. |
+| `kind` | TEXT | `pr`, `measurement`, `profile`, `answer`. |
+| `ref` | TEXT | Its reference (`owner/repo#12`, `meas:<commit>:<workload>`, …). |
+| `url` | TEXT, nullable | A link, when there is one. |
+| `version` | INTEGER | Its revision. |
+| `iteration`, `node` | INTEGER, TEXT | Where it was recorded. |
+| `roles_json` | TEXT | The roles that may read it. |
+| `data_json` | TEXT, nullable | Its content or summary. |
+| `created_at` | DATETIME | Recorded. |
+
+## `wf_waits` — durable wait registrations
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `run_id`, `op_id`, `node`, `iteration` | TEXT, TEXT, TEXT, INTEGER | The waiting node. |
+| `event_type` | TEXT | The event awaited (`pull_request.merged`, `wiki.review_result`). |
+| `channel` | TEXT | `live`, or `fixture:<run id>` for a fixture run's synthetic events. |
+| `correlation_json` | TEXT | What an event must match (repository, branch, PR id, …). |
+| `deadline` | REAL | Epoch seconds on the run's clock; past it the wait times out. |
+| `status` | TEXT | `active`, `resolved`, `timed_out`, `cancelled`. |
+| `event_id` | TEXT, nullable | The event that resolved it. |
+| `created_at`, `resolved_at` | DATETIME | Timestamps. |
+
+## `wf_events` — received events
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `type` | TEXT | The event type. |
+| `channel` | TEXT | `live` (webhooks, the API, polling) or `fixture:<run id>`; a wait sees only its own channel. |
+| `dedupe_key` | TEXT, unique | Hash of the channel, the type and the identifying fields the event type declares (not delivery ids): a redelivery is counted, not applied again. |
+| `payload_json` | TEXT | The payload. |
+| `status` | TEXT | `pending` (no wait matched yet), `consumed`, `rejected` (did not confirm the wait), `acknowledged` (late / historical only). |
+| `run_id`, `wait_id` | TEXT, nullable | The run and wait it went to. |
+| `deliveries` | INTEGER | Times received. |
+| `note` | TEXT, nullable | Why it was rejected or only acknowledged. |
+| `received_at`, `handled_at` | DATETIME | Timestamps. |
+
+## `wf_invocations` — agent invocations (routine record)
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `run_id`, `op_id`, `node`, `iteration`, `attempt` | TEXT, TEXT, TEXT, INTEGER, INTEGER | Where it ran. |
+| `role` | TEXT | The role (`wiki.writer`, `perf.engineer`, …). |
+| `skill_ref`, `skill_sha256` | TEXT | The pinned Skill revision and its hash. |
+| `tools_json` | TEXT | The tools offered. |
+| `artifacts_json` | TEXT | The artifacts it was given. |
+| `authz_json` | TEXT | Every tool call it made: `{tool, allowed, reason}`. |
+| `outcome` | TEXT, nullable | The accepted outcome. |
+| `created_at` | DATETIME | Started. |
+
+## `wf_traces` — raw invocation traces (private)
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `invocation_id` | TEXT, PK | The invocation. |
+| `run_id` | TEXT | The run. |
+| `request_json` | TEXT | Each assembled request (messages, Skill text, memory, tools, data) as sent. |
+| `replies_json` | TEXT | The model's replies. |
+| `created_at` | DATETIME | Recorded. |
+
+## `wf_memory` — a role's private memory in a run
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `run_id`, `role` | TEXT, PK | The run and role. No other role reads it. |
+| `notes_json` | TEXT | The role's notes. |
+| `updated_at` | DATETIME | Last written. |
+
 ## `alembic_version`
 
 Alembic bookkeeping: the single current migration revision (`0001_initial`, `0002_active_thread`, …).

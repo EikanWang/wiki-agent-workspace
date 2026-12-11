@@ -626,3 +626,196 @@ class BenchRun(Base):
 
 Index("ix_messages_job", Message.job_id)
 Index("ix_machine_jobs_machine", MachineJob.machine, MachineJob.started_at)
+
+
+# --------------------------------------------------------------------------- workflows (backend/app/workflows)
+class WfDefinition(Base):
+    """One immutable revision of a workflow definition (the execution semantics only; the layout is apart)."""
+
+    __tablename__ = "wf_definitions"
+    __table_args__ = (UniqueConstraint("wf_id", "revision", name="uq_wf_definitions_rev"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    wf_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="editor")  # editor | import | template
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfLayout(Base):
+    """Where the editor draws a workflow's nodes (never part of the definition or of a run)."""
+
+    __tablename__ = "wf_layouts"
+    wf_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    layout_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class WfRun(Base):
+    """A workflow run: the pinned revision, its inputs and its last committed position and state (the checkpoint)."""
+
+    __tablename__ = "wf_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    wf_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False)  # the pinned revision as it ran
+    resolved_json: Mapped[str] = mapped_column(Text, nullable=False)  # handlers' identity, role and Skill revisions
+    mode: Mapped[str] = mapped_column(String(8), nullable=False)  # fixture | live
+    fixture: Mapped[str | None] = mapped_column(Text, nullable=True)
+    adapter_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    world_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # fixture runs: the synthetic world
+    inputs_json: Mapped[str] = mapped_column(Text, nullable=False)
+    state_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="running")
+    exit_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    loop_node: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    node: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    autopilot: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WfTransition(Base):
+    """The chronological transition and decision log of a run."""
+
+    __tablename__ = "wf_transitions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    kind: Mapped[str] = mapped_column(String(12), nullable=False)
+    loop_node: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    node: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    handler: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    op_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    route_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    patch_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decision_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class WfOperation(Base):
+    """One logical node execution (stable id); its attempts and the external writes it recorded."""
+
+    __tablename__ = "wf_operations"
+    op_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    node: Mapped[str] = mapped_column(String(40), nullable=False)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    handler: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="started")  # started | done | failed
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    external_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfArtifact(Base):
+    """An artifact a run made or used (a PR, a measurement, a published answer), addressable by its reference."""
+
+    __tablename__ = "wf_artifacts"
+    __table_args__ = (UniqueConstraint("run_id", "kind", "ref", name="uq_wf_artifacts_ref"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    op_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    ref: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    node: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    roles_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    data_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfWait(Base):
+    """A durable wait registration (written before the run yields)."""
+
+    __tablename__ = "wf_waits"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    op_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    node: Mapped[str] = mapped_column(String(40), nullable=False)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    channel: Mapped[str] = mapped_column(String(48), nullable=False, default="live")  # live | fixture:<run id>
+    correlation_json: Mapped[str] = mapped_column(Text, nullable=False)
+    deadline: Mapped[float] = mapped_column(Float, nullable=False)  # epoch seconds on the run's clock
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="active")  # active | resolved | timed_out | cancelled
+    event_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WfEvent(Base):
+    """A received event, persisted and deduplicated by content (kept when it arrives before its wait)."""
+
+    __tablename__ = "wf_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # where it came from: "live" (webhooks, the API) or "fixture:<run id>" (a synthetic world); a wait matches only
+    # events of its run's channel, so synthetic events never reach live runs
+    channel: Mapped[str] = mapped_column(String(48), nullable=False, default="live")
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(14), nullable=False, default="pending")
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    wait_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    deliveries: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WfInvocation(Base):
+    """What one agent invocation was given and allowed (the routine record; no private inputs)."""
+
+    __tablename__ = "wf_invocations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    op_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    node: Mapped[str] = mapped_column(String(40), nullable=False)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    role: Mapped[str] = mapped_column(String(64), nullable=False)
+    skill_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    skill_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    tools_json: Mapped[str] = mapped_column(Text, nullable=False)
+    artifacts_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    authz_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    outcome: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfTrace(Base):
+    """The raw, private trace of an agent invocation: the assembled input and the replies (kept apart)."""
+
+    __tablename__ = "wf_traces"
+    invocation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    request_json: Mapped[str] = mapped_column(Text, nullable=False)
+    replies_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfMemory(Base):
+    """A role's private memory in one run (no other role sees it)."""
+
+    __tablename__ = "wf_memory"
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(64), primary_key=True)
+    notes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

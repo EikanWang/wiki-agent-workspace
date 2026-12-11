@@ -286,9 +286,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         radar_scheduler.start(ctx)  # AI Radar's daily fetch and digest (off until turned on)
         search.start(ctx)  # the text of Word / PowerPoint / PDF files for the folder search
+        from .workflows import routes as workflow_routes
+
+        await workflow_routes.start(ctx)  # workflow runs resume from their checkpoints; waits time out
         try:
             yield
         finally:
+            await workflow_routes.stop(ctx)
             await search.stop(ctx)
             await insights_scheduler.stop()
             await radar_scheduler.stop()
@@ -402,6 +406,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import agent_systems
 
     api.include_router(agent_systems.router)
+    from .workflows import routes as workflow_routes
+
+    api.include_router(workflow_routes.router)
     from . import monitor
 
     api.include_router(monitor.router)

@@ -76,6 +76,7 @@ Design specification: [`DESIGN.md`](DESIGN.md). Visual reference (mockup only): 
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | day-to-day: logs, backup/restore, moving the state directory, maintenance, and a troubleshooting table of every error/banner the app can show |
 | [docs/SCHEMA.md](docs/SCHEMA.md) | you want to query or understand the SQLite database (every table and column, kept in sync by a test) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | you are changing the code: module map, request/turn flow, text-model rules, security boundaries, dev workflow, how to add a migration or provider |
+| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | you build or run agent workflows: the definition format, node registry, durable executor, the two templates and their fixtures (synthetic data), live adapters, and the exact setup / launch / verify commands |
 | [docs/GITHUB_RATE_LIMITS.md](docs/GITHUB_RATE_LIMITS.md) | you want to know how the app stays within GitHub's API limits (pacing, waiting, the durable queue, caches) |
 | [docs/EVIDENCE_DECISIONS.md](docs/EVIDENCE_DECISIONS.md) | you review the evidence-linked review / handoff feature: what was built and the decisions taken |
 | [DESIGN.md](DESIGN.md) | the behavioural specification the implementation follows |
@@ -139,6 +140,7 @@ Everything below is explained step by step in **[docs/USER_GUIDE.md](docs/USER_G
 | Agents | Monitor OpenCode, Codex and Claude Code sessions (also those started in a terminal): needs you / errors / working / idle, alarms and notifications, a session on stage with its conversation, continue it, rename, delete; sessions of chosen folders monitored automatically |
 | Local files | Any folder or file on the server or on an SSH machine: open folders, new / rename / delete, upload from your computer, VS Code's editor with conflict-safe saves, Markdown preview, images; chat with the agent about a folder or file (on a machine the agent runs there), optionally with a reference wiki |
 | Machines | This server and SSH machines (through bastions): connection checks, host keys you trust, key install, probe (OS, GPUs, tools), environment forwarding, one-click setup of the agent CLI, code-server and gh plus your recipes; benchmarks |
+| Workflows | Versioned agent workflows (Agent systems → Workflows): a visual editor with loop containers, inspectors, validation, layout and import / export, run by a durable executor; two templates (Wiki evidence review, Kernel performance optimization) with seeded fixtures on synthetic data, and live adapters ([docs/WORKFLOWS.md](docs/WORKFLOWS.md)) |
 | Repo Insights | Summaries of GitHub repositories over a day, week, month, quarter, year or any dates: daily summaries, reports, RFCs, XPU highlights, scheduled runs, discuss reports with the agent |
 | AI Radar | Daily and weekly digests of what is new in AI / deep learning (papers, models, releases, lab blogs) with the trends |
 | Folders | Several wiki folders in one window ("add folder", like VS Code), each fully isolated: documents, discussions, sessions, locks, reviews, Git state; named workspaces (sets of folders with their own tabs and terminals); create folders on the server, clone a repository by URL, close any folder for good, files/folders in the tree |
@@ -223,6 +225,7 @@ separately (`~/.config/wiki-agent-workspace/config.toml`). Backup, restore and m
 ```bash
 scripts/test.sh            # backend: pytest (~440 tests; real git + tmux + fake agents)
 scripts/test.sh --e2e      # + Playwright browser suite (~115 scenarios) against the production build
+.venv/bin/python -m backend.app.workflows run-fixtures   # every workflow fixture end to end (synthetic data)
 # or individually
 .venv/bin/python -m pytest tests/backend -q
 cd frontend && npx playwright install chromium && npm run test:e2e

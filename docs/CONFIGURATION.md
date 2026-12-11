@@ -351,6 +351,26 @@ model = "openai.gpt-oss-20b"
 api_key_env = "AWS_BEARER_TOKEN_BEDROCK"
 ```
 
+## `[workflows]` — live adapters of the workflow engine
+
+Only **live** workflow runs use this section ([WORKFLOWS.md](WORKFLOWS.md#live-adapters)). Fixture runs need no
+configuration, credentials or GPU. Every key is optional; the editor's **▶ Live run…** form shows what is configured.
+It is read when the server starts.
+
+| key | default | meaning |
+|---|---|---|
+| `[workflows.model]` `provider` | the app's default provider | the agent CLI each role runs on. Each invocation is a new session, read-only, in an empty folder under `<state dir>/workflow-sandbox/` |
+| `[workflows.model]` `model` | the provider's default | the model of those sessions |
+| `[workflows.sources]` *name* = folder | — | the source collections of the Wiki evidence review. Each is a Git checkout, relative to the workspace or absolute. A file's revision is the short hash of the last commit that changed it. The example's `kb` is such a name |
+| `[workflows.bench]` `repo_dir` | the server's working directory | where the bench commands run |
+| `[workflows.bench]` `timeout_seconds` | `3600` | the limit of one bench command (a timeout is retried, like any infrastructure error) |
+| `[workflows.bench]` `device`, `measure`, `correctness`, `profile`, `experiment`, `read_artifact` | — | trusted shell commands that print one JSON object each. `{repository}`, `{commit}`, `{workload}`, `{samples}`, `{params}`, `{baseline}`, `{hypothesis}` and `{artifact}` are filled in, shell-quoted. The output each command must print is in [WORKFLOWS.md](WORKFLOWS.md#live-adapters). `read_artifact` is optional |
+| `[workflows.github]` `gh` | `gh` | the GitHub CLI, used with the host's own login, to open, find and read PRs |
+| `[workflows.github]` `poll` | `true` | ask GitHub whether the PR a live run waits for is merged |
+| `[workflows.github]` `poll_seconds` | `120` | how often (at least 30) |
+
+Answers of live Wiki evidence reviews are written to `<state dir>/workflow-answers/`.
+
 ## `[github.rate]` — GitHub API rate limits
 
 Thresholds and waits of the central GitHub rate-limit management; defaults and meaning in [GITHUB_RATE_LIMITS.md](GITHUB_RATE_LIMITS.md#configuration).

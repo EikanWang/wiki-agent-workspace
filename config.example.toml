@@ -106,3 +106,22 @@ extra_args = []
 # base_url = "https://bedrock-runtime.us-east-2.amazonaws.com/openai/v1"
 # model = "openai.gpt-oss-20b"
 # api_key_env = "AWS_BEARER_TOKEN_BEDROCK"
+
+# [workflows.model]            # Workflows (docs/WORKFLOWS.md): live runs only; fixture runs need nothing here
+# provider = "opencode"        # each role runs as a fresh agent session of this provider / model (default: the app's)
+# model = "anthropic/claude-sonnet-4"
+# [workflows.sources]          # Wiki evidence review: collection name = Git checkout (relative to the workspace, or absolute)
+# kb = "."
+# [workflows.bench]            # Kernel performance optimization: trusted commands that print one JSON object each
+# repo_dir = "~/src/kernels"
+# timeout_seconds = 3600
+# device = "scripts/bench device"
+# measure = "scripts/bench measure --commit {commit} --workload {workload} --samples {samples}"
+# correctness = "scripts/bench test --commit {commit}"
+# profile = "scripts/bench profile --commit {commit} --workload {workload}"
+# experiment = "scripts/bench experiment --baseline {baseline} --hypothesis {hypothesis} --workload {workload}"
+# read_artifact = "scripts/bench artifact {artifact}"
+# [workflows.github]           # PRs through the gh CLI (the host's own `gh auth login`)
+# gh = "gh"
+# poll = true                  # ask GitHub whether a waited-for PR is merged
+# poll_seconds = 120

@@ -1222,6 +1222,55 @@ run's result is the answer. Each agent of the system still gets only the skills 
 - Not for PR reviews, PR Development, Repo Insights or AI Radar, whose answers have their own structure or context (the
   app refuses an agent system there).
 
+### Workflows (versioned, durable agent workflows)
+
+Below the agent systems, the sidebar lists your **Workflows**: definitions made of agents, tasks, waits, bounded
+loops and an end node, run by a durable engine that survives server restarts. The format, the engine and the live
+configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
+
+- **Add one.** Pick a template (*Wiki evidence review* or *Kernel performance optimization*) and click **+ Add**.
+  **Import…** reads a definition, or a file exported with **Export** (the definition plus its layout).
+- **Design.** The canvas draws each loop as a container with its nodes inside:
+  - solid arrows lead to the next node;
+  - dashed **↻ outcome** arrows start the next iteration;
+  - **⇥ outcome → exit reason** labels leave the loop through the matching port on its border, which leads on to
+    the next node.
+
+  Drag nodes to move them. Positions are a layout kept apart from the definition, and **Auto layout** forgets them.
+  Click a node to open its inspector:
+  - **agents and tasks**: the handler, the role (skill, tools, resources), the typed inputs, and one route per
+    outcome (next node, repeat, or exit the loop);
+  - **waits**: the event, the fields to correlate by, and the timeout;
+  - **loops**: max iterations, entry node, the fields carried into the next iteration, and the exits;
+  - **end nodes**: the terminal status of each exit reason.
+
+  Click the empty canvas to edit the title, description and entry node. **+ Add a node** adds a node (inside the
+  selected loop when a loop or one of its nodes is selected).
+- **Validation.** The definition is checked as you edit. Each problem names its field (for example
+  `nodes.optimization_loop.nodes.experiment.next.candidate`). The node and edge turn red, and **Save** stays disabled
+  until every problem is fixed. **Save** stores a new revision (saving unchanged content adds none), and the
+  revision menu opens earlier ones. The **JSON** tab shows the definition as text: **Apply** puts your edits on the
+  canvas.
+- **Runs.** The **Runs** tab starts runs of the saved revision.
+  - **▶ fixture** buttons run seeded fixtures on **synthetic data**: scripted models, synthetic sources, a fake
+    GitHub and benchmark, and a clock you control. They need no credentials. With **autopilot** off, the run waits
+    for you: **Merge the waiting PR**, **Push a changed head**, **Advance the clock 1 day**, **Continue**.
+  - **▶ Live run…** uses the real model, sources, benchmark commands and GitHub configured in `[workflows]`. Its
+    form is prefilled with the fixture's inputs; replace them with real ones.
+  - Each run is marked **FIXTURE · name · synthetic data** or **LIVE**.
+
+  A run shows:
+  - its status, active node, iteration (of at most N), attempts and retries, and the event it waits for and until
+    when;
+  - its exit reason and error code;
+  - the graph with the visited, active and waiting nodes;
+  - a trace per iteration, where each transition gives its outcome, its route and the *decision used* (the commit,
+    baseline or evidence revisions). Click a row for the full record, or a node to see only its transitions;
+  - artifacts, agent invocations (pinned skill and hash, tools, denied calls), events and the result.
+
+  A live run waiting for a merge checks GitHub by itself. **Check the merge on GitHub** checks right away.
+- Runs keep the revision and skill versions they started with. Deleting a workflow keeps its runs.
+
 ## Agents (monitor)
 
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in
