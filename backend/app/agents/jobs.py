@@ -278,6 +278,7 @@ class JobManager:
                 m = s.get(Message, job.agent_message_id)
                 if m:
                     m.status = "running"
+            sess_id = session.id
             provider = session.provider
             native_id = session.native_id
             display_name = session.display_name
@@ -325,6 +326,17 @@ class JobManager:
             skill_roots: list[Path] = []
             if kind in ("turn", "review", "preview"):
                 prompt, skill_roots = self._with_skills(prompt, root, cwd, context)
+            isolate = context.get("_isolate") if context.get("_isolate") in ("instructions", "full") else None
+            if isinstance(context.get("_instructions"), list):
+                from .. import instructions
+
+                prompt = instructions.with_instructions(self.db, sess_id, native_id, [str(p) for p in context["_instructions"]], prompt)
+            if isolate:
+                from .. import instructions
+
+                why = instructions.limits(provider, mode, bool(context.get("_remote")))
+                if why:
+                    self._emit(job_id, "notice", {"message": why})
             remote = None
             if context.get("_remote"):  # PR Development on an SSH host: the provider CLI runs there, in the worktree
                 from ..development.targets import RemoteExec
@@ -351,7 +363,7 @@ class JobManager:
                                remote=remote, skill_roots=[] if remote else skill_roots,
                                path=[Path(p) for p in context.get("_path") or []] if not remote else [],
                                network=bool(context.get("_network")), writable=[Path(p) for p in context.get("_writable") or []],
-                               web_search=bool(context.get("_web_search")))
+                               web_search=bool(context.get("_web_search")), isolate=isolate)
             used_key = agents_base.active_key()
             handle = await adapter.resume_turn(turn)
             if turn.path and isinstance(handle, SubprocessTurn):

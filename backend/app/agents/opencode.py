@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -301,6 +302,9 @@ class OpenCodeCliAdapter(AgentAdapter):
             version = (await self.capabilities()).version
         v2 = is_v2(version)
         args = [self.exe or "opencode", "run", "--format", "json"]
+        isolate = ctx.isolate if ctx.remote is None else None
+        if isolate and v2:  # (the background service has its own environment: a private server gets the turn's)
+            args.append("--standalone")
         if not v2:
             args += ["--dir", str(ctx.cwd or ctx.workspace)]  # v2 has no --dir: the process cwd is the session folder
         if ctx.native_session_id:
@@ -339,6 +343,11 @@ class OpenCodeCliAdapter(AgentAdapter):
             from ..skills import opencode_env
 
             env = opencode_env(ctx.skill_roots)
+        if isolate:
+            from .. import instructions
+
+            env = instructions.opencode_env(env if env is not None else dict(os.environ), isolate,
+                                            instructions.isolated_config_dir(isolate))
         fallback = [*args, *plain, *tail] if pick != plain else None
         return OpenCodeCliTurn([*args, *pick, *tail], cwd=ctx.cwd or ctx.workspace, stdin_data=stdin, env=env,
                                remote=ctx.remote, provider="opencode", fallback=fallback, v2=v2)

@@ -762,6 +762,14 @@ def main() -> None:
     codex_home.mkdir()
     os.environ["CODEX_HOME"] = str(codex_home)
     os.environ["ANTIGRAVITY_HOME"] = str(tmp / "antigravity-home")  # never the real ~/.gemini/antigravity-cli
+    if not os.environ.get("WAW_REAL_AGENT"):  # the agent CLIs' global AGENTS.md: a test one, never the real ~/.config/opencode
+        from backend.app import instructions
+
+        (tmp / "opencode-config").mkdir()
+        (tmp / "opencode-config" / "AGENTS.md").write_text("E2E global rules\n")
+        instructions.opencode_config_dir = lambda: tmp / "opencode-config"
+        instructions.cache_dir = lambda: tmp / "isolation-cache"
+        instructions._claude_md = lambda: tmp / "claude-home" / "CLAUDE.md"
     ws = tmp / "wiki"
     make_workspace(ws)
     settings = make_settings(tmp, ws)

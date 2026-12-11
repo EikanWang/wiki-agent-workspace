@@ -1,5 +1,6 @@
 import { SessionOptions } from "./SessionOptions";
 import SkillsChip from "./SkillsChip";
+import AgentsMdChip from "./AgentsMd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { AgentSession, AnswerFormat, AnswerForms, AnswerSystem, ApiError, JobEvent, Message, Thread, get, openAgentRun, post, subscribeJob, getWorkspace } from "../api";
@@ -201,7 +202,7 @@ export default function DiscussionPanel({
       aria-pressed={!!centerFolded} data-testid="center-fold">{centerFolded ? "⇥" : "⇤"}</button>
   ) : null;
   const modeSwitch = onModeChange ? (
-    <>{foldBtn}{!side && <SkillsChip workspace={getWorkspace()} docId={docId} />}<span className="mode-switch" role="tablist" aria-label="Discussion panel mode">
+    <>{foldBtn}{!side && <SkillsChip workspace={getWorkspace()} docId={docId} />}{!side && docId && <AgentsMdChip workspace={getWorkspace()} docId={docId} />}<span className="mode-switch" role="tablist" aria-label="Discussion panel mode">
       <button role="tab" aria-selected={mode === "individual"} className={mode === "individual" ? "active" : ""} onClick={() => onModeChange("individual")} title={side ? "One side question at a time" : "One discussion at a time"} data-testid="mode-individual">Individual</button>
       <button role="tab" aria-selected={mode === "flat"} className={mode === "flat" ? "active" : ""} onClick={() => onModeChange("flat")} title={side ? "All side questions of this chat as one stream" : "All discussions of this document as one stream"} data-testid="mode-flat">Flat</button>
     </span></>

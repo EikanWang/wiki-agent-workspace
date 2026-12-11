@@ -878,6 +878,18 @@ one to a chat does not change the skills of any other session. Skills are the `S
 
 **N skills** in the discussion panel, the chat header and the PR Development agent panel lists them.
 
+#### AGENTS.md of a chat
+
+**N AGENTS.md** next to **N skills** — in a wiki page's discussion panel, and in the header of folder chats, Local
+files chats and Machines chats — lists the instruction files the agent gets in that chat. At first it gets what its
+CLI loads by itself, shown ticked: the global `AGENTS.md` and those of its working folder and that folder's project.
+The `AGENTS.md` / `CLAUDE.md` files of the skill, reference and open folders are listed unticked, and you can add one
+by its absolute path. Tick or untick a file and the choice is saved for this chat (for a wiki page: for its
+discussions); the chip shows **✓**. From then on the agent gets exactly the ticked files, in that order (their text
+on the session's first turn and whenever one changes), and its CLI's own AGENTS.md lookup is turned off for the
+chat's turns. Skills are loaded as before. **default** goes back to what the CLI loads by itself. A chat whose agent
+runs on a machine (and PR Development) has no chip: there the CLI's own files cannot be turned off.
+
 ### Terminal, build & test, changes, pull request
 
 - **Terminal** — shells in the worktree (on an SSH host: an ssh login that starts there), as tabs (**+** for
@@ -1124,9 +1136,42 @@ the folding are remembered. The inspector shows:
 - **Works on** — this server, or one of your Machines: the agent CLI runs here and runs its commands on the machine
   over ssh (`on-<machine>`, `put-…`, `get-…`), like a Machines chat in *server* mode;
 - **web search**, **read only**, and **wait for my approval before each turn**;
-- **Skills** — tick the skills (SKILL.md) this agent gets: the app's own skills (marked *app skill*) and those of the
-  open folders. An agent of a system is told about *only* the skills you ticked for it, not every skill of the folders,
-  so each one sees what its role needs.
+- **Skill folders** — folders on this server that hold this agent's own skills (a skills repository, a project with
+  `.claude/skills`…). Type a folder's absolute path (the field suggests the open folders) and press **Add** (or
+  Enter); **✕** removes it. The skills found in it (as for reference folders below) are added to this agent's
+  **Skills** list, marked *skill folder: …*, and **ticked**: untick those it should not use. A skill added to the folder
+  later is listed unticked. Removing a folder removes its skills from the list and from the agent. Skill folders are
+  always on this server, even for an agent that works on a machine (its CLI runs here);
+- **Reference folders** — folders this agent reads as background (a wiki, a specification, another repository).
+  Type a folder's absolute path and press **Add** (or Enter); **✕** removes it. For an agent on this server the folder
+  must exist here; for an agent on a machine the path is on that machine and is not checked. The agent's brief names
+  the folders as **read-only** background: it may read them but is told not to change anything in them. The skills
+  found in a folder on this server (in its `.opencode/skills`, `.claude/skills`, `.agents/skills`… at any depth, and
+  a `SKILL.md` in the folder itself or in each of its sub-folders) are added to *this agent's* **Skills** list only,
+  marked *reference: …* and **unticked**: they are offered, never given by themselves. Tick those the agent should use.
+  Removing a folder removes its skills from the list, and from the agent if you had ticked them. **↻** looks for
+  skills in the folders again. Skills of a machine agent's folders are not listed (this server cannot see them);
+- **Skills** — tick the skills (SKILL.md) this agent gets: those of its skill folders (ticked when you add the
+  folder), of its reference folders (unticked), and the app's own skills (marked *app skill*, unticked). The open
+  folders' skills are not listed by themselves: add an open folder as a skill folder to use them. A skill ticked
+  before (for example from an open folder, as earlier versions offered) stays ticked and is marked *(not in its
+  folders)*. An agent of a system gets *only* the skills you ticked for it, so each one sees what its role needs;
+- **AGENTS.md** — the instruction files this agent is given, ticked in a list: the global one its CLI would load by
+  itself (`~/.config/opencode/AGENTS.md`, else `~/.claude/CLAUDE.md`) is ticked by default, and in a run of a chat's
+  folder so are that folder's own and its project's; the `AGENTS.md` / `CLAUDE.md` files of its skill folders,
+  reference folders and the open folders are listed unticked. Add another by its absolute path. Once you tick or
+  untick one, the agent gets exactly the ticked files, in that order; **default** goes back to the default ones.
+  Their text is put in the agent's prompt on its session's first turn and whenever one of them changes.
+
+  **Isolation.** An agent of a system gets nothing else: its CLI's own lookup of AGENTS.md files and skills is turned
+  off for its turns. OpenCode runs each turn with a private server (`opencode run --standalone`) whose environment
+  turns off the project configuration and Claude Code's files (`OPENCODE_DISABLE_PROJECT_CONFIG`,
+  `OPENCODE_DISABLE_CLAUDE_CODE`) and points its global configuration at a copy without `AGENTS.md` and without
+  `skills/` (`~/.cache/wiki-agent-workspace/isolation/`, links to everything else: your models, MCP servers and
+  permissions stay). Codex runs with `project_doc_max_bytes=0` and every skill it would find turned off (its built-in
+  system skills stay, as OpenCode's built-in ones do). What cannot be turned off is said in red under the list: Codex
+  always reads its own `$CODEX_HOME/AGENTS.md`, Google Antigravity and OpenCode in server mode load what they find by
+  themselves.
   - **+ New skill** makes a skill: a name (lower-case letters, digits and dashes), a one-line description that says
     when to use it (the agent picks a skill by it) and the instructions (Markdown). It is saved as the app's own skill
     in `<state_dir>/agent-systems/skills/<name>/SKILL.md` (the inspector shows the full path), ticked

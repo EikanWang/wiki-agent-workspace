@@ -76,7 +76,7 @@ async def test_a_supervisor_delegates_in_parallel_its_answer_is_reviewed_and_ski
     h = await running_app()
     api = h.api
     opts = (await api.get("/api/v1/agent-systems-options")).json()
-    assert "wiki-style" in {x["name"] for x in opts["skills"]}
+    assert "wiki-style" not in {x["name"] for x in opts["skills"]} and str(workspace) in opts["open_folders"]
     sk = tmp_path / "skills" / ".opencode" / "skills" / "kernel-bench"
     sk.mkdir(parents=True)
     (sk / "SKILL.md").write_text("---\nname: kernel-bench\ndescription: Benchmark a GPU kernel\n---\nRun it.\n")
@@ -182,7 +182,7 @@ async def test_an_agent_on_a_machine_acts_there_through_the_helpers(running_app,
 
     h = await _start(running_app, tmp_path, workspace)
     api = h.api
-    s = await design(api, {"name": "Far", "entry": "ops", "agents": [agent("ops", machine="box")]})
+    s = await design(api, {"name": "Far", "entry": "ops", "agents": [agent("ops", machine="box", references=["/srv/kb-on-box"])]})
     out = tmp_path / "there"
     out.mkdir()
     r = await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": f"[[run:on-box 'echo made > {out}/a.txt' && echo ok]]"})
@@ -192,6 +192,7 @@ async def test_an_agent_on_a_machine_acts_there_through_the_helpers(running_app,
     assert (out / "a.txt").read_text() == "made\n"
     p = prompts(h, run)["ops"][0]
     assert "driving the machine 'box'" in p and "You are Ops (id ops)" in p and "works on the machine box" in p
+    assert "REFERENCE FOLDERS (on the machine box), read-only background for your work: /srv/kb-on-box." in p
     from backend.app.models import Job
 
     with h.ctx.db.read() as db:
@@ -576,10 +577,10 @@ async def test_renaming_a_system_and_skills_made_in_the_designer(running_app, wo
     assert made["own"] is True and made["name"] == "kernel-bench" and "Benchmark a GPU kernel" in made["description"]
     assert (p.stat().st_mode & 0o777) == 0o600 and p.read_text().endswith("Run it 5 times.\n")
     opts = (await api.get("/api/v1/agent-systems-options")).json()
-    assert [(x["name"], x["own"]) for x in opts["skills"]][:2] == [("kernel-bench", True), ("wiki-style", False)]
+    assert [(x["name"], x["own"]) for x in opts["skills"]] == [("kernel-bench", True)]  # (an open folder's are not offered by themselves)
     assert opts["skills_dir"] == str(p.parent.parent)
     for bad, code in (({**body, "name": "Kernel Bench"}, 400), ({**body, "description": "  "}, 400),
-                      (body, 409), ({**body, "name": "wiki-style"}, 409), ({**body, "name": "../x"}, 400)):
+                      (body, 409), ({**body, "name": "../x"}, 400)):
         assert (await api.post("/api/v1/agent-system-skills", json=bad)).status_code == code, bad
     # editing: only a skill the designer offers, only over the version read
     f = (await api.get("/api/v1/agent-system-skills/file", params={"path": str(p)})).json()
@@ -593,9 +594,11 @@ async def test_renaming_a_system_and_skills_made_in_the_designer(running_app, wo
     r = await api.put("/api/v1/agent-system-skills/file", json={"path": str(p), "text": "no header", "base_sha256": sha})
     assert r.status_code == 400 and r.json()["error"]["code"] == "NO_FRONTMATTER"
     folder_skill = str(ws_skill / "SKILL.md")
+    assert (await api.get("/api/v1/agent-system-skills/file", params={"path": folder_skill})).status_code == 404
+    await design(api, {"name": "Wiki", "entry": "w", "agents": [agent("w", skill_folders=[str(workspace)])]})  # one of its skill folders
     assert (await api.get("/api/v1/agent-system-skills/file", params={"path": folder_skill})).json()["own"] is False
-    other = workspace / "elsewhere" / "SKILL.md"
-    other.parent.mkdir()
+    other = workspace / "deep" / "elsewhere" / "SKILL.md"
+    other.parent.mkdir(parents=True)
     other.write_text("---\nname: elsewhere\ndescription: x\n---\n")
     assert (await api.get("/api/v1/agent-system-skills/file", params={"path": str(other)})).status_code == 404
     assert (await api.get("/api/v1/agent-system-skills/file", params={"path": "/etc/passwd"})).status_code == 400
@@ -607,3 +610,65 @@ async def test_renaming_a_system_and_skills_made_in_the_designer(running_app, wo
     lead = prompts(h, run)["lead"][0]
     assert f'- kernel-bench: Benchmark a GPU kernel: "warm" runs first — {p}' in lead
     assert "kernel-bench" not in prompts(h, run)["helper"][0]
+
+
+async def test_reference_folders_offer_their_skills_to_that_agent_only_and_never_give_them_by_themselves(running_app, tmp_path: Path, fake_env):
+    ref = tmp_path / "ref"
+    for d, name in ((ref / ".claude" / "skills" / "deep" / "bench", "ref-bench"), (ref / "loose", "ref-loose")):
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: the {name} skill\n---\nsecret-{name}\n")
+    (ref / "notes.md").write_text("background")
+    h = await running_app()
+    api = h.api
+    bench = str(ref / ".claude" / "skills" / "deep" / "bench" / "SKILL.md")
+    # checked when saved: absolute, and on this server an existing folder; a machine agent's path is on that machine
+    for bad in (["relative/dir"], [str(tmp_path / "missing")]):
+        s = (await api.post("/api/v1/agent-systems", json={"template": "blank"})).json()
+        r = await api.put(f"/api/v1/agent-systems/{s['id']}", json={"name": "X", "agents": [agent("lead", references=bad)]})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_REFERENCE", bad
+    s = await design(api, {"name": "Refs", "entry": "lead", "agents": [
+        agent("lead", references=[str(ref) + "/", str(ref)]), agent("far", machine="box", references=["/srv/on-box"]), agent("helper")],
+        "edges": [{"source": "lead", "target": "helper", "kind": "delegate"}]})
+    lead, far, helper = s["agents"]
+    assert lead["references"] == [str(ref)] and lead["skills"] == [] and far["references"] == ["/srv/on-box"] and helper["references"] == []
+    # the folder's skills are listed for that agent (SKILL_DIRS at any depth, and the folder's own sub-folders), unticked
+    r = (await api.get("/api/v1/agent-systems-reference-skills", params={"folder": [str(ref), str(tmp_path / "missing")]})).json()
+    got, gone = r["folders"]
+    assert sorted(x["name"] for x in got["skills"]) == ["ref-bench", "ref-loose"] and got["exists"] is True
+    assert all(x["reference"] == str(ref) and x["own"] is False for x in got["skills"])
+    assert gone == {"folder": str(tmp_path / "missing"), "exists": False, "skills": []}
+    assert (await api.get("/api/v1/agent-systems-reference-skills", params={"folder": "rel"})).status_code == 400
+    # …and not in the skills every agent is offered
+    assert not any(x["name"].startswith("ref-") for x in (await api.get("/api/v1/agent-systems-options")).json()["skills"])
+    # a saved agent's reference skill can be edited in the designer
+    f = await api.get("/api/v1/agent-system-skills/file", params={"path": bench})
+    assert f.status_code == 200 and "secret-ref-bench" in f.json()["text"]
+    # a run (without the agent on the unknown machine): unticked, a reference skill never reaches the agent; the brief
+    # names the folders as read-only background
+    s = await design(api, {**{k: s[k] for k in ("name", "entry", "edges")}, "agents": [lead, helper]})
+    task = "go\n" + route({"delegate": [{"to": "helper", "task": "help"}]})
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": task})).json()["id"])
+    assert run["status"] == "completed", run["error"]
+    p = prompts(h, run)
+    assert f"REFERENCE FOLDERS (on this server), read-only background for your work: {ref}." in p["lead"][0]
+    assert "do not create, modify or delete anything in them" in p["lead"][0]
+    assert "REFERENCE FOLDERS" not in p["helper"][0]
+    sent = (fake_env / "opencode_last_prompt").read_text()
+    for text in [*p["lead"], *p["helper"], sent]:
+        assert "ref-bench" not in text and "ref-loose" not in text and "secret-" not in text
+    from backend.app.models import Job
+
+    with h.ctx.db.read() as db:
+        ctxs = {st["agent"]: json.loads(db.get(Job, st["job_id"]).context_json) for st in run["steps"]}
+    assert ctxs["lead"]["_ref_folders"] == [str(ref)] and ctxs["lead"]["_skill_list"] == [] and "_ref_folders" not in ctxs["helper"]
+    # the job layer adds no skills of its own to an agent system's turn, reference folders or not
+    prompt, roots = h.ctx.jobs._with_skills("P", None, Path(run["folder"]), ctxs["lead"])
+    assert prompt == "P" and roots == []
+    # ticked, it is given, to that agent only
+    lead["skills"] = [bench]
+    s = await design(api, {**{k: s[k] for k in ("name", "entry", "edges")}, "agents": [lead, helper]})
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": task})).json()["id"])
+    assert run["status"] == "completed", run["error"]
+    p = prompts(h, run)
+    assert f"- ref-bench: the ref-bench skill — {bench}" in p["lead"][0]
+    assert "ref-loose" not in p["lead"][0] and "ref-bench" not in p["helper"][0]

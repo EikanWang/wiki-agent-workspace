@@ -74,6 +74,13 @@ def fake_env(tmp_path, monkeypatch):
     codex_home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setenv("ANTIGRAVITY_HOME", str(tmp_path / "antigravity-home"))
+    # the agent CLIs' global AGENTS.md / config folder, and its copies made for isolated turns (app.instructions)
+    from backend.app import instructions
+
+    (tmp_path / "opencode-config").mkdir()
+    monkeypatch.setattr(instructions, "opencode_config_dir", lambda: tmp_path / "opencode-config")
+    monkeypatch.setattr(instructions, "cache_dir", lambda: tmp_path / "isolation-cache")
+    monkeypatch.setattr(instructions, "_claude_md", lambda: tmp_path / "claude-home" / "CLAUDE.md")
     yield state
 
 

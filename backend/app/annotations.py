@@ -592,6 +592,7 @@ class ThreadService:
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
                    "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
+        context |= self._instructions_ctx(doc, context)
         if sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id,
                                          workdir=self._chat_workdir(doc, dev_extra))
@@ -733,6 +734,7 @@ class ThreadService:
                    "attachments": image_attachments(self.docs, doc.path) + thread_attachments(self.docs.snapshots_dir, t),
                    **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
+        context |= self._instructions_ctx(doc, context)
         # (not for PR Development, whose turns carry the editor's current file / selection, nor for chats that add
         # fresh data every turn: Control Center and Repo Insights)
         fresh_data = bool(trend) or (is_chat_path(doc.path) and not local and self._chat_scope(doc) != "wiki")
@@ -1002,6 +1004,40 @@ class ThreadService:
         if is_dev_path(doc.path) or is_radar_path(doc.path):
             return {}
         return {"_skill_folders": [str((self.docs.root / doc.path).parent)]}
+
+    def instruction_folders(self, doc: Document) -> tuple[bool, Path | None, list[str]]:
+        """For choosing the AGENTS.md files of this chat (or page's discussions): (whether they can be chosen — not when
+        the agent runs on a machine or in PR Development —, the working folder whose project files the CLI would load,
+        the folders whose AGENTS.md files are offered unticked: the skill, reference and open folders)."""
+        if is_dev_path(doc.path):
+            return False, None, []
+        native: Path | None = self.docs.root
+        if self._trend(doc) or self._radar(doc) or is_radar_path(doc.path):
+            native = None
+        local = self._local(doc)
+        if local:
+            if local.get("machine"):
+                return False, None, []
+            if local.get("drive"):
+                from .machine_chat import LOCAL
+
+                if local.get("mode") == "machine" and local["drive"] != LOCAL:
+                    return False, None, []
+                native = Path.home() if local["drive"] == LOCAL else None
+            else:
+                native = Path(local["cwd"])
+        assert self.jobs is not None
+        folders = [str(p) for p in self.jobs.skill_folders(self.docs.root, native, {**self._skill_ctx(doc), "_ref_folders": self._refs(doc.path)})]
+        return True, native, folders
+
+    def _instructions_ctx(self, doc: Document, context: dict[str, Any]) -> dict[str, Any]:
+        """The AGENTS.md files chosen for this chat (or page's discussions), given instead of those the CLI finds."""
+        from .instructions import chat_choice
+
+        chosen = chat_choice(self.ctx, doc.id)
+        if chosen is None or context.get("_remote") or not self.instruction_folders(doc)[0]:
+            return {}
+        return {"_instructions": [p for p in chosen if Path(p).is_file()], "_isolate": "instructions"}
 
     def _locked(self) -> list[str]:
         locks = self.ctx.locks

@@ -79,6 +79,20 @@ backend/app/
                    skills): discovered per turn by JobManager (open folders + `_skill_folders` of the request), added
                    to OpenCode's config (OPENCODE_CONFIG_CONTENT skills.paths) and listed in every prompt;
                    /agent-skills
+  instructions.py  AGENTS.md files and isolated turns. candidates(): the global file (OpenCode's AGENTS.md, else
+                   ~/.claude/CLAUDE.md) and a working folder's project files (native, ticked by default), then those of
+                   other folders (unticked). JobManager puts the files of `_instructions` first in the prompt
+                   (with_instructions: their text on a session's first turn and when their digest changes, kv
+                   agents_md_sent:<session>; their paths otherwise). `_isolate` ("instructions": AGENTS.md only;
+                   "full": skills too) becomes TurnContext.isolate: OpenCode CLI runs `run --standalone` with
+                   OPENCODE_DISABLE_PROJECT_CONFIG, OPENCODE_DISABLE_CLAUDE_CODE(_PROMPT) and OPENCODE_CONFIG_DIR at
+                   isolated_config_dir() (symlinks to the global config folder minus AGENTS.md / CLAUDE.md, and
+                   skills/ for full); Codex gets codex_args() (project_doc_max_bytes=0; full: skills.config disabling
+                   every SKILL.md it would find but .system). limits() names what cannot be turned off (Codex's own
+                   AGENTS.md, Antigravity, OpenCode server mode, SSH hosts), sent as a job notice. A chat's / wiki
+                   page's choice: kv agents_md:<document id> {files}, GET/PUT /agents-md (ThreadService.
+                   instruction_folders: not for PR Development nor agents on a machine), turns get it through
+                   ThreadService._instructions_ctx; GET /agents-md-candidates?folder=… for the designer
   locks.py         LockService (one per root): read-only locks on files/folders; /locks
   previews.py      preview-before-apply in an isolated workspace copy; SHA-checked, lock-checked apply
   diffs.py         DiffService: file/folder diffs vs refs (untracked included), line/range comments → threads,
@@ -168,10 +182,24 @@ backend/app/
                    keep the run folder and are told the folder there, reached through their helpers.
                    Designer helpers: PUT /agent-systems/<id>/name (rename only, from the side list's ✎); the skills
                    offered (/agent-systems-options: the app's own skills in <state>/agent-systems/skills/<name>/
-                   SKILL.md, flagged own, then those of the window's folders); POST /agent-system-skills makes one
+                   SKILL.md, flagged own; also open_folders (suggested as skill folders), ticked (the skills ticked in
+                   the saved systems, named wherever they come from) and isolation (instructions.limits per CLI));
+                   POST /agent-system-skills makes one
                    (name a-z0-9-, one-line description, file 0600; refused if the name is taken), GET/PUT
                    /agent-system-skills/file reads / saves an offered SKILL.md only over the sha256 it was read as
-                   (skills.write_skill_file, shared with review_skills)
+                   (skills.write_skill_file, shared with review_skills), or a skill of a saved agent's reference
+                   folder, of a saved agent's skill folder, or ticked for a saved agent. An agent's `skill_folders`
+                   (absolute folders on this server, checked like references) are listed with the same route and their
+                   skills ticked by the UI when added. Its `agents_md` (absolute paths of existing .md files,
+                   instructions.check_files; null: Orchestrator.agents_md defaults to the global file and, in a chat
+                   folder's run, that folder's project files) goes to each turn as `_instructions`, with
+                   `_isolate: "full"`. An agent's `references` (absolute folders, checked in validate: existing ones for an agent
+                   on this server, a machine agent's are on that machine) are named in its brief as read-only
+                   background (REFERENCE FOLDERS) and given to its turns as `_ref_folders`; their skills
+                   (reference_skills: SKILL_DIRS at any depth, the folder's own SKILL.md and those of its
+                   sub-folders) are listed by GET /agent-systems-reference-skills?folder=… for that agent's skills list
+                   only, unticked. Only `_skill_list` (the ticked skills) reaches an agent: JobManager._with_skills
+                   adds no skills of its own to a turn that has it, reference folders or not
 
   gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
                    GitHub's headers, shared with other processes of the same login (locked JSON file), priorities

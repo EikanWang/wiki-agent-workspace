@@ -7992,6 +7992,166 @@ test("Agent systems: rename from the list, resize and fold the inspector and the
   await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
 });
 
+test("Agent systems: an agent's reference folders list their skills for that agent only, unticked", async ({ page }) => {
+  await login(page);
+  page.on("dialog", (d) => void d.accept());
+  const tag = Date.now().toString(36);
+  const ref = fs.mkdtempSync("/tmp/waw-e2e-ref-");
+  for (const [dir, name] of [[path.join(ref, ".claude", "skills", "bench"), `refbench-${tag}`], [path.join(ref, "loose"), `refloose-${tag}`]]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: the ${name} skill\n---\nbody\n`);
+  }
+  await page.getByTestId("activity-agentsys").click();
+  await page.getByTestId("agentsys-template").selectOption("critic");
+  await page.getByTestId("agentsys-create").click();
+  await page.getByTestId("agentsys-name").fill(`Refs ${tag}`);
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  // a folder that is not there is refused; a relative path too
+  await page.getByTestId("agentsys-ref-input").fill(path.join(ref, "missing"));
+  await page.getByTestId("agentsys-ref-add").click();
+  await expect(page.getByTestId("agentsys-ref-error")).toContainText("not a folder on this server");
+  await page.getByTestId("agentsys-ref-input").fill("relative/dir");
+  await page.getByTestId("agentsys-ref-add").click();
+  await expect(page.getByTestId("agentsys-ref-error")).toContainText("absolute path");
+  await page.getByTestId("agentsys-ref-input").fill(ref);
+  await page.getByTestId("agentsys-ref-input").press("Enter");
+  await expect(page.locator(`[data-testid="agentsys-ref"][data-folder="${ref}"]`)).toContainText("2 skills");
+  const bench = page.locator(`[data-testid="agentsys-skill"][data-skill="refbench-${tag}"]`);
+  const loose = page.locator(`[data-testid="agentsys-skill"][data-skill="refloose-${tag}"]`);
+  // listed, unticked, marked with their folder; the count of skills given is unchanged
+  await expect(bench).not.toBeChecked();
+  await expect(loose).not.toBeChecked();
+  await expect(page.getByTestId("agentsys-skills")).toContainText("reference:");
+  await expect(page.getByTestId("agentsys-agent-form")).toContainText("Skills (0 given)");
+  await bench.check();
+  await expect(page.getByTestId("agentsys-agent-form")).toContainText("Skills (1 given)");
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  // the critic's list does not have them
+  await page.locator('[data-testid="agentsys-node"][data-agent="critic"]').click();
+  await expect(bench).toHaveCount(0);
+  await expect(page.getByTestId("agentsys-ref")).toHaveCount(0);
+  // saved: after a reload the writer still has the folder and the ticked skill
+  await page.reload();
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  await expect(bench).toBeChecked();
+  await expect(loose).not.toBeChecked();
+  // removing the folder removes its skills from the list and from the agent
+  await page.getByTestId("agentsys-ref-remove").click();
+  await expect(page.getByTestId("agentsys-ref")).toHaveCount(0);
+  await expect(bench).toHaveCount(0);
+  await expect(page.getByTestId("agentsys-agent-form")).toContainText("Skills (0 given)");
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await page.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
+  fs.rmSync(ref, { recursive: true, force: true });
+});
+
+test("Agent systems: an agent's skill folders give their skills ticked, and its AGENTS.md files are chosen", async ({ page }) => {
+  await login(page);
+  page.on("dialog", (d) => void d.accept());
+  const tag = Date.now().toString(36);
+  const sf = fs.mkdtempSync("/tmp/waw-e2e-sf-");
+  for (const name of [`sfa-${tag}`, `sfb-${tag}`]) {
+    fs.mkdirSync(path.join(sf, ".claude", "skills", name), { recursive: true });
+    fs.writeFileSync(path.join(sf, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: the ${name} skill\n---\nbody\n`);
+  }
+  fs.writeFileSync(path.join(sf, "AGENTS.md"), "Skill folder rules\n");
+  await page.getByTestId("activity-agentsys").click();
+  await page.getByTestId("agentsys-template").selectOption("critic");
+  await page.getByTestId("agentsys-create").click();
+  await page.getByTestId("agentsys-name").fill(`Skill folders ${tag}`);
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  const form = page.getByTestId("agentsys-agent-form");
+  await page.getByTestId("agentsys-skillfolder-input").fill(path.join(sf, "missing"));
+  await page.getByTestId("agentsys-skillfolder-add").click();
+  await expect(page.getByTestId("agentsys-skillfolder-error")).toContainText("not a folder on this server");
+  await page.getByTestId("agentsys-skillfolder-input").fill(sf);
+  await page.getByTestId("agentsys-skillfolder-input").press("Enter");
+  await expect(page.locator(`[data-testid="agentsys-skillfolder"][data-folder="${sf}"]`)).toContainText("2 skills");
+  // its skills are listed and ticked
+  const a = page.locator(`[data-testid="agentsys-skill"][data-skill="sfa-${tag}"]`);
+  const b = page.locator(`[data-testid="agentsys-skill"][data-skill="sfb-${tag}"]`);
+  await expect(a).toBeChecked();
+  await expect(b).toBeChecked();
+  await expect(page.getByTestId("agentsys-skills")).toContainText("skill folder:");
+  await expect(form).toContainText("Skills (2 given)");
+  await b.uncheck();
+  await expect(form).toContainText("Skills (1 given)");
+  // AGENTS.md: the global one ticked by default, the skill folder's unticked
+  const md = page.getByTestId("agentsys-agents-md");
+  const global = md.locator('[data-testid="agentsys-agents-md-file"]').first();
+  const mine = md.locator(`[data-testid="agentsys-agents-md-file"][data-path="${path.join(sf, "AGENTS.md")}"]`);
+  await expect(global).toBeChecked();
+  await expect(mine).not.toBeChecked();
+  await expect(form).toContainText("AGENTS.md (1 given, default)");
+  await mine.check();
+  await global.uncheck();
+  await expect(form).toContainText("AGENTS.md (1 given)");
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await page.reload();
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  await expect(a).toBeChecked();
+  await expect(b).not.toBeChecked();
+  await expect(mine).toBeChecked();
+  await expect(global).not.toBeChecked();
+  // the critic has neither
+  await page.locator('[data-testid="agentsys-node"][data-agent="critic"]').click();
+  await expect(a).toHaveCount(0);
+  await expect(page.getByTestId("agentsys-agents-md").locator('[data-testid="agentsys-agents-md-file"]').first()).toBeChecked();
+  // back to the default; removing the folder removes its skills
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  await page.getByTestId("agentsys-agents-md-reset").click();
+  await expect(form).toContainText("AGENTS.md (1 given, default)");
+  await page.getByTestId("agentsys-skillfolder-remove").click();
+  await expect(a).toHaveCount(0);
+  await expect(form).toContainText("Skills (0 given)");
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await page.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
+  fs.rmSync(sf, { recursive: true, force: true });
+});
+
+test("Chats: choose the AGENTS.md files of a chat in its header", async ({ page }) => {
+  await login(page);
+  const tag = Date.now().toString(36);
+  const root = page.getByTestId("tree-root").first();
+  await root.locator(".tree-root").hover();
+  await page.getByTestId("tree-chats-root").click();
+  await page.getByTestId("chat-first").fill(`AGENTS.md question ${tag}`);
+  await page.keyboard.press("Enter");
+  const chat = page.getByTestId("chat-view");
+  const answers = chat.locator('[data-testid="message-agent"][data-status="completed"]');
+  await expect(answers).toHaveCount(1, { timeout: 30000 });
+  const chip = chat.getByTestId("agents-md-chip");
+  await expect(chip).toHaveText("1 AGENTS.md");
+  await chip.click();
+  const file = page.getByTestId("agents-md-pop").locator('[data-testid="agents-md-file"]').first();
+  await expect(file).toBeChecked();
+  await expect(page.getByTestId("agents-md-pop")).toContainText("loaded by the CLI");
+  await file.click();  // (saved at once: the box follows once the server has it)
+  await expect(chip).toHaveText("0 AGENTS.md ✓");
+  await expect(file).not.toBeChecked();
+  await page.getByTestId("agents-md-input").fill("relative.md");
+  await page.getByTestId("agents-md-add").click();
+  await expect(page.getByTestId("agents-md-error")).toContainText("absolute path");
+  await page.getByTestId("agents-md-input").fill("/nonexistent/AGENTS.md");
+  await page.getByTestId("agents-md-add").click();
+  await expect(page.getByTestId("agents-md-error")).toContainText("does not exist");
+  await expect(chip).toHaveText("0 AGENTS.md ✓");
+  // the next turn goes without them
+  await page.getByTestId("chat-input").fill("And now?");
+  await page.getByTestId("chat-send").click();
+  await expect(answers).toHaveCount(2, { timeout: 30000 });
+  // kept for this chat; "default" goes back to what the CLI loads
+  await page.reload();
+  await expect(page.getByTestId("chat-view").getByTestId("agents-md-chip")).toHaveText("0 AGENTS.md ✓");
+  await page.getByTestId("chat-view").getByTestId("agents-md-chip").click();
+  await page.getByTestId("agents-md-reset").click();
+  await expect(page.getByTestId("chat-view").getByTestId("agents-md-chip")).toHaveText("1 AGENTS.md");
+});
+
 test("Agent systems: a folder chat answered by an agent system, its follow-up goes to the same team, open the run", async ({ page }) => {
   const errs: string[] = [];
   page.on("pageerror", (e) => errs.push(String(e)));

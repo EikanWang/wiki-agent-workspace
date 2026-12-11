@@ -406,6 +406,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import agent_systems
 
     api.include_router(agent_systems.router)
+    from . import instructions
+
+    api.include_router(instructions.router)
     from .workflows import routes as workflow_routes
 
     api.include_router(workflow_routes.router)

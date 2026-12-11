@@ -29,9 +29,11 @@ their working folder). An agent on an SSH machine runs here and acts on the mach
 (`on-<machine>`, `put-…`, `get-…`), like a machine chat in server mode. Approval gates are per step, so agents
 working in parallel can wait for the user's approval at the same time.
 
-An agent gets only the skills ticked for it: those of the window's folders, or the app's own skills made in the
-designer (`<state>/agent-systems/skills/<name>/SKILL.md`, offered to every agent). The designer edits a SKILL.md only
-over the version it read.
+An agent gets only the skills ticked for it: those of its skill folders (`skill_folders`, ticked when added), of its
+reference folders (`references`: read-only background named in its brief, their skills offered unticked), or the app's
+own skills made in the designer (`<state>/agent-systems/skills/<name>/SKILL.md`, offered to every agent). It gets only
+the AGENTS.md files chosen for it (`agents_md`; None: those its CLI would load by itself), and its CLI's own lookup of
+AGENTS.md files and skills is turned off (app.instructions). The designer edits a SKILL.md only over the version it read.
 
 Storage: kv `agent_systems` ({id: system}), `agent_system_runs` (index, newest first) and `agent_system_run:<id>`.
 A run in progress lives in this process; after a restart it is shown as interrupted.
@@ -67,6 +69,7 @@ ROUTE_RE = re.compile(r"```waw-route[ \t]*\n(.*?)```", re.S)
 TURN_TIMEOUT = 3 * 3600
 MAX_RUNS = 200
 MAX_DEPTH = 6  # levels of modules below a system
+MAX_REFERENCES = 20  # reference folders of one agent
 ANSWER_KIND = "agentsys-answer"  # the job of a discussion's answer given by a run
 DISCUSSION_TAIL = ("Instructions: this run answers the user's question in one of their discussions. If your answer is the "
                    "final one for the user (you got the user's task, or the work was handed off to you and you finish it), "
@@ -96,6 +99,12 @@ class AgentIn(BaseModel):
     variant: str | None = Field(None, max_length=40)
     machine: str = Field("local", max_length=100)
     skills: list[str] = Field(default_factory=list, max_length=100)  # paths of SKILL.md files
+    # folders it reads as background (on its machine); their skills are only offered to it, never given by themselves
+    references: list[str] = Field(default_factory=list, max_length=MAX_REFERENCES)
+    # folders on this server whose skills are its own (listed in its skills, ticked when the folder is added)
+    skill_folders: list[str] = Field(default_factory=list, max_length=MAX_REFERENCES)
+    # the AGENTS.md files it is given (absolute paths on this server); None: those the CLI would load by itself
+    agents_md: list[str] | None = Field(None, max_length=30)
     web_search: bool = False
     read_only: bool = False
     approval: bool = False  # wait for the user's approval before each of its turns
@@ -164,17 +173,82 @@ def validate(body: SystemIn, ctx: Any = None, sid: str | None = None) -> dict[st
                 raise bad_request(f"the module {a.id!r} runs this system itself: a system cannot contain itself", "INVALID_MODULE")
             if ctx is not None and a.system_id not in all_:
                 raise bad_request(f"the module {a.id!r} runs an agent system that does not exist", "INVALID_MODULE")
-            d |= {"skills": [], "provider": None, "model": None, "variant": None, "machine": "local", "web_search": False,
-                  "read_only": False, "approval": False, "instructions": ""}
+            d |= {"skills": [], "references": [], "skill_folders": [], "agents_md": None, "provider": None, "model": None, "variant": None, "machine": "local",
+                  "web_search": False, "read_only": False, "approval": False, "instructions": ""}
         else:
             d |= {"system_id": None, "max_turns": None}
             d["skills"] = list(dict.fromkeys(s for s in d["skills"] if s.endswith("SKILL.md")))
+            d["references"] = _references(a)
+            d["skill_folders"] = _references(a, "skill_folders")
+            if a.agents_md is not None:
+                from .instructions import check_files
+
+                try:
+                    d["agents_md"] = check_files(a.agents_md)
+                except ApiError as exc:
+                    raise bad_request(f"{a.name}: {exc.message}", "INVALID_AGENTS_MD")
         agents.append(d)
     out = {"name": body.name.strip(), "description": body.description.strip(), "agents": agents, "edges": edges,
            "entry": entry, "limits": body.limits.model_dump()}
     if ctx is not None and sid is not None:
         _check_tree({**all_, sid: out})
     return out
+
+
+def _references(a: AgentIn, field: str = "references") -> list[str]:
+    """The agent's reference folders (or skill folders), checked: absolute paths, and existing folders for an agent on
+    this server (an agent on a machine names reference folders on that machine, which this server cannot check; its
+    skill folders are on this server, where it runs)."""
+    out: list[str] = []
+    what, code = ("skill folder", "INVALID_SKILL_FOLDER") if field == "skill_folders" else ("reference folder", "INVALID_REFERENCE")
+    here = field == "skill_folders" or (a.machine or "local") == "local"
+    for raw in getattr(a, field):
+        r = raw.strip()
+        if len(r) > 1 and r.endswith("/"):
+            r = r.rstrip("/") or "/"
+        if not r:
+            continue
+        if len(r) > 4096 or "\n" in r or "\0" in r:
+            raise bad_request(f"{a.name}: a {what}'s path is not valid", code)
+        if not r.startswith("/"):
+            raise bad_request(f"{a.name}: the {what} {r!r} is not an absolute path", code)
+        if here and not Path(r).is_dir():
+            raise bad_request(f"{a.name}: the {what} {r} does not exist on this server", code)
+        if r not in out:
+            out.append(r)
+    return out
+
+
+def reference_skills(folder: str | Path) -> list[dict[str, Any]]:
+    """The skills of one reference folder: those of its skill folders (`.claude/skills` …, any depth) and those of the
+    folder itself (its own SKILL.md, or a SKILL.md in each sub-folder, as in a skills folder)."""
+    from . import skills as sk
+
+    base = Path(folder)
+    if not base.is_dir():
+        return []
+    found = sk.discover_in_roots([base / d for d in sk.SKILL_DIRS if (base / d).is_dir()])
+    names = {s["name"] for s in found}
+    paths = {s["path"] for s in found}
+    own = [base / "SKILL.md"] if (base / "SKILL.md").is_file() else []
+    try:
+        own += sorted(c / "SKILL.md" for c in base.iterdir() if c.is_dir() and c.name not in sk.SKIP and (c / "SKILL.md").is_file())
+    except OSError:
+        pass
+    for f in own:
+        if str(f) in paths or len(found) >= sk.MAX_SKILLS:
+            continue
+        try:
+            meta = sk._frontmatter(f.read_text("utf-8", "replace")[:4000])
+        except OSError:
+            continue
+        name = meta.get("name") or f.parent.name
+        if name in names:
+            continue
+        names.add(name)
+        found.append({"name": name, "description": meta.get("description", "")[:400], "path": str(f), "folder": str(base)})
+    return [{"name": s["name"], "description": s["description"], "path": s["path"], "folder": str(base), "own": False,
+             "reference": str(base)} for s in found]
 
 
 def _modules(s: dict[str, Any]) -> list[dict[str, Any]]:
@@ -516,6 +590,12 @@ class Orchestrator:
             rel.append("Names starting with ../ are outside your team (one ../ per level up): use them as written.")
         parts.append("\n".join(rel) if rel else "You work alone: you cannot delegate or hand off.")
         parts.append(self._folders())
+        refs = a.get("references") or []
+        if refs:
+            where = "on this server" if (a.get("machine") or "local") == "local" else f"on the machine {a['machine']}"
+            parts.append(f"REFERENCE FOLDERS ({where}), read-only background for your work: " + ", ".join(refs) + ". Read "
+                         "their files when they help (search them first); do not create, modify or delete anything in them. "
+                         "Name the files you rely on by path.")
         mine_skills = [self.skills[p] for p in a.get("skills") or [] if p in self.skills]
         if mine_skills:
             parts.append("SKILLS given to you for your role. Each entry is: name: description — path of its SKILL.md. When "
@@ -526,6 +606,16 @@ class Orchestrator:
             parts.append("You are READ ONLY: do not create, modify or delete files, and run only commands that change nothing.")
         parts.append(self._protocol(sc, aid))
         return "\n\n".join(parts)
+
+    def agents_md(self, a: dict[str, Any]) -> list[str]:
+        """The AGENTS.md files agent `a` is given: those chosen for it, else those its CLI would load by itself here
+        (the global one, and those of the chat's folder and its project when the run works there)."""
+        from . import instructions
+
+        if a.get("agents_md") is not None:
+            return [p for p in a["agents_md"] if Path(p).is_file()]
+        local = self._workdir()[0]
+        return [c["path"] for c in instructions.candidates(Path(local) if local else None, []) if c["native"]]
 
     def _workdir(self) -> tuple[str | None, dict[str, Any]]:
         """(the chat's folder on this server the agents work in, or None; the run's `workdir`) — a Local / machine
@@ -639,6 +729,10 @@ class Orchestrator:
         a = sc.nodes[aid]
         here = self._workdir()[0] or str(self.folder)
         context: dict[str, Any] = {"_cwd": here, "_skill_list": [p for p in a.get("skills") or [] if p in self.skills]}
+        if a.get("references"):
+            context["_ref_folders"] = list(a["references"])
+        # only what it was given: its ticked skills (in the brief) and AGENTS.md files, none the CLI finds by itself
+        context |= {"_instructions": self.agents_md(a), "_isolate": "full"}
         if a.get("web_search"):
             context["_web_search"] = True
         if a.get("read_only"):
@@ -1190,16 +1284,41 @@ def skills_dir(ctx: Any) -> Path:
 
 
 def offered_skills(ctx: Any) -> list[dict[str, Any]]:
-    """The skills the designer offers: the app's own (`own`), then those of the window's folders."""
+    """The skills the designer offers every agent: the app's own (`own`). The others come from each agent's skill
+    folders (ticked when added) and reference folders (unticked)."""
     from . import skills as sk
 
-    assert ctx.jobs is not None
     d = skills_dir(ctx)
     own = sk.discover_in_roots([d]) if d.is_dir() else []
-    found = sk.discover(ctx.jobs.skill_folders(ctx.workspace_root, None, {}))
-    paths = {s["path"] for s in own}
-    return [{"name": s["name"], "description": s["description"], "path": s["path"], "folder": s["folder"], "own": o}
-            for o, group in ((True, own), (False, [x for x in found if x["path"] not in paths])) for s in group]
+    return [{"name": s["name"], "description": s["description"], "path": s["path"], "folder": s["folder"], "own": True}
+            for s in own]
+
+
+def open_folders(ctx: Any) -> list[str]:
+    """The window's open folders and connected folders: suggested as skill folders."""
+    from .skills import connected_folders
+
+    out: list[str] = []
+    reg = getattr(ctx.jobs, "registry", None) if ctx.jobs is not None else None
+    roots = [rt.root for rt in reg.runtimes.values()] if reg is not None else [ctx.workspace_root]
+    for p in [*roots, *connected_folders(ctx.db)]:
+        if p is not None and str(p) not in out and Path(p).is_dir():
+            out.append(str(p))
+    return out
+
+
+def _skill_meta(path: str) -> dict[str, Any] | None:
+    from . import skills as sk
+
+    f = Path(path)
+    if f.name != "SKILL.md" or not f.is_file():
+        return None
+    try:
+        meta = sk._frontmatter(f.read_text("utf-8", "replace")[:4000])
+    except OSError:
+        return None
+    return {"name": meta.get("name") or f.parent.name, "description": meta.get("description", "")[:400], "path": path,
+            "folder": str(f.parent.parent), "own": False}
 
 
 def _offered_path(ctx: Any, path: str) -> tuple[Path, dict[str, Any]]:
@@ -1209,16 +1328,57 @@ def _offered_path(ctx: Any, path: str) -> tuple[Path, dict[str, Any]]:
     for s in offered_skills(ctx):
         if s["path"] == str(p):
             return p, s
+    folders, ticked = _saved_folders(ctx)
+    for folder in folders:
+        if p.is_relative_to(folder):
+            for s in reference_skills(folder):
+                if s["path"] == str(p):
+                    return p, s
+    if str(p) in ticked and (meta := _skill_meta(str(p))) is not None:
+        return p, meta
     raise ApiError(404, "SKILL_NOT_FOUND", f"{p} is not a skill the agent systems offer")
+
+
+def _saved_folders(ctx: Any) -> tuple[list[str], set[str]]:
+    """The skill folders and reference folders on this server of the agents of the saved systems, and the skills
+    ticked for them (those skills can be edited)."""
+    out: list[str] = []
+    ticked: set[str] = set()
+    for sys_ in systems(ctx).values():
+        for a in sys_.get("agents") or []:
+            local = (a.get("machine") or "local") == "local"
+            out += [r for r in [*(a.get("skill_folders") or []), *((a.get("references") or []) if local else [])] if r not in out]
+            ticked.update(a.get("skills") or [])
+    return out, ticked
+
+
+@router.get("/agent-systems-reference-skills")
+def list_reference_skills(folder: list[str] = Query([]), ctx: AppContext = Depends(require_auth)):
+    """The skills of skill folders or reference folders on this server, for one agent's skills list."""
+    if len(folder) > MAX_REFERENCES:
+        raise bad_request(f"at most {MAX_REFERENCES} reference folders", "INVALID_REFERENCE")
+    out = []
+    for f in folder:
+        if len(f) > 4096 or not f.startswith("/"):
+            raise bad_request("a reference folder is an absolute path", "INVALID_REFERENCE")
+        ok = Path(f).is_dir()
+        out.append({"folder": f, "exists": ok, "skills": reference_skills(f) if ok else []})
+    return {"folders": out}
 
 
 @router.get("/agent-systems-options")
 async def options(ctx: AppContext = Depends(require_auth)):
-    """What the designer offers: the agents (providers available here) and the skills (the app's own and those of the
-    window's folders)."""
+    """What the designer offers: the agents (providers available here), the app's own skills, the open folders (as
+    skill folders), the skills ticked in the saved systems (named in the lists wherever they come from) and what each
+    agent CLI cannot be isolated from."""
     assert ctx.providers is not None
     caps = await ctx.providers.summary()
-    return {"skills": offered_skills(ctx), "skills_dir": str(skills_dir(ctx)),
+    from . import instructions
+
+    _, ticked = _saved_folders(ctx)
+    return {"skills": offered_skills(ctx), "skills_dir": str(skills_dir(ctx)), "open_folders": open_folders(ctx),
+            "ticked": [m for p in sorted(ticked) if (m := _skill_meta(p)) is not None],
+            "isolation": {n: instructions.limits(n, c.get("mode")) for n, c in caps.items()},
             "providers": [n for n, c in caps.items() if c.get("available")], "default_provider": ctx.providers.default_provider()}
 
 

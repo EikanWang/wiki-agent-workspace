@@ -140,6 +140,10 @@ def main(argv):
         a = args[i]
         if a == "--agent":
             (STATE / "opencode_last_agent").write_text(args[i + 1])
+        if a == "--standalone":  # a private server: it gets this process's environment
+            (STATE / "opencode_last_standalone").write_text("1")
+            i += 1
+            continue
         if a in ("--format", "--agent"):
             i += 2
             continue
@@ -202,6 +206,9 @@ def main(argv):
         if stdin_prompt:
             prompt = prompt + "\n" + stdin_prompt if prompt else stdin_prompt
     (STATE / "opencode_last_prompt").write_text(prompt)
+    with (STATE / "opencode_turns.jsonl").open("a") as fh:  # every turn: its prompt and what isolates it
+        fh.write(json.dumps({"prompt": prompt, "standalone": "--standalone" in args,
+                             "env": {k: v for k, v in os.environ.items() if k.startswith("OPENCODE_")}}) + "\n")
     user_msg = prompt.split("User message:", 1)[1].split("\n\nInstructions:", 1)[0].strip() if "User message:" in prompt else prompt
     if "User's side question:" in prompt:  # a side question about a part of a chat's answer
         user_msg = prompt.split("User's side question:", 1)[1].split("\n\nInstructions:", 1)[0].strip()

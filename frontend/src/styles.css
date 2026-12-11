@@ -2647,3 +2647,11 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
   .agentsys-design > .splitter:not(.folded), .agentsys-runs-body > .splitter:not(.folded) { display: none; }
   .agentsys-run { padding-left: 0; }
 }
+.wf-graph .wf-node text.wf-exit-chip { fill: var(--primary); font-size: 11px; }
+.wf-graph .wf-node text.wf-exit-chip.bad { fill: var(--red); font-weight: 600; }
+.wf-view .agentsys-form h4 { flex-wrap: wrap; word-break: break-all; }
+.agents-md-list { display: flex; flex-direction: column; gap: 3px; }
+.agents-md-row { display: flex; align-items: baseline; gap: 6px; font-weight: normal; }
+.agents-md-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip-on { border-color: var(--primary); color: var(--primary); }
+.agentsys-isolation { margin: 0; }

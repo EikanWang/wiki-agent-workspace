@@ -1,5 +1,6 @@
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import SkillsChip from "./SkillsChip";
+import AgentsMdChip from "./AgentsMd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSession, AnswerFormat, ApiError, OpenDocument, Thread, del, getWorkspace } from "../api";
 import DiscussionPanel, { LiveJob, MessageView } from "./DiscussionPanel";
@@ -202,6 +203,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
         </div>
         <span className="spacer" />
         {!control && <SkillsChip workspace={workspaceId ?? getWorkspace()} docId={doc.document_id} />}
+        {!control && <AgentsMdChip workspace={workspaceId ?? getWorkspace()} docId={doc.document_id} />}
         {!control && !offWiki && <button className="btn small" onClick={onReviewChanges} title="Review the folder's uncommitted changes (what a distill / update wrote)" data-testid="chat-review-changes">Review changes</button>}
         {!control && <button className="btn small" onClick={() => setRefs("chat")} title="Extra folders on the server the agent reads for this chat" data-testid="chat-refs">Reference folders</button>}
         {onUpdate && <>
