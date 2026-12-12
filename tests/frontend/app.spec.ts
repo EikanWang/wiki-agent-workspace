@@ -3708,6 +3708,140 @@ test("folder chat: talk with a project directly on the Chats page, then distill 
   }
 });
 
+test("folder chat: distill into an HTML page (the chat's form) in a folder picked by browsing, shown rendered in a sandbox", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const out = path.join(workspaceDir(), "docs", "html-distill-graph-pages.html");
+  const linked = path.join(workspaceDir(), "docs", "html-distill-links.html");
+  fs.writeFileSync(linked, '<!doctype html><html><head><title>Links</title></head><body><p><a id="guide" href="guide.md">The guide</a></p></body></html>\n');
+  try {
+    await page.getByTestId("view-chats").click();
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    await page.getByTestId("chat-new-page").getByTestId("answer-format-html").click();
+    await page.getByTestId("chat-first").fill("HTML distill: graph pages");
+    await page.keyboard.press("Enter");
+    const chat = page.getByTestId("chat-view");
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 20000 });
+    // the page's form starts as the chat's (HTML): the suggested page is an .html file; MD switches it back and forth
+    await page.getByTestId("chat-action-distill").check();
+    await expect(page.getByTestId("chat-distill-format")).toHaveAttribute("data-format", "html");
+    await expect(page.getByTestId("chat-target")).toHaveValue("html-distill-graph-pages.html");
+    await page.getByTestId("chat-distill-md").click();
+    await expect(page.getByTestId("chat-target")).toHaveValue("html-distill-graph-pages.md");
+    await page.getByTestId("chat-distill-html").click();
+    // browse to the folder of the page
+    await page.getByTestId("chat-target-browse").click();
+    const picker = page.getByTestId("wiki-folder-picker");
+    await picker.locator('[data-testid="wiki-folder-picker-entry"][data-name="docs"]').click();
+    await expect(picker.getByTestId("wiki-folder-picker-selected")).toContainText("/docs");
+    await picker.getByTestId("wiki-folder-picker-choose").click();
+    await expect(page.getByTestId("chat-target")).toHaveValue("docs/html-distill-graph-pages.html");
+    await page.getByTestId("chat-action-run").click();
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
+    await expect.poll(() => fs.existsSync(out)).toBe(true);
+    expect(fs.readFileSync(out, "utf-8")).toContain("<li>HTML distill: graph pages</li>");
+    // in the wiki the page is rendered in the sandbox of HTML answers; Source shows its HTML
+    if (!(await page.getByTestId("tree-root").first().isVisible())) await page.getByTestId("activity-files").click();
+    const dir = page.locator(".tree-row.dir", { hasText: "docs" }).first();
+    if ((await page.getByTestId("tree-file-docs/html-distill-graph-pages.html").count()) === 0) await dir.locator(".chev").click();
+    await page.getByTestId("tree-file-docs/html-distill-graph-pages.html").click();
+    const frame = page.getByTestId("html-file-frame");
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms");
+    await expect(page.frameLocator('[data-testid="html-file-frame"]').locator("li")).toHaveText("HTML distill: graph pages");
+    await expect(page.getByTestId("markdown-body")).toBeHidden();
+    await page.getByTestId("html-view-source").click();
+    await expect(frame).toHaveCount(0);
+    await expect(page.getByTestId("markdown-body")).toContainText("<li>HTML distill: graph pages</li>");
+    await page.getByTestId("html-view-rendered").click();
+    await expect(frame).toBeVisible();
+    // a relative link of a page opens that file of the folder
+    await page.getByTestId("tree-file-docs/html-distill-links.html").click();
+    await page.frameLocator('[data-testid="html-file-frame"]').locator("#guide").click();
+    await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+    await expect(frame).toHaveCount(0);
+    // archive the chat
+    await page.getByTestId("view-chats").click();
+    await page.getByTestId("chat-archive").click();
+    await page.getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    expect(errs).toEqual([]);
+  } finally {
+    fs.rmSync(out, { force: true });
+    fs.rmSync(linked, { force: true });
+  }
+});
+
+test("folder chat: distill into a page of another wiki folder open in the window; its changes are reviewed there", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const ws = workspaceDir();
+  const other = path.join(path.dirname(ws), "distill-wiki");
+  const cp = require("child_process") as typeof import("child_process");
+  fs.rmSync(other, { recursive: true, force: true });
+  fs.mkdirSync(path.join(other, "notes"), { recursive: true });
+  fs.writeFileSync(path.join(other, "notes", "index.md"), "# Notes\n");
+  cp.execSync("git init -q && git config user.email t@e && git config user.name T && git add -A && git commit -qm init", { cwd: other });
+  await page.getByTestId("tree-add-folder").click();
+  await page.getByTestId("add-folder-path").fill(other);
+  await page.getByTestId("add-folder-path").press("Enter");
+  await expect(page.getByTestId("add-folder-selected")).toContainText(other);
+  await page.getByTestId("add-folder-name").fill("Team notes");
+  await page.getByTestId("add-folder-submit").click();
+  await expect(page.getByTestId("tree-root")).toHaveCount(2);
+  const firstId = await page.getByTestId("tree-root").nth(0).getAttribute("data-ws");
+  const otherId = await page.getByTestId("tree-root").nth(1).getAttribute("data-ws");
+  try {
+    // a chat about the first wiki
+    await page.getByTestId("view-chats").click();
+    await page.getByTestId("chat-project").selectOption(firstId!);
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    await page.getByTestId("chat-first").fill("Across wikis: what is captured?");
+    await page.keyboard.press("Enter");
+    const chat = page.getByTestId("chat-view");
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 20000 });
+    // browse: the other wiki, its folder notes/
+    await page.getByTestId("chat-action-distill").check();
+    await page.getByTestId("chat-target").fill("across-wikis.md");
+    await page.getByTestId("chat-target-browse").click();
+    const picker = page.getByTestId("wiki-folder-picker");
+    await picker.getByTestId("wiki-folder-picker-wiki").selectOption(otherId!);
+    await picker.locator('[data-testid="wiki-folder-picker-entry"][data-name="notes"]').click();
+    await expect(picker.getByTestId("wiki-folder-picker-selected")).toContainText("Team notes/notes");
+    await picker.getByTestId("wiki-folder-picker-choose").click();
+    await expect(page.getByTestId("chat-target")).toHaveValue("notes/across-wikis.md");
+    await expect(page.getByTestId("chat-target-browse")).toContainText("Team notes");
+    await page.getByTestId("chat-action-run").click();
+    await expect(chat.locator('[data-testid="message-user"]').last()).toContainText('Distill this conversation into the wiki page `notes/across-wikis.md` of the folder "Team notes".');
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
+    await expect.poll(() => fs.existsSync(path.join(other, "notes", "across-wikis.md"))).toBe(true);
+    expect(fs.existsSync(path.join(ws, "notes", "across-wikis.md"))).toBe(false);
+    // the changes are reviewed in that folder's Diff view
+    await expect(page.getByTestId("chat-acted")).toContainText("The agent changed Team notes");
+    await page.getByTestId("chat-acted-review").click();
+    await expect(page.getByTestId("workspace-switch")).toHaveValue(otherId!);
+    await expect(page.locator('[data-testid="diff-file"][data-path="notes/across-wikis.md"]')).toBeVisible({ timeout: 10000 });
+    // the chat goes on in its own wiki
+    await page.getByTestId("view-chats").click();
+    await page.getByTestId("chat-project").selectOption(firstId!);
+    await page.getByTestId("chat-history").selectOption({ label: await page.getByTestId("chat-history").locator("option").filter({ hasText: "Across wikis" }).first().innerText() });
+    await page.getByTestId("chat-input").fill("And then?");
+    await page.getByTestId("chat-send").click();
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(3, { timeout: 20000 });
+    await page.getByTestId("chat-archive").click();
+    await page.getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    expect(errs).toEqual([]);
+  } finally {
+    await page.evaluate(async (id) => { // close the folder again (the other tests have one wiki)
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      await fetch(`/api/v1/workspaces/${id}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf } });
+    }, otherId).catch(() => undefined);
+    fs.rmSync(other, { recursive: true, force: true });
+  }
+});
+
 test("Chats: opt-in Control Center persists its scope and keeps Wiki actions separate", async ({ page }) => {
   await login(page);
   await page.getByTestId("view-chats").click();

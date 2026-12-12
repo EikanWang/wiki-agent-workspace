@@ -656,6 +656,8 @@ mark.waw-hl.review.needs_review { border-bottom: 2px dashed var(--warn); }
 .reader-body.fill > .pdf-view, .reader-body.fill > .office-view { flex: 1; min-width: 0; min-height: 0; height: 100%; gap: 0; }
 .reader-body.fill .office-note { padding: 4px 12px; border-bottom: 1px solid var(--border); }
 .reader-body.fill .pdfjs-pages { padding: 16px 20px 40px; }
+.reader-body.fill > .html-file-view { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; }
+.html-file-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); }
 /* top bar stays on one line on normal screens: long session names are shortened (full name on hover) */
 .topbar .btn.session-btn { max-width: 300px; overflow: hidden; }
 .topbar .btn.session-btn .chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; min-width: 0; }

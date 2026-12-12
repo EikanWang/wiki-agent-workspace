@@ -129,12 +129,16 @@ only) and locks apply as for documents. When the conversation is worth
 keeping, under **Turn into wiki content**:
 - **Distill into a new page** — give the page path (`folder/page.md`, suggested from the title) and an optional
   focus; the agent writes a standalone article from the conversation, linking the pages it came from, and touches
-  no other file;
+  no other file. **MD | HTML** chooses the page's form (it starts as the chat's answer form): a Markdown page
+  (`.md`) or one self-contained HTML page (`.html`, no network, in the look of [HTML answers](#html-answers-the-md--html-switches)).
+  **📁** browses for the page's folder: in this project or in any other wiki folder open in the window. In another
+  folder the agent (same agent and model, in a session of that folder) writes there, cites the chat's pages by
+  their path, and that folder's locks apply; the chat itself goes on in its own session;
 - **Update the pages it came from** — when the content mostly came from existing pages, the agent folds the
   conclusions and corrections back into those pages in place (optional note: which pages, what to leave alone).
 
 Both are ordinary changes in the project: **Review changes** opens the Diff view to keep, edit or revert them
-before committing. **✎** renames a chat; **☆** stars it — starred chats are listed apart, first, under **★ Starred**
+before committing (after a distill into another folder, *review the changes* opens that folder's Diff view). **✎** renames a chat; **☆** stars it — starred chats are listed apart, first, under **★ Starred**
 in the **Chat** menu. **Archive** (confirmed) removes a chat from the list; its conversation is kept. Chats are
 stored by the app, never as files in the project; opening one from *Recent* goes to the Chats page, which also
 comes back after a reload. Change summaries of a GitHub repository (⎇ in a PR tab) open here too.
@@ -1568,6 +1572,11 @@ paragraph would.
 - Where the app itself reads the answer (agent PR reviews, *Summarize into a document*, diff comments), answers
   stay Markdown whatever the switch says. Later questions in the same conversation get the content of earlier
   pages as text, so you can go on with "make step 3 smaller" in either form.
+
+**HTML files of the wiki.** An `.html` file of a wiki folder (a distilled page, for one) opens **Rendered**: the
+page in the same closed-off frame as an HTML answer, with the app's stylesheet and helpers, scrolling in the
+reader. Its relative links open those files of the folder; web links are shown above it for you to open.
+**Source** shows its HTML, where you select passages to ask about (as in any text file) and **✎ Edit** it.
 
 **The instructions are a skill.** What the agent is told about pages is the skill
 `backend/app/agent_skills/html-answers/SKILL.md` in the app's folder, with the page's stylesheet and helper

@@ -38,7 +38,8 @@ backend/app/
 
   documents.py     DocumentService (one per root): safe paths, file tree + kinds + Git status, open (all formats),
                    version snapshots, direct editing (conditional save), reading state, review marks, diff,
-                   relink, recent, hide/delete history; routes under /files, /documents, /recent, /raw, /office
+                   relink, recent, hide/delete history; routes under /files, /documents, /recent, /raw,
+                   /html-view (an HTML file in the sandbox of HTML answers), /office
   textmodel.py     markdown-it-py rendering, text/source → code block, .docx → HTML (mammoth), .pptx → HTML
                    (python-pptx: slide sections, nested bullets, tables, inline images, notes), .vsdx → HTML
                    (pages and shape text in reading order), the deterministic text model (mirrors
@@ -117,8 +118,11 @@ backend/app/
                    snapshots/chats/<folder id>/, never in the wiki) reusing threads, sessions and streaming;
                    /chats list/create/archive/star/rename (documents.hidden; kv chat_about / chat_starred);
                    build_chat_prompt (the conversation so far, locks, reference folders) and the distill (target page
-                   checked against locks / the folder) and update actions (MessageIn.chat_action); edits are reviewed
-                   in the Diff view. A chat with scope control_center (kv chat_scope / chat_control) gets read-only
+                   .md or .html checked against locks / the folder) and update actions (MessageIn.chat_action); edits
+                   are reviewed in the Diff view. A distill into another open wiki folder (MessageIn.target_workspace)
+                   runs in a new session of that folder (same provider / model, the whole conversation in the prompt;
+                   its locks; the thread keeps the chat's session). The retry of a failed action is that action
+                   again (the job's context `_chat_action`), not its message as a question. A chat with scope control_center (kv chat_scope / chat_control) gets read-only
                    app evidence each turn (control_center.py; GET /chats/context)
   control_center.py  that evidence: the live Reviews queue (owner's GitHub sign-in only), recent Repo Insights
                    summaries / reports, the folder's recent agent jobs; framed as untrusted data in the prompt; the
@@ -545,9 +549,11 @@ frontend/src/
                    MarkdownView, MermaidBlocks, FindBar, Editor (in-browser editing), PreviewDialog, Refs
     discussions    DiscussionPanel (Individual/Flat + useJobStream), MentionTextarea, Pictures, SelectionAsk,
                    HtmlAnswer (AgentAnswer: an answer as Markdown + its pages in sandboxed frames;
-                   AnswerFormatSwitch: a composer's conversation form); MessageView's per-answer MD | HTML toggle
+                   HtmlFileView: an .html file of the wiki in the same frame; AnswerFormatSwitch: a composer's
+                   conversation form); MessageView's per-answer MD | HTML toggle
                    (useAnswerForms: a rewrite streamed while it runs), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
-                   AgentDefaultsDialog, ChatsPage, ChatView
+                   AgentDefaultsDialog, ChatsPage, ChatView, WikiFolderPicker (the
+                   folder of a distilled page, in any open wiki folder)
     diff / git     DiffReview (unified/split, ranges, inline threads, review tray), DiffView, CommitPanel
     PR Review      ReviewsPanel, PrView, PrConversation (the Overview as GitHub's Conversation tab: timeline,
                    merge box, comment box, side column; Octicons), PrDiff, DefinitionPeek, AgentFindings, DeferMenu,
@@ -711,6 +717,10 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   this boundary (it carries the loading rules as a `<meta>` CSP). A page of an answer's rewrite in the other form
   (`?format=html`, renderings.py) is served by the same route under the same rules. Pinned by
   `tests/backend/test_html_answers.py`, `tests/backend/test_renderings.py` and `tests/frontend/html_answers.spec.ts`.
+  An `.html` / `.htm` file of a wiki folder (e.g. a chat distilled into an HTML page) is shown the same way in the
+  reader's Rendered view (`HtmlFileView`): `GET /html-view?path=` (documents.py) serves the file through
+  `compose()` with the same CSP and the same frame-only rule; `open` with a relative link opens that file of the
+  folder, `prompt` only copies the text. The Source view is the file as text (selection, discussions, editing).
 
 ## Development workflow
 

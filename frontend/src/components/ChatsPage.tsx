@@ -202,8 +202,8 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
               const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images }, { idempotencyKey: newIdempotencyKey() });
               await after(r.job_id);
             }}
-            onAction={async (tid, action, tgt, note) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: note, chat_action: action, target_path: tgt ?? undefined }, { idempotencyKey: newIdempotencyKey() });
+            onAction={async (tid, action, tgt, note, tws) => {
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: note, chat_action: action, target_path: tgt ?? undefined, target_workspace: tws ?? undefined }, { idempotencyKey: newIdempotencyKey() });
               await after(r.job_id);
             }}
             onRetry={async (tid, mid, sid) => {
@@ -212,7 +212,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
             }}
             onCancel={async (j) => { await post(`/jobs/${j}/cancel`); }}
             onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }); }}
-            onReviewChanges={() => onReviewChanges(ws)}
+            onReviewChanges={(w) => onReviewChanges(w ?? ws)}
             onArchived={() => {
               onNotify("Chat archived.");
               onTarget({ ws, path: null });
@@ -240,6 +240,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
             }}
             onWatchSideJob={(j) => setSideJobId(j)}
             workspaceId={ws}
+            wikis={projects}
           />
         )}
       </main>

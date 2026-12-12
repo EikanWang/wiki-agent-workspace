@@ -15,6 +15,7 @@ import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
 import { RefContext, useRefOpen } from "./Refs";
 import { splitLocal } from "../localPath";
+import WikiFolderPicker from "./WikiFolderPicker";
 
 export const CHAT_PREFIX = ".waw-chat/";
 export const isChatPath = (p: string | null | undefined) => !!p && p.startsWith(CHAT_PREFIX);
@@ -30,7 +31,7 @@ type Action = "distill" | "update";
  * includes the side questions.
  */
 export default function ChatView({ doc, folderName, threads, sessions, liveJob, sideLive = null, onStart, onSend, onAction, onRetry, onCancel, onPermission, onReviewChanges, onArchived, onWatchJob, starred, onUpdate,
-  onSideAsk, onSideReply, onWatchSideJob, workspaceId, trend, local, machine, radar }: {
+  onSideAsk, onSideReply, onWatchSideJob, workspaceId, wikis = [], trend, local, machine, radar }: {
   doc: OpenDocument;
   folderName: string;
   threads: Thread[];
@@ -41,11 +42,13 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   /** `answerFormat`: the form chosen for the new chat's answers */
   onStart: (question: string, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
   onSend: (threadId: string, text: string, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
-  onAction: (threadId: string, action: Action, target: string | null, note: string) => Promise<void>;
+  /** `targetWorkspace`: a distill into another open wiki folder (null: the chat's own) */
+  onAction: (threadId: string, action: Action, target: string | null, note: string, targetWorkspace?: string | null) => Promise<void>;
   onRetry: (threadId: string, messageId: string, sessionChoice: string | null) => Promise<void>;
   onCancel: (jobId: string) => Promise<void>;
   onPermission: (jobId: string, requestId: string, decision: string) => Promise<void>;
-  onReviewChanges: () => void;
+  /** `workspace`: the folder a distill wrote into, when it is not the chat's own */
+  onReviewChanges: (workspace?: string) => void;
   onArchived: () => void;
   /** a folder chat: rename it (its title) or star it (listed apart, first) */
   starred?: boolean;
@@ -58,6 +61,8 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   onWatchSideJob?: (jobId: string) => void;
   /** the chat's project (folder) when it is not the window's active one */
   workspaceId?: string;
+  /** the wiki folders open in the window: where a distill can put its page */
+  wikis?: { id: string; name: string }[];
   /** a Trend chat about this repository (the agent reads its insights data; nothing to distill into the wiki) */
   trend?: string;
   /** a chat about a folder / file of Local files (its absolute path): the agent works there, nothing to distill */
@@ -105,7 +110,11 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   const [action, setAction] = useState<Action | null>(null);
   const [target, setTarget] = useState("");
   const [note, setNote] = useState("");
-  const [acted, setActed] = useState(false);
+  const [acted, setActed] = useState<{ ws: string | null } | null>(null);
+  // a distill: the wiki folder the page goes into (null: the chat's own), and the page's form (its extension)
+  const chatWs = workspaceId ?? getWorkspace() ?? "";
+  const [destWs, setDestWs] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const sessionsById = Object.fromEntries(sessions.map((s) => [s.id, s]));
   const live = liveJob && thread && liveJob.threadId === thread.id ? liveJob : null;
@@ -158,13 +167,21 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       pics.clear();
     });
   };
+  const distillFormat: AnswerFormat = /\.html$/i.test(target.trim()) ? "html" : "markdown";
+  const setDistillFormat = (f: AnswerFormat) => setTarget((t) => (t.trim().replace(/\.(md|html?)$/i, "") || "notes") + (f === "html" ? ".html" : ".md"));
+  const otherWs = action === "distill" && destWs && destWs !== chatWs ? destWs : null;
+  const startAction = (a: Action) => {
+    setAction(a);
+    if (a !== "distill" || action === "distill") return;
+    setDistillFormat(answerFormat); // the page's form starts as the chat's
+  };
   const doAction = () => {
     if (!thread || !action) return;
     void run(async () => {
-      await onAction(thread.id, action, action === "distill" ? target.trim() : null, note.trim() || "-");
+      await onAction(thread.id, action, action === "distill" ? target.trim() : null, note.trim() || "-", otherWs);
       setAction(null);
       setNote("");
-      setActed(true);
+      setActed({ ws: otherWs });
     });
   };
   const archive = () => {
@@ -204,7 +221,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
         <span className="spacer" />
         {!control && <SkillsChip workspace={workspaceId ?? getWorkspace()} docId={doc.document_id} />}
         {!control && <AgentsMdChip workspace={workspaceId ?? getWorkspace()} docId={doc.document_id} />}
-        {!control && !offWiki && <button className="btn small" onClick={onReviewChanges} title="Review the folder's uncommitted changes (what a distill / update wrote)" data-testid="chat-review-changes">Review changes</button>}
+        {!control && !offWiki && <button className="btn small" onClick={() => onReviewChanges()} title="Review the folder's uncommitted changes (what a distill / update wrote)" data-testid="chat-review-changes">Review changes</button>}
         {!control && <button className="btn small" onClick={() => setRefs("chat")} title="Extra folders on the server the agent reads for this chat" data-testid="chat-refs">Reference folders</button>}
         {onUpdate && <>
           <button className={`icon-btn session-star ${starred ? "on" : ""}`} aria-pressed={!!starred} disabled={busy} data-testid="chat-star"
@@ -249,25 +266,44 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       {err && <div className="banner warn small" role="alert" data-testid="chat-error">{err}</div>}
       {acted && !running && (
         <div className="banner small" data-testid="chat-acted">
-          The agent changed the wiki: <button className="link-btn" onClick={onReviewChanges}>review the changes</button> (keep, edit or revert them; commit when happy).
+          The agent changed {acted.ws ? <b>{wikis.find((w) => w.id === acted.ws)?.name ?? "the other wiki"}</b> : "the wiki"}: <button className="link-btn" onClick={() => onReviewChanges(acted.ws ?? undefined)} data-testid="chat-acted-review">review the changes</button> (keep, edit or revert them; commit when happy).
         </div>
       )}
       {thread && !control && !offWiki && (
         <div className="chat-actions" data-testid="chat-actions">
           <span className="small strong">Turn into wiki content:</span>
-          <label className="small"><input type="radio" name="chat-action" checked={action === "distill"} onChange={() => setAction("distill")} data-testid="chat-action-distill" /> Distill into a new page</label>
-          <label className="small"><input type="radio" name="chat-action" checked={action === "update"} onChange={() => setAction("update")} data-testid="chat-action-update" /> Update the pages it came from</label>
+          <label className="small"><input type="radio" name="chat-action" checked={action === "distill"} onChange={() => startAction("distill")} data-testid="chat-action-distill" /> Distill into a new page</label>
+          <label className="small"><input type="radio" name="chat-action" checked={action === "update"} onChange={() => startAction("update")} data-testid="chat-action-update" /> Update the pages it came from</label>
           {action && (
             <div className="chat-action-box">
-              {action === "distill" && (
-                <label className="small">Page <input className="mono" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="folder/page.md" data-testid="chat-target" /></label>
-              )}
+              {action === "distill" && <>
+                <span className="mode-switch" role="group" aria-label="Form of the page" data-testid="chat-distill-format" data-format={distillFormat}>
+                  <button type="button" className={distillFormat === "markdown" ? "active" : ""} aria-pressed={distillFormat === "markdown"} onClick={() => setDistillFormat("markdown")}
+                    title="A Markdown page (.md)" data-testid="chat-distill-md">MD</button>
+                  <button type="button" className={distillFormat === "html" ? "active" : ""} aria-pressed={distillFormat === "html"} onClick={() => setDistillFormat("html")}
+                    title="One self-contained HTML page (.html), shown in the wiki in a sandbox (no network, no access to the app)" data-testid="chat-distill-html">HTML</button>
+                </span>
+                <button type="button" className="btn small" onClick={() => setPicking(true)} title="Choose the folder of the page: in this wiki or another one open in this window" data-testid="chat-target-browse">
+                  📁 {(otherWs && wikis.find((w) => w.id === otherWs)?.name) || folderName}
+                </button>
+                <label className="small">Page <input className="mono" value={target} onChange={(e) => setTarget(e.target.value)} placeholder={distillFormat === "html" ? "folder/page.html" : "folder/page.md"} data-testid="chat-target" /></label>
+              </>}
               <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={action === "distill" ? "Optional: what to focus on, audience, structure…" : "Optional: which pages, what to leave alone…"} data-testid="chat-action-note" />
-              <button className="btn small primary" disabled={busy || running || (action === "distill" && !/\.md$/i.test(target.trim()))} onClick={doAction} data-testid="chat-action-run">
+              <button className="btn small primary" disabled={busy || running || (action === "distill" && !/\.(md|html)$/i.test(target.trim()))} onClick={doAction} data-testid="chat-action-run">
                 {action === "distill" ? "Distill" : "Update pages"}
               </button>
               <button className="btn small" onClick={() => setAction(null)}>Cancel</button>
             </div>
+          )}
+          {picking && (
+            <WikiFolderPicker wikis={wikis.length ? wikis : [{ id: chatWs, name: folderName }]}
+              start={{ ws: destWs ?? chatWs, folder: target.trim().includes("/") ? target.trim().slice(0, target.trim().lastIndexOf("/")) : "" }}
+              onClose={() => setPicking(false)}
+              onChoose={(ws, folder) => {
+                setPicking(false);
+                setDestWs(ws === chatWs ? null : ws);
+                setTarget((t) => { const base = t.trim().split("/").pop() || "notes.md"; return folder ? `${folder}/${base}` : base; });
+              }} />
           )}
         </div>
       )}

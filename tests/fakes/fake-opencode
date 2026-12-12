@@ -388,7 +388,11 @@ def main(argv):
         asked = _re.findall(r"^\[user\] (.*)$", prompt, _re.M)
         p = Path(directory) / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text("# Distilled\n\n" + "".join(f"- {q}\n" for q in asked))
+        if rel.endswith(".html"):  # an HTML page: one self-contained file
+            p.write_text("<!doctype html><html><head><title>Distilled</title></head><body><h1>Distilled</h1><ul>"
+                         + "".join(f"<li>{q}</li>" for q in asked) + "</ul></body></html>\n")
+        else:
+            p.write_text("# Distilled\n\n" + "".join(f"- {q}\n" for q in asked))
         text = f"Wrote {rel} from {len(asked)} question(s)."
     part = {"id": "prt_1", "type": "text", "text": text}
     if (STATE / "assistant_message.json").exists():
