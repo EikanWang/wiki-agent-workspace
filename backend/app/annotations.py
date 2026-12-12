@@ -632,7 +632,7 @@ class ThreadService:
         context |= self._instructions_ctx(doc, context)
         if sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id,
-                                         workdir=self._chat_workdir(doc, dev_extra))
+                                         workdir=self._chat_workdir(doc, dev_extra), side=target is not None and target["kind"] == "side")
         else:
             job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                             on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -802,7 +802,7 @@ class ThreadService:
         context["answer_format"] = fmt
         if sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=shown, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id, resume=resume,
-                                         workdir=self._chat_workdir(doc, dev_extra))
+                                         workdir=self._chat_workdir(doc, dev_extra), side=side is not None)
         else:
             job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                             on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -851,13 +851,13 @@ class ThreadService:
                 "remote": bool(dev_extra.get("_remote"))}
 
     def _system_answer(self, sys_id: str, prompt: str, context: dict[str, Any], *, title: str, sess: AgentSession, thread_id: str,
-                       agent_msg_id: str, resume: str | None = None, workdir: dict[str, Any] | None = None) -> str:
+                       agent_msg_id: str, resume: str | None = None, workdir: dict[str, Any] | None = None, side: bool = False) -> str:
         """The question answered by a run of the agent system (agent_systems.answer): its job."""
         keep = ("document_id", "document_path", "sha256", "quote", "answer_format")
         return agent_systems.answer(self.ctx, sys_id, prompt, title=title, session_id=sess.id, thread_id=thread_id,
                                     agent_message_id=agent_msg_id, document_path=str(context.get("document_path") or ""),
                                     attachments=list(context.get("attachments") or []), context={k: context.get(k) for k in keep}, resume=resume,
-                                    workdir=workdir)
+                                    workdir=workdir, side=side)
 
     def _chat_scope(self, doc: Document) -> str:
         from .chats import chat_scope

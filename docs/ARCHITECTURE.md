@@ -169,7 +169,9 @@ backend/app/
                    plus per-module caps, parallel delegations stop their siblings when one fails, approval gates per
                    step (run.waitings), a `must_delegate` agent's final answer given without delegating sent back once
                    (NUDGE, step kind nudge); in a discussion's run an agent that may delegate gets TEAM_TAIL with the
-                   question (written for one agent answering alone); turns via JobManager (kind agentsys, `_cwd` the run's shared folder,
+                   question (written for one agent answering alone), and in the run of a chat's side question
+                   (run.discussion.side) the agent given the question gets SIDE_TEAM_TAIL and delegates before it
+                   answers like a `must_delegate` agent; turns via JobManager (kind agentsys, `_cwd` the run's shared folder,
                    `_skill_list` = only the agent's skills), routes read from a ```waw-route block and checked
                    against the links; an agent on an SSH machine works as a server-mode machine chat (on-<name>
                    helpers); runs alive at a restart show as interrupted — /agent-systems, /agent-runs.
