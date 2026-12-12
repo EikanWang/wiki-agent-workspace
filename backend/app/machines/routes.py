@@ -306,7 +306,7 @@ def import_recipes(body: RecipeImportIn, ctx: AppContext = Depends(require_auth_
     return ctx.extra["recipes"].import_folder(body.folder)
 
 
-_LIST_DIRS = r'''p=$1; hidden=$2
+_LIST_DIRS = r'''p=$1; hidden=$2; files=$3
 case "$p" in "~") p=$HOME;; "~/"*) p="$HOME/${p#"~/"}";; esac
 [ -e "$p" ] || { echo "@@notfound"; exit 0; }
 [ -d "$p" ] || { echo "@@notdir"; exit 0; }
@@ -316,7 +316,10 @@ if [ -e .git ]; then echo git; else echo nogit; fi
 n=0
 for e in * .*; do
   case "$e" in .|..) continue;; .*) [ "$hidden" = 1 ] || continue;; esac
-  [ -d "$e" ] || continue
+  if [ ! -d "$e" ]; then
+    [ "$files" = 1 ] && [ -f "$e" ] && printf 'f/%s\n' "$e"
+    continue
+  fi
   if [ -e "$e/.git" ]; then g=1; else g=0; fi
   printf '%s/%s\n' "$g" "$e"
   n=$((n+1)); [ $n -ge 2000 ] && break
@@ -326,12 +329,12 @@ exit 0
 
 
 @router.get("/machines/{name}/fs/dirs")
-async def machine_dirs(name: str, path: str = "~", hidden: bool = False, ctx: AppContext = Depends(require_auth)):
-    """The folder picker on a machine: subfolders of a path there (same answer as /fs/dirs)."""
+async def machine_dirs(name: str, path: str = "~", hidden: bool = False, files: bool = False, ctx: AppContext = Depends(require_auth)):
+    """The folder picker on a machine: subfolders of a path there (`files`: and its files; same answer as /fs/dirs)."""
     if name == LOCAL:
         from ..workspaces import list_server_dirs
 
-        return list_server_dirs(path=path, hidden=hidden, ctx=ctx)
+        return list_server_dirs(path=path, hidden=hidden, files=files, ctx=ctx)
     r = reg(ctx)
     h = r.host(name)
     if h.kind == "bastion":
@@ -339,7 +342,7 @@ async def machine_dirs(name: str, path: str = "~", hidden: bool = False, ctx: Ap
     if not (path == "~" or path.startswith("~/") or path.startswith("/")):
         raise bad_request("absolute path required", "INVALID_PATH")
     t = target_for(r.dev, name)
-    rc, out, err = await t.run(["sh", "-c", _LIST_DIRS, "_", path, "1" if hidden else "0"], timeout=30)
+    rc, out, err = await t.run(["sh", "-c", _LIST_DIRS, "_", path, "1" if hidden else "0", "1" if files else "0"], timeout=30)
     if rc != 0:
         raise ApiError(502 if rc == 255 else 400, "DEV_HOST_FAILED", f"cannot list {path} on {name}: {err.strip()[:300]}")
     lines = out.split("\n")
@@ -351,10 +354,12 @@ async def machine_dirs(name: str, path: str = "~", hidden: bool = False, ctx: Ap
         raise ApiError(403, "PERMISSION_DENIED", f"cannot list {path} on {name}")
     p = lines[0]
     entries = sorted(({"name": ln[2:], "path": f"{p.rstrip('/')}/{ln[2:]}", "is_git": ln[0] == "1"}
-                      for ln in lines[2:] if len(ln) > 2 and ln[1] == "/"), key=lambda e: e["name"].lower())
+                      for ln in lines[2:] if len(ln) > 2 and ln[1] == "/" and ln[0] in "01"), key=lambda e: e["name"].lower())
+    found = sorted(({"name": ln[2:], "path": f"{p.rstrip('/')}/{ln[2:]}"} for ln in lines[2:] if len(ln) > 2 and ln.startswith("f/")),
+                   key=lambda e: e["name"].lower())
     parent = (p.rsplit("/", 1)[0] or "/") if p != "/" else None
     return {"path": p, "parent": parent, "is_git": lines[1] == "git", "open_as": None, "entries": entries[:500],
-            "listed_at": datetime.now(timezone.utc).isoformat()}
+            **({"files": found[:500]} if files else {}), "listed_at": datetime.now(timezone.utc).isoformat()}
 
 
 @router.get("/machines/{name}/jobs")

@@ -193,7 +193,7 @@ backend/app/
                    /agent-system-skills/file reads / saves an offered SKILL.md only over the sha256 it was read as
                    (skills.write_skill_file, shared with review_skills), or a skill of a saved agent's reference
                    folder, of a saved agent's skill folder, or ticked for a saved agent. An agent's `skill_folders`
-                   (absolute folders on this server, checked like references) are listed with the same route and their
+                   (absolute folders on this server, checked like references, or on a machine) are listed with the same route and their
                    skills ticked by the UI when added. Its `agents_md` (absolute paths of existing .md files,
                    instructions.check_files; null: Orchestrator.agents_md defaults to the global file and, in a chat
                    folder's run, that folder's project files) goes to each turn as `_instructions`, with
@@ -203,7 +203,17 @@ backend/app/
                    (reference_skills: SKILL_DIRS at any depth, the folder's own SKILL.md and those of its
                    sub-folders) are listed by GET /agent-systems-reference-skills?folder=… for that agent's skills list
                    only, unticked. Only `_skill_list` (the ticked skills) reaches an agent: JobManager._with_skills
-                   adds no skills of its own to a turn that has it, reference folders or not
+                   adds no skills of its own to a turn that has it, reference folders or not.
+                   Files on a machine (remote_files.py): skill folders, `skills` and `agents_md` entries may be
+                   `<machine>:/path` (checked for their form only; a reference folder is always on the agent's
+                   machine). The designer's browser (FolderPicker with a machine switch and a file mode; /fs/dirs and
+                   /machines/<name>/fs/dirs with files=true) picks them; /agent-systems-reference-skills,
+                   /agents-md-candidates and GET /agent-systems-skill-files (one SKILL.md's name and description) read
+                   them over ssh, one sh script per machine. A run starts with Orchestrator._copy_remote: one tar per
+                   machine (Target.spawn_argv, raw bytes, capped) of the files given, then each skill's folder, extracted
+                   with tarfile's "data" filter into <run folder>/.remote/<machine>/<path>; Orchestrator.copies maps
+                   each entry to its copy (agents_md(), _skills() — the brief names "this run's copy of …"), and what
+                   could not be copied goes to run.notices while the run goes on
 
   gh_limits.py     every GitHub API call (REST, GraphQL, `gh pr …`) goes through run_gh: per-resource buckets from
                    GitHub's headers, shared with other processes of the same login (locked JSON file), priorities

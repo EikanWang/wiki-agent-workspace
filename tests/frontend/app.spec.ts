@@ -8116,6 +8116,64 @@ test("Agent systems: an agent's skill folders give their skills ticked, and its 
   fs.rmSync(sf, { recursive: true, force: true });
 });
 
+test("Agent systems: browse for an agent's skill folder, a single SKILL.md and an AGENTS.md file", async ({ page }) => {
+  await login(page);
+  page.on("dialog", (d) => void d.accept());
+  const tag = Date.now().toString(36);
+  const root = fs.mkdtempSync("/tmp/waw-e2e-browse-");
+  fs.mkdirSync(path.join(root, "kit", ".claude", "skills", `kitted-${tag}`), { recursive: true });
+  fs.writeFileSync(path.join(root, "kit", ".claude", "skills", `kitted-${tag}`, "SKILL.md"), `---\nname: kitted-${tag}\ndescription: from the kit\n---\nbody\n`);
+  fs.mkdirSync(path.join(root, "solo"));
+  fs.writeFileSync(path.join(root, "solo", "SKILL.md"), `---\nname: solo-${tag}\ndescription: one skill\n---\nbody\n`);
+  fs.writeFileSync(path.join(root, "solo", "notes.txt"), "x");
+  fs.writeFileSync(path.join(root, "RULES.md"), "Browsed rules\n");
+  await page.getByTestId("activity-agentsys").click();
+  await page.getByTestId("agentsys-template").selectOption("critic");
+  await page.getByTestId("agentsys-create").click();
+  await page.getByTestId("agentsys-name").fill(`Browse ${tag}`);
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  const form = page.getByTestId("agentsys-agent-form");
+  const picker = page.getByTestId("folder-picker");
+  // a skill folder: open it, then add it
+  await page.getByTestId("agentsys-skillfolder-browse").click();
+  await page.getByTestId("folder-picker-path").fill(root);
+  await page.getByTestId("folder-picker-path").press("Enter");
+  await picker.locator('[data-testid="folder-picker-entry"][data-name="kit"]').click();
+  await page.getByTestId("folder-picker-choose").click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.locator(`[data-testid="agentsys-skillfolder"][data-folder="${path.join(root, "kit")}"]`)).toContainText("1 skill");
+  await expect(page.locator(`[data-testid="agentsys-skill"][data-skill="kitted-${tag}"]`)).toBeChecked();
+  // a single SKILL.md: only SKILL.md files are listed, and one must be clicked
+  await page.getByTestId("agentsys-pick-skill").click();
+  await page.getByTestId("folder-picker-path").fill(path.join(root, "solo"));
+  await page.getByTestId("folder-picker-path").press("Enter");
+  await expect(picker.locator('[data-testid="folder-picker-file"]')).toHaveCount(1);
+  await expect(page.getByTestId("folder-picker-choose")).toBeDisabled();
+  await picker.locator('[data-testid="folder-picker-file"][data-name="SKILL.md"]').click();
+  await expect(page.getByTestId("folder-picker-selected")).toContainText(path.join(root, "solo", "SKILL.md"));
+  await page.getByTestId("folder-picker-choose").click();
+  const solo = page.locator(`[data-testid="agentsys-skill"][data-skill="solo-${tag}"]`);
+  await expect(solo).toBeChecked();
+  await expect(page.getByTestId("agentsys-skills")).toContainText("file: ");
+  await expect(form).toContainText("Skills (2 given)");
+  // an AGENTS.md file: any Markdown file of the folder
+  await page.getByTestId("agentsys-agents-md-browse").click();
+  await page.getByTestId("folder-picker-path").fill(root);
+  await page.getByTestId("folder-picker-path").press("Enter");
+  await picker.locator('[data-testid="folder-picker-file"][data-name="RULES.md"]').dblclick();
+  await expect(picker).toHaveCount(0);
+  await expect(page.locator(`[data-testid="agentsys-agents-md-file"][data-path="${path.join(root, "RULES.md")}"]`)).toBeChecked();
+  await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
+  await page.reload();
+  await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
+  await expect(solo).toBeChecked();
+  await expect(page.locator(`[data-testid="agentsys-agents-md-file"][data-path="${path.join(root, "RULES.md")}"]`)).toBeChecked();
+  await page.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
+  await page.getByTestId("agentsys-delete").click();
+  await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test("Chats: choose the AGENTS.md files of a chat in its header", async ({ page }) => {
   await login(page);
   const tag = Date.now().toString(36);

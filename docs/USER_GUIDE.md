@@ -1136,33 +1136,46 @@ the folding are remembered. The inspector shows:
 - **Works on** — this server, or one of your Machines: the agent CLI runs here and runs its commands on the machine
   over ssh (`on-<machine>`, `put-…`, `get-…`), like a Machines chat in *server* mode;
 - **web search**, **read only**, and **wait for my approval before each turn**;
-- **Skill folders** — folders on this server that hold this agent's own skills (a skills repository, a project with
-  `.claude/skills`…). Type a folder's absolute path (the field suggests the open folders) and press **Add** (or
-  Enter); **✕** removes it. The skills found in it (as for reference folders below) are added to this agent's
-  **Skills** list, marked *skill folder: …*, and **ticked**: untick those it should not use. A skill added to the folder
-  later is listed unticked. Removing a folder removes its skills from the list and from the agent. Skill folders are
-  always on this server, even for an agent that works on a machine (its CLI runs here);
+- **Skill folders** — folders that hold this agent's own skills (a skills repository, a project with
+  `.claude/skills`…), on this server or on one of your machines. Type a folder's absolute path (the field suggests the
+  open folders; `<machine>:/path` for one on a machine) and press **Add** (or Enter), or press **Browse…** to pick it:
+  the browser opens on this server, and its **Browse** list switches to a machine (read over ssh). **✕** removes it.
+  The skills found in it (as for reference folders below) are added to this agent's **Skills** list, marked *skill
+  folder: …*, and **ticked**: untick those it should not use. A skill added to the folder later is listed unticked.
+  Removing a folder removes its skills from the list and from the agent;
 - **Reference folders** — folders this agent reads as background (a wiki, a specification, another repository).
-  Type a folder's absolute path and press **Add** (or Enter); **✕** removes it. For an agent on this server the folder
-  must exist here; for an agent on a machine the path is on that machine and is not checked. The agent's brief names
-  the folders as **read-only** background: it may read them but is told not to change anything in them. The skills
-  found in a folder on this server (in its `.opencode/skills`, `.claude/skills`, `.agents/skills`… at any depth, and
+  Type a folder's absolute path and press **Add** (or Enter), or pick it with **Browse…**; **✕** removes it. The
+  folders are on the machine the agent works on (this server, or its machine: the browser opens there) and must exist
+  there; a folder on a machine that cannot be reached now is added all the same, marked *cannot be read now*. The
+  agent's brief names the folders as **read-only** background: it may read them but is told not to change anything in
+  them. The skills found in a folder (in its `.opencode/skills`, `.claude/skills`, `.agents/skills`… at any depth, and
   a `SKILL.md` in the folder itself or in each of its sub-folders) are added to *this agent's* **Skills** list only,
   marked *reference: …* and **unticked**: they are offered, never given by themselves. Tick those the agent should use.
   Removing a folder removes its skills from the list, and from the agent if you had ticked them. **↻** looks for
-  skills in the folders again. Skills of a machine agent's folders are not listed (this server cannot see them);
+  skills in the folders again;
 - **Skills** — tick the skills (SKILL.md) this agent gets: those of its skill folders (ticked when you add the
   folder), of its reference folders (unticked), and the app's own skills (marked *app skill*, unticked). The open
   folders' skills are not listed by themselves: add an open folder as a skill folder to use them. A skill ticked
   before (for example from an open folder, as earlier versions offered) stays ticked and is marked *(not in its
-  folders)*. An agent of a system gets *only* the skills you ticked for it, so each one sees what its role needs;
+  folders)*. **+ SKILL.md file…** gives one skill without its folder: browse to the skill's folder (on this server or
+  a machine) and click its `SKILL.md` (only `SKILL.md` files are listed); it is listed ticked, marked *file: …*. An
+  agent of a system gets *only* the skills you ticked for it, so each one sees what its role needs;
 - **AGENTS.md** — the instruction files this agent is given, ticked in a list: the global one its CLI would load by
   itself (`~/.config/opencode/AGENTS.md`, else `~/.claude/CLAUDE.md`) is ticked by default, and in a run that
   answers a discussion so are those of the folder the team works in (the wiki, or a Local files chat's folder) and of
   its project; the `AGENTS.md` / `CLAUDE.md` files of its skill folders,
-  reference folders and the open folders are listed unticked. Add another by its absolute path. Once you tick or
-  untick one, the agent gets exactly the ticked files, in that order; **default** goes back to the default ones.
-  Their text is put in the agent's prompt on its session's first turn and whenever one of them changes.
+  reference folders and the open folders are listed unticked (on a machine too). Add another by its absolute path
+  (`<machine>:/path` for one on a machine), or pick any Markdown file with **Browse…**, on this server or on a
+  machine. Once you tick or untick one, the agent gets exactly the ticked files, in that order; **default** goes back
+  to the default ones. Their text is put in the agent's prompt on its session's first turn and whenever one of them
+  changes.
+
+  **Files on a machine.** The agent CLI runs on this server, so a run copies the AGENTS.md files and skills on
+  machines that it gives (each skill with its folder, without `.git` and `node_modules`; a skill folder over 16 MB:
+  only its `SKILL.md`) into its folder when it starts, in `.remote/<machine>/<path>`; the agent's brief names each
+  skill's copy (*this run's copy of box:/…*). Changes on the machine reach the next run. When the machine cannot be
+  reached or a file is gone, the run goes on without it and says so at the top of the run (in orange). Those skills
+  cannot be edited here (no **✎**): edit them on the machine.
 
   **Isolation.** An agent of a system gets nothing else: its CLI's own lookup of AGENTS.md files and skills is turned
   off for its turns. OpenCode runs each turn with a private server (`opencode run --standalone`) whose environment

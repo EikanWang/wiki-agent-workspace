@@ -697,3 +697,75 @@ async def test_reference_folders_offer_their_skills_to_that_agent_only_and_never
     p = prompts(h, run)
     assert f"- ref-bench: the ref-bench skill — {bench}" in p["lead"][0]
     assert "ref-loose" not in p["lead"][0] and "ref-bench" not in p["helper"][0]
+
+
+async def test_skills_and_agents_md_on_a_machine_are_browsed_there_and_copied_into_each_run(running_app, tmp_path: Path, workspace, fake_env):
+    from test_machine_chat import _start
+
+    h = await _start(running_app, tmp_path, workspace)
+    api = h.api
+    far = tmp_path / "on-box"  # (the fake ssh's machines are this machine)
+    kit = far / "kit"
+    sk = kit / ".claude" / "skills" / "probe"
+    sk.mkdir(parents=True)
+    (sk / "SKILL.md").write_text("---\nname: probe\ndescription: Probe the box\n---\nRun probe.sh\n")
+    (sk / "probe.sh").write_text("echo probe\n")
+    one = far / "one"
+    one.mkdir()
+    (one / "SKILL.md").write_text("---\nname: solo\ndescription: A single skill\n---\nsolo\n")
+    (kit / "AGENTS.md").write_text("RULE-FROM-BOX v1\n")
+    (kit / "notes.txt").write_text("x")
+    # the browser lists a folder's files when asked, on a machine and on this server
+    j = (await api.get("/api/v1/machines/box/fs/dirs", params={"path": str(kit), "files": "true", "hidden": "true"})).json()
+    assert [f["name"] for f in j["files"]] == ["AGENTS.md", "notes.txt"] and [e["name"] for e in j["entries"]] == [".claude"]
+    assert j["files"][0]["path"] == f"{kit.resolve()}/AGENTS.md"
+    assert "files" not in (await api.get("/api/v1/machines/box/fs/dirs", params={"path": str(kit)})).json()
+    here = (await api.get("/api/v1/fs/dirs", params={"path": str(kit), "files": "true"})).json()
+    assert [f["name"] for f in here["files"]] == ["AGENTS.md", "notes.txt"] and here["entries"] == []
+    # a skill folder on a machine lists its skills there; a machine that cannot be read says so
+    box_kit, box_skill, box_one = f"box:{kit}", f"box:{sk / 'SKILL.md'}", f"box:{one / 'SKILL.md'}"
+    r = (await api.get("/api/v1/agent-systems-reference-skills", params={"folder": [box_kit, f"box:{far / 'missing'}", "nowhere:/x"]})).json()
+    got, gone, unknown = r["folders"]
+    assert got["exists"] is True and [(x["name"], x["description"], x["path"], x["reference"]) for x in got["skills"]] == [
+        ("probe", "Probe the box", box_skill, box_kit)]
+    assert gone == {"folder": f"box:{far / 'missing'}", "exists": False, "skills": []}
+    assert unknown["exists"] is False and "nowhere" in unknown["error"]
+    files = (await api.get("/api/v1/agent-systems-skill-files", params={"path": [box_one, f"box:{far / 'gone' / 'SKILL.md'}"]})).json()["skills"]
+    assert (files[0]["name"], files[0]["description"], files[0]["exists"]) == ("solo", "A single skill", True)
+    assert files[1] == {"path": f"box:{far / 'gone' / 'SKILL.md'}", "exists": False}
+    assert (await api.get("/api/v1/agent-systems-skill-files", params={"path": "box:/x/README.md"})).status_code == 400
+    md = (await api.get("/api/v1/agents-md-candidates", params={"folder": [box_kit]})).json()["files"]
+    assert {"path": f"box:{kit / 'AGENTS.md'}", "source": box_kit, "native": False} in md
+    # saved as given, checked for their form only (a machine's files are read when a run starts)
+    for bad, code in (({"agents_md": ["box:relative.md"]}, "INVALID_AGENTS_MD"), ({"agents_md": ["box:/x/notes.txt"]}, "INVALID_AGENTS_MD"),
+                      ({"skill_folders": ["box:rel"]}, "INVALID_SKILL_FOLDER")):
+        s = (await api.post("/api/v1/agent-systems", json={"template": "blank"})).json()
+        r = await api.put(f"/api/v1/agent-systems/{s['id']}", json={"name": "X", "agents": [agent("lead", **bad)]})
+        assert r.status_code == 400 and r.json()["error"]["code"] == code, bad
+    box_md = f"box:{kit / 'AGENTS.md'}"
+    s = await design(api, {"name": "Kit", "entry": "lead", "agents": [agent("lead", skill_folders=[box_kit + "/"], skills=[box_skill, box_one],
+                                                                            agents_md=[box_md, f"box:{far / 'gone.md'}"])]})
+    assert s["agents"][0]["skill_folders"] == [box_kit] and s["agents"][0]["agents_md"] == [box_md, f"box:{far / 'gone.md'}"]
+    # a run copies them into its folder, each skill with its folder; what is gone is noted and the run goes on
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": "probe"})).json()["id"])
+    assert run["status"] == "completed", run["error"]
+    copy = Path(run["folder"]) / ".remote" / "box"
+    assert (copy / str(sk / "probe.sh").lstrip("/")).read_text() == "echo probe\n"
+    assert not (copy / str(kit / "notes.txt").lstrip("/")).exists()  # (only what was given)
+    p = prompts(h, run)["lead"][0]
+    assert f"- probe: Probe the box — {copy}{sk}/SKILL.md (this run's copy of {box_skill})" in p
+    assert f"- solo: A single skill — {copy}{one}/SKILL.md (this run's copy of {box_one})" in p
+    sent = (fake_env / "opencode_last_prompt").read_text()
+    assert sent.startswith("PROJECT INSTRUCTIONS") and "RULE-FROM-BOX v1" in sent and f"----- {copy}{kit}/AGENTS.md -----" in sent
+    assert run["notices"] == [f"not found on box, the agents go on without them: box:{far / 'gone.md'}"]
+    # edits on the machine reach the next run
+    (kit / "AGENTS.md").write_text("RULE-FROM-BOX v2\n")
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": "again"})).json()["id"])
+    assert run["status"] == "completed" and "RULE-FROM-BOX v2" in (fake_env / "opencode_last_prompt").read_text()
+    # a machine that cannot be reached: noted, and the agents go on without its files
+    (fake_env / "ssh_down").write_text("me@box\n")
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": "offline"})).json()["id"])
+    assert run["status"] == "completed", run["error"]
+    assert len(run["notices"]) == 1 and run["notices"][0].startswith("copying the files on box failed (ssh to") and box_md in run["notices"][0]
+    sent = (fake_env / "opencode_last_prompt").read_text()
+    assert "RULE-FROM-BOX" not in sent and "SKILLS given to you" not in prompts(h, run)["lead"][0]

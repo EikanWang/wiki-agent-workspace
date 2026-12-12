@@ -510,9 +510,11 @@ def delete_named(named_id: str, ctx: AppContext = Depends(require_auth_mutating)
 
 
 @router.get("/fs/dirs")
-def list_server_dirs(path: str = Query("~"), hidden: bool = Query(False), ctx: AppContext = Depends(require_auth)):
-    """Folder picker for "Add folder": subdirectories of an absolute server path. The authenticated user already
-    has a shell on this host, so this exposes nothing new; it only lists directory names."""
+def list_server_dirs(path: str = Query("~"), hidden: bool = Query(False), files: bool = Query(False),
+                     ctx: AppContext = Depends(require_auth)):
+    """Folder picker for "Add folder": subdirectories of an absolute server path (`files`: and its files, for a file
+    picker). The authenticated user already has a shell on this host, so this exposes nothing new; it only lists
+    names."""
     p = Path(path).expanduser()
     if not p.is_absolute():
         raise bad_request("absolute path required", "INVALID_PATH")
@@ -523,22 +525,27 @@ def list_server_dirs(path: str = Query("~"), hidden: bool = Query(False), ctx: A
     if not p.is_dir():
         raise bad_request(f"{p} is not a directory", "NOT_A_DIRECTORY")
     entries = []
+    found: list[dict[str, str]] = []
     try:
         for e in sorted(p.iterdir(), key=lambda x: x.name.lower()):
             if not hidden and e.name.startswith("."):
                 continue
             try:
                 if e.is_dir():
-                    entries.append({"name": e.name, "path": str(e), "is_git": (e / ".git").exists()})
+                    if len(entries) < 500:
+                        entries.append({"name": e.name, "path": str(e), "is_git": (e / ".git").exists()})
+                elif files and len(found) < 500 and e.is_file():
+                    found.append({"name": e.name, "path": str(e)})
             except OSError:
                 continue
-            if len(entries) >= 500:
+            if len(entries) >= 500 and (not files or len(found) >= 500):
                 break
     except PermissionError:
         raise ApiError(403, "PERMISSION_DENIED", f"cannot list {p}")
     reg = _reg(ctx)
     return {"path": str(p), "parent": str(p.parent) if p.parent != p else None, "is_git": (p / ".git").exists(),
-            "open_as": next((rt.id for rt in reg.runtimes.values() if rt.root == p), None), "entries": entries, "listed_at": utcnow().isoformat()}
+            "open_as": next((rt.id for rt in reg.runtimes.values() if rt.root == p), None), "entries": entries,
+            **({"files": found} if files else {}), "listed_at": utcnow().isoformat()}
 
 
 class MkdirIn(BaseModel):

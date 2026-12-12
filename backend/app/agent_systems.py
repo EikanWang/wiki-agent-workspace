@@ -34,6 +34,9 @@ reference folders (`references`: read-only background named in its brief, their 
 own skills made in the designer (`<state>/agent-systems/skills/<name>/SKILL.md`, offered to every agent). It gets only
 the AGENTS.md files chosen for it (`agents_md`; None: those its CLI would load by itself), and its CLI's own lookup of
 AGENTS.md files and skills is turned off (app.instructions). The designer edits a SKILL.md only over the version it read.
+Skill folders, SKILL.md files and AGENTS.md files may be on a machine (`<machine>:/path`, picked in the designer's
+browser): a run copies those it gives into its folder when it starts (app.remote_files), and notes in `notices` what
+it could not copy.
 
 Storage: kv `agent_systems` ({id: system}), `agent_system_runs` (index, newest first) and `agent_system_run:<id>`.
 A run in progress lives in this process; after a restart it is shown as interrupted.
@@ -184,7 +187,7 @@ def validate(body: SystemIn, ctx: Any = None, sid: str | None = None) -> dict[st
                 from .instructions import check_files
 
                 try:
-                    d["agents_md"] = check_files(a.agents_md)
+                    d["agents_md"] = check_files(a.agents_md, remote=True)
                 except ApiError as exc:
                     raise bad_request(f"{a.name}: {exc.message}", "INVALID_AGENTS_MD")
         agents.append(d)
@@ -197,13 +200,20 @@ def validate(body: SystemIn, ctx: Any = None, sid: str | None = None) -> dict[st
 
 def _references(a: AgentIn, field: str = "references") -> list[str]:
     """The agent's reference folders (or skill folders), checked: absolute paths, and existing folders for an agent on
-    this server (an agent on a machine names reference folders on that machine, which this server cannot check; its
-    skill folders are on this server, where it runs)."""
+    this server (an agent on a machine names reference folders on that machine, which this server cannot check). A
+    skill folder is on this server, or on a machine (`<machine>:/path`: its skills are read over ssh)."""
+    from . import remote_files
+
     out: list[str] = []
     what, code = ("skill folder", "INVALID_SKILL_FOLDER") if field == "skill_folders" else ("reference folder", "INVALID_REFERENCE")
     here = field == "skill_folders" or (a.machine or "local") == "local"
     for raw in getattr(a, field):
         r = raw.strip()
+        if field == "skill_folders" and remote_files.is_remote(r):
+            r = remote_files.check(r, f"{a.name}: a {what}", code)
+            if r not in out:
+                out.append(r)
+            continue
         if len(r) > 1 and r.endswith("/"):
             r = r.rstrip("/") or "/"
         if not r:
@@ -504,6 +514,7 @@ class Orchestrator:
         self.folder = Path(run["folder"])
         self.sessions: dict[str, str] = dict(run.get("sessions") or {})  # (a continued discussion: the earlier run's)
         self.jobs: set[str] = set()
+        self.copies: dict[str, str] = {}  # `<machine>:/path` → its copy in the run's folder (_copy_remote)
         self.skills = self._skills()
 
     # -- the design as each agent sees it
@@ -525,21 +536,61 @@ class Orchestrator:
         return {self._name(sc, here, other): (here, other) for _, here, other in self._links(sc, aid, kind)}
 
     def _skills(self) -> dict[str, dict[str, Any]]:
-        """SKILL.md path → {name, description, path} of the skills the agents were given (those that still exist)."""
+        """SKILL.md path → {name, description, path (here: a machine's skill's copy), origin (a machine's skill)} of the
+        skills the agents were given (those that still exist)."""
         from . import skills as sk
 
         wanted = {p for _, a in walk(self.sys) for p in a.get("skills") or []}
         out: dict[str, dict[str, Any]] = {}
         for p in wanted:
-            f = Path(p)
-            if not f.is_file():
+            here = self._here(p)
+            if here is None or not Path(here).is_file():
                 continue
+            f = Path(here)
             try:
                 meta = sk._frontmatter(f.read_text("utf-8", "replace")[:4000])
             except OSError:
                 continue
-            out[p] = {"name": meta.get("name") or f.parent.name, "description": meta.get("description", "")[:400], "path": p}
+            out[p] = {"name": meta.get("name") or f.parent.name, "description": meta.get("description", "")[:400], "path": here,
+                      "origin": p if here != p else None}
         return out
+
+    def _here(self, p: str) -> str | None:
+        """Where file `p` is read on this server: itself, or the run's copy of a machine's file (None: not copied)."""
+        from .remote_files import is_remote
+
+        return self.copies.get(p) if is_remote(p) else p
+
+    async def _copy_remote(self) -> None:
+        """Copies the AGENTS.md files and skills on machines given to the agents into the run's folder (`.remote/`),
+        where their CLIs, which run on this server, read them; what cannot be copied is noted in the run."""
+        from . import remote_files as rf
+
+        want: dict[str, tuple[set[str], set[str]]] = {}
+        for _, a in walk(self.sys):
+            for p in a.get("agents_md") or []:
+                m, path = rf.split(p)
+                if m:
+                    want.setdefault(m, (set(), set()))[0].add(path)
+            for p in a.get("skills") or []:
+                m, path = rf.split(p)
+                if m:
+                    want.setdefault(m, (set(), set()))[1].add(path)
+        if not want:
+            return
+        notes = self.run.setdefault("notices", [])
+        for m, (files, skills) in sorted(want.items()):
+            dest = self.folder / ".remote" / m
+            try:
+                notes += await rf.copy(self.ctx, m, sorted(files), sorted(skills), dest)
+            except ApiError as exc:  # (an unknown machine, a bastion)
+                notes.append(f"the files on {m} could not be copied ({exc.message}): the agents go on without them")
+                continue
+            for path in {*files, *skills}:
+                if (dest / path.lstrip("/")).is_file():
+                    self.copies[rf.join(m, path)] = str(dest / path.lstrip("/"))
+        self.skills = self._skills()
+        self.save()
 
     def _who(self, sc: Scope, aid: str) -> str:
         return f"{sc.nodes[aid]['name']} ({sc.key(aid)})"
@@ -601,6 +652,7 @@ class Orchestrator:
             parts.append("SKILLS given to you for your role. Each entry is: name: description — path of its SKILL.md. When "
                          "the task matches a skill, read its SKILL.md first and follow it (paths in it are relative to the "
                          "skill's folder):\n" + "\n".join(f"- {x['name']}: {x['description'] or '(no description)'} — {x['path']}"
+                                                          + (f" (this run's copy of {x['origin']})" if x.get("origin") else "")
                                                           for x in mine_skills))
         if a.get("read_only"):
             parts.append("You are READ ONLY: do not create, modify or delete files, and run only commands that change nothing.")
@@ -609,11 +661,12 @@ class Orchestrator:
 
     def agents_md(self, a: dict[str, Any]) -> list[str]:
         """The AGENTS.md files agent `a` is given: those chosen for it, else those its CLI would load by itself here
-        (the global one, and those of the wiki or the chat's folder and its project when the run works there)."""
+        (the global one, and those of the wiki or the chat's folder and its project when the run works there). A file
+        on a machine is given as the run's copy of it."""
         from . import instructions
 
         if a.get("agents_md") is not None:
-            return [p for p in a["agents_md"] if Path(p).is_file()]
+            return [h for p in a["agents_md"] if (h := self._here(p)) is not None and Path(h).is_file()]
         local = self._workdir()[0]
         return [c["path"] for c in instructions.candidates(Path(local) if local else None, []) if c["native"]]
 
@@ -949,6 +1002,7 @@ class Orchestrator:
         run = self.run
         try:
             self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            await self._copy_remote()
             result, _ = await self.enter(self.top, self.top.entry, "task", None, run["task"])
             run.update(status="completed", result=result)
         except Stop as s:
@@ -1035,7 +1089,7 @@ def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discus
                 sessions = _reusable_sessions(ctx, s, prev)
     run = {"id": rid, "system_id": sid, "name": s["name"], "system": s, "task": task, "title": (title or "").strip()[:300] or None,
            "status": "running", "created": _now(), "finished": None, "turns": 0, "steps": [], "result": None, "error": None,
-           "waiting": None, "waitings": [], "folder": str(folder), "sessions": sessions, "discussion": discussion,
+           "waiting": None, "waitings": [], "notices": [], "folder": str(folder), "sessions": sessions, "discussion": discussion,
            "attachments": list(attachments or []), "resumed_from": resume if folder.name != rid else None, "workdir": workdir}
     _LIVE[rid] = run
     _save_run(ctx, run)
@@ -1385,17 +1439,61 @@ def _saved_folders(ctx: Any) -> tuple[list[str], set[str]]:
 
 
 @router.get("/agent-systems-reference-skills")
-def list_reference_skills(folder: list[str] = Query([]), ctx: AppContext = Depends(require_auth)):
-    """The skills of skill folders or reference folders on this server, for one agent's skills list."""
-    if len(folder) > MAX_REFERENCES:
+async def list_reference_skills(folder: list[str] = Query([]), ctx: AppContext = Depends(require_auth)):
+    """The skills of skill folders or reference folders, for one agent's skills list: on this server, or on a machine
+    (`<machine>:/path`, read over ssh; `error` when it cannot be reached)."""
+    from . import remote_files as rf
+
+    if len(folder) > 2 * MAX_REFERENCES:
         raise bad_request(f"at most {MAX_REFERENCES} reference folders", "INVALID_REFERENCE")
-    out = []
+    out: dict[str, dict[str, Any]] = {}
+    far: dict[str, list[str]] = {}
     for f in folder:
-        if len(f) > 4096 or not f.startswith("/"):
+        m, p = rf.split(f)
+        if len(f) > 4096 or not p.startswith("/"):
             raise bad_request("a reference folder is an absolute path", "INVALID_REFERENCE")
+        if m:
+            far.setdefault(m, []).append(p)
+            continue
         ok = Path(f).is_dir()
-        out.append({"folder": f, "exists": ok, "skills": reference_skills(f) if ok else []})
-    return {"folders": out}
+        out[f] = {"folder": f, "exists": ok, "skills": reference_skills(f) if ok else []}
+    for m, ps in far.items():
+        try:
+            for x in await rf.skills_of(ctx, m, ps):
+                out[x["folder"]] = x
+        except ApiError as exc:
+            for p in ps:
+                out[rf.join(m, p)] = {"folder": rf.join(m, p), "exists": False, "skills": [], "error": exc.message}
+    return {"folders": [out[f] for f in folder if f in out]}
+
+
+@router.get("/agent-systems-skill-files")
+async def list_skill_files(path: list[str] = Query([]), ctx: AppContext = Depends(require_auth)):
+    """Single SKILL.md files (on this server or `<machine>:/path`): their name and description, for the skills list of
+    an agent given a skill that none of its folders offers."""
+    from . import remote_files as rf
+
+    if len(path) > 100:
+        raise bad_request("at most 100 skills", "NOT_A_SKILL")
+    out: dict[str, dict[str, Any]] = {}
+    far: dict[str, list[str]] = {}
+    for p in path:
+        m, q = rf.split(p)
+        if len(p) > 4096 or not q.startswith("/") or not q.endswith("/SKILL.md"):
+            raise bad_request(f"{p[:200]!r} is not the absolute path of a SKILL.md", "NOT_A_SKILL")
+        if m:
+            far.setdefault(m, []).append(q)
+            continue
+        meta = _skill_meta(p)
+        out[p] = {**meta, "folder": str(Path(p).parent), "exists": True} if meta else {"path": p, "exists": False}
+    for m, qs in far.items():
+        try:
+            for x in await rf.skill_files(ctx, m, qs):
+                out[x["path"]] = x
+        except ApiError as exc:
+            for q in qs:
+                out[rf.join(m, q)] = {"path": rf.join(m, q), "exists": False, "error": exc.message}
+    return {"skills": [out[p] for p in path if p in out]}
 
 
 @router.get("/agent-systems-options")

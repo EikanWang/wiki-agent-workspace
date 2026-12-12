@@ -126,12 +126,22 @@ def candidates(native: Path | None, folders: list[str]) -> list[dict[str, Any]]:
     return out
 
 
-def check_files(paths: list[str]) -> list[str]:
-    """Chosen instruction files, checked: absolute paths of existing Markdown files (400 otherwise)."""
+def check_files(paths: list[str], remote: bool = False) -> list[str]:
+    """Chosen instruction files, checked: absolute paths of existing Markdown files (400 otherwise). `remote` (an agent
+    of an agent system): a file may be on a machine (`<machine>:/path`, checked when a run copies it)."""
+    from . import remote_files
+
     out: list[str] = []
     for raw in paths:
         p = (raw or "").strip()
         if not p:
+            continue
+        if remote and remote_files.is_remote(p):
+            p = remote_files.check(p, "an AGENTS.md file", "INVALID_AGENTS_MD")
+            if not p.lower().endswith(".md"):
+                raise ApiError(400, "INVALID_AGENTS_MD", f"{p}: an instruction file is a Markdown file (AGENTS.md, CLAUDE.md …)")
+            if p not in out:
+                out.append(p)
             continue
         if len(p) > 4096 or "\0" in p or "\n" in p or not p.startswith("/"):
             raise ApiError(400, "INVALID_AGENTS_MD", f"{p[:200]!r}: give an instruction file's absolute path")
@@ -301,12 +311,28 @@ def chat_choice(ctx: Any, doc_id: str) -> list[str] | None:
 
 
 @router.get("/agents-md-candidates")
-def list_candidates(folder: list[str] = Query([]), ctx: AppContext = Depends(require_auth)):
+async def list_candidates(folder: list[str] = Query([]), ctx: AppContext = Depends(require_auth)):
     """The AGENTS.md files an agent of an agent system can be given: the global ones (ticked by default) and those of
-    the folders named (its skill and reference folders, the open folders)."""
-    if len(folder) > 100 or any(len(f) > 4096 or not f.startswith("/") for f in folder):
+    the folders named (its skill and reference folders, the open folders; `<machine>:/path` for a folder on a machine,
+    read over ssh — a machine that cannot be reached adds none)."""
+    from . import remote_files
+
+    if len(folder) > 100 or any(len(f) > 4096 or not remote_files.split(f)[1].startswith("/") for f in folder):
         raise ApiError(400, "INVALID_FOLDER", "give at most 100 absolute folder paths")
-    return {"files": candidates(None, folder)}
+    here = [remote_files.split(f)[1] for f in folder if not remote_files.is_remote(f)]
+    files = candidates(None, here)
+    by_machine: dict[str, list[str]] = {}
+    for f in folder:
+        m, p = remote_files.split(f)
+        if m:
+            by_machine.setdefault(m, []).append(p)
+    for m, ps in by_machine.items():
+        try:
+            found = await remote_files.agents_md_of(ctx, m, ps)
+        except ApiError:
+            continue
+        files += [{**x, "native": False} for x in found if not any(y["path"] == x["path"] for y in files)]
+    return {"files": files}
 
 
 @router.get("/agents-md")

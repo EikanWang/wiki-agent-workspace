@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, MachineInfo, del, get, post, put } from "../api";
-import { AgentsMdList, ticked, type AgentsMdFile } from "./AgentsMd";
+import { AgentsMdList, atMachine, onMachine, ticked, type AgentsMdFile } from "./AgentsMd";
+import FolderPicker from "./FolderPicker";
 import MarkdownView from "./MarkdownView";
 import ModelChoice from "./ModelChoice";
 import { Splitter, usePane } from "./Split";
@@ -29,8 +30,10 @@ interface SystemRow { id: string; name: string; description: string; agents: num
 interface Template { id: string; title: string; about: string }
 /** `own`: a skill of the app's own, made in the designer (offered to every agent); `reference`: the reference folder of
  * the agent it was found in (offered to that agent only) */
-interface Skill { name: string; description: string; path: string; folder: string; own?: boolean; reference?: string; skillFolder?: string }
-interface RefFolder { folder: string; exists: boolean; skills: Skill[] }
+interface Skill { name: string; description: string; path: string; folder: string; own?: boolean; reference?: string; skillFolder?: string; single?: boolean }
+/** (`error`: a folder on a machine that cannot be read now) */
+interface RefFolder { folder: string; exists: boolean; skills: Skill[]; error?: string }
+type SkillFile = Partial<Skill> & { path: string; exists: boolean; error?: string };
 interface Options {
   skills: Skill[]; skills_dir?: string; providers: string[]; default_provider: string | null;
   /** the window's open and connected folders (suggested as skill folders); the skills ticked in the saved systems */
@@ -47,6 +50,8 @@ interface Run {
   id: string; system_id: string; name: string; task: string; status: string; created: string; finished: string | null; turns: number;
   steps: Step[]; result: string | null; error: string | null; folder: string; system: SystemDef;
   waiting: Waiting | null; waitings?: Waiting[];
+  /** what the run could not do but went on without (files on a machine it could not copy) */
+  notices?: string[];
   /** a run answering a discussion: the question (title), where it was asked, the run it continues */
   title?: string | null; discussion?: { thread_id: string; document_path: string } | null; resumed_from?: string | null;
 }
@@ -619,9 +624,12 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
   const refs = a.references ?? [];
   const sfs = a.skill_folders ?? [];
   const local = a.machine === "local";
+  /** how a reference folder is scanned: on the agent's machine */
+  const refKey = (f: string) => atMachine(f, a.machine);
   const [info, setInfo] = useState<Record<string, RefFolder>>({});
   const [rescan, setRescan] = useState(0);
-  const scanKey = [...sfs, ...(local ? refs : [])].filter((f, i, all) => all.indexOf(f) === i).join("\n");
+  const [pickSkill, setPickSkill] = useState(false);
+  const scanKey = [...sfs, ...refs.map(refKey)].filter((f, i, all) => all.indexOf(f) === i).join("\n");
   useEffect(() => {
     if (!scanKey) { setInfo({}); return; }
     let live = true;
@@ -632,27 +640,43 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
   }, [scanKey, rescan]);
   const offered = opts?.skills ?? [];
   const folderSkills = sfs.flatMap((f) => (info[f]?.skills ?? []).map((s) => ({ ...s, reference: undefined, skillFolder: f })));
-  const refSkills = local ? refs.flatMap((f) => info[f]?.skills ?? []) : [];
+  const refSkills = refs.flatMap((f) => info[refKey(f)]?.skills ?? []);
   const listed = [...offered, ...folderSkills, ...refSkills];
   const elsewhere = (opts?.ticked ?? []).filter((s) => a.skills.includes(s.path) && !listed.some((x) => x.path === s.path));
-  const skills = [...listed, ...elsewhere].filter((s, i, all) => all.findIndex((x) => x.path === s.path) === i);
+  // skills given one by one (a SKILL.md picked in the browser, here or on a machine): their name and description
+  const looseKey = a.skills.filter((p) => !listed.some((x) => x.path === p) && !elsewhere.some((x) => x.path === p)).join("\n");
+  const [files, setFiles] = useState<Record<string, SkillFile>>({});
+  useEffect(() => {
+    if (!looseKey) return;
+    let live = true;
+    get<{ skills: SkillFile[] }>(`/agent-systems-skill-files?${looseKey.split("\n").map((p) => `path=${encodeURIComponent(p)}`).join("&")}`)
+      .then((r) => { if (live) setFiles((m) => ({ ...m, ...Object.fromEntries(r.skills.map((x) => [x.path, x])) })); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [looseKey, rescan]);
+  const singles: Skill[] = (looseKey ? looseKey.split("\n") : []).map((p) => files[p]).filter((x): x is SkillFile => !!x?.exists)
+    .map((x) => ({ name: x.name ?? "?", description: x.description ?? "", path: x.path, folder: x.folder ?? "", single: true }));
+  const skills = [...listed, ...elsewhere, ...singles].filter((s, i, all) => all.findIndex((x) => x.path === s.path) === i);
   const known = new Set(skills.map((s) => s.path));
   /** the skills still listed without folder `f` of `kind` */
   const without = (kind: "skill" | "ref", f: string) => new Set([...offered.map((s) => s.path),
     ...sfs.filter((x) => kind !== "skill" || x !== f).flatMap((x) => (info[x]?.skills ?? []).map((s) => s.path)),
-    ...(local ? refs.filter((x) => kind !== "ref" || x !== f) : []).flatMap((x) => (info[x]?.skills ?? []).map((s) => s.path))]);
+    ...refs.filter((x) => kind !== "ref" || x !== f).flatMap((x) => (info[refKey(x)]?.skills ?? []).map((s) => s.path))]);
   const addFolder = async (kind: "skill" | "ref", f: string): Promise<string | null> => {
     const list = kind === "skill" ? sfs : refs;
     if (list.includes(f)) return null;
     let found: RefFolder | null = null;
-    if (kind === "skill" || local) {
-      try {
-        const r = await get<{ folders: RefFolder[] }>(`/agent-systems-reference-skills?${folderQuery([f])}`);
-        if (!r.folders[0]?.exists) return `${f} is not a folder on this server.`;
-        found = r.folders[0];
-        setInfo((m) => ({ ...m, [f]: r.folders[0] }));
-      } catch (e) { return e instanceof ApiError ? e.message : String(e); }
-    }
+    const key = kind === "ref" ? refKey(f) : f;
+    const m = onMachine(key);
+    try {
+      const r = await get<{ folders: RefFolder[] }>(`/agent-systems-reference-skills?${folderQuery([key])}`);
+      found = r.folders[0] ?? null;
+      // (a machine that cannot be reached now: the folder is added all the same, its skills listed once it can be)
+      if (!found?.exists && !(kind === "ref" && found?.error)) {
+        return found?.error ? `${found.error}` : `${m ? found?.folder.slice(m.length + 1) : f} is not a folder on ${m ?? "this server"}.`;
+      }
+      setInfo((x) => ({ ...x, [key]: found! }));
+    } catch (e) { return e instanceof ApiError ? e.message : String(e); }
     if (kind === "ref") onChange({ references: [...refs, f] });
     // a skill folder's skills are the agent's own: ticked when it is added
     else onChange({ skill_folders: [...sfs, f], skills: [...a.skills, ...(found?.skills ?? []).map((s) => s.path).filter((p) => !a.skills.includes(p))] });
@@ -661,11 +685,11 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
   const removeFolder = (kind: "skill" | "ref", f: string) => {
     // its skills go from the list, and so they are unticked (unless another folder offers them too)
     const still = without(kind, f);
-    const gone = new Set((info[f]?.skills ?? []).map((s) => s.path).filter((p) => !still.has(p)));
+    const gone = new Set((info[kind === "ref" ? refKey(f) : f]?.skills ?? []).map((s) => s.path).filter((p) => !still.has(p)));
     onChange({ ...(kind === "skill" ? { skill_folders: sfs.filter((x) => x !== f) } : { references: refs.filter((x) => x !== f) }),
       skills: a.skills.filter((p) => !gone.has(p)) });
   };
-  const mdFolders = [...sfs, ...(local ? refs : []), ...(opts?.open_folders ?? [])].filter((f, i, all) => all.indexOf(f) === i);
+  const mdFolders = [...sfs, ...refs.map(refKey), ...(opts?.open_folders ?? [])].filter((f, i, all) => all.indexOf(f) === i);
   const [mdFiles, setMdFiles] = useState<AgentsMdFile[]>([]);
   const mdKey = mdFolders.join("\n");
   useEffect(() => {
@@ -712,20 +736,22 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
         <label><input type="checkbox" checked={a.approval} onChange={(e) => onChange({ approval: e.target.checked })} data-testid="agentsys-agent-approval" /> wait for my approval before each turn</label>
       </div>
       <label>Skill folders</label>
-      <FolderList folders={sfs} info={info} checked testid="agentsys-skillfolder" placeholder="/path/to/a/folder with skills, on this server"
+      <FolderList folders={sfs} info={info} testid="agentsys-skillfolder" placeholder="/path/to/a/folder with skills, or <machine>:/path"
         suggestions={(opts?.open_folders ?? []).filter((f) => !sfs.includes(f))} onAdd={(f) => addFolder("skill", f)} onRemove={(f) => removeFolder("skill", f)}
-        onRescan={() => setRescan((n) => n + 1)}
-        note="Where this agent's own skills are (on this server: the agent CLI runs here). Its skills are listed below and ticked when the folder is added; an open folder can be added too." />
+        onRescan={() => setRescan((n) => n + 1)} anyMachine browse={{ title: "Add a skill folder", hint: "Open the folder that holds the skills, then add it.", machines }}
+        note="Where this agent's own skills are: on this server, or on a machine (a run copies the skills it gives from there). Its skills are listed below and ticked when the folder is added; an open folder can be added too." />
       <label>Reference folders</label>
-      <FolderList folders={refs} info={info} checked={local} where={local ? undefined : a.machine} testid="agentsys-ref"
+      <FolderList folders={refs} info={Object.fromEntries(refs.map((f) => [f, info[refKey(f)]]))} where={local ? undefined : a.machine} testid="agentsys-ref"
         placeholder={local ? "/path/to/a/folder on this server" : `/path/to/a/folder on ${a.machine}`}
         onAdd={(f) => addFolder("ref", f)} onRemove={(f) => removeFolder("ref", f)} onRescan={() => setRescan((n) => n + 1)}
-        note={`Read-only background for this agent${local ? "" : ` (paths on ${a.machine}; its skills there are not listed)`}. ${local ? "Skills found in them are listed below for this agent only, unticked: tick those it should use." : ""}`} />
+        browse={{ title: "Add a reference folder", hint: "The agent reads this folder for background.", machine: a.machine }}
+        note={`Read-only background for this agent${local ? "" : ` (paths on ${a.machine}, where it works)`}. Skills found in them are listed below for this agent only, unticked: tick those it should use.`} />
       <label>AGENTS.md ({ticked(mdFiles, a.agents_md ?? null).length} given{a.agents_md == null ? ", default" : ""})</label>
-      <AgentsMdList files={mdFiles} chosen={a.agents_md ?? null} onChange={(n) => onChange({ agents_md: n })} testid="agentsys-agents-md" />
+      <AgentsMdList files={mdFiles} chosen={a.agents_md ?? null} onChange={(n) => onChange({ agents_md: n })} testid="agentsys-agents-md" machines={machines} />
       <span className="muted small">
         The agent gets only the ticked files (their text, in this order) and only the ticked skills: its CLI&apos;s own lookup of AGENTS.md files and skills is
         turned off. Ticked by default: the files its CLI would load by itself (the global one{a.agents_md == null ? ", and in a chat's run that folder's own" : ""}).
+        A file on a machine (Browse…, or <code>&lt;machine&gt;:/path</code>) is copied from there when a run starts.
       </span>
       {isolation && <p className="small warn agentsys-isolation" data-testid="agentsys-isolation">{isolation}</p>}
       <label>Skills ({a.skills.length} given)
@@ -740,15 +766,24 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
             <label title={`${s.description}\n${s.path}`}>
               <input type="checkbox" checked={a.skills.includes(s.path)} onChange={() => toggle(s.path)} data-testid="agentsys-skill" data-skill={s.name}
                 data-ref={s.reference ? "1" : undefined} data-skill-folder={s.skillFolder ? "1" : undefined} /> {s.name}
-              <span className="muted small"> · {s.own ? "app skill" : s.skillFolder ? `skill folder: ${tail(s.skillFolder)}` : s.reference ? `reference: ${tail(s.reference)}` : `${tail(s.folder)} (not in its folders)`}</span>
+              <span className="muted small"> · {s.own ? "app skill" : s.skillFolder ? `skill folder: ${tail(s.skillFolder)}` : s.reference ? `reference: ${tail(s.reference)}` : s.single ? `file: ${tail(s.folder)}` : `${tail(s.folder)} (not in its folders)`}</span>
             </label>
-            <button className="icon-btn small agentsys-skill-edit" title={`Edit ${s.name}'s SKILL.md`} aria-label={`Edit ${s.name}`}
-              onClick={() => { setMaking(false); setEditing(editing === s.path ? null : s.path); }} data-testid="agentsys-skill-edit" data-skill={s.name}>✎</button>
+            {!onMachine(s.path) && <button className="icon-btn small agentsys-skill-edit" title={`Edit ${s.name}'s SKILL.md`} aria-label={`Edit ${s.name}`}
+              onClick={() => { setMaking(false); setEditing(editing === s.path ? null : s.path); }} data-testid="agentsys-skill-edit" data-skill={s.name}>✎</button>}
           </div>
         ))}
-        {!skills.length && <span className="muted small">No skill yet: add a skill folder, or make one with + New skill.</span>}
+        {!skills.length && <span className="muted small">No skill yet: add a skill folder, pick a SKILL.md, or make one with + New skill.</span>}
       </div>
-      {!making && <button className="btn small agentsys-new-skill" onClick={() => { setEditing(null); setMaking(true); }} data-testid="agentsys-new-skill">+ New skill</button>}
+      <div className="agentsys-row-buttons">
+        {!making && <button className="btn small agentsys-new-skill" onClick={() => { setEditing(null); setMaking(true); }} data-testid="agentsys-new-skill">+ New skill</button>}
+        <button className="btn small" onClick={() => setPickSkill(true)} data-testid="agentsys-pick-skill"
+          title="Give this agent one skill: pick its SKILL.md on this server or on a machine">+ SKILL.md file…</button>
+      </div>
+      {pickSkill && (
+        <FolderPicker title="Give a skill (its SKILL.md)" hint="Open the skill's folder, then click its SKILL.md." machines={machines}
+          file={{ what: "SKILL.md", match: (n) => n === "SKILL.md" }} confirmLabel="Give this skill" onClose={() => setPickSkill(false)}
+          onChoose={(p, m) => { setPickSkill(false); const x = atMachine(p, m); if (!a.skills.includes(x)) onChange({ skills: [...a.skills, x] }); }} />
+      )}
       {making && <NewSkill dir={opts?.skills_dir} onCancel={() => setMaking(false)}
         onMade={(skill, all) => { onSkills(all); onChange({ skills: [...a.skills.filter((p) => p !== skill.path), skill.path] }); setMaking(false); }} />}
       {editing && <SkillEditor key={editing} path={editing} users={sys.agents.filter((x) => x.skills.includes(editing)).map((x) => x.name)}
@@ -762,21 +797,31 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
 const tail = (f: string) => f.split("/").slice(-2).join("/");
 const folderQuery = (folders: string[]) => folders.map((f) => `folder=${encodeURIComponent(f)}`).join("&");
 
-/** A list of folders of an agent (skill folders, reference folders), each with the number of skills found in it. */
-function FolderList({ folders, info, checked, where, testid, placeholder, suggestions, note, onAdd, onRemove, onRescan }: {
-  folders: string[]; info: Record<string, RefFolder>; checked: boolean; where?: string; testid: string; placeholder: string; suggestions?: string[]; note: string;
+/** A list of folders of an agent (skill folders, reference folders), each with the number of skills found in it.
+ * `where`: the machine its paths are on; `anyMachine`: a folder may be on a machine (`<machine>:/path`); `browse`: the
+ * folder picker (on `machine`, or on this server and `machines`). */
+function FolderList({ folders, info, where, anyMachine, testid, placeholder, suggestions, note, browse, onAdd, onRemove, onRescan }: {
+  folders: string[]; info: Record<string, RefFolder | undefined>; where?: string; anyMachine?: boolean; testid: string; placeholder: string; suggestions?: string[]; note: string;
+  browse?: { title: string; hint: string; machine?: string; machines?: string[] };
   onAdd: (f: string) => Promise<string | null>; onRemove: (f: string) => void; onRescan: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const add = async () => {
-    const f = draft.trim().replace(/(.)\/+$/, "$1");
+  const [browsing, setBrowsing] = useState(false);
+  const addPath = async (f: string): Promise<boolean> => {
     setErr(null);
-    if (!f) return;
-    if (!f.startsWith("/")) { setErr("Give the folder's absolute path (starting with /)."); return; }
+    if (!(f.startsWith("/") || (anyMachine && onMachine(f)))) {
+      setErr(anyMachine ? "Give the folder's absolute path (starting with /), or <machine>:/path for one on a machine." : "Give the folder's absolute path (starting with /).");
+      return false;
+    }
     const e = await onAdd(f);
     if (e) setErr(e);
-    else setDraft("");
+    return !e;
+  };
+  const add = async () => {
+    const f = draft.trim().replace(/(.)\/+$/, "$1");
+    if (!f) return;
+    if (await addPath(f)) setDraft("");
   };
   return (
     <div className="agentsys-refs" data-testid={`${testid}s`}>
@@ -785,8 +830,8 @@ function FolderList({ folders, info, checked, where, testid, placeholder, sugges
         return (
           <div key={f} className="agentsys-ref-row" data-testid={testid} data-folder={f}>
             <span className="mono small" title={f}>{f}</span>
-            <span className={`muted small${checked && i && !i.exists ? " warn" : ""}`}>
-              {!checked ? `on ${where}` : !i ? "" : !i.exists ? "not found now" : `${i.skills.length} skill${i.skills.length === 1 ? "" : "s"}`}
+            <span className={`muted small${i && !i.exists ? " warn" : ""}`} title={i?.error}>
+              {where ? `on ${where}${i ? " · " : ""}` : ""}{!i ? "" : i.error ? "cannot be read now" : !i.exists ? "not found now" : `${i.skills.length} skill${i.skills.length === 1 ? "" : "s"}`}
             </span>
             <button className="icon-btn small" title={`Remove ${f}`} aria-label={`Remove ${f}`} onClick={() => onRemove(f)} data-testid={`${testid}-remove`}>✕</button>
           </div>
@@ -797,10 +842,16 @@ function FolderList({ folders, info, checked, where, testid, placeholder, sugges
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void add(); } }} className="mono" data-testid={`${testid}-input`} />
         {!!suggestions?.length && <datalist id={`${testid}-suggestions`}>{suggestions.map((f) => <option key={f} value={f} />)}</datalist>}
         <button className="btn small" onClick={() => void add()} disabled={!draft.trim()} data-testid={`${testid}-add`}>Add</button>
-        {checked && folders.length > 0 && <button className="icon-btn small" title="Look for skills in the folders again" aria-label="Rescan the folders" onClick={onRescan}>↻</button>}
+        {browse && <button className="btn small" onClick={() => setBrowsing(true)} data-testid={`${testid}-browse`}>Browse…</button>}
+        {folders.length > 0 && <button className="icon-btn small" title="Look for skills in the folders again" aria-label="Rescan the folders" onClick={onRescan}>↻</button>}
       </div>
       {err && <span className="small warn" data-testid={`${testid}-error`}>{err}</span>}
       <span className="muted small">{note}</span>
+      {browsing && browse && (
+        <FolderPicker title={browse.title} hint={browse.hint} machine={browse.machine} machines={browse.machines} confirmLabel="Add this folder"
+          onClose={() => setBrowsing(false)}
+          onChoose={(p, m) => { setBrowsing(false); void addPath(browse.machine ? p : atMachine(p, m)); }} />
+      )}
     </div>
   );
 }
@@ -1052,6 +1103,9 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
             )}
             {level?.agents.some(isModule) && <p className="muted small">Click a module to see the agents inside it.</p>}
             {run.error && <div className="error-text" data-testid="agentsys-run-error">{run.error}</div>}
+            {!!run.notices?.length && (
+              <ul className="small warn agentsys-run-notices" data-testid="agentsys-run-notices">{run.notices.map((n, i) => <li key={i}>{n}</li>)}</ul>
+            )}
             {run.result != null && (
               <div className="agentsys-result" data-testid="agentsys-result"><h4>Result</h4><MarkdownView text={run.result} /></div>
             )}
