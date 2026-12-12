@@ -836,7 +836,47 @@ One row per read or search an agent made through the tool gateway, granted or re
 | `artifacts_json` | TEXT | The artifacts it was given. |
 | `authz_json` | TEXT | Every tool call it made: `{tool, allowed, reason}`. |
 | `outcome` | TEXT, nullable | The accepted outcome. |
+| `input_json` | TEXT, nullable | Native (schema 3 / 4) runs: the data portion of the request exactly as the adapter received it (compact JSON in the projection's order). No protected instructions. |
+| `input_sha256` | TEXT, nullable | SHA-256 of `input_json`'s bytes. |
+| `loader_json` | TEXT, nullable | Native runs: the Skill loader receipt: Skill ref, package root, `waw-package@1` digest and the files it loaded. |
 | `created_at` | DATETIME | Started. |
+
+## `wf_data` — data versions of a native run
+
+Every value a native (schema 3 / 4) run binds or produces, as an immutable version. The run's checkpoint (`wf_runs.state_json` → `data`) names the current version of each data node.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID (the version id). |
+| `run_id` | TEXT, FK → `wf_runs.id` | The run. |
+| `seq` | INTEGER | Order within the run (unique per run). |
+| `data_id` | TEXT | The graph's data node id (`source`, `visible`, …). |
+| `scope`, `iteration` | TEXT, INTEGER | The loop scope and iteration it belongs to (`-` and `0` at the top level). |
+| `type_name` | TEXT | The registry type of the value. |
+| `sha256` | TEXT | SHA-256 of the canonical JSON of the value. |
+| `value_json` | TEXT | The value, restricted fields included (the API redacts them per observer). |
+| `source` | TEXT | `input` (a run input), `literal` or `output` (a node's output port). |
+| `node`, `port`, `op_id` | TEXT, nullable | The producer: node and port (for an input, `port` is the input name) and the operation id. |
+| `value_ref` | TEXT, nullable | The `wf_values` version a run input was taken from. |
+| `origin` | TEXT | `fixture`, `live`, or the stored value's origin (`example`, `input`, `simulation`, `correction`). |
+| `created_at` | DATETIME | Recorded. |
+
+## `wf_values` — versioned inputs and examples of a native workflow
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `wf_id` | TEXT | The workflow id. |
+| `name` | TEXT | The run input it is a value of. |
+| `version` | INTEGER | 1, 2, … per (`wf_id`, `name`). Immutable. |
+| `type_name` | TEXT | The registry type. |
+| `sha256` | TEXT | SHA-256 of the canonical JSON of the value. |
+| `value_json` | TEXT | The value (artifact references carry the digest computed when they were bound). |
+| `origin` | TEXT | `example`, `input`, `simulation` (a copy of an observed value; never eligible for a live run) or `correction`. |
+| `base_id` | TEXT, nullable | The version this one edits. |
+| `source_run`, `source_data` | TEXT, nullable | A simulation copy or correction: the run and `wf_data` version it derives from. |
+| `reason` | TEXT, nullable | A correction's reason (required for one). |
+| `created_at` | DATETIME | Saved. |
 
 ## `wf_traces` — raw invocation traces (private)
 

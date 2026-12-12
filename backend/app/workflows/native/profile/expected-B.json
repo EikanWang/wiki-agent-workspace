@@ -1,0 +1,35 @@
+{
+  "agentInput": {
+    "profile": {
+      "latencyUs": 76,
+      "counters": [
+        {
+          "id": "bandwidth",
+          "value": 315,
+          "unit": "GB/s"
+        },
+        {
+          "id": "l2_hit",
+          "value": 87,
+          "unit": "%"
+        }
+      ]
+    },
+    "goalUs": 70
+  },
+  "terminalOutput": {
+    "analysis": {
+      "gapUs": 6,
+      "usedIds": [
+        "bandwidth",
+        "l2_hit"
+      ]
+    }
+  },
+  "status": "completed",
+  "steps": [
+    "project.done",
+    "analyze.done",
+    "finish"
+  ]
+}

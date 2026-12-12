@@ -1,0 +1,509 @@
+"""Native workflows (schema 3 / 4) and the Data editor: the profile demonstration (requirements V7 fixtures/profile),
+DAT-01…DAT-08, OBS-02, RUN-01 and the schema 3 / 4 grammar checks this host build supports. Synthetic data only."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from backend.app.db import Database
+from backend.app.models import WfData, WfInvocation, WfRun, WfTrace, WfTransition
+from backend.app.workflows.definition import validate
+from backend.app.workflows.engine import DefinitionError, Engine
+from backend.app.workflows.native import grammar, profile, service
+from backend.app.workflows.native.packages import PackageError, PackageStore, identity
+from backend.app.workflows.native.types import check
+from backend.app.workflows.registry import default_releases
+
+REQ = Path(__file__).resolve().parents[2] / "requirements" / "20261212" / "Agent_System_V7" / "fixtures" / "profile"
+
+
+@pytest.fixture
+def db(tmp_path) -> Database:
+    d = Database(tmp_path / "wf.sqlite3")
+    d.migrate()
+    return d
+
+
+def steps(db: Database, rid: str) -> list[str]:
+    with db.read() as s:
+        trs = list(s.scalars(select(WfTransition).where(WfTransition.run_id == rid).order_by(WfTransition.seq)))
+    return [f"{t.node}.{t.outcome}" if t.kind == "node" else t.node for t in trs if t.kind in ("node", "end")]
+
+
+def invocations(db: Database, rid: str) -> list[WfInvocation]:
+    with db.read() as s:
+        return list(s.scalars(select(WfInvocation).where(WfInvocation.run_id == rid)))
+
+
+def output(db: Database, rid: str) -> dict:
+    with db.read() as s:
+        r = s.get(WfRun, rid)
+        assert r is not None
+        return json.loads(r.output_json or "{}")
+
+
+def model_calls(db: Database, rid: str) -> int:
+    with db.read() as s:
+        r = s.get(WfRun, rid)
+        assert r is not None
+        return json.loads(r.world_json or "{}").get("modelCalls", 0)
+
+
+# =========================================================================== fixtures, releases and the package
+def test_shipped_fixture_copies_equal_the_requirement_package():
+    names = ["registry-1.json", "registry-2.json", "workflow-A.json", "workflow-B.json", "input-initial.json",
+             "input-expanded.json", "input-reordered.json", "expected-A.json", "expected-B.json"]
+    if not REQ.is_dir():
+        pytest.skip("the requirement package is not in this checkout")
+    for n in names:
+        assert (profile.DIR / n).read_bytes() == (REQ / n).read_bytes(), n
+    assert (profile.PACKAGES / "profile-analyst" / "SKILL.md").read_bytes() == (REQ / "profile-analyst" / "SKILL.md").read_bytes()
+
+
+def test_releases_differ_only_in_the_projection_selection():
+    r1, r2 = json.loads((profile.DIR / "registry-1.json").read_text()), json.loads((profile.DIR / "registry-2.json").read_text())
+    for k in ("release",):
+        r1.pop(k), r2.pop(k)
+    assert r1["projection"].pop("requiredIds") == ["bandwidth"]
+    assert r2["projection"].pop("requiredIds") == ["bandwidth", "l2_hit"]
+    assert r1 == r2
+    rels = default_releases()
+    a, b = rels["profile-demo@1"], rels["profile-demo@2"]
+    assert a.digest != b.digest and a.digest.startswith("sha256:")
+    ma, mb = a.manifest(), b.manifest()
+    assert ma["release"] == "profile-demo@1" and mb["release"] == "profile-demo@2"
+    assert ma["handlers"]["profile.project"]["config"]["requiredIds"] == ["bandwidth"]
+    assert mb["handlers"]["profile.project"]["config"]["requiredIds"] == ["bandwidth", "l2_hit"]
+    assert service._strip(ma, "profile.project") == service._strip(mb, "profile.project")
+    # both bind the one reviewed package, by its host-computed identity
+    pa = ma["handlers"]["profile.analyze"]["role"]["package"]
+    assert pa == mb["handlers"]["profile.analyze"]["role"]["package"] and pa["root"] == "profile-analyst"
+    ident = identity(profile.PACKAGES / "profile-analyst")
+    raw = (profile.PACKAGES / "profile-analyst" / "SKILL.md").read_bytes()
+    assert ident["entries"] == [{"path": "SKILL.md", "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                                 "executable": False}]
+    assert pa["digest"] == ident["digest"]
+    # the metadata files are verified before translation
+    assert a.metadata["sha256"] == profile.METADATA["profile-demo@1"][1]
+
+
+def test_package_loader_refuses_changed_bytes(tmp_path):
+    root = tmp_path / "profile-analyst"
+    shutil.copytree(profile.PACKAGES / "profile-analyst", root)
+    store = PackageStore()
+    pkg = store.register("profile.analyst@1", root)
+    text, receipt = store.load("profile.analyst@1", pkg.digest)
+    assert text.startswith("---") or text and receipt["digest"] == pkg.digest and receipt["files"] == ["SKILL.md"]
+    (root / "SKILL.md").write_bytes((root / "SKILL.md").read_bytes() + b"\nchanged\n")
+    with pytest.raises(PackageError) as e:
+        store.load("profile.analyst@1", pkg.digest)
+    assert e.value.code == "skill_changed"
+    with pytest.raises(PackageError):
+        store.get("profile.analyst@9")
+
+
+def test_the_trace_digest_is_computed_at_registration_and_read_only_by_the_reviewer():
+    reg = default_releases()["profile-demo@1"]
+    meta = reg.artifacts.known("fixture/trace-7", 1)
+    assert meta["sha256"] == hashlib.sha256(b"test-trace-7").hexdigest()
+    assert reg.artifacts.read("fixture/trace-7", 1, ("public", "reviewer")) == b"test-trace-7"
+    from backend.app.workflows.isolation import Denied
+    with pytest.raises(Denied):
+        reg.artifacts.read("fixture/trace-7", 1, ("public",))
+    with pytest.raises(Denied):
+        reg.artifacts.metadata("fixture/trace-7", 1, ("public",))
+
+
+# =========================================================================== the five profile rows (RUN-01)
+@pytest.mark.parametrize("row", list(profile.ROWS))
+async def test_profile_rows(db, row):
+    eng = Engine(db)
+    rid = await profile.run_row(eng, row)
+    spec = profile.ROWS[row]
+    run = eng.load(rid)
+    if spec["expected"] is None:
+        assert run.status == "failed"
+        out = output(db, rid)
+        assert out["exitReason"] == "invalid_input"
+        assert [d["code"] for d in out["diagnostics"]] == ["missing_selected_id"]
+        assert out["diagnostics"][0]["path"] == "source.counters[id=l2_hit]"
+        assert model_calls(db, rid) == 0 and invocations(db, rid) == []
+        assert steps(db, rid) == []  # nothing committed past the entry
+        return
+    exp = profile.expected(spec["expected"])
+    assert run.status == exp["status"]
+    assert steps(db, rid) == exp["steps"]
+    assert output(db, rid)["outputs"] == exp["terminalOutput"]
+    inv = invocations(db, rid)
+    assert len(inv) == 1 and model_calls(db, rid) == 1
+    captured = inv[0].input_json
+    assert json.loads(captured) == exp["agentInput"]
+    assert inv[0].input_sha256 == hashlib.sha256(captured.encode()).hexdigest()
+    # the selection order is the binding's, never the source row order
+    assert [c["id"] for c in json.loads(captured)["profile"]["counters"]] == exp["terminalOutput"]["analysis"]["usedIds"]
+    receipt = json.loads(inv[0].loader_json)
+    assert receipt["skill"] == "profile.analyst@1" and receipt["package"] == "profile-analyst"
+    assert receipt["digest"] == identity(profile.PACKAGES / "profile-analyst")["digest"]
+    # the data portion excludes the protected instructions, the extension map, the document and the trace
+    for word in ("trace", "shape", "workload", "occupancy", "profile analyst of a local fixture"):
+        assert word not in captured
+    with db.read() as s:
+        tr = s.get(WfTrace, inv[0].id)
+        assert "test-trace-7" not in tr.request_json and "fixture/trace-7" not in tr.request_json
+        assert "1024 x 4096" not in tr.request_json and "Check the workload" not in tr.request_json
+
+
+async def test_pins_are_separate_identities(db):
+    eng = Engine(db)
+    rid = await profile.run_row(eng, "A+initial")
+    res = eng.load(rid).resolved
+    ident = res["_identity"]
+    assert ident["product"].startswith("wiki-agent-workspace@")
+    assert (ident["schemaVersion"], ident["workflow"], ident["revision"], ident["registry"]) == (4, "profile-analysis", 1, "profile-demo@1")
+    assert res["_release"]["digest"] == default_releases()["profile-demo@1"].digest
+    assert res["_nodes"]["analyze"]["packageDigest"] == res["_packages"]["profile.analyst@1"]["digest"]
+    b = res["_bindings"]["analyze.profile"]
+    assert b["producer"] == "project.view" and b["projection"]["requiredIds"] == ["bandwidth"]
+    assert res["_bindings"]["project.source"]["producer"] == "input:profile"
+    # the run id is the row's own; the op ids use the one scheduler's format
+    with db.read() as s:
+        ops = [t.op_id for t in s.scalars(select(WfTransition).where(WfTransition.run_id == rid, WfTransition.kind == "node"))]
+    assert ops == [f"{rid}:-:0:project", f"{rid}:-:0:analyze"]
+
+
+async def test_restart_resumes_a_native_run_from_its_checkpoint(db):
+    eng = Engine(db)
+    rid = profile.start_fixture(eng, "profile-expanded", profile.definition_for(revision="B"))
+    await eng.drive(rid, until=lambda r: r.node == "analyze")  # "crash" after the projection committed
+    assert eng.load(rid).node == "analyze"
+    eng2 = Engine(db, adapters_factory=lambda row: profile.adapters_for(row.fixture, profile.make_world(row.fixture, json.loads(row.world_json))))
+    out = await eng2.recover()
+    assert rid in out["resumed"]
+    assert eng2.load(rid).status == "completed"
+    assert output(db, rid)["outputs"] == profile.expected("B")["terminalOutput"]
+    assert len(invocations(db, rid)) == 1  # the projection ran once, the leaf once
+    with db.read() as s:
+        assert len(list(s.scalars(select(WfData).where(WfData.run_id == rid, WfData.node == "project")))) == 1
+
+
+# =========================================================================== the grammar (schema 3 / 4)
+def _regs():
+    return default_releases()
+
+
+def _errs(d) -> list[tuple[str, str]]:
+    return [(e["path"], e.get("code", "")) for e in validate(d, _regs()).errors]
+
+
+def test_both_profile_graphs_validate_and_schema2_is_unchanged():
+    assert _errs(profile.definition_for(revision="A")) == []
+    assert _errs(profile.definition_for(revision="B")) == []
+    d2 = {"schemaVersion": 2, "id": "x", "revision": 1, "registry": "profile-demo@1", "entry": "a", "nodes": {"a": {"kind": "end", "handler": "h"}}}
+    assert any("native release" in e["message"] for e in validate(d2, _regs()).errors)
+
+
+def test_grammar_diagnostics_name_the_offending_path():
+    base = profile.definition_for(revision="A")
+
+    def edit(f):
+        d = copy.deepcopy(base)
+        f(d)
+        return _errs(d)
+
+    assert ("nodes.project.extra", "unknown_field") in edit(lambda d: d["nodes"]["project"].update(extra=1))
+    assert ("returns", "missing_field") in edit(lambda d: d.pop("returns"))
+    assert ("returns", "bad_returns") in edit(lambda d: d.update(returns=["completed", "completed"]))
+    assert ("returns", "unproducible_return") in edit(lambda d: d.update(returns=["completed", "partial"]))
+    assert ("nodes.analyze.in.profile", "dangling_data") in edit(lambda d: d["nodes"]["analyze"]["in"].update(profile="nope"))
+    assert ("nodes.analyze.out.analysis", "two_producers") in edit(lambda d: d["nodes"]["analyze"]["out"].update(analysis="visible"))
+    assert ("nodes.analyze.in.goalUs", "type_mismatch") in edit(lambda d: d["nodes"]["analyze"]["in"].update(goalUs="visible"))
+    assert ("nodes.project.inputs", "mixed_maps") in edit(lambda d: d["nodes"]["project"].update(inputs={}))
+    assert ("data.visible", "no_producer") in edit(lambda d: d["nodes"]["project"].update(out={}))
+    assert ("nodes.analyze.skill", "bad_binding") in edit(lambda d: d["nodes"]["analyze"].update(skill="profile.analyst@2"))
+    assert ("nodes.finish.next.done", "unknown_outcome") not in edit(lambda d: None)
+    # a control cycle
+    assert any(c == "cycle" for _, c in edit(lambda d: d["nodes"]["analyze"]["next"].update(done={"node": "project"})))
+    # a consumer that runs before its producer
+    def early(d):
+        d["entry"] = "analyze"
+        d["nodes"]["analyze"]["next"]["done"] = {"node": "project"}
+        d["nodes"]["project"]["next"]["done"] = {"node": "finish"}
+    assert ("nodes.analyze.in.profile", "unsatisfied_dependency") in edit(early)
+    # the later stencils are recognised and refused at their path; schema 3 needs the Loop runtime
+    assert ("nodes.project.kind", "unsupported_capability") in edit(lambda d: d["nodes"]["project"].update(kind="decision"))
+    assert ("nodes.project.kind", "unsupported_capability") in edit(lambda d: d["nodes"]["project"].update(kind="workflowAgent"))
+    assert ("schemaVersion", "unsupported_capability") in edit(lambda d: (d.update(schemaVersion=3), d.pop("returns")))
+
+
+async def test_an_invalid_native_graph_never_starts(db):
+    eng = Engine(db)
+    d = profile.definition_for(revision="A")
+    d["nodes"]["analyze"]["in"]["profile"] = "nope"
+    with pytest.raises(DefinitionError):
+        profile.start_fixture(eng, "profile-initial", d)
+    with db.read() as s:
+        assert s.scalar(select(WfRun.id)) is None
+
+
+# =========================================================================== DAT-06 / DAT-08 type and access checks
+def test_dat06_zero_false_null_absent_duplicate_are_distinct():
+    reg = default_releases()["profile-demo@1"]
+    T = reg.types
+    good = profile.inputs_for("profile-initial")["profile"]
+    zero = copy.deepcopy(good)
+    zero["counters"][0]["value"] = 0
+    assert check(zero, {"ref": "KernelProfile"}, T) == []
+    view, diags = profile.project(reg, zero, reg.handlers["profile.project"].config)
+    assert diags == [] and view["counters"][0]["value"] == 0  # zero is preserved, not dropped
+    assert check(False, {"ref": "Boolean"}, T) == [] and check(0, {"ref": "Boolean"}, T)[0]["code"] == "type_mismatch"
+    null = copy.deepcopy(good)
+    null["latencyUs"] = None
+    absent = copy.deepcopy(good)
+    absent.pop("latencyUs")
+    dup = copy.deepcopy(good)
+    dup["counters"].append(dict(dup["counters"][0]))
+    codes = [[d["code"] for d in check(v, {"ref": "KernelProfile"}, T)] for v in (null, absent, dup)]
+    assert codes == [["null_not_allowed"], ["missing_required"], ["duplicate_key"]]
+
+
+@pytest.mark.parametrize("change, code", [
+    (lambda p: p["counters"].append(dict(p["counters"][0])), "duplicate_key"),
+    (lambda p: p["counters"][0].update(unit="MB/s"), "not_allowed_value"),
+    (lambda p: p["counters"][0].update(value=float("nan")), "nonfinite"),
+    (lambda p: p["counters"][1].update(value=120), "out_of_range"),
+    (lambda p: p["counters"][0].update(value=-1), "out_of_range"),
+    (lambda p: p.update(surprise=1), "unknown_field"),
+    (lambda p: p["counters"].pop(0), "missing_selected_id"),
+])
+async def test_the_projection_rejects_before_any_model_call(db, change, code):
+    eng = Engine(db)
+    inputs = profile.inputs_for("profile-initial")
+    change(inputs["profile"])
+    try:
+        rid = profile.start_fixture(eng, "profile-initial", profile.definition_for(revision="A"), inputs=inputs)
+    except DefinitionError as exc:  # a run input that is not of its type does not start
+        assert code in [p.get("code") for p in exc.problems]
+        return
+    await eng.drive(rid)
+    assert eng.load(rid).status == "failed"
+    assert code in [d["code"] for d in output(db, rid)["diagnostics"]]
+    assert model_calls(db, rid) == 0 and invocations(db, rid) == []
+
+
+def test_extra_counter_rows_are_valid():
+    reg = default_releases()["profile-demo@1"]
+    p = profile.inputs_for("profile-expanded")["profile"]
+    view, diags = profile.project(reg, p, reg.handlers["profile.project"].config)
+    assert diags == [] and [c["id"] for c in view["counters"]] == ["bandwidth"]
+
+
+def test_dat08_restricted_fields_cannot_be_selected():
+    reg = default_releases()["profile-demo@1"]
+    regs = _regs()
+    # a raw map: the full record (with the reviewer-only trace) wired straight to the Analyst
+    d = profile.definition_for(revision="A")
+    d["nodes"]["analyze"]["in"]["profile"] = "source"
+    assert ("nodes.analyze.in.profile", "restricted_transfer") in [(e["path"], e.get("code")) for e in validate(d, regs).errors]
+    # an alias: a selection that names the restricted field
+    p = profile.inputs_for("profile-initial")["profile"]
+    cfg = dict(reg.handlers["profile.project"].config, include=["latencyUs", "counters", "trace"])
+    view, diags = profile.project(reg, p, cfg)
+    assert view is None and diags[0]["code"] == "not_projectable" and diags[0]["path"] == "trace"
+    # a child return: workflowAgent is not available in this build; such a graph is refused at its path
+    d = profile.definition_for(revision="A")
+    d["nodes"]["child"] = {"kind": "workflowAgent", "workflow": "x", "in": {"profile": "source"}, "out": {}, "next": {}}
+    assert ("nodes.child.kind", "unsupported_capability") in [(e["path"], e.get("code")) for e in validate(d, regs).errors]
+    assert grammar.is_native(d)
+
+
+def test_dat07_a_folded_collection_stays_one_value_and_one_port():
+    reg = default_releases()["profile-demo@1"]
+    p = profile.inputs_for("profile-initial")["profile"]
+    p["counters"] = [{"id": f"c{i:03}", "value": i, "unit": "GB/s"} for i in range(100)]
+    assert check(p, {"ref": "KernelProfile"}, reg.types) == []
+    view, diags = profile.project(reg, p, dict(reg.handlers["profile.project"].config, requiredIds=["c042"]))
+    assert diags == [] and view["counters"] == [{"id": "c042", "value": 42, "unit": "GB/s"}]
+    d = profile.definition_for(revision="A")
+    assert list(d["nodes"]["project"]["in"]) == ["source"]  # no port per row
+
+
+# =========================================================================== the Data editor through the API
+async def test_profile_demo_through_the_api(running_app, settings):
+    """Install A, run it, change the mapping in the editor (preview, Commit binding → revision 2 = workflow B), run B,
+    repeat A and compare (DAT-01, DAT-02, DAT-04, DAT-05, DAT-07, OBS-02, RUN-01); revisions survive a restart."""
+    h = await running_app()
+    api = h.api
+    r = await api.post(f"/api/v1/workflows/templates/{profile.WORKFLOW}")
+    assert r.status_code == 201, r.text
+    assert r.json()["definition"] == profile.definition_for(revision="A")
+    wf = f"/api/v1/workflows/{profile.WORKFLOW}"
+
+    # A + initial
+    run_a = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-initial"})).json()
+    assert run_a["status"] == "completed", run_a
+    got = (await api.get(f"/api/v1/workflows/runs/{run_a['id']}")).json()
+    assert got["inputs"]["profile"]["trace"] == {"restricted": "reviewer"}  # the author does not see the trace
+    assert json.loads(json.dumps(got["invocations"][0]["input"])) == profile.expected("A")["agentInput"]
+    rev = (await api.get(f"/api/v1/workflows/runs/{run_a['id']}?as=reviewer")).json()
+    assert rev["inputs"]["profile"]["trace"]["sha256"] == hashlib.sha256(b"test-trace-7").hexdigest()
+    art = f"/api/v1/workflows/runs/{run_a['id']}/artifact?ref=fixture/trace-7&version=1"
+    assert (await api.get(art)).status_code == 403
+    a = (await api.get(art + "&as=reviewer")).json()
+    assert a["text"] == "test-trace-7" and a["sha256"] == hashlib.sha256(b"test-trace-7").hexdigest()
+    assert (await api.get(f"/api/v1/workflows/runs/{run_a['id']}/artifact?ref=fixture/trace-8&version=1&as=reviewer")).status_code == 404
+
+    # DAT-01: the example grows by a row (a value change: a new version; no type or graph revision)
+    v1 = (await api.post(f"{wf}/values", json={"name": "profile", "fixture": "profile-initial"})).json()
+    assert v1["version"] == 1 and v1["value"]["trace"] == {"restricted": "reviewer"}
+    grown = copy.deepcopy(v1["value"])
+    grown["counters"].append({"id": "l2_hit", "value": 87, "unit": "%"})
+    v2 = (await api.post(f"{wf}/values", json={"name": "profile", "value": grown, "base": v1["id"]})).json()
+    assert v2["version"] == 2 and v2["sha256"] != v1["sha256"]
+    full = (await api.get(f"{wf}/values?as=reviewer")).json()["values"]
+    assert full[1]["value"]["trace"]["ref"] == "fixture/trace-7"  # the author's edit kept the trace it cannot see
+    assert len((await api.get(wf)).json()["revisions"]) == 1
+    run_a2 = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-initial", "values": {"profile": v2["id"]}})).json()
+    data_a2 = (await api.get(f"/api/v1/workflows/runs/{run_a2['id']}/data")).json()
+    src = next(v for v in data_a2["versions"] if v["data"] == "source")
+    assert src["valueRef"] == v2["id"] and src["origin"] == "example"
+    assert data_a2["invocations"][0]["input"] == profile.expected("A")["agentInput"]
+
+    # Mapping: the editor's preview is the dispatch projection
+    m = (await api.get(f"{wf}/mapping")).json()
+    c = m["consumers"][0]
+    assert c["consumer"] == "analyze.profile" and c["requiredIds"] == ["bandwidth"]
+    assert {f["id"]: f["visibility"] for f in c["fields"]}["trace"] == "reviewer"
+    pv = (await api.post(f"{wf}/preview", json={"consumer": "analyze.profile", "requiredIds": ["bandwidth", "l2_hit"],
+                                                 "valueId": v2["id"]})).json()
+    assert pv["ok"] and pv["value"] == profile.expected("B")["agentInput"]["profile"] and pv["itemCount"] == 2
+    bad = (await api.post(f"{wf}/preview", json={"consumer": "analyze.profile", "requiredIds": ["bandwidth", "l2_hit"],
+                                                  "valueId": v1["id"]})).json()
+    assert not bad["ok"] and bad["diagnostics"][0]["code"] == "missing_selected_id"
+    leak = (await api.post(f"{wf}/preview", json={"consumer": "analyze.profile", "include": ["latencyUs", "trace"],
+                                                   "valueId": v2["id"]})).json()
+    assert not leak["ok"] and leak["value"] is None and "test-trace" not in json.dumps(leak)
+    nope = await api.post(f"{wf}/bindings", json={"consumer": "analyze.profile", "requiredIds": ["l2_hit"]})
+    assert nope.status_code == 400 and nope.json()["error"]["code"] == "NO_RELEASE"
+
+    # Commit binding → revision 2, which is the supplied workflow B
+    cb = await api.post(f"{wf}/bindings", json={"consumer": "analyze.profile", "requiredIds": ["bandwidth", "l2_hit"]})
+    assert cb.status_code == 200, cb.text
+    assert cb.json()["definition"] == profile.definition_for(revision="B")
+    assert cb.json()["binding"]["to"]["release"] == "profile-demo@2"
+
+    run_b = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-reordered"})).json()
+    assert run_b["status"] == "completed" and run_b["revision"] == 2
+    run_b_bad = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-initial"})).json()
+    assert run_b_bad["status"] == "failed" and run_b_bad["errorCode"] == "invalid_input"
+    # repeat A after saving B: revision 1 keeps its pin and projection
+    run_a3 = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-expanded", "revision": 1})).json()
+    d3 = (await api.get(f"/api/v1/workflows/runs/{run_a3['id']}/data")).json()
+    assert d3["identity"]["registry"] == "profile-demo@1" and d3["bindings"]["analyze.profile"]["projection"]["requiredIds"] == ["bandwidth"]
+    assert d3["invocations"][0]["input"] == profile.expected("A")["agentInput"]
+
+    # OBS-02: the inspector names the changed projection and the first differing value
+    cmp = (await api.get(f"/api/v1/workflows/runs/{run_a3['id']}/compare/{run_b['id']}")).json()
+    assert {p["pin"] for p in cmp["pins"]} == {"revision", "registry", "registryDigest"}
+    bnd = next(b for b in cmp["bindings"] if b["consumer"] == "analyze.profile")
+    assert bnd["changes"] == [{"path": "projection.requiredIds", "change": "changed", "a": ["bandwidth"], "b": ["bandwidth", "l2_hit"]}]
+    assert cmp["firstDifference"]["data"] == "visible"
+    assert cmp["firstDifference"]["path"] == "counters[id=l2_hit]" and cmp["firstDifference"]["change"] == "added"
+    assert next(x for x in cmp["data"] if x["data"] == "source")["changes"][0]["change"] == "order"
+    hist = (await api.get(f"/api/v1/workflows/runs/{run_a['id']}/data")).json()
+    vis = next(v for v in hist["versions"] if v["data"] == "visible")
+    assert [c["id"] for c in vis["value"]["counters"]] == ["bandwidth"]  # historical A still omits L2
+    assert vis["consumers"][0]["node"] == "analyze" and vis["producer"]["node"] == "project"
+
+    # DAT-04: a map, a Markdown document and a trace reference edited in the example survive; the Analyst gets none
+    ex = copy.deepcopy(full[1]["value"])
+    ex["extra"] = {"shape": "2048 x 4096", "note": "rerun"}
+    ex["analysis"] = {"mediaType": "text/markdown", "text": "# Look\n\n<script>alert(1)</script> `rm -rf /`"}
+    ex["trace"] = {"ref": "fixture/trace-8", "version": 1}
+    v3 = (await api.post(f"{wf}/values?as=reviewer", json={"name": "profile", "value": ex, "base": v2["id"]})).json()
+    assert v3["value"]["trace"]["sha256"] == hashlib.sha256(b"test-trace-8").hexdigest()
+    denied = await api.post(f"{wf}/values", json={"name": "profile", "base": v2["id"],
+                                                   "value": dict(ex, trace={"ref": "fixture/trace-7", "version": 1})})
+    assert denied.status_code == 403  # an author cannot re-point the reviewer-only trace
+    bad_ref = await api.post(f"{wf}/values?as=reviewer", json={"name": "profile", "value": dict(ex, trace={"ref": "x", "version": 1})})
+    assert bad_ref.status_code == 400 and bad_ref.json()["error"]["code"] == "INVALID_VALUE"
+
+    h2 = await running_app(settings)  # restart: revisions, values and runs persist
+    api2 = h2.api
+    revs = (await api2.get(wf)).json()["revisions"]
+    assert [x["revision"] for x in revs] == [1, 2]
+    reopened = (await api2.get(f"{wf}/values?as=reviewer")).json()["values"][2]["value"]
+    assert reopened["extra"] == ex["extra"] and reopened["analysis"] == ex["analysis"] and reopened["trace"]["ref"] == "fixture/trace-8"
+    pv3 = (await api2.post(f"{wf}/preview", json={"consumer": "analyze.profile", "valueId": v3["id"]})).json()
+    assert set(pv3["value"]) == {"latencyUs", "counters"} and "<script>" not in json.dumps(pv3)
+    run_c = (await api2.post(f"{wf}/runs?wait=true", json={"fixture": "profile-expanded", "values": {"profile": v3["id"]}})).json()
+    dc = (await api2.get(f"/api/v1/workflows/runs/{run_c['id']}/data")).json()
+    inp = json.dumps(dc["invocations"][0]["input"])
+    assert "2048" not in inp and "<script>" not in inp and "trace" not in inp and "rerun" not in inp
+    tr = (await api2.get(f"/api/v1/workflows/runs/{run_c['id']}/traces")).json()["traces"][0]
+    assert "<script>" not in json.dumps(tr["requests"]) and "2048 x 4096" not in json.dumps(tr["requests"]) and "fixture/trace-8" not in json.dumps(tr["requests"])
+
+    # DAT-05: a simulation copy of an observed value: its own origin and identity, the original untouched
+    src_c = next(v for v in dc["versions"] if v["data"] == "source")
+    sim_val = copy.deepcopy(src_c["value"])
+    sim_val["latencyUs"] = 80
+    sim = (await api2.post(f"{wf}/values", json={"name": "profile", "origin": "simulation", "value": sim_val,
+                                                  "sourceRun": run_c["id"], "sourceData": src_c["id"]})).json()
+    assert sim["origin"] == "simulation" and not sim["liveEligible"] and sim["sourceData"] == src_c["id"]
+    assert sim["id"] != v3["id"] and sim["sha256"] != src_c["sha256"]
+    run_s = (await api2.post(f"{wf}/runs?wait=true", json={"fixture": "profile-expanded", "values": {"profile": sim["id"]}})).json()
+    ds = (await api2.get(f"/api/v1/workflows/runs/{run_s['id']}/data?as=reviewer")).json()
+    s_src = next(v for v in ds["versions"] if v["data"] == "source")
+    assert s_src["origin"] == "simulation" and s_src["valueRef"] == sim["id"] and s_src["value"]["trace"]["ref"] == "fixture/trace-8"
+    assert ds["invocations"][0]["input"]["profile"]["latencyUs"] == 80
+    again = (await api2.get(f"/api/v1/workflows/runs/{run_c['id']}/data")).json()
+    assert next(v for v in again["versions"] if v["data"] == "source")["sha256"] == src_c["sha256"]
+    live = await api2.post(f"{wf}/runs", json={"mode": "live", "values": {"profile": sim["id"]}})
+    assert live.status_code == 400
+    corr = await api2.post(f"{wf}/values", json={"name": "profile", "origin": "correction", "value": sim_val,
+                                                  "sourceRun": run_c["id"], "sourceData": src_c["id"]})
+    assert corr.status_code == 400 and corr.json()["error"]["code"] == "NO_REASON"
+
+    # DAT-07: pinning a row of the folded collection changes the layout only
+    lay = await api2.put(f"{wf}/layout", json={"layout": {"nodes": {}, "data": {"source": {"folded": True, "pinned": ["l2_hit"]}}}})
+    assert lay.status_code == 200
+    got = (await api2.get(wf)).json()
+    assert got["layout"]["data"]["source"]["pinned"] == ["l2_hit"] and [x["revision"] for x in got["revisions"]] == [1, 2]
+    exp = (await api2.get(f"{wf}/export")).json()
+    assert exp["project"]["layout.json"]["data"]["source"]["pinned"] == ["l2_hit"]
+
+
+async def test_dat03_schema_draft_compatibility(running_app):
+    h = await running_app()
+    api = h.api
+    await api.post(f"/api/v1/workflows/templates/{profile.WORKFLOW}")
+    wf = f"/api/v1/workflows/{profile.WORKFLOW}"
+    reg = default_releases()["profile-demo@1"]
+    kp = copy.deepcopy(reg.types["KernelProfile"])
+    added = copy.deepcopy(kp)
+    added["fields"].append({"id": "notes", "type": {"kind": "scalar", "base": "string"}, "required": False,
+                            "nullable": False, "visibility": "public"})
+    r = (await api.post(f"{wf}/types/preview", json={"type": "KernelProfile", "draft": added})).json()
+    assert r["compatible"] and r["affected"] == [] and "pinned to profile-demo@1" in r["adoption"]
+    unit = copy.deepcopy(added)
+    unit["fields"][0]["type"]["unit"] = "ms"
+    r = (await api.post(f"{wf}/types/preview", json={"type": "KernelProfile", "draft": unit})).json()
+    assert not r["compatible"] and r["adoption"].startswith("blocked")
+    assert [c["change"] for c in r["changes"] if not c["compatible"]] == ["unit"]
+    assert {"nodes.project.in.source", "nodes.analyze.in.profile", "nodes.project.out.view"} <= {a["path"] for a in r["affected"]}
+    # the saved definition and its release are unchanged
+    assert (await api.get(wf)).json()["definition"]["registry"] == "profile-demo@1"
+
+
+def test_service_diff_matches_rows_by_key():
+    reg = default_releases()["profile-demo@1"]
+    a = profile.inputs_for("profile-expanded")["profile"]
+    b = profile.inputs_for("profile-reordered")["profile"]
+    assert service.diff(a, b, {"ref": "KernelProfile"}, reg.types) == [
+        {"path": "counters", "change": "order", "a": ["bandwidth", "occupancy", "l2_hit"], "b": ["l2_hit", "occupancy", "bandwidth"]}]

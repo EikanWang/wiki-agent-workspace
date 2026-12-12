@@ -836,6 +836,54 @@ class WfInvocation(Base):
     artifacts_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     authz_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     outcome: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # native runs: the assembled data portion as captured at the model adapter boundary (no protected instructions),
+    # its digest and the Skill loader receipt (reference, package and package identity actually loaded)
+    input_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    input_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    loader_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfData(Base):
+    """One immutable data version of a native run: a run input, a literal or a node's output port value."""
+
+    __tablename__ = "wf_data"
+    __table_args__ = (UniqueConstraint("run_id", "seq", name="uq_wf_data_seq"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    data_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    type_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(10), nullable=False)
+    node: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    port: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    op_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    value_ref: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    origin: Mapped[str] = mapped_column(String(12), nullable=False, default="run")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfValue(Base):
+    """A versioned input or example of a native workflow's run input (the Data editor's Values view)."""
+
+    __tablename__ = "wf_values"
+    __table_args__ = (UniqueConstraint("wf_id", "name", "version", name="uq_wf_values_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    wf_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    type_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    origin: Mapped[str] = mapped_column(String(12), nullable=False)
+    base_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_run: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_data: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

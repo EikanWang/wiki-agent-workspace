@@ -19,6 +19,8 @@ run with no credentials, no network and no GPU.
 - [The executor](#the-executor)
 - [Fixtures](#fixtures)
 - [Live adapters](#live-adapters): configuration, and the live integrations nobody has verified
+- [Native workflows (schema 3 / 4) and the Data editor](#native-workflows-schema-3--4-and-the-data-editor): the
+  profile demonstration
 - [HTTP API](#http-api)
 - [Where the code is](#where-the-code-is)
 
@@ -446,6 +448,92 @@ Fixture coverage gaps (fixtures, not live):
 - **ISO-01** tries the Review Skill directly and through another role, but does not try reading the Skill file.
 - **`perf4-closed`** has an end-state check but no hand-written trace.
 
+## Native workflows (schema 3 / 4) and the Data editor
+
+Data-flow graphs (requirements `Agent_System_V7`, Stage 1: the profile demonstration). They share the executor's
+run row, the drive lock and version check, the transition and operation logs, the operation-id format and the
+invocation records with the schema-2 workflows. `Engine.start` and `Engine._step` hand a schema 3 / 4 run to
+`native/runtime.py`.
+
+```bash
+# the five profile rows, the DAT cases, the grammar checks and the Data editor API (no credentials)
+.venv/bin/python -m pytest tests/backend/test_workflows_native.py -q
+# the UI demonstration (edit A's mapping into B, run, compare), against the production build
+(cd frontend && npm run build && npx playwright test native.spec.ts)
+# check the two supplied graphs against the grammar and the registered releases
+.venv/bin/python -m backend.app.workflows validate backend/app/workflows/native/profile/workflow-A.json
+.venv/bin/python -m backend.app.workflows validate backend/app/workflows/native/profile/workflow-B.json
+```
+
+**The format.**
+- Schema 3 has closed objects, a `data` record per data node (`type`, plus `input` or `literal`), `in` / `out` port
+  maps, at least one typed output per node, and `{"node": id}` routes.
+- Schema 4 is schema 3 plus a required `returns`: a non-empty, unique subset of `completed` / `partial`.
+- The grammar (`native/grammar.py`) reports each problem with a code at its path: `unknown_field`,
+  `missing_field`, `bad_returns`, `unproducible_return`, `dangling_data`, `two_producers`, `no_producer`,
+  `type_mismatch`, `mixed_maps`, `bad_binding`, `restricted_transfer`, `cycle` and `unsatisfied_dependency` (a
+  consumer that runs before its producer).
+- This build runs straight-line `task` / `agent` / `end` graphs. Decision, Branch, Merge, Fork, Join, Loop, Wait and
+  WorkflowAgent nodes are recognised and refused with `unsupported_capability` at their path. So is a schema-3
+  graph, because one needs a top-level Loop.
+- No JSON Schema ships for schema 3 / 4 yet. The grammar is authoritative, and `validate` skips the JSON-Schema
+  check for these graphs.
+
+**Releases and the package.**
+- `native/profile/registry-1.json` and `registry-2.json` are byte-identical copies of the requirement fixtures.
+  Their sha256 is checked before translation into `profile-demo@1` and `profile-demo@2`. The two differ only in
+  `projection.requiredIds` (`[bandwidth]` → `[bandwidth, l2_hit]`).
+- `profile-analyst/SKILL.md` is registered as `profile.analyst@1`. Its identity is the package root name plus the
+  sorted entries (path, bytes, sha256, executable), under the algorithm `waw-package@1`. The digest is `sha256:`
+  plus the hash of that canonical JSON.
+- Every load re-verifies the bytes (`skill_changed` otherwise) and returns a loader receipt.
+
+**The trusted projection.**
+- `profile.project` validates the whole record before anything is dispatched. It rejects duplicate ids, units
+  other than `GB/s` / `%`, a missing selected id, non-finite values, a percentage outside 0–100, negative
+  bandwidth and unknown top-level fields. Extra counter rows are valid.
+- It then copies `latencyUs` and the `id` / `value` / `unit` of the pinned ids, in selection order.
+- On a rejection the run fails with `invalid_input` and the diagnostics, and no model call is made.
+- The Mapping preview calls the same function.
+
+**The Analyst.**
+- `profile.analyze` is the real agent leaf with a scripted model (`gapUs` = latency − goal, `usedIds` in the order
+  received). `profile.finish` returns `completed`.
+- The data portion of the request is captured at the adapter boundary, as compact JSON in insertion order and
+  without the protected instructions. It is stored in `wf_invocations.input_json`, with its sha256 and the loader
+  receipt.
+
+**Private data.**
+- The trace reference `fixture/trace-7` v1 is reviewer-only.
+- Its digest is computed from the bytes `test-trace-7` when the input is bound. The bytes are resolved at use, for
+  the reviewer only (`GET …/artifact`). The Analyst never sees the reference.
+
+**Pins.** A run's `resolved_json` holds these separately:
+- `_identity` (product release, graph schema, workflow, revision, registry release);
+- `_release` (the digest);
+- `_nodes` (with each package digest);
+- `_packages`;
+- `_bindings` (with the projection config).
+
+Every data version is a `wf_data` row. The checkpoint names the current version of each data node (`docs/SCHEMA.md`).
+
+**Simulated in this host:**
+- the observer principals (`?as=author|reviewer`);
+- the scripted model;
+- the synthetic artifact store (`fixture/trace-7`, `fixture/trace-8`);
+- the fixture inputs.
+
+Commit binding does not create new releases. It binds the registered release of the same family whose manifest
+equals the current one except that projection's `requiredIds`, and refuses any other selection (`NO_RELEASE`).
+
+| row | revision | input | result |
+|---|---|---|---|
+| A + initial | 1 (`profile-demo@1`) | `input-initial.json` | `expected-A.json`: the Analyst gets bandwidth only, gap 6 |
+| A + expanded | 1 | `input-expanded.json` | the same Agent input; a new data version for `source` |
+| B + expanded | 2 (`profile-demo@2`) | `input-expanded.json` | `expected-B.json`: bandwidth, then L2 hit rate |
+| B + reordered | 2 | `input-reordered.json` | the same as B (selection order, not row order) |
+| B + initial | 2 | `input-initial.json` | `failed` / `invalid_input`, `missing_selected_id` at `source.counters[id=l2_hit]`, zero model calls |
+
 ## HTTP API
 
 All endpoints are under `/api/v1` and need the session; mutating ones also need the CSRF header. Errors are
@@ -465,6 +553,13 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `POST /workflows/events` · `POST /workflows/runs/{rid}/poll` | an authenticated delivery `{type, payload, account?, deliveryId?}`; check the merge now |
 | `POST /workflows/runs/{rid}/fixture` | `{action}`: one of the run's `actions` |
 | `POST /workflows/tick` · `POST /workflows/recover` | time out waits; resume runs |
+| `GET /workflows/runs/{rid}/data[?as=]` | native runs: every data version with its producer, consumers and origin; pins, bindings, invocations with the captured input and loader receipt |
+| `GET /workflows/runs/{rid}/artifact?ref=&version=[&as=]` | the bytes of an artifact the run bound, for a principal its readers include (403 otherwise) |
+| `GET /workflows/runs/{a}/compare/{b}[?as=]` | changed pins and bindings, each data node, the first differing value, the Agent inputs |
+| `GET /workflows/{id}/mapping` · `POST /workflows/{id}/preview` | each consumer's selection; `{consumer, requiredIds?, include?, valueId? \| value?}` → the projected value or its diagnostics |
+| `POST /workflows/{id}/bindings` | Commit binding `{consumer, requiredIds}` → a new revision on the release that projects exactly that |
+| `GET /workflows/{id}/values[?as=]` · `POST /workflows/{id}/values` | versioned inputs and examples; `{name, value \| fixture, origin, base?, reason?, sourceRun?, sourceData?}` |
+| `POST /workflows/{id}/types/preview` | `{type, draft}` → the schema draft's changes, compatibility, affected ports and examples |
 
 ## Where the code is
 
@@ -485,6 +580,8 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `routes.py` | the API |
 | `__main__.py` | the CLI |
 | `templates/`, `templates/legacy/`, `skills/` | the templates (revision 4; the `reference@1` ones) and the roles' Skills |
+| `native/` | schema 3 / 4: `grammar.py`, `runtime.py`, `types.py`, `packages.py`, `registry.py`, `profile.py` (the profile releases, handlers, scripted model and fixtures; the copied fixture files in `profile/`), `service.py` (the Data editor's server side) |
 
-The UI is `frontend/src/components/Workflows.tsx`. The tests are `tests/backend/test_workflows*.py` and the
-`Workflows:` test in `tests/frontend/app.spec.ts`.
+The UI is `frontend/src/components/Workflows.tsx` (`DataEditor.tsx` for schema 3 / 4). The tests are
+`tests/backend/test_workflows*.py`, the `Workflows:` test in `tests/frontend/app.spec.ts` and
+`tests/frontend/native.spec.ts`.

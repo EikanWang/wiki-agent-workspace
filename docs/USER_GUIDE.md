@@ -1398,6 +1398,54 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
 - Runs keep the revision, the registry release and the skill versions they started with. Deleting a workflow keeps
   its runs.
 
+#### Data-flow workflows and the Data editor (schema 4)
+
+The template **Profile analysis (native, schema 4)** is a small data-flow workflow: a trusted task projects a
+kernel profile, an Analyst agent compares the projected latency with a goal, and an end node returns the result.
+It runs on fixtures only (a scripted model and synthetic data). See
+[WORKFLOWS.md](WORKFLOWS.md#native-workflows-schema-3--4-and-the-data-editor) for the format and the API.
+
+- **The canvas** shows the operations on top and the **data nodes** (▤) below, with the ports that read and write
+  them. A collection, such as the profile's counters, stays one folded value on one port. Pinning a row shows it on
+  the canvas and changes only the layout, never the definition.
+- **View as** (in the header) switches between two **simulated** observers. The *author* sees public fields. The
+  *reviewer* also sees reviewer-only fields, such as the profile's trace reference with its digest. The Analyst sees
+  neither: it only ever gets its projected input.
+- Click a data node to open the **Data editor**:
+  - **Structure** shows the type: fields, units, required and nullable flags, and restricted fields (🔒).
+    **Draft a change…** checks a draft record type. It lists each change, whether it is compatible, the ports a
+    breaking change affects, and the saved examples it would invalidate. A draft is never adopted here, because a
+    new type revision needs a new reviewed registry release.
+  - **Values** holds the versioned inputs and examples of a run input. **Import initial** and **Import expanded**
+    store a fixture's input. Each field has its own editor: a number with its unit, a choice, rows you can append
+    or remove, map entries, a Markdown document (shown as text, never rendered) and an artifact reference. Zero,
+    false, null and an absent field stay different. **Save as new version** stores an immutable version, and an
+    author's edit keeps the reviewer fields as they were. Below, the value observed in the selected run is shown
+    read-only. **Create simulation copy** stores it as a separate value with its own origin and identity. A
+    simulation copy can never start a live run. **Submit correction** needs a reason.
+  - **Mapping** shows what each consumer of the data node receives. Tick the counter ids the Analyst should get, in
+    the order it should get them. **Preview binding** shows the actual projected value, computed on the server by
+    the same function the run uses, or the diagnostics that would stop a run before any model call. **Commit
+    binding** saves a new workflow revision bound to the reviewed registry release that projects exactly that
+    selection. Earlier revisions and their runs keep their own binding. A selection no reviewed release serves is
+    refused.
+  - **History** lists the node's value in each run. **Compare** two runs to see the changed pins, the changed
+    projection, the first differing value, and whether the Analyst's input bytes differ.
+  - **Lineage** shows the producer, the consumers and each version's origin, operation id and digest.
+- **Runs** starts a fixture run, optionally from a stored version of the profile. For each run it shows the pinned
+  identities (product, schema, workflow revision, registry release), the bindings, every data version, and each
+  agent invocation with the captured input, its SHA-256 and the Skill loader receipt. A run whose projection rejects
+  its input fails with `invalid_input` and makes no model call.
+- **The demonstration**:
+  1. Add the template (revision 1, `profile-demo@1`), then run **profile-expanded**. The Analyst gets bandwidth only.
+  2. Open **source** → **Values** and click **Import expanded**.
+  3. Open **visible** → **Mapping**, tick `l2_hit`, click **Preview binding**, then **Commit binding**. This makes
+     revision 2 on `profile-demo@2`, which is identical to the supplied `workflow-B.json`.
+  4. Run **profile-reordered**. The Analyst gets bandwidth, then L2 hit rate, in selection order.
+  5. Run **profile-initial**. It fails on the missing `l2_hit` row, with no model call.
+  6. **History** → **Compare** the first run with the reordered run. It shows the changed `requiredIds` and the
+     first differing value, `visible.counters[id=l2_hit]`.
+
 ## Agents (monitor)
 
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in

@@ -107,7 +107,8 @@ def validate_file(path: str) -> int:
     elif isinstance(d, dict) and "definition" in d and "nodes" not in d:
         d = d["definition"]
     errors = list(p.errors)
-    if not errors:
+    # schema 3 / 4: the closed grammar (native/grammar.py) is authoritative; no JSON Schema ships for it yet
+    if not errors and not (isinstance(d, dict) and d.get("schemaVersion") in (3, 4)):
         errors += [dict(e, path=e["path"]) for e in schema.check(d, schema.for_definition(d))]
     if not errors:
         d2, q = prepare(d, default_releases())

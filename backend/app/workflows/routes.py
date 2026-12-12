@@ -26,6 +26,8 @@ from .definition import parse, prepare, validate
 from .engine import DefinitionError, Engine
 from .registry import CURRENT_RELEASE, LEGACY_RELEASE
 from .live import live_adapters, live_status
+from .native import profile as fxp
+from .native import service as native
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -39,8 +41,22 @@ def catalogue(name: str | None = None, release: str | None = None):
     """The fixture catalogue of a fixture name or a registry release: reference@4's (`fixtures4`), or the legacy
     reference@1 one (`fixtures`) that runs pinned to the schema-1 templates keep using."""
     if name is not None:
-        return fx4 if name in fx4.FIXTURES else fx
+        return fxp if name in fxp.FIXTURES else fx4 if name in fx4.FIXTURES else fx
+    if release in native_releases():
+        return fxp
     return fx if release == LEGACY_RELEASE else fx4
+
+
+def native_releases() -> set[str]:
+    return set(fxp.METADATA)
+
+
+def is_native(d: dict[str, Any]) -> bool:
+    return d.get("schemaVersion") in (3, 4)
+
+
+def _svc(exc: native.ServiceError) -> ApiError:
+    return ApiError(exc.status, exc.code, str(exc), {"problems": exc.problems} if exc.problems else {})
 
 
 def adapters_for_row(ctx: AppContext, row: WfRun) -> Adapters:
@@ -172,7 +188,14 @@ def _put_layout(s, wf_id: str, layout: dict[str, Any], d: dict[str, Any] | None 
     paths = node_paths(d)
     nodes = {k: {"x": float(v["x"]), "y": float(v["y"])} for k, v in (layout.get("nodes") or {}).items()
              if k in paths and isinstance(v, dict) and isinstance(v.get("x"), (int, float)) and isinstance(v.get("y"), (int, float))}
-    lay = {"workflow": wf_id, "revision": d.get("revision"), "nodes": nodes}
+    lay: dict[str, Any] = {"workflow": wf_id, "revision": d.get("revision"), "nodes": nodes}
+    if is_native(d):  # data nodes: folded, and the collection rows / fields pinned on the canvas (layout only)
+        ids = set(d.get("data") or {})
+        lay["data"] = {k: {"folded": bool(v.get("folded", True)),
+                           "pinned": [str(x)[:64] for x in (v.get("pinned") or [])][:200] if isinstance(v.get("pinned"), list) else [],
+                           **({"x": float(v["x"]), "y": float(v["y"])} if isinstance(v.get("x"), (int, float))
+                              and isinstance(v.get("y"), (int, float)) else {})}
+                       for k, v in (layout.get("data") or {}).items() if k in ids and isinstance(v, dict)}
     row = s.get(WfLayout, wf_id)
     if row is None:
         s.add(WfLayout(wf_id=wf_id, layout_json=json.dumps(lay)))
@@ -234,8 +257,10 @@ def list_workflows(ctx: AppContext = Depends(require_auth)):
     return {"workflows": sorted(out, key=lambda w: w["id"]),
             "templates": [{"id": t, "title": fx.template(t).get("title") or TEMPLATE_TITLES.get(t, t),
                            "registry": fx.template(t).get("registry")}
-                          for t in sorted(p.stem for p in fx.TEMPLATES_DIR.glob("*.json"))],
-            "fixtures": [_fixture_info(cat, k, v) for cat in (fx4, fx) for k, v in cat.FIXTURES.items()],
+                          for t in sorted(p.stem for p in fx.TEMPLATES_DIR.glob("*.json"))]
+                         + [{"id": fxp.WORKFLOW, "title": "Profile analysis (native, schema 4)", "registry": "profile-demo@1",
+                             "native": True}],
+            "fixtures": [_fixture_info(cat, k, v) for cat in (fx4, fxp, fx) for k, v in cat.FIXTURES.items()],
             "releases": sorted(engine(ctx).releases), "currentRelease": CURRENT_RELEASE,
             "live": live_status(ctx.settings)}
 
@@ -246,10 +271,20 @@ def legacy_actions(name: str) -> list[str]:
 
 
 def _fixture_info(cat, k: str, v: dict[str, Any]) -> dict[str, Any]:
-    rel = LEGACY_RELEASE if cat is fx else CURRENT_RELEASE
-    acts = cat.actions(k) if cat is fx4 else legacy_actions(k)
-    return {"name": k, "workflow": v["workflow"], "title": v["title"], "inputs": cat.inputs_for(k), "release": rel,
-            "legacy": cat is fx, "expected": v.get("expected"), "actions": list(acts)}
+    rel = LEGACY_RELEASE if cat is fx else "profile-demo@*" if cat is fxp else CURRENT_RELEASE
+    acts = cat.actions(k) if cat is not fx else legacy_actions(k)
+    inputs = cat.inputs_for(k)
+    if cat is fxp:  # the restricted trace reference is not shown in the catalogue
+        inputs = native.seen(engine_releases()["profile-demo@1"], inputs["profile"], "KernelProfile", "author")
+        inputs = {**cat.inputs_for(k), "profile": inputs}
+    return {"name": k, "workflow": v["workflow"], "title": v["title"], "inputs": inputs, "release": rel,
+            "legacy": cat is fx, "native": cat is fxp, "expected": v.get("expected"), "actions": list(acts)}
+
+
+def engine_releases() -> dict[str, Any]:
+    from .registry import default_releases
+
+    return default_releases()
 
 
 @router.get("/workflows/registry")
@@ -324,6 +359,8 @@ def import_definition(body: ImportIn, ctx: AppContext = Depends(require_auth_mut
 
 @router.post("/workflows/templates/{tid}", status_code=201)
 def install_template(tid: str, ctx: AppContext = Depends(require_auth_mutating)):
+    if tid == fxp.WORKFLOW:
+        return save_definition(ctx, fxp.definition_for(revision="A"), None, "template")
     if not (fx.TEMPLATES_DIR / f"{tid}.json").is_file():
         raise not_found(f"no template {tid!r}", "NO_TEMPLATE")
     return save_definition(ctx, fx.template(tid), None, "template")
@@ -359,7 +396,8 @@ def project(ctx: AppContext, wf_id: str, revision: int | None = None) -> dict[st
     by workflow id, revision and node path)."""
     d = load_definition(ctx, wf_id, revision)
     lay = _layout(ctx, wf_id)
-    layout = {"workflow": wf_id, "revision": d["revision"], "nodes": dict(lay.get("nodes") or {})}
+    layout = {"workflow": wf_id, "revision": d["revision"], "nodes": dict(lay.get("nodes") or {}),
+              **({"data": dict(lay.get("data") or {})} if is_native(d) else {})}
     return {"workflow.json": d, "layout.json": layout}
 
 
@@ -387,6 +425,7 @@ class StartIn(BaseModel):
     revision: int | None = None
     inputs: dict[str, Any] | None = None  # live runs; for a fixture, replaces its seeded inputs (e.g. another target)
     autopilot: bool = True  # fixtures: the synthetic world merges PRs and delivers its events by itself
+    values: dict[str, str] | None = None  # native workflows: run input name → a stored input / example version
 
 
 @router.post("/workflows/{wf_id}/runs", status_code=201)
@@ -394,6 +433,8 @@ async def start_run(wf_id: str, body: StartIn, wait: bool = False, ctx: AppConte
     d = load_definition(ctx, wf_id, body.revision)
     eng = engine(ctx)
     try:
+        if is_native(d):
+            return await _start_native(ctx, wf_id, d, body, wait)
         if body.mode == "fixture":
             cat = catalogue(body.fixture) if body.fixture else catalogue(release=d.get("registry"))
             name = body.fixture or next((k for k, v in cat.FIXTURES.items() if v["workflow"] == wf_id), None)
@@ -401,7 +442,7 @@ async def start_run(wf_id: str, body: StartIn, wait: bool = False, ctx: AppConte
                 raise bad_request(f"no fixture {body.fixture!r} for {wf_id}", "NO_FIXTURE")
             if cat.FIXTURES[name]["workflow"] != wf_id:
                 raise bad_request(f"the fixture {name} runs {cat.FIXTURES[name]['workflow']}", "WRONG_FIXTURE")
-            if (cat is fx) != (d.get("registry") == LEGACY_RELEASE):
+            if cat is fxp or (cat is fx) != (d.get("registry") == LEGACY_RELEASE):
                 raise bad_request(f"the fixture {name} is for {LEGACY_RELEASE if cat is fx else CURRENT_RELEASE}, the "
                                   f"definition uses {d.get('registry')}", "WRONG_FIXTURE")
             rid = cat.start_fixture(eng, name, d, autopilot=body.autopilot, inputs=body.inputs)  # type: ignore[arg-type]
@@ -412,6 +453,32 @@ async def start_run(wf_id: str, body: StartIn, wait: bool = False, ctx: AppConte
         raise _problems_error(exc.problems)
     except ValueError as exc:
         raise bad_request(str(exc), "BAD_RUN")
+    if wait:
+        await _drive(ctx, rid)
+    else:
+        _spawn(ctx, _drive(ctx, rid))
+    return run_summary(ctx, rid)
+
+
+async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: StartIn, wait: bool) -> dict[str, Any]:
+    eng = engine(ctx)
+    try:
+        inputs = dict(body.inputs or {})
+        values: dict[str, str] = {}
+        if body.values:
+            got, values, _ = native.inputs_from_values(eng, d, body.values)
+            inputs |= got
+        if body.mode != "fixture":
+            raise bad_request(f"{d['registry']} runs in fixture mode only (a scripted model)", "FIXTURE_ONLY")
+        name = body.fixture or next(iter(fxp.FIXTURES))
+        if name not in fxp.FIXTURES:
+            raise bad_request(f"no fixture {name!r} for {wf_id}", "NO_FIXTURE")
+        base = fxp.inputs_for(name)
+        rid = fxp.start_fixture(eng, name, d, autopilot=body.autopilot, inputs={**base, **inputs}, values=values or None)
+    except native.ServiceError as exc:
+        raise _svc(exc)
+    except DefinitionError as exc:
+        raise _problems_error(exc.problems)
     if wait:
         await _drive(ctx, rid)
     else:
@@ -449,7 +516,8 @@ def _j(v: str | None) -> Any:
 
 
 @router.get("/workflows/runs/{rid}")
-def get_run(rid: str, ctx: AppContext = Depends(require_auth)):
+def get_run(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """A run as an observer principal may see it (native runs: `as` = author (default) or reviewer, simulated)."""
     with ctx.db.read() as s:
         r = s.get(WfRun, rid)
         if r is None:
@@ -481,7 +549,8 @@ def get_run(rid: str, ctx: AppContext = Depends(require_auth)):
                            for o in s.scalars(select(WfOperation).where(WfOperation.run_id == rid).order_by(WfOperation.created_at))],
             "invocations": [{"id": i.id, "node": i.node, "iteration": i.iteration, "attempt": i.attempt, "role": i.role,
                              "skill": i.skill_ref, "skillSha256": i.skill_sha256, "tools": _j(i.tools_json),
-                             "artifacts": _j(i.artifacts_json), "authz": _j(i.authz_json), "outcome": i.outcome}
+                             "artifacts": _j(i.artifacts_json), "authz": _j(i.authz_json), "outcome": i.outcome,
+                             "input": _j(i.input_json), "inputSha256": i.input_sha256, "loader": _j(i.loader_json)}
                             for i in s.scalars(select(WfInvocation).where(WfInvocation.run_id == rid).order_by(WfInvocation.created_at))],
         }
         if r.mode == "fixture" and r.world_json:
@@ -491,8 +560,173 @@ def get_run(rid: str, ctx: AppContext = Depends(require_auth)):
                             "prs": list(prs.values()) if isinstance(prs, dict) else list(prs),
                             "sources": {k: len(v) if isinstance(v, (list, dict)) else 1 for k, v in (w.get("sources") or {}).items()},
                             "published": len(w.get("published") or [])}
-            out["actions"] = (fx4.actions(r.fixture) if r.fixture in fx4.FIXTURES else legacy_actions(r.fixture)) if r.fixture else []
+            out["actions"] = (catalogue(r.fixture).actions(r.fixture) if catalogue(r.fixture) is not fx
+                              else legacy_actions(r.fixture)) if r.fixture else []
+    if is_native(out["definition"]):
+        try:
+            viewer = native.viewer_of(as_)
+        except native.ServiceError as exc:
+            raise _svc(exc)
+        out["inputs"] = native.redact_run_inputs(engine(ctx), out["definition"], out["inputs"], viewer)
+        out["viewer"] = viewer
     return out
+
+
+# --------------------------------------------------------------------------- native workflows: the Data editor
+@router.get("/workflows/runs/{rid}/data")
+def get_run_data(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """Every data version of a native run with its lineage, as the (simulated) observer principal may see it."""
+    try:
+        return native.run_data(engine(ctx), rid, native.viewer_of(as_))
+    except native.ServiceError as exc:
+        raise _svc(exc)
+
+
+@router.get("/workflows/runs/{rid}/artifact")
+def get_run_artifact(rid: str, ref: str = Query(..., max_length=200), version: int = Query(..., ge=1),
+                     as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """The bytes of an artifact the run bound, resolved at use for an authorized principal only."""
+    try:
+        return native.read_artifact(engine(ctx), rid, ref, version, native.viewer_of(as_))
+    except native.ServiceError as exc:
+        raise _svc(exc)
+
+
+@router.get("/workflows/runs/{a}/compare/{b}")
+def compare_runs(a: str, b: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """Two native runs compared by stable ID: changed pins and bindings, each data node and the first difference."""
+    try:
+        return native.compare_runs(engine(ctx), a, b, native.viewer_of(as_))
+    except native.ServiceError as exc:
+        raise _svc(exc)
+
+
+def _native_def(ctx: AppContext, wf_id: str, revision: int | None = None, d: dict[str, Any] | None = None) -> dict[str, Any]:
+    d = d if d is not None else load_definition(ctx, wf_id, revision)
+    if not is_native(d):
+        raise bad_request(f"{wf_id} is not a native (schema 3 / 4) workflow", "NOT_NATIVE")
+    p = validate(d, engine(ctx).releases)
+    if p.errors:
+        raise _problems_error(p.errors)
+    return d
+
+
+@router.get("/workflows/{wf_id}/mapping")
+def get_mapping(wf_id: str, revision: int | None = None, ctx: AppContext = Depends(require_auth)):
+    """Each consumer's selection under the workflow's release (one independent selection per consumer)."""
+    return native.mapping(engine(ctx), _native_def(ctx, wf_id, revision))
+
+
+class PreviewIn(BaseModel):
+    consumer: str = Field(..., max_length=130)
+    requiredIds: list[str] | None = None
+    include: list[str] | None = None
+    value: Any = None  # the source value (default: the stored version `valueId`, else the first fixture's)
+    valueId: str | None = Field(None, max_length=36)
+    revision: int | None = None
+    definition: dict[str, Any] | None = None  # an unsaved draft
+
+
+@router.post("/workflows/{wf_id}/preview")
+def preview_mapping(wf_id: str, body: PreviewIn, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """The actual projected value of a consumer: the server-side projection dispatch runs (nothing is executed)."""
+    eng = engine(ctx)
+    try:
+        viewer = native.viewer_of(as_)
+        d = _native_def(ctx, wf_id, body.revision, body.definition)
+        reg = eng.reg(d)
+        src_type = "KernelProfile"
+        if body.valueId:
+            r = native.get_value(eng, body.valueId)
+            if r.wf_id != wf_id:
+                raise native.ServiceError("BAD_VALUE", f"{body.valueId} is not a value of {wf_id}")
+            value = json.loads(r.value_json)
+        elif body.value is not None:
+            value = body.value
+            if "reviewer" not in native.visibilities(reg, viewer):
+                value = native.unredact(value, fxp.inputs_for(next(iter(fxp.FIXTURES)))["profile"], {"ref": src_type}, reg.types)
+        else:
+            value = fxp.inputs_for(next(iter(fxp.FIXTURES)))["profile"]
+        return native.preview(eng, d, body.consumer, value, body.requiredIds, body.include)
+    except native.ServiceError as exc:
+        raise _svc(exc)
+
+
+class BindingIn(BaseModel):
+    consumer: str = Field(..., max_length=130)
+    requiredIds: list[str]
+    revision: int | None = None
+
+
+@router.post("/workflows/{wf_id}/bindings")
+def commit_binding(wf_id: str, body: BindingIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Commit binding: a new workflow revision whose consumer selection is `requiredIds` (bound to the reviewed release
+    that projects exactly that; other consumers keep their selections, earlier runs keep their pins)."""
+    try:
+        d = _native_def(ctx, wf_id, body.revision)
+        nd, change = native.commit_binding(engine(ctx), d, body.consumer, body.requiredIds)
+    except native.ServiceError as exc:
+        raise _svc(exc)
+    return save_definition(ctx, nd, None, "binding") | {"binding": change}
+
+
+@router.get("/workflows/{wf_id}/values")
+def get_values(wf_id: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """The versioned inputs and examples of a native workflow (restricted fields as the principal may see them)."""
+    try:
+        return native.list_values(engine(ctx), _native_def(ctx, wf_id), native.viewer_of(as_))
+    except native.ServiceError as exc:
+        raise _svc(exc)
+
+
+class ValueIn(BaseModel):
+    name: str = Field(..., max_length=64)
+    value: Any = None
+    origin: Literal["example", "input", "simulation", "correction"] = "example"
+    base: str | None = Field(None, max_length=36)  # the version this one edits
+    reason: str | None = Field(None, max_length=4000)
+    sourceRun: str | None = Field(None, max_length=36)  # simulation copy / correction: the observed data version
+    sourceData: str | None = Field(None, max_length=36)
+    fixture: str | None = Field(None, max_length=64)  # import a fixture's input as the value
+
+
+@router.post("/workflows/{wf_id}/values", status_code=201)
+def post_value(wf_id: str, body: ValueIn, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth_mutating)):
+    """A new immutable version of a run input: an example, an input, a simulation copy of an observed value or a
+    correction with its reason. Validated first; nothing partial is stored."""
+    eng = engine(ctx)
+    try:
+        viewer = native.viewer_of(as_)
+        d = _native_def(ctx, wf_id)
+        value = body.value
+        writer = viewer
+        if body.fixture is not None:
+            if body.fixture not in fxp.FIXTURES:
+                raise native.ServiceError("NO_FIXTURE", f"no fixture {body.fixture!r}")
+            value = fxp.inputs_for(body.fixture).get(body.name)
+            writer = "reviewer"  # a shipped fixture import: the host's own synthetic data, nothing is unredacted
+        out = native.save_value(eng, d, body.name, value, origin=body.origin, viewer=writer, base=body.base,
+                                reason=body.reason, source_run=body.sourceRun, source_data=body.sourceData)
+        if writer != viewer:
+            out = native._value_json(native.get_value(eng, out["id"]), eng.reg(d), viewer)
+        return out
+    except native.ServiceError as exc:
+        raise _svc(exc)
+
+
+class TypeDraftIn(BaseModel):
+    type: str = Field(..., max_length=64)
+    draft: dict[str, Any]
+
+
+@router.post("/workflows/{wf_id}/types/preview")
+def preview_type(wf_id: str, body: TypeDraftIn, ctx: AppContext = Depends(require_auth)):
+    """Schema draft: the compatibility of a draft record type, the ports a breaking change affects and the saved
+    examples it would invalidate. Nothing is adopted (a new type revision is a new reviewed release)."""
+    try:
+        return native.type_draft(engine(ctx), _native_def(ctx, wf_id), body.type, body.draft)
+    except native.ServiceError as exc:
+        raise _svc(exc)
 
 
 @router.get("/workflows/runs/{rid}/traces")

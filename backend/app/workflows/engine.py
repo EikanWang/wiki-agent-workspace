@@ -320,9 +320,15 @@ class Engine:
 
     def start(self, definition: dict[str, Any], inputs: dict[str, Any], *, mode: str, adapters: Adapters | None = None,
               fixture: str | None = None, adapter_spec: dict[str, Any] | None = None, autopilot: bool = False,
-              world: Any = None) -> str:
+              world: Any = None, values: dict[str, str] | None = None) -> str:
         """A new run of `definition` (validated first: nothing starts from an invalid graph) pinned with the release,
-        handler, role and Skill revisions it resolves to."""
+        handler, role and Skill revisions it resolves to. A native graph (schema 3 / 4) starts through
+        `native.runtime` (`values`: run input name → the stored input version it was taken from)."""
+        if isinstance(definition, dict) and definition.get("schemaVersion") in (3, 4):
+            from .native import runtime
+
+            return runtime.start(self, definition, inputs, mode=mode, adapters=adapters, fixture=fixture,
+                                 adapter_spec=adapter_spec, autopilot=autopilot, world=world, values=values)
         definition = self.prepare(definition)
         reg = self.reg(definition)
         clean: dict[str, Any] = {}
@@ -392,9 +398,10 @@ class Engine:
     def _commit(self, run: RunView, *, values: dict[str, Any], transitions: list[dict[str, Any]],
                 op: tuple[str, str, Any] | None = None, artifacts: list[dict[str, Any]] | None = None,
                 wait: dict[str, Any] | None = None, wait_done: tuple[str, str, str | None] | None = None,
-                node: str | None = None, ledger: dict[str, dict[str, Any]] | None = None) -> None:
+                node: str | None = None, ledger: dict[str, dict[str, Any]] | None = None,
+                rows: list[Any] | None = None) -> None:
         """One transaction, conditional on the run sequence the caller read: the state patch, the route, the log, the
-        operation's completion, artifacts, the wait and the engine-owned ledger."""
+        operation's completion, artifacts, the wait, the engine-owned ledger and (native runs) new data versions."""
         world = self._adapters.get(run.id).world if run.id in self._adapters else None
         with self.db.write() as s:
             vals = dict(values, version=run.version + 1, updated_at=utcnow())
@@ -413,6 +420,8 @@ class Engine:
             for t in transitions:
                 seq += 1
                 s.add(WfTransition(run_id=run.id, seq=seq, **t))
+            for r in rows or []:
+                s.add(r)
             if op is not None:
                 op_id, status, result = op
                 o = s.get(WfOperation, op_id)
@@ -583,6 +592,11 @@ class Engine:
 
     async def _step(self, run: RunView) -> None:
         d = run.definition
+        if d.get("schemaVersion") in (3, 4):
+            from .native import runtime
+
+            await runtime.step(self, run)
+            return
         reg = self.reg(run)
         pinned = (run.resolved.get("_release") or {}).get("digest")
         if pinned and pinned != reg.digest:

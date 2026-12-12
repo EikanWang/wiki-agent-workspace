@@ -225,7 +225,12 @@ def upgrade(d: dict[str, Any], regs: Registry | Releases) -> tuple[dict[str, Any
 
 
 def prepare(d: Any, regs: Registry | Releases) -> tuple[Any, Problems]:
-    """The schema-2 form of `d` (schema 1 resolved once through the compatibility manifest) and its problems."""
+    """The schema-2 form of `d` (schema 1 resolved once through the compatibility manifest) and its problems. A
+    native graph (schema 3 / 4) is validated by `native.grammar` and stays as it is."""
+    if isinstance(d, dict) and d.get("schemaVersion") in (3, 4):
+        from .native import grammar
+
+        return d, grammar.validate(d, _releases(regs))
     if isinstance(d, dict) and d.get("schemaVersion") == 1:
         d2, p1 = upgrade(d, regs)
         if d2.get("schemaVersion") == 1:
@@ -239,7 +244,7 @@ def prepare(d: Any, regs: Registry | Releases) -> tuple[Any, Problems]:
 # --------------------------------------------------------------------------- validation
 def validate(d: Any, regs: Registry | Releases) -> Problems:
     regs = _releases(regs)
-    if isinstance(d, dict) and d.get("schemaVersion") == 1:
+    if isinstance(d, dict) and d.get("schemaVersion") in (1, 3, 4):
         return prepare(d, regs)[1]
     p = Problems()
     if not isinstance(d, dict):
@@ -258,7 +263,10 @@ def validate(d: Any, regs: Registry | Releases) -> Problems:
     reg = regs.get(d.get("registry")) if isinstance(d.get("registry"), str) else None
     if "registry" in d and reg is None:
         p.err("registry", f"registry release {d.get('registry')!r} is not available on this host "
-                          f"(approved: {', '.join(sorted(regs))})")
+                          f"(approved: {', '.join(sorted(k for k, r in regs.items() if not getattr(r, 'native', False)))})")
+    if getattr(reg, "native", False):
+        p.err("registry", f"{reg.release} is a native release: its graphs use schemaVersion 3 or 4 (typed data nodes)")
+        reg = None
     if reg is not None and "registryDigest" in d and d["registryDigest"] != reg.digest:
         p.err("registryDigest", f"digest mismatch: {reg.release} is {reg.digest}, the definition names {d['registryDigest']}")
     nodes = d.get("nodes")

@@ -300,7 +300,7 @@ def default_registry() -> Registry:
     return _DEFAULT
 
 
-def default_releases() -> dict[str, Registry]:
+def default_releases() -> dict[str, Any]:
     """The host-approved registry releases shipped with the app (immutable: a new contract is a new release)."""
     global _RELEASES
     if _RELEASES is None:
@@ -310,5 +310,7 @@ def default_releases() -> dict[str, Registry]:
         r4 = Registry(CURRENT_RELEASE, build(wiki4.FIELDS, perf4.FIELDS), init_state=True)
         wiki4.register(r4)
         perf4.register(r4)
-        _RELEASES = {LEGACY_RELEASE: default_registry(), CURRENT_RELEASE: r4}
+        from .native import profile
+
+        _RELEASES = {LEGACY_RELEASE: default_registry(), CURRENT_RELEASE: r4, **profile.releases()}
     return _RELEASES

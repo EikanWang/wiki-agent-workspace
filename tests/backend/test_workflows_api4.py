@@ -233,9 +233,9 @@ async def test_duplicate_keys_standalone_imports_and_schema_downloads(running_ap
     man = (await api.get("/api/v1/workflows/registry/manifest")).json()
     assert man["digest"] == default_releases()[CURRENT_RELEASE].digest and man["manifest"]["release"] == CURRENT_RELEASE
     lst = (await api.get("/api/v1/workflows")).json()
-    assert {t["id"] for t in lst["templates"]} == set(TEMPLATES)
-    assert all(t["registry"] == CURRENT_RELEASE for t in lst["templates"])
-    assert {f["release"] for f in lst["fixtures"]} == {"reference@1", CURRENT_RELEASE}
+    assert {t["id"] for t in lst["templates"] if not t.get("native")} == set(TEMPLATES)
+    assert all(t["registry"] == CURRENT_RELEASE for t in lst["templates"] if not t.get("native"))
+    assert {f["release"] for f in lst["fixtures"] if not f.get("native")} == {"reference@1", CURRENT_RELEASE}
 
 
 async def test_a_legacy_schema1_import_keeps_its_release_and_fixtures(running_app):

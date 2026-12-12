@@ -43,6 +43,34 @@
           }
         }
       }
+    },
+    "data": {
+      "description": "Native graphs: each data node's canvas state (folded, pinned rows or fields, position). Layout only: never part of execution.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "folded": {
+            "type": "boolean"
+          },
+          "pinned": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        }
+      }
     }
   }
 }

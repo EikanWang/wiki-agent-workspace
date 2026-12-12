@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, del, get, post, put } from "../api";
+import NativeWorkflowView from "./DataEditor";
 
 // --------------------------------------------------------------------------- types
 type Transition = { node?: string; repeat?: string; exit?: string };
@@ -485,6 +486,8 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
   };
 
   if (!def) return <div className="agentsys-view">{msg && <div className={msg.error ? "error-text" : "muted"} style={{ padding: 12 }}>{msg.text}</div>}</div>;
+  // schema 3 / 4 (native data-flow graphs): the Data editor
+  if (def.schemaVersion === 3 || def.schemaVersion === 4) return <NativeWorkflowView id={id} onChanged={onChanged} onDeleted={onDeleted} />;
   const release = def.registry ?? meta?.currentRelease;
   const fixtures = meta?.fixtures.filter((f) => f.workflow === id && (!f.release || f.release === release)) ?? [];
   return (
