@@ -128,3 +128,7 @@ extra_args = []
 # gh = "gh"
 # poll = true                  # ask GitHub whether a waited-for PR is merged
 # poll_seconds = 120
+
+# [skill_packages]             # Skill package editor (docs/SKILL_PACKAGES.md): limits of one imported or saved package
+# max_files = 2000
+# max_bytes = 52428800         # 50 MB

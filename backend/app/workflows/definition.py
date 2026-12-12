@@ -101,10 +101,17 @@ def parse(text: str | bytes) -> tuple[Any, Problems]:
         p.err("", f"not valid JSON: {exc}")
         return None, p
 
+    native = isinstance(d, dict) and d.get("schemaVersion") in (3, 4)
+
     def walk(v: Any, path: str) -> None:
         if isinstance(v, dict):
             for k in v.pop(_DUP, []):
-                p.err(f"{path}.{k}" if path else k, f"duplicate key {k!r}", _node_of(f"{path}.{k}" if path else k))
+                at = f"{path}.{k}" if path else k
+                node = _node_of(at)
+                case = path.rsplit(".", 1)[-1] in ("next", "cases")
+                p.err(at, f"duplicate key {k!r}", node.replace(".", "/") if node and native else node)
+                p.errors[-1] |= {"code": "duplicate_case" if case else "duplicate_key",
+                                 "repair": f"keep one route for the case {k!r}" if case else f"keep one {k!r} entry"}
             for k, x in v.items():
                 walk(x, f"{path}.{k}" if path else k)
         elif isinstance(v, list):
@@ -253,7 +260,7 @@ def validate(d: Any, regs: Registry | Releases) -> Problems:
     _keys(p, d, TOP_KEYS, {"schemaVersion", "id", "revision", "entry", "nodes", "registry"}, "")
     if "schemaVersion" in d and d["schemaVersion"] not in SCHEMA_VERSIONS:
         p.err("schemaVersion", f"schemaVersion must be {SCHEMA_VERSION} (or 1, imported through the compatibility manifest)")
-    if "id" in d and not (isinstance(d["id"], str) and WF_ID_RE.match(d["id"])):
+    if "id" in d and not (isinstance(d["id"], str) and WF_ID_RE.fullmatch(d["id"])):
         p.err("id", "id: lower-case letters, digits, - and _ (at most 64)")
     if "revision" in d and not (isinstance(d["revision"], int) and not isinstance(d["revision"], bool) and d["revision"] >= 1):
         p.err("revision", "revision is a whole number from 1")

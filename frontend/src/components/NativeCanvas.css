@@ -1,0 +1,71 @@
+/* The native canvas editor (NativeCanvas.tsx). The graph itself reuses .wf-graph / .wf-node / .dat-node / .wf-edge /
+   .dat-flow from styles.css; every distinction drawn here also has a text or shape cue (never colour alone). */
+.ncv { position: relative; }
+.ncv-palette { width: 172px; flex: none; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; border-right: 1px solid var(--border); }
+.ncv-palette label { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; }
+.ncv-palette select { border: 1px solid var(--border); border-radius: 6px; padding: 3px 4px; background: var(--bg); color: var(--fg); min-width: 0; }
+.ncv-stencil { text-align: left; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ncv-stencil:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.ncv-toolbar { gap: 6px 10px; }
+.ncv-seg { display: inline-flex; align-items: center; gap: 4px; }
+.ncv-seg select { border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; background: var(--bg); color: var(--fg); }
+.ncv-exec { flex-basis: 100%; color: var(--muted); }
+.ncv-exec.blocked { color: var(--red); font-weight: 600; }
+.ncv-notice { padding: 4px 12px; }
+.ncv-bar .btn { flex: none; }
+.ncv-box { position: relative; }
+.ncv-empty { position: absolute; left: 16px; top: 16px; pointer-events: none; }
+.ncv-diagnostics { padding: 6px 12px; border-bottom: 1px solid var(--border); max-height: 150px; overflow: auto; }
+.ncv-diag { text-align: left; }
+.ncv-diag:disabled { cursor: default; }
+
+.ncv-inspector, .ncv-confirm { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.ncv-confirm { border: 2px solid var(--red); border-radius: 8px; padding: 8px; }
+.ncv-line { display: flex; flex-direction: row; align-items: flex-end; gap: 6px; flex-wrap: wrap; }
+.ncv-line > label { flex: 1; min-width: 110px; }
+.ncv-line > input, .ncv-line > select { flex: 1; min-width: 80px; }
+.ncv-line > .btn { flex: none; }
+.ncv-stack { display: flex; flex-direction: column; gap: 3px; }
+.ncv-list { margin: 0; padding-left: 16px; font-size: 13px; display: flex; flex-direction: column; gap: 3px; }
+.ncv-list li .btn { margin-left: 6px; }
+
+/* the sheet */
+.ncv-graph { display: block; user-select: none; touch-action: none; }
+.ncv-graph .wf-node.dim, .ncv-graph .wf-edge.dim, .ncv-graph .ncv-control.dim, .ncv-graph .ncv-dataflow.dim { opacity: .3; }
+.ncv-graph .wf-node.hl > rect { stroke: var(--green); stroke-width: 3; }
+.ncv-graph .wf-node.marked > rect { stroke-dasharray: 2 3; stroke-width: 3; }
+.ncv-graph .wf-node.k-decision > rect, .ncv-graph .wf-node.k-branch > rect { stroke: var(--warn); }
+.ncv-graph .wf-node.k-loop { cursor: move; }
+.ncv-graph .wf-node text.ncv-warn { fill: var(--red); font-weight: 600; }
+.ncv-graph .wf-node text.dat-port.bad { fill: var(--red); font-weight: 600; }
+.ncv-graph .wf-node text.ncv-outcome { font-style: italic; }
+.ncv-graph .wf-node text.ncv-state.s-ran, .ncv-graph .wf-node text.ncv-value.s-committed { fill: var(--fg); font-weight: 600; }
+.ncv-graph .ncv-folded { cursor: pointer; }
+.ncv-graph .ncv-folded path { fill: color-mix(in srgb, var(--green) 7%, var(--bg)); stroke: var(--green); stroke-dasharray: 4 2; }
+.ncv-graph .ncv-folded:focus { outline: none; }
+.ncv-graph .ncv-folded:focus-visible path { stroke: var(--primary); stroke-width: 2.5; stroke-dasharray: none; }
+.ncv-graph .wf-edge.open path { stroke: var(--red); stroke-dasharray: 2 3; }
+.ncv-graph .wf-edge.exit path { stroke-dasharray: 10 3 2 3; }
+.ncv-graph .dat-flow path { stroke-dasharray: 5 4; }
+.ncv-graph .dat-flow.hl path, .ncv-graph .dat-flow[data-hl="true"] path { stroke-width: 3; opacity: 1; }
+.ncv-graph .ncv-feedback path { stroke: var(--warn); stroke-dasharray: 2 3; }
+.ncv-graph .ncv-feedback text { fill: var(--fg); paint-order: stroke; stroke: var(--card); stroke-width: 3px; }
+.ncv-graph .ncv-publish path { stroke: var(--primary); }
+.ncv-arrowhead-data { stroke: var(--green); stroke-width: 1.5; }
+.ncv-port { cursor: crosshair; }
+.ncv-port circle, .ncv-port rect, .ncv-port path { fill: var(--bg); stroke: var(--fg); stroke-width: 1.5; }
+.ncv-port.in.bound circle { fill: var(--green); }
+.ncv-port.in.bad circle { stroke: var(--red); stroke-width: 3; }
+.ncv-port.out rect { fill: var(--green); }
+.ncv-port.outcome path { fill: var(--fg); }
+.ncv-port.data path { fill: var(--green); stroke: var(--bg); }
+.ncv-graph.wiring .ncv-port.in circle { stroke: var(--primary); stroke-width: 3; }
+.ncv-input-state { font-size: 10px; fill: var(--muted); paint-order: stroke; stroke: var(--card); stroke-width: 3px; pointer-events: none; }
+.ncv-input-state.s-pending { font-style: italic; }
+.ncv-input-state.s-skipped { text-decoration: line-through; }
+span.ncv-input-state { color: var(--muted); }
+.ncv-wire { stroke: var(--primary); stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+
+@media (max-width: 900px) {
+  .ncv-palette { width: auto; flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); }
+}

@@ -310,7 +310,7 @@ def default_releases() -> dict[str, Any]:
         r4 = Registry(CURRENT_RELEASE, build(wiki4.FIELDS, perf4.FIELDS), init_state=True)
         wiki4.register(r4)
         perf4.register(r4)
-        from .native import profile
+        from .native import catalogue
 
-        _RELEASES = {LEGACY_RELEASE: default_registry(), CURRENT_RELEASE: r4, **profile.releases()}
+        _RELEASES = {LEGACY_RELEASE: default_registry(), CURRENT_RELEASE: r4, **catalogue.releases()}
     return _RELEASES

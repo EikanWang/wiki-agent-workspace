@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, del, get, post, put } from "../api";
 import NativeWorkflowView from "./DataEditor";
+import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 
 // --------------------------------------------------------------------------- types
 type Transition = { node?: string; repeat?: string; exit?: string };
@@ -23,7 +24,7 @@ interface WfNode {
   nodes?: Record<string, WfNode>;
 }
 export interface Definition {
-  schemaVersion: number; id: string; revision: number; entry: string; title?: string; description?: string;
+  schemaVersion: number; id: string; revision?: number; entry: string; title?: string; description?: string;
   registry?: string; registryDigest?: string;
   nodes: Record<string, WfNode>;
 }
@@ -44,7 +45,9 @@ interface Registry {
 }
 interface Fixture { name: string; workflow: string; title: string; inputs: Record<string, unknown>; release?: string; legacy?: boolean; expected?: string[] | null; actions?: string[] }
 interface LiveStatus { model: Record<string, string>; sources: string[]; bench: string[]; github: string }
-interface WfRow { id: string; revision: number; title: string | null; runs: number; updated: string | null }
+interface WfRow { id: string; revision: number | null; title: string | null; runs: number; updated: string | null; draft?: boolean }
+/** The unpublished working copy of a graph the server keeps (complete or not); `token` names the copy a save replaces. */
+interface DraftInfo { definition: Definition; layout: Layout; baseRevision: number | null; token: string; valid: boolean; errors: Problem[]; warnings: Problem[] }
 interface WfList { workflows: WfRow[]; templates: { id: string; title: string; registry?: string }[]; fixtures: Fixture[]; live: LiveStatus; releases?: string[]; currentRelease?: string }
 interface RunRow {
   id: string; workflow: string; revision: number; release?: string | null; mode: "fixture" | "live"; fixture: string | null; synthetic: boolean; label: string;
@@ -77,6 +80,23 @@ const KIND_ICON: Record<string, string> = { agent: "◉", task: "⚙", wait: "�
 
 // --------------------------------------------------------------------------- helpers
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+const LOOP = "__loop"; // the "add a node" value of a loop (the handlers are the other values)
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** A draft is any JSON object of the right schema: the canvas needs its node maps to be maps. */
+function drawable(d: Definition): Definition {
+  const ok = isObj(d.nodes) && typeof d.entry === "string" && Object.values(d.nodes).every((n) => isObj(n) && (n.kind !== "loop" || isObj(n.nodes)));
+  if (ok) return d;
+  const c = clone(d);
+  if (!isObj(c.nodes)) c.nodes = {};
+  if (typeof c.entry !== "string") c.entry = "";
+  for (const [k, n] of Object.entries(c.nodes)) {
+    if (!isObj(n)) delete c.nodes[k];
+    else if (n.kind === "loop" && !isObj(n.nodes)) n.nodes = {};
+  }
+  return c;
+}
+/** A problem that only says the revision is missing: the server assigns it when the graph is published. */
+const noRevision = (p: Problem) => p.path === "revision";
 const tr = (t: Transition | string | undefined): Transition => (typeof t === "string" ? { node: t } : t ?? {});
 /** The canvas key of the node a validation problem is about: "loop.child", or a top-level id. */
 function problemKey(p: Problem): string | null {
@@ -162,6 +182,7 @@ function geometry(d: Definition, layout: Layout): Geometry {
   }
   for (const b of Object.values(boxes)) { width = Math.max(width, b.x + b.w + 120); height = Math.max(height, b.y + b.h + 80); }
   for (const p of Object.values(ports)) { width = Math.max(width, p.x + 220); height = Math.max(height, p.y + 40); }
+  if (!Object.keys(boxes).length) { width = 640; height = 240; } // an empty graph still has a canvas
   return { boxes, ports, width, height };
 }
 
@@ -179,7 +200,7 @@ type NodeState = "active" | "waiting" | "visited" | "failed" | undefined;
 
 function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
   d: Definition; layout: Layout; sel: string | null; onSel: (k: string | null) => void;
-  onMove?: (key: string, x: number, y: number, done: boolean) => void; problems: Problem[]; states?: Record<string, NodeState>; readOnly?: boolean;
+  onMove?: (key: string, x: number, y: number, done: boolean, moved: boolean) => void; problems: Problem[]; states?: Record<string, NodeState>; readOnly?: boolean;
 }) {
   const g = useMemo(() => geometry(d, layout), [d, layout]);
   const bad = useMemo(() => {
@@ -188,7 +209,7 @@ function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
     return s;
   }, [problems]);
   const badEdges = useMemo(() => new Set(problems.filter((p) => p.edge?.outcome).map((p) => `${p.edge!.from}:${p.edge!.outcome}`)), [problems]);
-  const drag = useRef<{ key: string; dx: number; dy: number; base: { x: number; y: number }; loop?: Box } | null>(null);
+  const drag = useRef<{ key: string; dx: number; dy: number; base: { x: number; y: number }; loop?: Box; moved?: boolean } | null>(null);
   const svg = useRef<SVGSVGElement>(null);
   const pt = (e: React.PointerEvent) => {
     const r = svg.current!.getBoundingClientRect();
@@ -207,7 +228,10 @@ function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
     const dr = drag.current;
     if (!dr || !onMove) return;
     const p = pt(e);
-    onMove(dr.key, Math.max(dr.loop ? 10 : 0, Math.round(p.x - dr.dx - dr.base.x)), Math.max(dr.loop ? 40 : 0, Math.round(p.y - dr.dy - dr.base.y)), done);
+    const nx = Math.max(dr.loop ? 10 : 0, Math.round(p.x - dr.dx - dr.base.x)), ny = Math.max(dr.loop ? 40 : 0, Math.round(p.y - dr.dy - dr.base.y));
+    const b = g.boxes[dr.key];
+    if (!b || nx !== b.x - dr.base.x || ny !== b.y - dr.base.y) dr.moved = true; // a click leaves the node in its place
+    onMove(dr.key, nx, ny, done, !!dr.moved);
     if (done) drag.current = null;
   };
   const edges: React.ReactNode[] = [];
@@ -312,17 +336,50 @@ function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
 export function WorkflowsList({ active, onOpen, version }: { active: string | null; onOpen: (id: string) => void; version: number }) {
   const [list, setList] = useState<WfList | null>(null);
   const [tpl, setTpl] = useState("");
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<{ text: string; code?: string } | null>(null);
+  const [form, setForm] = useState<{ id: string; release: string; schema: number } | null>(null);
+  const [native, setNative] = useState<Record<string, boolean>>({}); // by release, once its registry answered
+  const fail = (e: unknown) => setErr({ text: (e as ApiError).message, code: (e as ApiError).code });
   const load = useCallback(async () => {
     try {
       const r = await get<WfList>("/workflows");
       setList(r);
       setTpl((t) => t || r.templates[0]?.id || "");
     } catch (e) {
-      setErr((e as ApiError).message);
+      fail(e);
     }
   }, []);
   useEffect(() => { void load(); }, [load, version]);
+  // a native release (its registry says so) makes schema 3 / 4 graphs; any other one schema 2
+  const release = form?.release;
+  useEffect(() => {
+    if (!release || native[release] !== undefined) return;
+    let on = true;
+    get<{ native?: boolean }>(`/workflows/registry?release=${encodeURIComponent(release)}`).then((r) => {
+      if (!on) return;
+      setNative((n) => ({ ...n, [release]: !!r.native }));
+      setForm((f) => (f && f.release === release ? { ...f, schema: r.native ? 3 : 2 } : f));
+    }).catch((e) => { if (on) fail(e); });
+    return () => { on = false; };
+  }, [release, native]);
+  const create = async () => {
+    if (!form || native[form.release] === undefined) return;
+    const nid = form.id.trim();
+    setErr(null);
+    try {
+      const cur = await get<WfList>("/workflows");
+      if (cur.workflows.some((w) => w.id === nid)) { setErr({ text: `A workflow ${nid} exists already: open it, or choose another id.`, code: "EXISTS" }); return; }
+      const definition = native[form.release] ? { schemaVersion: form.schema, id: nid, registry: form.release, entry: "", data: {}, nodes: {} }
+        : { schemaVersion: 2, id: nid, registry: form.release, entry: "", nodes: {} };
+      // an empty graph is not a valid revision yet: it starts as an unpublished draft
+      await put(`/workflows/${encodeURIComponent(nid)}/draft`, { definition, layout: {}, baseRevision: 0 });
+      setForm(null);
+      await load();
+      onOpen(nid);
+    } catch (e) {
+      fail(e);
+    }
+  };
   const install = async () => {
     setErr(null);
     try {
@@ -330,7 +387,7 @@ export function WorkflowsList({ active, onOpen, version }: { active: string | nu
       await load();
       onOpen(r.definition.id);
     } catch (e) {
-      setErr((e as ApiError).message);
+      fail(e);
     }
   };
   const doImport = async () => {
@@ -343,9 +400,10 @@ export function WorkflowsList({ active, onOpen, version }: { active: string | nu
       await load();
       onOpen(r.definition.id);
     } catch (e) {
-      setErr((e as ApiError).message);
+      fail(e);
     }
   };
+  const schemas = form && native[form.release] !== undefined ? (native[form.release] ? [3, 4] : [2]) : [];
   return (
     <div className="wf-list" data-testid="wf-list">
       <div className="panel-head"><span className="panel-title">Workflows</span></div>
@@ -357,15 +415,38 @@ export function WorkflowsList({ active, onOpen, version }: { active: string | nu
       <div className="agentsys-new">
         <button className="btn primary" onClick={() => void install()} disabled={!tpl} data-testid="wf-install" title="Add the template as a workflow (an unchanged template adds no revision)">+ Add</button>
         <button className="btn" onClick={() => void doImport()} data-testid="wf-import" title="Import a workflow.json definition (schema 2, or schema 1 resolved once through the compatibility manifest), or an exported project {workflow.json, layout.json}">Import…</button>
+        <button className="btn" onClick={() => { setErr(null); setForm((f) => (f ? null : { id: "", release: list?.currentRelease ?? list?.releases?.[0] ?? "", schema: 2 })); }}
+          disabled={!list} aria-expanded={!!form} data-testid="wf-new" title="Start an empty workflow: it is an unpublished draft until its graph is valid and saved">New…</button>
       </div>
-      {err && <div className="error-text" data-testid="wf-list-error">{err}</div>}
-      {list?.workflows.length === 0 && <div className="muted small agentsys-about">No workflow yet: add a template, or import a definition.</div>}
+      {form && (
+        <form className="wfx-new" onSubmit={(e) => { e.preventDefault(); void create(); }} data-testid="wf-new-form">
+          <label>Id<input value={form.id} maxLength={64} placeholder="lower-case letters, digits, - and _" autoFocus spellCheck={false}
+            onChange={(e) => setForm({ ...form, id: e.target.value })} data-testid="wf-new-id" /></label>
+          <label>Registry release
+            <select value={form.release} onChange={(e) => setForm({ ...form, release: e.target.value })} data-testid="wf-new-release">
+              {(list?.releases ?? []).map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+          <label>Graph schema
+            <select value={schemas.includes(form.schema) ? form.schema : ""} onChange={(e) => setForm({ ...form, schema: Number(e.target.value) })} disabled={schemas.length < 2} data-testid="wf-new-schema">
+              {schemas.length === 0 && <option value="">…</option>}
+              {schemas.map((v) => <option key={v} value={v}>{v}{v === 2 ? " (routes drawn on the canvas)" : " (native data flow)"}</option>)}
+            </select>
+          </label>
+          <div className="row">
+            <button type="submit" className="btn primary small" disabled={!form.id.trim() || !form.release || !schemas.includes(form.schema)} data-testid="wf-new-create">Create</button>
+            <button type="button" className="btn small" onClick={() => setForm(null)} data-testid="wf-new-cancel">Cancel</button>
+          </div>
+        </form>
+      )}
+      {err && <div className="error-text wfx-list-error" role="alert" data-testid="wf-list-error" data-code={err.code}>{err.text}</div>}
+      {list?.workflows.length === 0 && <div className="muted small agentsys-about">No workflow yet: add a template, import a definition, or start a new one.</div>}
       {list?.workflows.map((w) => (
         <div key={w.id} className={`list-item agentsys-item ${`wf:${w.id}` === active ? "selected" : ""}`} role="button" tabIndex={0}
           onClick={() => onOpen(w.id)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(w.id); }} data-testid="wf-item" data-wf={w.id}>
           <span className="terminals-text">
-            <span className="terminals-label">{w.title || w.id}</span>
-            <span className="muted small">revision {w.revision} · {w.runs} run{w.runs === 1 ? "" : "s"}</span>
+            <span className="terminals-label">{w.title || w.id}{w.draft && <span className="chip wfx-draft-chip" data-testid="wf-item-draft" title="Has an unpublished draft">draft</span>}</span>
+            <span className="muted small">{w.revision == null ? "not published yet" : `revision ${w.revision}`} · {w.runs} run{w.runs === 1 ? "" : "s"}</span>
           </span>
         </div>
       ))}
@@ -378,28 +459,37 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
   const [reg, setReg] = useState<Registry | null>(null);
   const [meta, setMeta] = useState<WfList | null>(null);
   const [def, setDef] = useState<Definition | null>(null);
-  const [saved, setSaved] = useState<string>("");
+  const [saved, setSaved] = useState<string>(""); // the saved revision shown ("": the workflow is not published yet)
+  // the unpublished draft the server keeps: the working copy is opened from it (`stored` / `layout`: as last saved)
+  const [draft, setDraft] = useState<{ token: string; baseRevision: number | null; stored: string; layout: string } | null>(null);
+  const [stale, setStale] = useState(false); // the draft was saved, published or discarded elsewhere
   const [layout, setLayout] = useState<Layout>({});
   const [revs, setRevs] = useState<{ revision: number; source: string; created: string }[]>([]);
   const [problems, setProblems] = useState<{ errors: Problem[]; warnings: Problem[] }>({ errors: [], warnings: [] });
   const [sel, setSel] = useState<string | null>(null);
   const [tab, setTab] = useState<"design" | "json" | "runs">("design");
-  const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const [msg, setMsg] = useState<{ text: string; error?: boolean; code?: string } | null>(null);
   const [json, setJson] = useState("");
 
   const load = useCallback(async (revision?: number) => {
     try {
       const [r, m] = await Promise.all([
-        get<{ definition: Definition; layout: Layout; revisions: typeof revs; errors: Problem[]; warnings: Problem[] }>(`/workflows/${id}${revision ? `?revision=${revision}` : ""}`),
+        get<{ definition: Definition | null; layout: Layout; revisions: typeof revs; errors: Problem[]; warnings: Problem[]; draft?: DraftInfo | null }>(`/workflows/${id}${revision ? `?revision=${revision}` : ""}`),
         get<WfList>("/workflows"),
       ]);
+      // an unpublished draft is the working copy; a workflow that is only a draft has no saved definition
+      const dr = r.draft ?? null;
+      const shown = dr?.definition ?? r.definition;
+      if (!shown) throw new ApiError(404, "NO_WORKFLOW", `no workflow ${id}`);
       // the editor offers the capabilities of the release the definition names
-      const g = await get<Registry>(`/workflows/registry${r.definition.registry ? `?release=${encodeURIComponent(r.definition.registry)}` : ""}`).catch(() => get<Registry>("/workflows/registry"));
-      setDef(r.definition);
-      setSaved(JSON.stringify(r.definition));
-      setLayout(r.layout ?? {});
+      const g = await get<Registry>(`/workflows/registry${shown.registry ? `?release=${encodeURIComponent(shown.registry)}` : ""}`).catch(() => get<Registry>("/workflows/registry"));
+      setDef(drawable(shown));
+      setSaved(r.definition ? JSON.stringify(r.definition) : "");
+      setDraft(dr ? { token: dr.token, baseRevision: dr.baseRevision, stored: JSON.stringify(dr.definition), layout: JSON.stringify(dr.layout ?? {}) } : null);
+      setStale(false);
+      setLayout((dr ? dr.layout : r.layout) ?? {});
       setRevs(r.revisions);
-      setProblems({ errors: r.errors, warnings: r.warnings });
+      setProblems(dr ? { errors: dr.errors.filter((p) => !noRevision(p)), warnings: dr.warnings } : { errors: r.errors, warnings: r.warnings });
       setReg(g);
       setMeta(m);
       setMsg(null);
@@ -408,28 +498,38 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
     }
   }, [id]);
   useEffect(() => { setSel(null); void load(); }, [load]);
+  const head = revs.reduce((a, r) => Math.max(a, r.revision), 0); // the latest saved revision (0: none)
 
   // validate as it is edited
   useEffect(() => {
     if (!def) return;
     const t = window.setTimeout(() => {
-      void post<{ errors: Problem[]; warnings: Problem[] }>("/workflows/validate", { definition: def })
+      // a graph that was never saved has no revision yet: it is checked as the revision a save would make it
+      void post<{ errors: Problem[]; warnings: Problem[] }>("/workflows/validate", { definition: def.revision ? def : { ...def, revision: head + 1 } })
         .then((r) => setProblems({ errors: r.errors, warnings: r.warnings })).catch(() => undefined);
     }, 250);
     return () => window.clearTimeout(t);
-  }, [def]);
+  }, [def, head]);
   useEffect(() => { if (tab === "json" && def) setJson(JSON.stringify(def, null, 2)); }, [tab]);
 
-  const dirty = !!def && JSON.stringify(def) !== saved;
-  const edit = (f: (d: Definition) => void) => setDef((d) => { if (!d) return d; const c = clone(d); f(c); return c; });
+  const text = def ? JSON.stringify(def) : "";
+  const dirty = !!def && text !== saved; // not a saved revision: it does not run and has no resolved binding
+  const changed = !!def && (draft ? text !== draft.stored || JSON.stringify(layout) !== draft.layout : dirty); // differs from what the server keeps
+  const base = draft ? draft.baseRevision ?? 0 : head; // the revision this edit was made on
+  const edit = (f: (d: Definition) => void) => {
+    setMsg((m) => (m?.error ? m : null)); // "saved …" is no longer true of what is shown
+    setDef((d) => { if (!d) return d; const c = clone(d); f(c); return c; });
+  };
   const handlers = useMemo(() => Object.fromEntries((reg?.handlers ?? []).map((h) => [h.name, h])), [reg]);
 
   const save = async () => {
     if (!def) return;
     try {
-      const r = await put<{ definition: Definition; created: boolean }>(`/workflows/${id}`, { definition: def, layout });
+      const r = await put<{ definition: Definition; created: boolean }>(`/workflows/${id}`, { definition: def, layout, baseRevision: base });
       setDef(r.definition);
       setSaved(JSON.stringify(r.definition));
+      setDraft(null); // a saved revision replaces the draft
+      setStale(false);
       setMsg({ text: r.created ? `saved as revision ${r.definition.revision}` : "no change: the latest revision is the same" });
       const g = await get<{ revisions: typeof revs }>(`/workflows/${id}`);
       setRevs(g.revisions);
@@ -438,14 +538,46 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
       const err = e as ApiError;
       const ps = (err.details?.problems as Problem[] | undefined) ?? [];
       if (ps.length) setProblems({ errors: ps, warnings: [] });
-      setMsg({ text: err.message, error: true });
+      setMsg({ text: err.code === "STALE_REVISION" ? `${err.message} (This copy is kept in the editor.)` : err.message, error: true, code: err.code });
+    }
+  };
+  const saveDraft = async () => {
+    if (!def) return;
+    const kept = { stored: text, layout: JSON.stringify(layout) };
+    try {
+      const r = await put<DraftInfo>(`/workflows/${id}/draft`, { definition: def, layout, baseRevision: base, token: draft?.token ?? null });
+      setDraft({ token: r.token, baseRevision: r.baseRevision, ...kept });
+      setStale(false);
+      setMsg({ text: "draft saved (unpublished: Save publishes it as a revision once it is valid)" });
+      onChanged();
+    } catch (e) {
+      const err = e as ApiError;
+      if (err.code === "DRAFT_CONFLICT") setStale(true);
+      setMsg({ text: err.message, error: true, code: err.code });
+    }
+  };
+  const discardDraft = async () => {
+    if (!window.confirm(saved ? `Discard the unpublished draft of ${id}? The saved revisions stay.` : `Discard the unpublished draft ${id}? It was never published: nothing of it stays.`)) return;
+    try {
+      await del(`/workflows/${id}/draft`);
+      if (!saved) { onDeleted(); return; }
+      await load();
+      onChanged();
+    } catch (e) {
+      setMsg({ text: (e as ApiError).message, error: true });
     }
   };
   const layoutTimer = useRef<number | undefined>();
-  const onMove = (key: string, x: number, y: number, done: boolean) => {
+  // a draft keeps its own layout (saved with it); the layout of a saved workflow is stored as it is drawn
+  const ownLayout = !!saved && !draft;
+  const onMove = (key: string, x: number, y: number, done: boolean, moved: boolean) => {
+    if (!ownLayout) {
+      if (!moved) return; // selecting a node of a draft is not a change of the draft
+      if (done) setMsg((m) => (m?.error ? m : null));
+    }
     setLayout((l) => {
       const n = { ...l, nodes: { ...(l.nodes ?? {}), [key]: { x, y } } };
-      if (done) {
+      if (done && ownLayout) {
         window.clearTimeout(layoutTimer.current);
         layoutTimer.current = window.setTimeout(() => void put(`/workflows/${id}/layout`, { layout: n }).catch(() => undefined), 200);
       }
@@ -455,24 +587,38 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
   const exportIt = async () => {
     try {
       // a portable project: workflow.json (the executable definition) and layout.json, in one file
-      const r = await get<{ project: Record<string, unknown> }>(`/workflows/${id}/export${def ? `?revision=${def.revision}` : ""}`);
+      const r = await get<{ project: Record<string, unknown> }>(`/workflows/${id}/export${def?.revision ? `?revision=${def.revision}` : ""}`);
       download(`${id}-r${def?.revision ?? ""}.project.json`, r.project);
     } catch (e) {
       setMsg({ text: (e as ApiError).message, error: true });
     }
   };
   const remove = async () => {
-    if (!window.confirm(`Delete the workflow ${id} and all its revisions? Its runs stay (each kept the revision it ran).`)) return;
-    await del(`/workflows/${id}`);
+    if (!window.confirm(saved ? `Delete the workflow ${id} and all its revisions? Its runs stay (each kept the revision it ran).` : `Delete the unpublished draft ${id}? It was never published.`)) return;
+    try {
+      await del(`/workflows/${id}`);
+    } catch (e) {
+      // a workflow that is only a draft: the draft is what there is to delete
+      if ((e as ApiError).status !== 404) { setMsg({ text: (e as ApiError).message, error: true }); return; }
+      await del(`/workflows/${id}/draft`).catch(() => undefined);
+    }
     onDeleted();
   };
   const addNode = (handler: string) => {
+    if (!def) return;
+    if (handler === LOOP) { // loops do not nest: a loop is a top-level node
+      let nid = "loop";
+      for (let i = 2; def.nodes[nid]; i++) nid = `loop_${i}`;
+      edit((d) => { d.nodes[nid] = { kind: "loop", entry: "", maxIterations: 1, carry: [], nodes: {}, next: { budget_exhausted: "" } }; });
+      setSel(nid);
+      return;
+    }
     const h = handlers[handler];
-    if (!h || !def) return;
+    if (!h) return;
     const loopKey = sel ? sel.split(".")[0] : null;
     const inLoop = loopKey && def.nodes[loopKey]?.kind === "loop" ? loopKey : null;
     edit((d) => {
-      const scope = inLoop ? d.nodes[inLoop].nodes! : d.nodes;
+      const scope = inLoop ? (d.nodes[inLoop].nodes ??= {}) : d.nodes;
       const base = handler.split(".").pop()!.replace(/[^a-z0-9_]/g, "_");
       let nid = base;
       for (let i = 2; scope[nid]; i++) nid = `${base}_${i}`;
@@ -495,10 +641,10 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
       <div className="agentsys-head">
         <span className="agentsys-name wf-title" data-testid="wf-title">{def.title || def.id}</span>
         <label className="muted small">revision{" "}
-          <select value={def.revision} onChange={(e) => void load(Number(e.target.value))} data-testid="wf-revision" disabled={dirty}
-            title={dirty ? "Save or discard the changes first" : "Open an earlier revision (runs pin the revision they started on)"}>
+          <select value={def.revision ?? ""} onChange={(e) => void load(Number(e.target.value))} data-testid="wf-revision" disabled={dirty || !!draft}
+            title={draft ? "Save the draft as a revision, or discard it, first" : dirty ? "Save or discard the changes first" : "Open an earlier revision (runs pin the revision they started on)"}>
             {revs.map((r) => <option key={r.revision} value={r.revision}>{r.revision} ({r.source})</option>)}
-            {!revs.some((r) => r.revision === def.revision) && <option value={def.revision}>{def.revision} (unsaved)</option>}
+            {!revs.some((r) => r.revision === def.revision) && <option value={def.revision ?? ""}>{def.revision ? `${def.revision} (unsaved)` : "none yet"}</option>}
           </select>
         </label>
         <span className="muted small" data-testid="wf-release" title={reg?.digest ? `manifest digest ${reg.digest}` : undefined}>
@@ -508,13 +654,30 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
             <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)} data-testid={`wf-tab-${t}`}>{t === "json" ? "JSON" : t === "design" ? "Design" : "Runs"}</button>
           ))}
         </div>
-        <span className={`agentsys-save ${msg?.error ? "error" : ""} small`} data-testid="wf-msg">{msg?.text ?? (dirty ? "unsaved changes" : "")}</span>
+        <span className={`agentsys-save ${msg?.error ? "error" : ""} small`} data-testid="wf-msg" data-code={msg?.code}>{msg?.text ?? (changed ? "unsaved changes" : "")}</span>
         <button className="btn primary" disabled={!dirty || problems.errors.length > 0} onClick={() => void save()} data-testid="wf-save"
-          title={problems.errors.length ? "Fix the validation errors first" : "Save as a new revision"}>Save</button>
-        {dirty && <button className="btn" onClick={() => void load(def.revision)} data-testid="wf-discard">Discard</button>}
-        <button className="btn" onClick={() => void exportIt()} data-testid="wf-export" title="Download the portable project: workflow.json and layout.json (keyed by workflow id, revision and node path)">Export</button>
+          title={problems.errors.length ? "Fix the validation errors first (Save draft keeps an incomplete graph)" : draft ? "Publish the draft as a new revision" : "Save as a new revision"}>Save</button>
+        {(dirty || draft) && <button className="btn" disabled={!changed} onClick={() => void saveDraft()} data-testid="wf-save-draft"
+          title="Keep this graph as an unpublished draft, complete or not; it does not run until it is saved as a revision">Save draft</button>}
+        {changed && <button className="btn" onClick={() => void load(draft ? undefined : def.revision)} data-testid="wf-discard"
+          title={draft ? "Drop the changes made since the draft was saved" : "Drop the changes"}>Discard</button>}
+        <button className="btn" onClick={() => void exportIt()} disabled={!saved} data-testid="wf-export"
+          title={saved ? "Download the portable project: workflow.json and layout.json (keyed by workflow id, revision and node path)" : "Only a saved revision is exported"}>Export</button>
         <button className="btn" onClick={() => void remove()} data-testid="wf-delete">Delete</button>
       </div>
+      {draft && (
+        <div className="wfx-banner" role="status" data-testid="wf-draft-banner" data-base={draft.baseRevision ?? 0}>
+          <span>{saved ? <>This is an <b>unpublished draft</b> of revision {draft.baseRevision ?? head}: the saved revisions are unchanged.</>
+            : <>This is an <b>unpublished draft</b>: the workflow is not published yet.</>} It does not run until it is valid and saved as a revision.</span>
+          {stale && <span className="error-text" data-testid="wf-draft-stale">The draft changed elsewhere; this copy is kept here.{" "}
+            <button className="link-btn" onClick={() => void load()} data-testid="wf-draft-reload">Reload the stored draft</button></span>}
+          <button className="btn small" onClick={() => void discardDraft()} data-testid="wf-discard-draft">Discard draft</button>
+        </div>
+      )}
+      {!draft && stale && (
+        <div className="wfx-banner" role="status" data-testid="wf-draft-stale">A draft of this workflow was saved elsewhere; this copy is kept here.{" "}
+          <button className="link-btn" onClick={() => void load()} data-testid="wf-draft-reload">Reload</button></div>
+      )}
       {tab !== "runs" && (problems.errors.length > 0 || problems.warnings.length > 0) && (
         <ul className="wf-problems" data-testid="wf-problems">
           {problems.errors.map((p, i) => (
@@ -531,13 +694,14 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
             <div className="agentsys-toolbar">
               <select value="" onChange={(e) => { addNode(e.target.value); e.currentTarget.value = ""; }} aria-label="Add a node" data-testid="wf-add-node">
                 <option value="">+ Add a node{sel && def.nodes[sel.split(".")[0]]?.kind === "loop" ? ` to ${sel.split(".")[0]}` : ""}…</option>
-                {(["agent", "task", "wait", "end"] as const).map((k) => (
+                <optgroup label="loop"><option value={LOOP}>Loop (bounded iterations)</option></optgroup>
+                {(["agent", "task", "wait", "end"] as const).filter((k) => reg?.handlers.some((h) => h.kind === k)).map((k) => (
                   <optgroup key={k} label={k}>
                     {reg?.handlers.filter((h) => h.kind === k).map((h) => <option key={h.name} value={h.name}>{h.title} ({h.name})</option>)}
                   </optgroup>
                 ))}
               </select>
-              <button className="btn small" onClick={() => { setLayout({}); void put(`/workflows/${id}/layout`, { layout: {} }); }}
+              <button className="btn small" onClick={() => { setLayout({}); if (ownLayout) void put(`/workflows/${id}/layout`, { layout: {} }).catch(() => undefined); }}
                 title="Forget the node positions and lay the graph out again" data-testid="wf-relayout">Auto layout</button>
               <span className="muted small">Drag nodes to move them; positions are a layout, not part of the definition.</span>
             </div>
@@ -550,7 +714,8 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
             </div>
           </div>
           <div className="agentsys-inspector" data-testid="wf-inspector">
-            {sel && reg ? <Inspector d={def} k={sel} reg={reg} handlers={handlers} edit={edit} problems={problems.errors} onSel={setSel} />
+            {sel && reg ? <Inspector d={def} k={sel} reg={reg} handlers={handlers} edit={edit} problems={problems.errors} onSel={setSel}
+              revision={!dirty && !draft && def.revision ? def.revision : null} />
               : <WorkflowForm d={def} edit={edit} />}
           </div>
         </div>
@@ -563,11 +728,19 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
             <a href="/api/v1/workflows/schemas/layout" target="_blank" rel="noreferrer">layout</a>.</p>
           <textarea value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} data-testid="wf-json" />
           <div><button className="btn" onClick={() => {
-            try { setDef(JSON.parse(json) as Definition); setMsg({ text: "applied (not saved yet)" }); } catch (e) { setMsg({ text: `not JSON: ${(e as Error).message}`, error: true }); }
+            try {
+              const v = JSON.parse(json) as Definition;
+              if (!isObj(v)) throw new Error("a definition is a JSON object");
+              setDef(drawable(v));
+              setMsg({ text: "applied (not saved yet)" });
+            } catch (e) { setMsg({ text: `not JSON: ${(e as Error).message}`, error: true }); }
           }} data-testid="wf-json-apply">Apply</button></div>
         </div>
       )}
-      {tab === "runs" && <Runs wf={id} def={def} fixtures={fixtures} live={meta?.live ?? null} dirty={dirty} onChanged={onChanged} />}
+      {tab === "runs" && <Runs wf={id} def={def} fixtures={fixtures} live={meta?.live ?? null} dirty={dirty} onChanged={onChanged} inputFields={reg?.fields.filter((f) => f.input) ?? []}
+        blocked={!dirty ? null : !saved ? "This workflow is an unpublished draft: only a saved, valid revision runs. Finish the graph and Save it as a revision first."
+          : draft ? `The graph shown is an unpublished draft of revision ${draft.baseRevision ?? head}: Save it as a revision (or discard the draft) to run it.`
+          : "The graph has unsaved changes: a run pins a saved revision. Save it (or discard the changes) first."} />}
     </div>
   );
 }
@@ -576,18 +749,23 @@ function WorkflowForm({ d, edit }: { d: Definition; edit: (f: (d: Definition) =>
   return (
     <div className="agentsys-form" data-testid="wf-form">
       <h4>Workflow <code>{d.id}</code></h4>
-      <label>Title<input value={d.title ?? ""} onChange={(e) => edit((x) => { x.title = e.target.value; })} /></label>
+      <label>Title<input value={d.title ?? ""} onChange={(e) => edit((x) => { x.title = e.target.value; })} data-testid="wf-title-input" /></label>
       <label>Description<textarea rows={4} value={d.description ?? ""} onChange={(e) => edit((x) => { x.description = e.target.value; })} /></label>
       <label>Entry node
-        <select value={d.entry} onChange={(e) => edit((x) => { x.entry = e.target.value; })}>{Object.keys(d.nodes).map((n) => <option key={n}>{n}</option>)}</select>
+        <select value={d.entry} onChange={(e) => edit((x) => { x.entry = e.target.value; })} data-testid="wf-entry">
+          {!d.nodes[d.entry] && <option value={d.entry}>{d.entry ? `${d.entry} (no such node)` : "…"}</option>}
+          {Object.keys(d.nodes).map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
       </label>
       <p className="muted small">Select a node to edit it. Agents return a registered outcome and data; only the routes drawn here decide where the run goes next.</p>
     </div>
   );
 }
 
-function Inspector({ d, k, reg, handlers, edit, problems, onSel }: {
+function Inspector({ d, k, reg, handlers, edit, problems, onSel, revision }: {
   d: Definition; k: string; reg: Registry; handlers: Record<string, HandlerInfo>; edit: (f: (d: Definition) => void) => void; problems: Problem[]; onSel: (k: string | null) => void;
+  /** The saved revision the graph shown is (null: edited, a draft or never saved — its nodes have no resolved binding). */
+  revision: number | null;
 }) {
   const [loopId, childId] = k.includes(".") ? k.split(".") : [null, k];
   const loop = loopId ? d.nodes[loopId] : null;
@@ -635,6 +813,13 @@ function Inspector({ d, k, reg, handlers, edit, problems, onSel }: {
             </select> (pinned, with its content hash, when a run starts)</div>
           <div><b>Tools</b> {h.role.tools.length ? h.role.tools.map((t) => <code key={t}>{t} </code>) : "none"}</div>
           {h.role.resources.length > 0 && <div><b>Resources</b> {h.role.resources.join(", ")}</div>}
+        </div>
+      )}
+      {n.kind === "agent" && (
+        <div className="wfx-bound" data-testid="wf-bound-skill">
+          {revision != null ? <button className="btn small" data-testid="wf-open-skill" title={`Open the Skill this node binds in revision ${revision}, read-only (a draft made from it is separate: the workflow keeps its Skill)`}
+            onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: d.id, revision, nodePath: k.split("."), returnTo: `wf:${d.id}` }))}>Open bound Skill</button>
+            : <span className="muted small" data-testid="wf-skill-unresolved">unsaved graph: no resolved binding — save a revision first</span>}
         </div>
       )}
       {h?.identity && <div className="wf-facts small"><b>Runs as</b> {h.identity}</div>}
@@ -758,14 +943,15 @@ function LoopInspector({ id, n, d, reg, edit, errs, onRemove }: {
   return (
     <div className="agentsys-form" data-testid="wf-loop-form">
       <h4>↻ <code>{id}</code> <span className="muted small">loop</span>
-        <button className="btn small" style={{ marginLeft: "auto" }} onClick={onRemove}>Remove</button></h4>
+        <button className="btn small" style={{ marginLeft: "auto" }} onClick={onRemove} data-testid="wf-loop-remove">Remove</button></h4>
       {errs}
       <div className="agentsys-row">
         <label>Max iterations<input type="number" min={1} max={50} value={n.maxIterations ?? ""} data-testid="wf-loop-max"
           onChange={(e) => edit((x) => { x.maxIterations = Number(e.target.value); })} /></label>
         <label>Entry
-          <select value={n.entry} onChange={(e) => edit((x) => { x.entry = e.target.value; })} data-testid="wf-loop-entry">
-            {Object.keys(n.nodes ?? {}).map((c) => <option key={c}>{c}</option>)}
+          <select value={n.entry ?? ""} onChange={(e) => edit((x) => { x.entry = e.target.value; })} data-testid="wf-loop-entry">
+            {!n.nodes?.[n.entry ?? ""] && <option value={n.entry ?? ""}>{n.entry ? `${n.entry} (no such node)` : "…"}</option>}
+            {Object.keys(n.nodes ?? {}).map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </label>
       </div>
@@ -784,9 +970,10 @@ function LoopInspector({ id, n, d, reg, edit, errs, onRemove }: {
       </fieldset>
       <fieldset className="wf-fieldset" data-testid="wf-loop-exits"><legend>Exits (reason → next node)</legend>
         {Object.entries(n.next ?? {}).map(([r, t]) => (
-          <div key={r} className="wf-route">
+          <div key={r} className="wf-route" data-testid="wf-loop-exit" data-reason={r}>
             <code>{r}</code>
-            <select value={typeof t === "string" ? t : tr(t).node ?? ""} onChange={(e) => edit((x) => { x.next = { ...(x.next ?? {}), [r]: e.target.value }; })}>
+            <select value={typeof t === "string" ? t : tr(t).node ?? ""} onChange={(e) => edit((x) => { x.next = { ...(x.next ?? {}), [r]: e.target.value }; })}
+              aria-label={`Next node after the exit ${r}`} data-testid="wf-loop-exit-target">
               <option value="">…</option>
               {tops.map((s) => <option key={s}>{s}</option>)}
             </select>
@@ -794,8 +981,8 @@ function LoopInspector({ id, n, d, reg, edit, errs, onRemove }: {
           </div>
         ))}
         <div className="wf-route">
-          <input value={reason} placeholder="new exit reason" onChange={(e) => setReason(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
-          <button className="btn small" disabled={!reason || !!n.next?.[reason]} onClick={() => { edit((x) => { x.next = { ...(x.next ?? {}), [reason]: tops[0] ?? "" }; }); setReason(""); }}>Add exit</button>
+          <input value={reason} placeholder="new exit reason" onChange={(e) => setReason(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} aria-label="New exit reason" data-testid="wf-loop-exit-new" />
+          <button className="btn small" disabled={!reason || n.next?.[reason] !== undefined} onClick={() => { edit((x) => { x.next = { ...(x.next ?? {}), [reason]: tops[0] ?? "" }; }); setReason(""); }} data-testid="wf-loop-exit-add">Add exit</button>
         </div>
       </fieldset>
     </div>
@@ -809,7 +996,17 @@ function Badge({ r }: { r: RunRow }) {
     : <span className="wf-badge live" data-testid="wf-badge" title="Live adapters: real models, sources, GitHub and benchmarks">LIVE</span>;
 }
 
-function Runs({ wf, def, fixtures, live, dirty, onChanged }: { wf: string; def: Definition; fixtures: Fixture[]; live: LiveStatus | null; dirty: boolean; onChanged: () => void }) {
+/** What a typed-inputs form starts with: every input field of the release, with a value of its type to replace. */
+function blankInputs(fields: Registry["fields"]): string {
+  const zero = (t: string) => (/^(int|float|number)/.test(t) ? 0 : /^bool/.test(t) ? false : /^str/.test(t) ? "" : /^(list|tuple)/.test(t) ? [] : null);
+  return JSON.stringify(Object.fromEntries(fields.map((f) => [f.name, zero(f.type)])), null, 2);
+}
+
+function Runs({ wf, def, fixtures, live, dirty, onChanged, inputFields, blocked }: {
+  wf: string; def: Definition; fixtures: Fixture[]; live: LiveStatus | null; dirty: boolean; onChanged: () => void;
+  inputFields: Registry["fields"]; /** Why the graph shown cannot run (it is not a saved revision), or null. */ blocked: string | null;
+}) {
+  const [inputs, setInputs] = useState(() => blankInputs(inputFields));
   const [rows, setRows] = useState<RunRow[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [run, setRun] = useState<RunDetail | null>(null);
@@ -868,12 +1065,23 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged }: { wf: string; def: 
       setErr((e as ApiError).message);
     }
   };
+  const startInputs = () => {
+    let v: unknown;
+    try { v = JSON.parse(inputs); } catch (e) { setErr(`inputs are not JSON: ${(e as Error).message}`); return; }
+    if (!isObj(v)) { setErr("inputs are a JSON object: input name → value"); return; }
+    void start({ mode: "fixture", inputs: v });
+  };
+  // the reference releases need the world of one of their fixtures (sources, a benchmark, GitHub); any other
+  // release runs an authored graph in a bare world with the inputs typed here
+  const bareWorld = !!def.registry && !/^reference@/.test(def.registry);
   const liveReady = !!live && !!(live.model.provider || live.model.model) && (wf !== "kernel-performance-optimization" || live.bench.length > 0) && (wf !== "wiki-evidence-review" || live.sources.length > 0);
   return (
     <div className="wf-runs" data-testid="wf-runs">
+      {blocked && <div className="wfx-banner" role="status" data-testid="wf-run-blocked">{blocked}</div>}
       <div className="wf-start">
         <span className="small"><b>Seeded fixtures</b> (synthetic data, deterministic{def.registry ? `, ${def.registry}` : ""}):</span>
-        {fixtures.length === 0 && <span className="muted small">none for this release</span>}
+        {fixtures.length === 0 && <span className="muted small" data-testid="wf-no-fixture">{bareWorld ? "none for this release"
+          : `none for this workflow: the handlers of ${def.registry} run in the worlds of its shipped fixtures, or live`}</span>}
         {fixtures.map((f) => (
           <button key={f.name} className="btn small wf-fixture-btn" disabled={dirty} onClick={() => void start({ mode: "fixture", fixture: f.name, autopilot })}
             title={dirty ? "Save the definition first (runs pin a saved revision)" : `${f.title}${f.expected ? ` — expected: ${f.expected.join(" / ")}` : ""}`}
@@ -885,6 +1093,15 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged }: { wf: string; def: 
         <button className="btn small" disabled={dirty} onClick={() => setLiveInputs((v) => (v == null ? JSON.stringify(fixtures[0]?.inputs ?? {}, null, 2) : null))}
           data-testid="wf-live-toggle" title={liveReady ? "Start a run on the live adapters" : "The live adapters are not configured: see [workflows] in docs/CONFIGURATION.md"}>▶ Live run…</button>
       </div>
+      {fixtures.length === 0 && bareWorld && (
+        <div className="wf-live-form" data-testid="wf-run-inputs-form">
+          <p className="small"><b>Run with typed inputs</b>: {def.registry ?? "this release"} ships no fixture for this workflow, so the graph runs with the inputs given here
+            {inputFields.length > 0 && <> ({inputFields.map((f) => `${f.name}: ${f.type}`).join(", ")})</>}. The run pins revision {def.revision ?? "—"}.</p>
+          <textarea rows={Math.min(10, Math.max(3, inputFields.length + 2))} value={inputs} onChange={(e) => setInputs(e.target.value)} spellCheck={false} aria-label="Run inputs (JSON)" data-testid="wf-run-inputs" />
+          <div><button className="btn primary small" disabled={dirty} onClick={startInputs} data-testid="wf-start-inputs"
+            title={dirty ? "Save the definition first (runs pin a saved revision)" : `Start a run of revision ${def.revision} with these inputs`}>▶ Run with these inputs</button></div>
+        </div>
+      )}
       {liveInputs != null && (
         <div className="wf-live-form" data-testid="wf-live-form">
           <p className="small">{liveReady ? "Live adapters" : <b className="error-text">Live adapters not fully configured</b>}: model {live?.model.provider ?? "default"}{live?.model.model ? ` / ${live.model.model}` : ""}

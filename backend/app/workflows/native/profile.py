@@ -37,6 +37,8 @@ METADATA = {
     "profile-demo@1": ("registry-1.json", "6d7a547bdd5eabb41b17a8f52443b72da9348f3d04d0390580b65d90579a6157"),
     "profile-demo@2": ("registry-2.json", "7c829d460995ae4d53a934c85f09af16594a3e5d78bd2e03ab0f4c2bcfec5188"),
 }
+RELEASES = tuple(METADATA)
+TEMPLATES = {WORKFLOW: ("Profile analysis (native, schema 4)", "profile-demo@1")}
 UNITS_PERCENT = "%"
 UNITS_BANDWIDTH = "GB/s"
 ANALYST_INSTRUCTIONS = ("You are the profile analyst of a local fixture. Compare the measured latency with the goal using "
@@ -121,6 +123,13 @@ def project(reg: NativeRegistry, value: Any, config: dict[str, Any], source_type
             continue
         if t.get("kind") == "collection":
             key = t["key"]
+            item = resolve(t["item"], reg.types)
+            hidden = [k for k in config["itemFields"]
+                      if (field_of(item, k) or {}).get("visibility", "public") != "public"]
+            if hidden:  # a row field above public visibility is never copied into the projected view
+                diags += [{"path": f"{fid}[].{k}", "code": "not_projectable",
+                           "message": f"{k!r} is not a public field of the rows of {fid}"} for k in hidden]
+                continue
             rows = {r[key]: r for r in value[fid]}
             sel = []
             for want in config["requiredIds"]:
@@ -235,10 +244,11 @@ def _load(name: str) -> Any:
 
 FIXTURES: dict[str, dict[str, Any]] = {
     "profile-initial": {"workflow": WORKFLOW, "title": "Profile · initial input (bandwidth, occupancy)",
-                        "file": "input-initial.json"},
+                        "file": "input-initial.json", "expected": {"status": "completed", "exitReason": None}},
     "profile-expanded": {"workflow": WORKFLOW, "title": "Profile · expanded input (+ L2 hit rate)",
-                         "file": "input-expanded.json"},
-    "profile-reordered": {"workflow": WORKFLOW, "title": "Profile · reordered rows", "file": "input-reordered.json"},
+                         "file": "input-expanded.json", "expected": {"status": "completed", "exitReason": None}},
+    "profile-reordered": {"workflow": WORKFLOW, "title": "Profile · reordered rows", "file": "input-reordered.json",
+                          "expected": {"status": "completed", "exitReason": None}},
 }
 # The five profile rows (fixtures/profile/README.md): workflow revision × input → the expected result.
 ROWS: dict[str, dict[str, Any]] = {
@@ -251,7 +261,8 @@ ROWS: dict[str, dict[str, Any]] = {
 }
 
 
-def definition_for(name: str = "", revision: str = "A") -> dict[str, Any]:
+def definition_for(_name: str = "", revision: str = "A") -> dict[str, Any]:
+    """The workflow of a fixture or of the template (they all run `profile-analysis`), at revision A or B."""
     return _load(f"workflow-{revision}.json")
 
 
@@ -260,7 +271,7 @@ def expected(revision: str) -> dict[str, Any]:
 
 
 def inputs_for(name: str) -> dict[str, Any]:
-    return _load(FIXTURES[name]["file"])
+    return _load(FIXTURES[name]["file"]) if name in FIXTURES else {}
 
 
 def make_world(name: str, world_json: dict[str, Any] | None = None) -> World:

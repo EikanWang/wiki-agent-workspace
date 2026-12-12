@@ -1370,6 +1370,23 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
   until every problem is fixed. **Save** stores a new revision (saving unchanged content adds none), and the
   revision menu opens earlier ones. The **JSON** tab shows the definition as text: **Apply** puts your edits on the
   canvas.
+- **New workflow.** **New…** in the sidebar starts an empty graph: give it an id, choose the registry release and
+  the schema the release supports, and click **Create**. An id that exists is refused before anything is written.
+  The new workflow is an unpublished draft, marked **draft** in the list.
+- **Drafts.** **Save draft** keeps the graph as it is, complete or not, without making a revision. The banner says
+  which revision the draft was started from; the saved revisions are unchanged. A draft is validated every time it
+  is opened and it does not run. When every problem is fixed, **Save** publishes it as the next revision and the
+  draft is gone. **Discard draft** drops it. If the draft or the workflow was saved elsewhere in the meantime, the
+  save is refused, your copy stays in the editor, and **Reload** fetches the stored one.
+- **Building a loop.** **+ Add a node** offers **loop** besides the handlers of the release. Select the loop to set
+  its max iterations and entry node, add nodes inside it, and route their outcomes: to the next node, **repeat**, or
+  **exit** with a reason. Each exit reason is listed on the loop with the node it leads to (**Add exit**).
+- **Open bound Skill.** A saved agent node has **Open bound Skill** in its inspector. It shows, read-only, the Skill
+  that this node of this revision binds: the node, handler, role and release, the Skill revision and its digest, the
+  node's inputs, outputs and routes, and the package files. **Return to workflow** brings the workflow back as you
+  left it (revision, tab, selection, unsaved edits). **Create draft** makes a separate Skill package draft from those
+  bytes; saving it changes no workflow, release or run. An edited graph or a draft has no resolved binding, so the
+  inspector says to save a revision first. See [SKILL_PACKAGES.md](SKILL_PACKAGES.md#bound-skills).
 - **Runs.** The **Runs** tab starts runs of the saved revision.
   - **▶ fixture** buttons run seeded fixtures on **synthetic data**: scripted models, synthetic sources, a fake
     GitHub and benchmark, and a clock you control. They need no credentials. With **autopilot** off, the run waits
@@ -1378,6 +1395,8 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
     are offered.
   - **▶ Live run…** uses the real model, sources, benchmark commands and GitHub configured in `[workflows]`. Its
     form is prefilled with the fixture's inputs; replace them with real ones.
+  - **▶ Run with these inputs** appears when the release ships no fixture for the graph (one you built yourself on a
+    fixture release): type the run inputs as JSON, prefilled with the input fields of the release.
   - Each run is marked **FIXTURE · name · synthetic data** or **LIVE**, in the run list and in the run view, together
     with its pinned registry release.
 
@@ -1405,46 +1424,152 @@ kernel profile, an Analyst agent compares the projected latency with a goal, and
 It runs on fixtures only (a scripted model and synthetic data). See
 [WORKFLOWS.md](WORKFLOWS.md#native-workflows-schema-3--4-and-the-data-editor) for the format and the API.
 
-- **The canvas** shows the operations on top and the **data nodes** (▤) below, with the ports that read and write
-  them. A collection, such as the profile's counters, stays one folded value on one port. Pinning a row shows it on
-  the canvas and changes only the layout, never the definition.
-- **View as** (in the header) switches between two **simulated** observers. The *author* sees public fields. The
-  *reviewer* also sees reviewer-only fields, such as the profile's trace reference with its digest. The Analyst sees
-  neither: it only ever gets its projected input.
+- **The canvas** shows the operations on top, in the order of their routes from the entry, and the **data nodes**
+  (▤) below. Each operation lists its ports, and a line joins a port to the data node it reads or writes. A
+  collection, such as the profile's counters, stays one folded value on one port. Pinning a row shows it on the
+  canvas and changes only the layout, never the definition. Operations and data nodes can be reached with **Tab**
+  and opened with **Enter** or **Space**. A kind of node the editor has no special view for is drawn with its kind,
+  ports and routes.
+- **Building the graph.** The Design tab is also the editor of a native workflow.
+  - **Stencils** (left of the canvas) list a data node, every handler of the registry release and the control
+    nodes (Loop, Decision, Branch, Merge, Fork, Join). Focus a stencil and press **Enter** to place it, or drag it onto
+    the canvas. **Place into** chooses the Loop it goes into.
+  - **Wire** by dragging from an output port or a data node to an input port, and from an outcome to the node it
+    routes to. A connection between different types is refused with the reason. The inspector on the right has the
+    same choices as menus, so everything can be done from the keyboard.
+  - The inspector edits the selected node (ports, routes, a Loop's limit, feedback and exits, a Decision's arms) or
+    data node (run input, literal or produced value). Renaming a node updates every reference to it.
+  - **Group into Loop** puts the marked nodes (Shift+click, or the box in the inspector) into a new Loop.
+  - **Delete…** first lists what goes with the selection: its consumers, feedback, result bindings and routes.
+  - **↶ Undo** and **↷ Redo** step through your edits (Ctrl+Z, Ctrl+Shift+Z).
+- **Drafts and publishing.** Edits are checked as you make them. The problems are listed under the canvas and marked
+  on their nodes and ports, and the status next to the toolbar says whether the graph can run and why not.
+  **Save draft** stores the graph even while it is incomplete; a draft never runs. **Publish** stores a valid graph
+  as the next revision. **Discard changes** returns to the stored draft or revision, **Discard draft** deletes the
+  draft. If the draft was changed elsewhere, your copy is kept and **Reload the stored draft** is offered.
+  **Export** downloads the saved revision as a project file, which **Import…** on the workflow list reads back.
+- **Views.** **Combined** shows control arrows and data connectors, **Data** dims the control arrows, and
+  **Control** folds each produced value into its producer. **Fold all** / **Expand all**, the zoom buttons, **Zoom to
+  selection** and **Fit to graph** change the layout only: they never create a revision.
+- **Replay run** (in the toolbar) draws a finished or running run on the revision it pinned, read-only. Choose the
+  **Iteration** (and the **Loop**, when the graph has several). Each node shows whether it ran, was skipped or is
+  pending, the route it took, and the exact value each port read in that iteration; a later value is never shown
+  in its place. Choose **off (edit)** to return to the editor.
+- **Rows of a collection.** Select a collection's data node to list its rows, filter them and pin some to the
+  canvas (layout only). **Preview** then **Commit as a new revision** exposes the pinned rows to a consumer through
+  a projection task; a selection the release does not serve is refused with the reason.
+- **Open bound Skill** on an Agent node opens the Skill that node binds, read-only, in the Skill package editor.
+  It is offered for a saved, unedited node; an edited graph says *unsaved graph: no resolved binding*.
+- **View as** (in the header) switches between the **simulated** observers of the registry release. In the profile
+  demonstration the *author* sees public fields, and the *reviewer* also sees reviewer-only fields, such as the
+  profile's trace reference with its digest. The Analyst sees neither: it only ever gets its projected input. A
+  field the observer may not see shows **🔒 restricted** and has nothing to add, edit or remove. Switching the
+  observer reloads every value as the new observer sees it; nothing read or typed as the other one stays.
 - Click a data node to open the **Data editor**:
   - **Structure** shows the type: fields, units, required and nullable flags, and restricted fields (🔒).
-    **Draft a change…** checks a draft record type. It lists each change, whether it is compatible, the ports a
-    breaking change affects, and the saved examples it would invalidate. A draft is never adopted here, because a
-    new type revision needs a new reviewed registry release.
-  - **Values** holds the versioned inputs and examples of a run input. **Import initial** and **Import expanded**
-    store a fixture's input. Each field has its own editor: a number with its unit, a choice, rows you can append
-    or remove, map entries, a Markdown document (shown as text, never rendered) and an artifact reference. Zero,
-    false, null and an absent field stay different. **Save as new version** stores an immutable version, and an
-    author's edit keeps the reviewer fields as they were. Below, the value observed in the selected run is shown
-    read-only. **Create simulation copy** stores it as a separate value with its own origin and identity. A
-    simulation copy can never start a live run. **Submit correction** needs a reason.
-  - **Mapping** shows what each consumer of the data node receives. Tick the counter ids the Analyst should get, in
-    the order it should get them. **Preview binding** shows the actual projected value, computed on the server by
-    the same function the run uses, or the diagnostics that would stop a run before any model call. **Commit
-    binding** saves a new workflow revision bound to the reviewed registry release that projects exactly that
-    selection. Earlier revisions and their runs keep their own binding. A selection no reviewed release serves is
-    refused.
-  - **History** lists the node's value in each run. **Compare** two runs to see the changed pins, the changed
-    projection, the first differing value, and whether the Analyst's input bytes differ.
+    **Draft a change…** checks a draft record type against the revision shown. It lists each change, whether it
+    is compatible, the ports a breaking change affects, and the saved examples it would invalidate. A draft is
+    never adopted here, because a new type revision needs a new reviewed registry release.
+  - **Values** holds the versioned inputs and examples of a run input. Choose a stored version, **a new value…**,
+    or a fixture under **or import** and click **Import as a version**. Each field has its own editor: a number
+    with its unit, a choice, rows you can append or remove, map entries, a Markdown document (shown as text, never
+    rendered; its media type is fixed by the type) and an artifact reference.
+    - Zero, false, the empty text, an empty list, null and an absent field stay different. An optional field has
+      **✕** to remove it (*absent*) and **+ add** to give it a value. **null** is offered only for a field the
+      type declares nullable. Nothing is filled in for you: a new row or field starts unset and says **required**
+      until you enter a value (for the empty text, click **set ""**).
+    - A number is kept as you type it. Text that is not a finite number (nothing, `-`, `1 2`, `Infinity`) is
+      marked next to the input, and **Save as new version** is disabled until it is corrected.
+    - A stored value the type does not allow (a null in a non-nullable field, text where a number belongs) is
+      shown as it is with an **invalid** mark, never silently replaced.
+    - **Save as new version** stores an immutable version, and an author's edit keeps the reviewer fields as they
+      were. The server's refusal (for example `INVALID_VALUE` with the field's path) appears in the header.
+    - Below, the value observed in the selected run is shown read-only. **Create simulation copy** stores it as
+      a separate value with its own origin and identity; a simulation copy can never start a live run.
+      **Correct this value…** opens an editable copy: change it, give a reason, and **Submit correction** stores
+      the edited copy with the run and the data version it corrects. Both become a version of a run input of the
+      same type, so they are offered for any data node whose type a run input has, and the editor says why not
+      otherwise. An artifact reference the observer may read has **Resolve**, which fetches its bytes.
+  - **Mapping** shows what each consumer of the data node receives. For a consumer served by a projection, tick
+    the rows it should get, in the order it should get them (**↑** moves a row up). The rows offered are the ones
+    the registry release can select, plus those of the chosen sample value. **Preview binding** shows the actual
+    projected value, computed on the server by the same function the run uses, or the diagnostics that would stop
+    a run before any model call. A preview is removed as soon as the selection, the sample, the revision or the
+    observer changes. **Commit binding** saves a new workflow revision bound to the reviewed registry release that
+    projects exactly that selection. Earlier revisions and their runs keep their own binding. A selection no
+    reviewed release serves is refused. A consumer that reads the data node directly says *no registered
+    projection serves this consumer*.
+  - **History** lists the 20 newest runs, each with the first characters of the SHA-256 of the version of this
+    data node it holds. Click a row to select that run. **Compare** another run with the selected one to see the
+    changed pins, the changed projection, the first differing value, and whether the Analyst's input bytes
+    differ.
   - **Lineage** shows the producer, the consumers and each version's origin, operation id and digest.
-- **Runs** starts a fixture run, optionally from a stored version of the profile. For each run it shows the pinned
-  identities (product, schema, workflow revision, registry release), the bindings, every data version, and each
-  agent invocation with the captured input, its SHA-256 and the Skill loader receipt. A run whose projection rejects
-  its input fails with `invalid_input` and makes no model call.
+- Click an operation to see its kind, handler, ports and routes, and, for the selected run, the input each agent
+  call captured with its SHA-256 and the **Skill loader receipt** (the Skill, the package and its digest).
+- **Runs** starts a run of the revision shown. Choose the **world** (a fixture: its scripted model and seeded
+  inputs) and, for each run input, where its value comes from: the fixture, a stored version, or **typed here** in
+  the same editors as under Values. Editing a value makes it a typed input. A typed input carries only what the
+  observer can see. For each run the tab shows the pinned identities (product, schema, workflow revision, registry
+  release), the bindings, every data version, and each agent invocation with the captured input, its SHA-256 and
+  the Skill loader receipt. A run whose projection rejects its input fails with `invalid_input` and makes no model
+  call.
+- **Unsaved work.** An edited value, a schema draft, a correction and typed run inputs are unsaved until you save or
+  submit them. Changing the observer, the revision, the node, the view or the tab then asks first: **Save** (for
+  an edited value), **Discard** or **Cancel**. Commit binding keeps the inspector open on the new revision.
+- **Errors.** A request that fails (a save, a preview, an export, a delete, loading a run, storing the layout)
+  shows the server's code and message in the header.
 - **The demonstration**:
-  1. Add the template (revision 1, `profile-demo@1`), then run **profile-expanded**. The Analyst gets bandwidth only.
-  2. Open **source** → **Values** and click **Import expanded**.
+  1. Add the template (revision 1, `profile-demo@1`). On **Runs**, choose the world **profile-expanded** and click
+     **▶ Start run**. The Analyst gets bandwidth only.
+  2. On **Design**, open **source** → **Values**, choose **profile-expanded** under **or import** and click
+     **Import as a version**.
   3. Open **visible** → **Mapping**, tick `l2_hit`, click **Preview binding**, then **Commit binding**. This makes
      revision 2 on `profile-demo@2`, which is identical to the supplied `workflow-B.json`.
-  4. Run **profile-reordered**. The Analyst gets bandwidth, then L2 hit rate, in selection order.
-  5. Run **profile-initial**. It fails on the missing `l2_hit` row, with no model call.
-  6. **History** → **Compare** the first run with the reordered run. It shows the changed `requiredIds` and the
-     first differing value, `visible.counters[id=l2_hit]`.
+  4. On **Runs**, start **profile-reordered**. The Analyst gets bandwidth, then L2 hit rate, in selection order.
+  5. Start **profile-initial**. It fails on the missing `l2_hit` row, with no model call.
+  6. On **Design**, open **visible** → **History**. Click the row of the **profile-reordered** run to select it,
+     choose the first run (**profile-expanded**, revision 1) under **Compare**, and click **Compare**. It shows the
+     changed `requiredIds` and the first differing value, `visible.counters[id=l2_hit]`.
+
+#### The component library
+
+**Component library** (under the Skill packages in the sidebar) lists what this host can put into a workflow:
+Skills, Agents, workflows, data types, examples, models, tools and stencils. See
+[WORKFLOWS.md](WORKFLOWS.md#the-component-library) for the rules and the API.
+
+- **Find.** Search names, descriptions and types, and filter by kind and status. Archived revisions are listed only
+  with **archived** ticked.
+- **Inspect.** Click a component. An Agent shows its role, Skill, model, typed ports, outcomes and tools. A Skill
+  shows each revision with its package, digest and files, the releases that permit it, and its **callers**: the
+  Agent nodes of head revisions that bind it, and the older revisions that did. **Open bound Skill** opens the Skill
+  as that caller binds it.
+- **Fork a workflow.** On a saved workflow, type a new id next to **Fork as** and click **Fork into a draft**. The
+  head revision is copied into an unpublished draft under that id and opens in the editor. The original does not
+  change, and the library shows what the fork was made from.
+- **Revise a Skill.** Open a bound Skill from a caller, **Create draft**, edit, **Save** and **Check**. The draft is
+  then listed under **Drafts forked from this Skill**. **Publish revision** stores the checked snapshot as the next
+  revision (`name@2`). Publishing changes no workflow: every caller still binds what it did.
+- **Adopt it at a caller.** On the new revision click **Adopt at a caller…**, choose the workflow and tick the Agent
+  sites yourself (none is ticked for you). **Preview adoption** shows the exact change on the head revision: the
+  JSON paths, the Skill and digest before and after at each site, whether the contract (ports, outcomes, model,
+  tools) differs, sites that were not selected, and anything that prevents it. **Commit adoption** stores a new
+  revision of that workflow and a receipt. If the workflow changed since the preview, the commit is refused: preview
+  again. Other callers, earlier revisions and earlier runs keep their Skill. To go back, adopt the earlier revision
+  the same way.
+- **Archive** hides a revision from new use. Where it is already bound it resolves as before.
+- **Model profiles.** Click a model (for example **scripted**) to see each revision: its adapter, capabilities
+  (structured output, tool calls, input types), limits, the releases that bind it to a role, and its callers. The
+  shipped profile is marked **scripted · offline**: only the model reply is scripted, and it needs no credential.
+  - **New revision from …** opens a form made from the adapter's own options. A value the adapter does not accept
+    is marked at its field and nothing is created.
+  - **Adopt at a caller…** works as for a Skill. The preview compares what the Agent node requires of its model
+    with what the revision provides. A revision that lacks something is marked **incompatible** with what is
+    missing, and **Commit adoption** stays disabled.
+  - A compatible revision that no release binds to the role yet shows **Approve … for …**. Approving registers
+    that release and previews again; the workflow changes only when you commit.
+  - Earlier runs, and callers that did not adopt, keep their own model settings.
+- **Visible to** (on a workflow) restricts it to principals that read reviewer material. For everyone else it is
+  absent everywhere, including a Skill's callers and their count. **View as** switches the simulated principal.
 
 ## Agents (monitor)
 

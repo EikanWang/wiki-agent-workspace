@@ -412,6 +412,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .workflows import routes as workflow_routes
 
     api.include_router(workflow_routes.router)
+    from .workflows import library as workflow_library
+
+    api.include_router(workflow_library.router)
+    from . import skill_packages
+
+    api.include_router(skill_packages.router)
     from . import monitor
 
     api.include_router(monitor.router)

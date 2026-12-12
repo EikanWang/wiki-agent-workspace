@@ -2635,6 +2635,22 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .dat-doc { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .dat-doc textarea { font-family: var(--mono, monospace); font-size: 12px; }
 .dat-artifact { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.dat-graph .wf-node { cursor: pointer; }
+.dat-graph .wf-node:focus { outline: none; }
+.dat-graph .wf-node:focus-visible > rect { stroke: var(--primary); stroke-width: 3; stroke-dasharray: none; }
+.dat-graph .wf-node text.dat-port { font-size: 10px; }
+.dat-view [tabindex]:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.dat-mark { display: inline-block; font-size: 11px; border-radius: 8px; padding: 0 6px; }
+.dat-mark.invalid { color: var(--red); border: 1px solid var(--red); }
+.dat-mark.required { color: var(--fg); border: 1px dashed var(--warn); }
+.dat-locked { padding-top: 3px; }
+.dat-field[data-state="absent"] > .dat-field-name, .dat-field[data-state="null"] > .dat-field-name { font-style: italic; }
+.dat-artifact input, .dat-map input { width: 130px; }
+.dat-start { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.dat-run-input { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: flex-start; }
+.dat-run-input details { flex-basis: 100%; }
+.dat-run-input details > summary { cursor: pointer; color: var(--muted); }
+.dat-correction { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .agentsys-row-buttons { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .agentsys-item { align-items: center; }
 .agentsys-rename { visibility: hidden; flex: none; }
@@ -2679,3 +2695,125 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .agents-md-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chip-on { border-color: var(--primary); color: var(--primary); }
 .agentsys-isolation { margin: 0; }
+
+/* ===== Skill package editor (components/SkillPackageEditor.tsx): every rule of it is in this block ===== */
+.skp-list { display: flex; flex-direction: column; min-height: 0; overflow: auto; border-top: 1px solid var(--border); }
+.skp-list .terminals-label { display: flex; align-items: center; gap: 6px; }
+.skp-view { overflow: hidden; }
+.skp-head { gap: 8px; flex-wrap: wrap; }
+.skp-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skp-pad { padding: 12px; }
+.skp-ident { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--card); font-size: 12px; }
+.skp-ident code { font-size: 12px; user-select: all; -webkit-user-select: all; }
+.skp-dirty.on { color: var(--warn); font-weight: 600; }
+.skp-msg { margin: 6px 12px 0; padding: 6px 10px; border-radius: 8px; background: var(--accent); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.skp-msg.error { background: light-dark(#ffebe9, #4a1f1f); color: var(--red); }
+.skp-dialog .skp-msg { margin: 0; }
+.skp-conflict { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 12px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--warn); background: var(--warn-bg); font-size: 13px; }
+.skp-conflict > span { flex: 1; min-width: 240px; }
+.skp-private { margin: 6px 12px 0; padding: 8px 10px; border-radius: 8px; border: 2px solid var(--warn); background: var(--warn-bg); font-size: 13px; display: flex; flex-direction: column; gap: 3px; max-height: 120px; overflow: auto; }
+.skp-warn { color: var(--warn); }
+.skp-panes { display: grid; grid-template-columns: minmax(180px, 250px) minmax(0, 1fr) minmax(280px, 42%); flex: 1; min-height: 0; margin-top: 6px; border-top: 1px solid var(--border); }
+.skp-panes.two { grid-template-columns: minmax(180px, 250px) minmax(0, 1fr); min-height: 320px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.skp-explorer, .skp-editor, .skp-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.skp-explorer, .skp-editor { border-right: 1px solid var(--border); }
+.skp-panes.two .skp-editor { border-right: none; }
+.skp-pane-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); min-height: 36px; }
+.skp-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.skp-flag { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
+.skp-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.skp-form input:not([type="file"]) { flex: 1; min-width: 120px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.skp-form select { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.skp-upload { position: relative; overflow: hidden; cursor: pointer; }
+.skp-upload input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.skp-upload:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
+.skp-files { list-style: none; margin: 0; padding: 4px 0; overflow: auto; flex: 1; min-height: 0; }
+.skp-file, .skp-removed { display: flex; align-items: center; gap: 5px; width: 100%; padding: 3px 8px; font-size: 13px; text-align: left; }
+.skp-file { border: none; background: transparent; cursor: pointer; }
+.skp-file:hover { background: var(--card); }
+.skp-file.selected { background: var(--accent); }
+.skp-file:focus-visible, .skp-link:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.skp-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skp-removed .skp-file-path { text-decoration: line-through; color: var(--muted); }
+.skp-mark { flex: none; padding: 0 5px; border-radius: 4px; font-size: 11px; font-family: var(--mono); background: var(--card); border: 1px solid var(--border); }
+.skp-mark.added, .skp-mark.renamed { color: var(--green); border-color: var(--green); }
+.skp-mark.modified { color: var(--warn); border-color: var(--warn); }
+.skp-mark.removed { color: var(--red); border-color: var(--red); }
+.skp-mark.bin { color: var(--muted); }
+.skp-source { flex: 1; min-height: 0; width: 100%; resize: none; border: none; outline: none; padding: 10px 12px; background: var(--bg); font-size: 13px; line-height: 1.5; white-space: pre; overflow: auto; tab-size: 4; }
+.skp-source:focus-visible { box-shadow: inset 0 0 0 2px var(--primary); }
+.skp-source[readonly] { background: var(--card); }
+.skp-foot { padding: 3px 8px; border-top: 1px solid var(--border); }
+.skp-binary { display: flex; flex-direction: column; gap: 6px; padding: 12px; overflow: auto; min-height: 0; }
+.skp-binary .mono { word-break: break-all; }
+.skp-hex { margin: 0; padding: 8px; border-radius: 6px; background: var(--card); font-size: 12px; overflow: auto; }
+.skp-tabs { padding: 6px 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.skp-tabs button { font-size: 13px; padding: 3px 9px; }
+.skp-count { margin-left: 5px; padding: 0 5px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); font-size: 11px; }
+.skp-count.error { color: var(--red); border-color: var(--red); }
+.skp-tab-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
+.skp-preview, .skp-diff, .skp-diags, .skp-review, .skp-export { display: flex; flex-direction: column; gap: 8px; }
+.skp-preview .markdown-body { max-width: none; font-size: 14px; }
+.skp-inert { display: inline-block; padding: 0 6px; border: 1px dashed var(--border); border-radius: 4px; color: var(--muted); font-size: 12px; font-family: var(--mono); word-break: break-all; }
+.skp-plain { margin: 0; padding: 8px; border-radius: 6px; background: var(--card); font-size: 12px; white-space: pre-wrap; word-break: break-word; overflow: auto; }
+.skp-link { border: none; background: transparent; padding: 0; color: var(--primary); cursor: pointer; text-align: left; text-decoration: underline; word-break: break-all; }
+.skp-diff-file { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 13px; }
+.skp-diff-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.skp-hunk { margin: 6px 0 0; font-size: 12px; overflow: auto; background: var(--card); border-radius: 6px; padding: 4px 0; }
+.skp-dl { padding: 0 8px; white-space: pre; min-height: 1.3em; }
+.skp-dl.hunk { color: var(--muted); }
+.skp-dl.add { background: color-mix(in srgb, var(--green) 18%, transparent); }
+.skp-dl.del { background: color-mix(in srgb, var(--red) 18%, transparent); }
+.skp-diag { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.skp-diag.error { border-color: var(--red); }
+.skp-diag-text { flex-basis: 100%; }
+.skp-sev { font-size: 11px; }
+.skp-sev.error { background: light-dark(#ffebe9, #4a1f1f); color: var(--red); }
+.skp-sev.warning { background: var(--warn-bg); color: var(--warn); }
+.skp-block { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.skp-block h4 { margin: 0; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.skp-block.skp-editable { border-left: 3px solid var(--primary); }
+.skp-block.skp-readonly { border-style: dashed; background: var(--card); }
+.skp-block .btn { align-self: flex-start; }
+.skp-ro { background: var(--card); color: var(--muted); border: 1px solid var(--border); }
+.skp-kv { border-collapse: collapse; font-size: 12px; width: 100%; }
+.skp-kv th { text-align: left; font-weight: 600; padding: 2px 10px 2px 0; vertical-align: top; white-space: nowrap; color: var(--muted); width: 1%; }
+.skp-kv td { padding: 2px 0; word-break: break-word; }
+.skp-oplist { margin: 0; padding-left: 20px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.skp-oplist li > span { margin-right: 8px; word-break: break-word; }
+.skp-table { border-collapse: collapse; font-size: 12px; width: 100%; }
+.skp-table th, .skp-table td { text-align: left; padding: 2px 8px 2px 0; border-bottom: 1px solid var(--border); word-break: break-all; }
+.skp-export .skp-form { padding: 0; border: none; }
+.skp-export .skp-msg { margin: 0; }
+.skp-affected { margin: 0; padding-left: 18px; max-height: 200px; overflow: auto; word-break: break-all; }
+.skp-dialog-form { display: flex; flex-direction: column; gap: 10px; }
+.skp-dialog-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.skp-dialog-form input:not([type="file"]) { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.skp-bound { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.skp-bound .skp-source { min-height: 300px; }
+@media (max-width: 900px) {
+  .skp-panes { grid-template-columns: 1fr; grid-auto-rows: minmax(220px, auto); overflow: auto; }
+  .skp-explorer, .skp-editor { border-right: none; border-bottom: 1px solid var(--border); }
+  .skp-source { min-height: 260px; }
+}
+/* ===== end of the Skill package editor ===== */
+
+/* ===== Workflows: new workflow, unpublished drafts, the bound Skill of an Agent node (.wfx-) ===== */
+.wfx-new { display: flex; flex-direction: column; gap: 6px; padding: 6px 12px 8px; }
+.wfx-new label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.wfx-new input, .wfx-new select { border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; background: var(--bg); min-width: 0; }
+.wfx-new .row { margin-top: 2px; }
+.wfx-list-error { padding: 2px 12px 6px; font-size: 13px; }
+.wfx-draft-chip { margin-left: 6px; font-size: 11px; background: var(--warn-bg); color: var(--warn); }
+.wfx-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--warn-bg); color: var(--warn); font-size: 13px; }
+.wfx-banner > span:first-child { flex: 1; min-width: 200px; }
+.wfx-bound { display: flex; align-items: center; gap: 8px; }
+.wfx-keep { display: contents; }
+.wfx-keep.wfx-kept-hidden { display: none; }
+.wfx-sub { margin: 6px 0 0; font-size: 12px; font-weight: 600; }
+.wfx-contract { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.wfx-contract .chip { font-size: 11px; margin-right: 4px; }
+.wfx-contract-side { display: flex; flex-direction: column; gap: 2px; }
+.wfx-ports { width: auto; }
+.wfx-ports td { padding-right: 14px; word-break: break-word; }
+/* ===== end of the Workflows additions ===== */

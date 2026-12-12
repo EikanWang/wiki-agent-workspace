@@ -639,7 +639,7 @@ class WfDefinition(Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
     definition_json: Mapped[str] = mapped_column(Text, nullable=False)
-    source: Mapped[str] = mapped_column(String(10), nullable=False, default="editor")  # editor | import | template
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="editor")  # editor | import | template | binding | expose | adoption
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -650,6 +650,32 @@ class WfLayout(Base):
     wf_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     layout_json: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class WfDraft(Base):
+    """An unpublished working copy of a native workflow graph: it may be incomplete or invalid, and it never runs."""
+
+    __tablename__ = "wf_drafts"
+    wf_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False)
+    layout_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token: Mapped[str] = mapped_column(String(36), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class WfAdoption(Base):
+    """The receipt of one committed adoption: a caller revision that binds another Skill revision, by request id."""
+
+    __tablename__ = "wf_adoptions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    wf_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    from_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    to_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    receipt_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class WfRun(Base):
@@ -863,7 +889,7 @@ class WfData(Base):
     port: Mapped[str | None] = mapped_column(String(64), nullable=True)
     op_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     value_ref: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    origin: Mapped[str] = mapped_column(String(12), nullable=False, default="run")
+    origin: Mapped[str] = mapped_column(String(12), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

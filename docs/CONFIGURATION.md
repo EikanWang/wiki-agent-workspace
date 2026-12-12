@@ -372,6 +372,17 @@ It is read when the server starts.
 
 Answers of live Wiki evidence reviews are written to `<state dir>/workflow-answers/`.
 
+## `[skill_packages]` — limits of the Skill package editor
+
+The Skill package editor ([SKILL_PACKAGES.md](SKILL_PACKAGES.md)) keeps its drafts under
+`<state dir>/skill-packages/`. An import, a save or an export that exceeds a limit is refused as a whole
+(`package_too_large`); nothing partial is stored. Read when the server starts.
+
+| key | default | meaning |
+|---|---|---|
+| `max_files` | `2000` | the most files one package may hold |
+| `max_bytes` | `52428800` (50 MB) | the most bytes one package may hold, all files together (for an archive: the declared uncompressed size) |
+
 ## `[github.rate]` — GitHub API rate limits
 
 Thresholds and waits of the central GitHub rate-limit management; defaults and meaning in [GITHUB_RATE_LIMITS.md](GITHUB_RATE_LIMITS.md#configuration).

@@ -1,17 +1,28 @@
 """Native (schema 3 / 4) run execution on the one durable scheduler.
 
 A native run is an ordinary `wf_runs` row driven by `Engine.drive` / `Engine.recover`: the same run lock, the same
-conditional commit on the run sequence, the same operation ids (`{run}:-:0:{node}`), retries and terminal paths. What
-differs is the state: instead of a patch of named fields, every run input, literal and output port value is an
-immutable data version (`wf_data`: type, SHA-256 of its canonical JSON, producer and provenance), and the run state
-is only the map data id → current version id. A node runs once its route reached it and every required input port
-resolves to a committed version; the input snapshot it binds (version ids) is recorded with its transition, and its
-outputs are committed together with the route in one transaction.
+conditional commit on the run sequence, the same operation ids (`{run}:{loop or -}:{iteration}:{node}`), retries and
+terminal paths. What differs is the state: instead of a patch of named fields, every run input, literal, output port
+value, iteration number, slot value and Loop result is an immutable data version (`wf_data`: type, SHA-256 of its
+canonical JSON, producer, scope, iteration and provenance), and the run state is only the map data id → current
+version id (plus the open Fork). A node runs once its route reached it and every required input port resolves to a
+committed version of this activation; the input snapshot it binds (version ids) is recorded with its transition, and
+its outputs are committed together with the route in one transaction.
+
+Control nodes run in the scheduler itself (no handler, no Skill, no authority): a Decision compares two bound values,
+a Branch selects one route and writes the case, a Merge copies the selected case's values, a Fork opens its arms
+(run one after the other, in declaration order) and a Join fires after every arm arrived. A Loop is entered with
+iteration 1 and its slots bound from their initial sources; a repeat resolves every feedback source from the
+iteration that just committed, checks the limit and creates the next iteration's slot versions with the activation
+(no prior output is visible in the new iteration); an exit — or `budget_exhausted` when a repeat would exceed the
+limit — projects the published results and the reason outward before the next outer node runs.
 
 An Agent leaf is invoked with exactly its bound input ports (the visible data object), its role instructions and the
 one Skill its release binds, loaded through the package loader (the pinned package identity is verified on every
 load). The assembled data portion is captured at the model adapter boundary and stored with the loader receipt on the
-invocation (`wf_invocations.input_json`, `loader_json`); protected instructions are kept out of it.
+invocation (`wf_invocations.input_json`, `loader_json`); protected instructions are kept out of it. The accepted
+reply is recorded on the operation before the commit, so a restart between the two reuses it instead of calling the
+model again.
 """
 
 from __future__ import annotations
@@ -20,6 +31,8 @@ import copy
 import hashlib
 import inspect
 import json
+import logging
+import operator
 from dataclasses import dataclass
 from importlib import metadata
 from typing import Any
@@ -27,13 +40,16 @@ from typing import Any
 from sqlalchemy import func, select
 
 from ...db import new_id, utcnow
-from ...models import WfData, WfInvocation, WfRun, WfTrace, WfTransition, WfValue
+from ...models import WfData, WfInvocation, WfOperation, WfRun, WfTrace, WfTransition, WfValue
 from ..adapters import Adapters, InvalidOutput, TransientError
-from ..isolation import Denied
-from .grammar import inputs_of, producers_of
+from ..isolation import Denied, ToolLimit
+from .grammar import BUDGET, HANDLED, REASON, all_data, data_home, inputs_of, node_at, producers_of, visibility, walk
 from .packages import PackageError
 from .registry import NativeHandler, NativeRegistry, NativeResult, Rejected
-from .types import check, resolve, restricted_paths
+from .types import RESTRICTED, check, resolve
+
+log = logging.getLogger(__name__)
+COMPARE = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "lte": operator.le, "gt": operator.gt, "gte": operator.ge}
 
 try:
     PRODUCT = f"wiki-agent-workspace@{metadata.version('wiki-agent-workspace')}"
@@ -58,7 +74,7 @@ class NativeContext:
     engine: Any
     run: Any  # engine.RunView
     handler: NativeHandler
-    node: str
+    node: str  # the node path (tune/measure)
     op_id: str
     adapters: Adapters
     op_attempt: int = 0
@@ -67,14 +83,17 @@ class NativeContext:
     def registry(self) -> NativeRegistry:
         return self.engine.reg(self.run)
 
+    def now(self) -> float:
+        return self.adapters.clock.now().timestamp()
+
 
 # --------------------------------------------------------------------------- pins
 def projection_for(reg: NativeRegistry, d: dict[str, Any], consumer: str) -> tuple[str, NativeHandler] | None:
-    """The projection task node (and its handler) whose registered projection serves `consumer` ("node.port")."""
-    for nid, n in d["nodes"].items():
+    """The projection task node (its path and handler) whose registered projection serves `consumer` ("node.port")."""
+    for path, n, _ in walk(d):
         h = reg.handlers.get(n.get("handler", ""))
         if h is not None and h.config.get("target") == consumer and "requiredIds" in h.config:
-            return nid, h
+            return path, h
     return None
 
 
@@ -82,10 +101,11 @@ def bindings(reg: NativeRegistry, d: dict[str, Any]) -> dict[str, Any]:
     """Each consumer port's binding: the data it reads, its type, its producer and (when a registered projection task
     produces it for this consumer) the projection that decides its fields."""
     prods = producers_of(d)
+    recs = all_data(d)
     out: dict[str, Any] = {}
-    for nid, n in d["nodes"].items():
+    for path, n, _ in walk(d):
         for port, did in (n.get("in") or {}).items():
-            rec = d["data"][did]
+            rec = recs[did]
             b: dict[str, Any] = {"data": did, "type": rec["type"]}
             if "input" in rec:
                 b["producer"] = f"input:{rec['input']}"
@@ -93,41 +113,47 @@ def bindings(reg: NativeRegistry, d: dict[str, Any]) -> dict[str, Any]:
                 b["producer"] = "literal"
             elif did in prods:
                 b["producer"] = ".".join(prods[did])
-            proj = projection_for(reg, d, f"{nid}.{port}")
+            proj = projection_for(reg, d, f"{path}.{port}")
             if proj is not None and did in prods and prods[did][0] == proj[0]:
                 b["projection"] = {"node": proj[0], "handler": proj[1].name, **copy.deepcopy(proj[1].config)}
-            out[f"{nid}.{port}"] = b
+            out[f"{path}.{port}"] = b
     return out
 
 
 def resolve_pins(engine: Any, d: dict[str, Any]) -> dict[str, Any]:
     """What a native run pins, each identity separately: product release, graph schema, workflow revision, registry
     release and digest, every node's handler (and an Agent's role, Skill, package identity and model) and the
-    consumer bindings with their projections."""
+    consumer bindings with their projections. Control nodes pin the scheduler's own implementation."""
     reg: NativeRegistry = engine.reg(d)
     nodes: dict[str, Any] = {}
     packages: dict[str, Any] = {}
-    for nid, n in d["nodes"].items():
+    for path, n, _ in walk(d):
+        if "handler" not in n:
+            nodes[path] = {"kind": n["kind"], "identity": f"scheduler:{n['kind']}"}
+            continue
         h = reg.handlers[n["handler"]]
         e: dict[str, Any] = {"handler": h.name, "kind": h.kind, "identity": h.identity}
         if h.role:
             pkg = reg.packages.get(h.role.skill)
             e |= {"role": h.role.id, "skill": h.role.skill, "package": pkg.name, "packageDigest": pkg.digest,
-                  "model": h.role.model, "grants": list(h.role.grants)}
+                  "model": h.role.model, "modelSettings": reg.model_profile(h.role.model)["settings"],
+                  "grants": list(h.role.grants)}
             packages[h.role.skill] = {"root": pkg.name, "digest": pkg.digest}
         if h.config:
             e["config"] = copy.deepcopy(h.config)
-        nodes[nid] = e
+        nodes[path] = e
     return {"_identity": {"product": PRODUCT, "schemaVersion": d["schemaVersion"], "workflow": d["id"],
                           "revision": d["revision"], "registry": reg.release},
-            "_release": {"release": reg.release, "digest": reg.digest}, "_definitionSha256": sha(d),
+            "_release": {"release": reg.release, "digest": reg.digest},
             "_nodes": nodes, "_packages": packages, "_bindings": bindings(reg, d), "_policy": dict(engine.policy),
             "_principals": {k: list(v) for k, v in reg.principals.items()}}
 
 
 # --------------------------------------------------------------------------- artifact references
 def bind_artifacts(reg: NativeRegistry, v: Any, t: Any, path: str) -> tuple[Any, list[dict[str, Any]]]:
-    """`v` with every artifact reference checked against the registered artifacts and bound to its digest."""
+    """`v` with every artifact reference checked against the registered artifacts and bound to their digest and size.
+    A reference that is not registered and one whose digest differs get the same diagnostic (nothing about a
+    registered artifact is disclosed to whoever guesses its name)."""
     diags: list[dict[str, Any]] = []
     try:
         r = resolve(t, reg.types)
@@ -136,20 +162,16 @@ def bind_artifacts(reg: NativeRegistry, v: Any, t: Any, path: str) -> tuple[Any,
     k = r.get("kind")
     if k == "artifact" and isinstance(v, dict):
         m = reg.artifacts.known(v.get("ref"), v.get("version")) if reg.artifacts is not None else None
-        if m is None:
-            diags.append({"path": path, "code": "unknown_artifact", "message": f"{v.get('ref')}@{v.get('version')} is not a "
-                                                                              f"registered artifact"})
-        elif v.get("sha256") not in (None, m["sha256"]):
-            diags.append({"path": path, "code": "digest_mismatch", "message": f"the digest of {v['ref']}@{v['version']} is "
-                                                                              f"{m['sha256']}"})
-        else:
-            return dict(v, sha256=m["sha256"]), diags
-        return v, diags
+        if m is None or v.get("sha256") not in (None, m["sha256"]):
+            diags.append({"path": path, "code": "unknown_artifact",
+                          "message": f"{v.get('ref')}@{v.get('version')} is not a registered artifact with that digest"})
+            return v, diags
+        return {"ref": v["ref"], "version": v["version"], "sha256": m["sha256"], "size": m["size"]}, diags
     if k == "record" and isinstance(v, dict):
         out = {}
         for key, x in v.items():
             f = next((f for f in r.get("fields") or [] if f["id"] == key), None)
-            if f is None:
+            if f is None or x is None:
                 out[key] = x
                 continue
             out[key], dd = bind_artifacts(reg, x, f["type"], f"{path}.{key}")
@@ -162,6 +184,12 @@ def bind_artifacts(reg: NativeRegistry, v: Any, t: Any, path: str) -> tuple[Any,
             out_l.append(y)
             diags += dd
         return out_l, diags
+    if k == "map" and isinstance(v, dict):
+        out_m = {}
+        for key, x in v.items():
+            out_m[key], dd = bind_artifacts(reg, x, r["value"], f"{path}{{{key}}}")
+            diags += dd
+        return out_m, diags
     return v, diags
 
 
@@ -198,6 +226,11 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
     d = engine.prepare(definition)
     reg: NativeRegistry = engine.reg(d)
     clean, problems = check_inputs(reg, d, inputs)
+    literals: dict[str, Any] = {}
+    for did, rec in d["data"].items():
+        if "literal" in rec:
+            literals[did], dd = bind_artifacts(reg, rec["literal"], {"ref": rec["type"]}, f"data.{did}.literal")
+            problems += dd
     if problems:
         raise DefinitionError(problems)
     origin = "fixture" if mode == "fixture" else "live"
@@ -207,7 +240,11 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
             for name, vid in values.items():
                 v = s.get(WfValue, vid)
                 if v is None or v.wf_id != d["id"] or v.name != name:
-                    raise DefinitionError([{"path": f"values.{name}", "message": f"{vid} is not a stored version of {name}"}])
+                    raise DefinitionError([{"path": f"values.{name}", "code": "unknown_value",
+                                            "message": f"{vid} is not a stored version of {name}"}])
+                if name not in clean or v.sha256 != sha(clean[name]):
+                    raise DefinitionError([{"path": f"values.{name}", "code": "value_mismatch",
+                                            "message": f"the input {name} is not the content of the stored version {vid}"}])
                 origins[name] = v.origin
         if mode == "live" and "simulation" in origins.values():
             raise DefinitionError([{"path": "values", "code": "simulation_not_live",
@@ -215,13 +252,14 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
     rid = new_id()
     resolved = resolve_pins(engine, d)
     world = world if world is not None else (adapters.world if adapters else None)
+    vis = visibility(d, reg)
     rows: list[WfData] = []
     state: dict[str, str] = {}
     for did, rec in d["data"].items():
         if "input" in rec:
             v, src = clean[rec["input"]], "input"
         elif "literal" in rec:
-            v, src = rec["literal"], "literal"
+            v, src = literals[did], "literal"
         else:
             continue
         vid = new_id()
@@ -231,10 +269,12 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
                            origin=origins.get(rec.get("input", ""), origin) if src == "input" else origin,
                            value_ref=(values or {}).get(rec.get("input", "")) if src == "input" else None))
         state[did] = vid
+    # what a simulation copy fed is a simulation too: its outputs never count as fixture or live evidence
+    derived = "simulation" if "simulation" in origins.values() else origin
     with engine.db.write() as s:
         s.add(WfRun(id=rid, wf_id=d["id"], revision=d["revision"], definition_json=_dumps(d), resolved_json=_dumps(resolved),
                     mode=mode, fixture=fixture, adapter_json=_dumps(adapter_spec or {}), inputs_json=_dumps(clean),
-                    state_json=_dumps({"data": state}),
+                    state_json=_dumps({"data": state, "origin": derived}),
                     world_json=_dumps(world.to_json()) if world is not None and hasattr(world, "to_json") else None,
                     status="running", node=d["entry"], iteration=0, attempt=1, version=0, autopilot=autopilot,
                     release=reg.release, ledger_json="{}"))
@@ -243,108 +283,393 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
             s.add(r)
         s.add(WfTransition(run_id=rid, seq=1, kind="start", node=d["entry"], iteration=0,
                            decision_json=_dumps({**resolved["_identity"], "mode": mode, "digest": resolved["_release"]["digest"],
-                                                 "inputs": {r.port: {"data": r.data_id, "version": r.id, "sha256": r.sha256}
-                                                            for r in rows if r.source == "input"},
+                                                 "inputs": {r.port: _audit(r, reg, vis) for r in rows if r.source == "input"},
                                                  **({"fixture": fixture} if fixture else {})})))
     if adapters is not None:
         engine.attach(rid, adapters)
     return rid
 
 
+def _audit(r: WfData, reg: NativeRegistry, vis: dict[str, str]) -> dict[str, Any]:
+    """A data version as the transition log names it: its id, and its digest only when the whole value is public (a
+    digest of restricted content would let an observer confirm a guess)."""
+    out = {"data": r.data_id, "version": r.id}
+    if vis.get(r.data_id) != RESTRICTED and not reg.restricted(r.type_name):
+        out["sha256"] = r.sha256
+    return out
+
+
 # --------------------------------------------------------------------------- one step
-def _data_rows(engine: Any, ids: list[str]) -> dict[str, WfData]:
-    with engine.db.read() as s:
-        return {r.id: r for r in s.scalars(select(WfData).where(WfData.id.in_(ids)))} if ids else {}
+class _Halt(Exception):
+    """The activation cannot run: the run ends `failed` with this code (nothing was dispatched)."""
+
+    def __init__(self, code: str, message: str, **extra: Any):
+        super().__init__(message)
+        self.code, self.extra = code, extra
+
+
+@dataclass
+class _Ref:
+    value: Any
+    row: WfData
+    audit: dict[str, Any]
+
+
+class _Activation:
+    """One node activation: the data versions it can see, the versions it writes and its one commit."""
+
+    def __init__(self, engine: Any, run: Any):
+        self.engine, self.run = engine, run
+        self.d: dict[str, Any] = run.definition
+        self.reg: NativeRegistry = engine.reg(run)
+        self.lid: str | None = run.loop
+        self.loop: dict[str, Any] | None = self.d["nodes"][run.loop] if run.loop else None
+        self.scope: dict[str, Any] = self.loop["nodes"] if self.loop else self.d["nodes"]
+        self.node: dict[str, Any] = self.scope[run.node]
+        self.path = f"{run.loop}/{run.node}" if run.loop else run.node
+        self.op_id: str = engine.op_id(run)
+        self.state: dict[str, Any] = copy.deepcopy(run.state or {})
+        self.data: dict[str, str] = self.state.setdefault("data", {})
+        self.recs = all_data(self.d)
+        self.home = data_home(self.d)
+        self.vis = visibility(self.d, self.reg)
+        self.origin = self.state.get("origin") or ("fixture" if run.mode == "fixture" else "live")
+        self.iteration: int = run.iteration
+        self.rows: list[WfData] = []
+        with engine.db.read() as s:
+            self.seq = s.scalar(select(func.max(WfData.seq)).where(WfData.run_id == run.id)) or 0
+            ids = list(self.data.values())
+            self.have = {r.id: r for r in s.scalars(select(WfData).where(WfData.id.in_(ids)))} if ids else {}
+
+    def ref(self, did: str, port: str, required: bool = True) -> _Ref | None:
+        """The committed version of `did` this activation sees (halts when a required one is missing)."""
+        r = self.have.get(self.data.get(did, ""))
+        if r is None:
+            if not required:
+                return None
+            prod = producers_of(self.d).get(did)
+            who = ".".join(prod) if prod else "none"
+            raise _Halt("unsatisfied_dependency", f"{self.path}.{port}: no committed version of {did} in this activation "
+                                                  f"(producer {who})", port=f"{self.path}.{port}", data=did, producer=who)
+        return _Ref(json.loads(r.value_json), r, _audit(r, self.reg, self.vis))
+
+    def need(self, did: str, port: str) -> _Ref:
+        r = self.ref(did, port)
+        assert r is not None
+        return r
+
+    def write(self, did: str, v: Any, source: str, port: str, node: str | None = None) -> dict[str, Any]:
+        home = self.home[did]
+        self.seq += 1
+        r = WfData(id=new_id(), run_id=self.run.id, seq=self.seq, data_id=did, scope=home, iteration=self.iteration if home else 0,
+                   type_name=self.recs[did]["type"], sha256=sha(v), value_json=_dumps(v), source=source,
+                   node=node or self.path, port=port, op_id=self.op_id, origin=self.origin)
+        self.rows.append(r)
+        self.have[r.id] = r
+        self.data[did] = r.id
+        return _audit(r, self.reg, self.vis)
+
+    def fresh(self, iteration: int) -> None:
+        """A new iteration (or, with 0, the outer scope again): no body value of the old one stays visible."""
+        for did in [x for x in self.data if self.home.get(x)]:
+            del self.data[did]
+        self.state.pop("fork", None)
+        self.iteration = iteration
+
+    def commit(self, values: dict[str, Any], transitions: list[dict[str, Any]], op: tuple[str, str, Any] | None = None) -> None:
+        for t in transitions:
+            for k in ("route_json", "decision_json"):
+                if k in t and not isinstance(t[k], str):
+                    t[k] = _dumps(t[k])
+        self.engine._commit(self.run, values=dict(values, state_json=_dumps(self.state)), transitions=transitions, op=op,
+                            rows=self.rows)
+
+    def advance(self, outcome: str, route: dict[str, str], decision: dict[str, Any], note: str | None = None,
+                handler: str | None = None, attempt: int = 1, op: tuple[str, str, Any] | None = None) -> None:
+        """Commit this node's outputs together with its route: the next node, the next iteration, or the Loop's exit."""
+        run, loop, lid = self.run, self.loop, self.lid
+        first = dict(kind="node", loop_node=lid, iteration=run.iteration, node=run.node, handler=handler, attempt=attempt,
+                     op_id=self.op_id, outcome=outcome, route_json=route, note=note, decision_json=decision)
+        values: dict[str, Any] = dict(attempt=1, status="running")
+        (k, v), = route.items()
+        if k == "node":
+            values["node"], arm = self._arrive(v)
+            if arm:
+                decision["arm"] = arm
+            self.commit(values, [first], op)
+            return
+        assert loop is not None and lid is not None
+        limit = loop["maxIterations"]
+        more: dict[str, Any] = {}
+        if k == "repeat" and run.iteration < limit:
+            nxt = run.iteration + 1
+            srcs = {name: self.need(s["feedback"][v], f"slots.{name}.feedback.{v}") for name, s in loop["slots"].items()}
+            self.fresh(nxt)
+            it = self.write(loop["iteration"], nxt, "iteration", "iteration", lid)
+            slots = {name: {**self.write(s["current"], srcs[name].value, "slot", f"slots.{name}", lid), "from": srcs[name].audit}
+                     for name, s in loop["slots"].items()}
+            values |= dict(node=v, iteration=nxt)
+            self.commit(values, [first, dict(kind="repeat", loop_node=lid, iteration=nxt, node=v, op_id=self.op_id,
+                                             note=f"iteration {nxt} of at most {limit}", route_json={"node": v},
+                                             decision_json={"iteration": it, "slots": slots})], op)
+            return
+        reason = v
+        if k == "repeat":  # the repeat would exceed the limit: the Loop exits instead, and the denied repeat is kept
+            reason, more = BUDGET, {"deniedRepeat": v, "limit": limit}
+        srcs = {port: self.need(src, f"publish.{reason}.{port}") for port, src in loop["publish"][reason].items()}
+        self.fresh(0)
+        results: dict[str, Any] = {}
+        for port, did in loop["out"].items():
+            if port == REASON:
+                results[port] = self.write(did, reason, "loop", port, lid)
+            else:
+                results[port] = {**self.write(did, srcs[port].value, "loop", port, lid), "from": srcs[port].audit}
+        after = loop["next"][reason]
+        values |= dict(loop_node=None, node=after, iteration=0, exit_reason=reason)
+        self.commit(values, [first, dict(kind="exit", loop_node=lid, iteration=run.iteration, node=run.node, op_id=self.op_id,
+                                         outcome=reason, route_json={"node": after},
+                                         note=(f"the repeat at {v} would be iteration {run.iteration + 1} of at most {limit}"
+                                               if k == "repeat" else f"exit {reason} in iteration {run.iteration}"),
+                                         decision_json={"reason": reason, "results": results, **more})], op)
+
+    def _arrive(self, target: str) -> tuple[str, dict[str, Any] | None]:
+        """The node the cursor moves to. Arriving at the Join of the open Fork completes the current arm: the next arm
+        starts (arms run one after the other, in declaration order) and the Join itself runs after the last."""
+        fk = self.state.get("fork")
+        info: dict[str, Any] | None = None
+        while fk and target == fk["join"] and len(fk["done"]) < len(fk["arms"]):
+            arm = fk["arms"][len(fk["done"])]
+            fk["done"].append(arm["id"])
+            info = {"fork": fk["node"], "completed": arm["id"]}
+            if len(fk["done"]) < len(fk["arms"]):
+                nxt = fk["arms"][len(fk["done"])]
+                target, info["opened"] = nxt["node"], nxt["id"]
+        if info is None and fk and len(fk["done"]) < len(fk["arms"]):
+            info = {"fork": fk["node"], "in": fk["arms"][len(fk["done"])]["id"]}
+        return target, info
 
 
 async def step(engine: Any, run: Any) -> None:
-    d = run.definition
+    from ..engine import Conflict
+
+    if engine.load(run.id).version != run.version:
+        raise Conflict(run.id)  # a stale notification: the run moved on, nothing of this activation may be written
+    try:
+        await _step(engine, run)
+    except Conflict:
+        raise
+    except Exception as exc:  # a defect in a handler or in the scheduler never leaves the run `running`
+        log.exception("native run %s: the step at %s failed", run.id, run.node)
+        cur = engine.load(run.id)
+        if cur.status == "running":
+            engine._fail(cur, "handler_error", f"{cur.node}: the step failed with an internal error ({type(exc).__name__})",
+                         engine.op_id(cur))
+
+
+async def _step(engine: Any, run: Any) -> None:
     reg: NativeRegistry = engine.reg(run)
     pinned = (run.resolved.get("_release") or {}).get("digest")
     if pinned and pinned != reg.digest:
         engine._fail(run, "registry_changed", f"{reg.release} no longer has the digest this run pinned ({pinned})")
         return
-    n = d["nodes"][run.node]
-    h = reg.handlers[n["handler"]]
-    op_id = engine.op_id(run)
-    state: dict[str, str] = dict((run.state or {}).get("data") or {})
-    want = {port: did for port, did in (n.get("in") or {}).items()}
-    rows = _data_rows(engine, [state[did] for did in want.values() if did in state])
-    values: dict[str, Any] = {}
-    bound: dict[str, Any] = {}
-    prods = producers_of(d)
-    for port, did in want.items():
-        vid = state.get(did)
-        if vid is None or vid not in rows:
-            if h.inputs[port].required:
-                prod = ".".join(prods[did]) if did in prods else "none"
-                engine._terminal(run, "failed", "unsatisfied_dependency",
-                                 f"{run.node}.{port}: no committed version of {did} (producer {prod})", op_id,
-                                 extra={"port": f"{run.node}.{port}", "data": did, "producer": prod})
-                return
-            continue
-        r = rows[vid]
-        values[port] = json.loads(r.value_json)
-        bound[port] = {"data": did, "version": vid, "sha256": r.sha256}
-    if not h.trusted:
-        for port, did in want.items():
-            hidden = restricted_paths({"ref": d["data"][did]["type"]}, reg.types)
-            if hidden:
-                engine._terminal(run, "failed", "access_denied",
-                                 f"{run.node}.{port}: {did} has restricted fields ({', '.join(hidden)})", op_id)
-                return
-    hc = NativeContext(engine, run, h, run.node, op_id, engine.adapters(run.id))
+    a = _Activation(engine, run)
+    kind = a.node["kind"]
+    try:
+        if kind in HANDLED:
+            await _handled(a)
+        else:
+            {"loop": _enter, "decision": _decision, "branch": _branch, "merge": _merge, "fork": _fork, "join": _join}[kind](a)
+    except _Halt as h:
+        engine._terminal(engine.load(run.id), "failed", h.code, str(h), a.op_id, extra=h.extra or None)
+
+
+# --------------------------------------------------------------------------- control nodes
+def _enter(a: _Activation) -> None:
+    """Enter the Loop: iteration 1, every slot bound from its initial source, the iteration number published."""
+    n, lid = a.node, a.run.node
+    srcs = {name: a.need(s["initial"], f"slots.{name}.initial") for name, s in n["slots"].items()}
+    a.iteration = 1
+    it = a.write(n["iteration"], 1, "iteration", "iteration", lid)
+    slots = {name: {**a.write(s["current"], srcs[name].value, "slot", f"slots.{name}", lid), "from": srcs[name].audit}
+             for name, s in n["slots"].items()}
+    a.commit(dict(loop_node=lid, node=n["entry"], iteration=1, attempt=1, exit_reason=None),
+             [dict(kind="enter", loop_node=lid, iteration=1, node=n["entry"], op_id=a.op_id,
+                   note=f"iteration 1 of at most {n['maxIterations']}", route_json={"node": n["entry"]},
+                   decision_json={"iteration": it, "slots": slots})])
+
+
+def _decision(a: _Activation) -> None:
+    n = a.node
+    left, right = a.need(n["in"]["left"], "left"), a.need(n["in"]["right"], "right")
+    if left.value is None or right.value is None:
+        raise _Halt("null_operand", f"{a.path}: a comparison needs two non-null values")
+    value = bool(COMPARE[n["op"]](left.value, right.value))
+    made = {"value": a.write(n["out"]["value"], value, "output", "value")}
+    hidden = a.vis.get(n["out"]["value"]) == RESTRICTED
+    a.advance("done", n["next"]["done"], {"op": n["op"], "inputs": {"left": left.audit, "right": right.audit}, "outputs": made},
+              note=None if hidden else f"{n['in']['left']} {n['op']} {n['in']['right']}: {str(value).lower()}")
+
+
+def _branch(a: _Activation) -> None:
+    n = a.node
+    sel = a.need(n["in"]["selector"], "selector")
+    if a.vis.get(n["in"]["selector"]) == RESTRICTED:
+        raise _Halt("access_denied", f"{a.path}: the selector is restricted or derived from restricted data; the route taken "
+                                     f"would disclose it")
+    v = sel.value
+    case = "true" if v is True else "false" if v is False else v
+    if not isinstance(case, str) or case not in n["next"]:
+        raise _Halt("invalid_selector", f"{a.path}: the selector is not one of the cases {', '.join(n['next'])}")
+    made = {"selected": a.write(n["out"]["selected"], case, "output", "selected")}
+    a.advance(case, n["next"][case], {"case": case, "inputs": {"selector": sel.audit}, "outputs": made}, note=f"selected {case}")
+
+
+def _merge(a: _Activation) -> None:
+    """Resolve only the case the matching Branch selected in this activation."""
+    n = a.node
+    case = a.need(a.scope[n["branch"]]["out"]["selected"], "branch").value
+    if case not in n["cases"]:
+        raise _Halt("invalid_selector", f"{a.path}: {n['branch']} selected a case this Merge does not bind")
+    inputs: dict[str, Any] = {}
+    made: dict[str, Any] = {}
+    for port, did in n["out"].items():
+        if port in n["cases"][case]:
+            src = a.need(n["cases"][case][port], f"cases.{case}.{port}")
+            inputs[port] = src.audit
+            made[port] = a.write(did, src.value, "output", port)
+        else:  # a control-only Merge: the host's completion record
+            made[port] = a.write(did, {"node": a.path, "outcome": case}, "output", port)
+    a.advance("done", n["next"]["done"], {"case": case, "branch": n["branch"], "inputs": inputs, "outputs": made},
+              note=f"case {case}")
+
+
+def _fork(a: _Activation) -> None:
+    n = a.node
+    ids = [x["id"] for x in n["arms"]]
+    made = {"openedArms": a.write(n["out"]["openedArms"], ids, "output", "openedArms")}
+    a.state["fork"] = {"node": a.run.node, "join": n["join"], "arms": [{"id": x["id"], "node": x["node"]} for x in n["arms"]],
+                       "done": []}
+    a.advance("opened", {"node": n["arms"][0]["node"]}, {"arms": ids, "inputs": {}, "outputs": made},
+              note=f"opened {', '.join(ids)}")
+
+
+def _join(a: _Activation) -> None:
+    n = a.node
+    fk = a.state.get("fork")
+    if not fk or fk["node"] != n["fork"] or fk["done"] != [x["id"] for x in fk["arms"]]:
+        raise _Halt("join_incomplete", f"{a.path}: not every arm of {n['fork']} arrived")
+    inputs = {port: a.need(did, port).audit for port, did in n["in"].items()}
+    made = {"completedArms": a.write(n["out"]["completedArms"], list(fk["done"]), "output", "completedArms")}
+    del a.state["fork"]
+    a.advance("done", n["next"]["done"], {"arms": list(fk["done"]), "inputs": inputs, "outputs": made},
+              note=f"joined {', '.join(fk['done'])}")
+
+
+# --------------------------------------------------------------------------- task, agent and end nodes
+def _authorize(a: _Activation, h: NativeHandler, refs: dict[str, _Ref]) -> None:
+    """Dispatch-time authority (validation checked the same rules): a handler that is not a trusted projection reads
+    no restricted or restricted-derived value, and a port that needs a grant accepts only the version an issuing
+    output produced."""
+    for port, r in refs.items():
+        did = r.row.data_id
+        if not h.trusted and (a.vis.get(did) == RESTRICTED or a.reg.restricted(r.row.type_name)):
+            raise _Halt("access_denied", f"{a.path}.{port}: {did} is restricted or derived from restricted data; {h.name} is "
+                                         f"not authorized to read it")
+        grant = h.inputs[port].grant
+        if grant:
+            src = node_at(a.d, r.row.node) if r.row.source == "output" and r.row.node else None
+            sh = a.reg.handlers.get(src.get("handler", "")) if src else None
+            if sh is None or r.row.port not in sh.outputs or sh.outputs[r.row.port].grant != grant:
+                raise _Halt("missing_grant", f"{a.path}.{port}: {did} does not carry the grant {grant!r} ({h.name} acts only "
+                                             f"on the output of a handler that issues it)", port=f"{a.path}.{port}", data=did)
+
+
+async def _handled(a: _Activation) -> None:
+    from ..engine import Fail
+
+    engine, run, n = a.engine, a.run, a.node
+    h = a.reg.handlers[n["handler"]]
+    refs: dict[str, _Ref] = {}
+    for port, did in (n.get("in") or {}).items():
+        r = a.ref(did, port, required=h.inputs[port].required)
+        if r is not None:
+            refs[port] = r
+    _authorize(a, h, refs)
+    values = {port: r.value for port, r in refs.items()}
+    bound = {port: r.audit for port, r in refs.items()}
+    key = sha({port: r.row.id for port, r in refs.items()})
+    hc = NativeContext(engine, run, h, a.path, a.op_id, engine.adapters(run.id))
     policy = engine._policy(run)
     retries = run.attempt - 1
+    op_id = a.op_id
     while True:
-        hc.op_attempt = engine._op_started(run, run.node, h, op_id)
+        hc.op_attempt = engine._op_started(run, a.path, h, op_id)
+        t0 = hc.now()
         try:
             if h.kind == "agent":
-                res = await _agent(engine, hc, values)
+                res = await _agent(engine, hc, values, key, policy)
             else:
                 res = h.run(hc, values)
                 if inspect.isawaitable(res):
                     res = await res
-            outputs = _accept(reg, h, n, res)
+            if hc.now() - t0 > policy["attemptTimeoutSeconds"]:
+                raise TransientError(f"the attempt took {hc.now() - t0:g} s (limit {policy['attemptTimeoutSeconds']} s)")
+            outputs = _accept(a.reg, h, res)
             break
         except Rejected as exc:
-            engine._terminal(run, "failed", exc.code, f"{run.node}: {exc}", op_id,
+            engine._terminal(run, "failed", exc.code, f"{a.path}: {exc}", op_id,
                              extra={"diagnostics": exc.diagnostics, "inputs": bound})
             return
         except TransientError as exc:
             retries += 1
             if retries > policy["retries"]:
-                engine._fail(run, "retry_exhausted", f"{run.node}: {exc} (after {policy['retries']} retries)", op_id)
+                engine._fail(run, "retry_exhausted", f"{a.path}: {exc} (after {policy['retries']} retries)", op_id)
                 return
             delays = policy["retryDelays"] or [0]
             delay = delays[min(retries - 1, len(delays) - 1)]
             await engine._sleep(hc.adapters.clock, delay)
             engine._commit(run, values=dict(attempt=retries + 1),
-                           transitions=[dict(kind="retry", iteration=0, node=run.node, handler=h.name, attempt=retries,
-                                             op_id=op_id, note=f"transient: {exc}",
+                           transitions=[dict(kind="retry", loop_node=run.loop, iteration=run.iteration, node=run.node,
+                                             handler=h.name, attempt=retries, op_id=op_id, note=f"transient: {exc}",
                                              decision_json=_dumps({"delaySeconds": delay, "nextAttempt": retries + 1}))])
             run = engine.load(run.id)
-            hc.run = run
+            a.run = hc.run = run
         except PackageError as exc:
-            engine._fail(run, exc.code, f"{run.node}: {exc}", op_id)
+            engine._fail(run, exc.code, f"{a.path}: {exc}", op_id)
             return
         except InvalidOutput as exc:
-            engine._fail(run, "invalid_output", f"{run.node}: {exc}", op_id)
+            engine._fail(run, "invalid_output", f"{a.path}: {exc}", op_id)
+            return
+        except ToolLimit as exc:
+            engine._fail(run, "tool_limit", f"{a.path}: {exc}", op_id)
             return
         except Denied as exc:
-            engine._fail(run, "access_denied", f"{run.node}: {exc}", op_id)
+            engine._fail(run, "access_denied", f"{a.path}: {exc}", op_id)
             return
-        except Exception as exc:
-            from ..engine import Fail
-            if isinstance(exc, Fail):
-                engine._fail(run, exc.code, f"{run.node}: {exc}", op_id, status=exc.status)
-                return
-            raise
-    _commit(engine, run, n, h, res, outputs, op_id, bound, hc.op_attempt)
+        except Fail as exc:
+            engine._fail(run, exc.code, f"{a.path}: {exc}", op_id, status=exc.status)
+            return
+    made = {port: a.write(did, outputs[port], "output", port) for port, did in (n.get("out") or {}).items() if port in outputs}
+    # the audit record: what the handler reports never replaces the bound inputs and the committed outputs
+    decision = {**(res.decision or {}), "inputs": bound, "outputs": made}
+    if h.kind != "end":
+        a.advance(res.outcome, n["next"][res.outcome], decision, note=res.note or None, handler=h.name, attempt=hc.op_attempt,
+                  op=(op_id, "done", {"outcome": res.outcome}))
+        return
+    if res.status not in (a.d.get("returns") or list(h.statuses)):
+        engine._fail(run, "invalid_output", f"{a.path}: status {res.status!r} is not declared in returns", op_id)
+        return
+    out = {"status": res.status, "exitReason": run.exit_reason, "outputs": outputs,
+           "data": {p: m["version"] for p, m in made.items()}}
+    a.commit(dict(status=res.status, finished_at=utcnow(), output_json=_dumps(out)),
+             [dict(kind="end", loop_node=run.loop, iteration=run.iteration, node=run.node, handler=h.name, attempt=hc.op_attempt,
+                   op_id=op_id, outcome=res.status, note=res.note or res.status, decision_json=decision)],
+             (op_id, "done", {"status": res.status}))
 
 
-def _accept(reg: NativeRegistry, h: NativeHandler, n: dict[str, Any], res: Any) -> dict[str, Any]:
-    """The result's outputs, checked: a declared outcome, exactly its output set, each value of its port's type."""
+def _accept(reg: NativeRegistry, h: NativeHandler, res: Any) -> dict[str, Any]:
+    """The result's outputs, checked: a declared outcome, exactly its output set, each value of its port's type and
+    every artifact reference bound to a registered artifact."""
     if not isinstance(res, NativeResult):
         raise InvalidOutput(f"{h.name} returned no result")
     if res.outcome not in h.outcomes:
@@ -352,65 +677,31 @@ def _accept(reg: NativeRegistry, h: NativeHandler, n: dict[str, Any], res: Any) 
     want = set(h.outcomes[res.outcome])
     if set(res.outputs) != want:
         raise InvalidOutput(f"{h.name}: the outcome {res.outcome} produces exactly {sorted(want)}, not {sorted(res.outputs)}")
+    out: dict[str, Any] = {}
     for port, v in res.outputs.items():
-        bad = check(v, {"ref": h.outputs[port].type}, reg.types, port)
+        t = {"ref": h.outputs[port].type}
+        bad = check(v, t, reg.types, port)
+        if not bad:
+            out[port], bad = bind_artifacts(reg, v, t, port)
         if bad:
             raise InvalidOutput(f"{h.name}.{bad[0]['path']}: {bad[0]['message']}")
     if h.kind == "end" and res.status not in h.statuses:
         raise InvalidOutput(f"{h.name}: status {res.status!r} is not one of {', '.join(h.statuses)}")
-    return res.outputs
-
-
-def _commit(engine: Any, run: Any, n: dict[str, Any], h: NativeHandler, res: NativeResult, outputs: dict[str, Any],
-            op_id: str, bound: dict[str, Any], attempt: int) -> None:
-    d = run.definition
-    state: dict[str, str] = dict((run.state or {}).get("data") or {})
-    with engine.db.read() as s:
-        seq = s.scalar(select(func.max(WfData.seq)).where(WfData.run_id == run.id)) or 0
-    rows: list[WfData] = []
-    made: dict[str, Any] = {}
-    for port, did in (n.get("out") or {}).items():
-        if port not in outputs:
-            continue
-        v = outputs[port]
-        seq += 1
-        vid = new_id()
-        rows.append(WfData(id=vid, run_id=run.id, seq=seq, data_id=did, scope="", iteration=0, type_name=h.outputs[port].type,
-                           sha256=sha(v), value_json=_dumps(v), source="output", node=run.node, port=port, op_id=op_id,
-                           origin="fixture" if run.mode == "fixture" else "live"))
-        state[did] = vid
-        made[port] = {"data": did, "version": vid, "sha256": rows[-1].sha256}
-    decision = {"inputs": bound, "outputs": made, **(res.decision or {})}
-    if h.kind == "end":
-        returns = d.get("returns") or list(h.statuses)
-        if res.status not in returns:
-            engine._fail(run, "invalid_output", f"{run.node}: status {res.status!r} is not declared in returns", op_id)
-            return
-        out = {"status": res.status, "outputs": outputs, "data": {p: m["version"] for p, m in made.items()}}
-        engine._commit(run, values=dict(status=res.status, finished_at=utcnow(), output_json=_dumps(out),
-                                        state_json=_dumps({"data": state})),
-                       transitions=[dict(kind="end", iteration=0, node=run.node, handler=h.name, attempt=attempt, op_id=op_id,
-                                         outcome=res.status, note=res.note or res.status, decision_json=_dumps(decision))],
-                       op=(op_id, "done", {"status": res.status}), rows=rows)
-        return
-    route = n["next"][res.outcome]
-    engine._commit(run, values=dict(node=route["node"], attempt=1, status="running", state_json=_dumps({"data": state})),
-                   transitions=[dict(kind="node", iteration=0, node=run.node, handler=h.name, attempt=attempt, op_id=op_id,
-                                     outcome=res.outcome, route_json=_dumps(route), note=res.note or None,
-                                     decision_json=_dumps(decision))],
-                   op=(op_id, "done", {"outcome": res.outcome}), rows=rows)
+    return out
 
 
 # --------------------------------------------------------------------------- the Agent leaf
 class _NoTools:
     """The leaf's tool handle: its release grants no tools, so every call is refused (and recorded)."""
 
-    def __init__(self, grants: tuple[str, ...]):
-        self.grants = grants
+    def __init__(self, limit: int):
+        self.limit = limit
         self.decisions: list[dict[str, Any]] = []
 
     async def call(self, tool: str, args: dict[str, Any]) -> Any:
-        self.decisions.append({"tool": tool, "allowed": tool in self.grants, "reason": "not granted to the leaf"})
+        if len(self.decisions) >= self.limit:
+            raise ToolLimit(f"more than {self.limit} tool calls in one invocation")
+        self.decisions.append({"tool": tool, "allowed": False, "reason": "not granted to the leaf"})
         raise Denied(f"the tool {tool} is not granted to this leaf")
 
 
@@ -443,7 +734,16 @@ def build_request(h: NativeHandler, data: dict[str, Any], skill_text: str, recei
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
 
 
-async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any]) -> NativeResult:
+def _traced(request: dict[str, Any]) -> dict[str, Any]:
+    """A request as the trace keeps it: the protected instructions (role and Skill text) are named by digest only."""
+    out = dict(request)
+    out["messages"] = [m if m["role"] != "system" else
+                       {"role": "system", "protected": True, "sha256": hashlib.sha256(m["content"].encode()).hexdigest()}
+                       for m in request["messages"]]
+    return out
+
+
+async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: str, policy: dict[str, Any]) -> NativeResult:
     from ..engine import Fail
 
     h = hc.handler
@@ -456,9 +756,17 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any]) -> Nati
     if "*" in engine.revoked.get(role.id, set()):
         raise Denied(f"the host policy revoked role {role.id}")
     text, receipt = reg.packages.load(role.skill, pin.get("packageDigest", ""))
+    key = sha({"inputs": key, "package": receipt["digest"]})
+    with engine.db.read() as s:
+        o = s.get(WfOperation, hc.op_id)
+        kept = (json.loads(o.external_json) if o is not None and o.external_json else {}).get("reply")
+    if kept and kept.get("key") == key:
+        # the reply to exactly these inputs was accepted before a restart: it is committed now, not asked for again
+        res = h.run(hc, values, kept["data"])
+        return await res if inspect.isawaitable(res) else res
     data = {p: values[p] for p in h.inputs if p in values}
     boundary = _Boundary(hc.adapters.model)
-    tools = _NoTools(role.grants)
+    tools = _NoTools(int(policy["maxToolCalls"]))
     feedback: list[str] = []
     requests: list[dict[str, Any]] = []
     replies: list[Any] = []
@@ -478,13 +786,19 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any]) -> Nati
         captured = boundary.captured[-1] if boundary.captured else None
         with engine.db.write() as s:
             iid = new_id()
-            s.add(WfInvocation(id=iid, run_id=hc.run.id, op_id=hc.op_id, node=hc.node, iteration=0,
+            s.add(WfInvocation(id=iid, run_id=hc.run.id, op_id=hc.op_id, node=hc.node, iteration=hc.run.iteration,
                                attempt=hc.op_attempt or hc.run.attempt, role=role.id, skill_ref=role.skill,
                                skill_sha256=hashlib.sha256(text.encode()).hexdigest(), tools_json="[]",
                                artifacts_json="[]", authz_json=_dumps(tools.decisions), outcome=outcome,
                                input_json=captured, input_sha256=hashlib.sha256(captured.encode()).hexdigest() if captured else None,
                                loader_json=_dumps(receipt)))
-            s.add(WfTrace(invocation_id=iid, run_id=hc.run.id, request_json=_dumps(requests), replies_json=_dumps(replies)))
+            s.add(WfTrace(invocation_id=iid, run_id=hc.run.id, request_json=_dumps([_traced(r) for r in requests]),
+                          replies_json=_dumps(replies)))
+            o = s.get(WfOperation, hc.op_id)
+            if outcome is not None and o is not None:
+                ext = json.loads(o.external_json) if o.external_json else {}
+                ext["reply"] = {"key": key, "outcome": outcome, "data": parsed}
+                o.external_json = _dumps(ext)
     if feedback:
         raise InvalidOutput(f"{role.id}'s reply does not satisfy {h.name}: " + "; ".join(feedback))
     res = h.run(hc, values, parsed)

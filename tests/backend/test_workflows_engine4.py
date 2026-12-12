@@ -127,6 +127,14 @@ async def test_cfg02_routing_comes_from_the_canvas(db, running_app):
     assert json.loads(rb.definition_json) == rev2 and json.loads(ra.definition_json) == rev1
     again = await run(rev1)  # replay revision 1: the same handlers and executor
     assert json.loads(run_row(h.ctx.db, again).output_json)["count"] == 6
+    # RUN-01: the product's own run entry point starts the same revisions on the same scheduler
+    for rev, paths, count in ((1, node_paths(h.ctx.db, a), 6), (2, node_paths(h.ctx.db, b), 7)):
+        r = await api.post("/api/v1/workflows/cfg02-count/runs?wait=true", json={"revision": rev, "inputs": {"start": 0, "limit": 6}})
+        assert r.status_code == 201, r.text
+        got = r.json()
+        assert (got["status"], got["exitReason"], got["revision"], got["release"]) == ("completed", "complete", rev, "test@1")
+        assert node_paths(h.ctx.db, got["id"]) == paths
+        assert json.loads(run_row(h.ctx.db, got["id"]).output_json)["count"] == count
 
 
 async def test_eng03_always_repeating_loop_stops_at_max_iterations(db):

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 4,
+  "id": "counter-fold",
+  "revision": 1,
+  "registry": "canvas-lab@1",
+  "entry": "pick_first",
+  "returns": ["completed"],
+  "data": {
+    "counters": {"type": "CounterSet", "input": "counters"},
+    "first_id": {"type": "CounterId", "literal": "c000"},
+    "first": {"type": "Counter"},
+    "reported": {"type": "Counter"}
+  },
+  "nodes": {
+    "pick_first": {
+      "kind": "task",
+      "handler": "lab.pick_counter",
+      "in": {"source": "counters", "id": "first_id"},
+      "out": {"counter": "first"},
+      "next": {"done": {"node": "report"}}
+    },
+    "report": {
+      "kind": "end",
+      "handler": "lab.report",
+      "in": {"counter": "first"},
+      "out": {"counter": "reported"}
+    }
+  }
+}

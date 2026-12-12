@@ -14,14 +14,21 @@ A compiled type is plain JSON:
     {"kind": "artifact"}                                     (value {"ref", "version", "sha256"?}: an immutable reference)
     {"ref": "Counter"}                                       (a named type of the same release)
 
+Any type may carry `"visibility": "reviewer"`: the whole value is then restricted (its restricted path is ""). A
+restricted path is dotted, with `[]` for the items of a collection or list and `{}` for the values of a map
+(`counters[].secret`).
+
 Absence, null, false and zero are distinct: a required field may not be absent, null needs `nullable`, and there is no
-implicit conversion between strings, Booleans and numbers.
+implicit conversion between strings, Booleans and numbers (an integer type refuses 70.0). Diagnostics name the path and
+the kind of the offending value, never the value itself (it may be restricted).
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import math
+import re
 from typing import Any
 
 BASES = ("positiveInteger", "integer", "finiteNumber", "string", "boolean")
@@ -38,7 +45,16 @@ DESCRIPTIONS: dict[str, dict[str, Any]] = {
 BUILTIN: dict[str, dict[str, Any]] = {
     "Boolean": {"kind": "scalar", "base": "boolean"},
     "RunStatus": {"kind": "enum", "values": ["completed", "partial", "blocked", "failed"]},
+    # the host's record for a node without a public payload, and the arm names a Fork opens / a Join completes
+    "Completion": {"kind": "record", "fields": [
+        {"id": "node", "type": {"kind": "scalar", "base": "string"}, "required": True, "nullable": False, "visibility": "public"},
+        {"id": "outcome", "type": {"kind": "scalar", "base": "string"}, "required": True, "nullable": False,
+         "visibility": "public"}]},
+    "ArmList": {"kind": "list", "item": {"kind": "scalar", "base": "string"}},
 }
+MAX_EXACT = 2 ** 53  # an integer beyond it is not exact in JSON (and overflows a float)
+SHA_RE = re.compile(r"[0-9a-f]{64}")
+PLACEHOLDER_KEYS = {"restricted"}
 
 
 class TranslationError(ValueError):
@@ -85,14 +101,6 @@ def type_label(t: Any) -> str:
     return k or "?"
 
 
-def units(t: Any, types: dict[str, Any]) -> str | None:
-    try:
-        r = resolve(t, types)
-    except KeyError:
-        return None
-    return r.get("unit") if r.get("kind") == "scalar" else None
-
-
 # --------------------------------------------------------------------------- checking
 def check(value: Any, t: Any, types: dict[str, Any], path: str = "") -> list[dict[str, str]]:
     """Every problem of `value` against `t` (empty: valid). Each diagnostic has a path, a code and a message."""
@@ -125,13 +133,16 @@ def _check(v: Any, t: Any, types: dict[str, Any], path: str, out: list[dict[str,
             out.append(diag(path, "type_mismatch", f"{where} must be a number ({base}), not {_kind(v)}"))
         elif isinstance(v, float) and not math.isfinite(v):
             out.append(diag(path, "nonfinite", f"{where} must be finite"))
-        elif base in ("positiveInteger", "integer") and not (isinstance(v, int) or float(v).is_integer()):
-            out.append(diag(path, "type_mismatch", f"{where} must be an integer, not {v!r}"))
+        elif isinstance(v, int) and abs(v) > MAX_EXACT:
+            out.append(diag(path, "out_of_range", f"{where} is beyond ±2^53 (not an exact JSON number)"))
+        elif base in ("positiveInteger", "integer") and not isinstance(v, int):
+            out.append(diag(path, "type_mismatch", f"{where} must be an integer, not a fractional number (no implicit "
+                                                   f"conversion: write 70, not 70.0)"))
         elif base == "positiveInteger" and v <= 0:
-            out.append(diag(path, "below_minimum", f"{where} must be a positive integer, not {v!r}"))
+            out.append(diag(path, "below_minimum", f"{where} must be a positive integer"))
     elif k == "enum":
         if not isinstance(v, str) or v not in r["values"]:
-            out.append(diag(path, "not_allowed_value", f"{where} must be one of {', '.join(r['values'])}, not {v!r}"))
+            out.append(diag(path, "not_allowed_value", f"{where} must be one of {', '.join(r['values'])}"))
     elif k == "record":
         if not isinstance(v, dict):
             out.append(diag(path, "type_mismatch", f"{where} must be an object, not {_kind(v)}"))
@@ -157,16 +168,20 @@ def _check(v: Any, t: Any, types: dict[str, Any], path: str, out: list[dict[str,
             out.append(diag(path, "type_mismatch", f"{where} must be a list of rows, not {_kind(v)}"))
             return
         key = r["key"]
-        seen: dict[Any, int] = {}
+        shown = _key_shown(r, types)
+        seen: dict[str, int] = {}
         for i, row in enumerate(v):
             kv = row.get(key) if isinstance(row, dict) else None
-            p = f"{path}[{key}={kv}]" if isinstance(kv, str) else f"{path}[{i}]"
+            scalar = isinstance(kv, (str, int, float)) and not isinstance(kv, bool)
+            p = f"{path}[{key}={kv}]" if scalar and shown and isinstance(kv, str) else f"{path}[{i}]"
             _check(row, r["item"], types, p, out)
-            if isinstance(kv, str):
-                if kv in seen:
-                    out.append(diag(p, "duplicate_key", f"the {key} {kv!r} appears twice (rows {seen[kv] + 1} and {i + 1})"))
+            if scalar:
+                ck = json.dumps(kv)
+                if ck in seen:
+                    out.append(diag(p, "duplicate_key", f"the {key} of row {i + 1} is already the {key} of row "
+                                                        f"{seen[ck] + 1} (rows are bound by {key})"))
                 else:
-                    seen[kv] = i
+                    seen[ck] = i
     elif k == "list":
         if not isinstance(v, list):
             out.append(diag(path, "type_mismatch", f"{where} must be a list, not {_kind(v)}"))
@@ -178,17 +193,21 @@ def _check(v: Any, t: Any, types: dict[str, Any], path: str, out: list[dict[str,
             out.append(diag(path, "type_mismatch", f"{where} must be an object of keys, not {_kind(v)}"))
             return
         for key, x in v.items():
-            _check(x, r["value"], types, _join(path, key), out)
+            _check(x, r["value"], types, f"{path}{{{key}}}", out)
     elif k == "document":
         if not isinstance(v, dict) or set(v) != {"mediaType", "text"} or not isinstance(v.get("text"), str):
             out.append(diag(path, "type_mismatch", f"{where} must be a document {{mediaType, text}}"))
         elif v["mediaType"] != r["mediaType"]:
-            out.append(diag(path, "not_allowed_value", f"{where} must be {r['mediaType']}, not {v['mediaType']!r}"))
+            out.append(diag(path, "not_allowed_value", f"{where} must be {r['mediaType']}"))
     elif k == "artifact":
         if (not isinstance(v, dict) or not isinstance(v.get("ref"), str) or not v.get("ref")
                 or not isinstance(v.get("version"), int) or isinstance(v.get("version"), bool) or v["version"] < 1
                 or set(v) - {"ref", "version", "sha256", "size"}):
             out.append(diag(path, "invalid_artifact", f"{where} must be an artifact reference {{ref, version}}"))
+        elif "sha256" in v and not (isinstance(v["sha256"], str) and SHA_RE.fullmatch(v["sha256"])):
+            out.append(diag(path, "invalid_artifact", f"{where}.sha256 must be 64 lower-case hexadecimal digits"))
+        elif "size" in v and not (isinstance(v["size"], int) and not isinstance(v["size"], bool) and v["size"] >= 0):
+            out.append(diag(path, "invalid_artifact", f"{where}.size must be a whole number of bytes"))
     else:
         out.append(diag(path, "unknown_type", f"{where} has an unknown type kind {k!r}"))
 
@@ -212,65 +231,168 @@ def _kind(v: Any) -> str:
 
 
 # --------------------------------------------------------------------------- visibility
-def restricted_paths(t: Any, types: dict[str, Any], path: str = "") -> list[str]:
-    """The field paths of `t` only a reviewer may see."""
+def _key_shown(r: dict[str, Any], types: dict[str, Any]) -> bool:
+    """Whether a collection's row key may appear in a diagnostic path (its key field is public)."""
     try:
-        r = resolve(t, types)
+        item = resolve(r["item"], types)
     except KeyError:
-        return []
+        return False
+    f = field_of(item, r["key"]) if item.get("kind") == "record" else None
+    return f is not None and f.get("visibility", "public") == "public" and item.get("visibility", "public") == "public"
+
+
+def restricted_paths(t: Any, types: dict[str, Any], path: str = "", _seen: tuple[str, ...] = ()) -> list[str]:
+    """The paths of `t` only a reviewer may see ("" : the whole value; `[]` items, `{}` map values). A type that
+    cannot be resolved is restricted as a whole (fail closed)."""
+    names = _seen
+    while isinstance(t, dict) and "ref" in t:
+        if t["ref"] in names or t["ref"] not in types:
+            return [path]
+        names += (t["ref"],)
+        if types[t["ref"]].get("visibility", "public") != "public":
+            return [path]
+        t = types[t["ref"]]
+    if not isinstance(t, dict) or t.get("visibility", "public") != "public":
+        return [path]
+    k = t.get("kind")
     out: list[str] = []
-    if r.get("kind") == "record":
-        for f in r.get("fields") or []:
+    if k == "record":
+        for f in t.get("fields") or []:
             p = _join(path, f["id"])
             if f.get("visibility", "public") != "public":
                 out.append(p)
             else:
-                out.extend(restricted_paths(f["type"], types, p))
+                out.extend(restricted_paths(f["type"], types, p, names))
+    elif k in ("collection", "list"):
+        out.extend(restricted_paths(t["item"], types, path + "[]", names))
+    elif k == "map":
+        out.extend(restricted_paths(t["value"], types, path + "{}", names))
+    elif k not in ("scalar", "enum", "document", "artifact"):
+        return [path]
     return out
 
 
+def normalize_path(path: str) -> str:
+    """A diagnostic path as a restricted-path pattern (`counters[id=x].value` → `counters[].value`)."""
+    return re.sub(r"\{[^}]*\}", "{}", re.sub(r"\[[^\]]*\]", "[]", path))
+
+
+def under(path: str, patterns: list[str]) -> bool:
+    """Whether the diagnostic `path` lies at or below one of the restricted `patterns`."""
+    n = normalize_path(path)
+    return any(p == "" or n == p or n.startswith(p + ".") or n.startswith(p + "[") or n.startswith(p + "{") for p in patterns)
+
+
+def placeholder(visibility: str = RESTRICTED) -> dict[str, str]:
+    return {"restricted": visibility}
+
+
+def is_placeholder(v: Any) -> bool:
+    return isinstance(v, dict) and set(v) == PLACEHOLDER_KEYS and v["restricted"] in VISIBILITY
+
+
 def redact(value: Any, t: Any, types: dict[str, Any], viewer: str) -> Any:
-    """`value` as `viewer` may see it: a field with a visibility the viewer lacks is replaced by a placeholder."""
+    """`value` as `viewer` may see it: everything at a restricted path is replaced by a placeholder. What the type
+    does not describe (an unknown type, a field it does not declare) is withheld too."""
     if viewer == RESTRICTED:
         return value
-    try:
-        r = resolve(t, types)
-    except KeyError:
-        return value
-    if r.get("kind") == "record" and isinstance(value, dict):
+    return _redact(value, t, types, ())
+
+
+def _redact(value: Any, t: Any, types: dict[str, Any], seen: tuple[str, ...]) -> Any:
+    while isinstance(t, dict) and "ref" in t:
+        if t["ref"] in seen or t["ref"] not in types:
+            return placeholder()
+        seen += (t["ref"],)
+        t = types[t["ref"]]
+    if not isinstance(t, dict) or t.get("visibility", "public") != "public":
+        return placeholder(t.get("visibility", RESTRICTED) if isinstance(t, dict) and t.get("visibility") in VISIBILITY else RESTRICTED)
+    k = t.get("kind")
+    if k == "record":
+        if not isinstance(value, dict):
+            return None if value is None else placeholder()
         out = {}
-        for k, x in value.items():
-            f = field_of(r, k)
-            if f is not None and f.get("visibility", "public") != "public":
-                out[k] = {"restricted": f["visibility"]}
-            elif f is not None:
-                out[k] = redact(x, f["type"], types, viewer)
+        for key, x in value.items():
+            f = field_of(t, key)
+            if f is None or f.get("visibility", "public") != "public":
+                out[key] = placeholder(f["visibility"] if f is not None else RESTRICTED)
             else:
-                out[k] = x
+                out[key] = None if x is None else _redact(x, f["type"], types, seen)
         return out
-    if r.get("kind") in ("collection", "list") and isinstance(value, list):
-        return [redact(x, r["item"], types, viewer) for x in value]
-    return value
+    if k in ("collection", "list"):
+        return [_redact(x, t["item"], types, seen) for x in value] if isinstance(value, list) else placeholder()
+    if k == "map":
+        return {key: _redact(x, t["value"], types, seen) for key, x in value.items()} if isinstance(value, dict) else placeholder()
+    if k in ("scalar", "enum"):
+        return value if value is None or isinstance(value, (bool, int, float, str)) else placeholder()
+    if k in ("document", "artifact"):
+        return value
+    return placeholder()
 
 
 def unredact(value: Any, base: Any, t: Any, types: dict[str, Any]) -> Any:
-    """An edited value with each restricted placeholder replaced by the base version's value (an author keeps a
-    reviewer-only field they cannot see)."""
-    try:
-        r = resolve(t, types)
-    except KeyError:
-        return value
-    if r.get("kind") == "record" and isinstance(value, dict):
+    """An author's edited value with every restricted path taken from the base version (they cannot see it, so they
+    can neither change nor drop it): a restricted field is copied from `base` whether the edit holds its placeholder,
+    another value or nothing, and is absent when the base has none. Collection rows are matched by key, list items by
+    position and map values by key. A `{"restricted": …}` object anywhere else is ordinary data."""
+    return _unredact(value, base, t, types, ())
+
+
+_ABSENT = object()
+
+
+def _unredact(value: Any, base: Any, t: Any, types: dict[str, Any], seen: tuple[str, ...]) -> Any:
+    while isinstance(t, dict) and "ref" in t:
+        if t["ref"] in seen or t["ref"] not in types:
+            return copy.deepcopy(base)
+        seen += (t["ref"],)
+        t = types[t["ref"]]
+    if not isinstance(t, dict) or t.get("visibility", "public") != "public":
+        return copy.deepcopy(base)
+    k = t.get("kind")
+    if k == "record" and isinstance(value, dict):
+        b = base if isinstance(base, dict) else {}
         out = {}
-        for k, x in value.items():
-            f = field_of(r, k)
-            if f is not None and isinstance(x, dict) and set(x) == {"restricted"}:
-                if isinstance(base, dict) and k in base:
-                    out[k] = copy.deepcopy(base[k])
+        for key, x in value.items():
+            f = field_of(t, key)
+            if f is None:
+                out[key] = x  # an undeclared field: the type check reports it
+            elif f.get("visibility", "public") != "public":
                 continue
-            out[k] = unredact(x, base.get(k) if isinstance(base, dict) else None, f["type"], types) if f else x
+            else:
+                out[key] = x if x is None else _unredact(x, b.get(key), f["type"], types, seen)
+        for f in t.get("fields") or []:
+            if f.get("visibility", "public") != "public" and f["id"] in b:
+                out[f["id"]] = copy.deepcopy(b[f["id"]])
         return out
+    if k == "collection" and isinstance(value, list):
+        key = t["key"]
+        rows = {json.dumps(r.get(key), sort_keys=True): r for r in base if isinstance(r, dict)} if isinstance(base, list) else {}
+        return [_unredact(x, rows.get(json.dumps(x.get(key), sort_keys=True)) if isinstance(x, dict) else None,
+                          t["item"], types, seen) for x in value]
+    if k == "list" and isinstance(value, list):
+        b = base if isinstance(base, list) else []
+        return [_unredact(x, b[i] if i < len(b) else None, t["item"], types, seen) for i, x in enumerate(value)]
+    if k == "map" and isinstance(value, dict):
+        b = base if isinstance(base, dict) else {}
+        return {key: _unredact(x, b.get(key), t["value"], types, seen) for key, x in value.items()}
     return value
+
+
+def get_path(v: Any, pattern: str) -> list[Any]:
+    """Every value of `v` at the restricted-path `pattern` (absent ones are skipped)."""
+    todo = [v]
+    for part in re.findall(r"[^.\[\]{}]+|\[\]|\{\}", pattern):
+        nxt: list[Any] = []
+        for x in todo:
+            if part == "[]":
+                nxt += x if isinstance(x, list) else []
+            elif part == "{}":
+                nxt += list(x.values()) if isinstance(x, dict) else []
+            elif isinstance(x, dict) and part in x:
+                nxt.append(x[part])
+        todo = nxt
+    return todo
 
 
 # --------------------------------------------------------------------------- the fixture metadata translator

@@ -83,9 +83,15 @@ class PackageStore:
     def load(self, ref: str, digest: str) -> tuple[str, dict[str, Any]]:
         """The Skill text of `ref` and the loader receipt; PackageError if the bytes on disk are not the pinned ones."""
         pkg = self.get(ref)
+        if not pkg.root.is_dir():
+            raise PackageError("skill_unavailable", f"{ref}: the pinned package {pkg.digest} is not on this host; no other "
+                                                    f"revision is substituted")
         now = identity(pkg.root)
         if now["digest"] != digest or pkg.digest != digest:
             raise PackageError("skill_changed", f"{ref}: the package identity is {now['digest']}, the run pinned {digest}")
-        text = (pkg.root / ENTRY).read_bytes().decode("utf-8")
+        raw = (pkg.root / ENTRY).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != next(e["sha256"] for e in now["entries"] if e["path"] == ENTRY):
+            raise PackageError("skill_changed", f"{ref}: {ENTRY} changed while it was loaded")
+        text = raw.decode("utf-8")
         return text, {"skill": ref, "package": pkg.name, "algorithm": ALGORITHM, "digest": now["digest"],
                       "files": [e["path"] for e in now["entries"]]}

@@ -41,6 +41,8 @@ import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Rad
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import AgentSystemView, { AgentSystemsPanel } from "./components/AgentSystems";
 import WorkflowView, { WorkflowsList } from "./components/Workflows";
+import SkillPackageEditor, { SkillPackagesList } from "./components/SkillPackageEditor";
+import LibraryView, { LIBRARY_ID, LibraryEntry } from "./components/Library";
 import InsightsView, { InsightsPanel } from "./components/Insights";
 import TerminalsPanel from "./components/TerminalsPanel";
 import { useGhAutoRefresh } from "./ghRefresh";
@@ -741,7 +743,14 @@ export default function App() {
   useEffect(() => { localStorage.setItem("waw.radar.nav", JSON.stringify(radarNav)); }, [radarNav]);
   const machinesState = useMachines(!!authed);
   const [agentSys, setAgentSysRaw] = useState<string | null>(() => localStorage.getItem("waw.agentSystem"));
-  const setAgentSys = useCallback((id: string | null) => { setAgentSysRaw(id); if (id) localStorage.setItem("waw.agentSystem", id); else localStorage.removeItem("waw.agentSystem"); }, []);
+  // the workflow last shown stays mounted (hidden) while a Skill package is shown: Return to workflow finds its
+  // selection, unsaved edits, tab and layout as they were. Anything else that is opened drops it.
+  const [agentWf, setAgentWf] = useState<string | null>(() => (agentSys?.startsWith("wf:") ? agentSys : null));
+  const setAgentSys = useCallback((id: string | null) => {
+    setAgentSysRaw(id);
+    setAgentWf((w) => (id?.startsWith("wf:") ? id : id?.startsWith("skp:") ? w : null));
+    if (id) localStorage.setItem("waw.agentSystem", id); else localStorage.removeItem("waw.agentSystem");
+  }, []);
   const [agentSysVersion, setAgentSysVersion] = useState(0);
   const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
   const [agentSysRenamed, setAgentSysRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
@@ -758,6 +767,20 @@ export default function App() {
     };
     window.addEventListener("waw:open-agent-run", on);
     return () => window.removeEventListener("waw:open-agent-run", on);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setAgentSys]);
+  // a Skill package draft (`skp:<id>`) or the Skill an Agent node binds (`skp:bound:…`), opened from another view
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      if (!id?.startsWith("skp:")) return;
+      setAgentSys(id);
+      setAgentRun(null);
+      updatePrefs({ sidebarView: "agentsys", listOpen: true });
+      setView("agentsys");
+    };
+    window.addEventListener("waw:open-skill-package", on);
+    return () => window.removeEventListener("waw:open-skill-package", on);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setAgentSys]);
   const [machineName, setMachineName] = useState<string>(() => localStorage.getItem("waw.machine") || "local");
@@ -1323,6 +1346,9 @@ export default function App() {
               <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setAgentRun(null); setView("agentsys"); }}
                 onRenamed={(id, name) => setAgentSysRenamed({ id, name, at: Date.now() })} />
               <WorkflowsList active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(`wf:${id}`); setAgentRun(null); setView("agentsys"); }} />
+              <SkillPackagesList active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(`skp:${id}`); setAgentRun(null); setView("agentsys"); }}
+                onDeleted={(id) => { if (agentSys === `skp:${id}`) setAgentSys(null); }} />
+              <LibraryEntry active={view === "agentsys" ? agentSys : null} onOpen={() => { setAgentSys(LIBRARY_ID); setAgentRun(null); setView("agentsys"); }} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1515,11 +1541,19 @@ export default function App() {
         )}
         {view === "agentsys" && authed && (
           <section className="center agentsys-center">
-            {agentSys?.startsWith("wf:") ? <WorkflowView key={agentSys} id={agentSys.slice(3)} onChanged={bumpAgentSys} onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
+            {agentSys?.startsWith("skp:") ? <SkillPackageEditor key={agentSys} target={agentSys.slice(4)} onOpen={(id) => setAgentSys(`skp:${id}`)} onReturn={(to) => { setAgentRun(null); setAgentSys(to); }}
+              onChanged={bumpAgentSys} onClosed={() => setAgentSys(null)} />
+              : agentSys === LIBRARY_ID ? <LibraryView onOpenWorkflow={(id) => { setAgentRun(null); setAgentSys(`wf:${id}`); }} onChanged={bumpAgentSys} />
+              : agentSys?.startsWith("wf:") ? null
               : agentSys ? <AgentSystemView id={agentSys} machines={machinesState.machines} onChanged={bumpAgentSys}
               onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} onOpenSystem={(id) => { setAgentRun(null); setAgentSys(id); }} openRun={agentRun}
               renamed={agentSysRenamed} />
               : <div className="agentsys-empty muted">Pick an agent system or a workflow in the list, or make a new one from a template.</div>}
+            {agentWf && (
+              <div className={agentSys === agentWf ? "wfx-keep" : "wfx-keep wfx-kept-hidden"} data-testid="wf-keep" data-shown={agentSys === agentWf}>
+                <WorkflowView key={agentWf} id={agentWf.slice(3)} onChanged={bumpAgentSys} onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
+              </div>
+            )}
           </section>
         )}
         {view === "machines" && authed && (

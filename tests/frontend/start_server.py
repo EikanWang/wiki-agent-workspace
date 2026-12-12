@@ -155,6 +155,16 @@ def add_ui_state_reset(app) -> None:
     app.router.routes.insert(0, Route("/e2e/reset-ui-state", reset, methods=["POST"]))
 
 
+def add_test_release(app) -> None:
+    """CFG-02: the test-only deterministic handlers (`test.add_one`, `test.add_two`, `test.compare`, `test.result`) are
+    registered before the tests start, as the release `test@1` of this server only (the app does not ship it)."""
+    from test_workflows_engine4 import counting_registry
+
+    from backend.app.workflows.routes import engine
+
+    engine(app.state.ctx).releases["test@1"] = counting_registry()
+
+
 def add_fake_review_queue(app) -> None:
     """The GitHub review hub against canned data: the server's gh account is e2e-user (the fake GitHub sign-in)."""
     from backend.app.errors import ApiError
@@ -870,6 +880,7 @@ def main() -> None:
     add_fake_github(app)
     add_fake_review_queue(app)
     add_ui_state_reset(app)
+    add_test_release(app)
     app.state.ctx.extra["insights_remote"] = {"pytorch/pytorch": str(src)}  # Repo Insights commits: the e2e checkout stands in for GitHub
     print(f"E2E workspace: {ws}", flush=True)
     (tmp / "WORKSPACE").write_text(str(ws))

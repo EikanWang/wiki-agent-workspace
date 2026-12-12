@@ -671,7 +671,7 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `revision` | INTEGER | 1, 2, …: assigned on save (the latest + 1); an unchanged save or re-import adds none. |
 | `title` | TEXT, nullable | The definition's `title`. |
 | `definition_json` | TEXT | The validated definition, always schema 2 (schemaVersion, id, revision, registry, entry, nodes; a schema-1 import is resolved once through the compatibility manifest). No layout. |
-| `source` | TEXT | `editor`, `import` or `template`. |
+| `source` | TEXT | `editor`, `import`, `template`, `binding` (Commit binding), `expose` (a row wired to a consumer) or `adoption` (a Skill adoption of the component library, see `wf_adoptions`). |
 | `created_at` | DATETIME | When the revision was saved. |
 
 ## `wf_layouts` — where the editor draws a workflow
@@ -681,6 +681,33 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `wf_id` | TEXT, PK | The workflow. |
 | `layout_json` | TEXT | `layout.json` of the portable project: `{"workflow", "revision", "nodes": {path: {x, y}}}`, keyed by node path (`loop.child`); never read by the executor. A layout change alone adds no revision. |
 | `updated_at` | DATETIME | Last saved. |
+
+## `wf_drafts` — the unpublished working copy of a native workflow
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `wf_id` | TEXT, PK | The workflow (it may have no saved revision yet). |
+| `definition_json` | TEXT | The schema 3 / 4 graph as last edited. It may be incomplete or invalid: it is validated when read, never run, and removed when it is published as a revision. |
+| `layout_json` | TEXT, nullable | The canvas layout of the draft (the same shape as `wf_layouts.layout_json`). |
+| `base_revision` | INTEGER, nullable | The saved revision the draft was started from (NULL for a new workflow). Publishing is refused when the workflow has moved on. |
+| `token` | TEXT | Changes on every save; a save that names another token is a stale write and is refused. |
+| `updated_at` | DATETIME | Last saved. |
+
+## `wf_adoptions` — receipts of committed Skill adoptions
+
+One row per committed adoption of the component library ([WORKFLOWS.md](WORKFLOWS.md#the-component-library)): the
+caller revision that was created when an Agent node was bound to another Skill revision. The row is written in the
+transaction that stores the new `wf_definitions` revision.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID of the receipt. |
+| `request_id` | TEXT, unique | The request id the client chose. A retry with the same id and the same content returns this receipt and creates nothing; other content under that id is refused. |
+| `wf_id` | TEXT | The caller workflow. |
+| `from_revision`, `to_revision` | INTEGER | The head the adoption was reviewed on and the revision it created. |
+| `payload_sha256` | TEXT | SHA-256 of the request content (workflow, sites, Skill reference, preview token). |
+| `receipt_json` | TEXT | The receipt as returned: the sites, the Skill and registry release before and after with their digests, and the commit time. |
+| `created_at` | DATETIME | When it was committed. |
 
 ## `wf_runs` — workflow runs and their checkpoint
 
@@ -851,11 +878,11 @@ Every value a native (schema 3 / 4) run binds or produces, as an immutable versi
 | `run_id` | TEXT, FK → `wf_runs.id` | The run. |
 | `seq` | INTEGER | Order within the run (unique per run). |
 | `data_id` | TEXT | The graph's data node id (`source`, `visible`, …). |
-| `scope`, `iteration` | TEXT, INTEGER | The loop scope and iteration it belongs to (`-` and `0` at the top level). |
+| `scope`, `iteration` | TEXT, INTEGER | The Loop that declares the data node and the round the version belongs to (the empty string and `0` at the top level). |
 | `type_name` | TEXT | The registry type of the value. |
 | `sha256` | TEXT | SHA-256 of the canonical JSON of the value. |
 | `value_json` | TEXT | The value, restricted fields included (the API redacts them per observer). |
-| `source` | TEXT | `input` (a run input), `literal` or `output` (a node's output port). |
+| `source` | TEXT | `input` (a run input), `literal`, `output` (a node's output port), `iteration` (a Loop's round number), `slot` (a Loop slot's value of a round) or `loop` (a result a Loop publishes on exit). |
 | `node`, `port`, `op_id` | TEXT, nullable | The producer: node and port (for an input, `port` is the input name) and the operation id. |
 | `value_ref` | TEXT, nullable | The `wf_values` version a run input was taken from. |
 | `origin` | TEXT | `fixture`, `live`, or the stored value's origin (`example`, `input`, `simulation`, `correction`). |

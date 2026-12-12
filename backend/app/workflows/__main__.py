@@ -1,7 +1,7 @@
 """Command line: run the fixtures through the executor, validate a definition or project file, print the shipped JSON
 Schemas and release manifests.
 
-    .venv/bin/python -m backend.app.workflows run-fixtures [NAME ...] [--release reference@4|reference@1|all] [--json]
+    .venv/bin/python -m backend.app.workflows run-fixtures [NAME ...] [--release reference@4|reference@1|<native release>|all] [--json]
     .venv/bin/python -m backend.app.workflows validate FILE.json
     .venv/bin/python -m backend.app.workflows schema workflow-schema-2|workflow-schema-1|layout|project
     .venv/bin/python -m backend.app.workflows manifest [--release reference@4]
@@ -25,6 +25,7 @@ from . import fixtures4 as fx4
 from . import oracle, schema
 from .definition import parse, prepare
 from .engine import Engine
+from .native import catalogue as ncat
 from .registry import CURRENT_RELEASE, LEGACY_RELEASE, default_releases
 
 # what each legacy (reference@1) fixture must end with; reference@4 fixtures declare theirs ("expected")
@@ -42,6 +43,8 @@ def catalogue(release: str) -> list[tuple[str, object]]:
         out += [(n, fx4) for n in fx4.FIXTURES]
     if release in (LEGACY_RELEASE, "all"):
         out += [(n, fx) for n in fx.FIXTURES]
+    # the native fixtures (schema 3 / 4): each runs the release its workflow names
+    out += [(n, ncat) for n in ncat.FIXTURES if release == "all" or ncat.definition_for(n)["registry"] == release]
     return out
 
 
@@ -49,6 +52,9 @@ def expected(n: str, cat: object) -> tuple[str, str] | None:
     if cat is fx4:
         e = fx4.FIXTURES[n].get("expected")
         return (e[0], e[1]) if e else None
+    if cat is ncat:
+        e = ncat.FIXTURES[n].get("expected")
+        return (e["status"], e.get("exitReason")) if e else None
     return EXPECTED.get(n)
 
 
@@ -126,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run-fixtures", help="run the deterministic fixtures through the executor")
     r.add_argument("names", nargs="*")
-    r.add_argument("--release", default="all", choices=[CURRENT_RELEASE, LEGACY_RELEASE, "all"])
+    r.add_argument("--release", default="all", choices=[CURRENT_RELEASE, LEGACY_RELEASE, *sorted(ncat.release_names()), "all"])
     r.add_argument("--json", action="store_true")
     v = sub.add_parser("validate", help="validate a definition, an export bundle or a portable project file")
     v.add_argument("file")

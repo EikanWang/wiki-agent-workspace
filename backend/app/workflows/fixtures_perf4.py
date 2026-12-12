@@ -420,6 +420,9 @@ class FakeBench4:
 
     async def submit_patch(self, req: dict[str, Any]) -> dict[str, Any]:
         w = self.world
+        for ref, p in w.data["patches"].items():  # the same submission again is the same patch (as on the live sink)
+            if {k: v for k, v in p.items() if k != "patchRef"} == req:
+                return {"patchRef": ref, "base": req["base"]}
         ref = f"patch-{w.counter('patch')}"
         w.data["patches"][ref] = {**req, "patchRef": ref}
         w.changed()

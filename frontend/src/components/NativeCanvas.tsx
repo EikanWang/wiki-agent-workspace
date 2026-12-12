@@ -1,0 +1,1742 @@
+/* The native canvas editor (requirements V7, module 06; contracts/Native.md part A). One working definition is edited
+   through a palette, port-to-port wiring and the properties inspector; control routes live in `next`, data
+   connections in the port maps and the Loop boundary bindings, and every connector drawn is derived from them.
+   Coordinates, folding, pinned rows and the view (mode, pan, zoom) are layout only: they never change the definition.
+
+   Nothing here knows a particular workflow: stencils come from the registry release, ports from its handlers. */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type React from "react";
+import { ApiError, del, get, post, put } from "../api";
+import { confirmAction } from "./Confirm";
+import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
+import type { DataRec, Fixture, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
+import "./NativeCanvas.css";
+
+// --------------------------------------------------------------------------- the model
+/** A working definition: a draft that was never published has no revision yet. */
+export type WDef = Omit<NativeDef, "revision"> & { revision?: number };
+interface Ent { path: string; id: string; node: NNode; loop: string }
+interface Port { name: string; type?: string; required?: boolean }
+interface Ports { ins: Port[]; outs: Port[]; outcomes: string[] }
+interface DataEnt { key: string; id: string; rec: DataRec; scope: string }
+/** One place of the definition that names a data id (`write`: the place produces it). */
+interface DRef { node: string; port: string; what: string; write: boolean }
+interface Edge { from: string; outcome: string; kind: "node" | "repeat" | "exit" | "body" | "arm" | "open"; to?: string; reason?: string }
+type Res = { def: WDef; sel?: string; note?: string } | { error: string };
+type Msg = { text: string; error?: boolean } | null;
+
+const BUDGET = "budget_exhausted", REASON = "reason";
+const ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const CONTROL: Record<string, string> = { decision: "Decision", branch: "Branch", merge: "Merge", fork: "Fork", join: "Join", loop: "Loop", end: "End" };
+const OPS: Record<string, string> = { eq: "= equals", ne: "≠ differs", lt: "< less than", lte: "≤ at most", gt: "> greater than", gte: "≥ at least" };
+const ICON: Record<string, string> = { agent: "◉", task: "⚙", end: "■", loop: "⟲", decision: "◇", branch: "⑂", merge: "⑃", fork: "⫚", join: "⫙", wait: "⏸" };
+const clone = <V,>(v: V): V => (v === undefined ? v : JSON.parse(JSON.stringify(v)) as V);
+const has = (o: object | null | undefined, k: string) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const stable = (v: unknown): string => (Array.isArray(v) ? `[${v.map(stable).join(",")}]`
+  : isObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}` : JSON.stringify(v) ?? "null");
+const same = (a: unknown, b: unknown) => stable(a) === stable(b);
+const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+const leaf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const join = (scope: string, id: string) => (scope ? `${scope}/${id}` : id);
+const inside = (scope: string, loop: string) => scope === "" || loop === scope || loop.startsWith(`${scope}/`);
+const short = (s: string | null | undefined, n = 8) => (s ? s.slice(0, n) : "—");
+const show = (v: unknown) => (v === undefined ? "—" : typeof v === "string" ? v : JSON.stringify(v));
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` : s);
+const onKey = (f: () => void) => (e: React.KeyboardEvent) => {
+  if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); f(); }
+};
+const errText = (e: unknown): string => {
+  if (!(e instanceof ApiError)) return e instanceof Error ? e.message : String(e);
+  const ps = Array.isArray(e.details?.problems) ? e.details.problems as Problem[] : [];
+  const more = ps.map((p) => `${p.path}: ${p.message}`).filter((p) => !e.message.includes(p));
+  return `${e.code}: ${e.message}${more.length ? ` — ${more.join("; ")}` : ""}`;
+};
+
+function entries(def: Pick<WDef, "nodes">): Ent[] {
+  const out: Ent[] = [];
+  const walk = (nodes: Record<string, NNode> | undefined, loop: string) => {
+    for (const [id, node] of Object.entries(nodes ?? {})) {
+      if (!isObj(node)) continue;
+      out.push({ path: join(loop, id), id, node, loop });
+      if (node.kind === "loop") walk(node.nodes, join(loop, id));
+    }
+  };
+  walk(def.nodes, "");
+  return out;
+}
+function nodeAt(def: Pick<WDef, "nodes">, path: string): NNode | undefined {
+  let ns: Record<string, NNode> | undefined = def.nodes, n: NNode | undefined;
+  for (const s of path.split("/")) { n = ns && has(ns, s) ? ns[s] : undefined; ns = n?.nodes; }
+  return n;
+}
+/** The scope a Loop path names ("" is the definition): its nodes and its data, created when missing. */
+function scopeAt(def: WDef, loop: string): { nodes: Record<string, NNode>; data: Record<string, DataRec>; entry?: string } {
+  const s = (loop ? nodeAt(def, loop) : def) as { nodes?: Record<string, NNode>; data?: Record<string, DataRec>; entry?: string } | undefined;
+  if (!s) return { nodes: {}, data: {} };
+  if (!isObj(s.nodes)) s.nodes = {};
+  if (!isObj(s.data)) s.data = {};
+  return s as { nodes: Record<string, NNode>; data: Record<string, DataRec>; entry?: string };
+}
+/** Every data record, outer ones first; a body record's key is `<loop path>/<id>` (ids are unique across scopes). */
+function dataList(def: WDef): DataEnt[] {
+  const out: DataEnt[] = Object.entries(def.data ?? {}).filter(([, r]) => isObj(r)).map(([id, rec]) => ({ key: id, id, rec, scope: "" }));
+  for (const e of entries(def)) if (e.node.kind === "loop") for (const [id, rec] of Object.entries(e.node.data ?? {})) if (isObj(rec)) out.push({ key: `${e.path}/${id}`, id, rec, scope: e.path });
+  return out;
+}
+const dataIndex = (def: WDef) => new Map(dataList(def).reverse().map((d) => [d.id, d]));
+const routeOf = (r: Route | undefined): { kind: "node" | "repeat" | "exit" | "none"; target: string } => (
+  typeof r === "string" ? { kind: r ? "node" : "none", target: r }
+    : isObj(r) && typeof r.repeat === "string" ? { kind: "repeat", target: r.repeat }
+      : isObj(r) && typeof r.exit === "string" ? { kind: "exit", target: r.exit }
+        : isObj(r) && typeof r.node === "string" && r.node ? { kind: "node", target: r.node } : { kind: "none", target: "" });
+/** The exits of a Loop: every reason a publication, an outer route or a body route names. */
+function reasonsOf(n: NNode): string[] {
+  const exits = Object.values(n.nodes ?? {}).flatMap((b) => Object.values(isObj(b) ? b.next ?? {} : {}).map(routeOf).filter((r) => r.kind === "exit").map((r) => r.target));
+  return [...new Set([...Object.keys(n.publish ?? {}), ...Object.keys(n.next ?? {}), ...exits])];
+}
+function portsOf(n: NNode, reg: NRegistry): Ports {
+  const h = n.handler ? reg.handlers.find((x) => x.name === n.handler) : undefined;
+  const more = (ps: Port[], m: Record<string, unknown> | undefined) => [...ps, ...Object.keys(isObj(m) ? m : {}).filter((k) => !ps.some((p) => p.name === k)).map((name) => ({ name }))];
+  const next = Object.keys(isObj(n.next) ? n.next : {});
+  switch (n.kind) {
+    case "decision": return { ins: [{ name: "left", required: true }, { name: "right", required: true }], outs: [{ name: "value", type: "Boolean", required: true }], outcomes: ["done"] };
+    case "branch": return { ins: [{ name: "selector", required: true }], outs: [{ name: "selected", required: true }], outcomes: next };
+    case "merge": return { ins: [], outs: more([], n.out), outcomes: ["done"] };
+    case "fork": return { ins: [], outs: [{ name: "openedArms", type: "ArmList", required: true }], outcomes: (n.arms ?? []).map((a) => `arm:${a.id}`) };
+    case "join": return { ins: more([], n.in), outs: [{ name: "completedArms", type: "ArmList", required: true }], outcomes: ["done"] };
+    case "loop": return { ins: Object.keys(n.slots ?? {}).map((s) => ({ name: `slots.${s}`, required: true })), outs: more([], n.out), outcomes: reasonsOf(n) };
+    default: return {
+      ins: more((h?.inputs ?? []).map((p) => ({ name: p.name, type: p.type, required: p.required !== false })), n.in),
+      outs: more((h?.outputs ?? []).map((p) => ({ name: p.name, type: p.type, required: p.required !== false })), n.out),
+      outcomes: n.kind === "end" ? [] : [...new Set([...(h?.outcomes ?? []), ...next])],
+    };
+  }
+}
+/** The data id a port is bound to (a Loop's `slots.<name>` port is the slot's initial value). */
+const boundTo = (n: NNode, port: string): string | undefined => {
+  const v = port.startsWith("slots.") ? n.slots?.[port.slice(6)]?.initial : n.in?.[port];
+  return typeof v === "string" && v ? v : undefined;
+};
+/** Visits every place that names a data id; `set(undefined)` removes that binding. */
+function eachData(def: Pick<WDef, "nodes">, fn: (id: string, r: DRef, set: (v?: string) => void) => void) {
+  for (const e of entries(def)) {
+    const n = e.node;
+    const map = (m: Record<string, string> | undefined, what: string, write: boolean, pre = "") => {
+      if (!isObj(m)) return;
+      for (const [p, id] of Object.entries(m)) if (typeof id === "string") fn(id, { node: e.path, port: pre + p, what, write }, (v) => { if (v === undefined) delete m[p]; else m[p] = v; });
+    };
+    map(n.in, "input", false);
+    map(n.out, n.kind === "loop" ? "result" : "output", true);
+    for (const [c, m] of Object.entries(isObj(n.cases) ? n.cases : {})) map(m, "merge case", false, `cases.${c}.`);
+    if (n.kind !== "loop") continue;
+    if (typeof n.iteration === "string") fn(n.iteration, { node: e.path, port: "iteration", what: "iteration", write: true }, (v) => { if (v === undefined) delete n.iteration; else n.iteration = v; });
+    for (const [s, slot] of Object.entries(isObj(n.slots) ? n.slots : {})) {
+      if (!slot || typeof slot !== "object") continue;
+      if (typeof slot.initial === "string") fn(slot.initial, { node: e.path, port: `slots.${s}`, what: "slot initial", write: false }, (v) => { if (v === undefined) delete slot.initial; else slot.initial = v; });
+      if (typeof slot.current === "string") fn(slot.current, { node: e.path, port: `slots.${s}.current`, what: "slot current", write: true }, (v) => { if (v === undefined) delete slot.current; else slot.current = v; });
+      map(slot.feedback, "feedback", false, `slots.${s}.feedback.`);
+    }
+    for (const [r, m] of Object.entries(isObj(n.publish) ? n.publish : {})) map(m, "publication", false, `publish.${r}.`);
+  }
+}
+function refsOf(def: WDef, id: string): DRef[] {
+  const out: DRef[] = [];
+  eachData(def, (x, r) => { if (x === id) out.push(r); });
+  return out;
+}
+function edgesOf(def: WDef): Edge[] {
+  const all = entries(def);
+  const paths = new Set(all.map((e) => e.path));
+  const out: Edge[] = [];
+  for (const e of all) {
+    const to = (id: string) => (paths.has(join(e.loop, id)) ? join(e.loop, id) : undefined);
+    if (e.node.kind === "fork") for (const a of e.node.arms ?? []) out.push({ from: e.path, outcome: `arm:${a.id}`, kind: a.node && to(a.node) ? "arm" : "open", to: to(a.node) });
+    for (const [oc, r] of Object.entries(isObj(e.node.next) ? e.node.next : {})) {
+      const x = routeOf(r);
+      if (x.kind === "exit") out.push({ from: e.path, outcome: oc, kind: "exit", reason: x.target, to: e.loop || undefined });
+      else if (x.kind !== "none" && to(x.target)) out.push({ from: e.path, outcome: oc, kind: x.kind, to: to(x.target) });
+      else out.push({ from: e.path, outcome: oc, kind: "open" });
+    }
+    if (e.node.kind === "loop" && e.node.entry && paths.has(`${e.path}/${e.node.entry}`)) out.push({ from: e.path, outcome: "body", kind: "body", to: `${e.path}/${e.node.entry}` });
+  }
+  return out;
+}
+function uid(taken: Set<string>, base: string): string {
+  let b = base.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "").slice(0, 56) || "item";
+  if (!ID.test(b)) b = "item";
+  let id = b;
+  for (let i = 2; taken.has(id); i++) id = `${b}_${i}`;
+  taken.add(id);
+  return id;
+}
+const nodeIds = (def: WDef) => new Set(entries(def).map((e) => e.id));
+const dataIds = (def: WDef) => new Set(dataList(def).map((d) => d.id));
+/** A type name of the release: `prefer` when the release declares it, else the first one `ok` accepts. */
+function typeFor(reg: NRegistry, prefer: string, ok: (t: T) => boolean): string {
+  if (has(reg.types, prefer)) return prefer;
+  return Object.keys(reg.types).find((k) => ok(reg.types[k])) ?? prefer;
+}
+const isString = (t: T) => t.kind === "scalar" && t.base === "string";
+const isCount = (t: T) => t.kind === "scalar" && (t.base === "positiveInteger" || t.base === "integer") && !t.unit;
+
+// --------------------------------------------------------------------------- edits (each returns a new definition)
+/** Place a stencil in a scope: "data", a control kind, or a handler of the release. A processing node gets one data
+    record per output port, bound in `out`; a Loop's records go into the Loop's own `data`. */
+function place(def0: WDef, reg: NRegistry, stencil: string, loop: string): Res {
+  const def = clone(def0);
+  if (loop && nodeAt(def, loop)?.kind !== "loop") return { error: `${loop} is not a Loop of this graph` };
+  const scope = scopeAt(def, loop);
+  const taken = dataIds(def);
+  const mk = (port: string, type: string, into = scope.data) => { const id = uid(taken, port); into[id] = { type }; return id; };
+  if (stencil === "data") {
+    const id = mk("data", Object.keys(reg.types)[0] ?? "");
+    return { def, sel: `data:${join(loop, id)}` };
+  }
+  const h = reg.handlers.find((x) => x.name === stencil);
+  let n: NNode;
+  if (h) {
+    const out = Object.fromEntries((h.outputs ?? []).map((p) => [p.name, mk(p.name, p.type)]));
+    n = { kind: h.kind, handler: h.name, ...(h.kind === "agent" && h.role ? { role: h.role.id, skill: h.role.skill } : {}), in: {}, out, ...(h.kind === "end" ? {} : { next: {} }) };
+  } else if (stencil === "decision") n = { kind: "decision", op: "eq", in: {}, out: { value: mk("value", "Boolean") }, next: {} };
+  else if (stencil === "branch") n = { kind: "branch", in: {}, out: { selected: mk("selected", typeFor(reg, "Case", isString)) }, next: { true: { node: "" }, false: { node: "" } } };
+  else if (stencil === "merge") n = { kind: "merge", branch: "", cases: {}, out: { completion: mk("completion", "Completion") }, next: {} };
+  else if (stencil === "fork") n = { kind: "fork", arms: [], out: { openedArms: mk("openedArms", "ArmList") }, join: "" };
+  else if (stencil === "join") n = { kind: "join", fork: "", in: {}, out: { completedArms: mk("completedArms", "ArmList") }, next: {} };
+  else if (stencil === "loop") {
+    const data: Record<string, DataRec> = {};
+    const iteration = mk("iteration", typeFor(reg, "Iteration", isCount), data);
+    n = { kind: "loop", entry: "", maxIterations: 1, iteration, slots: {}, data, nodes: {}, publish: { [BUDGET]: {} }, out: { [REASON]: mk(REASON, typeFor(reg, "ExitReason", isString)) }, next: { [BUDGET]: "" } };
+  } else return { error: `The release ${reg.release} has no stencil ${stencil}` };
+  const id = uid(nodeIds(def), h ? h.name.slice(h.name.lastIndexOf(".") + 1) : stencil);
+  scope.nodes[id] = n;
+  if (!scope.entry && n.kind !== "end") scope.entry = id;
+  return { def, sel: join(loop, id) };
+}
+/** Rename a key of a map in place, keeping its position. */
+function rekey<V>(m: Record<string, V>, from: string, to: string) {
+  const all = Object.entries(m);
+  for (const k of Object.keys(m)) delete m[k];
+  for (const [k, v] of all) m[k === from ? to : k] = v;
+}
+const rePath = (k: string, from: string, to: string) => (k === from ? to : k.startsWith(`${from}/`) ? to + k.slice(from.length) : k);
+/** Rename a node id in every place that names it: entry, routes, feedback keys, branch / fork / join references. */
+function renameNode(def0: WDef, layout: NLayout, path: string, to: string): { def: WDef; layout: NLayout; path: string } | { error: string } {
+  const id = leaf(path), loop = parentOf(path);
+  if (to === id) return { def: def0, layout, path };
+  if (!ID.test(to)) return { error: `${to || "An empty name"} is not an id: a letter, then letters, digits and _ (at most 64)` };
+  if (nodeIds(def0).has(to)) return { error: `Another node is already named ${to}` };
+  const def = clone(def0);
+  const scope = scopeAt(def, loop);
+  if (!has(scope.nodes, id)) return { error: `No node ${path}` };
+  rekey(scope.nodes, id, to);
+  if (scope.entry === id) scope.entry = to;
+  for (const m of Object.values(scope.nodes)) {
+    for (const [oc, r] of Object.entries(isObj(m.next) ? m.next : {})) {
+      if (r === id) m.next![oc] = to;
+      else if (isObj(r) && r.node === id) r.node = to;
+      else if (isObj(r) && r.repeat === id) r.repeat = to;
+    }
+    if (m.branch === id) m.branch = to;
+    if (m.fork === id) m.fork = to;
+    if (m.join === id) m.join = to;
+    for (const a of Array.isArray(m.arms) ? m.arms : []) if (a.node === id) a.node = to;
+  }
+  if (loop) for (const s of Object.values(nodeAt(def, loop)?.slots ?? {})) if (isObj(s?.feedback) && has(s.feedback, id)) rekey(s.feedback, id, to);
+  const np = join(loop, to);
+  return { def, path: np, layout: { ...layout, nodes: Object.fromEntries(Object.entries(layout.nodes ?? {}).map(([k, v]) => [rePath(k, path, np), v])) } };
+}
+/** Rename a data id in its record and in every port, slot, feedback, publication and case that names it. */
+function renameData(def0: WDef, layout: NLayout, key: string, to: string): { def: WDef; layout: NLayout; key: string } | { error: string } {
+  const id = leaf(key), scope = parentOf(key);
+  if (to === id) return { def: def0, layout, key };
+  if (!ID.test(to)) return { error: `${to || "An empty name"} is not an id: a letter, then letters, digits and _ (at most 64)` };
+  if (dataIds(def0).has(to)) return { error: `Another data node is already named ${to}` };
+  const def = clone(def0);
+  const data = scopeAt(def, scope).data;
+  if (!has(data, id)) return { error: `No data node ${key}` };
+  rekey(data, id, to);
+  eachData(def, (x, _r, set) => { if (x === id) set(to); });
+  const dl = { ...(layout.data ?? {}) };
+  if (has(dl, id)) { dl[to] = dl[id]; delete dl[id]; }
+  return { def, key: join(scope, to), layout: { ...layout, data: dl } };
+}
+/** Bind an input port (or a Loop slot's initial value) to a data node; refused when the declared types differ or the
+    data node belongs to a Loop the consumer is outside of. */
+function connect(def0: WDef, reg: NRegistry, id: string, path: string, port: string): Res {
+  const def = clone(def0);
+  const n = nodeAt(def, path), d = dataIndex(def).get(id);
+  if (!n || !d) return { error: `No ${n ? `data node ${id}` : `node ${path}`}` };
+  const slot = port.startsWith("slots.") ? port.slice(6) : null;
+  if (!inside(d.scope, slot ? parentOf(path) : parentOf(path))) return { error: `Refused: ${id} belongs to the Loop ${d.scope}, and ${path} is outside it — publish it as a Loop result instead` };
+  if (slot != null) {
+    const s = n.slots?.[slot];
+    if (!s) return { error: `${path} has no slot ${slot}` };
+    const cur = typeof s.current === "string" ? dataIndex(def).get(s.current) : undefined;
+    if (cur && cur.rec.type !== d.rec.type) return { error: `Refused: the slot ${slot} carries ${cur.rec.type} (${cur.id}); ${id} is ${d.rec.type}` };
+    s.initial = id;
+    return { def };
+  }
+  const p = portsOf(n, reg).ins.find((x) => x.name === port);
+  if (!p && n.kind !== "join") return { error: `Refused: ${path} has no input port ${port}` };
+  if (p?.type && p.type !== d.rec.type) return { error: `Refused: ${path}.${port} is ${p.type}; ${id} is ${d.rec.type}` };
+  if (Object.values(isObj(n.out) ? n.out : {}).includes(id)) return { error: `Refused: ${id} is an output of ${path} itself — feed it back through a Loop slot` };
+  n.in = { ...(isObj(n.in) ? n.in : {}), [port]: id };
+  return { def };
+}
+function disconnect(def0: WDef, path: string, port: string): WDef {
+  const def = clone(def0);
+  const n = nodeAt(def, path);
+  if (port.startsWith("slots.")) delete n?.slots?.[port.slice(6)]?.initial;
+  else if (isObj(n?.in)) delete n.in[port];
+  return def;
+}
+/** A new exit of a Loop: a publication row (to fill) and an outer destination (to choose). */
+function addExit(loop: NNode, want?: string): string {
+  const r = uid(new Set(reasonsOf(loop)), want || "exit");
+  loop.publish = { ...(isObj(loop.publish) ? loop.publish : {}), [r]: {} };
+  loop.next = { ...(isObj(loop.next) ? loop.next : {}), [r]: "" };
+  return r;
+}
+/** Set where an outcome goes: `{node}`, `{repeat}` (a Loop body), `{exit: reason}` (a Loop body; "" makes a new exit),
+    a Loop's outer destination, or a Fork arm's node. */
+function setRoute(def0: WDef, path: string, outcome: string, kind: "node" | "repeat" | "exit" | "none", target: string): Res {
+  const def = clone(def0);
+  const n = nodeAt(def, path);
+  if (!n) return { error: `No node ${path}` };
+  const loop = parentOf(path) ? nodeAt(def, parentOf(path)) : undefined;
+  if ((kind === "repeat" || kind === "exit") && (!loop || n.kind === "loop")) return { error: `Refused: only a node of a Loop body repeats or exits; ${path} is not inside a Loop` };
+  if (kind === "node" && target === leaf(path)) return { error: `Refused: ${path} cannot route to itself` };
+  if (outcome.startsWith("arm:")) {
+    const a = (n.arms ?? []).find((x) => `arm:${x.id}` === outcome);
+    if (a) a.node = kind === "node" ? target : "";
+    return { def };
+  }
+  if (!isObj(n.next)) n.next = {};
+  if (n.kind === "loop") n.next[outcome] = kind === "node" ? target : "";
+  else if (kind === "none") { if (n.kind === "branch") n.next[outcome] = { node: "" }; else delete n.next[outcome]; }
+  else if (kind === "exit") n.next[outcome] = { exit: target || addExit(loop!) };
+  else n.next[outcome] = { [kind]: target };
+  return { def };
+}
+/** What deleting a node (with its body and outputs) or a data record takes with it. */
+interface Impact { nodes: string[]; data: string[]; consumers: DRef[]; feedback: DRef[]; results: DRef[]; routes: string[] }
+function impactOf(def: WDef, target: string): Impact {
+  const isData = target.startsWith("data:");
+  const path = isData ? "" : target;
+  const gone = (p: string) => !isData && (p === path || p.startsWith(`${path}/`));
+  const nodes = entries(def).filter((e) => gone(e.path)).map((e) => e.path);
+  const data = new Set<string>(isData ? [leaf(target.slice(5))] : []);
+  eachData(def, (id, r) => { if (r.write && gone(r.node)) data.add(id); });
+  for (const e of entries(def)) if (gone(e.path)) for (const k of Object.keys(e.node.data ?? {})) data.add(k);
+  const im: Impact = { nodes, data: [...data], consumers: [], feedback: [], results: [], routes: [] };
+  eachData(def, (id, r) => {
+    if (!data.has(id) || gone(r.node)) return;
+    if (r.what === "feedback") im.feedback.push({ ...r, what: id });
+    else if (r.what === "publication" || r.what === "result" || r.what === "slot current" || r.what === "iteration") im.results.push({ ...r, what: `${r.what} ${id}` });
+    else if (!r.write) im.consumers.push({ ...r, what: id });
+    else if (isData) im.results.push({ ...r, what: `${r.what} ${id}` });
+  });
+  if (!isData) {
+    const id = leaf(path), loop = parentOf(path);
+    for (const e of entries(def)) {
+      if (e.loop !== loop || gone(e.path)) continue;
+      for (const [oc, r] of Object.entries(isObj(e.node.next) ? e.node.next : {})) if (routeOf(r).target === id && routeOf(r).kind !== "exit") im.routes.push(`${e.path}.${oc}`);
+      for (const a of e.node.arms ?? []) if (a.node === id) im.routes.push(`${e.path} arm ${a.id}`);
+      if (e.node.branch === id || e.node.fork === id || e.node.join === id) im.routes.push(`${e.path} (paired with ${id})`);
+    }
+    const s = loop ? nodeAt(def, loop) : undefined;
+    if ((loop ? s?.entry : def.entry) === id) im.routes.push(loop ? `${loop} entry` : "workflow entry");
+    for (const [name, slot] of Object.entries(s?.slots ?? {})) if (has(slot?.feedback, id) && !im.feedback.some((f) => f.node === loop && f.port === `slots.${name}.feedback.${id}`)) im.feedback.push({ node: loop, port: `slots.${name}.feedback.${id}`, what: slot.feedback![id], write: false });
+  }
+  return im;
+}
+function remove(def0: WDef, target: string): WDef {
+  const def = clone(def0);
+  const im = impactOf(def, target);
+  const data = new Set(im.data);
+  const drop: (() => void)[] = [];
+  eachData(def, (id, _r, set) => { if (data.has(id)) drop.push(() => set(undefined)); });
+  drop.forEach((f) => f());
+  for (const d of dataList(def)) if (data.has(d.id)) delete scopeAt(def, d.scope).data[d.id];
+  if (target.startsWith("data:")) return def;
+  const id = leaf(target), loop = parentOf(target);
+  const scope = scopeAt(def, loop);
+  delete scope.nodes[id];
+  if (scope.entry === id) scope.entry = "";
+  for (const m of Object.values(scope.nodes)) {
+    for (const [oc, r] of Object.entries(isObj(m.next) ? m.next : {})) {
+      const x = routeOf(r);
+      if (x.target !== id || x.kind === "exit") continue;
+      if (m.kind === "loop") m.next![oc] = ""; else if (m.kind === "branch") m.next![oc] = { node: "" }; else delete m.next![oc];
+    }
+    for (const a of Array.isArray(m.arms) ? m.arms : []) if (a.node === id) a.node = "";
+    if (m.branch === id) m.branch = "";
+    if (m.fork === id) m.fork = "";
+    if (m.join === id) m.join = "";
+  }
+  if (loop) for (const s of Object.values(nodeAt(def, loop)?.slots ?? {})) if (isObj(s?.feedback)) delete s.feedback[id];
+  return def;
+}
+/** Group top-level nodes into a new Loop: the first one is its entry, the data they produce moves into the body, a
+    route that leaves becomes an exit, and a body value read outside becomes a result every exit publishes. */
+function group(def0: WDef, layout: NLayout, reg: NRegistry, paths: string[]): { def: WDef; layout: NLayout; sel: string } | { error: string } {
+  const ids = paths.filter((p) => !p.includes("/")).filter((p) => has(def0.nodes, p));
+  if (ids.length === 0 || ids.length !== paths.length) return { error: "Group into Loop takes top-level nodes: select (or mark) the nodes of the body first" };
+  if (ids.some((id) => def0.nodes[id].kind === "end")) return { error: "Refused: an End closes the workflow and cannot be inside a Loop" };
+  const def = clone(def0);
+  const body = new Set(ids);
+  const lid = uid(nodeIds(def), "loop");
+  const taken = dataIds(def);
+  const data: Record<string, DataRec> = {};
+  const moved = new Set<string>();
+  eachData(def, (id, r) => { if (r.write && body.has(r.node.split("/")[0]) && !r.node.includes("/") && has(def.data, id)) moved.add(id); });
+  for (const id of Object.keys(def.data)) if (moved.has(id)) { data[id] = def.data[id]; delete def.data[id]; }
+  const iteration = uid(taken, "iteration");
+  data[iteration] = { type: typeFor(reg, "Iteration", isCount) };
+  const loop: NNode = { kind: "loop", entry: ids[0], maxIterations: 1, iteration, slots: {}, data, nodes: {}, publish: {}, out: {}, next: {} };
+  // a body value read outside the body becomes a result port
+  const results: Record<string, string> = {};
+  eachData(def, (id, r, set) => {
+    if (r.write || !moved.has(id) || body.has(r.node.split("/")[0])) return;
+    if (!results[id]) { results[id] = uid(taken, `${id}_out`); def.data[results[id]] = { type: data[id].type }; loop.out![id] = results[id]; }
+    set(results[id]);
+  });
+  const reason = uid(taken, REASON);
+  def.data[reason] = { type: typeFor(reg, "ExitReason", isString) };
+  loop.out![REASON] = reason;
+  const order = Object.keys(def.nodes);
+  for (const id of order) {
+    const n = def.nodes[id];
+    if (body.has(id)) {
+      for (const [oc, r] of Object.entries(isObj(n.next) ? n.next : {})) {
+        const x = routeOf(r);
+        if (x.kind !== "node" || body.has(x.target)) continue;
+        const known = Object.keys(loop.next!).find((k) => loop.next![k] === x.target);
+        const why = known ?? uid(new Set(Object.keys(loop.next!)), `to_${x.target}`);
+        loop.next![why] = x.target;
+        n.next![oc] = { exit: why };
+      }
+      loop.nodes![id] = n;
+    } else {
+      for (const [oc, r] of Object.entries(isObj(n.next) ? n.next : {})) {
+        const x = routeOf(r);
+        if (x.kind === "node" && body.has(x.target)) n.next![oc] = typeof r === "string" ? lid : { node: lid };
+      }
+      for (const a of Array.isArray(n.arms) ? n.arms : []) if (body.has(a.node)) a.node = lid;
+    }
+  }
+  loop.next![BUDGET] = Object.values(loop.next!).find((x) => typeof x === "string" && x) ?? "";
+  for (const r of Object.keys(loop.next!)) loop.publish![r] = Object.fromEntries(Object.keys(results).map((id) => [id, id]));
+  def.nodes = Object.fromEntries(order.flatMap((id): [string, NNode][] => (id === ids[0] ? [[lid, loop]] : body.has(id) ? [] : [[id, def.nodes[id]]])));
+  if (body.has(def.entry) || !def.entry) def.entry = lid;
+  const nodes = Object.fromEntries(Object.entries(layout.nodes ?? {}).map(([k, v]) => [body.has(k.split("/")[0]) ? `${lid}/${k}` : k, v]));
+  return { def, layout: { ...layout, nodes }, sel: lid };
+}
+
+// --------------------------------------------------------------------------- geometry (derived; layout stores overrides)
+const NW = 190, DW = 156, DH = 38, ROW = 16, HEAD = 40, GAP = 76, PADL = 92, PADR = 112, PADT = 46;
+type Mode = "combined" | "data" | "control";
+const MODES: Record<Mode, string> = { combined: "Combined", data: "Data", control: "Control" };
+const modeOf = (l: NLayout): Mode => (l.view?.mode === "data" || l.view?.mode === "control" ? l.view.mode : "combined");
+interface Box { x: number; y: number; w: number; h: number }
+interface Geo {
+  ents: Ent[]; data: DataEnt[]; edges: Edge[]; ports: Record<string, Ports>; op: Record<string, Box>; dat: Record<string, Box>;
+  producer: Map<string, DRef>; folded: Map<string, DRef>; width: number; height: number;
+}
+const fieldsOf = (reg: NRegistry, type: string) => {
+  let t: T = has(reg.types, type) ? reg.types[type] : {};
+  for (let i = 0; i < 10 && t.ref; i++) t = has(reg.types, t.ref) ? reg.types[t.ref] : {};
+  return t.fields ?? [];
+};
+function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values = false): Geo {
+  const ents = entries(def), data = dataList(def), edges = edgesOf(def);
+  const ports: Record<string, Ports> = Object.fromEntries(ents.map((e) => [e.path, portsOf(e.node, reg)]));
+  const producer = new Map<string, DRef>();
+  eachData(def, (id, r) => { if (r.write && !producer.has(id)) producer.set(id, r); });
+  // the compact (Control) view folds a produced value into its producer unless the author expanded it
+  const folded = new Map<string, DRef>();
+  if (mode === "control") for (const d of data) { const p = producer.get(d.id); if (p && (p.what === "output" || p.what === "result") && layout.data?.[d.id]?.folded !== false) folded.set(d.id, p); }
+  const dh = (d: DataEnt) => DH + (values ? 14 : 0) + (layout.data?.[d.id]?.folded === false ? fieldsOf(reg, d.rec.type).length * 14 : 0) + (layout.data?.[d.id]?.pinned ?? []).length * 14;
+  const nh = (p: string) => HEAD + ROW * Math.max(ports[p].ins.length, ports[p].outs.length + ports[p].outcomes.length, 1) + 8 + ROW * [...folded.values()].filter((r) => r.node === p).length;
+  const autoOp: Record<string, Box> = {}, autoDat: Record<string, { x: number; y: number }> = {};
+  const made = (path: string, whats: string[]) => data.filter((d) => !folded.has(d.id) && producer.get(d.id)?.node === path && whats.includes(producer.get(d.id)!.what));
+  const stack = (ds: DataEnt[], x: number, y: number) => { for (const d of ds) { autoDat[d.id] = { x, y }; y += dh(d) + 10; } return y; };
+  const lay = (scope: string, x0: number, y0: number): { w: number; h: number } => {
+    const mine = ents.filter((e) => e.loop === scope);
+    const next = new Map<string, string[]>();
+    for (const x of edges) if (x.to && x.kind !== "repeat" && x.kind !== "exit" && x.kind !== "body" && parentOf(x.from) === scope) next.set(x.from, [...(next.get(x.from) ?? []), x.to]);
+    const rank = new Map<string, number>(), open = new Set<string>();
+    const visit = (p: string, r: number) => {
+      if (open.has(p) || (rank.get(p) ?? -1) >= r) return;
+      rank.set(p, r); open.add(p);
+      for (const q of next.get(p) ?? []) visit(q, r + 1);
+      open.delete(p);
+    };
+    const entry = join(scope, (scope ? nodeAt(def, scope)?.entry : def.entry) ?? "");
+    for (const p of [entry, ...mine.map((e) => e.path)]) if (mine.some((e) => e.path === p) && !rank.has(p)) visit(p, 0);
+    let x = x0, bottom = y0;
+    for (let c = 0; c <= Math.max(-1, ...rank.values()); c++) {
+      let y = y0, w = NW;
+      for (const e of mine.filter((m) => rank.get(m.path) === c)) {
+        let b: Box;
+        if (e.node.kind === "loop") {
+          const own = made(e.path, ["slot current", "iteration"]).concat(data.filter((d) => d.scope === e.path && !producer.has(d.id)));
+          own.forEach((d, i) => { autoDat[d.id] = { x: x + PADL + i * (DW + 14), y: y + PADT }; });
+          const top = y + PADT + (own.length ? Math.max(...own.map(dh)) + 44 : 30);
+          const inner = lay(e.path, x + PADL, top);
+          b = { x, y, w: Math.max(inner.w, own.length * (DW + 14) - 14, 200) + PADL + PADR, h: Math.max(top - y + inner.h + 16, nh(e.path) + 20) };
+        } else b = { x, y, w: NW, h: nh(e.path) };
+        autoOp[e.path] = b;
+        y = stack(made(e.path, ["output", "result"]), b.x + 24, b.y + b.h + 14) + 26;
+        w = Math.max(w, b.w);
+      }
+      bottom = Math.max(bottom, y);
+      x += w + GAP;
+    }
+    return { w: Math.max(0, x - GAP - x0), h: bottom - y0 - 26 };
+  };
+  const orphans = data.filter((d) => d.scope === "" && !producer.has(d.id));
+  stack(orphans, 20, 24);
+  lay("", orphans.length ? 20 + DW + GAP : 20, 24);
+  const op: Record<string, Box> = {}, dat: Record<string, Box> = {};
+  for (const d of data) {
+    if (folded.has(d.id)) continue;
+    const l = layout.data?.[d.id], a = autoDat[d.id] ?? { x: 20, y: 24 };
+    dat[d.key] = { x: typeof l?.x === "number" ? l.x : a.x, y: typeof l?.y === "number" ? l.y : a.y, w: DW, h: dh(d) };
+  }
+  for (const e of ents) if (e.node.kind !== "loop") op[e.path] = { ...autoOp[e.path], ...(layout.nodes?.[e.path] ?? {}) };
+  // a Loop is drawn around its body: deepest first
+  for (const e of ents.filter((x) => x.node.kind === "loop").sort((a, b) => b.path.length - a.path.length)) {
+    const kids = [...ents.filter((x) => x.loop === e.path).map((x) => op[x.path]), ...data.filter((d) => d.scope === e.path && dat[d.key]).map((d) => dat[d.key])].filter(Boolean);
+    const a = autoOp[e.path] ?? { x: 20, y: 24, w: 320, h: 150 };
+    if (kids.length === 0) { op[e.path] = { ...a, ...(layout.nodes?.[e.path] ?? {}) }; continue; }
+    const x1 = Math.min(...kids.map((k) => k.x)), y1 = Math.min(...kids.map((k) => k.y));
+    const x2 = Math.max(...kids.map((k) => k.x + k.w)), y2 = Math.max(...kids.map((k) => k.y + k.h));
+    op[e.path] = { x: x1 - PADL, y: y1 - PADT, w: x2 - x1 + PADL + PADR, h: Math.max(y2 - y1 + PADT + 16, nh(e.path) + 20) };
+  }
+  const all = [...Object.values(op), ...Object.values(dat)];
+  return { ents, data, edges, ports, op, dat, producer, folded, width: Math.max(320, ...all.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...all.map((b) => b.y + b.h)) + 50 };
+}
+/** Where a port's handle is: inputs on the left edge, outputs and then outcomes on the right edge. */
+function portXY(g: Geo, path: string, dir: "in" | "out" | "outcome", name: string): { x: number; y: number } {
+  const b = g.op[path], p = g.ports[path];
+  const i = dir === "in" ? p.ins.findIndex((x) => x.name === name) : dir === "out" ? p.outs.findIndex((x) => x.name === name) : p.outs.length + p.outcomes.indexOf(name);
+  return { x: dir === "in" ? b.x : b.x + b.w, y: b.y + HEAD + ROW * Math.max(i, 0) + 6 };
+}
+
+// --------------------------------------------------------------------------- the editor (working copy, history, drafts)
+export interface DraftInfo { definition: WDef; layout: NLayout | null; baseRevision: number | null; token: string; valid?: boolean; errors?: Problem[]; warnings?: Problem[] }
+/** What was loaded: `stamp` changes with every load (the working copy starts again from it). */
+export interface Source { stamp: number; id: string; saved: NativeDef | null; layout: NLayout; draft: DraftInfo | null; head: number }
+interface Snap { def: WDef; layout: NLayout }
+interface Work extends Snap { stamp: number; past: Snap[]; future: Snap[]; token: string | null; draft: boolean; base: number; stored: string; storedLayout: string; stale: boolean }
+interface Diag { state: "pending" | "ready" | "error"; errors: Problem[]; warnings: Problem[]; error?: string }
+export interface Editor {
+  id: string; stamp: number; def: WDef; layout: NLayout; saved: NativeDef | null; readOnly: string | null; draft: boolean; base: number; head: number;
+  dirty: boolean; edited: boolean; stale: boolean; busy: boolean; canUndo: boolean; canRedo: boolean; diag: Diag; notice: Msg; marks: string[];
+  commit: (def: WDef, layout?: NLayout) => void; run: (r: Res | { def: WDef; layout: NLayout; sel?: string } | { error: string }) => boolean;
+  setLayout: (l: NLayout) => void; undo: () => void; redo: () => void; say: (m: Msg) => void; select: (k: string | null) => void; mark: (path: string) => void;
+  saveDraft: () => Promise<boolean>; publish: () => Promise<boolean>; discardDraft: () => Promise<void>; revert: () => void; reload: (revision?: number) => void;
+}
+const EMPTY: WDef = { schemaVersion: 3, id: "", registry: "", entry: "", data: {}, nodes: {} };
+const start = (s: Source): Work => {
+  // an older revision is opened as it was saved; the draft (if any) is the working copy of the latest one
+  const d = s.draft && (!s.saved || s.saved.revision === s.head) ? s.draft : null;
+  const def = clone(d ? d.definition : s.saved ?? EMPTY), layout = clone((d ? d.layout : s.layout) ?? {});
+  return { stamp: s.stamp, def, layout, past: [], future: [], token: d?.token ?? null, draft: !!d, base: d ? d.baseRevision ?? 0 : s.saved?.revision ?? 0, stored: stable(def), storedLayout: stable(layout), stale: false };
+};
+export function useCanvasEditor(src: Source | null, o: { select: (k: string | null) => void; onMsg: (m: Msg) => void; reload: (revision?: number) => void; onChanged: () => void; onDeleted: () => void }): Editor | null {
+  const [w0, setW] = useState<Work | null>(null);
+  const [diag, setDiag] = useState<Diag & { key: string }>({ key: "", state: "pending", errors: [], warnings: [] });
+  const [notice, say] = useState<Msg>(null);
+  const [marks, setMarks] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const opts = useRef(o);
+  opts.current = o;
+  let w = w0;
+  if (src && (!w || w.stamp !== src.stamp)) { w = start(src); setW(w); if (marks.length) setMarks([]); if (notice) say(null); }
+  const live = useRef<Work | null>(w);
+  live.current = src ? w : null;
+  const id = src?.id ?? "";
+  const api = `/workflows/${encodeURIComponent(id)}`;
+  const text = src && w ? stable(w.def) : "";
+  const older = !!src?.saved && src.saved.revision !== src.head;
+  const clean = !!src?.saved && !w?.draft && same(w?.def, src.saved);
+
+  // diagnostics: the server validates the working copy (as the revision it would be published as)
+  useEffect(() => {
+    if (!text || !w) return;
+    const ac = new AbortController();
+    const t = window.setTimeout(() => {
+      post<{ valid: boolean; errors: Problem[]; warnings: Problem[] }>("/workflows/validate", { definition: { ...w.def, revision: w.def.revision ?? w.base + 1 } })
+        .then((r) => { if (!ac.signal.aborted) setDiag({ key: text, state: "ready", errors: r.errors ?? [], warnings: r.warnings ?? [] }); })
+        .catch((e) => { if (!ac.signal.aborted) setDiag({ key: text, state: "error", errors: [], warnings: [], error: errText(e) }); });
+    }, 200);
+    return () => { ac.abort(); window.clearTimeout(t); };
+  }, [text]);
+  // the layout is stored as it is drawn: with the saved revision, or inside the draft when the graph is the stored draft
+  const layoutText = w ? stable(w.layout) : "";
+  useEffect(() => {
+    if (!w || older || layoutText === w.storedLayout || !(clean || (w.draft && text === w.stored))) return;
+    const t = window.setTimeout(() => {
+      chain.current = chain.current.then(async () => {
+        const c = live.current;
+        if (!c || c.stamp !== w.stamp || stable(c.layout) === c.storedLayout) return;
+        const sent = stable(c.layout);
+        try {
+          if (c.draft) {
+            if (stable(c.def) !== c.stored) return;
+            const r = await put<DraftInfo>(`${api}/draft`, { definition: c.def, layout: c.layout, baseRevision: c.base, token: c.token });
+            setW((x) => (x && x.stamp === c.stamp ? { ...x, token: r.token, storedLayout: sent } : x));
+          } else {
+            await put(`${api}/layout`, { layout: c.layout });
+            setW((x) => (x && x.stamp === c.stamp ? { ...x, storedLayout: sent } : x));
+          }
+        } catch (e) {
+          setW((x) => (x && x.stamp === c.stamp ? { ...x, storedLayout: sent, stale: x.stale || (e instanceof ApiError && e.code === "DRAFT_CONFLICT") } : x));
+          opts.current.onMsg({ text: `The layout was not saved — ${errText(e)}`, error: true });
+        }
+      });
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [layoutText, text, clean, older]);
+
+  const ed = useMemo(() => {
+    const change = (f: (x: Work) => Work) => setW((x) => (x ? f(x) : x));
+    const commit = (def: WDef, layout?: NLayout) => change((x) => ({ ...x, def, layout: layout ?? x.layout, past: [...x.past.slice(-99), { def: x.def, layout: x.layout }], future: [] }));
+    return {
+      commit,
+      run: (r: Res | { def: WDef; layout: NLayout; sel?: string } | { error: string }) => {
+        if ("error" in r) { say({ text: r.error, error: true }); return false; }
+        commit(r.def, "layout" in r ? r.layout : undefined);
+        say("note" in r && r.note ? { text: r.note } : null);
+        if (r.sel) opts.current.select(r.sel);
+        return true;
+      },
+      setLayout: (layout: NLayout) => change((x) => ({ ...x, layout })),
+      // the view (mode, pan, zoom) is not part of the history: an undo keeps where the author is looking
+      undo: () => change((x) => { const s = x.past[x.past.length - 1]; return s ? { ...x, def: s.def, layout: { ...s.layout, view: x.layout.view }, past: x.past.slice(0, -1), future: [{ def: x.def, layout: x.layout }, ...x.future] } : x; }),
+      redo: () => change((x) => { const s = x.future[0]; return s ? { ...x, def: s.def, layout: { ...s.layout, view: x.layout.view }, future: x.future.slice(1), past: [...x.past, { def: x.def, layout: x.layout }] } : x; }),
+      mark: (path: string) => setMarks((m) => (m.includes(path) ? m.filter((p) => p !== path) : [...m, path])),
+    };
+  }, []);
+  const saveDraft = useCallback(async () => {
+    const c = live.current;
+    if (!c) return false;
+    setBusy(true);
+    try {
+      await chain.current;
+      const tok = live.current?.token ?? c.token;
+      const r = await put<DraftInfo>(`${api}/draft`, { definition: c.def, layout: c.layout, baseRevision: c.base, token: tok });
+      setW((x) => (x && x.stamp === c.stamp ? { ...x, draft: true, token: r.token, base: r.baseRevision ?? 0, stored: stable(c.def), storedLayout: stable(c.layout), stale: false } : x));
+      say({ text: `Draft saved (unpublished${r.valid ? "" : `, ${(r.errors ?? []).length} diagnostics`}): it does not run until it is published as a revision.` });
+      opts.current.onChanged();
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "DRAFT_CONFLICT") setW((x) => (x ? { ...x, stale: true } : x));
+      say({ text: `The draft was not saved — ${errText(e)}`, error: true });
+      return false;
+    } finally { setBusy(false); }
+  }, [api]);
+  const publish = useCallback(async () => {
+    const c = live.current;
+    if (!c) return false;
+    setBusy(true);
+    try {
+      await chain.current;
+      const r = await put<{ definition: NativeDef; created: boolean }>(api, { definition: c.def, layout: c.layout, baseRevision: c.base });
+      opts.current.onMsg({ text: r.created ? `Published as revision ${r.definition.revision}.` : "No change: the latest revision is the same." });
+      opts.current.reload();
+      opts.current.onChanged();
+      return true;
+    } catch (e) {
+      const ps = e instanceof ApiError && Array.isArray(e.details?.problems) ? e.details.problems as Problem[] : null;
+      if (ps) setDiag({ key: stable(c.def), state: "ready", errors: ps, warnings: [] });
+      say({ text: `Not published — ${errText(e)}${e instanceof ApiError && e.code === "STALE_REVISION" ? " (this copy is kept in the editor)" : ""}`, error: true });
+      return false;
+    } finally { setBusy(false); }
+  }, [api]);
+  const discardDraft = useCallback(async () => {
+    const never = !src?.saved;
+    if (!(await confirmAction({ title: "Discard the draft?", message: never ? `Discard the unpublished draft ${id}? It was never published: nothing of it stays.` : `Discard the unpublished draft of ${id}? The saved revisions stay.`, confirmLabel: "Discard draft" }))) return;
+    try {
+      await chain.current;
+      await del(`${api}/draft`);
+      if (never) opts.current.onDeleted(); else { opts.current.reload(); opts.current.onChanged(); }
+    } catch (e) {
+      say({ text: `The draft was not discarded — ${errText(e)}`, error: true });
+    }
+  }, [api, id, !src?.saved]);
+  if (!src || !w) return null;
+  const pending = diag.key !== text;
+  return {
+    id, stamp: w.stamp, def: w.def, layout: w.layout, saved: src.saved, draft: w.draft, base: w.base, head: src.head, stale: w.stale, busy, marks, notice,
+    readOnly: older ? `Revision ${src.saved?.revision} is read-only: open revision ${src.head} to edit the graph.` : null,
+    dirty: text !== w.stored, edited: w.draft || !src.saved || !same(w.def, src.saved),
+    canUndo: w.past.length > 0, canRedo: w.future.length > 0,
+    diag: pending ? { state: "pending", errors: diag.errors, warnings: diag.warnings } : diag,
+    ...ed, say, select: o.select, saveDraft, publish, discardDraft, reload: o.reload,
+    revert: () => { setW(start(src)); say(null); },
+  };
+}
+
+// --------------------------------------------------------------------------- iteration replay
+interface RIn { data: string; state: string; version?: string; iteration?: number; value?: unknown; producer?: string }
+interface ROut { data: string; version?: string; iteration?: number; value?: unknown }
+interface RNode { kind: string; state: string; outcome: string | null; opId: string | null; case?: string; arm?: string; inputs: Record<string, RIn>; outputs: Record<string, ROut> }
+interface RRoute { seq: number; kind: string; from: string; outcome: string | null; route: { node?: string; repeat?: string; exit?: string } | null; iteration: number; ends: boolean }
+export interface Replay {
+  run: string; viewer: string; status: string; exitReason: string | null; revision: number; loop: string | null; iteration: number; iterations: number[];
+  round: { start: { kind: string; at: string }; end: { kind: string; reason: string | null; repeat: string | null; deniedRepeat?: string; limit?: number } | null; complete: boolean } | null;
+  nodes: Record<string, RNode>; routes: RRoute[]; data: Record<string, RIn>;
+}
+export interface ReplayState { run: string; def: WDef | null; replay: Replay | null; error: string | null }
+/** One iteration of a run, and the revision the run pinned (shown read-only): never another iteration's value. */
+export function useReplay(run: string | null, iteration: number | null, viewer: string, loop: string | null = null): ReplayState | null {
+  const [def, setDef] = useState<{ run: string; def: WDef | null; error: string | null } | null>(null);
+  const [rep, setRep] = useState<{ key: string; replay: Replay | null; error: string | null } | null>(null);
+  const key = run ? `${run}|${iteration ?? ""}|${viewer}|${loop ?? ""}` : "";
+  useEffect(() => {
+    if (!run) return;
+    let on = true;
+    get<{ definition: WDef }>(`/workflows/runs/${run}`).then((r) => { if (on) setDef({ run, def: r.definition, error: null }); }).catch((e) => { if (on) setDef({ run, def: null, error: errText(e) }); });
+    return () => { on = false; };
+  }, [run]);
+  useEffect(() => {
+    if (!run) return;
+    let on = true;
+    const q = [iteration != null ? `iteration=${iteration}` : "", loop ? `loop=${encodeURIComponent(loop)}` : "", viewer ? `as=${encodeURIComponent(viewer)}` : ""].filter(Boolean).join("&");
+    get<Replay>(`/workflows/runs/${run}/replay${q ? `?${q}` : ""}`).then((r) => { if (on) setRep({ key, replay: r, error: null }); }).catch((e) => { if (on) setRep({ key, replay: null, error: errText(e) }); });
+    return () => { on = false; };
+  }, [key]);
+  if (!run) return null;
+  const d = def?.run === run ? def : null, r = rep?.key === key ? rep : null;
+  return { run, def: d?.def ?? null, replay: r?.replay ?? null, error: d?.error ?? r?.error ?? null };
+}
+
+// --------------------------------------------------------------------------- diagnostics
+interface Where { node?: string; port?: string; outcome?: string; data?: string }
+/** What a diagnostic is about: the node path, its port or outcome, or the data record. */
+function whereOf(p: Problem): Where {
+  const seg = p.path.split(".");
+  const path: string[] = [];
+  let i = 0;
+  while (seg[i] === "nodes" && seg[i + 1]) { path.push(seg[i + 1]); i += 2; }
+  const data = seg[i] === "data" && seg[i + 1] ? join(path.join("/"), seg[i + 1]) : undefined;
+  return {
+    node: p.node ?? p.edge?.from ?? (path.length && !data ? path.join("/") : undefined), data,
+    port: p.port ?? (seg[i] === "in" && seg[i + 1] ? seg[i + 1] : seg[i] === "slots" && seg[i + 1] ? `slots.${seg[i + 1]}` : undefined),
+    outcome: p.edge?.outcome ?? (seg[i] === "next" && seg[i + 1] ? seg[i + 1] : undefined),
+  };
+}
+
+// --------------------------------------------------------------------------- the sheet (SVG)
+type WireFrom = { data: string } | { node: string; outcome: string };
+interface WireTo { node: string; port?: string; dir?: string }
+type Act = { type: "move"; key: string; x0: number; y0: number; dx: number; dy: number } | { type: "wire"; from: WireFrom; x1: number; y1: number; x: number; y: number };
+const STATE: Record<string, string> = { ran: "✓ ran", failed: "✗ failed", later: "◌ later", skipped: "⊘ skipped", pending: "◌ pending", unreached: "· not reached" };
+const curve = (x1: number, y1: number, s1: number, x2: number, y2: number, s2: number) => {
+  const k = Math.max(26, Math.min(90, Math.abs(x2 - x1) / 2));
+  return `M${x1},${y1} C${x1 + s1 * k},${y1} ${x2 + s2 * k},${y2} ${x2},${y2}`;
+};
+const slotOf = (port: string) => (port.startsWith("slots.") ? port.slice(6).split(".")[0] : null);
+function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, readOnly, onSel, onMove, onWire, onExpand, onMark }: {
+  def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; readOnly: boolean;
+  onSel: (k: string | null) => void; onMove: (key: string, dx: number, dy: number) => void; onWire: (from: WireFrom, to: WireTo | null) => void;
+  onExpand: (id: string) => void; onMark: (path: string) => void;
+}) {
+  const svg = useRef<SVGSVGElement | null>(null);
+  // the gesture in progress is read by the window listeners: it lives in a ref, and `tick` redraws it
+  const cur = useRef<Act | null>(null);
+  const [, tick] = useState(0);
+  const setAct = (a: Act | null) => { cur.current = a; tick((n) => n + 1); };
+  const act = cur.current;
+  const moved = useRef(false);
+  const live = useRef({ onMove, onWire, zoom });
+  live.current = { onMove, onWire, zoom };
+  const at = (e: { clientX: number; clientY: number }) => {
+    const r = svg.current?.getBoundingClientRect();
+    return { x: (e.clientX - (r?.left ?? 0)) / live.current.zoom, y: (e.clientY - (r?.top ?? 0)) / live.current.zoom };
+  };
+  const acting = act?.type ?? null;
+  useEffect(() => {
+    if (!acting) return;
+    const move = (e: PointerEvent) => {
+      const a = cur.current, p = at(e);
+      if (!a) return;
+      if (a.type === "wire") { setAct({ ...a, x: p.x, y: p.y }); return; }
+      const dx = p.x - a.x0, dy = p.y - a.y0;
+      if (!moved.current && Math.hypot(dx, dy) < 4) return;
+      moved.current = true;
+      setAct({ ...a, dx, dy });
+    };
+    const up = (e: PointerEvent) => {
+      const a = cur.current;
+      setAct(null);
+      if (a?.type === "move" && moved.current) live.current.onMove(a.key, Math.round(a.dx), Math.round(a.dy));
+      if (a?.type !== "wire") return;
+      // the click that ends a wire drag is not a selection
+      moved.current = true;
+      window.setTimeout(() => { moved.current = false; }, 0);
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      const port = hit?.closest<SVGElement>('[data-testid="ncv-port"]'), node = hit?.closest<SVGElement>('[data-testid="dat-op"]');
+      live.current.onWire(a.from, port ? { node: port.dataset.node ?? "", port: port.dataset.port, dir: port.dataset.dir } : node ? { node: node.dataset.node ?? "" } : null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+  }, [acting]);
+
+  const { ents, data, edges, ports, producer, folded } = geo;
+  // a drag is drawn before it is stored: a Loop takes its body with it
+  const shift = (key: string, b: Box): Box => {
+    if (act?.type !== "move" || !moved.current) return b;
+    const k = act.key.startsWith("data:") ? null : act.key;
+    const hit = k == null ? `data:${key}` === act.key : key === k || key.startsWith(`${k}/`);
+    return hit ? { ...b, x: b.x + act.dx, y: b.y + act.dy } : b;
+  };
+  const op = Object.fromEntries(Object.entries(geo.op).map(([k, b]) => [k, shift(k, b)]));
+  const dat = Object.fromEntries(Object.entries(geo.dat).map(([k, b]) => [k, shift(k, b)]));
+  const g: Geo = { ...geo, op, dat };
+  const keyOf = new Map(data.map((d) => [d.id, d.key]));
+  const selData = sel?.startsWith("data:") ? leaf(sel.slice(5)) : null;
+  const where = problems.map(whereOf);
+  const badNode = (p: string) => where.filter((w) => w.node === p).length;
+  const badPort = (p: string, port: string) => where.some((w) => w.node === p && w.port === port);
+  const badData = (key: string) => where.some((w) => w.data === key);
+  const refs: DRef[] = [], hl = new Set<string>();
+  eachData(def, (id, r) => { refs.push({ ...r, what: `${r.what}|${id}` }); if (id === selData) hl.add(r.node); });
+  const active = new Set<string>();
+  for (const r of overlay?.routes ?? []) active.add(r.kind === "node" ? `${r.from}|${r.outcome}` : r.kind === "exit" ? `${overlay?.loop}|${r.outcome}` : `${r.from}|body`);
+  const dimNode = (p: string) => !!overlay && overlay.nodes[p]?.state !== "ran";
+  const dimEdge = (x: Edge) => !!overlay && !active.has(`${x.from}|${x.outcome}`);
+  const press = (key: string) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || readOnly) return;
+    moved.current = false;
+    const p = at(e);
+    setAct({ type: "move", key, x0: p.x, y0: p.y, dx: 0, dy: 0 });
+  };
+  const click = (key: string) => (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (moved.current) { moved.current = false; return; }
+    if (e.shiftKey && !key.startsWith("data:") && !readOnly) onMark(key); else onSel(key);
+  };
+  const wire = (from: WireFrom | null, x: number, y: number) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || readOnly || !from) return;
+    e.preventDefault(); e.stopPropagation();
+    setAct({ type: "wire", from, x1: x, y1: y, x, y });
+  };
+  const dataBox = (id: string) => { const k = keyOf.get(id); return k ? dat[k] : undefined; };
+  const side = (b: Box, tx: number) => (tx >= b.x + b.w / 2 ? { x: b.x + b.w, y: b.y + DH / 2, s: 1 } : { x: b.x, y: b.y + DH / 2, s: -1 });
+  const flows = refs.flatMap((r) => {
+    const [what, id] = r.what.split("|");
+    const b = dataBox(id), nb = op[r.node];
+    if (!b || !nb) return [];
+    const slot = slotOf(r.port);
+    let d: string, label = "";
+    if (what === "feedback") {
+      const x = b.x + b.w / 2, top = nb.y + 26;
+      d = `M${x},${b.y} L${x},${top}`;
+      label = `↺ ${slot} ← ${id}`;
+    } else if (what === "publication") {
+      const port = r.port.split(".")[2], e = portXY(g, r.node, "out", port), a = { x: b.x + b.w, y: b.y + DH / 2 };
+      d = curve(a.x, a.y, 1, e.x - 6, e.y, -1);
+    } else if (r.write) {
+      const s = what === "iteration" ? { x: nb.x, y: nb.y + 26 } : slot ? portXY(g, r.node, "in", `slots.${slot}`) : portXY(g, r.node, "out", r.port);
+      const inward = b.x + b.w / 2 > s.x;
+      d = inward ? curve(s.x, s.y, 1, b.x, b.y + DH / 2, -1) : curve(s.x, s.y, 1, b.x + b.w, b.y + DH / 2, 1);
+    } else {
+      const e = what === "merge case" ? { x: nb.x, y: nb.y + 14 } : portXY(g, r.node, "in", r.port), a = side(b, e.x);
+      d = curve(a.x, a.y, a.s, e.x, e.y, -1);
+    }
+    return [{ ...r, what, id, d, label, x: b.x + b.w / 2, y: nb.y + 22 }];
+  });
+  const stateOf = (p: string, port: string) => overlay?.nodes[p]?.inputs[port]?.state;
+  return (
+    <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`0 0 ${geo.width} ${geo.height}`}
+      data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
+      <defs>
+        <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
+        <marker id="ncv-arrow-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" className="ncv-arrowhead-data" fill="none" /></marker>
+      </defs>
+      {ents.map((e) => {
+        const n = e.node, b = op[e.path], kind = String(n.kind ?? "?"), p = ports[e.path], loop = kind === "loop";
+        const meta = [kind, n.handler, n.role, loop ? `at most ${n.maxIterations ?? "?"} iterations` : "", n.op ? OPS[n.op] ?? n.op : "", e.loop ? `in ${e.loop}` : ""].filter(Boolean).join(" · ");
+        const bad = badNode(e.path), st = overlay?.nodes[e.path], mine = [...folded.entries()].filter(([, r]) => r.node === e.path);
+        const rows = Math.max(p.ins.length, p.outs.length + p.outcomes.length, 1), lw = loop ? PADL - 12 : NW / 2 - 12, rw = loop ? PADR - 12 : NW / 2 - 12;
+        return (
+          <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}`} transform={`translate(${b.x},${b.y})`}
+            tabIndex={0} role="button" aria-pressed={sel === e.path} aria-label={`Operation ${e.path} (${meta})${bad ? `, ${bad} diagnostics` : ""}${st ? `, ${STATE[st.state] ?? st.state}` : ""}`}
+            onClick={click(e.path)} onKeyDown={onKey(() => onSel(e.path))} onPointerDown={press(e.path)}
+            data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
+            <title>{`${e.path} — ${meta}`}</title>
+            <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
+            <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, loop ? 40 : 18)}</text>
+            <text x={10} y={31} className="meta">{cut(meta, loop ? 70 : 30)}</text>
+            {bad > 0 && <text x={b.w - 8} y={17} textAnchor="end" className="ncv-warn" data-testid="ncv-node-bad">⚠ {bad}</text>}
+            {marks.includes(e.path) && <text x={b.w - (bad ? 34 : 8)} y={17} textAnchor="end" className="meta">☑ marked</text>}
+            {st && <text x={b.w - 8} y={31} textAnchor="end" className={`meta ncv-state s-${st.state}`} data-testid="ncv-node-state">{STATE[st.state] ?? st.state}{st.outcome ? ` → ${st.outcome}` : ""}</text>}
+            {p.ins.map((x, i) => (
+              <text key={`i-${x.name}`} x={10} y={HEAD + ROW * i + 10} className={`meta dat-port${badPort(e.path, x.name) ? " bad" : ""}`} data-testid="dat-port" data-dir="in">
+                {cut(slotOf(x.name) != null ? `${slotOf(x.name)} (slot)` : x.name, Math.floor(lw / 6))}{badPort(e.path, x.name) ? " ⚠" : ""}
+              </text>
+            ))}
+            {p.outs.map((x, i) => <text key={`o-${x.name}`} x={b.w - 10} y={HEAD + ROW * i + 10} textAnchor="end" className="meta dat-port" data-testid="dat-port" data-dir="out">{cut(x.name, Math.floor(rw / 6))}</text>)}
+            {p.outcomes.map((x, i) => <text key={`n-${x}`} x={b.w - 10} y={HEAD + ROW * (p.outs.length + i) + 10} textAnchor="end" className="meta dat-port ncv-outcome" data-testid="dat-port" data-dir="outcome">{cut(x, Math.floor(rw / 6))}</text>)}
+            {mine.map(([id], i) => (
+              <g key={id} className="ncv-folded" transform={`translate(8,${HEAD + ROW * rows + 4 + ROW * i})`} role="button" tabIndex={0} aria-label={`Folded output ${id} of ${e.path}: expand it to its own data node`}
+                onClick={(ev) => { ev.stopPropagation(); onExpand(id); }} onKeyDown={onKey(() => onExpand(id))} onPointerDown={(ev) => ev.stopPropagation()} data-testid="ncv-folded" data-data={id}>
+                <title>{`${id} is folded into ${e.path}: expand`}</title>
+                <path d={`M0,0 h${b.w - 16} v${ROW - 2} h-${b.w - 16} z`} />
+                <text x={4} y={ROW - 5} className="meta">▤ {cut(id, 20)} ⊞</text>
+              </g>
+            ))}
+          </g>
+        );
+      })}
+      <g className={`ncv-control${mode === "data" ? " dim" : ""}`} data-testid="ncv-control" data-dim={mode === "data" ? "true" : "false"}>
+        {edges.map((x) => {
+          const a = op[x.from];
+          if (!a) return null;
+          const s = x.kind === "body" ? { x: a.x, y: a.y + 14 } : portXY(g, x.from, "outcome", x.outcome);
+          const t = x.to ? op[x.to] : undefined;
+          const w = where.some((q) => q.node === x.from && q.outcome === x.outcome);
+          let d: string, lx: number, ly: number, text = x.outcome.startsWith("arm:") ? `arm ${x.outcome.slice(4)}` : x.outcome;
+          if (x.kind === "body" && t) { d = `M${t.x - 34},${t.y + 14} L${t.x - 2},${t.y + 14}`; lx = t.x - 36; ly = t.y + 9; text = "▶ entry"; }
+          else if (x.kind === "repeat" && t) {
+            const lb = op[parentOf(x.from)] ?? a, top = lb.y + 26, out = s.x + 12;
+            d = `M${s.x},${s.y} L${out},${s.y} L${out},${top} L${t.x + 24},${top} L${t.x + 24},${t.y - 2}`;
+            lx = t.x + 30; ly = top - 5; text = `↺ ${text}: repeat ${leaf(x.to ?? "")}`;
+          } else if (x.kind === "exit" && t) {
+            const e = portXY(g, x.to ?? "", "outcome", x.reason ?? "");
+            d = curve(s.x, s.y, 1, e.x - 7, e.y, -1); lx = s.x + 8; ly = s.y - 4; text = `${text} ⇥ exit ${x.reason}`;
+          } else if (t) { d = curve(s.x, s.y, 1, t.x - 2, t.y + 14, -1); lx = s.x + 8; ly = s.y - 4; }
+          else { d = `M${s.x},${s.y} l20,0`; lx = s.x + 24; ly = s.y + 4; text = x.kind === "exit" ? `${text} ⇥ exit ${x.reason}` : `${text} → ?`; }
+          const cls = x.kind === "repeat" ? "repeat" : x.kind === "exit" ? "exit" : x.kind === "open" ? "open" : "forward";
+          return (
+            <g key={`${x.from}>${x.outcome}`} className={`wf-edge ${cls}${w ? " bad" : ""}${dimEdge(x) ? " dim" : ""}`} data-testid="dat-route" data-from={x.from} data-to={x.to ?? ""} data-outcome={x.outcome} data-kind={x.kind}
+              data-reason={x.reason} data-active={overlay ? String(!dimEdge(x)) : undefined}>
+              <title>{`${x.from} — ${text}${x.to && x.kind !== "repeat" ? ` → ${x.to}` : ""}`}</title>
+              <path d={d} markerEnd={x.kind === "open" ? undefined : "url(#ncv-arrow)"} fill="none" />
+              <text x={lx} y={ly} textAnchor={x.kind === "body" ? "end" : "start"}>{cut(text, 34)}</text>
+            </g>
+          );
+        })}
+        {!overlay && def.entry && op[def.entry] && <g className="wf-edge forward" data-testid="ncv-start"><path d={`M${op[def.entry].x - 30},${op[def.entry].y + 14} L${op[def.entry].x - 2},${op[def.entry].y + 14}`} markerEnd="url(#ncv-arrow)" fill="none" /><text x={op[def.entry].x - 30} y={op[def.entry].y + 8}>▶ start</text></g>}
+      </g>
+      <g className={`ncv-dataflow${mode === "control" ? " dim" : ""}`} data-dim={mode === "control" ? "true" : "false"}>
+        {flows.map((f) => {
+          const on = f.id === selData;
+          return f.what === "feedback" ? (
+            <g key={`${f.node}.${f.port}`} className={`dat-flow ncv-feedback${on ? " hl" : ""}`} data-testid="ncv-feedback" data-node={f.node} data-slot={slotOf(f.port) ?? ""} data-dest={f.port.split(".")[3]} data-data={f.id}>
+              <title>{`Feedback of ${f.node}: when the body repeats at ${f.port.split(".")[3]}, the slot ${slotOf(f.port)} takes ${f.id}`}</title>
+              <path d={f.d} fill="none" markerEnd="url(#ncv-arrow-data)" />
+              <text x={f.x + 5} y={f.y + 14}>{cut(f.label, 30)}</text>
+            </g>
+          ) : (
+            <g key={`${f.node}.${f.port}`} className={`dat-flow ${f.write ? "out" : "in"}${on ? " hl" : ""}${f.what === "publication" ? " ncv-publish" : ""}`} data-testid={f.what === "publication" ? "ncv-publish" : "dat-flow"}
+              data-node={f.node} data-port={f.port} data-data={f.id} data-dir={f.write ? "out" : "in"} data-what={f.what} data-hl={on ? "true" : "false"}>
+              <title>{f.write ? `${f.node}.${f.port} → ${f.id} (${f.what})` : `${f.id} → ${f.node}.${f.port} (${f.what})`}</title>
+              <path d={f.d} fill="none" markerEnd="url(#ncv-arrow-data)" />
+            </g>
+          );
+        })}
+      </g>
+      {data.filter((d) => dat[d.key]).map((d) => {
+        const b = dat[d.key], l = layout.data?.[d.id], open = l?.folded === false, pinned = l?.pinned ?? [], parts = fieldsOf(reg, d.rec.type);
+        const pr = producer.get(d.id), v = overlay?.data[d.id];
+        const origin = d.rec.input ? `input ${d.rec.input}` : has(d.rec, "literal") ? `literal ${cut(show(d.rec.literal), 10)}` : pr ? "" : "no producer";
+        const meta = `${d.rec.type}${origin ? ` · ${origin}` : ""}${!open && parts.length ? ` · ${parts.length} fields` : ""}`;
+        const y0 = DH + (overlay ? 14 : 0);
+        return (
+          <g key={d.key} className={`wf-node dat-node${sel === `data:${d.key}` ? " selected" : ""}${badData(d.key) ? " bad" : ""}${mode === "control" || (overlay && v?.state !== "committed") ? " dim" : ""}`} transform={`translate(${b.x},${b.y})`}
+            tabIndex={0} role="button" aria-pressed={sel === `data:${d.key}`} aria-label={`Data node ${d.key} (${meta})${v ? `, ${v.state === "committed" ? `value ${show(v.value)}` : v.state}` : ""}`}
+            onClick={click(`data:${d.key}`)} onKeyDown={onKey(() => onSel(`data:${d.key}`))} onPointerDown={press(`data:${d.key}`)} data-testid="dat-node" data-data={d.key} data-state={v?.state} data-dim={mode === "control" ? "true" : "false"}>
+            <title>{`${d.key} — ${meta}${pr ? ` · produced by ${pr.node}.${pr.port}` : ""}`}</title>
+            <rect width={b.w} height={b.h} rx={14} />
+            <text x={12} y={16} className="name">▤ {cut(d.id, 17)}</text>
+            <text x={12} y={30} className="meta">{cut(meta, 26)}</text>
+            {overlay && <text x={12} y={DH + 6} className={`meta ncv-value s-${v?.state ?? "absent"}`} data-testid="ncv-value" data-state={v?.state ?? "absent"}>{v?.state === "committed" ? `= ${cut(show(v.value), 22)}` : STATE[v?.state ?? ""] ?? `· ${v?.state ?? "absent"}`}</text>}
+            {open && parts.map((f, i) => <text key={f.id} x={18} y={y0 + 6 + i * 14} className="meta">{cut(`${f.id}${f.visibility && f.visibility !== "public" ? ` 🔒${f.visibility}` : ""}`, 22)}</text>)}
+            {pinned.map((row, i) => <text key={row} x={18} y={y0 + 6 + (open ? parts.length * 14 : 0) + i * 14} className="meta" data-testid="dat-pinned">📌 {cut(row, 18)}</text>)}
+          </g>
+        );
+      })}
+      <g className="ncv-handles">
+        {ents.flatMap((e) => {
+          const p = ports[e.path], lbl = `${e.path}.`;
+          return [
+            ...p.ins.map((x) => {
+              const c = portXY(g, e.path, "in", x.name), st = stateOf(e.path, x.name), bound = boundTo(e.node, x.name);
+              return (
+                <g key={`i-${e.path}-${x.name}`} className={`ncv-port in${badPort(e.path, x.name) ? " bad" : ""}${bound ? " bound" : ""}`} data-testid="ncv-port" data-node={e.path} data-port={x.name} data-dir="in" data-bound={bound ?? ""} data-bad={badPort(e.path, x.name) ? "true" : "false"}>
+                  <title>{`Input ${lbl}${x.name}${x.type ? ` (${x.type})` : ""}: ${bound ? `reads ${bound}` : "not connected"} — drop a data node's ◆ or an output port here`}</title>
+                  <circle cx={c.x} cy={c.y} r={5.5} />
+                  {st && st !== "read" && <text x={c.x - 9} y={c.y + 4} textAnchor="end" className={`ncv-input-state s-${st}`} data-testid="ncv-input-state" data-node={e.path} data-port={x.name} data-state={st}>{STATE[st] ?? `· ${st}`}</text>}
+                </g>
+              );
+            }),
+            ...p.outs.map((x) => {
+              const c = portXY(g, e.path, "out", x.name), id = e.node.out?.[x.name];
+              return (
+                <g key={`o-${e.path}-${x.name}`} className="ncv-port out" data-testid="ncv-port" data-node={e.path} data-port={x.name} data-dir="out" data-bound={id ?? ""} onPointerDown={wire(id ? { data: id } : null, c.x, c.y)}>
+                  <title>{`Output ${lbl}${x.name}${x.type ? ` (${x.type})` : ""}${id ? ` → ${id}: drag to an input port to connect` : ""}`}</title>
+                  <rect x={c.x - 5} y={c.y - 5} width={10} height={10} />
+                </g>
+              );
+            }),
+            ...p.outcomes.map((x) => {
+              const c = portXY(g, e.path, "outcome", x);
+              return (
+                <g key={`n-${e.path}-${x}`} className="ncv-port outcome" data-testid="ncv-port" data-node={e.path} data-port={x} data-dir="outcome" onPointerDown={wire({ node: e.path, outcome: x }, c.x, c.y)}>
+                  <title>{`Outcome ${lbl}${x}: drag to a node to route there${e.loop ? ", or to the Loop boundary to exit" : ""}`}</title>
+                  <path d={`M${c.x - 5},${c.y - 6} L${c.x + 7},${c.y} L${c.x - 5},${c.y + 6} z`} />
+                </g>
+              );
+            }),
+          ];
+        })}
+        {!readOnly && data.filter((d) => dat[d.key]).map((d) => {
+          const b = dat[d.key], x = b.x + b.w, y = b.y + DH / 2;
+          return (
+            <g key={d.key} className="ncv-port data" data-testid="ncv-data-handle" data-data={d.key} onPointerDown={wire({ data: d.id }, x, y)}>
+              <title>{`${d.id}: drag to an input port to connect it`}</title>
+              <path d={`M${x - 6},${y} L${x},${y - 6} L${x + 6},${y} L${x},${y + 6} z`} />
+            </g>
+          );
+        })}
+      </g>
+      {act?.type === "wire" && <path className="ncv-wire" d={`M${act.x1},${act.y1} L${act.x},${act.y}`} fill="none" data-testid="ncv-wire" />}
+    </svg>
+  );
+}
+
+// --------------------------------------------------------------------------- the properties inspector
+/* Everything a drag does on the canvas is a control here: a select per input port, a route kind and target per
+   outcome, and the Loop / Decision / Branch / Merge / Fork / Join fields. Each control is labelled and Tab-reachable. */
+const peersOf = (def: WDef, loop: string) => Object.entries((loop ? nodeAt(def, loop)?.nodes : def.nodes) ?? {}).filter(([, n]) => isObj(n));
+const tid = (s: string) => s.replace(/[^A-Za-z0-9_]+/g, "_");
+function NameField({ value, label, test, disabled, hint, onRename }: { value: string; label: string; test: string; disabled?: boolean; hint?: string; onRename: (to: string) => void }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  return (
+    <label>{label}
+      <span className="ncv-line">
+        <input value={text} disabled={disabled} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && text !== value) { e.preventDefault(); onRename(text.trim()); } }} spellCheck={false} data-testid={test} />
+        <button className="btn" disabled={disabled || text.trim() === value} onClick={() => onRename(text.trim())} data-testid={`${test}-apply`}>Rename</button>
+      </span>
+      {hint && <span className="small muted">{hint}</span>}
+    </label>
+  );
+}
+/** A text field with an Add button (Enter adds too). */
+function AddField({ label, test, placeholder, disabled, children, onAdd }: { label: string; test: string; placeholder?: string; disabled?: boolean; children?: React.ReactNode; onAdd: (name: string) => void }) {
+  const [text, setText] = useState("");
+  const add = () => { if (text.trim()) { onAdd(text.trim()); setText(""); } };
+  return (
+    <label>{label}
+      <span className="ncv-line">
+        <input value={text} placeholder={placeholder} disabled={disabled} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} spellCheck={false} data-testid={`${test}-new`} />
+        {children}
+        <button className="btn" disabled={disabled || !text.trim()} onClick={add} data-testid={`${test}-add`}>Add</button>
+      </span>
+    </label>
+  );
+}
+function Pick({ label, test, value, options, disabled, none, onChange }: {
+  label: React.ReactNode; test: string; value: string; options: { value: string; label?: string; disabled?: boolean }[]; disabled?: boolean; none?: string | false; onChange: (v: string) => void;
+}) {
+  return (
+    <label>{label}
+      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid={test}>
+        {none !== false && <option value="">{none ?? "— not connected —"}</option>}
+        {value && !options.some((o) => o.value === value) && <option value={value}>{value} (missing)</option>}
+        {options.map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label ?? o.value}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function NodeInspector({ ed, reg, path, ro, problems, askDelete }: { ed: Editor; reg: NRegistry; path: string; ro: boolean; problems: Problem[]; askDelete: (target: string) => void }) {
+  const def = ed.def, n = nodeAt(def, path);
+  const [type, setType] = useState("");
+  if (!n) return null;
+  const loop = parentOf(path), id = leaf(path), kind = String(n.kind), p = portsOf(n, reg), outer = loop ? nodeAt(def, loop) : undefined;
+  const h = n.handler ? reg.handlers.find((x) => x.name === n.handler) : undefined;
+  const all = dataList(def), index = dataIndex(def);
+  const opt = (ds: DataEnt[], want?: string) => ds.map((d) => ({ value: d.id, label: `${d.id} (${d.rec.type})${want && want !== d.rec.type ? ` — not ${want}` : ""}`, disabled: !!want && want !== d.rec.type }));
+  const readable = all.filter((d) => inside(d.scope, loop)), own = all.filter((d) => d.scope === loop), body = all.filter((d) => d.scope === path);
+  const peers = peersOf(def, loop).filter(([k]) => k !== id), bodyNodes = peersOf(def, path);
+  const nodeOpts = (ns: [string, NNode][], only?: string) => ns.filter(([, m]) => !only || m.kind === only).map(([k, m]) => ({ value: k, label: `${k} (${m.kind})` }));
+  const change = (f: (m: NNode, d: WDef) => void | string) => {
+    const d = clone(def), m = nodeAt(d, path);
+    if (!m) return;
+    const err = f(m, d);
+    ed.run(typeof err === "string" ? { error: err } : { def: d });
+  };
+  const where = problems.map((x) => ({ x, w: whereOf(x) })).filter((q) => q.w.node === path);
+  const portProblems = (port: string) => where.filter((q) => q.w.port === port).map((q, i) => <span key={i} className="error-text small" role="alert" data-testid={`ncv-in-problem-${tid(port)}`}>⚠ {q.x.message}</span>);
+  const types = Object.keys(reg.types);
+  const newType = type && has(reg.types, type) ? type : types[0] ?? "";
+  const typePick = <select value={newType} onChange={(e) => setType(e.target.value)} aria-label="Type of the new data node" data-testid="ncv-new-type">{types.map((t) => <option key={t}>{t}</option>)}</select>;
+  const reasons = kind === "loop" ? reasonsOf(n) : [], results = Object.keys(isObj(n.out) ? n.out : {});
+  const dests = [...new Set([...bodyNodes.flatMap(([, m]) => Object.values(isObj(m.next) ? m.next : {}).map(routeOf).filter((r) => r.kind === "repeat").map((r) => r.target)),
+    ...Object.values(n.slots ?? {}).flatMap((s) => Object.keys(isObj(s?.feedback) ? s.feedback : {}))])];
+  const branch = kind === "merge" && n.branch ? peersOf(def, loop).find(([k]) => k === n.branch)?.[1] : undefined;
+  const cases = kind === "merge" ? [...new Set([...Object.keys(isObj(branch?.next) ? branch.next : {}), ...Object.keys(isObj(n.cases) ? n.cases : {})])] : [];
+  const resolved = !!ed.saved && !ed.edited && !!nodeAt(ed.saved, path);
+  return (
+    <div className="agentsys-form ncv-inspector" data-testid="ncv-node-inspector" data-node={path} data-kind={kind}>
+      <h4>{ICON[kind] ?? "◻"} {path} <span className="muted small">{CONTROL[kind] ?? kind}{n.handler ? ` · ${n.handler}` : ""}</span></h4>
+      {where.filter((q) => !q.w.port).map((q, i) => <div key={i} className="error-text small" role="alert" data-testid="ncv-node-problem">⚠ {q.x.message}{q.x.repair ? ` — ${q.x.repair}` : ""}</div>)}
+      <NameField value={id} label="Node id (label)" test="ncv-name" disabled={ro} hint="Renaming is an executable change: the id is renamed in the entry, every route, feedback mapping and paired node, and saved as a new revision."
+        onRename={(to) => { const r = renameNode(def, ed.layout, path, to); if (ed.run(r) && "path" in r) ed.select(r.path); }} />
+      {h ? <div className="small">{h.title} <span className="muted">({h.kind} handler of {reg.release}{h.doc ? `: ${h.doc}` : ""})</span></div>
+        : n.handler ? <div className="small error-text">The release {reg.release} registers no handler <code>{n.handler}</code>.</div>
+          : <div className="small muted">Control node: no handler, role or Skill — the host runs this {CONTROL[kind] ?? kind} itself.</div>}
+      {kind === "agent" && <div className="small">role <code>{n.role ?? "—"}</code> · Skill <code>{n.skill ?? "—"}</code></div>}
+      {kind === "agent" && (resolved
+        ? <button className="btn" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: ed.id, revision: ed.saved!.revision, nodePath: path.split("/"), returnTo: `wf:${ed.id}` }))} data-testid="ncv-open-skill">Open bound Skill</button>
+        : <div className="small muted" data-testid="ncv-skill-unresolved">unsaved graph: no resolved binding — save a revision to open the bound Skill</div>)}
+      {kind === "decision" && <Pick label="Comparison (left ? right)" test="ncv-op" value={n.op ?? ""} disabled={ro} none={false} options={Object.entries(OPS).map(([value, label]) => ({ value, label }))} onChange={(v) => change((m) => { m.op = v; })} />}
+      {kind === "loop" && <>
+        <Pick label="Entry (first body node of each iteration)" test="ncv-loop-entry" value={n.entry ?? ""} disabled={ro} none="— none —" options={nodeOpts(bodyNodes)} onChange={(v) => change((m) => { m.entry = v; })} />
+        <label>Max iterations (the budget: reaching it exits as {BUDGET})
+          <input type="number" min={1} value={n.maxIterations ?? ""} disabled={ro} onChange={(e) => { const v = Number(e.target.value); if (e.target.value && Number.isFinite(v)) change((m) => { m.maxIterations = v; }); }} data-testid="ncv-loop-max" />
+        </label>
+        <Pick label="Iteration counter (body data)" test="ncv-loop-iteration" value={n.iteration ?? ""} disabled={ro} none="— none —" options={opt(body)} onChange={(v) => change((m) => { if (v) m.iteration = v; else delete m.iteration; })} />
+        <fieldset className="wf-fieldset" data-testid="ncv-slots">
+          <legend>Slots: values carried from one iteration to the next</legend>
+          {Object.entries(n.slots ?? {}).map(([s, slot]) => (
+            <fieldset key={s} className="wf-fieldset" data-testid="ncv-slot" data-slot={s}>
+              <legend>slot {s}</legend>
+              <NameField value={s} label="Name" test={`ncv-slot-name-${tid(s)}`} disabled={ro} onRename={(to) => change((m) => { if (!ID.test(to) || has(m.slots, to)) return `${to} is not a free slot name`; rekey(m.slots!, s, to); })} />
+              <Pick label={`Initial value (read on entering ${id})`} test={`ncv-slot-initial-${tid(s)}`} value={slot.initial ?? ""} disabled={ro} options={opt(readable)}
+                onChange={(v) => ed.run(v ? connect(def, reg, v, path, `slots.${s}`) : { def: disconnect(def, path, `slots.${s}`) })} />
+              {portProblems(`slots.${s}`)}
+              <Pick label="Current value (the body reads this data node)" test={`ncv-slot-current-${tid(s)}`} value={slot.current ?? ""} disabled={ro} none="— none —" options={opt(body)} onChange={(v) => change((m) => { m.slots![s].current = v; })} />
+              {dests.map((dest) => (
+                <Pick key={dest} label={`↺ Feedback when the body repeats at ${dest}`} test={`ncv-slot-feedback-${tid(s)}-${tid(dest)}`} value={slot.feedback?.[dest] ?? ""} disabled={ro} none="— no feedback —" options={opt(body)}
+                  onChange={(v) => change((m) => { const f = { ...(m.slots![s].feedback ?? {}) }; if (v) f[dest] = v; else delete f[dest]; m.slots![s].feedback = f; })} />
+              ))}
+              {dests.length === 0 && <div className="small muted">No body route repeats yet: a feedback is chosen per repeat destination.</div>}
+              <button className="btn" disabled={ro} onClick={() => change((m) => { delete m.slots![s]; })} data-testid={`ncv-slot-remove-${tid(s)}`}>Remove slot {s}</button>
+            </fieldset>
+          ))}
+          <AddField label="New slot (its current value becomes a body data node of the initial value's type)" test="ncv-slot" placeholder="slot name" disabled={ro}
+            onAdd={(name) => change((m, d) => {
+              if (!ID.test(name) || has(m.slots, name)) return `${name} is not a free slot name`;
+              const cur = uid(dataIds(d), "current");
+              m.data = { ...(m.data ?? {}), [cur]: { type: newType } };
+              m.slots = { ...(m.slots ?? {}), [name]: { initial: "", current: cur, feedback: {} } };
+            })}>{typePick}</AddField>
+        </fieldset>
+        <fieldset className="wf-fieldset" data-testid="ncv-results">
+          <legend>Result ports (out): what the Loop publishes to the outside</legend>
+          {results.map((port) => (
+            <span key={port} className="ncv-line">
+              <Pick label={`${port} →`} test={`ncv-result-${tid(port)}`} value={n.out?.[port] ?? ""} disabled={ro} options={opt(own)} onChange={(v) => change((m) => { m.out = { ...(m.out ?? {}), [port]: v }; })} />
+              {port !== REASON && <button className="btn" disabled={ro} aria-label={`Remove the result port ${port}`} onClick={() => change((m) => { delete m.out![port]; for (const pub of Object.values(m.publish ?? {})) delete pub[port]; })} data-testid={`ncv-result-remove-${tid(port)}`}>Remove</button>}
+            </span>
+          ))}
+          <div className="small muted">The port <code>{REASON}</code> carries the exit reason; every other port is published by each exit below.</div>
+          <AddField label="New result port (creates its outer data node)" test="ncv-result" placeholder="port name" disabled={ro}
+            onAdd={(name) => change((m, d) => {
+              if (!ID.test(name) || has(m.out, name)) return `${name} is not a free result port name`;
+              const did = uid(dataIds(d), name);
+              scopeAt(d, loop).data[did] = { type: newType };
+              m.out = { ...(m.out ?? {}), [name]: did };
+            })}>{typePick}</AddField>
+        </fieldset>
+        <fieldset className="wf-fieldset" data-testid="ncv-exits">
+          <legend>Exits: reason → publication → outer destination</legend>
+          {reasons.map((r) => (
+            <fieldset key={r} className="wf-fieldset" data-testid="ncv-exit" data-reason={r}>
+              <legend>⇥ exit {r}{r === BUDGET ? " (mandatory: the budget ran out)" : ""}</legend>
+              {r !== BUDGET && <NameField value={r} label="Reason" test={`ncv-exit-name-${tid(r)}`} disabled={ro} onRename={(to) => change((m) => {
+                if (!ID.test(to) || reasonsOf(m).includes(to)) return `${to} is not a free exit reason`;
+                if (has(m.publish, r)) rekey(m.publish!, r, to);
+                if (has(m.next, r)) rekey(m.next!, r, to);
+                for (const b of Object.values(m.nodes ?? {})) for (const x of Object.values(isObj(b.next) ? b.next : {})) if (isObj(x) && x.exit === r) x.exit = to;
+              })} />}
+              {results.filter((port) => port !== REASON).map((port) => (
+                <Pick key={port} label={`Publishes ${port} from`} test={`ncv-publish-${tid(r)}-${tid(port)}`} value={n.publish?.[r]?.[port] ?? ""} disabled={ro} none="— nothing (incomplete) —" options={opt(body)}
+                  onChange={(v) => change((m) => { const pub = { ...(m.publish?.[r] ?? {}) }; if (v) pub[port] = v; else delete pub[port]; m.publish = { ...(m.publish ?? {}), [r]: pub }; })} />
+              ))}
+              <Pick label="Then continues at" test={`ncv-exit-next-${tid(r)}`} value={routeOf(n.next?.[r]).target} disabled={ro} none="— nowhere yet —" options={nodeOpts(peers)} onChange={(v) => ed.run(setRoute(def, path, r, v ? "node" : "none", v))} />
+              {r !== BUDGET && <button className="btn" disabled={ro} onClick={() => change((m) => {
+                delete m.publish?.[r]; delete m.next?.[r];
+                for (const b of Object.values(m.nodes ?? {})) for (const [oc, x] of Object.entries(isObj(b.next) ? b.next : {})) if (isObj(x) && x.exit === r) { if (b.kind === "branch") b.next![oc] = { node: "" }; else delete b.next![oc]; }
+              })} data-testid={`ncv-exit-remove-${tid(r)}`}>Remove exit {r}</button>}
+            </fieldset>
+          ))}
+          <AddField label="New exit" test="ncv-exit" placeholder="reason" disabled={ro} onAdd={(name) => change((m) => { if (!ID.test(name) || reasonsOf(m).includes(name)) return `${name} is not a free exit reason`; addExit(m, name); })} />
+        </fieldset>
+      </>}
+      {kind === "merge" && <>
+        <Pick label="Matching Branch (its cases meet here)" test="ncv-merge-branch" value={n.branch ?? ""} disabled={ro} none="— none —" options={nodeOpts(peers, "branch")}
+          onChange={(v) => change((m, d) => { m.branch = v; const b = peersOf(d, loop).find(([k]) => k === v)?.[1]; m.cases = Object.fromEntries(Object.keys(isObj(b?.next) ? b.next : {}).map((c) => [c, m.cases?.[c] ?? {}])); })} />
+        {cases.map((c) => (
+          <fieldset key={c} className="wf-fieldset" data-testid="ncv-merge-case" data-case={c}>
+            <legend>case {c} → inputs</legend>
+            {results.filter((port) => port !== "completion").map((port) => (
+              <Pick key={port} label={`${port} from`} test={`ncv-merge-${tid(c)}-${tid(port)}`} value={n.cases?.[c]?.[port] ?? ""} disabled={ro} options={opt(readable)}
+                onChange={(v) => change((m) => { const row = { ...(m.cases?.[c] ?? {}) }; if (v) row[port] = v; else delete row[port]; m.cases = { ...(m.cases ?? {}), [c]: row }; })} />
+            ))}
+            {results.every((port) => port === "completion") && <div className="small muted">Control only: this case carries no data (the Merge commits <code>completion</code>).</div>}
+          </fieldset>
+        ))}
+        <AddField label="New merged port (each case maps a value to it)" test="ncv-merge-port" placeholder="port name" disabled={ro}
+          onAdd={(name) => change((m, d) => { if (!ID.test(name) || has(m.out, name)) return `${name} is not a free port name`; const did = uid(dataIds(d), name); scopeAt(d, loop).data[did] = { type: newType }; m.out = { ...(m.out ?? {}), [name]: did }; })}>{typePick}</AddField>
+      </>}
+      {kind === "fork" && <>
+        <Pick label="Matching Join (where the arms meet)" test="ncv-fork-join" value={n.join ?? ""} disabled={ro} none="— none —" options={nodeOpts(peers, "join")} onChange={(v) => change((m) => { m.join = v; })} />
+        <fieldset className="wf-fieldset" data-testid="ncv-arms">
+          <legend>Arms (each runs to the Join)</legend>
+          {(n.arms ?? []).map((a) => (
+            <span key={a.id} className="ncv-line">
+              <Pick label={`arm ${a.id} starts at`} test={`ncv-arm-node-${tid(a.id)}`} value={a.node} disabled={ro} none="— nowhere yet —" options={nodeOpts(peers)} onChange={(v) => ed.run(setRoute(def, path, `arm:${a.id}`, v ? "node" : "none", v))} />
+              <button className="btn" disabled={ro} aria-label={`Remove the arm ${a.id}`} onClick={() => change((m) => { m.arms = (m.arms ?? []).filter((x) => x.id !== a.id); })} data-testid={`ncv-arm-remove-${tid(a.id)}`}>Remove</button>
+            </span>
+          ))}
+          <AddField label="New arm" test="ncv-arm" placeholder="arm id" disabled={ro} onAdd={(name) => change((m) => { if (!ID.test(name) || (m.arms ?? []).some((a) => a.id === name)) return `${name} is not a free arm id`; m.arms = [...(m.arms ?? []), { id: name, node: "" }]; })} />
+        </fieldset>
+      </>}
+      {kind === "join" && <Pick label="Matching Fork" test="ncv-join-fork" value={n.fork ?? ""} disabled={ro} none="— none —" options={nodeOpts(peers, "fork")} onChange={(v) => change((m) => { m.fork = v; })} />}
+      {kind !== "loop" && kind !== "fork" && (p.ins.length > 0 || kind === "join") && (
+        <fieldset className="wf-fieldset" data-testid="ncv-inputs">
+          <legend>● Inputs (data connections)</legend>
+          {p.ins.map((x) => (
+            <span key={x.name} className="ncv-stack">
+              <Pick label={<span>{x.name}{x.type ? <span className="muted"> ({x.type})</span> : null}{x.required ? <span className="dat-tag">required</span> : <span className="dat-tag">optional</span>}</span>} test={`ncv-in-${tid(x.name)}`}
+                value={boundTo(n, x.name) ?? ""} disabled={ro} options={opt(readable.filter((d) => !Object.values(n.out ?? {}).includes(d.id)), x.type)}
+                onChange={(v) => ed.run(v ? connect(def, reg, v, path, x.name) : { def: disconnect(def, path, x.name) })} />
+              {portProblems(x.name)}
+            </span>
+          ))}
+          {kind === "join" && <AddField label="New input (a value an arm produced)" test="ncv-join-in" placeholder="port name" disabled={ro} onAdd={(name) => change((m) => { if (!ID.test(name) || has(m.in, name)) return `${name} is not a free port name`; m.in = { ...(m.in ?? {}), [name]: "" }; })} />}
+        </fieldset>
+      )}
+      {kind !== "loop" && p.outs.length > 0 && (
+        <fieldset className="wf-fieldset" data-testid="ncv-outputs">
+          <legend>■ Outputs (each port has its own data node)</legend>
+          {p.outs.map((x) => (
+            <span key={x.name} className="ncv-line">
+              <Pick label={<span>{x.name}{x.type ? <span className="muted"> ({x.type})</span> : null} →</span>} test={`ncv-out-${tid(x.name)}`} value={n.out?.[x.name] ?? ""} disabled={ro} none="— no data node —" options={opt(own, x.type)}
+                onChange={(v) => change((m) => { const o = { ...(m.out ?? {}) }; if (v) o[x.name] = v; else delete o[x.name]; m.out = o; })} />
+              {n.out?.[x.name] && index.has(n.out[x.name]) && <button className="btn" aria-label={`Select the data node ${n.out[x.name]}`} onClick={() => ed.select(`data:${index.get(n.out![x.name])!.key}`)} data-testid={`ncv-out-open-${tid(x.name)}`}>Open</button>}
+              {kind === "merge" && x.name !== "completion" && <button className="btn" disabled={ro} aria-label={`Remove the port ${x.name}`} onClick={() => change((m) => { delete m.out![x.name]; for (const c of Object.values(m.cases ?? {})) delete c[x.name]; })}>Remove</button>}
+            </span>
+          ))}
+        </fieldset>
+      )}
+      {kind !== "loop" && kind !== "fork" && kind !== "end" && (
+        <fieldset className="wf-fieldset" data-testid="ncv-routes">
+          <legend>▶ Routes (control): outcome → what runs next</legend>
+          {p.outcomes.map((oc) => {
+            const r = routeOf(n.next?.[oc]);
+            const targets = r.kind === "exit" ? [...reasonsOf(outer ?? { kind: "loop" }).map((x) => ({ value: x, label: `exit ${x}` })), { value: "+", label: "＋ a new exit" }]
+              : nodeOpts(r.kind === "repeat" ? peersOf(def, loop) : peers);
+            const first = (k: string) => (k === "exit" ? reasonsOf(outer ?? { kind: "loop" }).find((x) => x !== BUDGET) ?? "" : k === "none" ? "" : (k === "repeat" ? outer?.entry : "") || nodeOpts(peers)[0]?.value || "");
+            return (
+              <span key={oc} className="ncv-stack" data-testid="ncv-route" data-outcome={oc}>
+                <span className="ncv-line">
+                  <Pick label={`${oc}:`} test={`ncv-route-kind-${tid(oc)}`} value={r.kind} disabled={ro} none={false}
+                    options={[{ value: "none", label: "— not routed —" }, { value: "node", label: "node (continue)" }, ...(outer ? [{ value: "repeat", label: "repeat ↺ (next iteration)" }, { value: "exit", label: "exit ⇥ (leave the Loop)" }] : [])]}
+                    onChange={(k) => { const t = first(k); if (k !== "none" && k !== "exit" && !t) ed.say({ text: `There is no other node to route ${oc} to yet`, error: true }); else ed.run(setRoute(def, path, oc, k as "node", t)); }} />
+                  {r.kind !== "none" && <Pick label={r.kind === "exit" ? "reason" : r.kind === "repeat" ? "restart at" : "target"} test={`ncv-route-target-${tid(oc)}`} value={r.target} disabled={ro} none={false} options={targets}
+                    onChange={(v) => ed.run(setRoute(def, path, oc, r.kind, v === "+" ? "" : v))} />}
+                  {kind === "branch" && <button className="btn" disabled={ro} aria-label={`Remove the case ${oc}`} onClick={() => change((m) => { delete m.next?.[oc]; })} data-testid={`ncv-case-remove-${tid(oc)}`}>Remove</button>}
+                </span>
+                {where.filter((q) => q.w.outcome === oc).map((q, i) => <span key={i} className="error-text small" role="alert">⚠ {q.x.message}</span>)}
+              </span>
+            );
+          })}
+          {p.outcomes.length === 0 && <div className="small muted">No outcome{kind === "branch" ? ": add a case" : ""}.</div>}
+          {kind === "branch" && <AddField label="New case (true / false for a Boolean selector, or every label of an enumeration)" test="ncv-case" placeholder="case" disabled={ro} onAdd={(name) => change((m) => { if (has(m.next, name)) return `The case ${name} exists`; m.next = { ...(m.next ?? {}), [name]: { node: "" } }; })} />}
+        </fieldset>
+      )}
+      {!loop && kind !== "end" && <label className="wf-inline small"><input type="checkbox" checked={ed.marks.includes(path)} disabled={ro} onChange={() => ed.mark(path)} data-testid="ncv-mark" /> include in the next “Group into Loop” (also Shift+click on the canvas)</label>}
+      <button className="btn danger" disabled={ro} onClick={() => askDelete(path)} data-testid="ncv-node-delete">Delete {path}…</button>
+    </div>
+  );
+}
+
+const resolveT = (reg: NRegistry, t: T | undefined): T => {
+  let r: T = t ?? {};
+  for (let i = 0; i < 10 && r.ref; i++) r = has(reg.types, r.ref) ? reg.types[r.ref] : {};
+  return r;
+};
+interface Added { node: string; handler: string; literal: string; data: string; consumer: string; row: string }
+/** The rows of a folded collection: it stays ONE data node on one port. A row is pinned on the canvas (layout only) or
+    exposed to another consumer through a visible projection task (a new revision; access is checked by the server). */
+function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRegistry; d: DataEnt; fixtures: Fixture[]; onCommitted: (revision: number, text: string) => Promise<void> }) {
+  const fields = fieldsOf(reg, d.rec.type).filter((f) => resolveT(reg, f.type).kind === "collection");
+  const [pick, setPick] = useState("");
+  const [filter, setFilter] = useState("");
+  const [row, setRow] = useState("");
+  const [to, setTo] = useState("");
+  const [res, setRes] = useState<{ key: string; added?: Added; error?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (fields.length === 0) return null;
+  const field = fields.find((f) => f.id === pick) ?? fields[0];
+  const key = resolveT(reg, field.type).key ?? "id";
+  const source = d.rec.input ? [...fixtures].sort((a, b) => Number(b.workflow === ed.id) - Number(a.workflow === ed.id)).map((f) => ({ f, v: isObj(f.inputs) ? f.inputs[d.rec.input as string] : undefined }))
+    .find((x) => isObj(x.v) && Array.isArray(x.v[field.id])) : undefined;
+  const rows = source && isObj(source.v) ? (source.v[field.id] as unknown[]).filter(isObj) : [];
+  const match = rows.filter((r) => String(r[key]).includes(filter.trim()));
+  const dl = ed.layout.data?.[d.id] ?? {}, pinned = dl.pinned ?? [];
+  const setPinned = (next: string[]) => ed.setLayout({ ...ed.layout, data: { ...(ed.layout.data ?? {}), [d.id]: { ...dl, pinned: next } } });
+  const saved = ed.saved && !ed.edited ? ed.saved : null;
+  const free = saved ? entries(saved).flatMap((e) => portsOf(e.node, reg).ins.filter((p) => !boundTo(e.node, p.name) && !p.name.startsWith("slots.")).map((p) => `${e.path}.${p.name}`)) : [];
+  const theRow = pinned.includes(row) ? row : pinned[0] ?? "", consumer = free.includes(to) ? to : free[0] ?? "";
+  const reqKey = `${field.id}|${theRow}|${consumer}`;
+  const expose = async (dryRun: boolean) => {
+    if (!saved) return;
+    setBusy(true);
+    try {
+      const r = await post<{ definition: NativeDef; created: boolean; added: Added }>(`/workflows/${encodeURIComponent(ed.id)}/expose`, { source: d.id, field: field.id, row: theRow, consumer, revision: saved.revision, dryRun });
+      setRes({ key: reqKey, added: r.added });
+      if (!dryRun) await onCommitted(r.definition.revision, `Revision ${r.definition.revision}: the row ${theRow} of ${d.id}.${field.id} is exposed to ${consumer} through the projection task ${r.added.node}.`);
+    } catch (e) {
+      setRes({ key: reqKey, error: errText(e) });
+    } finally { setBusy(false); }
+  };
+  const shown = res?.key === reqKey ? res : null;
+  return (
+    <fieldset className="wf-fieldset" data-testid="ncv-rows" data-data={d.id}>
+      <legend>Rows (the collection stays one data node on one port)</legend>
+      <Pick label="Collection field" test="ncv-rows-field" value={field.id} none={false} options={fields.map((f) => ({ value: f.id, label: `${f.id}${f.visibility && f.visibility !== "public" ? ` 🔒 ${f.visibility} only` : ""}` }))} onChange={setPick} />
+      <div className="small" data-testid="ncv-rows-count">{source ? `${rows.length} rows keyed by ${key} (fixture ${source.f.name})` : `No rows to list: ${field.visibility && field.visibility !== "public" ? `${field.id} is restricted (${field.visibility} only)` : "no fixture holds this input"}.`}</div>
+      {rows.length > 0 && <label>Find a row<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`${key} contains…`} spellCheck={false} data-testid="ncv-rows-filter" /></label>}
+      <ul className="ncv-list" data-testid="ncv-row-list">
+        {match.slice(0, 8).map((r) => {
+          const rid = String(r[key]), on = pinned.includes(rid);
+          return (
+            <li key={rid} data-testid="ncv-row" data-row={rid}>
+              <code>{rid}</code> <span className="muted small">{cut(JSON.stringify(r), 40)}</span>
+              <button className="btn small" aria-pressed={on} onClick={() => setPinned(on ? pinned.filter((x) => x !== rid) : [...pinned, rid])} data-testid="ncv-row-pin">{on ? "📌 Unpin" : "Pin"}</button>
+            </li>
+          );
+        })}
+        {match.length > 8 && <li className="muted small">… {match.length - 8} more: narrow the filter</li>}
+      </ul>
+      <div className="small" data-testid="ncv-pinned">Pinned (layout only, no new revision): {pinned.length ? pinned.map((x) => <code key={x}>{x} </code>) : "none"}</div>
+      <fieldset className="wf-fieldset" data-testid="ncv-expose">
+        <legend>Expose a pinned row to another consumer</legend>
+        {!saved ? <div className="small muted">Exposing a row saves a new revision: publish (or discard) the unpublished graph first.</div> : <>
+          <Pick label="Pinned row" test="ncv-expose-row" value={theRow} none={false} options={pinned.map((x) => ({ value: x }))} onChange={setRow} />
+          <Pick label="Consumer (a free input port)" test="ncv-expose-consumer" value={consumer} none={false} options={free.map((x) => ({ value: x }))} onChange={setTo} />
+          <span className="ncv-line">
+            <button className="btn" disabled={busy || !theRow || !consumer} onClick={() => void expose(true)} data-testid="ncv-expose-preview">Preview</button>
+            <button className="btn primary" disabled={busy || !shown?.added} onClick={() => void expose(false)} data-testid="ncv-expose-commit" title={shown?.added ? "Save a new revision with the projection task" : "Preview first"}>Commit as a new revision</button>
+          </span>
+          {!theRow && <div className="small muted">Pin a row first.</div>}
+          {!consumer && <div className="small muted">No node of revision {saved.revision} has a free input port.</div>}
+          {shown?.added && <div className="small" role="status" data-testid="ncv-expose-result">Preview (nothing saved yet): adds the projection task <code>{shown.added.node}</code> ({shown.added.handler}) with the literal <code>{shown.added.literal}</code> and the data node <code>{shown.added.data}</code> → <code>{shown.added.consumer}</code>. No port per row is created.</div>}
+          {shown?.error && <div className="small error-text" role="alert" data-testid="ncv-expose-error">Refused — {shown.error}</div>}
+        </>}
+      </fieldset>
+    </fieldset>
+  );
+}
+
+function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted }: {
+  ed: Editor; reg: NRegistry; dkey: string; ro: boolean; fixtures: Fixture[]; askDelete: (target: string) => void; onCommitted: (revision: number, text: string) => Promise<void>;
+}) {
+  const def = ed.def, d = dataList(def).find((x) => x.key === dkey);
+  const [lit, setLit] = useState<string | null>(null);
+  if (!d) return null;
+  const refs = refsOf(def, d.id), prod = refs.find((r) => r.write), cons = refs.filter((r) => !r.write);
+  const origin = typeof d.rec.input === "string" ? "input" : has(d.rec, "literal") ? "literal" : "produced";
+  const change = (f: (rec: DataRec) => void) => { const c = clone(def); f(scopeAt(c, d.scope).data[d.id]); ed.run({ def: c }); };
+  const free = entries(def).filter((e) => inside(d.scope, e.loop)).flatMap((e) => portsOf(e.node, reg).ins.filter((p) => !boundTo(e.node, p.name)).map((p) => ({ value: `${e.path}|${p.name}`, label: `${e.path}.${p.name}${p.type ? ` (${p.type})` : ""}`, disabled: !!p.type && p.type !== d.rec.type })));
+  const literal = lit ?? (has(d.rec, "literal") ? JSON.stringify(d.rec.literal) : "");
+  const setLiteral = () => { if (lit == null) return; let v: unknown = lit; try { v = JSON.parse(lit); } catch { /* kept as text */ } change((rec) => { rec.literal = v; }); setLit(null); };
+  return (
+    <div className="agentsys-form ncv-inspector" data-testid="ncv-data-inspector" data-data={dkey}>
+      <h4>▤ {d.id} <span className="muted small">data node{d.scope ? ` of the Loop ${d.scope}` : ""}</span></h4>
+      <NameField value={d.id} label="Data id (label)" test="ncv-data-name" disabled={ro} hint="Renaming is an executable change: the id is renamed in every port, slot, feedback, publication and case that names it."
+        onRename={(to) => { const r = renameData(def, ed.layout, dkey, to); if (ed.run(r) && "key" in r) ed.select(`data:${r.key}`); }} />
+      <Pick label="Type" test="ncv-data-type" value={d.rec.type} disabled={ro} none={false} options={Object.keys(reg.types).map((t) => ({ value: t }))} onChange={(v) => change((rec) => { rec.type = v; })} />
+      <Pick label="Origin" test="ncv-data-origin" value={origin} disabled={ro} none={false}
+        options={[{ value: "produced", label: "produced by a node" }, { value: "input", label: "run input", disabled: !!d.scope }, { value: "literal", label: "literal (a constant)", disabled: !!d.scope }]}
+        onChange={(v) => change((rec) => { if (v === "input") { rec.input = rec.input ?? d.id; delete rec.literal; } else if (v === "literal") { rec.literal = has(rec, "literal") ? rec.literal : ""; delete rec.input; } else { delete rec.input; delete rec.literal; } })} />
+      {origin === "input" && <label>Run input name<input value={d.rec.input ?? ""} disabled={ro} onChange={(e) => change((rec) => { rec.input = e.target.value; })} spellCheck={false} data-testid="ncv-data-input" /></label>}
+      {origin === "literal" && <label>Literal (JSON; plain text is kept as a string)<input value={literal} disabled={ro} onChange={(e) => setLit(e.target.value)} onBlur={setLiteral} onKeyDown={(e) => { if (e.key === "Enter") setLiteral(); }} spellCheck={false} data-testid="ncv-data-literal" /></label>}
+      <div className="small" data-testid="ncv-data-producer">Producer: {prod ? <><button className="link-btn" onClick={() => ed.select(prod.node)}>{prod.node}</button>.{prod.port} <span className="muted">({prod.what})</span></> : origin === "produced" ? "— none yet" : `— none (${origin === "input" ? `run input ${d.rec.input}` : "literal"})`}</div>
+      <div className="small">Consumers ({cons.length}):</div>
+      <ul className="ncv-list" data-testid="ncv-data-consumers">
+        {cons.map((r) => (
+          <li key={`${r.node}.${r.port}`} data-testid="ncv-data-consumer" data-node={r.node} data-port={r.port}>
+            <button className="link-btn" onClick={() => ed.select(r.node)}>{r.node}</button>.{r.port} <span className="muted small">({r.what})</span>
+            <button className="btn small" disabled={ro} aria-label={`Disconnect ${d.id} from ${r.node}.${r.port}`}
+              onClick={() => { const c = clone(def); eachData(c, (x, q, set) => { if (x === d.id && !q.write && q.node === r.node && q.port === r.port) set(undefined); }); ed.run({ def: c, note: `Disconnected ${r.node}.${r.port}: only this link was removed.` }); }} data-testid="ncv-disconnect">Disconnect</button>
+          </li>
+        ))}
+        {cons.length === 0 && <li className="muted small">nothing reads it</li>}
+      </ul>
+      <Pick label="Connect to a free input port" test="ncv-data-connect" value="" disabled={ro || free.length === 0} none={free.length ? "— choose a port —" : "— no free input port —"} options={free}
+        onChange={(v) => { const [node, port] = v.split("|"); if (node && port) ed.run(connect(def, reg, d.id, node, port)); }} />
+      <RowsPanel ed={ed} reg={reg} d={d} fixtures={fixtures} onCommitted={onCommitted} />
+      <button className="btn danger" disabled={ro} onClick={() => askDelete(`data:${dkey}`)} data-testid="ncv-data-delete">Delete {d.id}…</button>
+    </div>
+  );
+}
+
+/** What one iteration did at the selected node or data node (never a value of another iteration). */
+function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | null }) {
+  const round = rp.round;
+  const head = (
+    <div className="small" data-testid="ncv-rp-round">
+      {rp.loop && round ? <>Iteration {rp.iteration} of the Loop <code>{rp.loop}</code>: {round.start ? `${round.start.kind === "enter" ? "entered" : "repeated"} at ${round.start.at}` : "not started"};{" "}
+        {round.end ? (round.end.kind === "exit" ? `left through the exit ${round.end.reason}` : `ended by repeating at ${round.end.repeat}`) : "still open"}.</>
+        : "This run has no Loop: the whole run is shown."}
+    </div>
+  );
+  if (!sel) return <div className="agentsys-form" data-testid="ncv-replay-inspector">{head}<div className="small muted">Select a node or a data node to see what this iteration read and wrote.</div></div>;
+  if (sel.startsWith("data:")) {
+    const id = leaf(sel.slice(5)), v = rp.data[id];
+    return (
+      <div className="agentsys-form" data-testid="ncv-replay-inspector" data-data={id}>
+        <h4>▤ {id} <span className="muted small">iteration {rp.iteration}</span></h4>{head}
+        <div className="small" data-testid="ncv-rp-data" data-state={v?.state ?? "absent"}>
+          {v?.state === "committed" ? <>Value <code data-testid="ncv-rp-value">{show(v.value)}</code> · version <code>{short(v.version)}</code>{v.iteration ? ` · written in iteration ${v.iteration}` : ""}</> : <>{STATE[v?.state ?? ""] ?? v?.state ?? "absent"}: no value in this iteration{v?.producer ? ` (produced by ${v.producer})` : ""}.</>}
+        </div>
+      </div>
+    );
+  }
+  const st = rp.nodes[sel], n = nodeAt(def, sel), id = leaf(sel), loop = parentOf(sel);
+  if (!st || !n) return <div className="agentsys-form" data-testid="ncv-replay-inspector">{head}<div className="small muted">The run's revision has no node {sel}.</div></div>;
+  const pred = rp.routes.filter((r) => (r.route?.node === id || r.route?.repeat === id) && (r.kind === "node" ? parentOf(r.from) === loop && !r.route?.repeat : r.kind === "exit" ? !loop : r.from === loop)).pop();
+  const ins = Object.entries(st.inputs), missing = ins.filter(([, v]) => v.state !== "read").map(([k]) => k);
+  const val = (port: string) => (st.inputs[port]?.state === "read" ? show(st.inputs[port].value) : `(${st.inputs[port]?.state ?? "absent"})`);
+  const skipped = n.kind === "branch" ? Object.keys(n.next ?? {}).filter((c) => c !== st.case) : [];
+  return (
+    <div className="agentsys-form" data-testid="ncv-replay-inspector" data-node={sel} data-state={st.state}>
+      <h4>{ICON[n.kind] ?? "◻"} {sel} <span className="muted small">iteration {rp.iteration}</span></h4>{head}
+      <div className="small" data-testid="ncv-rp-state">State: <b>{STATE[st.state] ?? st.state}</b>{st.state === "later" ? " — it runs in a later iteration, not in this one" : st.state === "skipped" ? " — this path was not taken" : ""}</div>
+      <div className="small" data-testid="ncv-rp-pred">Control predecessor: {pred ? <><code>{pred.from}</code>{pred.outcome ? ` — ${pred.outcome}` : ` (${pred.kind})`}</> : st.state === "ran" && !loop ? "the workflow entry" : "— none in this iteration"}</div>
+      {n.kind === "decision" && st.state === "ran" && <div className="small" data-testid="ncv-rp-decision">Decision: left <code>{val("left")}</code> {OPS[n.op ?? ""] ?? n.op} right <code>{val("right")}</code> → <b>{show(st.outputs.value?.value)}</b></div>}
+      {n.kind === "branch" && st.state === "ran" && <div className="small" data-testid="ncv-rp-branch">Branch: selected case <b>{st.case ?? st.outcome}</b>; skipped: {skipped.length ? skipped.map((c) => <code key={c}>{c} </code>) : "none"}</div>}
+      <div className="small">Inputs ({ins.length}):</div>
+      <ul className="ncv-list">
+        {ins.map(([port, v]) => (
+          <li key={port} data-testid="ncv-rp-input" data-port={port} data-state={v.state}>
+            <code>{port}</code> ← {v.data ?? "—"}: {v.state === "read" ? <><code>{show(v.value)}</code> <span className="muted small">version {short(v.version)}</span></> : <span className={`ncv-input-state s-${v.state}`}>{STATE[v.state] ?? v.state}{v.producer ? ` (waits for ${v.producer})` : ""}</span>}
+          </li>
+        ))}
+      </ul>
+      <div className="small" data-testid="ncv-rp-missing">Missing inputs: {missing.length ? missing.join(", ") : "none"}</div>
+      <div className="small">Outputs:</div>
+      <ul className="ncv-list">
+        {Object.entries(st.outputs).map(([port, v]) => <li key={port} data-testid="ncv-rp-output" data-port={port}><code>{port}</code> → {v.data}: <code>{show(v.value)}</code> <span className="muted small">version {short(v.version)}</span></li>)}
+        {Object.keys(st.outputs).length === 0 && <li className="muted small">none in this iteration</li>}
+      </ul>
+      <div className="small" data-testid="ncv-rp-outcome">Chosen outcome: <b>{st.outcome ?? "—"}</b></div>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------- the editor bar (draft, publish) and the canvas
+/** What the working copy is (a saved revision, unsaved changes or the stored draft) and what can be done with it. */
+export function EditorBar({ ed }: { ed: Editor }) {
+  const n = ed.diag.errors.length, invalid = ed.diag.state !== "pending" && n > 0;
+  if (ed.readOnly) return <div className="wfx-banner ncv-bar" role="status" data-testid="ncv-readonly"><span>{ed.readOnly}</span></div>;
+  if (!ed.edited && !ed.stale) return null;
+  return (
+    <div className="wfx-banner ncv-bar" role="status" data-testid={ed.draft ? "wf-draft-banner" : "ncv-unsaved"} data-base={ed.base}>
+      <span>{ed.draft
+        ? ed.saved ? <>This is an <b>unpublished draft of revision {ed.base}</b>: the saved revisions are unchanged{ed.dirty ? " (this copy has changes the stored draft does not have)" : ""}.</>
+          : <>This is an <b>unpublished draft</b>: the workflow is not published yet{ed.dirty ? " (this copy has changes the stored draft does not have)" : ""}.</>
+        : <>Unsaved changes to revision {ed.base}.</>} It does not run until it has no diagnostics and is published as a revision.</span>
+      {ed.stale && <span className="error-text" data-testid="wf-draft-stale">The draft changed elsewhere; this copy is kept here.{" "}
+        <button className="link-btn" onClick={() => ed.reload()} data-testid="wf-draft-reload">Reload the stored draft</button></span>}
+      <button className="btn primary small" disabled={ed.busy || invalid || ed.diag.state === "pending"} onClick={() => void ed.publish()} data-testid="wf-save"
+        title={invalid ? `Not publishable: ${n} diagnostics` : `Publish as revision ${ed.head + 1}`}>Publish</button>
+      <button className="btn small" disabled={ed.busy || (ed.draft && !ed.dirty)} onClick={() => void ed.saveDraft()} data-testid="wf-save-draft" title="Store this graph as the unpublished draft (it may have diagnostics)">Save draft</button>
+      {ed.dirty && <button className="btn small" onClick={() => ed.revert()} data-testid="wf-discard" title={ed.draft ? "Back to the stored draft" : `Back to revision ${ed.base}`}>Discard changes</button>}
+      {ed.draft && <button className="btn small" onClick={() => void ed.discardDraft()} data-testid="wf-discard-draft">Discard draft</button>}
+    </div>
+  );
+}
+/** Whether the graph on screen can run, and which saved revision a run would start. */
+export function execOf(ed: Editor): { blocked: boolean; runs: number | null; text: string } {
+  const n = ed.diag.errors.length, runs = ed.saved ? ed.saved.revision : null;
+  if (!ed.saved) return { blocked: true, runs, text: `Blocked: this draft was never published${n ? ` and has ${n} diagnostics` : ""} — nothing runs until it is published as a revision.` };
+  if (!ed.edited) return { blocked: false, runs, text: `Revision ${ed.saved.revision} is saved: Runs start it.` };
+  if (ed.diag.state === "pending") return { blocked: true, runs, text: `Checking the graph… Runs start the saved revision ${runs}.` };
+  if (n) return { blocked: true, runs, text: `Blocked: ${n} diagnostics — this graph cannot be published or run. Runs start the saved revision ${runs}, not this graph.` };
+  return { blocked: false, runs, text: `Unpublished changes: Runs start the saved revision ${runs} until this graph is published.` };
+}
+
+export interface CanvasProps {
+  ed: Editor; reg: NRegistry; sel: string | null; onSel: (k: string | null) => void; viewer: string; fixtures: Fixture[]; runs: RunRow[]; run: string | null; setRun: (r: string) => void;
+  /** The Data editor / operation details of the saved revision (null when the saved revision has no such node). */
+  dataEditor: (key: string) => React.ReactNode; opDetails: (path: string) => React.ReactNode; overview: React.ReactNode;
+  onCommitted: (revision: number, text: string) => Promise<void>;
+}
+const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
+export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted }: CanvasProps) {
+  const [replayOn, setReplayOn] = useState(false);
+  const [iter, setIter] = useState<number | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const [scopePick, setScopePick] = useState("auto");
+  const [seek, setSeek] = useState<{ x: number; y: number; n: number } | null>(null);
+  const box = useRef<HTMLDivElement | null>(null);
+  const [loopPick, setLoopPick] = useState<string | null>(null);
+  const rp = useReplay(replayOn ? run : null, iter, viewer, loopPick);
+  useEffect(() => { setIter(null); setLoopPick(null); }, [run]);
+  const replaying = replayOn && !!run;
+  const def = replaying ? rp?.def ?? null : ed.def;
+  const overlay = replaying && rp?.def ? rp.replay : null;
+  const ro = !!ed.readOnly || replaying;
+  const layout = ed.layout, view = layout.view ?? {}, mode = modeOf(layout), zoom = clamp(typeof view.zoom === "number" ? view.zoom : 1);
+  const geo = useMemo(() => (def ? geometry(def, reg, layout, mode, !!overlay) : null), [def, reg, layout, mode, !!overlay]);
+  const problems = replaying ? [] : ed.diag.errors;
+  const exec = execOf(ed);
+
+  // pan is the scroll position of the box: restored when a graph is opened, stored (layout only) when it settles
+  useEffect(() => { const b = box.current; if (b) { b.scrollLeft = view.x ?? 0; b.scrollTop = view.y ?? 0; } }, [ed.stamp]);
+  useEffect(() => { const b = box.current; if (b && seek) { b.scrollLeft = seek.x; b.scrollTop = seek.y; } }, [seek]);
+  const scrollT = useRef(0);
+  const live = useRef({ ed, replaying });
+  live.current = { ed, replaying };
+  const onScroll = () => {
+    window.clearTimeout(scrollT.current);
+    scrollT.current = window.setTimeout(() => {
+      const b = box.current, e = live.current.ed, v = e.layout.view ?? {};
+      if (!b || live.current.replaying || ((v.x ?? 0) === b.scrollLeft && (v.y ?? 0) === b.scrollTop)) return;
+      e.setLayout({ ...e.layout, view: { ...v, x: b.scrollLeft, y: b.scrollTop } });
+    }, 300);
+  };
+  useEffect(() => () => window.clearTimeout(scrollT.current), []);
+  const setView = (v: NonNullable<NLayout["view"]>) => ed.setLayout({ ...layout, view: { ...view, ...v } });
+  const fit = () => {
+    const b = box.current;
+    if (!b || !geo) return;
+    setView({ zoom: clamp(Math.min(b.clientWidth / geo.width, b.clientHeight / geo.height)), x: 0, y: 0 });
+    setSeek({ x: 0, y: 0, n: Date.now() });
+  };
+  const selBox = geo && sel ? (sel.startsWith("data:") ? geo.dat[sel.slice(5)] : geo.op[sel]) : undefined;
+  const zoomSel = () => {
+    const b = box.current;
+    if (!b || !selBox) return;
+    const z = clamp(Math.min(b.clientWidth / (selBox.w + 120), b.clientHeight / (selBox.h + 120)));
+    const x = Math.max(0, Math.round((selBox.x - 60) * z)), y = Math.max(0, Math.round((selBox.y - 60) * z));
+    setView({ zoom: z, x, y });
+    setSeek({ x, y, n: Date.now() });
+  };
+  const setFolded = (ids: string[], folded: boolean) => ed.setLayout({ ...layout, data: { ...(layout.data ?? {}), ...Object.fromEntries(ids.map((id) => [id, { ...(layout.data?.[id] ?? {}), folded }])) } });
+
+  // placement: by keyboard at the next free position (inside the selected Loop), by drag where it is dropped
+  const loops = entries(ed.def).filter((e) => e.node.kind === "loop").map((e) => e.path);
+  const selScope = !sel ? "" : sel.startsWith("data:") ? parentOf(sel.slice(5)) : nodeAt(ed.def, sel)?.kind === "loop" ? sel : parentOf(sel);
+  const scope = scopePick === "auto" ? selScope : loops.includes(scopePick) ? scopePick : "";
+  const isEnd = (stencil: string) => stencil === "end" || reg.handlers.find((h) => h.name === stencil)?.kind === "end";
+  const stencils = [{ id: "data", label: "▤ Data", hint: "A data node: a run input, a literal or a produced value" },
+    ...reg.handlers.map((h) => ({ id: h.name, label: `${ICON[h.kind] ?? "◻"} ${h.title || h.name}`, hint: `${h.kind} handler ${h.name}${h.kind === "end" ? " (an End: it closes the workflow)" : ""}` })),
+    ...Object.entries(CONTROL).filter(([k]) => k !== "end").map(([k, label]) => ({ id: k, label: `${ICON[k] ?? "◻"} ${label}`, hint: `Control node: ${label} (no handler, role or Skill)` }))];
+  const put = (stencil: string, into: string, at?: { x: number; y: number }) => {
+    const r = place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
+    if ("error" in r || !at || !r.sel) return ed.run(r);
+    const l = r.sel.startsWith("data:") ? { ...layout, data: { ...(layout.data ?? {}), [leaf(r.sel)]: { ...(layout.data?.[leaf(r.sel)] ?? {}), x: Math.round(at.x - DW / 2), y: Math.round(at.y - DH / 2) } } }
+      : { ...layout, nodes: { ...(layout.nodes ?? {}), [r.sel]: { x: Math.round(at.x - NW / 2), y: Math.round(at.y - 20) } } };
+    return ed.run({ def: r.def, layout: l, sel: r.sel });
+  };
+  const drop = (e: React.DragEvent) => {
+    const stencil = e.dataTransfer.getData("text/plain");
+    if (!stencil.startsWith("ncv:") || ro || !geo) return;
+    e.preventDefault();
+    const r = e.currentTarget.querySelector("svg")?.getBoundingClientRect();
+    const p = { x: (e.clientX - (r?.left ?? 0)) / zoom, y: (e.clientY - (r?.top ?? 0)) / zoom };
+    const into = loops.filter((l) => { const b = geo.op[l]; return b && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h; }).sort((a, b) => b.length - a.length)[0] ?? "";
+    put(stencil.slice(4), into, p);
+  };
+  const move = (key: string, dx: number, dy: number) => {
+    if (!geo || (!dx && !dy)) return;
+    const nodes = { ...(layout.nodes ?? {}) }, data = { ...(layout.data ?? {}) };
+    const at = (b: Box) => ({ x: b.x + dx, y: b.y + dy });
+    if (key.startsWith("data:")) { const k = key.slice(5); if (geo.dat[k]) data[leaf(k)] = { ...(data[leaf(k)] ?? {}), ...at(geo.dat[k]) }; }
+    else {
+      // a Loop is drawn around its body: moving it moves every node and data node inside
+      for (const [p, b] of Object.entries(geo.op)) if (p === key || p.startsWith(`${key}/`)) nodes[p] = at(b);
+      for (const d of geo.data) if ((d.scope === key || d.scope.startsWith(`${key}/`)) && geo.dat[d.key]) data[d.id] = { ...(data[d.id] ?? {}), ...at(geo.dat[d.key]) };
+    }
+    ed.commit(ed.def, { ...layout, nodes, data });
+  };
+  const wire = (from: WireFrom, to: WireTo | null) => {
+    if (!to) { ed.say({ text: "Not connected: drop on an input port (●), a node or the Loop boundary.", error: true }); return; }
+    if ("data" in from) {
+      let port = to.dir === "in" ? to.port : undefined;
+      if (!port) {
+        const n = nodeAt(ed.def, to.node), d = dataIndex(ed.def).get(from.data);
+        const free = n ? portsOf(n, reg).ins.filter((p) => !boundTo(n, p.name) && (!p.type || p.type === d?.rec.type)) : [];
+        if (free.length !== 1) { ed.say({ text: `Not connected: drop ${from.data} on one input port (●) of ${to.node} — ${free.length} of its free ports accept ${d?.rec.type ?? "it"}.`, error: true }); return; }
+        port = free[0].name;
+      }
+      ed.run(connect(ed.def, reg, from.data, to.node, port));
+      return;
+    }
+    const loop = parentOf(from.node);
+    if (loop && to.node === loop) ed.run(setRoute(ed.def, from.node, from.outcome, "exit", to.dir === "outcome" && to.port ? to.port : ""));
+    else if (parentOf(to.node) === loop && to.node !== from.node) {
+      const r = setRoute(ed.def, from.node, from.outcome, "node", leaf(to.node));
+      ed.run("def" in r && loop ? { ...r, note: `${from.node}.${from.outcome} continues at ${leaf(to.node)}. To restart the body there instead (a return arrow), choose “repeat” for this outcome in the inspector.` } : r);
+    } else ed.say({ text: `Refused: a route stays inside its scope — ${from.node} cannot route to ${to.node}${loop ? "; leave the Loop through an exit (drop on its boundary)" : ""}.`, error: true });
+  };
+  const impact = pending && !replaying ? impactOf(ed.def, pending) : null;
+  const doGroup = () => {
+    const paths = [...new Set([...ed.marks, ...(sel && !sel.startsWith("data:") && !ed.marks.length ? [sel] : [])])];
+    const r = group(ed.def, layout, reg, entries(ed.def).map((e) => e.path).filter((p) => paths.includes(p)));
+    if (ed.run(r)) for (const p of ed.marks) ed.mark(p);
+  };
+  const keys = (e: React.KeyboardEvent) => {
+    const t = e.target as HTMLElement;
+    if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || ro) return;
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); if (e.shiftKey) ed.redo(); else ed.undo(); }
+    else if ((e.ctrlKey || e.metaKey) && k === "y") { e.preventDefault(); ed.redo(); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && sel && t.closest("svg")) { e.preventDefault(); setPending(sel); }
+  };
+  const selData = sel?.startsWith("data:") ? sel.slice(5) : null;
+  const kinds = def ? [...new Set(entries(def).map((e) => String(e.node.kind)))] : [];
+  const runRow = runs.find((r) => r.id === run);
+  return (
+    <div className="agentsys-design ncv" onKeyDown={keys} data-testid="ncv" data-readonly={ro ? "true" : "false"}>
+      {!ro && (
+        <div className="ncv-palette" role="group" aria-label="Stencils: Enter places one, or drag it onto the canvas" data-testid="ncv-palette">
+          <div className="small muted">Stencils of <code>{reg.release}</code></div>
+          <label className="small">Place into
+            <select value={scopePick === "auto" || loops.includes(scopePick) ? scopePick : "auto"} onChange={(e) => setScopePick(e.target.value)} data-testid="ncv-place-scope">
+              <option value="auto">{scope && scopePick === "auto" ? `the selected Loop (${scope})` : "the selection's scope"}</option>
+              <option value="">the top level</option>
+              {loops.map((l) => <option key={l} value={l}>Loop {l}</option>)}
+            </select>
+          </label>
+          {stencils.map((s) => (
+            <button key={s.id} className="btn small ncv-stencil" draggable title={`${s.hint}. Enter places it at the next free position${scope ? ` inside ${scope}` : ""}; drag to place it by hand.`}
+              onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${s.id}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(s.id, scope)} data-testid="ncv-stencil" data-stencil={s.id}>{s.label}</button>
+          ))}
+        </div>
+      )}
+      <div className="agentsys-canvas">
+        <div className="agentsys-toolbar ncv-toolbar" role="toolbar" aria-label="Canvas tools">
+          <button className="btn small" disabled={ro || !ed.canUndo} onClick={ed.undo} title="Undo (Ctrl+Z)" data-testid="ncv-undo">↶ Undo</button>
+          <button className="btn small" disabled={ro || !ed.canRedo} onClick={ed.redo} title="Redo (Ctrl+Shift+Z or Ctrl+Y)" data-testid="ncv-redo">↷ Redo</button>
+          <span role="group" aria-label="View" className="ncv-seg">
+            {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m} onClick={() => setView({ mode: m })} data-testid={`ncv-mode-${m}`}
+              title={m === "combined" ? "Control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
+          </span>
+          <span role="group" aria-label="Zoom" className="ncv-seg">
+            <button className="btn small" aria-label="Zoom out" onClick={() => setView({ zoom: clamp(zoom - 0.1) })} data-testid="ncv-zoom-out">−</button>
+            <span className="small" data-testid="ncv-zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
+            <button className="btn small" aria-label="Zoom in" onClick={() => setView({ zoom: clamp(zoom + 0.1) })} data-testid="ncv-zoom-in">+</button>
+            <button className="btn small" disabled={!selBox} onClick={zoomSel} data-testid="ncv-zoom-sel">Zoom to selection</button>
+            <button className="btn small" onClick={fit} data-testid="ncv-fit">Fit to graph</button>
+          </span>
+          <span role="group" aria-label="Data nodes" className="ncv-seg">
+            <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), true)} data-testid="ncv-fold-all" title="Fold every value (layout only): fields hidden; the Control view lists a produced value inside its producer">Fold all</button>
+            <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), false)} data-testid="ncv-expand-all" title="Expand every value (layout only): its own data node, with its fields">Expand all</button>
+          </span>
+          <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
+            title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
+          <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>
+          <label className="small ncv-seg">Replay run
+            <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
+              <option value="">off (edit)</option>
+              {runs.map((r) => <option key={r.id} value={r.id}>{short(r.id)} · revision {r.revision} · {r.status}</option>)}
+            </select>
+          </label>
+          {replaying && rp?.replay && rp.def && Object.values(rp.def.nodes ?? {}).filter((n) => n.kind === "loop").length > 1 && (
+            <label className="small ncv-seg">Loop
+              <select value={rp.replay.loop ?? ""} onChange={(e) => { setIter(null); setLoopPick(e.target.value); }} data-testid="ncv-replay-loop" title="The Loop whose iterations are replayed">
+                {Object.entries(rp.def.nodes ?? {}).filter(([, n]) => n.kind === "loop").map(([k]) => <option key={k} value={k}>{k}</option>)}
+              </select>
+            </label>)}
+          {replaying && rp?.replay && (rp.replay.iterations.length > 0
+            ? <label className="small ncv-seg">Iteration
+              <select value={rp.replay.iteration} onChange={(e) => setIter(Number(e.target.value))} data-testid="ncv-iteration">{rp.replay.iterations.map((i) => <option key={i} value={i}>{i}</option>)}</select>
+            </label>
+            : <span className="small muted" data-testid="ncv-no-iterations">no Loop iterations</span>)}
+          <span className={`small ncv-exec${exec.blocked ? " blocked" : ""}`} role="status" data-testid="ncv-exec" data-blocked={exec.blocked ? "true" : "false"} data-runs={exec.runs ?? ""}>{exec.blocked ? "⛔ " : "▶ "}{exec.text}</span>
+        </div>
+        {replaying && (
+          <div className="wfx-banner" role="status" data-testid="ncv-replay-banner" data-revision={rp?.def?.revision ?? ""}>
+            <span>{rp?.error ? <span className="error-text">The run could not be replayed — {rp.error}</span> : !rp?.def ? "Loading the run…"
+              : <>Replay of run <code>{short(run)}</code> ({runRow?.status ?? rp.replay?.status ?? "?"}{rp.replay?.exitReason ? `, exit ${rp.replay.exitReason}` : ""}) on <b>revision {rp.def.revision}</b>, read-only
+                {ed.saved?.revision !== rp.def.revision || ed.edited ? ` — the run's own revision is shown, not the graph open in the editor (${ed.edited ? "unpublished changes" : `revision ${ed.saved?.revision}`})` : ""}.
+                {" "}Dimmed nodes did not run in this iteration; only this iteration's values are shown.</>}</span>
+          </div>
+        )}
+        {ed.notice && !replaying && <div className={`small ncv-notice${ed.notice.error ? " error-text" : ""}`} role={ed.notice.error ? "alert" : "status"} data-testid="ncv-notice" data-error={ed.notice.error ? "true" : "false"}>{ed.notice.text}</div>}
+        <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box">
+          {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} readOnly={ro}
+            onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} />
+            : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
+          {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}
+        </div>
+        {!replaying && (
+          <div className="ncv-diagnostics" role="region" aria-label="Diagnostics" data-testid="ncv-diagnostics" data-count={ed.diag.errors.length} data-state={ed.diag.state}>
+            <div className="small"><b>Diagnostics</b> {ed.diag.state === "pending" ? "— checking…" : ed.diag.state === "error" ? <span className="error-text">— the graph could not be checked: {ed.diag.error}</span>
+              : ed.diag.errors.length ? `— ${ed.diag.errors.length}: the graph cannot be published or run` : "— none: the graph is valid"}</div>
+            <ul className="wf-problems inline">
+              {ed.diag.errors.map((p, i) => {
+                const w = whereOf(p), target = w.data && dataList(ed.def).some((d) => d.key === w.data) ? `data:${w.data}` : w.node && nodeAt(ed.def, w.node) ? w.node : null;
+                return (
+                  <li key={i}><button className="link-btn error-text ncv-diag" disabled={!target} onClick={() => target && onSel(target)} data-testid="ncv-diagnostic" data-code={p.code ?? ""} data-node={w.node ?? ""} data-port={w.port ?? ""}
+                    title={target ? `Select ${target}` : undefined}>⚠ <code>{p.path}</code> {p.message}{p.repair ? ` — ${p.repair}` : ""}</button></li>
+                );
+              })}
+              {ed.diag.warnings.map((p, i) => <li key={`w${i}`} className="small" data-testid="ncv-warning"><code>{p.path}</code> {p.message}</li>)}
+            </ul>
+          </div>
+        )}
+        <div className="agentsys-legend small">
+          <span>▤ data node (dashed border, no control ports)</span><span>● input · ■ output · ▶ outcome</span><span>— solid arrow: control · ┄ dashed: data · ↺ repeat · ⇥ exit</span>
+          <span>{kinds.map((k) => `${ICON[k] ?? "◻"} ${k}`).join(" · ")}</span><span>Runs: {runs.length}</span>
+        </div>
+      </div>
+      <div className="agentsys-inspector" data-testid="wf-inspector">
+        {impact && pending && (
+          <div className="agentsys-form ncv-confirm" role="alertdialog" aria-label={`Delete ${pending.replace(/^data:/, "")}?`} data-testid="ncv-delete-panel" data-target={pending}>
+            <h4>Delete {pending.startsWith("data:") ? `the data node ${leaf(pending)}` : `the node ${pending}`}?</h4>
+            <div className="small">It removes {impact.nodes.length ? <>the node{impact.nodes.length > 1 ? "s" : ""} {impact.nodes.map((x) => <code key={x}>{x} </code>)}</> : null}{impact.nodes.length && impact.data.length ? "and " : ""}
+              {impact.data.length ? <>the data node{impact.data.length > 1 ? "s" : ""} {impact.data.map((x) => <code key={x}>{x} </code>)}</> : null}, and these bindings:</div>
+            <ul className="ncv-list" data-testid="ncv-impact">
+              {impact.consumers.map((r, i) => <li key={`c${i}`} data-testid="ncv-impact-consumer" data-node={r.node} data-port={r.port}>consumer <code>{r.node}.{r.port}</code> loses <code>{r.what}</code></li>)}
+              {impact.feedback.map((r, i) => <li key={`f${i}`} data-testid="ncv-impact-feedback" data-node={r.node}>feedback <code>{r.node}</code> {r.port.replace(/^slots\./, "slot ").replace(".feedback.", " ↺ ")} loses <code>{r.what}</code></li>)}
+              {impact.results.map((r, i) => <li key={`r${i}`} data-testid="ncv-impact-result" data-node={r.node}>binding <code>{r.node}</code> {r.port} loses its {r.what}</li>)}
+              {impact.routes.map((r, i) => <li key={`n${i}`} data-testid="ncv-impact-route">route <code>{r}</code> loses its target</li>)}
+              {impact.consumers.length + impact.feedback.length + impact.results.length + impact.routes.length === 0 && <li className="muted">nothing else refers to it</li>}
+            </ul>
+            <span className="ncv-line">
+              <button className="btn" onClick={() => setPending(null)} data-testid="ncv-delete-cancel">Cancel</button>
+              <button className="btn danger" onClick={() => { const t = pending; setPending(null); if (ed.run({ def: remove(ed.def, t), note: `Deleted ${t.replace(/^data:/, "")} (Undo restores it).` }) && sel === t) onSel(null); }} data-testid="ncv-delete-confirm">Delete</button>
+            </span>
+          </div>
+        )}
+        {replaying ? <>
+          {rp?.replay && rp.def && <ReplayPanel rp={rp.replay} def={rp.def} sel={sel} />}
+          {sel && !selData && opDetails(sel)}
+        </> : selData != null ? <>
+          <DataProps key={`props:${selData}`} ed={ed} reg={reg} dkey={selData} ro={ro} fixtures={fixtures} askDelete={setPending} onCommitted={onCommitted} />
+          {dataEditor(selData) ?? <div className="small muted" data-testid="ncv-no-data-editor">Values, mapping and history open once this data node is part of a saved revision.</div>}
+        </> : sel ? <>
+          <NodeInspector key={`props:${sel}`} ed={ed} reg={reg} path={sel} ro={ro} problems={problems} askDelete={setPending} />
+          {opDetails(sel)}
+        </> : <>
+          <div className="agentsys-form ncv-inspector" data-testid="ncv-graph-inspector">
+            <h4>{ed.def.id} <span className="muted small">schema {ed.def.schemaVersion} · {entries(ed.def).length} nodes · {dataList(ed.def).length} data nodes</span></h4>
+            <Pick label="Entry (the first node of a run)" test="ncv-entry" value={ed.def.entry ?? ""} disabled={ro} none="— none —" options={peersOf(ed.def, "").filter(([, n]) => n.kind !== "end").map(([k, n]) => ({ value: k, label: `${k} (${n.kind})` }))}
+              onChange={(v) => ed.commit({ ...ed.def, entry: v })} />
+            <div className="small muted">Select a node or a data node to edit its properties; every drag on the canvas has a control here.</div>
+          </div>
+          {overview}
+        </>}
+      </div>
+    </div>
+  );
+}
