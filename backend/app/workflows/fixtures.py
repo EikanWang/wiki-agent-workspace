@@ -28,8 +28,9 @@ class SimulatedCrash(BaseException):
     """The process dies here (a test of recovery): not an error the executor handles."""
 
 
-def template(wf_id: str) -> dict[str, Any]:
-    return json.loads((TEMPLATES_DIR / f"{wf_id}.json").read_text("utf-8"))
+def template(wf_id: str, legacy: bool = False) -> dict[str, Any]:
+    """A shipped template: the current revision (schema 2, reference@4), or the legacy schema-1 one."""
+    return json.loads((TEMPLATES_DIR / ("legacy" if legacy else "") / f"{wf_id}.json").read_text("utf-8"))
 
 
 class FakeClock:
@@ -585,13 +586,13 @@ def inputs_for(name: str) -> dict[str, Any]:
 
 
 def start_fixture(engine, name: str, definition: dict[str, Any] | None = None, *, autopilot: bool = True,
-                  world: World | None = None) -> str:
+                  world: World | None = None, inputs: dict[str, Any] | None = None) -> str:
     fx = FIXTURES[name]
     world = world or make_world(name)
-    d = definition or template(fx["workflow"])
+    d = definition or template(fx["workflow"], legacy=True)
     if d.get("id") != fx["workflow"]:
         raise ValueError(f"fixture {name} runs {fx['workflow']}, not {d.get('id')}")
-    return engine.start(d, inputs_for(name), mode="fixture", fixture=name, adapters=adapters_for(name, world),
+    return engine.start(d, inputs if inputs is not None else inputs_for(name), mode="fixture", fixture=name, adapters=adapters_for(name, world),
                         adapter_spec={"fixture": name}, autopilot=autopilot)
 
 

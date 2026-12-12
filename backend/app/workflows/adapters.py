@@ -17,8 +17,13 @@ class MeasurementError(TransientError):
     """A measurement is missing or invalid (no samples, a zero baseline, a configuration that does not match)."""
 
 
+class AmbiguousEffect(Exception):
+    """The provider cannot say whether an earlier attempt's external write happened (the run blocks with
+    `effect_unknown` instead of repeating the write)."""
+
+
 class InvalidOutput(Exception):
-    """A handler's result does not satisfy its registry contract (the run fails with INVALID_OUTPUT)."""
+    """A handler's result does not satisfy its registry contract (the run fails with `invalid_output`)."""
 
 
 class Clock(Protocol):
@@ -69,6 +74,33 @@ class BenchRunner(Protocol):
 
     async def read_artifact(self, artifact: str) -> dict[str, Any]: ...
 
+    # reference@4 (perf4.py): trusted jobs bound to what was requested; `key` is the logical operation's job key
+    async def run_job(self, req: dict[str, Any]) -> dict[str, Any]:
+        """One measurement job. req: {phase: baseline|candidate|merge, providerAccount, repositoryId, commit, configId,
+        device, settings, samples, workloads: [workload records], correctness: bool, key}. Returns the complete job
+        record {measurementId (unique per job), phase, commit, configId, device, settings, workloads: {id: {samples}},
+        correctness: {passed, suites} | None, artifact}; raises MeasurementError (transient)."""
+        ...
+
+    async def profile_job(self, req: dict[str, Any]) -> dict[str, Any]:
+        """req: {providerAccount, repositoryId, commit, configId, device, workloads, key}. Returns {profileId, commit,
+        artifact, source (the scoped source snapshot artifact), hotspots: [{id, kind, timeUs, sharePct, location}]}."""
+        ...
+
+    async def build_candidate(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Materialize a submitted patch on its base in an isolated workspace (no PR credentials). req:
+        {providerAccount, repositoryId, base, patch, key}; returns {head, branch}."""
+        ...
+
+    async def submit_patch(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Store an implementation agent's patch. req: {runId, op, binding, attempt, reservationId, planId, base,
+        diff}; returns {patchRef}."""
+        ...
+
+    async def patch_info(self, ref: str) -> dict[str, Any] | None:
+        """The submission record of a patch reference (runId, op, reservationId, planId, base…), or None."""
+        ...
+
 
 class GitHubAdapter(Protocol):
     async def create_pr(self, repository: str, base: str, head: str, title: str, body: str, key: str) -> dict[str, Any]:
@@ -81,6 +113,38 @@ class GitHubAdapter(Protocol):
 
     async def get_pr(self, repository: str, pr: int) -> dict[str, Any]:
         """{"id", "state": open|merged|closed, "head", "base", "mergedCommit"} — the merge adapter's source of truth."""
+        ...
+
+    # reference@4 (perf4.py): addressed by provider account and immutable repository id; `key` is the durable intent
+    # key of the write (recorded with it so `find_*` can reconcile it; raise AmbiguousEffect when that is unsafe)
+    async def branch_head(self, account: str, repository_id: str, branch: str) -> str:
+        """The commit the branch points at now."""
+        ...
+
+    async def open_pr(self, req: dict[str, Any]) -> dict[str, Any]:
+        """req: {providerAccount, repositoryId, kind: root_cause|optimization, base, baseCommit, head, title, body,
+        key}; returns {id, url}."""
+        ...
+
+    async def find_pr_by_key(self, account: str, repository_id: str, key: str) -> dict[str, Any] | None: ...
+
+    async def link_prs(self, req: dict[str, Any]) -> dict[str, Any]:
+        """req: {providerAccount, repositoryId, rootCausePr, optimizationPr, validationId, key}; returns {linkId}."""
+        ...
+
+    async def find_link(self, account: str, repository_id: str, key: str) -> dict[str, Any] | None: ...
+
+    async def record_check(self, req: dict[str, Any]) -> dict[str, Any]:
+        """The required check on an exact tuple. req: {providerAccount, repositoryId, prId, head, base, baseCommit,
+        validationId, configDigest, workloadSet, conclusion, key}; returns {checkId, seq (provider order)}."""
+        ...
+
+    async def find_check(self, account: str, repository_id: str, key: str) -> dict[str, Any] | None: ...
+
+    async def pr_state(self, account: str, repository_id: str, pr_id: str) -> dict[str, Any]:
+        """The confirmed provider state: {id, repositoryId, repository, state: open|merged|closed, base, baseCommit,
+        head, mergedHead, mergedCommit, mergeSeq, mergeAuthorized, checks: [{head, base, baseCommit, validationId,
+        conclusion, seq}]}; raises KeyError for an unknown PR."""
         ...
 
 

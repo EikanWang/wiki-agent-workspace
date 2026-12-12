@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wiki-agent-workspace.invalid/schemas/layout.json",
+  "title": "Workflow canvas layout (layout.json of a portable project)",
+  "description": "Node positions keyed by node path (a top-level id, or loop.child) for one workflow id and revision. Never part of execution.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "workflow",
+    "revision",
+    "nodes"
+  ],
+  "properties": {
+    "workflow": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "nodes": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}(\\.[a-z][a-z0-9_]{0,39})?$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  }
+}

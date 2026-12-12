@@ -670,7 +670,7 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `wf_id` | TEXT | The workflow's id (the definition's `id`). Unique with `revision`. |
 | `revision` | INTEGER | 1, 2, …: assigned on save (the latest + 1); an unchanged save or re-import adds none. |
 | `title` | TEXT, nullable | The definition's `title`. |
-| `definition_json` | TEXT | The validated definition (schemaVersion, id, revision, entry, nodes). No layout. |
+| `definition_json` | TEXT | The validated definition, always schema 2 (schemaVersion, id, revision, registry, entry, nodes; a schema-1 import is resolved once through the compatibility manifest). No layout. |
 | `source` | TEXT | `editor`, `import` or `template`. |
 | `created_at` | DATETIME | When the revision was saved. |
 
@@ -679,7 +679,7 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `wf_id` | TEXT, PK | The workflow. |
-| `layout_json` | TEXT | `{"nodes": {path: {x, y, w?, h?}}}`; never read by the executor. |
+| `layout_json` | TEXT | `layout.json` of the portable project: `{"workflow", "revision", "nodes": {path: {x, y}}}`, keyed by node path (`loop.child`); never read by the executor. A layout change alone adds no revision. |
 | `updated_at` | DATETIME | Last saved. |
 
 ## `wf_runs` — workflow runs and their checkpoint
@@ -689,7 +689,8 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `id` | TEXT, PK | UUID. |
 | `wf_id`, `revision` | TEXT, INTEGER | The pinned definition revision. |
 | `definition_json` | TEXT | That revision as it ran (a deleted or edited workflow does not change it). |
-| `resolved_json` | TEXT | Per handler: its kind, role or execution identity, pinned Skill (`name@revision`) and its SHA-256. |
+| `resolved_json` | TEXT | Per handler: its kind, role or execution identity, pinned Skill (`name@revision`) and its SHA-256; `_release` (release and manifest digest), `_policy` (retries, timeouts, tool limit) and `_nodes` (per node path: role, Skill revision and hash, tools). |
+| `release` | TEXT, nullable | The pinned registry release (`reference@4`; `reference@1` for runs of legacy definitions). `NULL` on rows from before releases means `reference@1`. |
 | `mode` | TEXT | `fixture` (synthetic data) or `live`. |
 | `fixture` | TEXT, nullable | Fixture runs: the fixture's name (`wiki`, `perf-timeout`, …). |
 | `adapter_json` | TEXT | Live runs: what the adapters are rebuilt from after a restart. |
@@ -698,13 +699,15 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `state_json` | TEXT | The workflow state: the fields written by accepted node results. |
 | `status` | TEXT | `running`, `waiting`, `completed`, `partial`, `blocked`, `failed`. |
 | `exit_reason` | TEXT, nullable | The loop exit taken (`approved`, `target_met`, `merge_timeout`, `budget_exhausted`, …). |
-| `error_code`, `error` | TEXT, nullable | Failed runs: `INVALID_OUTPUT`, `INFRA_RETRIES_EXHAUSTED`, `ACCESS_DENIED`, `SKILL_REVISION_CHANGED`, `NO_TERMINAL_STATUS`; and the message. |
+| `error_code`, `error` | TEXT, nullable | Failed runs: `invalid_output`, `invalid_measurement`, `tool_limit`, `access_denied`, `retry_exhausted`, `SKILL_REVISION_CHANGED`, `NO_TERMINAL_STATUS`; blocked runs: `effect_unknown`; and the message. |
 | `loop_node` | TEXT, nullable | The loop the run is in (`NULL`: top level). |
 | `node` | TEXT, nullable | The node to run next, or the one waiting. |
 | `iteration` | INTEGER | The loop iteration (from 1; 0 outside a loop). |
 | `attempt` | INTEGER | The attempt of the current node (transient failures retry it). |
 | `version` | INTEGER | Raised on each commit; every update is conditional on it (one writer per run). |
 | `output_json` | TEXT, nullable | The end node's result (the answer, or the performance report). |
+| `ledger_json` | TEXT, nullable | The run ledger: what the run has seen, by namespace (evidence revisions, claim decisions, measurement ids, …), committed with each transition. |
+| `seal_json` | TEXT, nullable | The end node's result, sealed with the exiting transition before the terminal status: a restart reuses it instead of recomputing it. |
 | `autopilot` | BOOLEAN | Fixture runs: the synthetic world merges PRs and delivers its own events. |
 | `created_at`, `updated_at`, `finished_at` | DATETIME | Timestamps. |
 
@@ -783,7 +786,43 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `run_id`, `wait_id` | TEXT, nullable | The run and wait it went to. |
 | `deliveries` | INTEGER | Times received. |
 | `note` | TEXT, nullable | Why it was rejected or only acknowledged. |
+| `provider_account` | TEXT, nullable | The authenticated account that delivered it (a verified webhook's sender, the poller's login). |
+| `delivery_id` | TEXT, nullable | The provider's delivery id (diagnostics; not part of `dedupe_key`). |
+| `inbox_seq` | INTEGER, nullable | Its place in the durable inbox: events are applied in this order. |
+| `committed_at` | REAL, nullable | When the inbox committed it, on the run's clock: the trusted time a wait's deadline is compared with (not a time in the payload). |
 | `received_at`, `handled_at` | DATETIME | Timestamps. |
+
+## `wf_intents` — external effects, keyed before they happen
+
+An effect (a PR opened, an answer published) is recorded as `intended` under a key derived from its operation before
+it is attempted, and as `done` with the provider's identity after; a retry or a restart looks the key up and reconciles
+instead of acting again. An effect whose outcome cannot be established is `unknown` and blocks the run
+(`effect_unknown`).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `key` | TEXT, PK | The idempotency key, derived from the effect and the operation id. |
+| `run_id`, `op_id` | TEXT | The run and the operation. |
+| `effect` | TEXT | What it does (open a PR, publish an answer, …). |
+| `status` | TEXT | `intended`, `done`, `unknown`. |
+| `how` | TEXT, nullable | `created` (made now) or `reconciled` (found already made). |
+| `identity_json` | TEXT, nullable | The external identity (PR number and head, answer revision, …). |
+| `created_at`, `updated_at` | DATETIME | Timestamps. |
+
+## `wf_audit` — the tool gateway's audit log
+
+One row per read or search an agent made through the tool gateway, granted or refused.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT, PK | UUID. |
+| `run_id`, `op_id`, `attempt` | TEXT, TEXT, INTEGER | Where it happened. |
+| `role` | TEXT | The calling role. |
+| `binding` | TEXT | The role, Skill revision and node path (joined by a vertical bar): the binding the grant was checked against. |
+| `action` | TEXT | `read` or `search`. |
+| `status` | TEXT | `ok`, or `failed` (refused, or over the tool limit). |
+| `at` | REAL | On the run's clock. |
+| `data_json` | TEXT | The tool, its arguments, and the reason for a refusal. |
 
 ## `wf_invocations` — agent invocations (routine record)
 

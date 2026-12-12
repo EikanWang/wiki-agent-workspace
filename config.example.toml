@@ -121,6 +121,9 @@ extra_args = []
 # profile = "scripts/bench profile --commit {commit} --workload {workload}"
 # experiment = "scripts/bench experiment --baseline {baseline} --hypothesis {hypothesis} --workload {workload}"
 # read_artifact = "scripts/bench artifact {artifact}"
+# job = "scripts/bench job {request}"                    # reference@4: one measurement job (default: measure + correctness)
+# profile_job = "scripts/bench profile-job {request}"    # reference@4: one profile (default: profile)
+# build_candidate = "scripts/bench build {request}"      # reference@4: apply a patch, push a branch, print {head, branch}
 # [workflows.github]           # PRs through the gh CLI (the host's own `gh auth login`)
 # gh = "gh"
 # poll = true                  # ask GitHub whether a waited-for PR is merged

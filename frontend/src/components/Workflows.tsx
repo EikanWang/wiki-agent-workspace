@@ -10,8 +10,11 @@ type Transition = { node?: string; repeat?: string; exit?: string };
 interface WfNode {
   kind: "agent" | "task" | "wait" | "loop" | "end";
   handler?: string;
+  role?: string;
+  skill?: string;
   next?: Record<string, Transition | string>;
   inputs?: Record<string, string>;
+  outputs?: Record<string, string>;
   config?: { event?: string; correlateBy?: string[]; timeoutSeconds?: number };
   entry?: string;
   maxIterations?: number;
@@ -20,24 +23,30 @@ interface WfNode {
 }
 export interface Definition {
   schemaVersion: number; id: string; revision: number; entry: string; title?: string; description?: string;
+  registry?: string; registryDigest?: string;
   nodes: Record<string, WfNode>;
 }
-interface Layout { nodes?: Record<string, { x: number; y: number }> }
+/** layout.json: positions keyed by node path ("loop.child"), tagged with the workflow id and revision. */
+interface Layout { workflow?: string; revision?: number | null; nodes?: Record<string, { x: number; y: number }> }
 interface Problem { path: string; message: string; node?: string; edge?: { from: string; outcome?: string; to?: string; exit?: string } }
 interface HandlerInfo {
   name: string; kind: string; title: string; doc: string; identity?: string | null;
-  inputs: { name: string; source: string; type: string }[]; writes: { name: string; type: string }[];
-  outcomes: string[]; external: string[];
-  role?: { id: string; title: string; skill: string; tools: string[]; resources: string[] };
+  inputs: { name: string; source: string; type: string; required?: boolean }[]; writes: { name: string; type: string }[];
+  outputs?: { name: string; target: string; type: string }[];
+  outcomes: string[]; external: string[]; grants?: Record<string, string[]>; requires?: string[];
+  role?: { id: string; title: string; skill: string; skills?: string[]; tools: string[]; resources: string[] };
   event?: { type: string; correlation: string[] }; statuses?: Record<string, string>;
 }
-interface Registry { handlers: HandlerInfo[]; fields: { name: string; type: string; doc: string; input: boolean }[]; views: { name: string; type: string; doc: string }[] }
-interface Fixture { name: string; workflow: string; title: string; inputs: Record<string, unknown> }
+interface Registry {
+  release?: string; digest?: string; releases?: { release: string; digest: string }[]; current?: string;
+  handlers: HandlerInfo[]; fields: { name: string; type: string; doc: string; input: boolean }[]; views: { name: string; type: string; doc: string }[];
+}
+interface Fixture { name: string; workflow: string; title: string; inputs: Record<string, unknown>; release?: string; legacy?: boolean; expected?: string[] | null; actions?: string[] }
 interface LiveStatus { model: Record<string, string>; sources: string[]; bench: string[]; github: string }
 interface WfRow { id: string; revision: number; title: string | null; runs: number; updated: string | null }
-interface WfList { workflows: WfRow[]; templates: { id: string; title: string }[]; fixtures: Fixture[]; live: LiveStatus }
+interface WfList { workflows: WfRow[]; templates: { id: string; title: string; registry?: string }[]; fixtures: Fixture[]; live: LiveStatus; releases?: string[]; currentRelease?: string }
 interface RunRow {
-  id: string; workflow: string; revision: number; mode: "fixture" | "live"; fixture: string | null; synthetic: boolean; label: string;
+  id: string; workflow: string; revision: number; release?: string | null; mode: "fixture" | "live"; fixture: string | null; synthetic: boolean; label: string;
   status: string; exitReason: string | null; errorCode: string | null; error: string | null; loop: string | null; node: string | null;
   iteration: number; attempt: number; autopilot: boolean; created: string; updated: string; finished: string | null;
 }
@@ -47,13 +56,17 @@ interface TransitionRow {
 }
 interface RunDetail extends RunRow {
   definition: Definition; resolved: Record<string, Record<string, unknown>>; inputs: Record<string, unknown>; state: Record<string, unknown>;
-  output: Record<string, unknown> | null; transitions: TransitionRow[];
+  output: Record<string, unknown> | null; seal?: { reason?: string; output?: unknown } | null; ledger?: Record<string, unknown> | null;
+  transitions: TransitionRow[];
+  intents?: { key: string; effect: string; status: string; opId: string; how: string | null; identity: unknown }[];
   artifacts: { id: string; kind: string; ref: string; url: string | null; version: number; iteration: number; node: string | null; opId: string | null; data: unknown }[];
   waits: { id: string; node: string; iteration: number; event: string; correlation: Record<string, unknown>; deadline: number; status: string; eventId: string | null; opId: string }[];
-  events: { id: string; type: string; status: string; deliveries: number; note: string | null; payload: Record<string, unknown>; received: string }[];
+  events: { id: string; type: string; status: string; deliveries: number; note: string | null; payload: Record<string, unknown>; received: string;
+    account?: string | null; deliveryId?: string | null; inboxSeq?: number | null; committedAt?: number | null }[];
   operations: { opId: string; node: string; iteration: number; status: string; attempts: number; external: Record<string, unknown> | null }[];
   invocations: { id: string; node: string; iteration: number; attempt: number; role: string; skill: string; skillSha256: string; tools: string[]; artifacts: unknown[]; authz: { tool: string; allowed: boolean; reason?: string }[]; outcome: string | null }[];
   world?: { kind: string; variant: string; clock: number; prs: { id: number; state: string; head: string; title: string; url?: string }[]; sources: Record<string, number>; published: number };
+  actions?: string[];
 }
 
 const W = 168;
@@ -263,7 +276,9 @@ function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
       <g key={b.key} className={cls} onPointerDown={(e) => down(e, b)} data-testid="wf-node" data-node={b.key}>
         <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={n.kind === "end" ? 28 : 8} />
         <text x={b.x + 10} y={b.y + 21} className="name">{KIND_ICON[n.kind]} {name}</text>
-        <text x={b.x + 10} y={b.y + 39} className="meta">{n.kind} · {h}</text>
+        <text x={b.x + 10} y={b.y + 39} className="meta">{n.kind === "agent" && n.skill ? `${n.skill}` : `${n.kind} · ${h}`}<title>{[h, n.role && `role ${n.role}`, n.skill && `Skill ${n.skill}`,
+          n.inputs && `inputs ${Object.entries(n.inputs).map(([p, v]) => `${p}←${v}`).join(", ")}`,
+          n.outputs && `outputs ${Object.entries(n.outputs).map(([p, v]) => `${p}→${v}`).join(", ")}`].filter(Boolean).join("\n")}</title></text>
         {exits.map(([o, t], i) => (
           <text key={o} x={b.x + 6} y={b.y + b.h + 14 + i * 14} className={`wf-exit-chip ${badEdges.has(`${b.key}:${o}`) ? "bad" : ""}`}
             data-testid="wf-exit" data-edge={`${b.key}:${o}`}>⇥ {o} → exit {tr(t).exit || "?"}</text>
@@ -322,11 +337,12 @@ export function WorkflowsList({ active, onOpen, version }: { active: string | nu
     if (text == null) return;
     setErr(null);
     try {
-      const r = await post<{ definition: Definition }>("/workflows/import", { bundle: JSON.parse(text) });
+      // sent as text: the server reports a key given twice at its path
+      const r = await post<{ definition: Definition }>("/workflows/import", { text });
       await load();
       onOpen(r.definition.id);
     } catch (e) {
-      setErr(e instanceof SyntaxError ? `not JSON: ${e.message}` : (e as ApiError).message);
+      setErr((e as ApiError).message);
     }
   };
   return (
@@ -334,12 +350,12 @@ export function WorkflowsList({ active, onOpen, version }: { active: string | nu
       <div className="panel-head"><span className="panel-title">Workflows</span></div>
       <div className="agentsys-new">
         <select value={tpl} onChange={(e) => setTpl(e.target.value)} aria-label="Workflow template" data-testid="wf-template">
-          {list?.templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+          {list?.templates.map((t) => <option key={t.id} value={t.id}>{t.title}{t.registry ? ` (${t.registry})` : ""}</option>)}
         </select>
       </div>
       <div className="agentsys-new">
         <button className="btn primary" onClick={() => void install()} disabled={!tpl} data-testid="wf-install" title="Add the template as a workflow (an unchanged template adds no revision)">+ Add</button>
-        <button className="btn" onClick={() => void doImport()} data-testid="wf-import" title="Import a definition or an exported {definition, layout} file">Import…</button>
+        <button className="btn" onClick={() => void doImport()} data-testid="wf-import" title="Import a workflow.json definition (schema 2, or schema 1 resolved once through the compatibility manifest), or an exported project {workflow.json, layout.json}">Import…</button>
       </div>
       {err && <div className="error-text" data-testid="wf-list-error">{err}</div>}
       {list?.workflows.length === 0 && <div className="muted small agentsys-about">No workflow yet: add a template, or import a definition.</div>}
@@ -372,10 +388,12 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
 
   const load = useCallback(async (revision?: number) => {
     try {
-      const [r, g, m] = await Promise.all([
+      const [r, m] = await Promise.all([
         get<{ definition: Definition; layout: Layout; revisions: typeof revs; errors: Problem[]; warnings: Problem[] }>(`/workflows/${id}${revision ? `?revision=${revision}` : ""}`),
-        get<Registry>("/workflows/registry"), get<WfList>("/workflows"),
+        get<WfList>("/workflows"),
       ]);
+      // the editor offers the capabilities of the release the definition names
+      const g = await get<Registry>(`/workflows/registry${r.definition.registry ? `?release=${encodeURIComponent(r.definition.registry)}` : ""}`).catch(() => get<Registry>("/workflows/registry"));
       setDef(r.definition);
       setSaved(JSON.stringify(r.definition));
       setLayout(r.layout ?? {});
@@ -435,8 +453,9 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
   };
   const exportIt = async () => {
     try {
-      const r = await get<{ definition: Definition; layout: Layout }>(`/workflows/${id}/export${def ? `?revision=${def.revision}` : ""}`);
-      download(`${id}.workflow.json`, r);
+      // a portable project: workflow.json (the executable definition) and layout.json, in one file
+      const r = await get<{ project: Record<string, unknown> }>(`/workflows/${id}/export${def ? `?revision=${def.revision}` : ""}`);
+      download(`${id}-r${def?.revision ?? ""}.project.json`, r.project);
     } catch (e) {
       setMsg({ text: (e as ApiError).message, error: true });
     }
@@ -457,6 +476,7 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
       let nid = base;
       for (let i = 2; scope[nid]; i++) nid = `${base}_${i}`;
       const n: WfNode = { kind: h.kind as WfNode["kind"], handler };
+      if (h.kind === "agent" && h.role) { n.role = h.role.id; n.skill = h.role.skill; }
       if (h.kind !== "end") n.next = Object.fromEntries(h.outcomes.map((o) => [o, { node: "" }]));
       if (h.kind === "wait" && h.event) n.config = { event: h.event.type, correlateBy: [...h.event.correlation], timeoutSeconds: 86400 };
       scope[nid] = n;
@@ -465,7 +485,8 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
   };
 
   if (!def) return <div className="agentsys-view">{msg && <div className={msg.error ? "error-text" : "muted"} style={{ padding: 12 }}>{msg.text}</div>}</div>;
-  const fixtures = meta?.fixtures.filter((f) => f.workflow === id) ?? [];
+  const release = def.registry ?? meta?.currentRelease;
+  const fixtures = meta?.fixtures.filter((f) => f.workflow === id && (!f.release || f.release === release)) ?? [];
   return (
     <div className="agentsys-view wf-view" data-testid="wf-view">
       <div className="agentsys-head">
@@ -477,6 +498,8 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
             {!revs.some((r) => r.revision === def.revision) && <option value={def.revision}>{def.revision} (unsaved)</option>}
           </select>
         </label>
+        <span className="muted small" data-testid="wf-release" title={reg?.digest ? `manifest digest ${reg.digest}` : undefined}>
+          registry <code>{def.registry ?? "?"}</code></span>
         <div className="agentsys-tabs">
           {(["design", "json", "runs"] as const).map((t) => (
             <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)} data-testid={`wf-tab-${t}`}>{t === "json" ? "JSON" : t === "design" ? "Design" : "Runs"}</button>
@@ -486,7 +509,7 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
         <button className="btn primary" disabled={!dirty || problems.errors.length > 0} onClick={() => void save()} data-testid="wf-save"
           title={problems.errors.length ? "Fix the validation errors first" : "Save as a new revision"}>Save</button>
         {dirty && <button className="btn" onClick={() => void load(def.revision)} data-testid="wf-discard">Discard</button>}
-        <button className="btn" onClick={() => void exportIt()} data-testid="wf-export" title="Download the definition and its layout">Export</button>
+        <button className="btn" onClick={() => void exportIt()} data-testid="wf-export" title="Download the portable project: workflow.json and layout.json (keyed by workflow id, revision and node path)">Export</button>
         <button className="btn" onClick={() => void remove()} data-testid="wf-delete">Delete</button>
       </div>
       {tab !== "runs" && (problems.errors.length > 0 || problems.warnings.length > 0) && (
@@ -531,7 +554,10 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
       )}
       {tab === "json" && (
         <div className="wf-json">
-          <p className="muted small">The definition as it is saved and exported (the layout is kept apart). Apply checks it on the canvas; Save stores a new revision.</p>
+          <p className="muted small">The definition as it is saved and exported (the layout is kept apart). Apply checks it on the canvas; Save stores a new revision.
+            Closed formats: <a href="/api/v1/workflows/schemas/workflow-schema-2" target="_blank" rel="noreferrer">workflow-schema-2</a> ·{" "}
+            <a href="/api/v1/workflows/schemas/workflow-schema-1" target="_blank" rel="noreferrer">workflow-schema-1</a> ·{" "}
+            <a href="/api/v1/workflows/schemas/layout" target="_blank" rel="noreferrer">layout</a>.</p>
           <textarea value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} data-testid="wf-json" />
           <div><button className="btn" onClick={() => {
             try { setDef(JSON.parse(json) as Definition); setMsg({ text: "applied (not saved yet)" }); } catch (e) { setMsg({ text: `not JSON: ${(e as Error).message}`, error: true }); }
@@ -587,6 +613,8 @@ function Inspector({ d, k, reg, handlers, edit, problems, onSel }: {
           const nh = handlers[e.target.value];
           if (nh && t.kind !== "end") t.next = Object.fromEntries(nh.outcomes.map((o) => [o, t.next?.[o] ?? { node: "" }]));
           delete t.inputs;
+          delete t.outputs;
+          if (nh?.role) { t.role = nh.role.id; t.skill = nh.role.skill; } else { delete t.role; delete t.skill; }
         })} data-testid="wf-handler">
           {reg.handlers.filter((x) => x.kind === n.kind).map((x) => <option key={x.name} value={x.name}>{x.title} ({x.name})</option>)}
           {!h && <option value={n.handler}>{n.handler} (not registered)</option>}
@@ -595,33 +623,69 @@ function Inspector({ d, k, reg, handlers, edit, problems, onSel }: {
       {h && <p className="muted small">{h.doc}</p>}
       {h?.role && (
         <div className="wf-facts small" data-testid="wf-role">
-          <div><b>Role</b> {h.role.title} <code>{h.role.id}</code></div>
-          <div><b>Skill</b> <code>{h.role.skill}</code> (pinned when a run starts)</div>
+          <div><b>Role</b> {h.role.title} <code data-testid="wf-role-id">{n.role ?? h.role.id}</code>
+            {n.role && n.role !== h.role.id && <span className="error-text"> (the handler runs as {h.role.id})</span>}</div>
+          <div><b>Skill</b>{" "}
+            <select value={n.skill ?? h.role.skill} aria-label="Skill revision" data-testid="wf-skill"
+              onChange={(e) => edit((x) => { const t = at(x); t.role = h.role!.id; t.skill = e.target.value; })}>
+              {[...new Set([...(h.role.skills ?? [h.role.skill]), n.skill ?? h.role.skill])].map((r) => <option key={r} value={r}>{r}</option>)}
+            </select> (pinned, with its content hash, when a run starts)</div>
           <div><b>Tools</b> {h.role.tools.length ? h.role.tools.map((t) => <code key={t}>{t} </code>) : "none"}</div>
           {h.role.resources.length > 0 && <div><b>Resources</b> {h.role.resources.join(", ")}</div>}
         </div>
       )}
       {h?.identity && <div className="wf-facts small"><b>Runs as</b> {h.identity}</div>}
       {h && h.inputs.length > 0 && (
-        <fieldset className="wf-fieldset"><legend>Inputs</legend>
+        <fieldset className="wf-fieldset" data-testid="wf-inputs"><legend>Inputs {n.inputs ? "(explicit map: replaces the defaults)" : "(defaults)"}</legend>
           {h.inputs.map((p) => {
-            const options = [...reg.fields.filter((f) => f.type === p.type).map((f) => f.name), ...reg.views.filter((v) => v.type === p.type).map((v) => v.name)];
+            const fixed = p.source.startsWith("view.");
+            const options = fixed ? [p.source] : [...reg.fields.filter((f) => f.type === p.type).map((f) => `${f.input ? "input" : "state"}.${f.name}`)];
+            // an explicit map replaces the defaults: a port missing from it is unbound
+            const cur = n.inputs ? n.inputs[p.name] ?? "" : p.source;
             return (
-              <label key={p.name} className="wf-inline">{p.name} <span className="muted small">{p.type}</span>
-                <select value={n.inputs?.[p.name] ?? p.source} onChange={(e) => edit((x) => {
+              <label key={p.name} className="wf-inline" data-testid="wf-input" data-port={p.name}>{p.name}{p.required === false ? <span className="muted small"> optional</span> : <span className="small"> required</span>} <span className="muted small">{p.type}</span>
+                <select value={cur} disabled={fixed} onChange={(e) => edit((x) => {
                   const t = at(x);
-                  const v = { ...(t.inputs ?? {}) };
-                  if (e.target.value === p.source) delete v[p.name]; else v[p.name] = e.target.value;
-                  if (Object.keys(v).length) t.inputs = v; else delete t.inputs;
+                  const base = t.inputs ?? Object.fromEntries(h.inputs.filter((q) => !q.source.startsWith("view.")).map((q) => [q.name, q.source]));
+                  const v = { ...base };
+                  if (e.target.value) v[p.name] = e.target.value; else delete v[p.name];
+                  t.inputs = v;
                 })}>
-                  {[...new Set([p.source, ...options])].map((o) => <option key={o} value={o}>{o}{o === p.source ? " (default)" : ""}</option>)}
+                  {n.inputs && <option value="">(not bound)</option>}
+                  {[...new Set([p.source, ...options, cur].filter(Boolean))].map((o) => <option key={o} value={o}>{o}{o === p.source ? " (default)" : ""}</option>)}
                 </select>
               </label>
             );
           })}
+          {n.inputs && <button className="btn small" onClick={() => edit((x) => { delete at(x).inputs; })} data-testid="wf-inputs-reset">Use the defaults</button>}
         </fieldset>
       )}
-      {h && h.writes.length > 0 && <div className="wf-facts small"><b>Writes</b> {h.writes.map((w) => <code key={w.name}>{w.name} </code>)}</div>}
+      {h && (h.outputs?.length ?? 0) > 0 && (
+        <fieldset className="wf-fieldset" data-testid="wf-outputs"><legend>Outputs {n.outputs ? "(explicit map)" : "(defaults)"}</legend>
+          {h.outputs!.map((o) => {
+            const options = reg.fields.filter((f) => !f.input && f.type === o.type).map((f) => `state.${f.name}`);
+            const cur = n.outputs ? n.outputs[o.name] ?? "" : o.target;
+            return (
+              <label key={o.name} className="wf-inline" data-testid="wf-output" data-port={o.name}>{o.name} <span className="muted small">{o.type}</span>
+                <select value={cur} onChange={(e) => edit((x) => {
+                  const t = at(x);
+                  const v = { ...(t.outputs ?? Object.fromEntries(h.outputs!.map((q) => [q.name, q.target]))) };
+                  if (e.target.value) v[o.name] = e.target.value; else delete v[o.name];
+                  t.outputs = v;
+                })}>
+                  {n.outputs && <option value="">(not written)</option>}
+                  {[...new Set([o.target, ...options, cur].filter(Boolean))].map((x) => <option key={x} value={x}>{x}{x === o.target ? " (default)" : ""}</option>)}
+                </select>
+              </label>
+            );
+          })}
+          {n.outputs && <button className="btn small" onClick={() => edit((x) => { delete at(x).outputs; })}>Use the defaults</button>}
+        </fieldset>
+      )}
+      {h && !h.outputs?.length && h.writes.length > 0 && <div className="wf-facts small"><b>Writes</b> {h.writes.map((w) => <code key={w.name}>{w.name} </code>)}</div>}
+      {h && Object.keys(h.grants ?? {}).length > 0 && (
+        <div className="wf-facts small" data-testid="wf-grants"><b>Tool grants</b> {Object.entries(h.grants!).map(([t, g]) => <span key={t}><code>{t}</code>: {g.join(", ") || "—"} </span>)}</div>
+      )}
       {n.kind === "wait" && (
         <fieldset className="wf-fieldset" data-testid="wf-wait-form"><legend>Wait</legend>
           <label>Event<input value={n.config?.event ?? ""} onChange={(e) => edit((x) => { at(x).config = { ...at(x).config, event: e.target.value }; })} data-testid="wf-wait-event" /></label>
@@ -805,10 +869,12 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged }: { wf: string; def: 
   return (
     <div className="wf-runs" data-testid="wf-runs">
       <div className="wf-start">
-        <span className="small"><b>Seeded fixtures</b> (synthetic data, deterministic):</span>
+        <span className="small"><b>Seeded fixtures</b> (synthetic data, deterministic{def.registry ? `, ${def.registry}` : ""}):</span>
+        {fixtures.length === 0 && <span className="muted small">none for this release</span>}
         {fixtures.map((f) => (
           <button key={f.name} className="btn small wf-fixture-btn" disabled={dirty} onClick={() => void start({ mode: "fixture", fixture: f.name, autopilot })}
-            title={dirty ? "Save the definition first (runs pin a saved revision)" : f.title} data-testid="wf-start-fixture" data-fixture={f.name}>▶ {f.name}</button>
+            title={dirty ? "Save the definition first (runs pin a saved revision)" : `${f.title}${f.expected ? ` — expected: ${f.expected.join(" / ")}` : ""}`}
+            data-testid="wf-start-fixture" data-fixture={f.name}>▶ {f.name}</button>
         ))}
         <label className="small" title="The synthetic world merges the PRs and delivers its events by itself; off: use the fixture controls of the run">
           <input type="checkbox" checked={autopilot} onChange={(e) => setAutopilot(e.target.checked)} data-testid="wf-autopilot" /> autopilot</label>
@@ -834,7 +900,7 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged }: { wf: string; def: 
             <div key={r.id} className={`list-item wf-run-item ${r.id === open ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => setOpen(r.id)}
               onKeyDown={(e) => { if (e.key === "Enter") setOpen(r.id); }} data-testid="wf-run-item">
               <span className={`wf-status s-${r.status}`}>{r.status}</span>
-              <span className="small">{r.synthetic ? `fixture · ${r.fixture}` : "live"} · r{r.revision}</span>
+              <span className={`small wf-mode ${r.synthetic ? "fixture" : "live"}`} data-testid="wf-run-mode">{r.synthetic ? `FIXTURE · ${r.fixture}` : "LIVE"} · r{r.revision}{r.release ? ` · ${r.release}` : ""}</span>
               <span className="muted small">{new Date(r.created).toLocaleString()}</span>
             </div>
           ))}
@@ -844,6 +910,13 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged }: { wf: string; def: 
     </div>
   );
 }
+
+const FIXTURE_ACTIONS: Record<string, { label: string; title?: string; testid: string }> = {
+  merge: { label: "Merge the waiting PR", testid: "wf-fx-merge" },
+  push: { label: "Push a changed head", title: "Push a new head to the PR (the merge then is not of the gated head)", testid: "wf-fx-push" },
+  advance_clock: { label: "Advance the clock 1 day", testid: "wf-fx-clock" },
+  continue: { label: "Continue", testid: "wf-fx-continue" },
+};
 
 function decisionText(d: Record<string, unknown> | null): string {
   if (!d) return "";
@@ -879,7 +952,7 @@ function RunView({ run, act }: { run: RunDetail; act: (path: string, body?: Reco
         <span className={`wf-status s-${run.status}`} data-testid="wf-run-status">{run.status}</span>
         {run.exitReason && <span className="small">exit <code data-testid="wf-run-exit">{run.exitReason}</code></span>}
         {run.errorCode && <span className="error-text small" data-testid="wf-run-errorcode">{run.errorCode}: {run.error}</span>}
-        <span className="muted small">{run.workflow} r{run.revision} · <code>{run.id.slice(0, 8)}</code></span>
+        <span className="muted small">{run.workflow} r{run.revision}{run.release ? <> · registry <code data-testid="wf-run-release">{run.release}</code></> : null} · <code>{run.id.slice(0, 8)}</code></span>
       </div>
       <div className="wf-facts-grid small" data-testid="wf-run-facts">
         <div><b>Active node</b> <span data-testid="wf-run-node">{!ACTIVE(run.status) ? `none (${run.status} at ${run.node ?? "—"})` : run.node ? `${run.loop ? run.loop + " › " : ""}${run.node}` : "—"}</span></div>
@@ -891,10 +964,15 @@ function RunView({ run, act }: { run: RunDetail; act: (path: string, body?: Reco
         <div className="wf-controls" data-testid="wf-controls">
           {run.mode === "fixture" ? <>
             <span className="small muted">Synthetic world:</span>
-            <button className="btn small" disabled={!wait} onClick={() => void act("fixture", { action: "merge" })} data-testid="wf-fx-merge">Merge the waiting PR</button>
-            <button className="btn small" disabled={!wait} onClick={() => void act("fixture", { action: "push" })} data-testid="wf-fx-push" title="Push a new head to the PR (the merge then is not of the gated head)">Push a changed head</button>
-            <button className="btn small" onClick={() => void act("fixture", { action: "advance_clock", seconds: 86401 })} data-testid="wf-fx-clock">Advance the clock 1 day</button>
-            <button className="btn small" onClick={() => void act("fixture", { action: "continue" })} data-testid="wf-fx-continue">Continue</button>
+            {(run.actions ?? ["merge", "push", "advance_clock", "continue"]).map((a) => {
+              const known = FIXTURE_ACTIONS[a];
+              const needsWait = a === "merge" || a === "push";
+              return (
+                <button key={a} className="btn small" disabled={needsWait && !wait} title={known?.title ?? `Fixture action ${a}`}
+                  onClick={() => void act("fixture", a === "advance_clock" ? { action: a, seconds: 86401 } : { action: a })}
+                  data-testid={known?.testid ?? "wf-fx-action"} data-action={a}>{known?.label ?? a.replace(/_/g, " ")}</button>
+              );
+            })}
           </> : <>
             <button className="btn small" disabled={!wait} onClick={() => void act("poll")} data-testid="wf-poll" title="Ask GitHub whether the PR is merged">Check the merge on GitHub</button>
           </>}
@@ -944,20 +1022,36 @@ function RunView({ run, act }: { run: RunDetail; act: (path: string, body?: Reco
             <td>{denied(i).length ? denied(i).map((a) => a.tool).join(", ") : "—"}</td><td>{i.outcome}</td></tr>
         ))}</tbody>
       </table>
+      {(run.intents?.length ?? 0) > 0 && <>
+        <h4 className="wf-h">External effects</h4>
+        <p className="muted small">Each effect is keyed by the operation that made it; a retry or a restart reconciles the key instead of repeating the effect.</p>
+        <table className="wf-table" data-testid="wf-intents">
+          <thead><tr><th>effect</th><th>key</th><th>status</th><th>operation</th><th>reconciled by</th><th>identity</th></tr></thead>
+          <tbody>{run.intents!.map((x) => <tr key={x.key} data-status={x.status}><td>{x.effect}</td><td><code>{x.key}</code></td><td>{x.status}</td>
+            <td><code>{x.opId}</code></td><td>{x.how ?? "—"}</td><td className="wf-decision">{short(x.identity, 80)}</td></tr>)}</tbody>
+        </table>
+      </>}
       {run.events.length > 0 && <>
         <h4 className="wf-h">Events</h4>
         <table className="wf-table" data-testid="wf-events">
-          <thead><tr><th>type</th><th>status</th><th>deliveries</th><th>payload</th><th>note</th></tr></thead>
-          <tbody>{run.events.map((e) => <tr key={e.id}><td>{e.type}</td><td>{e.status}</td><td>{e.deliveries}</td><td className="wf-decision">{short(e.payload, 100)}</td><td>{e.note}</td></tr>)}</tbody>
+          <thead><tr><th>#</th><th>type</th><th>status</th><th>account · delivery</th><th>deliveries</th><th>payload</th><th>note</th></tr></thead>
+          <tbody>{run.events.map((e) => <tr key={e.id}><td>{e.inboxSeq ?? ""}</td><td>{e.type}</td><td>{e.status}</td>
+            <td>{e.account || e.deliveryId ? <code>{e.account ?? "—"} · {e.deliveryId ?? "—"}</code> : "—"}</td><td>{e.deliveries}</td>
+            <td className="wf-decision">{short(e.payload, 100)}</td><td>{e.note}</td></tr>)}</tbody>
         </table>
       </>}
       {run.world && (
         <div className="wf-world small" data-testid="wf-world">
           <b>Synthetic world</b> ({run.world.kind}{run.world.variant ? ` · ${run.world.variant}` : ""}) · clock {run.world.clock}
-          {run.world.prs.length > 0 && <> · fake PRs: {run.world.prs.map((p) => `#${p.id} ${p.state} @${p.head}`).join(", ")}</>}
+          {(run.world.prs?.length ?? 0) > 0 && <> · fake PRs: {run.world.prs.map((p) => `#${p.id} ${p.state} @${p.head}`).join(", ")}</>}
           {run.world.published > 0 && <> · published answers: {run.world.published}</>}
         </div>
       )}
+      {run.seal && !run.output && <>
+        <h4 className="wf-h">Sealed result</h4>
+        <p className="muted small">The end node's result is sealed before the terminal status is written; a restart reuses it.</p>
+        <pre className="wf-output" data-testid="wf-seal">{JSON.stringify(run.seal, null, 2)}</pre>
+      </>}
       {run.output && <>
         <h4 className="wf-h">Result</h4>
         <pre className="wf-output" data-testid="wf-output">{JSON.stringify(run.output, null, 2)}</pre>

@@ -1,0 +1,25 @@
+{
+  "_comment": "Hand-written from PERF-06: h1 → h1b; while h1b is validated the head changes to h1c on the same base: validate emits reconcile, the wait emits head_changed, and h1c is validated in iteration 3 on the same pair and reservation, under the original deadline.",
+  "accepted": [
+    {"iteration": 1, "node": "optimization_loop.profile", "outcome": "ready", "to": "optimization_loop.propose"},
+    {"iteration": 1, "node": "optimization_loop.propose", "outcome": "done", "to": "optimization_loop.select"},
+    {"iteration": 1, "node": "optimization_loop.select", "outcome": "selected", "to": "optimization_loop.experiment", "ids": {"reservation": "res-1"}},
+    {"iteration": 1, "node": "optimization_loop.experiment", "outcome": "candidate", "to": "optimization_loop.validate"},
+    {"iteration": 1, "node": "optimization_loop.validate", "outcome": "accepted", "to": "optimization_loop.create_prs", "ids": {"head": "h1"}},
+    {"iteration": 1, "node": "optimization_loop.create_prs", "outcome": "ready", "to": "optimization_loop.wait_merge", "ids": {"pr": "opt-1", "pair": "pair-1"}},
+    {"iteration": 1, "node": "optimization_loop.wait_merge", "outcome": "head_changed", "to": "optimization_loop.validate", "kind": "resume",
+     "ids": {"head": "h1b"}},
+    {"iteration": 2, "node": "optimization_loop.validate", "outcome": "reconcile", "to": "optimization_loop.wait_merge",
+     "ids": {"head": "h1b", "reservation": "res-1"}},
+    {"iteration": 2, "node": "optimization_loop.wait_merge", "outcome": "head_changed", "to": "optimization_loop.validate", "kind": "resume",
+     "ids": {"head": "h1c"}},
+    {"iteration": 3, "node": "optimization_loop.validate", "outcome": "accepted_existing", "to": "optimization_loop.wait_merge",
+     "ids": {"head": "h1c", "reservation": "res-1", "pr": "opt-1"}},
+    {"iteration": 3, "node": "optimization_loop.wait_merge", "outcome": "merged", "to": "optimization_loop.promote", "kind": "resume",
+     "ids": {"head": "h1c", "merge": "m1"}},
+    {"iteration": 3, "node": "optimization_loop.promote", "outcome": "target_met", "to": "exit:target_met", "kind": "exit",
+     "ids": {"from": "b0", "baseline": "m1"}},
+    {"iteration": 3, "node": "result", "outcome": "target_met", "to": "completed", "kind": "end"}
+  ],
+  "retries": []
+}

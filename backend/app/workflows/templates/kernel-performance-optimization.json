@@ -1,65 +1,89 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "kernel-performance-optimization",
-  "revision": 1,
+  "revision": 4,
+  "registry": "reference@4",
   "entry": "optimization_loop",
   "nodes": {
     "optimization_loop": {
       "kind": "loop",
       "entry": "profile",
       "maxIterations": 4,
-      "carry": ["initialBaseline", "currentBaseline", "hypotheses", "prHistory", "measurements"],
+      "carry": ["initialBaseline", "currentBaseline", "hypotheses", "prHistory", "measurements", "activePr", "candidate", "validationHistory", "findings"],
       "nodes": {
         "profile": {
           "kind": "task",
           "handler": "perf.profile_baseline",
           "next": {
-            "ready": { "node": "experiment" },
-            "target_met": { "exit": "target_met" }
+            "ready": {"node": "propose"},
+            "target_met": {"exit": "target_met"},
+            "budget_empty": {"exit": "experiment_budget_exhausted"},
+            "base_changed": {"exit": "base_changed"}
+          }
+        },
+        "propose": {
+          "kind": "agent",
+          "handler": "perf.propose",
+          "role": "perf.propose",
+          "skill": "perf.propose@1",
+          "next": {
+            "done": {"node": "select"}
+          }
+        },
+        "select": {
+          "kind": "task",
+          "handler": "perf.select_plan",
+          "next": {
+            "selected": {"node": "experiment"},
+            "no_candidate": {"exit": "no_candidate"}
           }
         },
         "experiment": {
           "kind": "agent",
-          "handler": "perf.experiment",
+          "handler": "perf.implement_plan",
+          "role": "perf.implement",
+          "skill": "perf.implement@1",
           "next": {
-            "candidate": { "node": "validate" },
-            "no_candidate": { "exit": "no_candidate" }
+            "candidate": {"node": "validate"}
           }
         },
         "validate": {
           "kind": "task",
           "handler": "perf.validate_candidate",
           "next": {
-            "accepted": { "node": "create_prs" },
-            "rejected": { "repeat": "profile" }
+            "accepted": {"node": "create_prs"},
+            "rejected": {"repeat": "profile"},
+            "accepted_existing": {"node": "wait_merge"},
+            "reconcile": {"node": "wait_merge"}
           }
         },
         "create_prs": {
           "kind": "task",
           "handler": "perf.create_linked_prs",
-          "next": { "ready": { "node": "wait_merge" } }
+          "next": {
+            "ready": {"node": "wait_merge"}
+          }
         },
         "wait_merge": {
           "kind": "wait",
           "handler": "perf.wait_for_merge",
-          "config": {
-            "event": "pull_request.merged",
-            "correlateBy": ["repository", "targetBranch", "optimizationPrId"],
-            "timeoutSeconds": 86400
-          },
+          "config": {"event": "pull_request.state_changed", "correlateBy": ["providerAccount", "repositoryId", "optimizationPrId"], "timeoutSeconds": 86400},
           "next": {
-            "merged": { "node": "promote" },
-            "unvalidated": { "exit": "unvalidated_merge" },
-            "timeout": { "exit": "merge_timeout" }
+            "merged": {"node": "promote"},
+            "unvalidated": {"exit": "unvalidated_merge"},
+            "timeout": {"exit": "merge_timeout"},
+            "head_changed": {"repeat": "validate"},
+            "base_changed": {"exit": "base_changed"},
+            "closed": {"exit": "pr_closed"}
           }
         },
         "promote": {
           "kind": "task",
           "handler": "perf.verify_and_promote",
           "next": {
-            "continue": { "repeat": "profile" },
-            "target_met": { "exit": "target_met" },
-            "blocked": { "exit": "post_merge_verification_failed" }
+            "continue": {"repeat": "profile"},
+            "target_met": {"exit": "target_met"},
+            "blocked": {"exit": "post_merge_verification_failed"}
           }
         }
       },
@@ -69,9 +93,12 @@
         "merge_timeout": "result",
         "unvalidated_merge": "result",
         "post_merge_verification_failed": "result",
-        "budget_exhausted": "result"
+        "budget_exhausted": "result",
+        "experiment_budget_exhausted": "result",
+        "base_changed": "result",
+        "pr_closed": "result"
       }
     },
-    "result": { "kind": "end", "handler": "perf.result" }
+    "result": {"kind": "end", "handler": "perf.result"}
   }
 }

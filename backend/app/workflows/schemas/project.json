@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wiki-agent-workspace.invalid/schemas/project.json",
+  "title": "Portable workflow project (one file holding workflow.json and layout.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "workflow.json"
+  ],
+  "properties": {
+    "workflow.json": {
+      "type": "object"
+    },
+    "layout.json": {
+      "type": "object"
+    }
+  }
+}

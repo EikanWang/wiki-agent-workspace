@@ -1,52 +1,69 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "wiki-evidence-review",
-  "revision": 1,
+  "revision": 4,
+  "registry": "reference@4",
   "entry": "review_loop",
   "nodes": {
     "review_loop": {
       "kind": "loop",
       "entry": "research",
       "maxIterations": 4,
-      "carry": ["evidence", "sourceDecisions", "draft", "claimDecisions", "findings", "coverage"],
+      "carry": ["evidence", "sourceDecisions", "draft", "claimDecisions", "findings", "coverage", "progress"],
       "nodes": {
         "research": {
           "kind": "agent",
           "handler": "wiki.research",
-          "next": { "done": { "node": "source_review" } }
+          "role": "wiki.research",
+          "skill": "wiki.research@1",
+          "next": {
+            "done": {"node": "source_review"}
+          }
         },
         "source_review": {
           "kind": "agent",
           "handler": "wiki.source_review",
-          "next": { "done": { "node": "source_gate" } }
+          "role": "wiki.source_review",
+          "skill": "wiki.source_review@2",
+          "next": {
+            "done": {"node": "source_gate"}
+          }
         },
         "source_gate": {
           "kind": "task",
           "handler": "wiki.source_gate",
           "next": {
-            "usable": { "node": "write" },
-            "need_evidence": { "repeat": "research" },
-            "unresolved": { "exit": "unresolved_evidence" }
+            "usable": {"node": "write"},
+            "need_evidence": {"repeat": "research"},
+            "unresolved": {"exit": "unresolved_evidence"}
           }
         },
         "write": {
           "kind": "agent",
           "handler": "wiki.write",
-          "next": { "done": { "node": "final_review" } }
+          "role": "wiki.write",
+          "skill": "wiki.write@2",
+          "next": {
+            "done": {"node": "final_review"}
+          }
         },
         "final_review": {
           "kind": "agent",
           "handler": "wiki.final_review",
-          "next": { "done": { "node": "review_gate" } }
+          "role": "wiki.final_review",
+          "skill": "wiki.final_review@2",
+          "next": {
+            "done": {"node": "review_gate"}
+          }
         },
         "review_gate": {
           "kind": "task",
           "handler": "wiki.review_gate",
           "next": {
-            "approved": { "exit": "approved" },
-            "need_evidence": { "repeat": "research" },
-            "rewrite": { "repeat": "write" },
-            "unresolved": { "exit": "unresolved_evidence" }
+            "approved": {"exit": "approved"},
+            "need_evidence": {"repeat": "research"},
+            "rewrite": {"repeat": "write"},
+            "unresolved": {"exit": "unresolved_evidence"}
           }
         }
       },
@@ -56,6 +73,6 @@
         "budget_exhausted": "result"
       }
     },
-    "result": { "kind": "end", "handler": "wiki.result" }
+    "result": {"kind": "end", "handler": "wiki.result"}
   }
 }

@@ -1,0 +1,28 @@
+{
+  "_comment": "Hand-written from REC-01 / ENG-04: the provider's response to the Root Cause PR write is lost; the retry of the same operation reconciles rc-1 by its intent key and creates opt-1 once. The rest is the §8.2 success path.",
+  "accepted": [
+    {"iteration": 1, "node": "optimization_loop.profile", "outcome": "ready", "to": "optimization_loop.propose"},
+    {"iteration": 1, "node": "optimization_loop.propose", "outcome": "done", "to": "optimization_loop.select"},
+    {"iteration": 1, "node": "optimization_loop.select", "outcome": "selected", "to": "optimization_loop.experiment"},
+    {"iteration": 1, "node": "optimization_loop.experiment", "outcome": "candidate", "to": "optimization_loop.validate"},
+    {"iteration": 1, "node": "optimization_loop.validate", "outcome": "accepted", "to": "optimization_loop.create_prs"},
+    {"iteration": 1, "node": "optimization_loop.create_prs", "outcome": "ready", "to": "optimization_loop.wait_merge",
+     "ids": {"pr": "opt-1", "rootCause": "rc-1", "pair": "pair-1"}},
+    {"iteration": 1, "node": "optimization_loop.wait_merge", "outcome": "merged", "to": "optimization_loop.promote", "ids": {"merge": "m1"}},
+    {"iteration": 1, "node": "optimization_loop.promote", "outcome": "continue", "to": "optimization_loop.profile"},
+    {"iteration": 2, "node": "optimization_loop.profile", "outcome": "ready", "to": "optimization_loop.propose", "ids": {"baseline": "m1"}},
+    {"iteration": 2, "node": "optimization_loop.propose", "outcome": "done", "to": "optimization_loop.select"},
+    {"iteration": 2, "node": "optimization_loop.select", "outcome": "selected", "to": "optimization_loop.experiment"},
+    {"iteration": 2, "node": "optimization_loop.experiment", "outcome": "candidate", "to": "optimization_loop.validate"},
+    {"iteration": 2, "node": "optimization_loop.validate", "outcome": "accepted", "to": "optimization_loop.create_prs"},
+    {"iteration": 2, "node": "optimization_loop.create_prs", "outcome": "ready", "to": "optimization_loop.wait_merge",
+     "ids": {"pr": "opt-2", "rootCause": "rc-2", "pair": "pair-2"}},
+    {"iteration": 2, "node": "optimization_loop.wait_merge", "outcome": "merged", "to": "optimization_loop.promote", "ids": {"merge": "m2"}},
+    {"iteration": 2, "node": "optimization_loop.promote", "outcome": "target_met", "to": "exit:target_met"},
+    {"iteration": 2, "node": "result", "outcome": "target_met", "to": "completed"}
+  ],
+  "retries": [
+    {"iteration": 1, "node": "optimization_loop.create_prs", "attempt": 1}
+  ],
+  "ignored": []
+}

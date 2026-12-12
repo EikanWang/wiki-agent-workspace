@@ -1,0 +1,25 @@
+{
+  "_comment": "Hand-written from PERF-01: the open head h1 is replaced by h1b; wait → validate → wait → promote; h1b is revalidated on the same pair (one pair, one slot), merged with the first-round samples and meets the 76 µs goal in iteration 2.",
+  "accepted": [
+    {"iteration": 1, "node": "optimization_loop.profile", "outcome": "ready", "to": "optimization_loop.propose", "ids": {"baseline": "b0"}},
+    {"iteration": 1, "node": "optimization_loop.propose", "outcome": "done", "to": "optimization_loop.select"},
+    {"iteration": 1, "node": "optimization_loop.select", "outcome": "selected", "to": "optimization_loop.experiment",
+     "ids": {"plan": "spill", "reservation": "res-1"}},
+    {"iteration": 1, "node": "optimization_loop.experiment", "outcome": "candidate", "to": "optimization_loop.validate"},
+    {"iteration": 1, "node": "optimization_loop.validate", "outcome": "accepted", "to": "optimization_loop.create_prs",
+     "ids": {"head": "h1", "validation": "val-1"}},
+    {"iteration": 1, "node": "optimization_loop.create_prs", "outcome": "ready", "to": "optimization_loop.wait_merge",
+     "ids": {"pr": "opt-1", "rootCause": "rc-1", "pair": "pair-1"}},
+    {"iteration": 1, "node": "optimization_loop.wait_merge", "outcome": "head_changed", "to": "optimization_loop.validate", "kind": "resume",
+     "ids": {"pr": "opt-1", "head": "h1b"}},
+    {"iteration": 2, "node": "optimization_loop.validate", "outcome": "accepted_existing", "to": "optimization_loop.wait_merge",
+     "ids": {"baseline": "b0", "plan": "spill", "reservation": "res-1", "head": "h1b", "pr": "opt-1", "validation": "val-2"}},
+    {"iteration": 2, "node": "optimization_loop.wait_merge", "outcome": "merged", "to": "optimization_loop.promote", "kind": "resume",
+     "ids": {"pr": "opt-1", "head": "h1b", "merge": "m1"}},
+    {"iteration": 2, "node": "optimization_loop.promote", "outcome": "target_met", "to": "exit:target_met", "kind": "exit",
+     "ids": {"from": "b0", "baseline": "m1", "pr": "opt-1"}},
+    {"iteration": 2, "node": "result", "outcome": "target_met", "to": "completed", "kind": "end", "ids": {"sequence": ["b0", "m1"]}}
+  ],
+  "retries": [],
+  "ignored": []
+}

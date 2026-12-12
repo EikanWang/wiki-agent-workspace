@@ -280,6 +280,10 @@ class FieldSpec:
     type_name: str  # shown in the editor, compared for mapping compatibility
     doc: str
     input: bool = False  # a run input (immutable)
+    init: Any = None  # the value a state field starts each iteration with (JSON; copied)
+    readers: tuple[str, ...] | None = None  # the handlers that may read it (None: any handler)
+    writers: tuple[str, ...] | None = None  # the handlers that may write it (None: any that declares it)
+    seed: str | None = None  # the run input the first iteration takes its value from (when given)
 
 
 def _f(name: str, t: Any, type_name: str, doc: str, input: bool = False) -> FieldSpec:
@@ -324,21 +328,23 @@ FIELDS: dict[str, FieldSpec] = {f.name: f for f in (
     _f("measurements", list[RoundMeasurement], "RoundMeasurement[]", "Every measurement, per round."),
 )}
 
-_ADAPTERS: dict[str, TypeAdapter] = {}
+_ADAPTERS: dict[tuple[int, str], TypeAdapter] = {}
 
 
-def adapter(name: str) -> TypeAdapter:
-    if name not in _ADAPTERS:
-        _ADAPTERS[name] = TypeAdapter(FIELDS[name].type)
-    return _ADAPTERS[name]
+def adapter(name: str, fields: dict[str, FieldSpec] | None = None) -> TypeAdapter:
+    fields = FIELDS if fields is None else fields
+    key = (id(fields[name].type), name)
+    if key not in _ADAPTERS:
+        _ADAPTERS[key] = TypeAdapter(fields[name].type)
+    return _ADAPTERS[key]
 
 
-def check_value(name: str, value: Any) -> Any:
+def check_value(name: str, value: Any, fields: dict[str, FieldSpec] | None = None) -> Any:
     """`value` validated as field `name` and turned back into plain JSON (raises pydantic.ValidationError)."""
-    a = adapter(name)
+    a = adapter(name, fields)
     return a.dump_python(a.validate_python(value), mode="json")
 
 
-def load(name: str, value: Any) -> Any:
+def load(name: str, value: Any, fields: dict[str, FieldSpec] | None = None) -> Any:
     """The typed value of a plain JSON field value (None stays None)."""
-    return None if value is None else adapter(name).validate_python(value)
+    return None if value is None else adapter(name, fields).validate_python(value)

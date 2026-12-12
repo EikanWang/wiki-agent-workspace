@@ -1,0 +1,20 @@
+{
+  "_comment": "Hand-written from §8.5: the run input sets the target goal to 76 µs and the editor sets maxIterations to 1; the first promotion (m1, 76 µs) meets the goal and completes in iteration 1.",
+  "accepted": [
+    {"iteration": 1, "node": "optimization_loop.profile", "outcome": "ready", "to": "optimization_loop.propose", "ids": {"baseline": "b0"}},
+    {"iteration": 1, "node": "optimization_loop.propose", "outcome": "done", "to": "optimization_loop.select"},
+    {"iteration": 1, "node": "optimization_loop.select", "outcome": "selected", "to": "optimization_loop.experiment",
+     "ids": {"plan": "spill", "reservation": "res-1"}},
+    {"iteration": 1, "node": "optimization_loop.experiment", "outcome": "candidate", "to": "optimization_loop.validate"},
+    {"iteration": 1, "node": "optimization_loop.validate", "outcome": "accepted", "to": "optimization_loop.create_prs", "ids": {"head": "h1"}},
+    {"iteration": 1, "node": "optimization_loop.create_prs", "outcome": "ready", "to": "optimization_loop.wait_merge",
+     "ids": {"pr": "opt-1", "rootCause": "rc-1"}},
+    {"iteration": 1, "node": "optimization_loop.wait_merge", "outcome": "merged", "to": "optimization_loop.promote", "kind": "resume",
+     "ids": {"merge": "m1"}},
+    {"iteration": 1, "node": "optimization_loop.promote", "outcome": "target_met", "to": "exit:target_met", "kind": "exit",
+     "ids": {"from": "b0", "baseline": "m1"}},
+    {"iteration": 1, "node": "result", "outcome": "target_met", "to": "completed", "kind": "end", "ids": {"sequence": ["b0", "m1"]}}
+  ],
+  "retries": [],
+  "ignored": []
+}

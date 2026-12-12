@@ -2588,6 +2588,8 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .wf-badge { font-size: 11px; font-weight: 600; border-radius: 10px; padding: 2px 8px; letter-spacing: .02em; }
 .wf-badge.fixture { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--fg); border: 1px dashed var(--warn); }
 .wf-badge.live { background: color-mix(in srgb, var(--green) 22%, transparent); color: var(--fg); border: 1px solid var(--green); }
+.wf-mode.fixture { border-left: 3px dashed var(--warn); padding-left: 4px; }
+.wf-mode.live { border-left: 3px solid var(--green); padding-left: 4px; }
 .wf-status { font-size: 12px; font-weight: 600; text-transform: uppercase; }
 .wf-status.s-completed { color: var(--green); }
 .wf-status.s-partial, .wf-status.s-waiting { color: var(--warn); }

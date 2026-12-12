@@ -1,0 +1,19 @@
+{
+  "_comment": "Hand-written from PERF-05: h1 → h1b (provider seq 11); while h1b is revalidated the PR is merged at seq 12 and a passing check lands at 13; validate reconciles before advancing, the wait (original deadline) applies the confirmed merge and blocks as unvalidated_merge with b0 retained and no promotion.",
+  "accepted": [
+    {"iteration": 1, "node": "optimization_loop.profile", "outcome": "ready", "to": "optimization_loop.propose", "ids": {"baseline": "b0"}},
+    {"iteration": 1, "node": "optimization_loop.propose", "outcome": "done", "to": "optimization_loop.select"},
+    {"iteration": 1, "node": "optimization_loop.select", "outcome": "selected", "to": "optimization_loop.experiment", "ids": {"reservation": "res-1"}},
+    {"iteration": 1, "node": "optimization_loop.experiment", "outcome": "candidate", "to": "optimization_loop.validate"},
+    {"iteration": 1, "node": "optimization_loop.validate", "outcome": "accepted", "to": "optimization_loop.create_prs", "ids": {"head": "h1"}},
+    {"iteration": 1, "node": "optimization_loop.create_prs", "outcome": "ready", "to": "optimization_loop.wait_merge", "ids": {"pr": "opt-1"}},
+    {"iteration": 1, "node": "optimization_loop.wait_merge", "outcome": "head_changed", "to": "optimization_loop.validate", "kind": "resume",
+     "ids": {"pr": "opt-1", "head": "h1b"}},
+    {"iteration": 2, "node": "optimization_loop.validate", "outcome": "reconcile", "to": "optimization_loop.wait_merge", "kind": "node",
+     "ids": {"pr": "opt-1", "head": "h1b", "baseline": "b0"}},
+    {"iteration": 2, "node": "optimization_loop.wait_merge", "outcome": "unvalidated", "to": "exit:unvalidated_merge", "kind": "resume",
+     "ids": {"pr": "opt-1", "head": "h1b", "merge": "m1"}},
+    {"iteration": 2, "node": "result", "outcome": "unvalidated_merge", "to": "blocked", "kind": "end", "ids": {"baseline": "b0", "sequence": ["b0"]}}
+  ],
+  "retries": []
+}

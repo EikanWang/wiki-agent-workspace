@@ -1,0 +1,26 @@
+{
+ "fixture": "wiki4-rework",
+ "spec": "ISO-02 rework loop, written by hand: an overreach sends the draft back to the Writer",
+ "accepted": [
+  {"iteration": 1, "node": "review_loop.research", "outcome": "done", "to": "review_loop.source_review",
+   "ids": {"evidence": ["E12@1", "E14@1"]}},
+  {"iteration": 1, "node": "review_loop.source_review", "outcome": "done", "to": "review_loop.source_gate"},
+  {"iteration": 1, "node": "review_loop.source_gate", "outcome": "usable", "to": "review_loop.write"},
+  {"iteration": 1, "node": "review_loop.write", "outcome": "done", "to": "review_loop.final_review",
+   "ids": {"draft": 1, "claims": {"C7": ["E12@1"], "C9": ["E14@1"]}}},
+  {"iteration": 1, "node": "review_loop.final_review", "outcome": "done", "to": "review_loop.review_gate",
+   "ids": {"decisions": {"C7": "approved", "C9": "rejected"}}},
+  {"iteration": 1, "node": "review_loop.review_gate", "outcome": "rewrite", "to": "review_loop.write",
+   "ids": {"approved": ["C7"], "findings": ["CLAIM_OVERREACH:E14@1"]}},
+  {"iteration": 2, "node": "review_loop.write", "outcome": "done", "to": "review_loop.final_review",
+   "ids": {"draft": 2, "claims": {"C7": ["E12@1"], "C9": ["E14@1"]}}},
+  {"iteration": 2, "node": "review_loop.final_review", "outcome": "done", "to": "review_loop.review_gate",
+   "ids": {"decisions": {"C9": "approved"}}},
+  {"iteration": 2, "node": "review_loop.review_gate", "outcome": "approved", "to": "exit:approved",
+   "ids": {"approved": ["C7", "C9"], "findings": []}},
+  {"iteration": 2, "node": "result", "outcome": "approved", "to": "completed",
+   "ids": {"claims": {"C7": ["E12@1"], "C9": ["E14@1"]}, "unresolved": []}}
+ ],
+ "retries": [],
+ "ignored": []
+}

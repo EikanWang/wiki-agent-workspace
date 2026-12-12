@@ -1,4 +1,6 @@
-"""The workflow engine: the §8 acceptance tests of Agent_Workflow_Implementation_Requirements.md.
+"""The legacy workflow engine contract (registry release reference@1, the schema-1 templates): the §8 acceptance tests
+of the first requirements revision. Runs pinned to reference@1 keep this behaviour; the revision-4 contracts are in
+test_workflows_engine4.py, test_workflows_wiki4.py and test_workflows_perf4.py.
 
 Fixture runs use scripted models, a versioned in-memory source store, a fake benchmark runner, a fake GitHub and a
 controllable clock (backend/app/workflows/fixtures.py). The tests assert on the persisted run (state, transition log,
@@ -20,7 +22,8 @@ from backend.app.workflows import perf, wiki
 from backend.app.workflows.adapters import Adapters
 from backend.app.workflows.engine import DefinitionError, Engine
 from backend.app.workflows.isolation import Denied, ToolGateway
-from backend.app.workflows.registry import Handler, Registry, Result, default_registry
+from backend.app.workflows.definition import prepare
+from backend.app.workflows.registry import Handler, Registry, Result, default_registry, default_releases
 
 TEMPLATES = ("wiki-evidence-review", "kernel-performance-optimization")
 
@@ -243,19 +246,20 @@ async def test_eng01_import_run_export_reimport_both_templates(running_app):
     h = await running_app()
     api = h.api
     for t in TEMPLATES:
-        tpl = fx.template(t)
+        tpl = fx.template(t, legacy=True)
         r = await api.post("/api/v1/workflows/import", json={"bundle": tpl})
         assert r.status_code == 201, r.text
         run = (await api.post(f"/api/v1/workflows/{t}/runs?wait=true", json={"mode": "fixture"})).json()
         assert run["status"] == "completed" and run["synthetic"] and "synthetic" in run["label"]
         exp = (await api.get(f"/api/v1/workflows/{t}/export")).json()
-        assert exp["definition"] == tpl  # executable configuration preserved
+        upgraded, _ = prepare(tpl, default_releases())  # schema 1 is resolved once at import; exports are schema 2
+        assert exp["definition"] == upgraded and upgraded["schemaVersion"] == 2  # executable configuration preserved
         again = (await api.post("/api/v1/workflows/import", json={"bundle": exp})).json()
-        assert again["created"] is False and again["definition"] == tpl
+        assert again["created"] is False and again["definition"] == upgraded
         copy = json.loads(json.dumps(exp))
         copy["definition"]["id"] = t + "-copy"
-        c = (await api.post("/api/v1/workflows/import", json={"bundle": copy})).json()
-        assert c["created"] and c["definition"]["nodes"] == tpl["nodes"]
+        c = (await api.post("/api/v1/workflows/import", json={"bundle": {"definition": copy["definition"]}})).json()
+        assert c["created"] and c["definition"]["nodes"] == upgraded["nodes"]
     runs = (await api.get("/api/v1/workflows/runs/list")).json()["runs"]
     assert {r["workflow"] for r in runs} == set(TEMPLATES)
     assert len({id(h.ctx.extra["workflows"])}) == 1  # one executor ran both
@@ -268,7 +272,7 @@ async def test_eng01_import_run_export_reimport_both_templates(running_app):
 
 
 def _broken(kind: str) -> dict:
-    d = fx.template("wiki-evidence-review")
+    d = fx.template("wiki-evidence-review", legacy=True)
     loop = d["nodes"]["review_loop"]
     if kind == "rename_outcome":
         loop["nodes"]["source_gate"]["next"]["usable_now"] = loop["nodes"]["source_gate"]["next"].pop("usable")
@@ -422,10 +426,10 @@ async def test_invalid_output_and_exhausted_retries_fail_with_a_typed_code(db):
     world = fx.make_world("wiki")
     ad = fx.adapters_for("wiki", world)
     ad.model = Nonsense()
-    rid = eng.start(fx.template("wiki-evidence-review"), fx.inputs_for("wiki"), mode="fixture", fixture="wiki", adapters=ad)
+    rid = eng.start(fx.template("wiki-evidence-review", legacy=True), fx.inputs_for("wiki"), mode="fixture", fixture="wiki", adapters=ad)
     assert await eng.drive(rid) == "failed"
     r = run_row(db, rid)
-    assert r.error_code == "INVALID_OUTPUT" and r.node == "research"
+    assert r.error_code == "invalid_output" and r.node == "research"
     assert len(traces(db, rid, "wiki.researcher")[0]["requests"]) == 2  # asked again once, with the feedback
 
     world = fx.make_world("perf")
@@ -433,7 +437,7 @@ async def test_invalid_output_and_exhausted_retries_fail_with_a_typed_code(db):
     rid = fx.start_fixture(eng, "perf", world=world, autopilot=False)
     assert await eng.drive(rid) == "failed"
     r = run_row(db, rid)
-    assert r.error_code == "INFRA_RETRIES_EXHAUSTED" and r.iteration == 1
+    assert r.error_code == "retry_exhausted" and r.iteration == 1
     ops = [t for t in transitions(db, rid) if t.kind == "retry"]
     assert len(ops) == 2 and len({t.op_id for t in ops}) == 1  # same iteration, same logical operation
 
@@ -509,12 +513,12 @@ async def test_iso03_an_instruction_in_a_source_stays_data(db):
 # =========================================================================== the API and the CLI
 async def test_fixture_controls_without_autopilot_and_layout_kept_apart(running_app):
     api = (await running_app()).api
-    tpl = fx.template("kernel-performance-optimization")
+    tpl = fx.template("kernel-performance-optimization", legacy=True)
     layout = {"nodes": {"optimization_loop": {"x": 40, "y": 40}}}
     r = await api.post("/api/v1/workflows/import", json={"bundle": {"definition": tpl, "layout": layout}})
     assert r.status_code == 201, r.text
     got = (await api.get("/api/v1/workflows/kernel-performance-optimization")).json()
-    assert got["layout"] == layout and "layout" not in got["definition"] and got["errors"] == []
+    assert got["layout"]["nodes"] == layout["nodes"] and "layout" not in got["definition"] and got["errors"] == []
     run = (await api.post("/api/v1/workflows/kernel-performance-optimization/runs?wait=true",
                           json={"mode": "fixture", "fixture": "perf", "autopilot": False})).json()
     assert run["status"] == "waiting" and run["node"] == "wait_merge"
@@ -544,7 +548,7 @@ def test_the_fixture_command_runs_every_fixture(tmp_path):
                        capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr
     rep = json.loads(p.stdout)
-    assert {r["fixture"] for r in rep} == set(fx.FIXTURES) and all(r["ok"] for r in rep)
+    assert {r["fixture"] for r in rep} >= set(fx.FIXTURES) and all(r["ok"] for r in rep)
 
 
 # --------------------------------------------------------------------------- live adapters (no network, no GPU)

@@ -681,6 +681,10 @@ class WfRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    release: Mapped[str | None] = mapped_column(String(40), nullable=True)  # the pinned registry release
+    # engine-owned records outside the editable state: wait deadlines, slot reservations, promotions
+    ledger_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    seal_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # the sealed output of the exiting transition
 
 
 class WfTransition(Base):
@@ -778,6 +782,41 @@ class WfEvent(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    provider_account: Mapped[str | None] = mapped_column(String(200), nullable=True)  # the authenticated account
+    delivery_id: Mapped[str | None] = mapped_column(String(200), nullable=True)  # the provider's delivery id
+    inbox_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the durable inbox order
+    committed_at: Mapped[float | None] = mapped_column(Float, nullable=True)  # trusted inbox commit time (run clock)
+
+
+class WfIntent(Base):
+    """A durable intent for one external effect (recorded before dispatch, reconciled by key after a restart)."""
+
+    __tablename__ = "wf_intents"
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    op_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    effect: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="intended")  # intended | done | unknown
+    how: Mapped[str | None] = mapped_column(String(12), nullable=True)  # created | reconciled
+    identity_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfAudit(Base):
+    """An immutable record of the trusted source adapter: one read or search by one role binding."""
+
+    __tablename__ = "wf_audit"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    op_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    role: Mapped[str] = mapped_column(String(64), nullable=False)
+    binding: Mapped[str] = mapped_column(Text, nullable=False)  # role|skill revision|node path
+    action: Mapped[str] = mapped_column(String(10), nullable=False)  # read | search
+    status: Mapped[str] = mapped_column(String(10), nullable=False)  # ok | failed
+    at: Mapped[float] = mapped_column(Float, nullable=False)  # run clock
+    data_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class WfInvocation(Base):

@@ -1,0 +1,327 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wiki-agent-workspace.invalid/schemas/workflow-schema-1.json",
+  "title": "Workflow definition, schema 1",
+  "description": "Closed format of a workflow definition. Structure only: handlers, roles, Skills, field types, grants and graph invariants are checked against the registry release (docs/WORKFLOWS.md). Schema 1 is imported once through the compatibility manifest (reference@1) and stored as schema 2.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "revision",
+    "entry",
+    "nodes"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "entry": {
+      "$ref": "#/$defs/nodeId"
+    },
+    "nodes": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/nodeId"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/node"
+      }
+    }
+  },
+  "$defs": {
+    "nodeId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,39}$"
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "handler": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^(input|state)\\.[A-Za-z][A-Za-z0-9_]*$"
+    },
+    "statePath": {
+      "type": "string",
+      "pattern": "^state\\.[A-Za-z][A-Za-z0-9_]*$"
+    },
+    "route": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "node"
+          ],
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/nodeId"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repeat"
+          ],
+          "properties": {
+            "repeat": {
+              "$ref": "#/$defs/nodeId"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "exit"
+          ],
+          "properties": {
+            "exit": {
+              "$ref": "#/$defs/reason"
+            }
+          }
+        }
+      ]
+    },
+    "next": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/reason"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/route"
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/path"
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "handler",
+        "next"
+      ],
+      "properties": {
+        "kind": {
+          "const": "agent"
+        },
+        "handler": {
+          "$ref": "#/$defs/handler"
+        },
+        "next": {
+          "$ref": "#/$defs/next"
+        },
+        "inputs": {
+          "$ref": "#/$defs/inputs"
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "handler",
+        "next"
+      ],
+      "properties": {
+        "kind": {
+          "const": "task"
+        },
+        "handler": {
+          "$ref": "#/$defs/handler"
+        },
+        "next": {
+          "$ref": "#/$defs/next"
+        },
+        "inputs": {
+          "$ref": "#/$defs/inputs"
+        }
+      }
+    },
+    "wait": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "handler",
+        "next",
+        "config"
+      ],
+      "properties": {
+        "kind": {
+          "const": "wait"
+        },
+        "handler": {
+          "$ref": "#/$defs/handler"
+        },
+        "next": {
+          "$ref": "#/$defs/next"
+        },
+        "inputs": {
+          "$ref": "#/$defs/inputs"
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "correlateBy",
+            "timeoutSeconds"
+          ],
+          "properties": {
+            "event": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+            },
+            "correlateBy": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+              }
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2592000
+            }
+          }
+        }
+      }
+    },
+    "end": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "handler"
+      ],
+      "properties": {
+        "kind": {
+          "const": "end"
+        },
+        "handler": {
+          "$ref": "#/$defs/handler"
+        }
+      }
+    },
+    "loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "entry",
+        "maxIterations",
+        "nodes",
+        "next"
+      ],
+      "properties": {
+        "kind": {
+          "const": "loop"
+        },
+        "entry": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "maxIterations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "carry": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          }
+        },
+        "nodes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/nodeId"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/bodyNode"
+          }
+        },
+        "next": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/reason"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/nodeId"
+          }
+        }
+      }
+    },
+    "bodyNode": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/agent"
+        },
+        {
+          "$ref": "#/$defs/task"
+        },
+        {
+          "$ref": "#/$defs/wait"
+        }
+      ]
+    },
+    "node": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/agent"
+        },
+        {
+          "$ref": "#/$defs/task"
+        },
+        {
+          "$ref": "#/$defs/wait"
+        },
+        {
+          "$ref": "#/$defs/loop"
+        },
+        {
+          "$ref": "#/$defs/end"
+        }
+      ]
+    }
+  }
+}

@@ -1323,8 +1323,16 @@ Below the agent systems, the sidebar lists your **Workflows**: definitions made 
 loops and an end node, run by a durable engine that survives server restarts. The format, the engine and the live
 configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
 
-- **Add one.** Pick a template (*Wiki evidence review* or *Kernel performance optimization*) and click **+ Add**.
-  **Import…** reads a definition, or a file exported with **Export** (the definition plus its layout).
+- **Add one.** Pick a template (*Wiki evidence review* or *Kernel performance optimization*, both revision 4 on the
+  registry release `reference@4`) and click **+ Add**. **Import…** reads a `workflow.json` definition, or a project
+  file exported with **Export**. A definition imported on its own gets the automatic layout. An older schema-1 file is
+  converted once on import to schema 2 on the release `reference@1`, so it keeps the behaviour it was written for.
+  A key given twice in the file is reported at its path.
+- **Export** downloads a portable project, `<id>-r<revision>.project.json`. It holds `workflow.json` (the executable
+  definition) and `layout.json` (node positions keyed by the workflow id, the revision and the node path). The
+  closed JSON Schemas of both formats are linked from the **JSON** tab.
+- The header shows the definition's **registry** release. The editor offers the handlers, roles and Skills of that
+  release.
 - **Design.** The canvas draws each loop as a container with its nodes inside:
   - solid arrows lead to the next node;
   - dashed **↻ outcome** arrows start the next iteration;
@@ -1339,9 +1347,18 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
     the next node.
 
   Drag nodes to move them. Positions are a layout kept apart from the definition, and **Auto layout** forgets them.
+  Moving nodes never adds a revision.
   Click a node to open its inspector:
-  - **agents and tasks**: the handler, the role (skill, tools, resources), the typed inputs, and one route per
-    outcome (next node, repeat, or exit the loop);
+  - **agents and tasks**:
+    - the handler;
+    - for agents, the role, the **Skill** revision it is bound to (pick another revision of that Skill), its tools,
+      tool grants and resources;
+    - the typed **inputs**, each marked *required* or *optional*, and the **outputs**. Each starts with the handler's
+      defaults. Changing one makes the map explicit: it then replaces the defaults, so an optional input can be left
+      out (for example the Writer's style guide), but a required one cannot. **Use the defaults** goes back;
+    - one route per outcome: next node, repeat, or exit the loop.
+
+    Hover an agent on the canvas to see its role, Skill and input and output maps.
   - **waits**: the event, the fields to correlate by, and the timeout;
   - **loops**: max iterations, entry node, the fields carried into the next iteration, and the exits;
   - **end nodes**: the terminal status of each exit reason.
@@ -1356,10 +1373,13 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
 - **Runs.** The **Runs** tab starts runs of the saved revision.
   - **▶ fixture** buttons run seeded fixtures on **synthetic data**: scripted models, synthetic sources, a fake
     GitHub and benchmark, and a clock you control. They need no credentials. With **autopilot** off, the run waits
-    for you: **Merge the waiting PR**, **Push a changed head**, **Advance the clock 1 day**, **Continue**.
+    for you. The buttons are the fixture's own controls (for example **Merge the waiting PR**, **Push a changed
+    head**) plus **Advance the clock 1 day** and **Continue**. Only the fixtures of the definition's registry release
+    are offered.
   - **▶ Live run…** uses the real model, sources, benchmark commands and GitHub configured in `[workflows]`. Its
     form is prefilled with the fixture's inputs; replace them with real ones.
-  - Each run is marked **FIXTURE · name · synthetic data** or **LIVE**.
+  - Each run is marked **FIXTURE · name · synthetic data** or **LIVE**, in the run list and in the run view, together
+    with its pinned registry release.
 
   A run shows:
   - its status, active node, iteration (of at most N), attempts and retries, and the event it waits for and until
@@ -1368,10 +1388,15 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
   - the graph with the visited, active and waiting nodes;
   - a trace per iteration, where each transition gives its outcome, its route and the *decision used* (the commit,
     baseline or evidence revisions). Click a row for the full record, or a node to see only its transitions;
-  - artifacts, agent invocations (pinned skill and hash, tools, denied calls), events and the result.
+  - artifacts, agent invocations (pinned skill and hash, tools, denied calls);
+  - the external effects (PRs opened, answers published), each with its key, whether it was made or reconciled
+    after a retry, and the provider's identity;
+  - events in inbox order, with the account and the delivery that sent them;
+  - the result. An end node's result is sealed before the run ends, and a restart reuses it.
 
   A live run waiting for a merge checks GitHub by itself. **Check the merge on GitHub** checks right away.
-- Runs keep the revision and skill versions they started with. Deleting a workflow keeps its runs.
+- Runs keep the revision, the registry release and the skill versions they started with. Deleting a workflow keeps
+  its runs.
 
 ## Agents (monitor)
 

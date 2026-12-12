@@ -8323,22 +8323,24 @@ test("Workflows: add a template, see the loop on the canvas, edit and validate, 
     await page.getByTestId("wf-install").click();
     const view = page.getByTestId("wf-view");
     await expect(view.getByTestId("wf-title")).toHaveText("kernel-performance-optimization");
-    // the loop container, its six nodes and the end node; layout is not part of the definition
-    await expect(view.getByTestId("wf-node")).toHaveCount(8);
+    // revision 4 on reference@4: the loop container, its eight nodes and the end node; layout is not part of the definition
+    await expect(view.getByTestId("wf-node")).toHaveCount(10);
     await expect(view.locator('[data-testid="wf-edge"][data-edge="optimization_loop.validate:rejected"]')).toContainText("↻ rejected");
+    await expect(view.locator('[data-testid="wf-edge"][data-edge="optimization_loop.wait_merge:head_changed"]')).toContainText("↻ head_changed");
     await expect(view.locator('[data-testid="wf-exit"][data-edge="optimization_loop.wait_merge:timeout"]')).toHaveText("⇥ timeout → exit merge_timeout");
     // loop inspector
     await view.locator('[data-testid="wf-node"][data-node="optimization_loop"] > rect').click({ position: { x: 60, y: 12 } });
     await expect(page.getByTestId("wf-loop-form")).toBeVisible();
     await expect(page.getByTestId("wf-loop-max")).toHaveValue("4");
-    await expect(page.getByTestId("wf-loop-carry").locator("input:checked")).toHaveCount(5);
+    await expect(page.getByTestId("wf-loop-carry").locator("input:checked")).toHaveCount(9);
     // wait inspector
     await view.locator('[data-testid="wf-node"][data-node="optimization_loop.wait_merge"] rect').click();
     await expect(page.getByTestId("wf-wait-form")).toBeVisible();
     await expect(page.getByTestId("wf-wait-timeout")).toHaveValue("86400");
     // an agent's route to nothing: the error points at the node and the edge, Save is refused
     await view.locator('[data-testid="wf-node"][data-node="optimization_loop.experiment"] rect').click();
-    await expect(page.getByTestId("wf-role")).toContainText("perf-experiment@1");
+    await expect(page.getByTestId("wf-role-id")).toHaveText("perf.implement");
+    await expect(page.getByTestId("wf-skill")).toHaveValue("perf.implement@1");
     await page.locator('[data-testid="wf-route"][data-outcome="candidate"] [data-testid="wf-route-target"]').selectOption("");
     await expect(page.getByTestId("wf-problem").first()).toContainText("nodes.optimization_loop.nodes.experiment.next.candidate");
     await expect(view.locator('[data-testid="wf-node"][data-node="optimization_loop.experiment"]')).toHaveClass(/bad/);
@@ -8348,12 +8350,13 @@ test("Workflows: add a template, see the loop on the canvas, edit and validate, 
     // a fixture run without autopilot: it waits for the merge; merging the fake PRs completes it
     await page.getByTestId("wf-tab-runs").click();
     await page.getByTestId("wf-autopilot").uncheck();
-    await page.locator('[data-testid="wf-start-fixture"][data-fixture="perf"]').click();
+    await page.locator('[data-testid="wf-start-fixture"][data-fixture="perf4"]').click();
     const run = page.getByTestId("wf-run");
     await expect(run.getByTestId("wf-badge")).toContainText("synthetic data");
+    await expect(run.getByTestId("wf-run-release")).toContainText("reference@4");
     await expect(run.getByTestId("wf-run-status")).toHaveText("waiting", { timeout: 20_000 });
     await expect(run.getByTestId("wf-run-node")).toHaveText("optimization_loop › wait_merge");
-    await expect(run.getByTestId("wf-run-wait")).toContainText("pull_request.merged");
+    await expect(run.getByTestId("wf-run-wait")).toContainText("pull_request.state_changed");
     await page.getByTestId("wf-fx-merge").click();
     await expect(run.getByTestId("wf-run-iteration")).toContainText("2 of at most 4", { timeout: 20_000 });
     await expect(run.getByTestId("wf-run-status")).toHaveText("waiting");
@@ -8362,18 +8365,21 @@ test("Workflows: add a template, see the loop on the canvas, edit and validate, 
     await expect(run.getByTestId("wf-run-exit")).toHaveText("target_met");
     await expect(run.getByTestId("wf-iteration")).toHaveCount(3);
     await expect(run.locator('[data-testid="wf-transition"][data-kind="repeat"]')).toHaveCount(1);
-    await expect(run.getByTestId("wf-artifacts")).toContainText("fixture/kernel-k#4");
-    await expect(run.getByTestId("wf-invocations")).toContainText("perf.engineer");
-    await expect(run.getByTestId("wf-output")).toContainText("\"reductionVsInitialPct\": 31");
-    // export: the definition as it was imported, with the layout apart
+    await expect(run.getByTestId("wf-artifacts")).toContainText("opt-2");
+    await expect(run.getByTestId("wf-intents")).toContainText("optimization_pr");
+    await expect(run.getByTestId("wf-invocations")).toContainText("perf.implement");
+    await expect(run.getByTestId("wf-output")).toContainText("\"reductionVsInitialPct\"");
+    // export: the portable project, the definition as it was imported and the layout apart
     await page.getByTestId("wf-tab-design").click();
     const dl = page.waitForEvent("download");
     await page.getByTestId("wf-export").click();
     const file = await (await dl).path();
-    const bundle = JSON.parse(fs.readFileSync(file!, "utf-8"));
-    expect(bundle.definition.id).toBe("kernel-performance-optimization");
-    expect(bundle.definition.nodes.optimization_loop.maxIterations).toBe(4);
-    expect(bundle).toHaveProperty("layout");
+    const project = JSON.parse(fs.readFileSync(file!, "utf-8"));
+    expect(project["workflow.json"].id).toBe("kernel-performance-optimization");
+    expect(project["workflow.json"].revision).toBe(4);
+    expect(project["workflow.json"].nodes.optimization_loop.maxIterations).toBe(4);
+    expect([project["layout.json"].workflow, project["layout.json"].revision]).toEqual(["kernel-performance-optimization", 4]);
+    expect(project["layout.json"].nodes).toHaveProperty(["optimization_loop.wait_merge"]);
   } finally {
     await call("DELETE", "/workflows/kernel-performance-optimization");
   }

@@ -1,0 +1,20 @@
+{
+  "_comment": "Hand-written from PERF-08: h1 → h1b; head_changed repeats at validation in iteration 2, h1b is rejected while the pair is open on b0, rejected repeats at profiling in iteration 3, and the branch has advanced: base_changed with one slot spent, no promotion and b0 preserved.",
+  "accepted": [
+    {"iteration": 1, "node": "optimization_loop.profile", "outcome": "ready", "to": "optimization_loop.propose", "ids": {"baseline": "b0"}},
+    {"iteration": 1, "node": "optimization_loop.propose", "outcome": "done", "to": "optimization_loop.select"},
+    {"iteration": 1, "node": "optimization_loop.select", "outcome": "selected", "to": "optimization_loop.experiment", "ids": {"reservation": "res-1"}},
+    {"iteration": 1, "node": "optimization_loop.experiment", "outcome": "candidate", "to": "optimization_loop.validate"},
+    {"iteration": 1, "node": "optimization_loop.validate", "outcome": "accepted", "to": "optimization_loop.create_prs", "ids": {"head": "h1"}},
+    {"iteration": 1, "node": "optimization_loop.create_prs", "outcome": "ready", "to": "optimization_loop.wait_merge", "ids": {"pr": "opt-1"}},
+    {"iteration": 1, "node": "optimization_loop.wait_merge", "outcome": "head_changed", "to": "optimization_loop.validate", "kind": "resume",
+     "ids": {"head": "h1b"}},
+    {"iteration": 2, "node": "optimization_loop.validate", "outcome": "rejected", "to": "optimization_loop.profile", "kind": "repeat",
+     "ids": {"head": "h1b", "baseline": "b0", "pr": "opt-1"}},
+    {"iteration": 3, "node": "optimization_loop.profile", "outcome": "base_changed", "to": "exit:base_changed", "kind": "exit",
+     "ids": {"baseline": "b0", "branchHead": "b1"}},
+    {"iteration": 3, "node": "result", "outcome": "base_changed", "to": "blocked", "kind": "end", "ids": {"baseline": "b0", "sequence": ["b0"]}}
+  ],
+  "retries": [],
+  "ignored": []
+}
