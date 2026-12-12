@@ -6,7 +6,8 @@ patterns of the common orchestration frameworks:
 
 * **delegate** (A → B): A sends B a task and gets B's answer back, then goes on — the supervisor / "agents as
   tools" pattern (OpenAI Agents SDK, LangGraph supervisor, CrewAI's hierarchical process). A may delegate to several
-  agents at once: they work in parallel and A gets all their answers (fan-out / fan-in).
+  agents at once: they work in parallel and A gets all their answers (fan-out / fan-in). An agent that must delegate
+  (`must_delegate`) and answers without delegating is sent back once (NUDGE) to delegate, or to say why it did not.
 * **handoff** (A → B): A passes the work on and stops; B's final answer is A's (OpenAI Agents SDK handoffs, AutoGen
   Swarm). Chained handoffs make a pipeline (CrewAI's sequential process).
 * **review** (A → B): B reviews each final answer of A and approves it or sends it back with feedback, up to
@@ -79,6 +80,14 @@ DISCUSSION_TAIL = ("Instructions: this run answers the user's question in one of
                    "write it as the user's request in the task says (its form, links and language). Otherwise do your part "
                    "of the work as your role and instructions say, then answer in Markdown (what you did, what you found, the "
                    "paths of the files you produced).")
+# (an agent that may delegate, given a discussion's question: the question was written for one agent answering alone)
+TEAM_TAIL = (" The user's request above was written for one agent answering alone (\"search and read …, answer …\"): in this "
+             "team, do what your role and instructions say, and give the parts of the work that the agents you may delegate "
+             "to are for to them, rather than doing all of it yourself.")
+NUDGE = ("You gave your final answer without delegating, but you delegate before you answer. Give the parts of the task "
+         "to the agents you may delegate to now, with everything they need (end your answer with the waw-route block); you "
+         "will get their answers back, then check and combine them. Only if no part of this task is for any of them, give "
+         "your final answer again, starting with one line that says why you did not delegate.")
 
 _TASKS: dict[str, asyncio.Task] = {}  # run id → its orchestrator
 _LIVE: dict[str, dict[str, Any]] = {}  # run id → the run being executed (saved after each change)
@@ -111,6 +120,7 @@ class AgentIn(BaseModel):
     web_search: bool = False
     read_only: bool = False
     approval: bool = False  # wait for the user's approval before each of its turns
+    must_delegate: bool = False  # delegates before its final answer (asked once more when it answers alone)
     type: Literal["agent", "module"] = "agent"
     system_id: str | None = Field(None, max_length=64)  # a module: the agent system it runs
     max_turns: int | None = Field(None, ge=1, le=500)  # a module: at most this many turns inside it per run
@@ -177,7 +187,7 @@ def validate(body: SystemIn, ctx: Any = None, sid: str | None = None) -> dict[st
             if ctx is not None and a.system_id not in all_:
                 raise bad_request(f"the module {a.id!r} runs an agent system that does not exist", "INVALID_MODULE")
             d |= {"skills": [], "references": [], "skill_folders": [], "agents_md": None, "provider": None, "model": None, "variant": None, "machine": "local",
-                  "web_search": False, "read_only": False, "approval": False, "instructions": ""}
+                  "web_search": False, "read_only": False, "approval": False, "must_delegate": False, "instructions": ""}
         else:
             d |= {"system_id": None, "max_turns": None}
             d["skills"] = list(dict.fromkeys(s for s in d["skills"] if s.endswith("SKILL.md")))
@@ -341,7 +351,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "agents": [
             _agent("lead", "Lead", "Plans, delegates and writes the final answer",
                    "Split the task into parts, delegate each part to the right agent with everything it needs, then "
-                   "check and combine their answers into the final answer.", 260, 40),
+                   "check and combine their answers into the final answer.", 260, 40, must_delegate=True),
             _agent("researcher", "Researcher", "Finds facts and sources", "Search the files (and the web when you "
                    "can) and report facts with their sources. Change nothing.", 60, 220, read_only=True, web_search=True),
             _agent("coder", "Coder", "Writes and tests code", "Write the code asked for in the shared folder, run it "
@@ -726,9 +736,13 @@ class Orchestrator:
                         '"message": "<what they must do, with what you did and found>"}}')
         out = []
         if ways:
+            must = sc.nodes[aid].get("must_delegate") and self._links(sc, aid, "delegate")
             out.append("TO WORK WITH THE OTHERS, end your answer with ONE block like this, on lines of its own:\n```waw-route\n"
                        "<JSON>\n```\nwhere <JSON> is one of:\n" + "\n".join(ways) + "\nWithout such a block, your answer is final: "
-                       "it goes back to whoever gave you the task.")
+                       "it goes back to whoever gave you the task."
+                       + ("\nYOU DELEGATE BEFORE YOU ANSWER: give the parts of each task to the agents you may delegate to (in one "
+                          "block, in parallel when they do not depend on each other) and do not do their work yourself; you check "
+                          "and combine their answers into the final answer." if must else ""))
         else:
             out.append("Your answer is final: it goes back to whoever gave you the task.")
         if self._links(sc, aid, "review", out=False):
@@ -860,7 +874,7 @@ class Orchestrator:
         heads = {"task": "The user's task:", "delegated": f"A task delegated to you by {who}:",
                  "handoff": f"Work handed off to you by {who}:", "results": "The answers to your delegations:",
                  "review": f"Review this final answer of {who}:", "revise": f"Review feedback from {who} on your answer: revise it.",
-                 "fix": "Your last answer's route could not be followed:"}
+                 "fix": "Your last answer's route could not be followed:", "nudge": "Before your final answer:"}
         body = f"{heads.get(kind, 'Message:')}\n{message}"
         if drive is not None:
             from . import machine_chat
@@ -868,7 +882,8 @@ class Orchestrator:
             prompt = machine_chat.build_prompt(drive=drive, question=body, prior=None, extra=self.brief(sc, aid))
         else:
             prompt = (self.brief(sc, aid) + "\n\nYou run on the user's server; run what you need there directly.\n\nUser message:\n"
-                      + body + "\n\n" + (DISCUSSION_TAIL if self.run.get("discussion") else
+                      + body + "\n\n" + (DISCUSSION_TAIL + (TEAM_TAIL if kind == "task" and self._links(sc, aid, "delegate") else "")
+                                         if self.run.get("discussion") else
                                          "Instructions: do your part of the work as your role and instructions say, then answer "
                                          "in Markdown (what you did, what you found, the paths of the files you produced)."))
         sid = await self._session(sc, aid)
@@ -948,6 +963,8 @@ class Orchestrator:
         me: Ref = (sc, aid)
         text, route = await self.turn(sc, aid, kind, src, message)
         fixes = 0
+        # (must_delegate: an answer given without delegating is sent back once, asking it to delegate)
+        nudge = bool(sc.nodes[aid].get("must_delegate") and self._links(sc, aid, "delegate"))
         while True:
             problem = None
             if route and "_error" in route:
@@ -960,6 +977,7 @@ class Orchestrator:
                     problem = ("each delegation needs a \"to\" among " + (", ".join(sorted(allowed)) or "(none: you cannot delegate)")
                                + " and a non-empty \"task\"")
                 else:
+                    nudge = False
                     answers = await self._all([self.enter(*allowed[t["to"]], "delegated", me, str(t["task"])) for t in tasks])
                     msg = "\n\n".join(f"## From {self._link_who(sc, *allowed[t['to']])} (task: {str(t['task'])[:300]})\n{ans}"
                                       for t, (ans, _) in zip(tasks, answers))
@@ -978,6 +996,10 @@ class Orchestrator:
                 if fixes > 2:
                     raise Stop("failed", f"{self._who(sc, aid)} kept asking for a route that cannot be followed: {problem}")
                 text, route = await self.turn(sc, aid, "fix", None, f"{problem}. Answer again: fix the block, or give your final answer without one.")
+                continue
+            if nudge:
+                nudge = False
+                text, route = await self.turn(sc, aid, "nudge", None, NUDGE)
                 continue
             # a final answer: its reviews
             revised = False

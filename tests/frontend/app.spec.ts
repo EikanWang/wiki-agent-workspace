@@ -8163,11 +8163,15 @@ test("Agent systems: browse for an agent's skill folder, a single SKILL.md and a
   await picker.locator('[data-testid="folder-picker-file"][data-name="RULES.md"]').dblclick();
   await expect(picker).toHaveCount(0);
   await expect(page.locator(`[data-testid="agentsys-agents-md-file"][data-path="${path.join(root, "RULES.md")}"]`)).toBeChecked();
+  // (and the option that sends an answer given alone back once, to delegate: ⇉ on its node)
+  await page.getByTestId("agentsys-agent-must-delegate").check();
+  await expect(page.locator('[data-testid="agentsys-node"][data-agent="writer"]')).toContainText("⇉");
   await expect(page.getByTestId("agentsys-save")).toHaveText("saved", { timeout: 10000 });
   await page.reload();
   await page.locator('[data-testid="agentsys-node"][data-agent="writer"]').click();
   await expect(solo).toBeChecked();
   await expect(page.locator(`[data-testid="agentsys-agents-md-file"][data-path="${path.join(root, "RULES.md")}"]`)).toBeChecked();
+  await expect(page.getByTestId("agentsys-agent-must-delegate")).toBeChecked();
   await page.getByTestId("agentsys-graph").click({ position: { x: 5, y: 5 } });
   await page.getByTestId("agentsys-delete").click();
   await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);

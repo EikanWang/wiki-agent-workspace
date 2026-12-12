@@ -769,3 +769,39 @@ async def test_skills_and_agents_md_on_a_machine_are_browsed_there_and_copied_in
     assert len(run["notices"]) == 1 and run["notices"][0].startswith("copying the files on box failed (ssh to") and box_md in run["notices"][0]
     sent = (fake_env / "opencode_last_prompt").read_text()
     assert "RULE-FROM-BOX" not in sent and "SKILLS given to you" not in prompts(h, run)["lead"][0]
+
+
+async def test_an_agent_that_must_delegate_is_sent_back_once_when_it_answers_alone(running_app, workspace: Path, fake_env):
+    h = await running_app()
+    api = h.api
+    sup = (await api.post("/api/v1/agent-systems", json={"template": "supervisor"})).json()
+    assert [a["must_delegate"] for a in sup["agents"] if a["id"] == "lead"] == [True]
+    team = {"entry": "lead", "edges": [{"source": "lead", "target": "helper", "kind": "delegate"}]}
+    s = await design(api, {"name": "Must", **team, "agents": [agent("lead", must_delegate=True), agent("helper")]})
+    # it answers alone: asked once to delegate; answering alone again is final
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": "just answer"})).json()["id"])
+    assert run["status"] == "completed", run["error"]
+    assert [(x["agent"], x["kind"]) for x in run["steps"]] == [("lead", "task"), ("lead", "nudge")]
+    p = prompts(h, run)["lead"]
+    assert "YOU DELEGATE BEFORE YOU ANSWER" in p[0] and "you delegate before you answer" in p[1]
+    assert run["result"].startswith("echo: Before your final answer:\nYou gave your final answer without delegating")
+    # it delegates: not asked again, its answer after the delegates' is final
+    q = "split it\n" + route({"delegate": [{"to": "helper", "task": "the part"}]})
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": q})).json()["id"])
+    assert [(x["agent"], x["kind"]) for x in run["steps"]] == [("lead", "task"), ("helper", "delegated"), ("lead", "results")]
+    # without the option an answer given alone is final at once
+    s = await design(api, {"name": "Free", **team, "agents": [agent("lead"), agent("helper")]})
+    run = await wait_run(api, (await api.post(f"/api/v1/agent-systems/{s['id']}/runs", json={"task": "just answer"})).json()["id"])
+    assert [x["kind"] for x in run["steps"]] == ["task"] and "YOU DELEGATE BEFORE YOU ANSWER" not in prompts(h, run)["lead"][0]
+    # a discussion's question, written for one agent: an agent that may delegate is told to work as the team
+    doc = await api.open_doc()
+    q = "Why?\n" + route({"delegate": [{"to": "helper", "task": "look it up"}]})
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={
+        "whole_document": True, "version_sha256": doc["sha256"], "question": q, "model_choice": {"agent_system": s["id"]}})
+    assert r.status_code == 201, r.text
+    assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "completed"
+    runs = (await api.get(f"/api/v1/agent-systems/{s['id']}/runs")).json()["runs"]
+    run = await wait_run(api, runs[0]["id"])
+    p = prompts(h, run)
+    assert "was written for one agent answering alone" in p["lead"][0]
+    assert "was written for one agent" not in p["lead"][1] and "was written for one agent" not in p["helper"][0]

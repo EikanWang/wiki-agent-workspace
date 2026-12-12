@@ -14,6 +14,8 @@ export interface AgentDef {
   id: string; name: string; role: string; instructions: string; provider: string | null; model: string | null; variant: string | null;
   machine: string; skills: string[]; web_search: boolean; read_only: boolean; approval: boolean; x: number; y: number;
   type?: "agent" | "module"; system_id?: string | null; max_turns?: number | null; system?: SystemDef;
+  /** it delegates before its final answer: an answer given alone is sent back once, asking it to delegate */
+  must_delegate?: boolean;
   /** folders it reads as background (on its machine): their skills are offered in its list only, unticked */
   references?: string[];
   /** folders on this server whose skills are its own: listed in its skills, ticked when the folder is added */
@@ -66,7 +68,7 @@ const KIND_TEXT: Record<LinkKind, string> = {
 };
 const STEP_TEXT: Record<string, string> = {
   task: "the task", delegated: "delegated", handoff: "handed off", results: "the answers of its delegates", review: "review",
-  revise: "revision", fix: "asked to fix its route",
+  revise: "revision", fix: "asked to fix its route", nudge: "asked to delegate",
 };
 const RUNNING = (s: string) => s === "running" || s === "waiting";
 const isModule = (a: AgentDef) => a.type === "module";
@@ -283,7 +285,7 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states, moduleText, onOp
               ) : (
                 <text x={10} y={56} className="meta">
                   {a.machine === "local" ? "this server" : a.machine}{a.skills.length ? ` · ${a.skills.length} skill${a.skills.length > 1 ? "s" : ""}` : ""}
-                  {a.approval ? " · ⏸" : ""}{a.read_only ? " · ro" : ""}{a.web_search ? " · web" : ""}{st ? ` · ${st}` : ""}
+                  {a.approval ? " · ⏸" : ""}{a.must_delegate ? " · ⇉" : ""}{a.read_only ? " · ro" : ""}{a.web_search ? " · web" : ""}{st ? ` · ${st}` : ""}
                 </text>
               )}
               {onLink && (
@@ -497,7 +499,7 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
               })} />
             <div className="agentsys-legend small">
               {(Object.keys(KIND_TEXT) as LinkKind[]).map((k) => <span key={k}><span className={`agentsys-swatch ${k}`} /> A {KIND_TEXT[k]} B</span>)}
-              <span>★ entry agent (gets the task) · ⏸ waits for your approval · ▣ module: another system working as one agent (double-click to open it)</span>
+              <span>★ entry agent (gets the task) · ⏸ waits for your approval · ⇉ delegates before answering · ▣ module: another system working as one agent (double-click to open it)</span>
             </div>
           </div>
           <Splitter dir="x" side="after" pane={inspPane} label="inspector" testId="agentsys-inspector-splitter" />
@@ -624,6 +626,7 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
   const refs = a.references ?? [];
   const sfs = a.skill_folders ?? [];
   const local = a.machine === "local";
+  const canDelegate = sys.edges.some((e) => e.source === a.id && e.kind === "delegate");
   /** how a reference folder is scanned: on the agent's machine */
   const refKey = (f: string) => atMachine(f, a.machine);
   const [info, setInfo] = useState<Record<string, RefFolder>>({});
@@ -734,6 +737,11 @@ function AgentForm({ a, sys, opts, machines, onChange, onSkills, onId, onEntry, 
         <label><input type="checkbox" checked={a.web_search} onChange={(e) => onChange({ web_search: e.target.checked })} /> web search</label>
         <label><input type="checkbox" checked={a.read_only} onChange={(e) => onChange({ read_only: e.target.checked })} /> read only</label>
         <label><input type="checkbox" checked={a.approval} onChange={(e) => onChange({ approval: e.target.checked })} data-testid="agentsys-agent-approval" /> wait for my approval before each turn</label>
+        <label title={"When it answers without delegating, it is sent back once to delegate (or to say why it did not)"
+          + (canDelegate ? "" : ". It needs a delegate link to another agent.")}>
+          <input type="checkbox" checked={!!a.must_delegate} onChange={(e) => onChange({ must_delegate: e.target.checked })}
+            data-testid="agentsys-agent-must-delegate" /> delegate before answering
+        </label>
       </div>
       <label>Skill folders</label>
       <FolderList folders={sfs} info={info} testid="agentsys-skillfolder" placeholder="/path/to/a/folder with skills, or <machine>:/path"

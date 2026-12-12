@@ -1135,7 +1135,11 @@ the folding are remembered. The inspector shows:
 - **Agent and model** — OpenCode, Codex… and the model and reasoning level; empty means your default agent;
 - **Works on** — this server, or one of your Machines: the agent CLI runs here and runs its commands on the machine
   over ssh (`on-<machine>`, `put-…`, `get-…`), like a Machines chat in *server* mode;
-- **web search**, **read only**, and **wait for my approval before each turn**;
+- **web search**, **read only**, **wait for my approval before each turn**, and **delegate before answering**
+  (⇉ on its node; ticked for the lead of the *Supervisor and workers* template): for an agent that delegates, such
+  as a lead. Its brief says it gives the parts of each task to the agents it may delegate to and does not do their
+  work itself. When it still gives its final answer without delegating, the app sends it back once (a step *asked to
+  delegate*): it then delegates, or answers again and says in one line why no part was for the others;
 - **Skill folders** — folders that hold this agent's own skills (a skills repository, a project with
   `.claude/skills`…), on this server or on one of your machines. Type a folder's absolute path (the field suggests the
   open folders; `<machine>:/path` for one on a machine) and press **Add** (or Enter), or press **Browse…** to pick it:
@@ -1259,7 +1263,10 @@ In a **wiki discussion** (a question about a passage, a page or a picture of a d
 (Chats) and in a **Local files** or **Machines** chat (with their side questions), the agent menu of the model picker also lists your agent systems (▣ *name*). Pick
 one and send: the question becomes a run of that system. Its entry agent gets the prompt the discussion builds anyway
 — the passage or chat, the links to cite, the answer form (Markdown or HTML page), the pictures you pasted — and the
-run's result is the answer. Each agent of the system still gets only the skills you ticked for it.
+run's result is the answer. Each agent of the system still gets only the skills you ticked for it. That prompt is
+written for one agent answering alone ("search and read the wiki, answer…"), so an entry agent that may delegate is
+also told to work as your team: to give the parts its instructions name to the agents it delegates to, rather than
+doing all of it itself. Tick **delegate before answering** for it when it must always delegate.
 
 - While the team works, the answer shows its progress: who works, who delegates or hands off to whom, who waits for
   your approval (approve it in Agent systems). The answer's header says **▣ *system*** with **open the run**, which
