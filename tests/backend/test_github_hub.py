@@ -1325,6 +1325,7 @@ async def test_workflow_runs_awaiting_approval_and_merging(running_app):
 async def test_pr_file_content_for_expanding_the_diff(running_app, settings):
     import base64
 
+    github_hub.reset_cache()  # (the PR is cached in this process by the tests before: its files would be theirs)
     h = await running_app()
     as_github(h, "EikanWang")
     h.ctx.extra["gh_owner"] = lambda: "EikanWang"
