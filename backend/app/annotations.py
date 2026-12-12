@@ -25,7 +25,7 @@ from .models import AgentSession, AnchorHistory, Document, Job, JobEvent, Messag
 from .sessions import ModelChoiceIn, SessionService
 from .chats import action_message, build_chat_prompt, build_side_prompt, check_action, is_chat_path
 from .development import is_dev_path
-from .documents import is_pr_path
+from .documents import is_issue_path, is_pr_path
 from .radar.reader import is_radar_path
 from .textmodel import NO_TEXT_FORMATS, TextModel, build_text_model_from_html
 
@@ -80,6 +80,37 @@ def build_pr_prompt(*, question: str, quote: str, copy_text: str, copy_path: str
     parts += ["User message:", question,
               "Instructions: answer as a careful code reviewer (correctness, performance, tests, API and design). Do not modify any "
               "files and never comment on, approve, push to or otherwise change the pull request on GitHub — only answer."]
+    return "\n\n".join(parts)
+
+
+def build_issue_prompt(*, question: str, quote: str, copy_text: str, copy_path: str, wiki_root: str, target: dict[str, Any] | None,
+                       prior: list[dict[str, str]] | None, extra: str | None = None) -> str:
+    """Prompt for a discussion about a GitHub issue or RFC (Reviews → Issues): e.g. the agent's root-cause analysis."""
+    head = copy_text.split("\n", 1)[0].lstrip("# ").strip()
+    parts = [
+        f"You are helping the user look into the GitHub issue {head}.",
+        f"Your working directory is the user's wiki ({wiki_root}): use it for background knowledge about the code and the "
+        "hardware/software concepts involved, and cite wiki pages you rely on.",
+        f"The issue (metadata, description and comments) is in this file: {copy_path}",
+    ]
+    if extra:
+        parts.append(extra)
+    if len(copy_text) <= PR_INLINE_CHARS:
+        parts.append("<<<ISSUE\n" + copy_text + "\nISSUE>>>")
+    else:
+        parts.append("<<<ISSUE (first part; read the file for the rest)\n" + copy_text[:PR_INLINE_CHARS] + "\nISSUE>>>")
+    if target and target.get("kind") == "text" and quote:
+        parts.append("The user selected this passage of the issue (verbatim):")
+        parts.append("<<<SELECTED_PASSAGE\n" + quote + "\nSELECTED_PASSAGE>>>")
+    if prior:
+        parts.append("Earlier messages in this discussion thread (for context):")
+        parts.extend(f"[{m['role']}] {m['content'][:2000]}" for m in prior[-8:])
+    parts += ["User message:", question,
+              "Instructions: investigate like an experienced engineer on this code base. For a bug, work out the root cause "
+              "from the report, the comments and the code (cite files, functions and lines), say how confident you are and what "
+              "would confirm it (a minimal reproducer, a check to run), and outline a fix and a test. For a proposal (RFC), "
+              "explain what it means for the code involved. Separate what you verified from what you suspect. Do not modify "
+              "any files and never comment on, label, assign, close or otherwise change the issue on GitHub — only answer."]
     return "\n\n".join(parts)
 
 
@@ -559,6 +590,11 @@ class ThreadService:
         elif is_chat_path(doc.path):
             prompt = build_chat_prompt(question=body.question, wiki_root=str(self.docs.root), prior=None, extra=self._extra(doc.path), about=self._chat_about(doc),
                                        locked=self._locked(), brief=body.chat_brief, links=self._links(None), control_context=await self._control_context(doc))
+        elif is_issue_path(doc.path):
+            body.pr_review = False  # (an issue has no diff to review)
+            text, cpath = _pr_copy(self.docs, doc.path)
+            prompt = build_issue_prompt(question=body.question, quote=body.quote, copy_text=text, copy_path=cpath,
+                                        wiki_root=str(self.docs.root), target=target, prior=None, extra=self._extra(doc.path))
         elif is_pr_path(doc.path):
             text, cpath = _pr_copy(self.docs, doc.path)
             learning = None
@@ -603,7 +639,7 @@ class ThreadService:
             m = s.get(Message, agent_msg_id)
             if m:
                 m.job_id = job_id
-        if body.pr_review and is_pr_path(doc.path):  # its comments become suggestions in the diff when it finishes
+        if body.pr_review and is_pr_path(doc.path) and not is_issue_path(doc.path):  # its comments become suggestions in the diff when it finishes
             from .github_hub import register_agent_review
 
             register_agent_review(self.ctx, doc.path, job_id, thread_id, agent_msg_id, lessons_used, target_commit=review_head)
@@ -716,6 +752,10 @@ class ThreadService:
                                        locked=self._locked(), action=body.chat_action, target=target, links=self._links(None),
                                        side=self._side_questions(doc.id, thread_id) if body.chat_action else None,
                                        control_context=await self._control_context(doc))
+        elif is_issue_path(doc.path):
+            text, cpath = _pr_copy(self.docs, doc.path)
+            prompt = build_issue_prompt(question=body.text, quote=t.cur_quote, copy_text=text, copy_path=cpath, wiki_root=str(self.docs.root),
+                                        target=json.loads(t.target_json) if t.target_json else None, prior=prior, extra=self._extra(doc.path))
         elif is_pr_path(doc.path):
             text, cpath = _pr_copy(self.docs, doc.path)
             prompt = build_pr_prompt(question=body.text, quote=t.cur_quote, copy_text=text, copy_path=cpath, wiki_root=str(self.docs.root),

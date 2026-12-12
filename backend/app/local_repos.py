@@ -140,6 +140,20 @@ def sync_state(repo: str, number: int) -> dict[str, Any] | None:
     return _sync.get(f"{repo.lower()}#{number}")
 
 
+def local_issue_prompt(ctx: AppContext, repo: str) -> str | None:
+    """For an issue's prompt (Reviews → Issues): the connected checkout, to read the code the issue is about."""
+    link = get_link(ctx, repo)
+    if link is None:
+        return None
+    path = link["path"]
+    _, branch, _ = git(path, ["rev-parse", "--abbrev-ref", "HEAD"], 10)
+    _, sha, _ = git(path, ["rev-parse", "--short=12", "HEAD"], 10)
+    at = f" (now at {branch.strip() or 'a detached HEAD'} {sha.strip()})" if sha.strip() else ""
+    return (f"The repository {repo} is checked out locally at {path}{at} — your default reference for this issue: read "
+            "the code, tests and history there (e.g. `git log` / `git blame` of the files involved) to find the root cause. "
+            "Treat it as read-only: do not edit files, check out branches, commit or push in it.")
+
+
 def local_repo_prompt(ctx: AppContext, repo: str, number: int) -> str | None:
     """For the agent's prompt: the connected checkout and how to read the PR there."""
     link = get_link(ctx, repo)

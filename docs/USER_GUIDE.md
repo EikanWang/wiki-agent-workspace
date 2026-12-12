@@ -380,6 +380,35 @@ author (Copilot's must-fix comments) too** (off), and **at most N reviews per ho
 the others at a later refresh). A line under them says what the last check did ("queued #123 · skipped 2 draft(s)…")
 and what was reviewed recently. A repository without an agent wiki uses the wiki most of your repositories use (else
 the first open one).
+**Issues and RFCs** (below the pull requests; ⚙ → **Issues**): Reviews also lists open GitHub issues to look at,
+searched in the **issue repositories** (pytorch/pytorch and intel/torch-xpu-ops by default) in the background, at most
+every 10 minutes (↻ searches again when the last search is over a minute old), without slowing down the PR list:
+- **XPU issues**, always listed: labelled `module: xpu` (the **XPU labels**), any issue of an **XPU repository**
+  (intel/torch-xpu-ops), or with an **XPU keyword** ("xpu") as a word of the title or description (torch.xpu and
+  XPUs count; "cpuxpu" does not). A description is matched without the environment report of PyTorch's bug template
+  — its Versions / Environment section, collect_env output in code blocks or `<details>`, and lines such as
+  `Is XPU available: False`, `[pip3] pytorch-triton-xpu…` — which names XPU in almost every bug report.
+- **RFCs and related issues**: RFCs ("RFC" in the title, or an **RFC label**) and issues assigned to you or mentioning
+  you, listed only when they are about XPU: an XPU keyword, or a **related keyword** (Intel GPU, SYCL, oneAPI, Level
+  Zero) in the title or description.
+
+Each row shows RFC / issue, the repository, author, last update, comment count, an **XPU** or **related: …** badge
+(hover for why it is listed), assigned / @mentioned, labels and the agent's analysis. Issues get the review list's
+**levels**: an XPU issue one level more urgent than the default level (P1 with P0–P3 and P2 the default), an XPU RFC
+or an issue of yours the default level, an RFC that is only related one level less urgent; set a level by hand, or
+use hard rules with the fields **kind** (pr, issue, rfc), **an XPU issue / RFC** and **issue assigned to you** (with
+label, repository, title…). ⊘ hides an issue (the "hidden" line under the list shows it again); the text filter and
+the level filter apply too. Click a row to open the issue in a tab.
+
+**Root-cause analysis**: 🤖 on a row, or **Analyze root cause** in the issue's tab, has the agent look into the issue
+and the code (for an RFC: assess it for XPU) in a read-only discussion of the issue's copy
+(`.waw-github/<owner>/<repo>/issue-<n>.md` in the repository's wiki, which you choose in the tab when it has none).
+Nothing is posted to GitHub; the answer is in the discussion panel, where you can reply to continue. With **Analyse the
+root cause of new XPU issues automatically** (on) every XPU issue (not RFCs) updated in the last 30 days that was never
+analysed gets one by itself, at most 4 per hour, the most urgent first (the others at a later search); a failed one
+is not tried again (use 🤖 to retry). The rows say "🤖 analysis queued / agent analysing… / analysed / analysis
+failed"; analyses share the queue of agent reviews. Under ⚙ → Issues you can also turn the list off, match keywords
+in titles only, and edit each list of repositories, labels and keywords (**Save and search again**).
 - each PR shows a CI dot (green passed, red failing, amber running), title, #number, author, last update,
   size (+/−), draft flag and labels; hover for details;
 - **filter** by repository, title, author, requester or label; **drafts** shows or hides draft PRs; sort by

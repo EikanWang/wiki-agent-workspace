@@ -311,6 +311,17 @@ backend/app/
                    Copilot-blocked PRs per settings; closed, busy, your own PRs skipped; at most per_hour per hour; the wiki
                    of the repository, else the one most repositories use); kv github_auto_review:<owner> (heads queued, the
                    hour's starts, the latest pass, a log); GET /github/reviews reports auto_review
+  issue_watch.py   Reviews → Issues (prefs.issue_watch): open issues of the configured repositories found by GraphQL
+                   searches (XPU labels, XPU repositories, XPU keywords in title/body, RFCs, mentions, assignee) run in a
+                   background task at BACKGROUND priority (≤ every REFRESH_SECONDS, started by github_hub._fetch /
+                   GET /github/reviews / a settings change); classify() keeps XPU issues and XPU-related RFCs / issues of
+                   yours, matching the body after strip_noise() (collect_env output); kv github_issue_watch:<owner>;
+                   levels via github_hub.with_level with a per-tier default. Root-cause analyses go through
+                   batch_review's queue (kind "issue": fetch_issue, a read-only discussion of .waw-github/<o>/<r>/issue-<n>.md,
+                   annotations.build_issue_prompt); kv github_issue_analysis (latest per issue) and github_issue_auto:<owner>
+                   (automatic ones, per_hour). POST /github/issue/{o}/{r}/{n}/analyze; GET /github/reviews reports issues.
+                   With a fake GitHub: searches only with ctx.extra["gh_issue_watch"], automatic analyses only with
+                   ctx.extra["gh_issue_analysis"]
   review_learning.py  the agent's PR reviews improve from what you do with them; /review-learning/…
                    Capture (review_cases): Finish review records each decided agent suggestion (applied / edited —
                    the agent's text kept in github_pr_drafts.original_body — / discarded with discard_reason) and

@@ -125,6 +125,29 @@ export interface HubPrefs {
   /** PRs you hid ("owner/repo#n", lower case): out of Reviews until your review is requested or someone mentions you */
   hidden_prs?: Record<string, HiddenPr>;
   auto_review?: AutoReviewPrefs;
+  issue_watch?: IssueWatchPrefs;
+}
+/** Reviews → Issues (⚙ → Issues): which issues are searched and when the agent analyses them by itself. */
+export interface IssueWatchPrefs {
+  enabled: boolean; auto_analyze: boolean; match_body: boolean; per_hour: number; auto_days: number;
+  repos: string[]; xpu_repos: string[]; xpu_labels: string[]; xpu_keywords: string[]; related_keywords: string[]; rfc_labels: string[];
+}
+export interface IssueAnalysis { state: "queued" | "preparing" | "running" | "done" | "failed"; auto?: boolean; at?: string; error?: string; thread_id?: string; workspace_id?: string; doc_path?: string }
+export const ANALYSIS_LABEL: Record<string, string> = {
+  queued: "analysis queued", preparing: "analysis starting", running: "agent analysing…", done: "analysed", failed: "analysis failed",
+};
+export interface WatchedIssue {
+  repo: string; number: number; title: string; url: string; author: string | null; created_at: string; updated_at: string;
+  labels: { name: string; color: string | null }[]; assignees: string[]; comments: number;
+  kind: "issue" | "rfc"; xpu: boolean; related: string[]; keywords: string[]; assigned: boolean; mentioned: boolean; why: string[];
+  level: string; level_rank: number; level_source: string; level_reasons: string[]; priority: boolean;
+  analysis: IssueAnalysis | null;
+}
+export interface IssueList {
+  enabled: boolean; refreshing: boolean; fetched_at: string | null; error: string | null;
+  problems: { repo: string; error?: string; capped?: string[] }[];
+  items: WatchedIssue[]; hidden: { repo: string; number: number; title: string; kind?: string }[];
+  auto: { active: boolean; last: { at: string; queued: string[]; skipped: Record<string, number> } | null; recent: { issue: string; at: string }[]; started_last_hour: number; room: number };
 }
 export interface HiddenPr { at: string; title: string }
 interface Queue {
@@ -153,6 +176,7 @@ interface Queue {
   priority_agent?: AgentStatus;
   batch_review?: BatchStatus;
   auto_review?: AutoReviewStatus;
+  issues?: IssueList;
 }
 /** Automatic agent reviews (⚙ → Auto review): the latest pass after a refresh, the reviews started recently. */
 export interface AutoReviewStatus {
@@ -553,6 +577,121 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
     </button>
     );
   };
+  const analyzeIssue = async (i: WatchedIssue) => {
+    const [o, r] = i.repo.split("/");
+    setBusy(`analyze:${i.repo}#${i.number}`);
+    try {
+      await post(`/github/issue/${o}/${r}/${i.number}/analyze`, {});
+      await loadReviews(false);
+    } catch (e) {
+      set({ error: (e as ApiError).message });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const issueRow = (i: WatchedIssue) => {
+    const key = `${i.repo}#${i.number}`;
+    const a = i.analysis;
+    const going = !!a && ["queued", "preparing", "running"].includes(a.state);
+    return (
+      <button key={key} className={`review-pr ${i.priority ? "priority" : ""}`} onClick={() => onOpenPr(i.repo, i.number, i.title)} role="button"
+        title={`${key}\n${i.title}\nlisted: ${i.why.join("; ")}`} data-testid="review-issue" data-number={i.number} data-repo={i.repo} data-kind={i.kind} data-xpu={i.xpu ? "1" : "0"}>
+        <span className="review-check-space" />
+        <span className={`ci-dot ${i.kind === "rfc" ? "pending" : "none"}`} aria-hidden />
+        <span className="review-pr-main">
+          <span className="review-pr-title">
+            <span className="git-badge" data-testid="review-issue-kind">{i.kind === "rfc" ? "RFC" : "issue"}</span>{" "}{i.title}
+          </span>
+          <span className="review-pr-meta muted small">
+            {i.repo}#{i.number} · <GhUser login={i.author} bold={false} inButton /> · {ago(i.updated_at)} · 💬 {i.comments}
+            {i.xpu && <span className="git-badge review-todo" title={i.why.join("; ")} data-testid="review-issue-xpu"> XPU</span>}
+            {!i.xpu && i.related.length > 0 && <span className="git-badge" title={i.why.join("; ")} data-testid="review-issue-related"> related: {i.related.slice(0, 2).join(", ")}</span>}
+            {i.assigned && <span className="git-badge" title="Assigned to you"> assigned</span>}
+            {i.mentioned && !i.assigned && <span className="git-badge" title="Mentions you"> @mentioned</span>}
+            {a && <span className={`git-badge ${a.state === "failed" ? "review-agent-failed" : a.state === "done" ? "clean" : ""}`} title={a.error ?? (a.auto ? "Started by itself (⚙ → Issues)" : "Started by you")}
+              data-testid="review-issue-analysis" data-state={a.state} data-auto={a.auto ? "1" : undefined}> 🤖 {a.auto && going ? "auto " : ""}{ANALYSIS_LABEL[a.state] ?? a.state}</span>}
+            {i.labels.slice(0, 2).map((l) => (
+              <span key={l.name} className="review-label" style={l.color ? { borderColor: `#${l.color}` } : undefined}>{l.name}</span>
+            ))}
+          </span>
+        </span>
+        <span className="review-pr-side">
+          {!going && (
+            <span role="button" tabIndex={0} className="icon-btn small" aria-label={`Analyze ${key}`} data-testid="review-issue-analyze"
+              title={`${i.kind === "rfc" ? "The agent assesses this RFC for XPU" : "The agent analyses the root cause"} in a discussion of the issue (nothing is posted to GitHub)${a ? "; again" : ""}`}
+              onClick={(e) => { e.stopPropagation(); if (busy === null) void analyzeIssue(i); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); void analyzeIssue(i); } }}>🤖</span>
+          )}
+          {prefs && (
+            <span role="button" tabIndex={0} className="icon-btn small review-hide-pr" aria-label={`Hide ${key}`} data-testid="review-hide-issue"
+              title="Hide this issue from Reviews (show it again under the Issues list's “hidden”)"
+              onClick={(e) => { e.stopPropagation(); if (busy === null) void change(`hidepr:${key}`, { hide_pr: { pr: key, title: i.title } }); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); void change(`hidepr:${key}`, { hide_pr: { pr: key, title: i.title } }); } }}>⊘</span>
+          )}
+          {prefs && (
+            <LevelMenu pr={key} level={i.level} source={i.level_source} reasons={i.level_reasons} levels={levels} compact agentOn={false}
+              onSet={(lv) => change(`level:${key}`, { set_level: { pr: key, level: lv } })} />
+          )}
+        </span>
+      </button>
+    );
+  };
+  const issuesBox = () => {
+    const list = queue?.issues;
+    if (!list?.enabled) return null;
+    const f = filter.trim().toLowerCase();
+    const shownIssues = list.items.filter((i) => (i.level_rank ?? 99) <= maxRank
+      && (!f || `${i.repo}#${i.number} ${i.title} ${i.author ?? ""} ${i.labels.map((l) => l.name).join(" ")}`.toLowerCase().includes(f)));
+    const xpu = shownIssues.filter((i) => i.xpu && i.kind === "issue");
+    const other = shownIssues.filter((i) => !(i.xpu && i.kind === "issue"));
+    const section = (id: string, title: string, hint: string, items: WatchedIssue[]) => items.length > 0 && (
+      <div className="review-section" data-testid="review-issue-section" data-section={id}>
+        <div className="review-section-head-row">
+          <span className="review-check-space" />
+          <button className="review-section-head" onClick={() => toggle(`issues|${id}`)} aria-expanded={!collapsed.has(`issues|${id}`)} title={hint}>
+            <span className="chev">{collapsed.has(`issues|${id}`) ? "›" : "⌄"}</span>
+            <span className="review-section-title">{title}</span>
+            <span className="spacer" />
+            <span className="git-badge clean">{items.length}</span>
+          </button>
+        </div>
+        {!collapsed.has(`issues|${id}`) && items.map(issueRow)}
+      </div>
+    );
+    const open = !collapsed.has("issues");
+    const problems = list.problems.map((p) => `${p.repo}: ${p.error ?? `only the most recent issues (${(p.capped ?? []).join(", ")})`}`);
+    return (
+      <div className="review-group" data-testid="reviews-issues">
+        <div className="review-group-head-row">
+          <span className="review-check-space" />
+          <button className="review-group-head" onClick={() => toggle("issues")} aria-expanded={open}
+            title="Open issues and RFCs to look at (⚙ → Issues): every XPU issue, and RFCs / issues of yours related to XPU">
+            <span className="chev">{open ? "⌄" : "›"}</span>
+            <span className="review-repo">Issues and RFCs</span>
+            {list.refreshing && <span className="muted small"> searching…</span>}
+            <span className="spacer" />
+            <span className="git-badge clean" data-testid="reviews-issues-count">{shownIssues.length}</span>
+          </button>
+        </div>
+        {open && <>
+          {list.error && <div className="tree-error stale small">Could not search the issues ({list.error}); showing the earlier list.</div>}
+          {problems.length > 0 && <div className="muted small reviews-meta" title={problems.join("\n")} data-testid="reviews-issues-problems">⚠ {problems.length} repositor{problems.length > 1 ? "ies" : "y"}: {problems[0]}</div>}
+          {!list.fetched_at && !list.refreshing && <div className="muted small reviews-meta">Not searched yet.</div>}
+          {list.fetched_at && shownIssues.length === 0 && <div className="muted small reviews-meta">{list.items.length ? "Nothing matches the filter." : "No open XPU issues or related RFCs."}</div>}
+          {section("xpu", "XPU issues", "Every open XPU issue (label, repository, or “XPU” in the title / description). The agent analyses the root cause of new ones by itself (⚙ → Issues).", xpu)}
+          {section("other", "RFCs and related issues", "XPU RFCs, and RFCs / issues assigned to you or mentioning you that are related to XPU (Intel GPU, SYCL, oneAPI, Level Zero…)", other)}
+          {list.hidden.length > 0 && (
+            <div className="muted small reviews-meta" data-testid="reviews-issues-hidden">{list.hidden.length} hidden:{" "}
+              {list.hidden.map((h) => (
+                <button key={`${h.repo}#${h.number}`} className="link-btn small" title={`${h.title} — show it again`} disabled={busy !== null}
+                  onClick={() => void change(`unhide:${h.repo}#${h.number}`, { unhide_pr: `${h.repo}#${h.number}` })}>{shortPr(`${h.repo}#${h.number}`)}</button>
+              ))}
+            </div>
+          )}
+        </>}
+      </div>
+    );
+  };
   /** a box that selects (or unselects) all of `prs`: a repository's, or one category of it */
   const selectBox = (prs: ReviewPR[], what: string, testId: string, cls: string) => {
     const n = prs.filter((p) => selected.has(prKey(p))).length;
@@ -649,7 +788,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
       </div>
       {tab === "queue" && (<>
       <div className="pad-x"><GithubRate /></div>
-      {settings && prefs && <ReviewsSettings prefs={prefs} busy={busy} change={change} auto={queue?.auto_review ?? null} problems={[...(queue?.watch_problems ?? []), ...(queue?.codeowned_problems ?? [])]} status={queue?.priority_agent ?? null} maintainers={queue?.maintainers ?? []} codeowned={queue?.codeowned ?? []}
+      {settings && prefs && <ReviewsSettings prefs={prefs} busy={busy} change={change} auto={queue?.auto_review ?? null} issues={queue?.issues ?? null} problems={[...(queue?.watch_problems ?? []), ...(queue?.codeowned_problems ?? [])]} status={queue?.priority_agent ?? null} maintainers={queue?.maintainers ?? []} codeowned={queue?.codeowned ?? []}
         back={Object.fromEntries([...(queue?.items ?? []), ...(queue?.watched ?? []), ...(queue?.bot_cc ?? [])].filter((p) => p.hidden_ended).map((p) => [prKey(p), p.hidden_ended!.why]))} />}
       <div className="reviews-search">
         {search === null ? (
@@ -771,6 +910,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
         )}
         {queue && shown === 0 && waitingCopilot === 0 && <div className="tree-empty">{queue.items.length ? "Nothing matches the filter." : "No pull requests are waiting for your review. 🎉"}</div>}
         {groups.map(({ repo, prs, waiting }) => groupBox(repo, prs, false, false, waiting))}
+        {issuesBox()}
         {watchedGroups.length > 0 && <div className="muted small reviews-meta" data-testid="reviews-watched-head">Watched repositories (all open PRs)</div>}
         {watchedGroups.map(({ repo, prs }) => groupBox(repo, prs, true))}
         {botGroups.length > 0 && <div className="muted small reviews-meta" data-testid="reviews-bot-cc-head" title="No review request, and no person @-mentioned you: only a bot's cc line">cc'd by bot (only an automatic cc line mentions you)</div>}
@@ -796,8 +936,9 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
   );
 }
 
-function ReviewsSettings({ prefs, busy, change, auto, problems, status, maintainers, codeowned, back }: {
+function ReviewsSettings({ prefs, busy, change, auto, issues, problems, status, maintainers, codeowned, back }: {
   prefs: HubPrefs; busy: string | null; change: (what: string, c: Partial<HubPrefs> & Record<string, unknown>) => Promise<void>; auto: AutoReviewStatus | null;
+  issues: IssueList | null;
   problems: string[]; status: AgentStatus | null;
   maintainers: MaintainerSource[]; codeowned: CodeownedSource[];
   /** hidden PRs that are back in the list, and why */
@@ -805,7 +946,7 @@ function ReviewsSettings({ prefs, busy, change, auto, problems, status, maintain
 }) {
   const [repo, setRepo] = useState("");
   const [cm, setCm] = useState((prefs.core_maintainers ?? []).join(", "));
-  const [tab, setTab] = useState<"priority" | "repos" | "auto" | "cache" | "learning" | "skills">(() => { const t = localStorage.getItem("waw.reviews.settingsTab"); return t === "repos" || t === "auto" || t === "cache" || t === "learning" || t === "skills" ? t : "priority"; });
+  const [tab, setTab] = useState<"priority" | "repos" | "auto" | "issues" | "cache" | "learning" | "skills">(() => { const t = localStorage.getItem("waw.reviews.settingsTab"); return t === "repos" || t === "auto" || t === "issues" || t === "cache" || t === "learning" || t === "skills" ? t : "priority"; });
   const learning = useLearningSummary(true);
   useEffect(() => localStorage.setItem("waw.reviews.settingsTab", tab), [tab]);
   const valid = /^[\w.-]+\/[\w.-]+$/.test(repo.trim());
@@ -820,6 +961,7 @@ function ReviewsSettings({ prefs, busy, change, auto, problems, status, maintain
         <button role="tab" aria-selected={tab === "priority"} className={tab === "priority" ? "active" : ""} onClick={() => setTab("priority")} data-testid="reviews-settings-priority">Priority</button>
         <button role="tab" aria-selected={tab === "repos"} className={tab === "repos" ? "active" : ""} onClick={() => setTab("repos")} data-testid="reviews-settings-repos">Repositories</button>
         <button role="tab" aria-selected={tab === "auto"} className={tab === "auto" ? "active" : ""} onClick={() => setTab("auto")} title="The agent reviews new and changed PRs by itself" data-testid="reviews-settings-auto">Auto review</button>
+        <button role="tab" aria-selected={tab === "issues"} className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")} title="The issues and RFCs listed, and the agent's root-cause analyses" data-testid="reviews-settings-issues">Issues</button>
         <button role="tab" aria-selected={tab === "cache"} className={tab === "cache" ? "active" : ""} onClick={() => setTab("cache")} data-testid="reviews-settings-cache">Cache</button>
         <button role="tab" aria-selected={tab === "learning"} className={tab === "learning" ? "active" : ""} onClick={() => setTab("learning")} title="What the agent learned from your reviews"
           data-testid="reviews-settings-learning">Agent learning{learning.proposed + learning.flagged ? ` (${learning.proposed + learning.flagged})` : ""}</button>
@@ -833,6 +975,7 @@ function ReviewsSettings({ prefs, busy, change, auto, problems, status, maintain
       }} />}
       {tab === "cache" && <CacheSettings />}
       {tab === "auto" && <AutoReviewSettings prefs={prefs} busy={busy} change={change} status={auto} />}
+      {tab === "issues" && <IssueWatchSettings prefs={prefs} busy={busy} change={change} status={issues} />}
       {tab === "repos" && <>
       <div className="small strong">Watched repositories <span className="muted">(all their open PRs, besides your review requests)</span></div>
       {prefs.watched_repos.map((r) => (
@@ -904,6 +1047,76 @@ const SKIPPED: Record<string, string> = {
   limit: "over the hourly limit", no_wiki: "no wiki to review in",
 };
 const shortPr = (k: string) => k.replace(/^[^/]+\//, "");
+
+const ISSUE_SKIPPED: Record<string, string> = { old: "not updated recently", busy: "already queued", limit: "over the hourly limit", no_wiki: "no wiki to analyse in" };
+const ISSUE_LISTS: { key: keyof IssueWatchPrefs; label: string; hint: string; repos?: boolean }[] = [
+  { key: "repos", label: "Issue repositories", hint: "searched for open issues", repos: true },
+  { key: "xpu_repos", label: "XPU repositories", hint: "all their issues are XPU issues (only those of the list above are searched)", repos: true },
+  { key: "xpu_labels", label: "XPU labels", hint: "an issue with one is an XPU issue" },
+  { key: "xpu_keywords", label: "XPU keywords", hint: "a whole word of the title (or description) makes an XPU issue" },
+  { key: "related_keywords", label: "Related keywords", hint: "an RFC, or an issue of yours, naming one is listed as related" },
+  { key: "rfc_labels", label: "RFC labels", hint: "besides “RFC” in the title" },
+];
+
+/** ⚙ → Issues: which issues and RFCs are listed, and the agent's root-cause analyses of XPU issues. */
+function IssueWatchSettings({ prefs, busy, change, status }: {
+  prefs: HubPrefs; busy: string | null; change: (what: string, c: Partial<HubPrefs> & Record<string, unknown>) => Promise<void>; status: IssueList | null;
+}) {
+  const w = prefs.issue_watch;
+  const text = (x: IssueWatchPrefs | undefined) => Object.fromEntries(ISSUE_LISTS.map((l) => [l.key, ((x?.[l.key] as string[] | undefined) ?? []).join(", ")]));
+  const [lists, setLists] = useState<Record<string, string>>(() => text(w));
+  const [perHour, setPerHour] = useState(String(w?.per_hour ?? 4));
+  const [days, setDays] = useState(String(w?.auto_days ?? 30));
+  useEffect(() => { setLists(text(w)); setPerHour(String(w?.per_hour ?? 4)); setDays(String(w?.auto_days ?? 30)); }, [w]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!w) return null;
+  const set = (c: Partial<IssueWatchPrefs>) => void change("issues", { issue_watch: c } as Record<string, unknown>);
+  const split = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
+  const changed = ISSUE_LISTS.filter((l) => split(lists[l.key] ?? "").join(",") !== (w[l.key] as string[]).join(","));
+  const n = Number(perHour), d = Number(days);
+  const valid = Number.isInteger(n) && n >= 1 && n <= 60 && Number.isInteger(d) && d >= 0 && d <= 3650;
+  const a = status?.auto;
+  const skipped = Object.entries(a?.last?.skipped ?? {}).filter(([, v]) => v > 0).map(([k, v]) => `${v} ${ISSUE_SKIPPED[k] ?? k}`);
+  return (
+    <div className="reviews-auto" data-testid="issue-watch-settings">
+      <div className="muted small">Reviews also lists open issues: every XPU issue, and RFCs and issues assigned to you or mentioning you when they are related to XPU.
+        A description is matched without its environment report (collect_env output such as “Is XPU available: False”). The agent's analyses are
+        discussions of the issue's copy in the repository's wiki; nothing is posted to GitHub.</div>
+      <label className="small"><input type="checkbox" checked={w.enabled} disabled={busy !== null} onChange={(e) => set({ enabled: e.target.checked })} data-testid="issue-watch-enabled" /> List issues and RFCs</label>
+      <label className="small"><input type="checkbox" checked={w.match_body} disabled={busy !== null || !w.enabled} onChange={(e) => set({ match_body: e.target.checked })} data-testid="issue-watch-body" /> Match keywords in descriptions too (not only titles)</label>
+      <label className="small"><input type="checkbox" checked={w.auto_analyze} disabled={busy !== null || !w.enabled} onChange={(e) => set({ auto_analyze: e.target.checked })} data-testid="issue-watch-auto" /> Analyse the root cause of new XPU issues automatically</label>
+      <div className="reviews-settings-row small">
+        <label htmlFor="issue-watch-per-hour">At most</label>
+        <input id="issue-watch-per-hour" type="number" min={1} max={60} value={perHour} disabled={!w.enabled || !w.auto_analyze} onChange={(e) => setPerHour(e.target.value)} style={{ width: "5em" }} data-testid="issue-watch-per-hour" />
+        <span>per hour, of issues updated in the last</span>
+        <input type="number" min={0} max={3650} value={days} disabled={!w.enabled || !w.auto_analyze} onChange={(e) => setDays(e.target.value)} style={{ width: "5em" }} aria-label="Days" title="0: any" data-testid="issue-watch-days" />
+        <span>days</span>
+        <button className="btn small" disabled={busy !== null || !valid || (n === w.per_hour && d === w.auto_days)} onClick={() => set({ per_hour: n, auto_days: d })} data-testid="issue-watch-save-auto">Save</button>
+      </div>
+      {ISSUE_LISTS.map((l) => (
+        <div key={l.key} className="reviews-settings-row small">
+          <label htmlFor={`issue-watch-${l.key}`} title={l.hint} style={{ minWidth: "10em" }}>{l.label}</label>
+          <input id={`issue-watch-${l.key}`} value={lists[l.key] ?? ""} disabled={!w.enabled} placeholder={l.repos ? "owner/repo, …" : "comma-separated"} title={l.hint}
+            onChange={(e) => setLists({ ...lists, [l.key]: e.target.value })} style={{ flex: 1 }} data-testid={`issue-watch-${l.key}`} />
+        </div>
+      ))}
+      {changed.length > 0 && (
+        <div className="reviews-settings-row small">
+          <button className="btn small primary" disabled={busy !== null} onClick={() => set(Object.fromEntries(changed.map((l) => [l.key, split(lists[l.key] ?? "")])))} data-testid="issue-watch-save-lists">Save and search again</button>
+          <button className="link-btn small" onClick={() => setLists(text(w))}>Undo</button>
+        </div>
+      )}
+      <div className="muted small" data-testid="issue-watch-status">
+        {!w.enabled ? "Off." : !status ? "" : <>
+          {status.refreshing ? "Searching GitHub… " : status.fetched_at ? `Searched ${ago(status.fetched_at)} ago: ${status.items.length} listed. ` : "Not searched yet. "}
+          {a?.active && <>
+            {a.last ? `Last analysis check ${ago(a.last.at)} ago: ${a.last.queued.length ? `queued ${a.last.queued.map(shortPr).join(", ")}` : "nothing new to analyse"}${skipped.length ? ` · skipped ${skipped.join(", ")}` : ""}. ` : ""}
+            {a.started_last_hour} started in the last hour{a.room === 0 ? " (the limit: the others wait)" : ""}.
+          </>}
+        </>}
+      </div>
+    </div>
+  );
+}
 
 /** ⚙ → Auto review: the agent reviews new PRs and PRs with new commits since your review by itself. */
 function AutoReviewSettings({ prefs, busy, change, status }: {

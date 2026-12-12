@@ -91,9 +91,14 @@ def reference_dirs(ctx: AppContext, doc_path: str, workspace_id: str) -> list[st
 
 def extra_context(ctx: AppContext, doc_path: str, workspace_id: str) -> str | None:
     parts = [context_prompt(reference_dirs(ctx, doc_path, workspace_id))]
-    from .documents import PR_PREFIX, is_pr_path
+    from .documents import PR_PREFIX, is_pr_path, issue_doc_parts
 
-    if is_pr_path(doc_path):  # a PR tab: its repository's connected local checkout comes first
+    issue = issue_doc_parts(doc_path)
+    if issue:  # an issue (Reviews → Issues): its repository's checkout, to read the code
+        from .local_repos import local_issue_prompt
+
+        parts.insert(0, local_issue_prompt(ctx, f"{issue[0]}/{issue[1]}"))
+    elif is_pr_path(doc_path):  # a PR tab: its repository's connected local checkout comes first
         from .local_repos import local_repo_prompt
 
         bits = doc_path.replace("\\", "/").lstrip("/")[len(PR_PREFIX):].split("/")

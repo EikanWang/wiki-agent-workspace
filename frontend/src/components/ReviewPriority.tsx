@@ -38,6 +38,9 @@ export const FIELDS: { key: string; label: string; kind: Kind; hint?: string }[]
   { key: "review_decision", label: "review decision", kind: "list", hint: "APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED" },
   { key: "my_activity", label: "your activity", kind: "list", hint: "todo (not reviewed), news (new commits, re-requested, or addressed to you), quiet" },
   { key: "copilot_blocked", label: "waiting for the author (Copilot must-fix comments unresolved)", kind: "bool" },
+  { key: "kind", label: "kind (Reviews → Issues)", kind: "list", hint: "pr, issue, rfc" },
+  { key: "xpu", label: "an XPU issue / RFC", kind: "bool" },
+  { key: "assigned", label: "issue assigned to you", kind: "bool" },
 ];
 const OPS: Record<Kind, [string, string][]> = {
   list: [["in", "is one of"], ["not_in", "is not one of"]], text: [["contains", "contains"], ["not_contains", "does not contain"]],

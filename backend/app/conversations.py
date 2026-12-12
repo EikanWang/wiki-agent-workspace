@@ -125,7 +125,8 @@ def _about(ctx: AppContext, wid: str, wss: dict[str, dict[str, Any]], doc: Any, 
                     title = _first_line(f.readline()).split(": ", 1)[-1] or None
         except OSError:
             pass
-        return {"area": "pr", **base, "context": {"repo": repo, "number": number, "pr_title": title}}
+        issue = parts[3].startswith("issue-")  # (Reviews → Issues: an issue's analysis; opened in the same tab)
+        return {"area": "pr", **base, "context": {"repo": repo, "number": number, "pr_title": title, **({"issue": True} if issue else {})}}
     if path.startswith(".waw-dev/"):
         row = devs.get(doc.id)
         if row is None:

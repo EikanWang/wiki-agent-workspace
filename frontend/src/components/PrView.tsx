@@ -7,7 +7,7 @@ import Octicon from "./Octicons";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { AgentSession, AnswerFormat, ApiError, WorkspaceInfo, get, post, put, subscribeGlobal } from "../api";
 import { renderGithubMarkdown } from "../markdown";
-import { CopilotThread, copilotTitle, deleteAgentComments, loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
+import { ANALYSIS_LABEL, CopilotThread, IssueAnalysis, copilotTitle, deleteAgentComments, loadReviews, savePrefs, useReviews } from "./ReviewsPanel";
 import DeferMenu, { deferLabel } from "./DeferMenu";
 import { usePersistentState, useRestoredScroll } from "../persist";
 import { SelectionAnchor, wholeDocument } from "../textmodel";
@@ -289,7 +289,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const askAbout = (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) =>
     onSend({ quote, prefix: "", suffix: "", start: 0, end: 0, heading: null, target: { kind: "text", page: null, unit: "page", label } }, question, null, null, images, format);
 
-  if (error && !data && notPr) return <IssueView repo={repo} number={number} />;
+  if (error && !data && notPr) return <IssueView repo={repo} number={number} workspaces={workspaces} docReady={docReady} onReady={onReady} />;
   if (error && !data) return <div className="pr-view"><div className="banner warn" data-testid="pr-error">{error} <button className="btn small" onClick={() => void load(true)}>Retry</button> <a className="btn small" href={`https://github.com/${repo}/issues/${number}`} target="_blank" rel="noreferrer">Open on GitHub</a></div></div>;
   if (!data) return <div className="pr-view"><div className="muted pad">Loading {repo}#{number} from GitHub…</div></div>;
   const p = data.pr;
@@ -720,10 +720,16 @@ interface IssueData {
   repo: string; number: number; title: string; url: string; body: string; state: string; state_reason: string | null; author: string | null;
   labels: { name: string; color: string | null }[]; assignees: string[]; comments: { id: number; author: string | null; body: string; created_at: string; url: string | null }[];
   older_hidden: number; cache?: { source: string; token: string; fetched_at: number };
+  /** its discussion document (the agent's analyses) in the repository's wiki, and the latest analysis */
+  doc_path: string; wiki_workspace_id: string | null; analysis?: IssueAnalysis | null;
 }
 
-/** An issue (a #123 link that is not a pull request): read it, comment, close or reopen it on GitHub. */
-function IssueView({ repo, number }: { repo: string; number: number }) {
+/** An issue (a #123 link that is not a pull request, or one of Reviews → Issues): read it, comment, close or reopen
+ * it on GitHub; the agent's root-cause analysis is a discussion of its copy in the repository's wiki (read-only). */
+function IssueView({ repo, number, workspaces, docReady, onReady }: {
+  repo: string; number: number; workspaces: WorkspaceInfo[]; docReady: boolean;
+  onReady: (workspaceId: string, docPath: string, title: string) => void;
+}) {
   const [owner, name] = repo.split("/");
   const base = `/github/issue/${owner}/${name}/${number}`;
   const [d, setD] = useState<IssueData | null>(null);
@@ -731,11 +737,16 @@ function IssueView({ repo, number }: { repo: string; number: number }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
+  const available = workspaces.filter((w) => w.available);
+  const [pick, setPick] = useState("");
+  const shown = useRef("");
   const load = async (first = false) => {
     try {
       const r = await get<IssueData>(first ? `${base}?cached=true` : base);
       setD(r);
       setErr(null);
+      const wiki = r.wiki_workspace_id;
+      if (wiki && shown.current !== `${wiki}:${r.doc_path}`) { shown.current = `${wiki}:${r.doc_path}`; onReady(wiki, r.doc_path, `#${r.number} ${r.title}`); }
       if (first && r.cache?.source === "cache") {
         // shown from the local cache: GitHub is checked right now; reload when the check says it changed
         setChecking(true);
@@ -756,6 +767,37 @@ function IssueView({ repo, number }: { repo: string; number: number }) {
     }
   };
   useEffect(() => { void load(true); }, [base]); // eslint-disable-line react-hooks/exhaustive-deps
+  const analysing = d?.analysis && ["queued", "preparing", "running"].includes(d.analysis.state);
+  useEffect(() => { // follow the analysis until it ends (then the discussion panel has the answer)
+    if (!analysing) return;
+    const t = setInterval(() => void get<IssueData>(`${base}?cached=true`).then((r) => setD((x) => (x ? { ...x, analysis: r.analysis } : r))).catch(() => undefined), 4000);
+    return () => clearInterval(t);
+  }, [analysing, base]);
+  const analyze = async () => {
+    const wiki = d?.wiki_workspace_id || pick || available[0]?.id;
+    if (!d || !wiki) return;
+    setBusy(true);
+    try {
+      if (!d.wiki_workspace_id) await put("/github/repo-wiki", { repo: d.repo, workspace_id: wiki });
+      await post(`${base}/analyze`, { workspace_id: wiki });
+      await load();
+    } catch (e) {
+      setErr((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const chooseWiki = async (wiki: string) => {
+    if (!d || !wiki) return;
+    try {
+      await put("/github/repo-wiki", { repo: d.repo, workspace_id: wiki });
+      setD({ ...d, wiki_workspace_id: wiki });
+      shown.current = `${wiki}:${d.doc_path}`;
+      onReady(wiki, d.doc_path, `#${d.number} ${d.title}`);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -791,6 +833,16 @@ function IssueView({ repo, number }: { repo: string; number: number }) {
             <button className="btn small" disabled={busy} onClick={() => void run(() => post(`${base}/state`, { action: "reopen" }))} data-testid="issue-reopen">Reopen</button>
           )}
           <span className="spacer" />
+          {d.wiki_workspace_id ? null : available.length > 0 && (
+            <select value={pick || available[0]?.id} onChange={(e) => { setPick(e.target.value); void chooseWiki(e.target.value); }} title="The wiki that keeps this repository's discussions (the agent's analyses)" data-testid="issue-wiki-select">
+              {available.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+          )}
+          {d.analysis && <span className={`git-badge ${d.analysis.state === "failed" ? "warn" : d.analysis.state === "done" ? "clean" : ""}`} title={d.analysis.error ?? (d.analysis.auto ? "Started by itself (Reviews → Issues)" : undefined)} data-testid="issue-analysis-state">{ANALYSIS_LABEL[d.analysis.state] ?? d.analysis.state}</span>}
+          <button className="btn small primary" disabled={busy || !!analysing || (!d.wiki_workspace_id && available.length === 0)} onClick={() => void analyze()}
+            title={`The agent looks into the issue and the code in a discussion of this issue (nothing is posted to GitHub)${docReady ? "" : "; its wiki is chosen first"}`} data-testid="issue-analyze">
+            {d.analysis ? "Analyze again" : "Analyze root cause"}
+          </button>
           {checking && <span className="muted small" data-testid="issue-checking">from the local copy · checking GitHub…</span>}
           <CopyLink url={d.url} title={d.title} label={`${d.repo}#${d.number}`} testId="issue-copy-link" />
           <a className="btn small" href={d.url} target="_blank" rel="noreferrer">Open on GitHub</a>

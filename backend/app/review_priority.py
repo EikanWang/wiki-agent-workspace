@@ -58,7 +58,10 @@ FIELDS: dict[str, str] = {
     "author_maintainer": "bool", "author": "list", "repo": "list", "label": "list",
     "title": "text", "size": "number", "age_days": "number", "idle_days": "number", "ci": "list",
     "draft": "bool", "review_decision": "list", "my_activity": "list", "copilot_blocked": "bool",
+    # what is listed: a pull request, or an issue / RFC of Reviews → Issues (issue_watch.py); about XPU; assigned to you
+    "kind": "list", "xpu": "bool", "assigned": "bool",
 }
+KINDS = ("pr", "issue", "rfc")
 OPS = {"list": ("in", "not_in"), "text": ("contains", "not_contains"), "number": (">=", "<="), "bool": ("is",)}
 CI_VALUES = {"failing": ("FAILURE", "ERROR"), "passing": ("SUCCESS",), "running": ("PENDING", "EXPECTED"), "none": (None,)}
 
@@ -148,6 +151,8 @@ def clean_rules(rules: Any, level_ids: list[str]) -> list[dict[str, Any]]:
                     raise _err(f"rule {i + 1}: ci is one of {', '.join(CI_VALUES)}")
                 if f == "my_activity" and any(x not in ("todo", "news", "quiet") for x in v):
                     raise _err(f"rule {i + 1}: my_activity is todo, news or quiet")
+                if f == "kind" and any(x.lower() not in KINDS for x in v):
+                    raise _err(f"rule {i + 1}: kind is pr, issue or rfc")
             elif kind == "text":
                 v = str(v or "").strip()[:200]
                 if not v:
@@ -210,8 +215,10 @@ def _value(p: dict[str, Any], field: str) -> Any:
         return list(p.get("mentioned_by") or [])
     if field == "draft":
         return bool(p.get("draft"))
-    if field in ("requested_by_meta", "requested_by_core", "requested_by_maintainer", "author_maintainer", "copilot_blocked"):
+    if field in ("requested_by_meta", "requested_by_core", "requested_by_maintainer", "author_maintainer", "copilot_blocked", "xpu", "assigned"):
         return bool(p.get(field))
+    if field == "kind":
+        return p.get("kind") or "pr"
     return p.get({"review_decision": "review_decision", "my_activity": "my_activity"}.get(field, field))
 
 

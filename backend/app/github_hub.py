@@ -980,6 +980,9 @@ async def _fetch(graphql: Callable[[str, dict], dict], owner: str) -> dict[str, 
             auto_review.run_pass(ctx, owner, data)  # new / changed PRs get the agent's review by themselves
         except Exception:  # noqa: BLE001 (the list is what counts)
             log.exception("automatic agent reviews for %s", owner)
+        from . import issue_watch
+
+        issue_watch.refresh_soon(ctx, graphql, owner)  # the issues to look at (in the background, apart from the list)
     return data
 
 
@@ -1062,9 +1065,10 @@ async def review_queue(refresh: bool = Query(False), auth: tuple[AppContext, str
     owned = owned_repos(ctx, owner, hit[1], prefs)
     # PRs touching your files: checked in the background; when that finds new ones the list refreshes by itself
     codeowned.scan_soon(ctx, graphql, owner, owned, lambda: _start_refresh(graphql, owner, None, ctx))
-    from . import auto_review
+    from . import auto_review, issue_watch
 
-    return {**data, "cached": True, "age_seconds": round(age), "refreshing": running, "refresh_error": _errors.get(owner),
+    issue_watch.refresh_soon(ctx, graphql, owner, force=refresh and age >= 10)
+    return {**data, "issues": issue_watch.view(ctx, owner, prefs), "cached": True, "age_seconds": round(age), "refreshing": running, "refresh_error": _errors.get(owner),
             "prefs": prefs, "rate": RATE.status(), "rate_state": RATE.state()["state"], "priority_agent": rp.status(),
             "maintainers": maintainers.status(ctx), "codeowned": codeowned.status(ctx, owned), "batch_review": batch_status(),
             "auto_review": auto_review.status(ctx, owner)}
@@ -1083,11 +1087,12 @@ def _priority_results(ctx: AppContext) -> dict[str, Any]:
 
 
 def reset_cache() -> None:
-    from . import batch_review, codeowned
+    from . import batch_review, codeowned, issue_watch
     from . import github_cache as gc
 
     gc.reset()
     codeowned.reset()
+    issue_watch.reset()
     batch_review.reset()
     _ctxs.clear()
     _content_cache.clear()
@@ -2284,11 +2289,13 @@ DEFAULT_PREFS: dict[str, Any] = {"hidden_repos": [], "watched_repos": [], "prior
 
 
 def load_prefs(ctx: AppContext) -> dict[str, Any]:
+    from . import issue_watch
     from .auto_review import settings
     from .review_priority import normalize
 
     prefs = normalize({**DEFAULT_PREFS, **kv_get(ctx, "github_hub_prefs", {})})
     prefs["auto_review"] = settings(prefs.get("auto_review"))
+    prefs["issue_watch"] = issue_watch.settings(prefs.get("issue_watch"))
     return prefs
 
 
@@ -2408,6 +2415,9 @@ class PrefsIn(BaseModel):
     reset_priority: bool = False  # levels, rules, agent and categories back to the defaults
     # automatic agent reviews (auto_review.py), any of: {"enabled", "drafts", "copilot_blocked": bool, "per_hour": int}
     auto_review: dict[str, Any] | None = None
+    # Reviews → Issues (issue_watch.py), any of: {"enabled", "auto_analyze", "match_body": bool, "per_hour", "auto_days": int,
+    # "repos", "xpu_repos", "xpu_labels", "xpu_keywords", "related_keywords", "rfc_labels": [str]}
+    issue_watch: dict[str, Any] | None = None
 
 
 @router.put("/github/prefs")
@@ -2441,6 +2451,10 @@ async def put_prefs(body: PrefsIn, auth: tuple[AppContext, str] = Depends(requir
         from . import auto_review
 
         prefs["auto_review"] = auto_review.clean(body.auto_review, prefs.get("auto_review"))
+    if body.issue_watch is not None:
+        from . import issue_watch
+
+        prefs["issue_watch"] = issue_watch.clean(body.issue_watch, prefs.get("issue_watch"))
     from . import review_priority as rp
 
     if body.reset_priority:
@@ -2548,6 +2562,11 @@ async def put_prefs(body: PrefsIn, auth: tuple[AppContext, str] = Depends(requir
         from . import auto_review
 
         auto_review.run_pass(ctx, owner, _cache[owner][1])
+    if body.issue_watch is not None:  # searched again when what it searches changed; else analyses as the list is now
+        from . import issue_watch
+
+        if not issue_watch.refresh_soon(ctx, _hooks(ctx)[0], owner):
+            issue_watch.run_pass(ctx, owner)
     return prefs
 
 
@@ -3713,6 +3732,59 @@ def fetch_issue(graphql: Callable[[str, dict], dict], owner: str, repo: str, num
             "older_hidden": max(0, (i.get("comments") or {}).get("totalCount", 0) - len(comments))}
 
 
+MAX_ISSUE_CHARS = 200_000
+
+
+def issue_markdown(issue: dict[str, Any]) -> str:
+    """The copy of an issue the agent reads (and that its discussions — e.g. the root-cause analysis — attach to)."""
+    labels = ", ".join(lb["name"] for lb in issue.get("labels") or []) or "none"
+    state = (issue.get("state") or "").upper() + (f" ({issue['state_reason'].lower()})" if issue.get("state_reason") else "")
+    lines = [f"# {issue['repo']}#{issue['number']}: {issue['title']}", "",
+             f"- URL: {issue['url']}", f"- Author: {issue.get('author') or 'ghost'}", f"- State: {state}",
+             f"- Opened: {issue.get('created_at') or '?'}; updated: {issue.get('updated_at') or '?'}",
+             f"- Labels: {labels}", f"- Assignees: {', '.join(issue.get('assignees') or []) or 'none'}", "",
+             "## Description", "", (issue.get("body") or "(no description)").strip(), "", "## Comments", ""]
+    if issue.get("older_hidden"):
+        lines += [f"({issue['older_hidden']} older comments are not included)", ""]
+    budget = MAX_ISSUE_CHARS
+    for c in issue.get("comments") or []:
+        body = (c.get("body") or "").strip()
+        if len(body) > budget:
+            lines += ["(later comments omitted: the issue copy is limited in size)", ""]
+            break
+        budget -= len(body)
+        lines += [f"### {c.get('author') or 'ghost'} at {c.get('created_at') or '?'}", "", body or "(empty)", ""]
+    if not issue.get("comments"):
+        lines += ["(no comments)", ""]
+    return "\n".join(lines) + "\n"
+
+
+def issue_doc_path(owner: str, repo: str, number: int) -> str:
+    return f".waw-github/{owner.lower()}/{repo.lower()}/issue-{number}.md"
+
+
+def write_issue_snapshot(ctx: AppContext, owner: str, repo: str, number: int, data: dict[str, Any]) -> str:
+    """Write the copy the agent reads (only when its text changed, so a discussion's version keeps matching) → its
+    discussion document's path."""
+    snap = ctx.settings.snapshots_dir / "github" / owner.lower() / repo.lower()
+    target = snap / f"issue-{number}.md"
+    text = issue_markdown(data)
+    if not target.is_file() or target.read_text(encoding="utf-8") != text:
+        snap.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return issue_doc_path(owner, repo, number)
+
+
+def _issue_extra(ctx: AppContext, owner: str, repo: str, number: int, data: dict[str, Any]) -> dict[str, Any]:
+    from . import issue_watch
+
+    doc = write_issue_snapshot(ctx, owner, repo, number, data)
+    wiki = repo_wiki(ctx, data.get("repo") or f"{owner}/{repo}")
+    if wiki and ctx.workspaces is not None and wiki not in ctx.workspaces.runtimes:
+        wiki = None
+    return {"doc_path": doc, "wiki_workspace_id": wiki, "analysis": issue_watch.analysis_state(ctx, f"{owner}/{repo}#{number}")}
+
+
 @router.get("/github/issue/{owner}/{repo}/{number}")
 async def get_issue(owner: str, repo: str, number: int, cached: bool = Query(False), refresh: bool = Query(False),
                     auth: tuple[AppContext, str] = Depends(require_owner)):
@@ -3729,10 +3801,38 @@ async def get_issue(owner: str, repo: str, number: int, cached: bool = Query(Fal
     if hit is not None:
         data, fetched = hit
         gc.revalidate(ctx, key, "issue", lambda: fetch_issue(graphql, owner, repo, number))
-        return {**data, "cache": {"source": "cache", "token": gc.token(ctx, key), "fetched_at": fetched}}
+        return {**data, **_issue_extra(ctx, owner, repo, number, data),
+                "cache": {"source": "cache", "token": gc.token(ctx, key), "fetched_at": fetched}}
     data = await asyncio.to_thread(fetch_issue, graphql, owner, repo, number)
     await asyncio.to_thread(gc.put, ctx, key, "issue", data)
-    return {**data, "cache": {"source": "github", "token": gc.token(ctx, key), "fetched_at": time.time()}}
+    return {**data, **_issue_extra(ctx, owner, repo, number, data),
+            "cache": {"source": "github", "token": gc.token(ctx, key), "fetched_at": time.time()}}
+
+
+class IssueAnalyzeIn(BaseModel):
+    question: str | None = Field(None, max_length=20000)
+    workspace_id: str | None = None  # the wiki for a repository that has none yet (default: this request's)
+
+
+@router.post("/github/issue/{owner}/{repo}/{number}/analyze", status_code=202)
+async def analyze_issue(owner: str, repo: str, number: int, body: IssueAnalyzeIn,
+                        auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    """Queue the agent's root-cause analysis of an issue (Reviews → Issues, or the issue's tab): a read-only
+    discussion of its copy in the repository's wiki; nothing is posted to GitHub."""
+    from . import batch_review, issue_watch
+
+    ctx, login = auth
+    _check_names(owner, repo)
+    wiki = body.workspace_id or ctx.workspace_id or None
+    if wiki and ctx.workspaces is not None and wiki not in ctx.workspaces.runtimes:
+        raise ApiError(400, "WORKSPACE_NOT_OPEN", "choose a folder that is open in this window")
+    question = (body.question or "").strip() or issue_watch.question(issue_watch.kind_of(ctx, login, f"{owner}/{repo}#{number}"))
+    why = batch_review.add(owner, repo, number, question=question, workspace_id=wiki, login=login,
+                           active=issue_watch.analysis_states(ctx), kind="issue")
+    if why:
+        raise ApiError(409, "ALREADY_QUEUED", why)
+    batch_review.start_workers(ctx)
+    return {"queued": batch_review.pr_key(f"{owner}/{repo}", number), "status": batch_review.status()}
 
 
 class IssueStateIn(BaseModel):

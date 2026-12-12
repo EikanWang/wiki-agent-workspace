@@ -7,6 +7,7 @@ import difflib
 import hashlib
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -90,6 +91,17 @@ def _cached_render(fmt: str, data: bytes, name: str) -> str:
 
 def is_pr_path(rel: str) -> bool:
     return rel.replace("\\", "/").lstrip("/").startswith(PR_PREFIX)
+
+
+def issue_doc_parts(rel: str) -> tuple[str, str, int] | None:
+    """(owner, repo, number) of an issue's discussion document "<.waw-github>/<owner>/<repo>/issue-<n>.md" (the
+    issues of Reviews → Issues share the prefix with pull requests), else None."""
+    m = re.fullmatch(r"([^/]+)/([^/]+)/issue-(\d+)\.md", rel.replace("\\", "/").lstrip("/")[len(PR_PREFIX):]) if is_pr_path(rel) else None
+    return (m.group(1), m.group(2), int(m.group(3))) if m else None
+
+
+def is_issue_path(rel: str) -> bool:
+    return issue_doc_parts(rel) is not None
 
 
 def pr_snapshot_path(snapshots_dir: Path, norm: str) -> Path | None:

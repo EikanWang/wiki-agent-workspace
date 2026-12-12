@@ -9,6 +9,10 @@ the wiki the request came from (the same as choosing it in one of its PR tabs).
 At most CONCURRENCY reviews run at the same time; the rest wait in order. A worker keeps its slot until the review's
 job has finished (or JOB_SLOT_SECONDS passed, e.g. a job waiting for a permission answer: it goes on, the slot is
 freed). The queue is in memory: a restart drops PRs not started yet (started ones are agent runs like any other).
+
+The agent's root-cause analyses of issues (Reviews → Issues, issue_watch.py) wait in the same queue (kind "issue";
+their keys cannot collide with a PR's: a repository's PRs and issues share their numbers). Each writes the issue's
+copy, opens `.waw-github/<o>/<r>/issue-<n>.md` and creates a read-only whole-document thread (not a pr_review).
 """
 
 from __future__ import annotations
@@ -39,10 +43,11 @@ DEFAULT_QUESTION = ("Review this pull request: correctness, performance, tests, 
 _TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
 _queue: list[str] = []                    # PR keys ("owner/repo#n", lower case) waiting, in order
-_items: dict[str, dict[str, Any]] = {}    # key → {owner, repo, number, question, workspace_id, login, auto}
+_items: dict[str, dict[str, Any]] = {}    # key → {owner, repo, number, question, workspace_id, login, auto, kind}
 _running: dict[str, str] = {}             # key → "preparing" | "reviewing"
 _failed: dict[str, dict[str, Any]] = {}   # key → {error, at}; cleared when the PR is queued again
-_auto: dict[str, str] = {}                # key → "new" | "changed": queued / running as an automatic review (auto_review.py)
+_auto: dict[str, str] = {}                # key → "new" | "changed" | "issue": queued / running as an automatic review / analysis
+_kinds: dict[str, str] = {}               # key → "issue": an issue's analysis (queued / running / failed)
 _workers: list[asyncio.Task] = []
 _state: dict[str, Any] = {"started": 0, "finished": 0}
 
@@ -59,6 +64,7 @@ def reset() -> None:
     _running.clear()
     _failed.clear()
     _auto.clear()
+    _kinds.clear()
     _state.update(started=0, finished=0)
 
 
@@ -68,7 +74,8 @@ def pr_key(repo: str, number: int) -> str:
 
 def status() -> dict[str, Any]:
     """For the Reviews list: what waits, what runs, what failed (with why)."""
-    return {"queued": list(_queue), "running": dict(_running), "failed": dict(_failed), "auto": dict(_auto), "concurrency": CONCURRENCY,
+    return {"queued": list(_queue), "running": dict(_running), "failed": dict(_failed), "auto": dict(_auto), "issues": dict(_kinds),
+            "concurrency": CONCURRENCY,
             "max_prs": MAX_PRS, **_state}
 
 
@@ -120,18 +127,24 @@ async def start_batch_review(body: BatchReviewIn, auth: tuple[Any, str] = Depend
 
 
 def add(owner: str, repo: str, number: int, *, question: str, workspace_id: str | None, login: str,
-        active: dict[str, dict[str, Any]], auto: str | None = None) -> str | None:
-    """Queue one PR's review (auto: why an automatic review queues it); → why it was not queued, or None."""
+        active: dict[str, dict[str, Any]], auto: str | None = None, kind: str = "pr") -> str | None:
+    """Queue one PR's review (auto: why an automatic review queues it; kind "issue": an issue's root-cause
+    analysis); → why it was not queued, or None."""
     key = pr_key(f"{owner}/{repo}", number)
     if key in _running or key in _items:
         return "already queued"
     if (active.get(key) or {}).get("state") == "running":
-        return "the agent is already reviewing it"
+        return "the agent is already analyzing it" if kind == "issue" else "the agent is already reviewing it"
     _failed.pop(key, None)
-    _items[key] = {"owner": owner, "repo": repo, "number": number, "question": question, "workspace_id": workspace_id, "login": login, "auto": auto}
+    _items[key] = {"owner": owner, "repo": repo, "number": number, "question": question, "workspace_id": workspace_id, "login": login,
+                   "auto": auto, "kind": kind}
     _queue.append(key)
     if auto:
         _auto[key] = auto
+    if kind == "issue":
+        _kinds[key] = kind
+    else:
+        _kinds.pop(key, None)
     return None
 
 
@@ -144,6 +157,7 @@ async def cancel_batch_review(body: BatchCancelIn, auth: tuple[Any, str] = Depen
         _queue.remove(k)
         _items.pop(k, None)
         _auto.pop(k, None)
+        _kinds.pop(k, None)
     return {"removed": removed, "status": status()}
 
 
@@ -163,7 +177,7 @@ async def _worker(ctx: Any) -> None:
         _state["started"] += 1
         try:
             if item.get("auto"):  # nobody waits for it: GitHub calls at background priority
-                with gh_limits.priority(gh_limits.BACKGROUND), gh_limits.operation("auto-review"):
+                with gh_limits.priority(gh_limits.BACKGROUND), gh_limits.operation("auto-issue" if item.get("kind") == "issue" else "auto-review"):
                     job_id = await start_review(ctx, item)
             else:
                 job_id = await start_review(ctx, item)
@@ -176,25 +190,36 @@ async def _worker(ctx: Any) -> None:
         finally:
             _running.pop(key, None)
             _auto.pop(key, None)
+            if key not in _failed:
+                _kinds.pop(key, None)
             _state["finished"] += 1
 
 
 async def start_review(ctx: Any, item: dict[str, Any]) -> str:
-    """Load the PR's copy, open its discussion document in the repository's wiki, start the review. → job id."""
+    """Load the PR's copy, open its discussion document in the repository's wiki, start the review. → job id.
+    (An issue: its copy, its discussion document and a read-only root-cause analysis.)"""
     from .annotations import ThreadCreateIn, ThreadService
-    from .github_hub import get_pull_request, repo_wiki
+    from .github_hub import _hooks, fetch_issue, get_pull_request, repo_wiki, write_issue_snapshot
     from .models import GithubRepoWiki
 
     owner, repo, number = item["owner"], item["repo"], item["number"]
     full = f"{owner}/{repo}".lower()
-    data = await get_pull_request(owner, repo, number, refresh=False, cached=True, auth=(ctx, item["login"]))
+    issue = item.get("kind") == "issue"
+    if issue:
+        from . import github_cache as gc
+
+        found = await asyncio.to_thread(fetch_issue, _hooks(ctx)[0], owner, repo, number)
+        await asyncio.to_thread(gc.put, ctx, f"{full}#{number}", "issue", found)
+        data = {"doc_path": write_issue_snapshot(ctx, owner, repo, number, found)}
+    else:
+        data = await get_pull_request(owner, repo, number, refresh=False, cached=True, auth=(ctx, item["login"]))
     if ctx.workspaces is None:
         raise ApiError(400, "NO_REPO_WIKI", "no wiki folder is open")
     wiki = repo_wiki(ctx, full)
     if not wiki or wiki not in ctx.workspaces.runtimes:
         wiki = item.get("workspace_id")
         if not wiki or wiki not in ctx.workspaces.runtimes:
-            raise ApiError(400, "NO_REPO_WIKI", f"choose the agent wiki for {full} first (in one of its PR tabs)")
+            raise ApiError(400, "NO_REPO_WIKI", f"choose the agent wiki for {full} first (in one of its PR or issue tabs)")
         with ctx.db.write() as s:  # the same as choosing it in the PR tab
             row = s.get(GithubRepoWiki, full)
             if row is None:
@@ -205,7 +230,12 @@ async def start_review(ctx: Any, item: dict[str, Any]) -> str:
     sctx = replace(ctx, documents=rt.docs, locks=rt.locks, watcher=rt.watcher, workspace_id=rt.id, workspace_root=rt.root)
     opened = rt.docs.open_document(data["doc_path"])
     r = await ThreadService(sctx).create_thread(opened["document_id"], ThreadCreateIn(
-        version_sha256=opened["sha256"], question=item["question"], whole_document=True, pr_review=True))
+        version_sha256=opened["sha256"], question=item["question"], whole_document=True, pr_review=not issue))
+    if issue:
+        from . import issue_watch
+
+        issue_watch.register_analysis(ctx, f"{full}#{number}", job_id=r["job_id"], thread_id=r["thread_id"], workspace_id=rt.id,
+                                      doc_path=data["doc_path"], auto=bool(item.get("auto")), updated_at=found.get("updated_at"))
     return r["job_id"]
 
 

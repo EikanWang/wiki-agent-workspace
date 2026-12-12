@@ -1383,7 +1383,7 @@ export default function App() {
               repo={prTab.repo}
               number={prTab.number}
               workspaces={workspaces}
-              docReady={!!doc && doc.path.startsWith(".waw-github/") && doc.path.endsWith(`/${prTab.number}.md`)}
+              docReady={!!doc && doc.path.startsWith(".waw-github/") && (doc.path.endsWith(`/${prTab.number}.md`) || doc.path.endsWith(`/issue-${prTab.number}.md`))}
               onReady={(wsId, docPath, title) => {
                 setDocTabs((tabs) => tabs.map((t) => (t.ws === PR_TABS && t.path === `${prTab.repo}#${prTab.number}` ? { ...t, title } : t)));
                 if (wsId !== getWorkspace()) switchWorkspace(wsId, false);
