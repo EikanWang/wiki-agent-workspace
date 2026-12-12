@@ -267,8 +267,8 @@ class CodexAdapter(AgentAdapter):
         common += [f"--image={p}" for p in ctx.attachments]
         if ctx.network and sandbox == "workspace-write":  # (e.g. a machine chat's ssh to the machine)
             common += ["-c", "sandbox_workspace_write.network_access=true"]
-            if ctx.writable:
-                common += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps([str(p) for p in ctx.writable])]
+        if ctx.writable and sandbox == "workspace-write":  # (e.g. the run folder of an agent system working in a wiki)
+            common += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps([str(p) for p in ctx.writable])]
         if ctx.web_search:  # (Codex's `--search` as a config override: exec has no flag for it)
             common += ["-c", 'web_search="live"']
         if ctx.isolate and ctx.remote is None:

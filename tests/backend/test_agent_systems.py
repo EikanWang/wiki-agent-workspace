@@ -363,8 +363,9 @@ async def test_a_module_reviews_and_parallel_approvals_wait_each_at_its_own_gate
     assert "Note from the user, who approved this turn: for a" in p["a"][0] and "for b" in p["b"][0]
 
 
-async def test_a_wiki_discussion_answered_by_an_agent_system_continues_with_the_same_team(running_app):
+async def test_a_wiki_discussion_answered_by_an_agent_system_continues_with_the_same_team(running_app, workspace: Path):
     from conftest import anchor_for
+    from backend.app.kv import kv_get, kv_put
     from backend.app.models import Job
 
     h = await running_app()
@@ -397,9 +398,14 @@ async def test_a_wiki_discussion_answered_by_an_agent_system_continues_with_the_
     assert ans["content"] == run["result"] and ans["agent_system"] == sysev and ans["status"] == "completed"
     p = prompts(h, run)
     assert "this run answers the user's question in one of their discussions" in p["lead"][0]
+    # the team works in the wiki, like the discussion's single agent (its notes go to the run's shared folder)
+    assert run["workdir"] == {"path": str(workspace), "machine": "local", "remote": False, "wiki": True}
+    assert f"WORKING FOLDER: {workspace} is the user's wiki" in p["helper"][0] and f"shared folder {run['folder']}, not in the wiki" in p["helper"][0]
     with h.ctx.db.read() as db:
         relay = db.get(Job, out["job_id"])
         assert relay.kind == "agentsys-answer" and relay.session_id == out["session_id"]
+        ctxs = [json.loads(db.get(Job, st["job_id"]).context_json) for st in run["steps"]]
+    assert all(c["_cwd"] == str(workspace) and c["_writable"] == [run["folder"]] for c in ctxs)
     # the next question goes to the same team: a new run with the earlier run's sessions and folder
     r = await api.post(f"/api/v1/threads/{out['thread_id']}/messages", json={"text": "And then?"})
     assert r.status_code == 201, r.text
@@ -412,6 +418,14 @@ async def test_a_wiki_discussion_answered_by_an_agent_system_continues_with_the_
         assert db.get(Job, run2["steps"][0]["job_id"]).session_id == run["sessions"]["lead"]
     runs = (await api.get(f"/api/v1/agent-systems/{team['id']}/runs")).json()["runs"]
     assert [x["title"] for x in runs] == ["And then?", question]
+    # an earlier run that worked in its own folder (as runs did before): the next one keeps the shared folder, with
+    # new agent sessions, since an agent CLI's session belongs to the folder it was started in
+    kv_put(h.ctx, f"agent_system_run:{run2_id}", {**kv_get(h.ctx, f"agent_system_run:{run2_id}", None), "workdir": None})
+    r = await api.post(f"/api/v1/threads/{out['thread_id']}/messages", json={"text": "And now?"})
+    events = await api.wait_job(r.json()["job_id"])
+    run3 = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert run3["status"] == "completed" and run3["resumed_from"] == run2_id and run3["folder"] == run["folder"]
+    assert run3["sessions"]["lead"] != run["sessions"]["lead"] and run3["workdir"]["path"] == str(workspace)
     # choosing a session (another agent) answers with it, and the discussion leaves the team
     r = await api.post(f"/api/v1/threads/{out['thread_id']}/messages", json={"text": "Plain agent?", "session_id": out["session_id"]})
     events = await api.wait_job(r.json()["job_id"])
@@ -443,6 +457,17 @@ async def test_a_folder_chat_with_a_system_its_side_questions_and_stopping_the_a
     events = await api.wait_job(chat["job_id"])
     assert events[-1]["type"] == "completed" and "Hello team" in events[-1]["payload"]["text"]
     first_run = next(e["payload"]["run_id"] for e in events if e["type"] == "agent_system")
+    assert (await api.get(f"/api/v1/agent-runs/{first_run}")).json()["workdir"]["wiki"] is True  # the team works in the wiki
+    # (not in a Control Center chat, answered from the data in its prompt: its team keeps the run's own folder)
+    cc = (await api.post("/api/v1/chats", json={"title": "Control", "scope": "control_center", "sources": []})).json()
+    cd = (await api.get("/api/v1/documents/open", params={"path": cc["path"]})).json()
+    r = await api.post(f"/api/v1/documents/{cd['document_id']}/threads", json={"whole_document": True, "version_sha256": cd["sha256"],
+                       "question": "What needs attention?", "model_choice": {"agent_system": team["id"]}})
+    assert r.status_code == 201, r.text
+    events = await api.wait_job(r.json()["job_id"])
+    cc_run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert cc_run["status"] == "completed" and cc_run["workdir"] is None
+    assert f"SHARED FOLDER: {cc_run['folder']}" in prompts(h, cc_run)["lead"][0]
     # a side question of that chat is answered by the same system, in a run of its own
     t = (await api.threads(d["document_id"]))["threads"][0]
     side = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"version_sha256": d["sha256"], "question": "Why?",

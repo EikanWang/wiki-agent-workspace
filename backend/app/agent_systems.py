@@ -589,7 +589,7 @@ class Orchestrator:
         if any(here is not sc for kind in KINDS for out in (True, False) for _, here, _o in self._links(sc, aid, kind, out)):
             rel.append("Names starting with ../ are outside your team (one ../ per level up): use them as written.")
         parts.append("\n".join(rel) if rel else "You work alone: you cannot delegate or hand off.")
-        parts.append(self._folders())
+        parts.append(self._folders(a))
         refs = a.get("references") or []
         if refs:
             where = "on this server" if (a.get("machine") or "local") == "local" else f"on the machine {a['machine']}"
@@ -609,7 +609,7 @@ class Orchestrator:
 
     def agents_md(self, a: dict[str, Any]) -> list[str]:
         """The AGENTS.md files agent `a` is given: those chosen for it, else those its CLI would load by itself here
-        (the global one, and those of the chat's folder and its project when the run works there)."""
+        (the global one, and those of the wiki or the chat's folder and its project when the run works there)."""
         from . import instructions
 
         if a.get("agents_md") is not None:
@@ -618,14 +618,36 @@ class Orchestrator:
         return [c["path"] for c in instructions.candidates(Path(local) if local else None, []) if c["native"]]
 
     def _workdir(self) -> tuple[str | None, dict[str, Any]]:
-        """(the chat's folder on this server the agents work in, or None; the run's `workdir`) — a Local / machine
-        chat's run works in the chat's own folder, like that chat's single agent."""
+        """(the discussion's folder on this server the agents work in, or None; the run's `workdir`) — a wiki
+        discussion's or folder chat's run works in the wiki, a Local / machine chat's run in the chat's own folder, like
+        the discussion's single agent."""
         wd = self.run.get("workdir") or {}
-        return (str(wd["path"]) if wd.get("path") and not wd.get("remote") else None), wd
+        return _local_workdir(wd), wd
 
-    def _folders(self) -> str:
+    def _cwd(self, a: dict[str, Any]) -> str:
+        """The folder agent `a` runs in: the discussion's folder, else the run's shared folder. An agent that works on
+        a machine keeps the shared folder in a wiki's run: its folder here is its scratch folder, not the user's wiki."""
+        local, wd = self._workdir()
+        if local and not (wd.get("wiki") and (a.get("machine") or "local") != "local"):
+            return local
+        return str(self.folder)
+
+    def _folders(self, a: dict[str, Any]) -> str:
         local, wd = self._workdir()
         tail = ("Answers between agents are passed as text, so keep them complete but to the point.")
+        if local and wd.get("wiki"):
+            locks = getattr(self.ctx, "locks", None)
+            locked = sorted({x["path"] or "(the whole folder)" for x in locks.list()}) if locks is not None else []
+            rules = ("read its files directly, and change them only when the user's request asks for a change"
+                     + (". These paths are LOCKED by the user and must NOT be modified: " + ", ".join(locked) if locked else ""))
+            if self._cwd(a) != local:
+                return (f"THE USER'S WIKI is {local} on this server, the folder this discussion is about: {rules}. SHARED "
+                        f"FOLDER: {self.folder} (your current folder on this server) is shared by every agent of this run: "
+                        "put notes and files for the team there and name them by path in your answers. " + tail)
+            return (f"WORKING FOLDER: {local} is the user's wiki, the folder this discussion is about, and your working "
+                    f"folder (your current folder on this server): {rules}. Put notes and scratch files for the team in the "
+                    f"run's shared folder {self.folder}, not in the wiki. Name files by path in your answers; read the "
+                    "files the others name. " + tail)
         if local:
             return (f"WORKING FOLDER: {local} is the folder of the user's chat and the working folder of every agent of this "
                     "run (your current folder on this server): work on its files directly, as the user asked. Put notes "
@@ -727,8 +749,10 @@ class Orchestrator:
 
     async def _context(self, sc: Scope, aid: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
         a = sc.nodes[aid]
-        here = self._workdir()[0] or str(self.folder)
+        here = self._cwd(a)
         context: dict[str, Any] = {"_cwd": here, "_skill_list": [p for p in a.get("skills") or [] if p in self.skills]}
+        if here != str(self.folder):  # (Codex's sandbox covers its working folder: the team's notes go to the run's)
+            context["_writable"] = [str(self.folder)]
         if a.get("references"):
             context["_ref_folders"] = list(a["references"])
         # only what it was given: its ticked skills (in the brief) and AGENTS.md files, none the CLI finds by itself
@@ -748,7 +772,8 @@ class Orchestrator:
         except ApiError as exc:
             raise Stop("failed", f"{self._who(sc, aid)} cannot work on the machine {machine}: {exc.message}")
         drive = {**extra["drive"], "cwd": here}
-        context |= {"_path": extra.get("_path") or [], "_network": True, "_writable": extra.get("_writable") or []}
+        context |= {"_path": extra.get("_path") or [], "_network": True,
+                    "_writable": [*context.get("_writable", []), *(extra.get("_writable") or [])]}
         return context, drive
 
     def _count_turn(self, sc: Scope) -> None:
@@ -972,6 +997,11 @@ def prepare(ctx: Any, sid: str) -> dict[str, Any]:
     return s
 
 
+def _local_workdir(wd: dict[str, Any] | None) -> str | None:
+    """The folder on this server a run's agents work in, of its `workdir` (None: the run's shared folder)."""
+    return str(wd["path"]) if wd and wd.get("path") and not wd.get("remote") else None
+
+
 def _reusable_sessions(ctx: Any, tree: dict[str, Any], prev: dict[str, Any]) -> dict[str, str]:
     """The sessions of an earlier run that the agents of `tree` can go on with: same address, same agent CLI."""
     from .models import AgentSession
@@ -990,8 +1020,9 @@ def _reusable_sessions(ctx: Any, tree: dict[str, Any], prev: dict[str, Any]) -> 
 def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discussion: dict[str, Any] | None = None,
               attachments: list[str] | None = None, resume: str | None = None, workdir: dict[str, Any] | None = None) -> dict[str, Any]:
     """Starts a run of `sid` on `task`. A discussion's run (`discussion`: thread, message, document) gets `attachments`
-    with its task; `resume`: an earlier run of the same system whose shared folder and agent sessions it goes on with;
-    `workdir` ({path, machine, remote}): a Local / machine chat's folder, where its agents work."""
+    with its task; `resume`: an earlier run of the same system whose shared folder and agent sessions it goes on with
+    (the sessions only when the agents still work in the same folder: an agent CLI's session belongs to its folder);
+    `workdir` ({path, machine, remote, wiki}): the wiki or the Local / machine chat's folder, where its agents work."""
     s = prepare(ctx, sid)
     rid = new_id()
     folder = Path(ctx.settings.state_dir) / "agent-systems" / "runs" / rid
@@ -1000,7 +1031,8 @@ def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discus
         prev = kv_get(ctx, f"agent_system_run:{resume}", None)
         if isinstance(prev, dict) and prev.get("system_id") == sid:
             folder = Path(prev["folder"])
-            sessions = _reusable_sessions(ctx, s, prev)
+            if _local_workdir(prev.get("workdir")) == _local_workdir(workdir):
+                sessions = _reusable_sessions(ctx, s, prev)
     run = {"id": rid, "system_id": sid, "name": s["name"], "system": s, "task": task, "title": (title or "").strip()[:300] or None,
            "status": "running", "created": _now(), "finished": None, "turns": 0, "steps": [], "result": None, "error": None,
            "waiting": None, "waitings": [], "folder": str(folder), "sessions": sessions, "discussion": discussion,

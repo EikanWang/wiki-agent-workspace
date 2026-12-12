@@ -783,12 +783,16 @@ class ThreadService:
         return str(about.get("drive") or about.get("machine") or "local")
 
     def _chat_workdir(self, doc: Document, dev_extra: dict[str, Any]) -> dict[str, Any] | None:
-        """A Local / machine chat's folder, where the agents of a system answering it work, as that chat's single agent
-        does: on this server its working folder (`_cwd`); when the chat's agent runs on the machine (`_remote`), the
-        folder there, which the agents reach through their helpers."""
+        """Where the agents of a system answering this discussion work, as its single agent does. A wiki page's
+        discussion or a folder chat: the wiki's folder (`wiki`), so they get its AGENTS.md by default. A Local / machine
+        chat: the chat's folder — on this server its working folder (`_cwd`); when the chat's agent runs on the machine
+        (`_remote`), the folder there, which the agents reach through their helpers. None (the run's own folder) for a
+        Control Center chat, which is answered from the data in its prompt."""
         about = self._local(doc)
         if not about:
-            return None
+            if is_chat_path(doc.path) and self._chat_scope(doc) != "wiki":
+                return None
+            return {"path": str(self.docs.root), "machine": "local", "remote": False, "wiki": True}
         return {"path": str(dev_extra.get("_cwd") or about.get("cwd") or ""), "machine": self._chat_machine(about),
                 "remote": bool(dev_extra.get("_remote"))}
 

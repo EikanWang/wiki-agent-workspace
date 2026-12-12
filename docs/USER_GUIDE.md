@@ -1157,8 +1157,9 @@ the folding are remembered. The inspector shows:
   before (for example from an open folder, as earlier versions offered) stays ticked and is marked *(not in its
   folders)*. An agent of a system gets *only* the skills you ticked for it, so each one sees what its role needs;
 - **AGENTS.md** — the instruction files this agent is given, ticked in a list: the global one its CLI would load by
-  itself (`~/.config/opencode/AGENTS.md`, else `~/.claude/CLAUDE.md`) is ticked by default, and in a run of a chat's
-  folder so are that folder's own and its project's; the `AGENTS.md` / `CLAUDE.md` files of its skill folders,
+  itself (`~/.config/opencode/AGENTS.md`, else `~/.claude/CLAUDE.md`) is ticked by default, and in a run that
+  answers a discussion so are those of the folder the team works in (the wiki, or a Local files chat's folder) and of
+  its project; the `AGENTS.md` / `CLAUDE.md` files of its skill folders,
   reference folders and the open folders are listed unticked. Add another by its absolute path. Once you tick or
   untick one, the agent gets exactly the ticked files, in that order; **default** goes back to the default ones.
   Their text is put in the agent's prompt on its session's first turn and whenever one of them changes.
@@ -1279,6 +1280,13 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
   - solid arrows lead to the next node;
   - dashed **↻ outcome** arrows start the next iteration;
   - **⇥ outcome → exit reason** labels leave the loop through the matching port on its border, which leads on to
+- **Wiki discussions and folder chats**: the team works in the wiki, like the discussion's single agent — the wiki is
+  each agent's working folder, so an agent whose AGENTS.md list is on **default** is given the wiki's own `AGENTS.md`
+  (and its project's) with the global one. The agents read the wiki's files directly and change them only when your
+  question asks for a change (they are told which paths you locked); notes for the team go to the run's shared folder.
+  An agent that works on a machine keeps the shared folder as its folder on this server and is told where the wiki
+  is. A Control Center chat's team keeps the shared folder too. A discussion whose earlier runs worked in the shared
+  folder goes on in the wiki with new agent sessions (the question carries the conversation so far).
     the next node.
 
   Drag nodes to move them. Positions are a layout kept apart from the definition, and **Auto layout** forgets them.

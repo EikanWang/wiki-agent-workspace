@@ -77,6 +77,36 @@ async def test_an_agent_gets_only_its_skill_folders_ticked_skills_and_agents_md(
     assert r.status_code == 200, r.text
 
 
+async def test_a_system_answering_a_wiki_discussion_gets_the_wiki_s_agents_md_by_default(running_app, workspace: Path, tmp_path: Path, fake_env: Path):
+    (tmp_path / "opencode-config" / "AGENTS.md").write_text("GLOBAL-RULE\n")
+    (workspace / "AGENTS.md").write_text("WIKI-RULE\n")
+    own = tmp_path / "notes" / "AGENTS.md"
+    own.parent.mkdir()
+    own.write_text("OWN-RULE\n")
+    h = await running_app()
+    api = h.api
+    team = await design(api, {"name": "Wiki team", "entry": "lead", "agents": [agent("lead"), agent("helper", agents_md=[str(own)])],
+                              "edges": [{"source": "lead", "target": "helper", "kind": "delegate"}]})
+    doc = await api.open_doc()
+    q = "Why?\n" + route({"delegate": [{"to": "helper", "task": "look it up"}]})
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={
+        "whole_document": True, "version_sha256": doc["sha256"], "question": q, "model_choice": {"agent_system": team["id"]}})
+    assert r.status_code == 201, r.text
+    assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "completed"
+    lead, helper = _turns(fake_env)[:2]
+    # default: what its CLI would load by itself in the wiki, where the team works — the global file, then the wiki's
+    p = lead["prompt"]
+    assert p.startswith("PROJECT INSTRUCTIONS") and p.index("GLOBAL-RULE") < p.index("WIKI-RULE") < p.index("The user's task:")
+    assert lead["standalone"] and lead["env"]["OPENCODE_DISABLE_PROJECT_CONFIG"] == "1"  # given by the app, not found by the CLI
+    # an agent with a choice of its own gets exactly that
+    assert "OWN-RULE" in helper["prompt"] and "WIKI-RULE" not in helper["prompt"] and "GLOBAL-RULE" not in helper["prompt"]
+    # a run started in Agent systems works in its own folder: the global file only
+    r = await api.post(f"/api/v1/agent-systems/{team['id']}/runs", json={"task": "on your own"})
+    assert (await wait_run(api, r.json()["id"]))["status"] == "completed"
+    p = _turns(fake_env)[-1]["prompt"]
+    assert "GLOBAL-RULE" in p and "WIKI-RULE" not in p
+
+
 async def test_a_chat_s_agents_md_choice(api: Api, workspace: Path, tmp_path: Path, fake_env: Path):
     g = tmp_path / "opencode-config" / "AGENTS.md"
     g.write_text("GLOBAL-RULE\n")

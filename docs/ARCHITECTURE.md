@@ -176,10 +176,14 @@ backend/app/
                    replaced delta after each change (_LISTENERS) and the result as its text; cancelling the job
                    cancels the run. kv agent_system_thread:<thread> {system_id, run_id}: the discussion's next question
                    goes to that system, in a run resumed from the last one (its folder and the sessions whose agent
-                   CLI still matches); another agent answering removes it. A Local / machine chat's run has `workdir`
-                   {path, machine, remote} (annotations._chat_workdir): its agents' `_cwd` is the chat's folder (a
-                   machine agent's drive cwd too); when the chat's agent runs on the machine (remote), the agents
-                   keep the run folder and are told the folder there, reached through their helpers.
+                   CLI still matches); another agent answering removes it. A discussion's run has `workdir`
+                   {path, machine, remote, wiki} (annotations._chat_workdir; None for a Control Center chat): its
+                   agents' `_cwd` is the wiki (`wiki`: a wiki discussion or folder chat; an agent on a machine keeps
+                   the run folder there) or the Local / machine chat's folder (a machine agent's drive cwd too), with
+                   the run folder in `_writable`, and that folder's AGENTS.md files are an agent's default ones
+                   (Orchestrator.agents_md); when the chat's agent runs on the machine (remote), the agents keep the
+                   run folder and are told the folder there, reached through their helpers. A resumed run whose
+                   folder on this server differs from the earlier run's starts new agent sessions.
                    Designer helpers: PUT /agent-systems/<id>/name (rename only, from the side list's ✎); the skills
                    offered (/agent-systems-options: the app's own skills in <state>/agent-systems/skills/<name>/
                    SKILL.md, flagged own; also open_folders (suggested as skill folders), ticked (the skills ticked in

@@ -112,8 +112,8 @@ class TurnContext:
     isolate: str | None = None
     # folders put first on the agent's PATH (a machine chat's helpers); local turns
     path: list[Path] = field(default_factory=list)
-    # the turn needs the network and these folders writable (a machine chat's ssh): Codex's workspace-write sandbox
-    # gets them for the turn
+    # the turn needs the network and these folders writable (a machine chat's ssh; the run folder of an agent system
+    # that works in another folder): Codex's workspace-write sandbox gets them for the turn
     network: bool = False
     writable: list[Path] = field(default_factory=list)
     # the turn may search the web (a person's summary in AI Radar): Codex's live web search and the network
