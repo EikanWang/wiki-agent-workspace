@@ -7118,6 +7118,60 @@ test("Account menu: default agent and model for new sessions", async ({ page }) 
   expect((await (await page.request.get("/api/v1/agent-defaults")).json()).provider).toBeNull();
 });
 
+test("Account menu: API key files — select a file for the pool, find a working key, remove an added one", async ({ page }) => {
+  const key = (index: number, name: string, extra: Record<string, unknown> = {}) => ({
+    index, label: `API key ${index} (${name})`, script: `/keys/${name}`, exists: true, active: false, chosen: false, failed: false,
+    added: index > 1, private: true, retry_in_seconds: null, error: null, ...extra,
+  });
+  const status = (keys: unknown[], active: string, candidates: string[], checked?: unknown) => ({
+    mode: "files", active, retry_minutes: 30, switch_command: "bedrock-token-refresh", target: "/home/u/.config/bedrock.token",
+    models: [], keys, candidates, ...(checked ? { checked } : {}),
+  });
+  let current = status([key(1, "key1.token", { failed: true, retry_in_seconds: 0, error: "quota" })],
+    "the key in bedrock.token (not one of the key files)", ["/keys/key2.token", "/keys/key3.token"]);
+  const posted: { path: string; body: unknown }[] = [];
+  await page.route("**/api/v1/agent-keys**", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      const p = new URL(req.url()).pathname.replace("/api/v1", "");
+      posted.push({ path: p, body: req.postDataJSON() });
+      if (p === "/agent-keys/add") {
+        current = status([key(1, "key1.token", { failed: true, retry_in_seconds: 60, error: "quota" }), key(2, "key2.token", { active: true, chosen: true, private: false })],
+          "API key 2 (key2.token)", ["/keys/key3.token"]);
+      } else if (p === "/agent-keys/check") {
+        current = status([key(1, "key1.token", { active: true }), key(2, "key2.token", { failed: true, retry_in_seconds: 1800, error: "HTTP 403" })],
+          "API key 1 (key1.token)", ["/keys/key3.token"], { in_use: "API key 1 (key1.token)", refused: ["API key 2 (key2.token): HTTP 403"] });
+      } else if (p === "/agent-keys/remove") {
+        current = status([key(1, "key1.token", { active: true })], "API key 1 (key1.token)", ["/keys/key2.token", "/keys/key3.token"]);
+      }
+    }
+    await route.fulfill({ json: current });
+  });
+  await login(page);
+  await page.getByTestId("account-menu").click();
+  await page.getByTestId("agent-defaults").click();
+  const box = page.getByTestId("agent-defaults-dialog").getByTestId("agent-keys");
+  await expect(box.getByTestId("agent-key-external")).toContainText("not one of the key files");
+  await expect(box.getByTestId("agent-key-1")).toContainText("failed · retried in 1 min");
+  await expect(box.getByTestId("agent-key-add")).toBeDisabled();
+  await box.getByTestId("agent-key-file").fill("/keys/key2.token");
+  await box.getByTestId("agent-key-add").click();
+  await expect(box.getByTestId("agent-key-2")).toContainText("in use (chosen)");
+  await expect(box.getByTestId("agent-key-2")).toContainText("added here");
+  await expect(box.getByTestId("agent-key-2")).toContainText("readable by others");
+  await expect(box.getByTestId("agent-key-file")).toHaveValue("");
+  await box.getByTestId("agent-key-check").click();
+  await expect(box.getByTestId("agent-key-note")).toContainText("API key 1 (key1.token) works and is in use. Refused: API key 2 (key2.token): HTTP 403");
+  await expect(box.getByTestId("agent-key-1")).toContainText("in use");
+  await box.getByTestId("agent-key-remove-2").click();
+  await expect(box.getByTestId("agent-key-2")).toHaveCount(0);
+  expect(posted).toEqual([
+    { path: "/agent-keys/add", body: { path: "/keys/key2.token" } },
+    { path: "/agent-keys/check", body: {} },
+    { path: "/agent-keys/remove", body: { index: 2 } },
+  ]);
+});
+
 test("Repo Insights: “(extends …)” opens the daily summary where the thing first appeared, at its line", async ({ page }) => {
   await login(page);
   await page.getByTestId("activity-insights").click();

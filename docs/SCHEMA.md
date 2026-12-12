@@ -173,6 +173,7 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | Key | Value |
 | --- | --- |
 | `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. |
+| `agent_key_files` | API key files added to the key pool in the app (full paths, after `[agents] key_files`; never their content). |
 | `answer_format_default:<identity>` | The form new conversations of that sign-in start with: `"markdown"` (unset) or `"html"` (`html_answers.py`; `<identity>` is `token`, `github:<login>` or `google:<email>`). |
 | `github_hub_prefs` | Reviews preferences: hidden / watched repositories, priority requesters, priority levels and rules, starred / unstarred, core maintainers, deferred and hidden PRs, `show_approved`, `codeowned`, `auto_review` (`enabled`, `drafts`, `copilot_blocked`: booleans; `per_hour`: 1–60; default on, drafts on, Copilot-blocked off, 6). |
 | `github_review_queue:<owner>` | The last review list, shown while a new one loads. |

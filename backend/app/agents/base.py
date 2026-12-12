@@ -196,7 +196,10 @@ _env_cache: tuple[tuple[str, float, int] | None, float, dict[str, str]] = (None,
 # the script may read its values from other files (e.g. `export TOKEN="$(cat ~/.config/token)"`), whose changes its
 # own mtime does not show: it is sourced again once its variables are this old
 ENV_SCRIPT_TTL = 5.0
-_key_files: list[str] = []
+_key_files: list[str] = []      # the pool: the configured files, then those the user added in the app
+_config_key_files: list[str] = []
+_added_key_files: list[str] = []
+KEY_FILE_MAX_BYTES = 16384
 _switch_command: list[str] = []
 _key_target: str | None = None   # the file the command writes: which key is in use is read from it
 _key_models: list[str] = []      # model id prefixes the keys are for (empty: every turn)
@@ -235,8 +238,11 @@ def configure_env_script(path: str | list[str] | None, retry_minutes: float | No
 def configure_key_files(files: list[str] | None, command: str | None, target: str | None = None,
                         models: list[str] | None = None) -> None:
     """[agents] key_files / key_switch_command / key_target / key_models (see the comment above)."""
-    global _key_files, _switch_command, _key_target, _key_models, _active_file, _key_failed, _manual_key, _switch_lock
-    _key_files = [str(Path(p).expanduser()) for p in (files or []) if p]
+    global _key_files, _config_key_files, _added_key_files, _switch_command, _key_target, _key_models, _active_file
+    global _key_failed, _manual_key, _switch_lock
+    _config_key_files = list(dict.fromkeys(str(Path(p).expanduser()) for p in (files or []) if p))
+    _added_key_files = []
+    _key_files = list(_config_key_files)
     _switch_command = [str(Path(a).expanduser()) if a.startswith("~") else a for a in shlex.split(command or "")]
     _key_target = str(Path(target).expanduser()) if target else None
     _key_models = [m for m in (models or []) if m]
@@ -246,24 +252,87 @@ def configure_key_files(files: list[str] | None, command: str | None, target: st
     _active_file = _key_files[0] if _key_files else None
 
 
+def set_added_key_files(files: list[str]) -> None:
+    """The key files the user added to the pool in the app (kept in kv `agent_key_files`), after the configured ones."""
+    global _key_files, _added_key_files, _active_file, _manual_key
+    _added_key_files = [f for f in dict.fromkeys(str(Path(p).expanduser()) for p in files if isinstance(p, str) and p)
+                        if f not in _config_key_files]
+    _key_files = _config_key_files + _added_key_files
+    for k in [k for k in _key_failed if k not in _key_files and k != EXTERNAL_KEY]:
+        del _key_failed[k]
+    if _manual_key not in _key_files:
+        _manual_key = None
+    if _active_file not in _key_files:
+        _active_file = _key_files[0] if _key_files else None
+
+
+def added_key_files() -> list[str]:
+    return list(_added_key_files)
+
+
+def key_status_files() -> list[str]:
+    """The pool of key files, in order (their index + 1 is the key's number)."""
+    return list(_key_files)
+
+
+def check_key_file(path: str) -> tuple[str | None, str | None]:
+    """A file the user wants in the pool: (its absolute path, None) or (None, why it cannot be a key file)."""
+    p = Path(path.strip()).expanduser()
+    if not p.is_absolute():
+        return None, "give the key file's full path (e.g. ~/.config/bedrock-keys/key2.token)"
+    if not p.is_file():
+        return None, f"{p} is not a file"
+    try:
+        size = p.stat().st_size
+    except OSError as exc:
+        return None, f"cannot read {p.name}: {exc.strerror}"
+    if size == 0:
+        return None, f"{p.name} is empty"
+    if size > KEY_FILE_MAX_BYTES:
+        return None, f"{p.name} is too large to be an API key"
+    return str(p), None
+
+
+def key_file_candidates() -> list[str]:
+    """Files next to the pool's key files (their folders) that are not in the pool yet — offered when adding one."""
+    dirs = list(dict.fromkeys(str(Path(f).parent) for f in _key_files))
+    out: list[str] = []
+    for d in dirs:
+        try:
+            entries = sorted(Path(d).iterdir())
+        except OSError:
+            continue
+        for e in entries:
+            s = str(e)
+            if (not e.name.startswith(".") and s not in _key_files and s != _key_target and s not in out
+                    and check_key_file(s)[0]):
+                out.append(s)
+    return out[:50]
+
+
 def key_mode() -> str | None:
     """"files", "scripts", or None (one key: nothing to switch)."""
-    if _key_files:
+    if _key_files or _switch_command:
         return "files"
     return "scripts" if len(_env_scripts) > 1 else None
 
 
 def _keys() -> list[str]:
-    return _key_files or _env_scripts
+    return _key_files if key_mode() == "files" else _env_scripts
+
+
+def _expire_failures() -> None:
+    """A failed key is tried again KEY_RETRY_AFTER after its failure: forget the failures that old."""
+    now = time.monotonic()
+    for k in [k for k, (at, _) in _key_failed.items() if now - at >= KEY_RETRY_AFTER]:
+        del _key_failed[k]
 
 
 def _preferred() -> str | None:
     """The key to use next: the user's choice, else the first one whose key has not failed within KEY_RETRY_AFTER;
     when every one has, the one that failed longest ago (they are tried in turn)."""
     keys = _keys()
-    now = time.monotonic()
-    for k in [k for k, (at, _) in _key_failed.items() if now - at >= KEY_RETRY_AFTER]:
-        del _key_failed[k]
+    _expire_failures()
     ok = [k for k in keys if k not in _key_failed]
     if _manual_key in ok:
         ok.insert(0, _manual_key)
@@ -312,7 +381,7 @@ def key_label(key: str | None) -> str:
     if not key:
         return "no key"
     if key == EXTERNAL_KEY:
-        return f"the key in {Path(_key_target or '').name} (not one of key_files)"
+        return f"the key in {Path(_key_target or '').name} (not one of the key files)"
     keys = _keys()
     n = keys.index(key) + 1 if key in keys else 0
     return f"API key {n} ({Path(key).name})" if len(keys) > 1 else f"the API key ({Path(key).name})"
@@ -404,6 +473,7 @@ async def switch_key(used: str | None, reason: str) -> tuple[str, str] | None:
         log.warning("agent key %s failed; switched to %s", key_label(used), key_label(new))
         return key_label(used), key_label(new)
     async with _lock():  # turns failing together switch once
+        _expire_failures()
         cur = active_key()
         if cur != used and cur is not None and cur not in _key_failed:
             return key_label(used), key_label(cur)  # another turn switched already
@@ -425,7 +495,7 @@ async def reset_keys() -> str | None:
     global _manual_key
     _key_failed.clear()
     _manual_key = None
-    if key_mode() == "files" and active_key() != _key_files[0]:
+    if key_mode() == "files" and _key_files and active_key() != _key_files[0]:
         async with _lock():
             ok, why = await _activate(_key_files[0])
             return None if ok else why
@@ -452,23 +522,60 @@ async def use_key(index: int) -> str | None:
     return None
 
 
+async def find_working_key() -> tuple[str | None, list[str]]:
+    """Key files: the key in use does not work now (or the user asks) — run the switch command with the key in use,
+    then with each other key of the pool in turn (those not failed recently first), until it accepts one. That one is
+    in use; every refused one counts as failed. Returns (the label of the key in use now, or None when every key was
+    refused; why each refused key failed)."""
+    if key_mode() != "files":
+        return None, ["no key files are configured"]
+    errors: list[str] = []
+    async with _lock():
+        _expire_failures()
+        cur = active_key()
+        start = _key_files.index(cur) if cur in _key_files else 0
+        order = _key_files[start:] + _key_files[:start]
+        order = [k for k in order if k not in _key_failed] + [k for k in order if k in _key_failed]
+        if cur in _key_files and cur in order:  # the key in use is checked first, failed or not
+            order.remove(cur)
+            order.insert(0, cur)
+        for k in order:
+            ok, why = await _activate(k)
+            if ok:
+                _key_failed.pop(k, None)
+                return key_label(k), errors
+            errors.append(f"{key_label(k)}: {why}")
+    return None, errors or ["the pool has no key files: add one"]
+
+
 def key_status() -> dict[str, Any]:
     """The keys (file names only, never values), the one in use, and those skipped since they failed."""
-    keys = _keys() if key_mode() else []
+    _expire_failures()
+    mode = key_mode()
+    keys = _keys() if mode else []
     active = active_key()
     now = time.monotonic()
+
+    def private(k: str) -> bool:
+        try:
+            return not os.stat(k).st_mode & 0o077
+        except OSError:
+            return True
+
     return {
-        "mode": key_mode(),
+        "mode": mode,
         "active": key_label(active) if active else None,
         "retry_minutes": KEY_RETRY_AFTER / 60,
-        "switch_command": Path(_switch_command[0]).name if _switch_command and key_mode() == "files" else None,
-        "target": _key_target if key_mode() == "files" else None,
+        "switch_command": Path(_switch_command[0]).name if _switch_command and mode == "files" else None,
+        "target": _key_target if mode == "files" else None,
         "models": list(_key_models),
         "keys": [{"index": i + 1, "label": key_label(k), "script": k, "exists": os.path.isfile(k), "active": k == active,
-                  "chosen": k == _manual_key, "failed": k in _key_failed,
+                  "chosen": k == _manual_key, "failed": k in _key_failed, "added": k in _added_key_files,
+                  "private": private(k) if mode == "files" else True,
                   "retry_in_seconds": max(0, int(KEY_RETRY_AFTER - (now - _key_failed[k][0]))) if k in _key_failed else None,
                   "error": _key_failed[k][1] if k in _key_failed else None}
                  for i, k in enumerate(keys)],
+        "candidates": key_file_candidates() if mode == "files" else [],
     }
 
 

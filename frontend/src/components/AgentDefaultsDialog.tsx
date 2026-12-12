@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { ApiError, ModelList, get, post, put, variantsFor } from "../api";
 import { forgetModelLists } from "./ModelChoice";
 
-interface AgentKey { index: number; label: string; script: string; exists: boolean; active: boolean; chosen: boolean; failed: boolean; retry_in_seconds: number | null; error: string | null }
-interface AgentKeys { mode: "files" | "scripts" | null; active: string | null; retry_minutes: number; switch_command: string | null; target: string | null; models: string[]; keys: AgentKey[] }
+interface AgentKey { index: number; label: string; script: string; exists: boolean; active: boolean; chosen: boolean; failed: boolean; added: boolean; private: boolean; retry_in_seconds: number | null; error: string | null }
+interface AgentKeys { mode: "files" | "scripts" | null; active: string | null; retry_minutes: number; switch_command: string | null; target: string | null; models: string[]; keys: AgentKey[]; candidates: string[]; checked?: { in_use: string; refused: string[] } }
 
 interface Defaults { provider: string | null; model: string | null; variant: string | null; effective_provider: string | null; configured_provider: string | null }
 
@@ -19,10 +19,17 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [keys, setKeys] = useState<AgentKeys | null>(null);
+  const [keyFile, setKeyFile] = useState("");
+  const [keyNote, setKeyNote] = useState<string | null>(null);
   const keyAction = (path: string, body?: unknown) => {
     setBusy(true);
     setErr(null);
-    return post<AgentKeys>(path, body).then(setKeys).catch((e) => setErr((e as ApiError).message))
+    setKeyNote(null);
+    return post<AgentKeys>(path, body).then((k) => {
+      setKeys(k);
+      if (k.checked) setKeyNote(`${k.checked.in_use} works and is in use.${k.checked.refused.length ? ` Refused: ${k.checked.refused.join("; ")}` : ""}`);
+      if (path === "/agent-keys/add") setKeyFile("");
+    }).catch((e) => setErr((e as ApiError).message))
       .finally(() => { setBusy(false); get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined); });
   };
   useEffect(() => {
@@ -89,19 +96,38 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
             <div className="muted small">When the provider rejects a key (authorization, quota, billing, throttling), the server switches to the
               next one by itself{keys.mode === "files" ? <> by running <code>{keys.switch_command}</code> with it{keys.target ? <> (it writes <code>{keys.target}</code>)</> : null}; a key it refuses counts as failed</> : null},
               and runs the turn again if the agent had not started working.{keys.models.length ? <> Only for models starting with {keys.models.map((m) => <code key={m}> {m}</code>)}.</> : null}
-              {" "}A failed key is tried again after {keys.retry_minutes} minutes.</div>
+              {" "}A failed key is tried again after {keys.retry_minutes} minutes.{keys.mode === "files" ? <> <b>Use file</b> adds a key
+              file to the pool (kept after a restart); <b>Find a working key</b> checks the key in use and, when it does not work, tries the
+              others in turn until one does.</> : null}</div>
             {keys.active && !keys.keys.some((k) => k.active) && <div className="small" data-testid="agent-key-external">In use: <b>{keys.active}</b></div>}
             {keys.keys.map((k) => (
               <div key={k.index} className="row small" data-testid={`agent-key-${k.index}`}>
                 <span className="mono" title={k.script}>{k.label}</span>
                 {k.active && <b>in use{k.chosen ? " (chosen)" : ""}</b>}
                 {!k.exists && <span className="error-text">file missing</span>}
-                {k.failed && <span className="error-text" title={k.error ?? ""}>failed · retried in {Math.ceil((k.retry_in_seconds ?? 0) / 60)} min</span>}
+                {k.failed && <span className="error-text" title={k.error ?? ""}>failed · retried in {Math.max(1, Math.ceil((k.retry_in_seconds ?? 0) / 60))} min</span>}
+                {k.exists && !k.private && <span className="error-text" title={`chmod 600 ${k.script}`}>readable by others</span>}
+                {k.added && <span className="muted">added here</span>}
                 <span className="spacer" />
                 {!k.active && <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/use", { index: k.index })}>Use</button>}
+                {k.added && <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/remove", { index: k.index })}
+                  title="Take it out of the pool (the file stays)" data-testid={`agent-key-remove-${k.index}`}>Remove</button>}
               </div>
             ))}
-            <div className="row"><span className="spacer" /><button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/reset")} title="Forget failures and your choice: the first key again">Reset</button></div>
+            {keys.mode === "files" && (
+              <div className="row nowrap small">
+                <input className="mono" list="agent-key-candidates" value={keyFile} onChange={(e) => setKeyFile(e.target.value)}
+                  placeholder="Key file to use, e.g. ~/.config/bedrock-keys/key2.token" aria-label="Key file" data-testid="agent-key-file" />
+                <datalist id="agent-key-candidates">{keys.candidates.map((c) => <option key={c} value={c} />)}</datalist>
+                <button className="btn" disabled={busy || !keyFile.trim()} onClick={() => void keyAction("/agent-keys/add", { path: keyFile.trim() })}
+                  title="Add this file to the key pool and put it in use" data-testid="agent-key-add">Use file</button>
+              </div>
+            )}
+            {keyNote && <div className="small" data-testid="agent-key-note">{keyNote}</div>}
+            <div className="row"><span className="spacer" />
+              {keys.mode === "files" && <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/check")}
+                title="Check the key in use; when it does not work, try the other keys of the pool in turn until one works" data-testid="agent-key-check">Find a working key</button>}
+              <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/reset")} title="Forget failures and your choice: the first key again">Reset</button></div>
           </div>
         )}
         {err && <div className="error-text" role="alert">{err}</div>}

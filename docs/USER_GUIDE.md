@@ -1675,9 +1675,18 @@ When no other key is usable, the turn fails and says so (no endless retries). Se
   environment it was started with).
 
 Account menu → **Default agent and model…** → **API keys** shows each key (its file's name, never its value), the
-one in use and the failed ones with their error; **Use** puts a key in use by hand (for key files: runs the switch
-command, and shows its error if it refuses), **Reset** forgets the failures and goes back to key 1. It works while
-no agent can run.
+one in use and the failed ones with their error (and *readable by others* for a key file that is not 0600); **Use**
+puts a key in use by hand (for key files: runs the switch command, and shows its error if it refuses), **Reset**
+forgets the failures and goes back to key 1. It works while no agent can run. With key files, also:
+
+- **Use file** — select any key file (type its path, or pick one of the files next to your key files, e.g. the other
+  `*.token` files of `~/.config/bedrock-keys/`): it joins the pool after the configured `key_files` (kept after a
+  restart, marked *added here*) and is put in use. If the switch command refuses it, it stays in the pool as failed
+  and the automatic switching tries it again later. **Remove** takes such a file out of the pool (the file stays).
+- **Find a working key** — checks the key in use with the switch command and, when it does not work (or the key in
+  use is not one of the files, e.g. one put in `bedrock.token` by hand), tries the other keys of the pool in turn —
+  those that did not fail recently first — until one is accepted, and puts that one in use. Every refused key is
+  marked failed with its error.
 
 ## Editing a file yourself
 

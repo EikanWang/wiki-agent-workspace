@@ -290,6 +290,57 @@ async def reset_agent_keys(ctx: AppContext = Depends(require_auth_mutating)):
     return key_status()
 
 
+class AgentKeyFileIn(BaseModel):
+    path: str = Field(..., min_length=1, max_length=4096)
+
+
+@router.post("/agent-keys/add")
+async def add_agent_key_file(body: AgentKeyFileIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """A key file the user selected: added to the pool (kept across restarts, after the configured key_files) and put
+    in use through the switch command. Refused, it stays in the pool as failed (the next switches try it again)."""
+    from .agents import base
+    from .kv import kv_put
+
+    if base.key_mode() != "files":
+        raise bad_request("key files need [agents] key_switch_command in the configuration", "KEY_FILES_UNSUPPORTED")
+    path, why = base.check_key_file(body.path)
+    if path is None:
+        raise bad_request(why or "not a key file", "KEY_FILE_INVALID")
+    if path not in base.key_status_files():
+        base.set_added_key_files(base.added_key_files() + [path])
+        kv_put(ctx, "agent_key_files", base.added_key_files())
+    why = await base.use_key(base.key_status_files().index(path) + 1)
+    if why:
+        raise bad_request(f"{base.key_label(path)} was added but could not be put in use: {why}", "KEY_SWITCH_FAILED")
+    return base.key_status()
+
+
+@router.post("/agent-keys/remove")
+async def remove_agent_key_file(body: AgentKeyIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Take a key file the user added in the app out of the pool (configured key_files stay; the file is kept)."""
+    from .agents import base
+    from .kv import kv_put
+
+    files = base.key_status_files()
+    if not 1 <= body.index <= len(files) or files[body.index - 1] not in base.added_key_files():
+        raise bad_request(f"API key {body.index} is not one added in the app (those of key_files stay)", "KEY_NOT_ADDED")
+    base.set_added_key_files([f for f in base.added_key_files() if f != files[body.index - 1]])
+    kv_put(ctx, "agent_key_files", base.added_key_files())
+    return base.key_status()
+
+
+@router.post("/agent-keys/check")
+async def check_agent_keys(ctx: AppContext = Depends(require_auth_mutating)):
+    """Find a working key: the switch command checks the key in use, then each other key of the pool in turn, until
+    it accepts one."""
+    from .agents.base import find_working_key, key_status
+
+    found, errors = await find_working_key()
+    if found is None:
+        raise bad_request("No API key of the pool works now: " + "; ".join(errors), "KEY_SWITCH_FAILED")
+    return {**key_status(), "checked": {"in_use": found, "refused": errors}}
+
+
 @router.get("/providers/{provider}/models")
 async def list_models(provider: str, ctx: AppContext = Depends(require_auth)):
     assert ctx.providers is not None

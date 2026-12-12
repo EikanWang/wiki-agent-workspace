@@ -380,8 +380,9 @@ backend/app/
     base.py        adapter contract (AgentAdapter: capabilities / list_sessions / create_session / resume_turn /
                    list_models / variants / default_model / session_exists; TurnHandle: events / cancel /
                    respond_permission), event types, SubprocessTurn, agent env (env_script), API key pool (key_files
-                   + key_switch_command, or env_script as a list: is_key_failure / switch_key / key_status, used by
-                   jobs.py on a failed turn and by /agent-keys)
+                   + key_switch_command, plus the files added in the app (kv agent_key_files), or env_script as a list:
+                   is_key_failure / switch_key / find_working_key / key_status, used by jobs.py on a failed turn and by
+                   /agent-keys, /agent-keys/use|add|remove|check|reset)
     opencode.py    OpenCode CLI adapter (JSON lines; v1 / v2 argv by `opencode --version`; prompt on argv, stdin
                    when long) and server adapter (HTTP + SSE); --model provider/model#variant
     codex.py       Codex `exec --json` adapter (new + resume, prompt on stdin), session listing from $CODEX_HOME;
