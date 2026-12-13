@@ -707,28 +707,59 @@ stored.
 workflow and revision, status and reason, depth, full lexical path, the caller's operation, the return the caller
 consumed (with its caller transition and duplicates), its steps and its children, plus the activations charged.
 `GET /workflows/runs/list` lists root runs only unless `children=true`. A child the principal may not see appears as
-`{"run": null, "restricted": true}`. The bound Skill of a leaf inside a child opens from the caller with the full node
+`{"run": null, "restricted": true}`. Each invocation also carries the caller's iteration (`parentIteration`), its own
+`iteration`, the `activeNode` while it runs, the versions of its call `inputs`, the caller's versions written from its
+result (`returned`) and its local `retries`. The bound Skill of a leaf inside a child opens from the caller with the full node
 path (`GET /skill-packages/bound?workflow=optimize&revision=1&path=tune/roundAgent/attempts/build/analyze`, or
 `run=` for the revisions a run pinned). The binding names the child revision, the `ancestry` of calls and the full
 path. The call node itself has no Skill (`not_agent`, `kind: workflowAgent`), and a child the principal may not see
 is 404.
 
 **Switch an implementation, adopt a child revision.** `POST /library/workflows/{id}/implementation/preview {site,
-workflow, repair?, revision?}` shows the change at one site: the contract `before` and `after`, which bindings and
+workflow | handler, repair?, revision?}` shows the change at one site: the contract `before` and `after`, which bindings and
 routes are `kept`, the child `hierarchy`, the `versions` difference against the site's current child (nodes,
-dependencies, grants, interface), the transitive `grants`, the `otherSites` that call the same child, and the
-`diagnostics`. A route that cannot be kept gives `route_repair` with the `lost` outcomes and the child's `returns`.
+dependencies, grants, interface), the transitive `grants`, the `otherSites` that call the same child, the
+`diagnostics`, the `dependencies` from and to, and the `callers` of the workflow being changed. `handler` instead
+of `workflow` turns the site back into a Task or Agent leaf of that registered handler (an Agent leaf binds the
+handler's role and Skill); an unknown one is `unknown_handler`, both at once 400 `BAD_TARGET`. A site inside a Loop
+body works the same way, and a route may be `{node}`, `{repeat}` or `{exit}`. A route that cannot be kept gives `route_repair` with the `lost` outcomes and the child's `returns`.
 The `repair` names the bindings (`in`, `out`), new data records (`data`) and a route per return (`next`). The commit
 `POST /library/workflows/{id}/implementation {…, revision, token, requestId?}` checks the head and the preview again
 and stores the caller's next revision with a receipt (`wf_adoptions`, `source` `workflow`). With `asDraft: true` an
 incompatible change is kept as the caller's draft with its errors. Saved revisions and other callers are unchanged.
 
+`GET /library/workflows/{id}/callers` lists every stored call site that names a revision of `id` (`{workflow,
+revision, site, child}`; the sites in workflows the principal may not see are only counted, `{restricted, count}`).
+`GET /library/workflows/{id}/interface?revision=` says whether a revision can be used as an Agent (`eligible`,
+`reason`) and gives its `inputs`, `outputs` and `returns`.
+
 **Extract as Agent.** `POST /library/workflows/{id}/extract/preview {nodes, id, node?, title?}` checks that the
-top-level selection has one entry and one exit, contains every Fork with its arms and Join and every Branch with its
+selection (top-level ids, or `loop/node` paths inside one Loop body) has one entry and one exit, contains every Fork with its arms and Join and every Branch with its
 Merge (`incomplete_boundary` names the `missing` nodes), and returns values a registered untrusted End passes through.
 It shows the derived `boundary` and `interface`, the leaves (with their roles, Skills and grants) that move, and the
-child. `POST /library/workflows/{id}/extract {…, revision, token, requestId?}` stores the child's revision 1 and the
+child, and the `callers` of the workflow. A selection across scopes is `nested_scope`. A region inside a Loop body may
+not cut the Loop's feedback edge: a selected node that routes `repeat` or `exit` is `feedback_edge`. The new call node
+then takes the region's place in the body (entry, routes and slot feedback). `POST
+/library/workflows/{id}/extract {…, revision, token, requestId?}` stores the child's revision 1 and the
 caller's next revision together.
+
+**Delegation.** A call site may name a child only when the principal who makes the change (`?as=`, default
+`author`) may see that child and everything it calls in turn (`delegation.py`). For that principal a workflow it may
+not see is not there: save, import, validate and the switch / extract previews report `unknown_workflow` (or
+`child_not_accessible` at the caller's own call site when the hidden workflow is further down), and a bundled
+dependency it may not see is refused with 409 `CHILD_NOT_ACCESSIBLE`. A run records the principal that started it
+(`_principal` among the root's pins, copied to every child). A run whose closure reaches a hidden workflow is refused
+before anything runs (409 `CHILD_NOT_ACCESSIBLE`, naming only the caller's call sites). The host policy is checked
+again at each hop: when a child is about to be created and when its result is consumed. If the principal may no
+longer call it, the caller ends `failed` / `access_denied`, the child is not started, or its result is consumed
+unused. What a principal may not see is also kept out of what it reads. The run detail, data, replay, traces and
+comparison drop the hidden child's pinned definition (`resolved._restricted` counts them) and replace its run id and
+the caller's `call`/`return` decisions with `restricted`. An export leaves the hidden definitions out
+(`restricted.dependencies`). The caller's own definition still names the child id.
+
+**Layout.** A graph's layout also keeps which call nodes are expanded inline (`calls: {nodePath: {expanded}}`) and
+the child canvas opened last (`view.open`: the call node paths, outermost first). Both round-trip through export and
+import.
 
 **Simulated in this host:** the composition fixture's leaves (`ScriptedLeaves`: scripted Analyst and Implementer
 replies, with the protected system message recorded as a digest only) and its events (`native/composition.py`).

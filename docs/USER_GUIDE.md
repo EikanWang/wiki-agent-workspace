@@ -1580,29 +1580,49 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 - **Try it.** Choose the template **Optimize (composition: three levels, schema 4)** and click **+ Add**. It
   installs three workflows: `optimize@1` calls `round-cycle@1`, which calls `candidate@1`, whose two Agent leaves
   (Analyst, Implementer) do the work. Run it with the fixture **optimize-default**. It completes `target_met` at 69 µs after two outer rounds and three inner attempts.
+- **Build one.** A new schema-4 draft takes its `returns` from the End you place (editable in the End's inspector).
+  Place an Agent, choose **Implementation: Workflow**, pick a child and revision, and click **Use here**. The node
+  takes the child's inputs, outputs and returns as its ports. This works in an unsaved draft and inside a Loop
+  body. **Create a child from its ports…** on a Task or Agent node makes a new workflow with that node's public
+  ports and calls it there. **Use as Agent…** on an eligible workflow (one End, declared returns) lets you choose a
+  caller and a site to call it from.
 - **Open a call.** Select a Workflow Agent node. The inspector shows the child revision, its interface and its call
-  hierarchy (each level collapses and expands; **open** shows that call). **Open child** shows the pinned child read-only. The breadcrumb
-  (`optimize › tune/roundAgent › round-cycle@1`) goes back up one level per segment, and deeper calls open from
-  there. A call node has no bound Skill: only the Agent leaves inside the child offer **Open bound Skill**, which
-  resolves the Skill through the full path of calls.
+  hierarchy (each level collapses and expands; **open** shows that call). Double-click the node (or press Enter on
+  it) to open the pinned child read-only on the canvas, or use **Open child**. **Expand** draws the child inline,
+  with its interface ports on the boundary. The breadcrumb (`optimize › tune/roundAgent › round-cycle@1`) goes back
+  up one level per segment, and going back selects and focuses the call node again. Which calls are expanded and
+  which child was open are kept in the layout, so they come back after a reload and an export / import. A call node
+  has no bound Skill: only the Agent leaves inside the child offer **Open bound Skill**, which resolves the Skill
+  through the full path of calls (`optimize/tune/roundAgent → round-cycle/attempts/build → candidate/analyze`).
+- **Edit a shared child.** The child view offers **Fork** and **Edit as draft**, and lists the callers you may see.
+  Each caller site can adopt another revision from there.
 - **Change revision…** on a call node previews adopting another child revision at that one site. The preview shows
   the nodes that differ, the dependencies, the grants before and after, and whether the interface changes.
   **Commit** stores a new revision of the caller. Earlier revisions, other call sites and runs already started keep
   the child they pinned.
-- **Implementation: Skill | Workflow** (on a Task or Agent node) switches the node to a child workflow. Pick the
-  workflow and revision, then **Preview**. A leaf outcome such as `done` is never carried over to the child's
-  returns (`completed`, `partial`). The preview asks you to choose a destination for each return, and to bind any
+- **Implementation: Skill | Workflow** switches a Task or Agent node to a child workflow, or a Workflow Agent back
+  to a Skill (choose a registered Agent or Task handler). Pick the workflow and revision (or the handler), then
+  **Preview**. The preview shows the child's call hierarchy and the dependencies before and after. A leaf outcome such as `done` is never carried over to the child's
+  returns (`completed`, `partial`). The preview asks you to choose a destination for each return (a node, or
+  inside a Loop body *repeat* or *exit*), and to bind any
   input or output that does not fit. Then **Preview with this repair**. **Commit** is possible only when the
   preview has no errors. **Keep as draft** saves an incompatible change as the workflow's draft with its errors,
   so you can finish it on the canvas. The saved revision keeps running meanwhile.
-- **Extract as Agent.** Mark top-level nodes (Shift+click), then **Extract as Agent**. Name the new child and
+- **Extract as Agent.** Mark top-level nodes, or nodes of one Loop body (Shift+click), then **Extract as Agent**. Name the new child and
   **Preview**. The preview shows the entry, the exit, the values the child reads and returns, and the Agent leaves
   that move with their Skills and grants. A selection that cuts a Fork from its Join (or a Branch from its Merge) is
-  refused, and the preview lists the missing nodes with a button to mark them too. **Commit** stores the child as
+  refused, and the preview lists the missing nodes with a button to mark them too. So is a selection across scopes,
+  or one that would cut the Loop's feedback edge (a marked node that repeats or exits the Loop). The preview also
+  lists the affected callers. **Commit** stores the child as
   revision 1 and the caller's next revision, which calls it in place of the nodes.
 - **Follow a nested run.** In the run view, **Invocation tree** lists every child invocation with its workflow
-  revision, status, full path and the return its caller consumed. Click one to see that child run's data, and
-  **Back to the root run** to return. A child you may not see is shown as a placeholder without its name or steps.
+  revision, status, full path and the return its caller consumed. Click one to see the caller's iteration, its own
+  iteration, the active node, the call inputs, the versions written back to the caller, retries and steps, with a
+  canvas of that child. Each call is selected on its own. **Back to the root run** returns. A child you may not see is shown as a placeholder without its name or steps.
+- **Who may call what.** You can only call a workflow you may see, together with everything it calls. A hidden
+  one is "not a workflow you may call" when you save, import or preview. A run that would reach one is refused
+  before it starts. If a child becomes hidden while a run waits, the caller stops `failed` / `access_denied` instead
+  of starting it or using its result. In the run and its export, a hidden child shows as **restricted**.
 - **Limits.** At most 8 nested calls, and 100 node activations per run tree. A tree that would exceed the budget
   stops `blocked` with `root_budget_exhausted`. A workflow that another workflow calls cannot be deleted. Delete or
   switch its callers first.

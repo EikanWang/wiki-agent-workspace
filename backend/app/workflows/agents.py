@@ -28,7 +28,7 @@ import json
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -129,25 +129,19 @@ def _node_changes(a: dict[str, Any] | None, b: dict[str, Any] | None) -> list[di
 
 
 # --------------------------------------------------------------------------- switch / adopt at one site
-def preview_call(eng: Any, d: dict[str, Any], site: list[str], ref: dict[str, Any],
-                 repair: dict[str, Any] | None = None) -> dict[str, Any]:
-    """What binding the node at `site` of the head `d` to the child `ref` would change. Nothing is stored."""
-    key = "/".join(site)
-    n = all_nodes(d).get(key)
-    if n is None:
-        raise bad_request(f"{d['id']} revision {d['revision']} has no node {key}", "NO_NODE", nodePath=site)
-    if n.get("kind") not in REPLACEABLE:
-        raise bad_request(f"{key} is a {n.get('kind')} node: only a Task, an Agent or a workflow Agent node has an "
-                          f"implementation to switch", "NOT_REPLACEABLE", nodePath=site)
-    if d.get("schemaVersion") != 4:
-        raise bad_request("a call of a child workflow is a schema 4 node: migrate the graph first", "NOT_SCHEMA_4")
-    if not isinstance(ref.get("id"), str) or not isinstance(ref.get("revision"), int):
-        raise bad_request("name the child workflow by its id and exact revision", "BAD_WORKFLOW")
-    repair = repair or {}
-    reg = eng.releases.get(d.get("registry") or "")
-    resolve = _resolver(eng)
-    before = _face(eng, reg, n, resolve)
-    diags: list[dict[str, Any]] = []
+def _target(eng: Any, reg: Any, d: dict[str, Any], key: str, ref: dict[str, Any] | None, handler: str | None,
+            resolve: Any, diags: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, Any, dict[str, Any] | None]:
+    """The node skeleton the site becomes, its contract (inputs, outputs, outcomes as {port: Port} / list) and, for a
+    workflow, the child definition."""
+    if handler is not None:
+        h = reg.handlers.get(handler) if reg is not None else None
+        if h is None or h.kind not in ("task", "agent"):
+            diags.append(_diag("unknown_handler", f"{d.get('registry')} has no Task or Agent handler {handler}",
+                               _npath(key) + ".handler"))
+            return None, None, None
+        skel = {"kind": h.kind, "handler": h.name, **({"role": h.role.id, "skill": h.role.skill} if h.role else {})}
+        return skel, h, None
+    assert ref is not None
     child = resolve(ref["id"], ref["revision"])
     contract = call_contract(child, reg) if isinstance(child, dict) and reg is not None else None
     if not isinstance(child, dict):
@@ -157,9 +151,36 @@ def preview_call(eng: Any, d: dict[str, Any], site: list[str], ref: dict[str, An
         diags.append(_diag("not_callable", f"{ref['id']}@{ref['revision']} has no callable interface under "
                                            f"{d.get('registry')} (exactly one End, types of this release)",
                            _npath(key) + ".workflow"))
+    return {"kind": "workflowAgent", "workflow": {"id": ref["id"], "revision": ref["revision"]}}, contract, \
+        child if isinstance(child, dict) else None
+
+
+def preview_call(eng: Any, d: dict[str, Any], site: list[str], ref: dict[str, Any] | None,
+                 repair: dict[str, Any] | None = None, handler: str | None = None) -> dict[str, Any]:
+    """What making the node at `site` of the head `d` call the child `ref` (or, with `handler`, run that Task or Agent
+    handler again) would change. Nothing is stored."""
+    key = "/".join(site)
+    n = all_nodes(d).get(key)
+    if n is None:
+        raise bad_request(f"{d['id']} revision {d['revision']} has no node {key}", "NO_NODE", nodePath=site)
+    if n.get("kind") not in REPLACEABLE:
+        raise bad_request(f"{key} is a {n.get('kind')} node: only a Task, an Agent or a workflow Agent node has an "
+                          f"implementation to switch", "NOT_REPLACEABLE", nodePath=site)
+    if d.get("schemaVersion") != 4:
+        raise bad_request("a call of a child workflow is a schema 4 node: migrate the graph first", "NOT_SCHEMA_4")
+    if (ref is None) == (handler is None):
+        raise bad_request("name exactly one of a child workflow (id and exact revision) or a handler", "BAD_TARGET")
+    if ref is not None and (not isinstance(ref.get("id"), str) or not isinstance(ref.get("revision"), int)):
+        raise bad_request("name the child workflow by its id and exact revision", "BAD_WORKFLOW")
+    repair = repair or {}
+    reg = eng.releases.get(d.get("registry") or "")
+    resolve = _resolver(eng)
+    before = _face(eng, reg, n, resolve)
+    diags: list[dict[str, Any]] = []
+    new, contract, child = _target(eng, reg, d, key, ref, handler, resolve, diags)
     recs = all_data(d)
-    new: dict[str, Any] = {"kind": "workflowAgent", "workflow": {"id": ref["id"], "revision": ref["revision"]}}
     kept: dict[str, list[str]] = {"in": [], "out": [], "next": []}
+    removed: list[str] = []
     if contract is not None:
         ins, outs = {}, {}
         for p, port in contract.inputs.items():
@@ -175,31 +196,29 @@ def preview_call(eng: Any, d: dict[str, Any], site: list[str], ref: dict[str, An
                 outs[p] = n["out"][p]
                 kept["out"].append(p)
         returns = list(contract.outcomes)
-        if isinstance(repair.get("next"), dict):
-            nxt = dict(repair["next"])
-        else:
-            nxt = {k: v for k, v in (n.get("next") or {}).items() if k in returns}
-            kept["next"] = list(nxt)
-            lost = [k for k in (n.get("next") or {}) if k not in returns]
-            if lost or set(nxt) != set(returns):
-                diags.append(_diag(
-                    "route_repair", f"the outcome{'s' if len(lost) > 1 else ''} {', '.join(lost) or '(none)'} of "
-                                    f"{before.get('handler') or before.get('workflow', {}).get('id')} cannot stand in for "
-                                    f"the returns {', '.join(returns)} of {ref['id']}@{ref['revision']}: route each return "
-                                    f"explicitly", _npath(key) + ".next",
-                    repair=f"name a destination for each of {', '.join(returns)} in `next`", lost=lost,
-                    returns=returns))
+        old_next = n.get("next") or {}
+        nxt = {k: v for k, v in old_next.items() if k in returns}  # every route that fits is kept as it was
+        kept["next"] = list(nxt)
+        lost = [k for k in old_next if k not in returns]
+        nxt |= {k: v for k, v in (repair.get("next") or {}).items() if k in returns}
+        unrouted = [k for k in returns if k not in nxt]
+        if unrouted:
+            what = (before.get("handler") or before.get("workflow", {}).get("id"))
+            target = f"{ref['id']}@{ref['revision']}" if ref else handler
+            diags.append(_diag(
+                "route_repair", f"the outcome{'s' if len(lost) != 1 else ''} {', '.join(lost) or '(none)'} of {what} "
+                                f"cannot stand in for {', '.join(unrouted)} of {target}: route each one explicitly",
+                _npath(key) + ".next", repair=f"name a destination for each of {', '.join(unrouted)} in `next`",
+                lost=lost, returns=returns, unrouted=unrouted))
         new |= {"in": ins, "out": outs, "next": nxt}
         removed = [did for did in (n.get("out") or {}).values() if did not in outs.values()]
-    else:
-        removed = []
     nd = copy.deepcopy(d)
     parts = key.split("/")
     holder = nd["nodes"] if len(parts) == 1 else nd["nodes"][parts[0]]["nodes"]
-    holder[parts[-1]] = new
-    for did in repair.get("data") or {}:  # data records the repair declares (new destinations of the child's outputs)
-        rec = repair["data"][did]
-        (nd["data"] if len(parts) == 1 else nd["nodes"][parts[0]]["data"])[did] = rec
+    if new is not None:
+        holder[parts[-1]] = new
+    for did in repair.get("data") or {}:  # data records the repair declares (new destinations of the outputs)
+        (nd["data"] if len(parts) == 1 else nd["nodes"][parts[0]]["data"])[did] = repair["data"][did]
     if contract is not None:
         p = validate(nd, eng.releases, resolve)
         seen = {(x["path"], x.get("code")) for x in diags}
@@ -208,12 +227,19 @@ def preview_call(eng: Any, d: dict[str, Any], site: list[str], ref: dict[str, An
     if n.get("kind") == "workflowAgent":
         o = n.get("workflow") or {}
         old_child = resolve(o.get("id"), o.get("revision"))
-    after = {"implementation": "workflow", "workflow": dict(new["workflow"]),
-             **({"inputs": {p: v.type for p, v in contract.inputs.items()},
+    if contract is None:
+        after = {"implementation": "workflow" if ref else "skill", "inputs": {}, "outputs": {}, "outcomes": []}
+    elif child is not None:
+        after = {"implementation": "workflow", "workflow": dict(new["workflow"]),
+                 "inputs": {p: v.type for p, v in contract.inputs.items()},
                  "outputs": {p: v.type for p, v in contract.outputs.items()}, "outcomes": list(contract.outcomes)}
-                if contract else {"inputs": {}, "outputs": {}, "outcomes": []})}
+    else:
+        after = _face(eng, reg, new, resolve)
+    deps_from = _idents(resolve, old_child) if isinstance(old_child, dict) else []
+    deps_from = ([f"{old_child['id']}@{old_child['revision']}"] if isinstance(old_child, dict) else []) + deps_from
+    deps_to = ([f"{child['id']}@{child['revision']}", *_idents(resolve, child)] if child is not None else [])
     versions = None
-    if isinstance(old_child, dict) and isinstance(child, dict):
+    if isinstance(old_child, dict) and child is not None:
         versions = {"from": {"id": old_child["id"], "revision": old_child["revision"]},
                     "to": {"id": child["id"], "revision": child["revision"]},
                     "nodes": _node_changes(old_child, child),
@@ -221,17 +247,19 @@ def preview_call(eng: Any, d: dict[str, Any], site: list[str], ref: dict[str, An
                     "grants": {"from": grants(eng, resolve, old_child), "to": grants(eng, resolve, child)},
                     "interface": {k: {"from": before[k], "to": after[k], "changed": before[k] != after[k]}
                                   for k in ("inputs", "outputs", "outcomes")}}
+    site_grants = (lambda m: grants(eng, resolve, {**d, "nodes": {"x": m}}) if m.get("kind") != "task" else [])
     other_sites = [k for k, m in all_nodes(d).items() if k != key and m.get("kind") == "workflowAgent"
-                   and (m.get("workflow") or {}).get("id") == ref["id"]]
+                   and ref is not None and (m.get("workflow") or {}).get("id") == ref["id"]]
     body = {"workflow": d["id"], "head": d["revision"], "definition": _sha(d), "site": site, "node": new,
             "data": repair.get("data") or {}}
     unchanged = n == new
     return {**body, "before": before, "after": after, "kept": kept, "orphaned": removed,
-            "hierarchy": hierarchy(resolve, child) if isinstance(child, dict) else None, "versions": versions,
-            "grants": {"from": grants(eng, resolve, {**d, "nodes": {"x": n}}) if n.get("kind") != "task" else [],
-                       "to": grants(eng, resolve, child) if isinstance(child, dict) else []},
+            "hierarchy": hierarchy(resolve, child) if child is not None else None, "versions": versions,
+            "dependencies": {"from": deps_from, "to": deps_to},
+            "grants": {"from": site_grants(n), "to": (grants(eng, resolve, child) if child is not None else
+                                                       site_grants(new) if new is not None else [])},
             "otherSites": other_sites, "diagnostics": diags, "unchanged": unchanged,
-            "runnable": not diags and not unchanged, "token": _sha(body), "candidate": nd}
+            "runnable": not diags and not unchanged, "token": _sha(body), "candidate": nd if new is not None else None}
 
 
 # --------------------------------------------------------------------------- extract a subgraph as an Agent
@@ -253,6 +281,8 @@ def _retarget(n: dict[str, Any], old: str, new: str) -> None:
             n["next"][k] = new
         elif isinstance(r, dict) and r.get("node") == old:
             n["next"][k] = {**r, "node": new}
+        elif isinstance(r, dict) and r.get("repeat") == old:  # a Loop's feedback edge into the replaced entry
+            n["next"][k] = {**r, "repeat": new}
     if n.get("kind") == "fork":
         for a in n.get("arms") or []:
             if isinstance(a, dict) and a.get("node") == old:
@@ -321,59 +351,84 @@ def _fresh(base: str, taken: set[str]) -> str:
 
 def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: str, node_id: str | None = None,
                     title: str | None = None) -> dict[str, Any]:
-    """What extracting the top-level nodes `selected` of the head `d` as the child `child_id`@1 would produce."""
+    """What extracting the nodes `selected` of the head `d` (top-level ids, or `loop/node` paths of one Loop body) as
+    the child `child_id`@1 would produce."""
     if d.get("schemaVersion") != 4:
         raise bad_request("extraction produces a schema 4 call: migrate the graph first", "NOT_SCHEMA_4")
     if not WF_ID_RE.fullmatch(child_id or ""):
         raise bad_request("the child id: lower-case letters, digits, - and _ (at most 64)", "BAD_ID")
-    nodes = d.get("nodes") or {}
-    sel = sorted(set(selected))
+    top = d.get("nodes") or {}
+    sel_full = sorted(set(selected))
     diags: list[dict[str, Any]] = []
-    if not sel:
+    if not sel_full:
         raise bad_request("select at least one node", "NO_SELECTION")
+    scopes = sorted({k.rsplit("/", 1)[0] if "/" in k else "" for k in sel_full})
+    scope = scopes[0]
+    if len(scopes) > 1:
+        diags.append(_diag("nested_scope", f"the selection spans {' and '.join(s or 'the top level' for s in scopes)}: "
+                                           f"select nodes of one scope (or the whole Loop)", _npath(sel_full[0]),
+                           scopes=scopes))
+    loop = top.get(scope) if scope else None
+    if scope and (not isinstance(loop, dict) or loop.get("kind") != "loop" or "/" in scope):
+        raise bad_request(f"{scope} is not a top-level Loop of {d['id']}", "NO_NODE")
+    nodes = (loop.get("nodes") or {}) if loop else top
+    pre = f"{scope}/" if scope else ""
+    sel = sorted({k[len(pre):] if k.startswith(pre) else k for k in sel_full if (k.rsplit("/", 1)[0] if "/" in k else "")
+                  == scope})
     for k in sel:
-        if "/" in k:
-            diags.append(_diag("nested_scope", f"{k} is inside a Loop body: this host extracts top-level nodes only "
-                                               f"(select the whole Loop)", _npath(k)))
-        elif k not in nodes:
-            raise bad_request(f"{d['id']} revision {d['revision']} has no top-level node {k}", "NO_NODE")
-        elif nodes[k].get("kind") == "end":
+        if k not in nodes:
+            raise bad_request(f"{d['id']} revision {d['revision']} has no node {pre}{k}", "NO_NODE")
+        if nodes[k].get("kind") == "end":
             diags.append(_diag("end_selected", f"{k} is the End of {d['id']}: the caller keeps its End", _npath(k)))
-    S = {k for k in sel if k in nodes}
+        if loop is not None:
+            for oc, r in (nodes[k].get("next") or {}).items():
+                if isinstance(r, dict) and ("repeat" in r or "exit" in r):
+                    diags.append(_diag("feedback_edge", f"{pre}{k} routes {oc} to "
+                                                        f"{'repeat' if 'repeat' in r else 'exit'} {scope}: the selection "
+                                                        f"cuts the Loop's feedback edge, which stays with the caller",
+                                       _npath(pre + k) + f".next.{oc}", repair=f"leave {pre}{k} out of the selection",
+                                       node=pre + k, loop=scope))
+    S = set(sel)
     for fid, f in nodes.items():  # a Fork and its Join, and every node of their arms, move together or not at all
         if not isinstance(f, dict):
             continue
         if f.get("kind") == "fork":
-            inner = _arm_closure(nodes, f)
-            group = inner | {fid}
+            group = _arm_closure(nodes, f) | {fid}
         elif f.get("kind") == "merge" and isinstance(f.get("branch"), str):
             group = {fid, f["branch"]}
         else:
             continue
         if S & group and not group <= S:
             missing = sorted(group - S)
-            diags.append(_diag("incomplete_boundary", f"the selection cuts the {f['kind'].title()} {fid}: "
-                                                      f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} "
-                                                      f"outside it", _npath(sorted(S & group)[0]),
-                               repair=f"select {', '.join(missing)} too, or none of {', '.join(sorted(group))}",
-                               missing=missing, boundary=fid))
+            diags.append(_diag("incomplete_boundary", f"the selection cuts the {f['kind'].title()} {pre}{fid}: "
+                                                      f"{', '.join(pre + x for x in missing)} "
+                                                      f"{'is' if len(missing) == 1 else 'are'} outside it",
+                               _npath(pre + sorted(S & group)[0]),
+                               repair=f"select {', '.join(pre + x for x in missing)} too, or none of "
+                                      f"{', '.join(pre + x for x in sorted(group))}",
+                               missing=[pre + x for x in missing], boundary=pre + fid))
     # control: one entry, one exit
-    entries = ({d.get("entry")} & S) | {t for k, n in nodes.items() if k not in S and isinstance(n, dict)
-                                          for t in _targets(n) if t in S}
+    scope_entry = loop.get("entry") if loop else d.get("entry")
+    entries = ({scope_entry} & S) | {t for k, n in nodes.items() if k not in S and isinstance(n, dict)
+                                     for t in _targets(n) if t in S}
     exits = sorted({t for k in S for t in _targets(nodes[k]) if t not in S})
     if len(entries) != 1:
         diags.append(_diag("entries", f"the selection is entered at {', '.join(sorted(entries)) or 'no node'}: an Agent "
                                       f"has exactly one entry", "nodes", entries=sorted(entries)))
     if len(exits) != 1:
         diags.append(_diag("exits", f"the selection leaves to {', '.join(exits) or 'no node'}: an extracted Agent "
-                                    f"returns `completed` to exactly one destination", "nodes", exits=exits))
+                                    f"returns `completed` to exactly one destination (this host extracts regions with "
+                                    f"one exit)", "nodes", exits=exits))
     rest = {k: n for k, n in nodes.items() if k not in S}
-    data = d.get("data") or {}
+    data = {**(d.get("data") or {}), **((loop.get("data") or {}) if loop else {})}
     reads_in = set().union(*(_reads(nodes[k]) for k in S)) if S else set()
     writes_in = set().union(*(_writes(nodes[k]) for k in S)) if S else set()
     reads_out = set().union(*(_reads(n) for n in rest.values() if isinstance(n, dict))) if rest else set()
+    if loop is not None:  # what the Loop itself reads from its body: slot feedback and the values each exit publishes
+        reads_out |= _strs({k: s.get("feedback") for k, s in (loop.get("slots") or {}).items() if isinstance(s, dict)})
+        reads_out |= _strs(loop.get("publish") or {})
     inputs = sorted(x for x in reads_in - writes_in if x in data)
-    exported = [x for k in sel if k in S for x in sorted(_writes(nodes[k])) if x in reads_out and x in data]
+    exported = [x for k in sel for x in sorted(_writes(nodes[k])) if x in reads_out and x in data]
     reg = eng.releases.get(d.get("registry") or "")
     end = _end_handler(reg, [data[x]["type"] for x in exported]) if reg is not None and exported else None
     if not exported:
@@ -384,6 +439,7 @@ def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: 
                                                 f"{', '.join(data[x]['type'] for x in exported)} unchanged",
                            "nodes", repair="extract a part that returns values a registered End passes through"))
     child = cand = None
+    call_id = None
     if not diags and end is not None:
         h, order = end
         take = [exported[i] for i in order]
@@ -404,26 +460,34 @@ def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: 
         for n in cnodes.values():
             _retarget(n, exits[0], ret)
         cnodes[ret] = {"kind": "end", "handler": h.name, "in": dict(zip(h.inputs, take)), "out": outs}
+        entry = next(iter(entries))
         child = {"schemaVersion": 4, "id": child_id, "revision": 1, **({"title": title} if title else {}),
-                 "registry": d["registry"], "entry": next(iter(entries)), "returns": ["completed"], "data": cdata,
-                 "nodes": cnodes}
-        call_id = node_id or _fresh(re.sub(r"[^A-Za-z0-9_]", "_", child_id) + "Agent", set(rest))
+                 "registry": d["registry"], "entry": entry, "returns": ["completed"], "data": cdata, "nodes": cnodes}
+        taken = set(all_nodes(d)) | set(top) | set(rest)
+        call_id = node_id or _fresh(re.sub(r"[^A-Za-z0-9_]", "_", child_id) + "Agent", taken)
         if not ID_RE.fullmatch(call_id) or call_id in rest:
             raise bad_request(f"{call_id!r} is not a free node id of {d['id']}", "BAD_NODE_ID")
         cand = copy.deepcopy(d)
-        cand["nodes"] = {k: copy.deepcopy(n) for k, n in nodes.items() if k not in S}
-        entry = next(iter(entries))
-        for n in cand["nodes"].values():
+        holder = cand["nodes"][scope] if loop else cand
+        holder["nodes"] = {k: copy.deepcopy(n) for k, n in nodes.items() if k not in S}
+        for n in holder["nodes"].values():
             _retarget(n, entry, call_id)
-        if cand["entry"] == entry:
-            cand["entry"] = call_id
-        cand["nodes"][call_id] = {"kind": "workflowAgent", "workflow": {"id": child_id, "revision": 1},
-                                  "in": {x: x for x in inputs if "literal" not in data[x]},
-                                  "out": {op: x for op, x in zip(h.outputs, take)},
-                                  "next": {"completed": {"node": exits[0]}}}
-        still = reads_out | set().union(*(_writes(n) for n in rest.values() if isinstance(n, dict))) | set(exported) | \
-            {x for x in inputs if "literal" not in data[x]}
-        cand["data"] = {k: v for k, v in data.items() if k in still or "input" in v}
+        if holder["entry"] == entry:
+            holder["entry"] = call_id
+        for slot in (holder.get("slots") or {}).values() if loop else ():  # feedback is keyed by repeat destination
+            fb = slot.get("feedback") if isinstance(slot, dict) else None
+            if isinstance(fb, dict) and entry in fb:
+                slot["feedback"] = {(call_id if k == entry else k): v for k, v in fb.items()}
+        holder["nodes"][call_id] = {"kind": "workflowAgent", "workflow": {"id": child_id, "revision": 1},
+                                    "in": {x: x for x in inputs if "literal" not in data[x]},
+                                    "out": {op: x for op, x in zip(h.outputs, take)},
+                                    "next": {"completed": {"node": exits[0]}}}
+        # what only the selection wrote, and nothing after it reads, is now private to the child
+        drop = writes_in - set(exported) - reads_out - set().union(
+            *(_writes(n) for n in rest.values() if isinstance(n, dict)))
+        if loop:
+            holder["data"] = {k: v for k, v in (holder.get("data") or {}).items() if k not in drop}
+        cand["data"] = {k: v for k, v in (cand.get("data") or {}).items() if k not in drop}
         resolve = _resolver(eng, {(child_id, 1): child})
         pc = validate(child, eng.releases, resolve)
         diags += [{"severity": "error", **e, "path": f"child.{e['path']}"} for e in pc.errors]
@@ -435,14 +499,17 @@ def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: 
     moved = []
     if reg is not None:
         for k in sel:
-            for path, n in (all_nodes({"nodes": {k: nodes[k]}}).items() if k in nodes else ()):
+            for path, n in all_nodes({"nodes": {k: nodes[k]}}).items():
                 h2 = reg.handlers.get(n.get("handler") or "")
                 if h2 is not None and h2.role is not None:
-                    moved.append({"node": path, "role": h2.role.id, "skill": h2.role.skill, "grants": list(h2.role.grants)})
-    body = {"workflow": d["id"], "head": d["revision"], "definition": _sha(d), "nodes": sel, "child": child,
+                    moved.append({"node": pre + path, "role": h2.role.id, "skill": h2.role.skill,
+                                  "grants": list(h2.role.grants)})
+    body = {"workflow": d["id"], "head": d["revision"], "definition": _sha(d), "nodes": sel_full, "child": child,
             "caller": cand}
-    return {"workflow": d["id"], "head": d["revision"], "nodes": sel,
-            "boundary": {"entry": sorted(entries), "exit": exits, "inputs": inputs, "outputs": exported},
+    return {"workflow": d["id"], "head": d["revision"], "nodes": sel_full, "scope": scope or None,
+            "callNode": (pre + call_id) if call_id else None,
+            "boundary": {"entry": sorted(pre + x for x in entries), "exit": [pre + x for x in exits], "inputs": inputs,
+                         "outputs": exported},
             "interface": ({"inputs": {x: data[x]["type"] for x in inputs if "literal" not in data[x]},
                            "outputs": {op: data[x]["type"] for op, x in zip(end[0].outputs, [exported[i] for i in end[1]])},
                            "returns": ["completed"]} if end else None),
@@ -452,7 +519,8 @@ def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: 
 
 # --------------------------------------------------------------------------- commit
 def _commit(ctx: AppContext, eng: Any, wf_id: str, kind: str, payload_in: dict[str, Any], base_revision: int, token: str,
-            request_id: str | None, make: Any, as_draft: bool = False) -> dict[str, Any]:
+            request_id: str | None, make: Any, as_draft: bool = False, as_: str | None = None) -> dict[str, Any]:
+    from .delegation import refuse_hidden
     from .routes import _draft_json, _latest
 
     rid = request_id or new_id()
@@ -472,6 +540,8 @@ def _commit(ctx: AppContext, eng: Any, wf_id: str, kind: str, payload_in: dict[s
             raise conflict("STALE_PREVIEW", f"{wf_id} is at revision {last.revision}; this change was reviewed on "
                                             f"revision {base_revision}. Preview it again on the current head.",
                            head=last.revision, base=base_revision)
+        if pv.get("candidate") is not None:
+            refuse_hidden(ctx, as_, pv["candidate"])  # every child the change names must be one the principal may call
         if as_draft:
             if pv.get("candidate") is None:
                 raise conflict("NOT_ADOPTABLE", "there is no candidate graph to keep", problems=pv["diagnostics"])
@@ -541,7 +611,8 @@ class Repair(BaseModel):
 
 class CallIn(BaseModel):
     site: list[str] = Field(..., min_length=1, max_length=4)
-    workflow: Ref
+    workflow: Ref | None = None
+    handler: str | None = Field(None, max_length=128)
     repair: Repair | None = None
     revision: int | None = None
 
@@ -553,24 +624,46 @@ class CallCommitIn(CallIn):
     asDraft: bool = False
 
 
+def _call_args(ctx: AppContext, body: CallIn, as_: str | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    ref = body.workflow.model_dump() if body.workflow else None
+    if ref is not None:
+        library.guard(ctx, as_, ref["id"])  # a child the principal may not see is not there (404, as for an unknown id)
+    return ref, body.repair.plain() if body.repair else None
+
+
+def _scoped(ctx: AppContext, as_: str | None, pv: dict[str, Any]) -> dict[str, Any]:
+    """A preview with the call sites its candidate cannot keep for this principal (they block the commit)."""
+    from .delegation import blocked_sites
+
+    cand = pv.pop("candidate")
+    extra = blocked_sites(ctx, as_, cand) if cand is not None else []
+    if extra:
+        pv["diagnostics"] = [*pv["diagnostics"], *extra]
+        pv["runnable"] = False
+    return pv
+
+
 @router.post("/library/workflows/{wf_id}/implementation/preview", dependencies=[Depends(library.scope)])
-def preview_implementation(wf_id: str, body: CallIn, ctx: AppContext = Depends(require_auth)):
-    """Preview binding a site to a pinned child workflow (or another revision of its child)."""
+def preview_implementation(wf_id: str, body: CallIn, as_: str | None = Query(None, alias="as"),
+                           ctx: AppContext = Depends(require_auth)):
+    """Preview making a site call a pinned child workflow (or another revision of its child), or run a handler again."""
     d = _head(ctx, wf_id, body.revision)
-    library.guard(ctx, None, body.workflow.id)
-    pv = preview_call(_engine(ctx), d, body.site, body.workflow.model_dump(), body.repair.plain() if body.repair else None)
-    pv.pop("candidate")
+    ref, rep = _call_args(ctx, body, as_)
+    pv = _scoped(ctx, as_, preview_call(_engine(ctx), d, body.site, ref, rep, body.handler))
+    pv["callers"] = callers_of(ctx, wf_id, as_)
     return pv
 
 
 @router.post("/library/workflows/{wf_id}/implementation", status_code=201, dependencies=[Depends(library.scope)])
-def commit_implementation(wf_id: str, body: CallCommitIn, ctx: AppContext = Depends(require_auth_mutating)):
+def commit_implementation(wf_id: str, body: CallCommitIn, as_: str | None = Query(None, alias="as"),
+                          ctx: AppContext = Depends(require_auth_mutating)):
     """Commit it: a new caller revision with its receipt, or (`asDraft`) the caller's draft with its diagnostics."""
     eng = _engine(ctx)
-    ref = body.workflow.model_dump()
-    rep = body.repair.plain() if body.repair else None
-    return _commit(ctx, eng, wf_id, "workflow", {"site": body.site, "workflow": ref, "repair": rep or {}}, body.revision,
-                   body.token, body.requestId, lambda d: preview_call(eng, d, body.site, ref, rep), body.asDraft)
+    ref, rep = _call_args(ctx, body, as_)
+    target = {"workflow": ref} if ref is not None else {"handler": body.handler}
+    return _commit(ctx, eng, wf_id, "workflow" if ref else "handler", {"site": body.site, **target, "repair": rep or {}},
+                   body.revision, body.token, body.requestId,
+                   lambda d: preview_call(eng, d, body.site, ref, rep, body.handler), body.asDraft, as_)
 
 
 class ExtractIn(BaseModel):
@@ -588,17 +681,77 @@ class ExtractCommitIn(ExtractIn):
 
 
 @router.post("/library/workflows/{wf_id}/extract/preview", dependencies=[Depends(library.scope)])
-def preview_extraction(wf_id: str, body: ExtractIn, ctx: AppContext = Depends(require_auth)):
-    """Preview extracting top-level nodes as a child workflow called in their place."""
+def preview_extraction(wf_id: str, body: ExtractIn, as_: str | None = Query(None, alias="as"),
+                       ctx: AppContext = Depends(require_auth)):
+    """Preview extracting top-level nodes (or nodes of one Loop body) as a child workflow called in their place."""
     d = _head(ctx, wf_id, body.revision)
-    pv = preview_extract(_engine(ctx), d, body.nodes, body.id, body.node, body.title)
-    pv.pop("candidate")
+    pv = _scoped(ctx, as_, preview_extract(_engine(ctx), d, body.nodes, body.id, body.node, body.title))
+    pv["callers"] = callers_of(ctx, wf_id, as_)
     return pv
 
 
 @router.post("/library/workflows/{wf_id}/extract", status_code=201, dependencies=[Depends(library.scope)])
-def commit_extraction(wf_id: str, body: ExtractCommitIn, ctx: AppContext = Depends(require_auth_mutating)):
+def commit_extraction(wf_id: str, body: ExtractCommitIn, as_: str | None = Query(None, alias="as"),
+                      ctx: AppContext = Depends(require_auth_mutating)):
     eng = _engine(ctx)
     return _commit(ctx, eng, wf_id, "extract", {"nodes": sorted(set(body.nodes)), "child": body.id,
                                                  "node": body.node}, body.revision, body.token, body.requestId,
-                   lambda d: preview_extract(eng, d, body.nodes, body.id, body.node, body.title))
+                   lambda d: preview_extract(eng, d, body.nodes, body.id, body.node, body.title), False, as_)
+
+
+# --------------------------------------------------------------------------- callers and interfaces
+def callers_of(ctx: AppContext, wf_id: str, as_: str | None) -> list[dict[str, Any]]:
+    """Every call site of a stored revision that calls `wf_id`, among the workflows `as_` may see (the others are
+    counted, not named)."""
+    out: list[dict[str, Any]] = []
+    hidden = 0
+    with ctx.db.read() as s:
+        rows = list(s.scalars(select(WfDefinition).where(WfDefinition.wf_id != wf_id,
+                                                         WfDefinition.definition_json.contains(f'"{wf_id}"'))
+                              .order_by(WfDefinition.wf_id, WfDefinition.revision)))
+    for r in rows:
+        d = json.loads(r.definition_json)
+        found = [(k, n["workflow"]["revision"]) for k, n in all_nodes(d).items()
+                 if isinstance(n, dict) and n.get("kind") == "workflowAgent"
+                 and isinstance(n.get("workflow"), dict) and n["workflow"].get("id") == wf_id]
+        if not found:
+            continue
+        if not library.visible(ctx, r.wf_id, as_):
+            hidden += len(found)
+            continue
+        out += [{"workflow": r.wf_id, "revision": r.revision, "site": k.split("/"), "child": {"id": wf_id, "revision": rev}}
+                for k, rev in found]
+    return out + ([{"restricted": True, "count": hidden}] if hidden else [])
+
+
+@router.get("/library/workflows/{wf_id}/callers", dependencies=[Depends(library.scope)])
+def get_callers(wf_id: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """The call sites that name a revision of `wf_id` (H.6: the callers visible to the author, for adoption)."""
+    return {"workflow": wf_id, "callers": callers_of(ctx, wf_id, as_)}
+
+
+@router.get("/library/workflows/{wf_id}/interface", dependencies=[Depends(library.scope)])
+def get_interface(wf_id: str, revision: int | None = None, registry: str | None = None,
+                  ctx: AppContext = Depends(require_auth)):
+    """Whether a revision can be used as an Agent (H.3 Use as Agent) under `registry` (default: its own), and its
+    public contract: inputs, outputs and returns."""
+    from .routes import load_definition
+
+    d = load_definition(ctx, wf_id, revision)
+    eng = _engine(ctx)
+    reg = eng.releases.get(registry or d.get("registry") or "")
+    why = None
+    if d.get("schemaVersion") != 4:
+        why = "only a schema 4 workflow declares the returns a caller routes"
+    elif reg is None:
+        why = f"this host has no registry release {registry or d.get('registry')}"
+    elif validate(d, eng.releases, _resolver(eng)).errors:
+        why = f"{wf_id}@{d['revision']} is not valid"
+    h = call_contract(d, reg) if why is None and reg is not None else None
+    if why is None and h is None:
+        why = "it needs exactly one End whose results have types of this release"
+    return {"workflow": wf_id, "revision": d["revision"], "registry": reg.release if reg is not None else None,
+            "eligible": h is not None, "reason": why,
+            "inputs": {p: v.type for p, v in h.inputs.items()} if h else {},
+            "outputs": {p: v.type for p, v in h.outputs.items()} if h else {},
+            "returns": list(h.outcomes) if h else []}

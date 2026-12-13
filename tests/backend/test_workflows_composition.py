@@ -571,7 +571,9 @@ async def test_run03_a_role_revoked_during_a_wait_never_runs_and_a_duplicate_res
     first = await eng2.deliver_event("demo.approved", {"ticket": "T-3", "by": "reviewer"}, ch)
     assert first["resumed"] == [kid.id]
     k = row(db, kid.id)
-    assert k.status in ("failed", "blocked") and world(db, rid)["modelCalls"] == 0  # the revoked leaf never ran
+    assert (k.status, k.exit_reason, k.error_code) == ("failed", "access_denied", "access_denied")
+    assert world(db, rid)["modelCalls"] == 0  # the revoked leaf never ran
+    assert "revoked role demo.analyst" in (k.error or "")
     assert (row(db, rid).status, row(db, rid).exit_reason) == (k.status, k.exit_reason)
     seq = len(trs(db, kid.id))
     dup = await eng2.deliver_event("demo.approved", {"ticket": "T-3", "by": "reviewer"}, ch)
@@ -854,3 +856,371 @@ async def test_cmp01_a_called_child_cannot_be_deleted_under_its_caller(running_a
     assert (await api.get(f"{W}/candidate")).status_code == 200
     for wid in ("optimize", "round-cycle", "candidate"):  # callers first
         assert (await api.delete(f"{W}/{wid}")).status_code == 200
+
+
+# =========================================================================== review round 1: fork arms, delegation, views
+def mixed() -> dict:
+    """Arm a calls a child that waits; arm b runs a task and then waits itself; the Join reads both."""
+    return wf("mixed", "fork", {**LAT, "ticket": {"type": "Ticket", "input": "ticket"},
+                                "ticket2": {"type": "Ticket", "input": "ticket2"}, "opened": {"type": "ArmList"},
+                                "arms": {"type": "ArmList"}, "aFinal": {"type": "LatencyUs"},
+                                "copied": {"type": "LatencyUs"}, "approver": {"type": "Ticket"}}, {
+        "fork": {"kind": "fork", "arms": [{"id": "a", "node": "callA"}, {"id": "b", "node": "copyB"}],
+                 "out": {"openedArms": "opened"}, "join": "join"},
+        "callA": call("approval", {"latencyUs": "latency", "ticket": "ticket"}, {"final": "aFinal"}, "join"),
+        "copyB": {"kind": "task", "handler": "demo.copy", "in": {"latency": "latency"}, "out": {"latency": "copied"},
+                  "next": {"done": {"node": "holdB"}}},
+        "holdB": {"kind": "wait", "handler": "demo.hold", "in": {"ticket": "ticket2"}, "out": {"approver": "approver"},
+                  "next": {"approved": {"node": "join"}, "timeout": {"node": "join"}}},
+        "join": {"kind": "join", "fork": "fork", "in": {"a": "aFinal", "b": "copied"}, "out": {"completedArms": "arms"},
+                 "next": {"done": {"node": "done"}}},
+        "done": done("aFinal")})
+
+
+@pytest.mark.parametrize("first", ["T-1", "T-2"])  # T-1 resumes the child of arm a, T-2 the Wait of arm b
+async def test_cmp08_a_child_return_never_restarts_an_arm_that_waits_at_its_own_wait(db, first):
+    eng = Engine(db)
+    store(eng, approval_child())
+    rid = await run_generic(eng, mixed(), {"latencyUs": 5, "ticket": "T-1", "ticket2": "T-2"})
+    assert (row(db, rid).status, row(db, rid).node) == ("waiting", "holdB")
+    ch = eng.load(rid).channel
+    for ticket in (first, "T-2" if first == "T-1" else "T-1"):
+        await eng.deliver_event("demo.approved", {"ticket": ticket, "by": "reviewer"}, ch)
+        if ticket == "T-1":  # the return of arm a leaves arm b where it waits
+            assert row(db, rid).node in ("holdB", "join", "done")
+    assert row(db, rid).status == "completed"
+    steps = [(t.kind, t.node) for t in trs(db, rid)]
+    assert steps.count(("node", "copyB")) == 1 and steps.count(("wait", "holdB")) == 1
+    assert steps.count(("node", "join")) == 1 and steps.count(("return", "callA")) == 1
+    assert [c for c in world(db, rid)["calls"] if c[0] == "demo.copy"] == [["demo.copy", 5]]  # dispatched once
+    assert values(db, rid, "copied") == [(0, 5, "output")]
+    with db.read() as s:
+        assert {w.status for w in s.scalars(select(WfWait))} == {"resolved"}  # no Wait is left active
+
+
+@pytest.mark.parametrize("first", ["T-1", "T-2"])
+async def test_cmp08_two_parked_calls_return_in_either_order(db, first):
+    eng = Engine(db)
+    store(eng, approval_child())
+    d = fan(a=("approval", 1), b=("approval", 1))
+    d["data"]["ticket2"] = {"type": "Ticket", "input": "ticket2"}
+    d["nodes"]["callB"]["in"] = {"latencyUs": "latency", "ticket": "ticket2"}
+    rid = await run_generic(eng, d, {"latencyUs": 5, "ticket": "T-1", "ticket2": "T-2"})
+    assert (row(db, rid).status, row(db, rid).node) == ("waiting", "join")
+    ch = eng.load(rid).channel
+    for ticket in (first, "T-2" if first == "T-1" else "T-1"):
+        await eng.deliver_event("demo.approved", {"ticket": ticket, "by": "reviewer"}, ch)
+    assert row(db, rid).status == "completed"
+    steps = [(t.kind, t.node) for t in trs(db, rid)]
+    assert [steps.count(("call", n)) for n in ("callA", "callB")] == [1, 1] and steps.count(("node", "join")) == 1
+    assert len(runs(db, "approval")) == 2 and values(db, rid, "arms") == [(0, ["a", "b"], "output")]
+
+
+async def test_cmp_stop_an_invalid_child_result_fails_with_invalid_output_before_publication(db, monkeypatch):
+    eng = Engine(db)
+    store(eng, copy_child())
+    root = chain("tampered", "copy-child")
+    real = calls.deliver
+
+    async def crash(engine, child, notify=False):
+        raise SimulatedCrash("after the child sealed its result")
+    monkeypatch.setattr(calls, "deliver", crash)
+    with pytest.raises(SimulatedCrash):
+        await run_generic(eng, root, {"latencyUs": 5})
+    monkeypatch.setattr(calls, "deliver", real)
+    kid, rid = runs(db, "copy-child")[0], runs(db, "tampered")[0].id
+    with db.write() as s:  # the sealed result carries an undeclared output
+        k = s.get(WfRun, kid.id)
+        o = json.loads(k.output_json)
+        o["outputs"]["extra"] = 1
+        k.output_json = json.dumps(o)
+    await restarted(db).recover()
+    r = row(db, rid)
+    assert (r.status, r.exit_reason, r.error_code) == ("failed", "invalid_output", "invalid_output")
+    assert "exactly the public outputs ['final']" in (r.error or "")
+    assert values(db, rid, "got") == []  # nothing of the result was published
+    with db.read() as s:
+        assert s.get(WfReturn, kid.id) is not None  # consumed once, as a failure
+
+
+async def test_agt04_adopting_a_new_child_revision_at_one_of_two_sibling_sites_through_the_api(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(copy_child())})).status_code == 201
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(fan(a=("copy-child", 1)))})).status_code == 201
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(copy_child(2))})).status_code == 201
+    ref = {"id": "copy-child", "revision": 2}
+    pv = (await api.post(f"{L}/workflows/fan/implementation/preview", json={"site": ["callB"], "workflow": ref})).json()
+    assert pv["runnable"], pv["diagnostics"]
+    assert pv["otherSites"] == ["callA"] and pv["versions"]["from"] == {"id": "copy-child", "revision": 1}
+    assert pv["versions"]["interface"]["outputs"]["changed"] is False and pv["versions"]["nodes"]
+    r = await api.post(f"{L}/workflows/fan/implementation", json={"site": ["callB"], "workflow": ref, "revision": 1,
+                                                                 "token": pv["token"]})
+    assert r.status_code == 201 and (r.json()["fromRevision"], r.json()["toRevision"]) == (1, 2)
+    d2 = (await api.get(f"{W}/fan")).json()["definition"]
+    assert (d2["nodes"]["callA"]["workflow"], d2["nodes"]["callB"]["workflow"]) == (
+        {"id": "copy-child", "revision": 1}, {"id": "copy-child", "revision": 2})
+    for rev, want in ((1, [1, 1]), (2, [1, 2])):
+        run = (await api.post(f"{W}/fan/runs?wait=true", json={"revision": rev, "inputs": FAN_IN})).json()
+        assert run["status"] == "completed", run
+        kids = (await api.get(f"{W}/runs/{run['id']}/invocations")).json()["tree"]["children"]
+        assert [(k["path"], k["workflow"]["revision"]) for k in kids] == [("fan/callA", want[0]), ("fan/callB", want[1])]
+
+
+def held(callee: str) -> dict:
+    """Waits for an approval, then calls `callee`."""
+    return wf("held", "hold", {**LAT, "ticket": {"type": "Ticket", "input": "ticket"}, "approver": {"type": "Ticket"},
+                               "got": {"type": "LatencyUs"}}, {
+        "hold": {"kind": "wait", "handler": "demo.hold", "in": {"ticket": "ticket"}, "out": {"approver": "approver"},
+                 "next": {"approved": {"node": "call"}, "timeout": {"node": "call"}}},
+        "call": call(callee, {"latencyUs": "latency"}, {"final": "got"}, "done"),
+        "done": done("got")})
+
+
+async def _hide(api, wid: str, level: str = "reviewer") -> None:
+    assert (await api.post(f"{L}/visibility", json={"workflow": wid, "visibility": level})).status_code == 200
+
+
+async def test_delegation_a_principal_names_only_children_it_may_call(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(copy_child())})).status_code == 201
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(chain("before", "copy-child"))})).status_code == 201
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(leafy())})).status_code == 201
+    project = (await api.get(f"{W}/before/export")).json()["project"]
+    await _hide(api, "copy-child")
+    ref = {"id": "copy-child", "revision": 1}
+    fix = {"in": {"latencyUs": "base"}, "out": {"final": "got"}, "next": {"completed": {"node": "done"}}}
+    # save, import, validate, preview and commit: a child the principal may not see is not there
+    new = chain("sneak", "copy-child")
+    r = await api.post(f"{W}/import", json={"text": json.dumps(new)})
+    assert r.status_code == 400 and r.json()["error"]["details"]["problems"][0]["code"] == "unknown_workflow"
+    assert (await api.put(f"{W}/sneak", json={"definition": new})).status_code == 400
+    v = (await api.post(f"{W}/validate", json={"definition": new})).json()
+    assert v["valid"] is False and v["errors"][0]["code"] == "unknown_workflow"
+    r = await api.post(f"{W}/import", json={"bundle": {**project, "workflow.json": dict(project["workflow.json"], id="sneak")}})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "CHILD_NOT_ACCESSIBLE"  # nor through a bundled copy
+    for url in ("implementation/preview", "implementation"):
+        r = await api.post(f"{L}/workflows/leafy/{url}", json={"site": ["step"], "workflow": ref, "repair": fix,
+                                                               "revision": 1, "token": "0" * 64})
+        assert r.status_code == 404 and r.json()["error"]["code"] == "NO_WORKFLOW", url
+    # a caller stored before the change is refused at launch, before anything runs
+    r = await api.post(f"{W}/before/runs?wait=true", json={"inputs": {"latencyUs": 5}})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "CHILD_NOT_ACCESSIBLE"
+    assert r.json()["error"]["details"]["problems"][0]["site"] == ["call"]
+    assert (await api.get(f"{W}/runs/list?children=true")).json()["runs"] == []
+    # a principal that may see the child may name it and run it
+    assert (await api.post(f"{W}/validate?as=reviewer", json={"definition": new})).json()["valid"] is True
+    assert (await api.post(f"{W}/import?as=reviewer", json={"text": json.dumps(new)})).status_code == 201
+    pv = (await api.post(f"{L}/workflows/leafy/implementation/preview?as=reviewer",
+                         json={"site": ["step"], "workflow": ref, "repair": fix})).json()
+    assert pv["runnable"], pv["diagnostics"]
+    r = await api.post(f"{L}/workflows/leafy/implementation?as=reviewer",
+                       json={"site": ["step"], "workflow": ref, "repair": fix, "revision": 1, "token": pv["token"]})
+    assert r.status_code == 201
+    run = (await api.post(f"{W}/sneak/runs?wait=true&as=reviewer", json={"inputs": {"latencyUs": 5}})).json()
+    assert run["status"] == "completed"
+    # the same rule reaches through a visible child: optimize → round-cycle → (hidden) candidate
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    await _hide(api, "candidate")
+    r = await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "CHILD_NOT_ACCESSIBLE"
+    p = r.json()["error"]["details"]["problems"]
+    assert [x["site"] for x in p] == [["tune", "roundAgent"]] and "candidate" not in json.dumps(p)
+    pv = (await api.post(f"{L}/workflows/optimize/implementation/preview",
+                         json={"site": ["tune", "roundAgent"], "workflow": {"id": "round-cycle", "revision": 1}})).json()
+    assert not pv["runnable"] and "child_not_accessible" in {x["code"] for x in pv["diagnostics"]}
+    ok = (await api.post(f"{W}/optimize/runs?wait=true&as=reviewer", json={"fixture": "optimize-default"})).json()
+    assert (ok["status"], ok["exitReason"]) == ("completed", "target_met")
+
+
+async def test_delegation_each_hop_rechecks_the_host_policy(running_app):
+    from backend.app.workflows.routes import engine
+
+    h = await running_app()
+    api = h.api
+    eng = engine(h.app.state.ctx)
+    for d in (copy_child(), approval_child(), held("copy-child"), chain("asks", "approval")):
+        if d["id"] == "asks":
+            d["data"]["ticket"] = {"type": "Ticket", "input": "ticket"}
+            d["nodes"]["call"]["in"]["ticket"] = "ticket"
+        assert (await api.post(f"{W}/import", json={"text": json.dumps(d)})).status_code == 201
+    # dispatch: the child is hidden while the caller waits before the call; it is never started
+    run = (await api.post(f"{W}/held/runs?wait=true", json={"inputs": {"latencyUs": 5, "ticket": "T-1"}})).json()
+    assert run["status"] == "waiting"
+    assert json.loads(row(eng.db, run["id"]).resolved_json)["_principal"] == "author"
+    await _hide(api, "copy-child")
+    await eng.deliver_event("demo.approved", {"ticket": "T-1", "by": "reviewer"}, eng.load(run["id"]).channel)
+    r = row(eng.db, run["id"])
+    assert (r.status, r.error_code) == ("failed", "access_denied") and "may not call" in r.error
+    assert runs(eng.db, "copy-child") == []
+    # return: the child is hidden while it waits; its result is consumed unused and the caller fails
+    run = (await api.post(f"{W}/asks/runs?wait=true", json={"inputs": {"latencyUs": 5, "ticket": "T-2"}})).json()
+    (kid,) = runs(eng.db, "approval")
+    assert (run["status"], kid.status) == ("waiting", "waiting")
+    assert json.loads(kid.resolved_json)["_principal"] == "author"  # every hop carries the principal of the root
+    await _hide(api, "approval")
+    await eng.deliver_event("demo.approved", {"ticket": "T-2", "by": "reviewer"}, eng.load(run["id"]).channel)
+    r = row(eng.db, run["id"])
+    assert row(eng.db, kid.id).status == "completed"
+    assert (r.status, r.error_code) == ("failed", "access_denied") and "its result is not used" in r.error
+    assert values(eng.db, run["id"], "got") == []
+    with eng.db.read() as s:
+        assert s.get(WfReturn, kid.id) is not None
+    assert await calls.deliver(eng, kid.id) is False  # a redelivery changes nothing
+
+
+def _hits(v, needle: str) -> list[str]:
+    if isinstance(v, dict):
+        return [k for k in v if needle in str(k)] + [x for x in v.values() for x in _hits(x, needle)]
+    if isinstance(v, list):
+        return [x for y in v for x in _hits(y, needle)]
+    return [v] if isinstance(v, str) and needle in v else []
+
+
+async def test_obs03_a_hidden_child_stays_out_of_run_detail_data_replay_traces_and_export(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    run = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
+    full = (await api.get(f"{W}/runs/{run['id']}/invocations")).json()["tree"]
+    rounds = [c["run"] for c in full["children"]]
+    leaves = [g["run"] for c in full["children"] for g in c["children"]]
+    before = (await api.get(f"{W}/runs/{rounds[0]}")).json()
+    assert any(leaves[0] in x for x in _hits(before, leaves[0]))  # the author sees the child's run id in the call
+    await _hide(api, "candidate")
+    secret = [*leaves, "demo.analyst", "demo.engineer", "demo.analyze", "demo.implement", composition.MARKER]
+    urls = [f"{W}/runs/{run['id']}", f"{W}/optimize/export", f"{W}/round-cycle/export"]
+    for rid in [run["id"], *rounds]:
+        urls += [f"{W}/runs/{rid}", f"{W}/runs/{rid}/data", f"{W}/runs/{rid}/traces", f"{W}/runs/{rid}/replay",
+                 f"{W}/runs/{rid}/invocations"]
+    for url in urls:
+        r = await api.get(url)
+        assert r.status_code == 200, url
+        for s in secret:
+            assert not _hits(r.json(), s), (url, s, _hits(r.json(), s)[:3])
+    root = (await api.get(f"{W}/runs/{run['id']}")).json()
+    assert set(root["resolved"]["_definitions"]) == {"round-cycle@1"} and root["resolved"]["_restricted"] == 1
+    rnd = (await api.get(f"{W}/runs/{rounds[0]}")).json()
+    hidden_steps = [t for t in rnd["transitions"] if t["kind"] in ("call", "return")]
+    assert len(hidden_steps) == 4 and all(t["restricted"] and t["decision"] == {"restricted": True} for t in hidden_steps)
+    data = (await api.get(f"{W}/runs/{rounds[0]}/data")).json()
+    assert "restricted" in json.dumps(data)  # the returned plan names its producer only as restricted
+    exp = (await api.get(f"{W}/optimize/export")).json()["project"]
+    assert exp["restricted"] == {"dependencies": 1}
+    assert [x["workflow.json"]["id"] for x in exp["dependencies"]] == ["round-cycle"]
+    assert "dependencies" not in (await api.get(f"{W}/round-cycle/export")).json()["project"]
+    # a principal that may see the child gets everything, as before
+    rv = (await api.get(f"{W}/runs/{run['id']}?as=reviewer")).json()
+    assert set(rv["resolved"]["_definitions"]) == {"round-cycle@1", "candidate@1"}
+    exp = (await api.get(f"{W}/optimize/export?as=reviewer")).json()["project"]
+    assert [x["workflow.json"]["id"] for x in exp["dependencies"]] == ["candidate", "round-cycle"]
+    assert any(leaves[0] in x for x in _hits((await api.get(f"{W}/runs/{rounds[0]}?as=reviewer")).json(), leaves[0]))
+
+
+async def test_h1_a_call_site_switches_back_to_a_skill_leaf(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    site = ["attempts", "build"]
+    pv = (await api.post(f"{L}/workflows/round-cycle/implementation/preview",
+                         json={"site": site, "handler": "demo.analyze"})).json()
+    assert pv["before"]["implementation"] == "workflow" and pv["after"]["implementation"] == "skill"
+    assert pv["node"]["kind"] == "agent" and pv["node"]["skill"] == "demo.analyst@1"
+    assert not pv["runnable"] and "route_repair" in {x["code"] for x in pv["diagnostics"]}
+    bad = await api.post(f"{L}/workflows/round-cycle/implementation/preview", json={"site": site, "handler": "demo.nope"})
+    assert "unknown_handler" in {x["code"] for x in bad.json()["diagnostics"]}
+    both = await api.post(f"{L}/workflows/round-cycle/implementation/preview",
+                          json={"site": site, "handler": "demo.analyze", "workflow": {"id": "candidate", "revision": 1}})
+    assert both.status_code == 400 and both.json()["error"]["code"] == "BAD_TARGET"
+    # the Task leaf the call came from: candidate's own Implementer contract is plan + patch
+    pv = (await api.post(f"{L}/workflows/round-cycle/implementation/preview",
+                         json={"site": site, "handler": "demo.implement"})).json()
+    want = pv["after"]
+    assert want["implementation"] == "skill" and set(want["outputs"]) >= {"patch"}
+    assert pv["dependencies"] == {"from": ["candidate@1"], "to": []}
+
+
+async def test_obs01_each_invocation_shows_its_iterations_inputs_and_returned_versions(db):
+    eng = Engine(db)
+    rid = await catalogue.run_fixture(eng, "optimize-default")
+    t = calls.tree(eng, rid)
+    rounds = t["children"]
+    assert [(c["parentIteration"], c["iteration"], c["activeNode"], c["retries"]) for c in rounds] == [
+        (1, 0, None, 0), (2, 0, None, 0)]
+
+    def val(v):
+        with db.read() as s:
+            return json.loads(s.get(WfData, v["version"]).value_json)
+    assert [[(i["port"], val(i)) for i in c["inputs"]] for c in rounds] == [[("baseUs", 100), ("outerRound", 1)],
+                                                                            [("baseUs", 76), ("outerRound", 2)]]
+    assert [[(x["port"], val(x)) for x in c["returned"]] for c in rounds] == [[("verifiedUs", 76), ("savedUs", 24)],
+                                                                              [("verifiedUs", 69), ("savedUs", 7)]]
+    leaves = [g for c in rounds for g in c["children"]]
+    assert [g["parentIteration"] for g in leaves] == [1, 2, 1]
+    assert [[x["port"] for x in g["returned"]] for g in leaves] == [["plan", "patch"]] * 3
+
+
+async def test_cmp01_expanded_calls_and_the_open_child_are_layout_and_survive_export(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    lay = {"nodes": {"tune": {"x": 10, "y": 20}}, "calls": {"tune/roundAgent": {"expanded": True}, "nope": {"expanded": True}},
+           "view": {"zoom": 1, "open": ["tune/roundAgent"]}}
+    assert (await api.put(f"{W}/optimize/layout", json={"layout": lay})).status_code == 200
+    got = (await api.get(f"{W}/optimize")).json()["layout"]
+    assert got["calls"] == {"tune/roundAgent": {"expanded": True}} and got["view"]["open"] == ["tune/roundAgent"]
+    exp = (await api.get(f"{W}/optimize/export")).json()["project"]
+    assert exp["layout.json"]["calls"] == got["calls"] and exp["layout.json"]["view"]["open"] == ["tune/roundAgent"]
+    assert (await api.delete(f"{W}/optimize")).status_code == 200
+    assert (await api.post(f"{W}/import", json={"bundle": exp})).status_code == 201
+    again = (await api.get(f"{W}/optimize")).json()["layout"]
+    assert (again["calls"], again["view"]["open"], again["nodes"]["tune"]) == (got["calls"], ["tune/roundAgent"],
+                                                                              {"x": 10.0, "y": 20.0})
+
+
+async def test_h3_h6_use_as_agent_and_the_callers_of_a_shared_child(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    face = (await api.get(f"{L}/workflows/candidate/interface")).json()
+    assert face["eligible"] is True and face["returns"] == ["completed"]
+    assert set(face["inputs"]) == {"baseUs", "outerRound", "attempt"} and set(face["outputs"]) == {"plan", "patch"}
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(dict(leafy(), schemaVersion=3, id="flat"))})).status_code in (201, 400)
+    got = await api.get(f"{L}/workflows/flat/interface")
+    if got.status_code == 200:
+        assert got.json()["eligible"] is False and got.json()["reason"]
+    cs = (await api.get(f"{L}/workflows/candidate/callers")).json()["callers"]
+    assert cs == [{"workflow": "round-cycle", "revision": 1, "site": ["attempts", "build"],
+                   "child": {"id": "candidate", "revision": 1}}]
+    await _hide(api, "round-cycle")
+    assert (await api.get(f"{L}/workflows/candidate/callers")).json()["callers"] == [{"restricted": True, "count": 1}]
+
+
+async def test_vis02_extract_a_region_of_a_loop_body_without_cutting_its_feedback_edge(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    cut = (await api.post(f"{L}/workflows/round-cycle/extract/preview", json={"nodes": ["attempts/check"], "id": "x"})).json()
+    assert not cut["runnable"] and {x["code"] for x in cut["diagnostics"]} >= {"feedback_edge"}
+    mix = (await api.post(f"{L}/workflows/round-cycle/extract/preview",
+                          json={"nodes": ["attempts/build", "return"], "id": "x"})).json()
+    assert "nested_scope" in {x["code"] for x in mix["diagnostics"]}
+    pv = (await api.post(f"{L}/workflows/round-cycle/extract/preview", json={"nodes": ["attempts/build"], "id": "inner"})).json()
+    assert pv["runnable"], pv["diagnostics"]
+    assert (pv["scope"], pv["callNode"]) == ("attempts", "attempts/innerAgent")
+    assert pv["boundary"]["exit"] == ["attempts/check"] and pv["callers"][0]["workflow"] == "optimize"
+    r = await api.post(f"{L}/workflows/round-cycle/extract", json={"nodes": ["attempts/build"], "id": "inner",
+                                                                  "revision": 1, "token": pv["token"]})
+    assert r.status_code == 201 and r.json()["created"] == ["inner@1"]
+    body = (await api.get(f"{W}/round-cycle")).json()["definition"]["nodes"]["attempts"]
+    assert body["entry"] == "innerAgent" and body["nodes"]["check"]["next"]["rejected"] == {"repeat": "innerAgent"}
+    pv = (await api.post(f"{L}/workflows/optimize/implementation/preview",
+                         json={"site": ["tune", "roundAgent"], "workflow": {"id": "round-cycle", "revision": 2}})).json()
+    assert pv["runnable"], pv["diagnostics"]
+    assert (await api.post(f"{L}/workflows/optimize/implementation",
+                           json={"site": ["tune", "roundAgent"], "workflow": {"id": "round-cycle", "revision": 2},
+                                 "revision": 1, "token": pv["token"]})).status_code == 201
+    run = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
+    assert (run["status"], run["exitReason"]) == ("completed", "target_met")
+    assert (await api.get(f"{W}/runs/{run['id']}")).json()["output"]["outputs"]["final"] == 69

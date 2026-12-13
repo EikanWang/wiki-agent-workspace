@@ -38,12 +38,12 @@ interface NodeEntry { path: string; id: string; node: NNode; loop?: string }
 interface Flow { node: string; port: string; data: string; dir: "in" | "out" }
 interface Edge { from: string; to?: string; label: string; kind: "forward" | "repeat" | "exit" | "body" }
 export interface DataLayout { folded?: boolean; pinned?: string[]; x?: number; y?: number }
-export interface NLayout { data?: Record<string, DataLayout>; nodes?: Record<string, { x: number; y: number }>; view?: { x?: number; y?: number; zoom?: number; mode?: string } }
+export interface NLayout { data?: Record<string, DataLayout>; nodes?: Record<string, { x: number; y: number }>; view?: { x?: number; y?: number; zoom?: number; mode?: string; open?: string[] }; calls?: Record<string, { expanded?: boolean }> }
 export interface Problem { path: string; message: string; code?: string; node?: string; port?: string; edge?: { from?: string; outcome?: string; to?: string }; repair?: string }
 export interface HandlerPort { name: string; type: string; label?: string; required?: boolean }
 export interface Handler {
   name: string; kind: string; title: string; doc?: string; trusted?: boolean; config?: Record<string, unknown>;
-  inputs?: HandlerPort[]; outputs?: HandlerPort[]; outcomes?: string[];
+  inputs?: HandlerPort[]; outputs?: HandlerPort[]; outcomes?: string[]; statuses?: string[];
   role?: { id: string; skill: string; package: { root: string; digest: string } };
 }
 export interface NRegistry { release: string; digest: string; family: string; types: Record<string, T>; principals: Record<string, string[]>; handlers: Handler[] }
@@ -1580,7 +1580,7 @@ function NativeRuns({ wf, d, reg, fixtures, runs, run, setRun, start, viewer, ve
               {detail.errorCode && <code className="error-text" data-testid="dat-run-error">{detail.errorCode}</code>}
               <span className="small">workflow <code>{String(data.identity?.workflow)}</code> r{String(data.identity?.revision)} · schema {String(data.identity?.schemaVersion)} · {data.release?.release} · product {String(data.identity?.product)}</span>
             </div>
-            <InvocationTree run={run} selected={at} version={version} onSelect={(r) => setDrill(r && run ? { root: run, run: r } : null)} />
+            <InvocationTree run={run} selected={at} version={version} viewer={viewer} onSelect={(r) => setDrill(r && run ? { root: run, run: r } : null)} />
             {detail.output && <pre className="wf-output" data-testid="dat-run-output">{j(detail.output)}</pre>}
             <h4 className="wf-h">Bindings</h4>
             <table className="wf-table" data-testid="dat-run-bindings"><tbody>{Object.entries(data.bindings ?? {}).map(([k, b]) => <tr key={k}><td><code>{k}</code></td><td>{b.producer}</td><td>{b.projection ? <code>{JSON.stringify(b.projection)}</code> : ""}</td></tr>)}</tbody></table>

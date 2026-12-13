@@ -20,7 +20,7 @@ from ..models import (WfAdoption, WfArtifact, WfDefinition, WfDraft, WfEvent, Wf
                       WfTrace, WfTransition, WfWait)
 from . import fixtures as fx
 from . import fixtures4 as fx4
-from . import library
+from . import delegation, library
 from . import schema as schemas
 from .adapters import Adapters
 from .definition import WF_ID_RE, parse, prepare, validate
@@ -102,6 +102,7 @@ def engine(ctx: AppContext) -> Engine:
     eng = ctx.extra.get("workflows")
     if eng is None:
         eng = ctx.extra["workflows"] = Engine(ctx.db, adapters_factory=lambda row: adapters_for_row(ctx, row))
+        eng.may_call = delegation.may_call(ctx)  # type: ignore[attr-defined]  # each hop rechecks the host policy
         library.store(ctx).install(eng)  # the releases this host minted for published Skill revisions
     return eng
 
@@ -177,7 +178,7 @@ def _latest(s, wf_id: str) -> WfDefinition | None:
 
 
 def save_definition(ctx: AppContext, d: Any, layout: dict[str, Any] | None, source: str,
-                    base_revision: int | None = None) -> dict[str, Any]:
+                    base_revision: int | None = None, as_: str | None = None) -> dict[str, Any]:
     """Validate and store `d`: a new revision when its content differs from the latest one (the revision is assigned).
     A schema-1 definition is resolved once against the compatibility manifest and stored (and exported) as schema 2.
     `base_revision` is the revision the writer edited (0: none yet): when the workflow has moved on, the write is stale
@@ -194,7 +195,7 @@ def save_definition(ctx: AppContext, d: Any, layout: dict[str, Any] | None, sour
                                              f"{base_revision}. Reload, then apply it again.", head=head, base=base_revision)
         rev = (last.revision + 1) if last else int(d.get("revision") or 1) if isinstance(d.get("revision"), int) else 1
         d = dict(d, revision=rev)
-        d, p = prepare(d, engine(ctx).releases, engine(ctx).resolver)  # schema 1 is resolved once here; what is stored is schema 2
+        d, p = prepare(d, engine(ctx).releases, delegation.resolver(ctx, as_))  # schema 1 is resolved once here; what is stored is schema 2
         if p.errors:
             raise _problems_error(p.errors)
         created = True
@@ -250,6 +251,13 @@ def clean_layout(wf_id: str, layout: dict[str, Any], d: dict[str, Any]) -> dict[
         if isinstance(view, dict):  # the canvas view (zoom, pan, the mode last used): presentation only
             lay["view"] = {k: view[k] for k in ("x", "y", "zoom", "mode")
                            if isinstance(view.get(k), (int, float, str)) and not isinstance(view.get(k), bool)}
+            if isinstance(view.get("open"), list):  # the child canvas opened last: call node paths, outermost first
+                lay["view"]["open"] = [str(x)[:200] for x in view["open"]][:8]
+        sites = {k for k, n in all_nodes(d).items() if isinstance(n, dict) and n.get("kind") == "workflowAgent"}
+        calls = layout.get("calls")
+        if isinstance(calls, dict):  # a workflow Agent shown expanded inline (folding is a layout action)
+            lay["calls"] = {k: {"expanded": v.get("expanded") is True} for k, v in calls.items()
+                            if k in sites and isinstance(v, dict)}
     return lay
 
 
@@ -390,7 +398,7 @@ def get_schema(name: str, ctx: AppContext = Depends(require_auth)):
 
 
 @router.post("/workflows/validate")
-def validate_definition(body: ValidateIn, ctx: AppContext = Depends(require_auth)):
+def validate_definition(body: ValidateIn, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
     if body.text is not None:
         d, p0 = parse(body.text)
         if p0.errors:
@@ -398,7 +406,7 @@ def validate_definition(body: ValidateIn, ctx: AppContext = Depends(require_auth
         d = unbundle(d)[0] if isinstance(d, dict) else d
     else:
         d = body.definition
-    p = validate(d, engine(ctx).releases, engine(ctx).resolver)
+    p = validate(d, engine(ctx).releases, delegation.resolver(ctx, as_))
     return {"valid": not p.errors, "errors": p.errors, "warnings": p.warnings}
 
 
@@ -419,7 +427,8 @@ def layout_fits(layout: dict[str, Any], d: dict[str, Any]) -> bool:
 
 
 @router.post("/workflows/import", status_code=201)
-def import_definition(body: ImportIn, ctx: AppContext = Depends(require_auth_mutating)):
+def import_definition(body: ImportIn, as_: str | None = Query(None, alias="as"),
+                      ctx: AppContext = Depends(require_auth_mutating)):
     b = _from_text(body.text) if body.text is not None else body.bundle
     if not isinstance(b, dict):
         raise _problems_error([{"path": "", "message": "a definition or project is a JSON object"}])
@@ -427,15 +436,16 @@ def import_definition(body: ImportIn, ctx: AppContext = Depends(require_auth_mut
     project_deps = b.get("dependencies") if "workflow.json" in b else (b.get("project") or {}).get("dependencies")
     if isinstance(project_deps, list):
         install_dependencies(ctx, [(x.get("workflow.json"), x.get("layout.json")) for x in project_deps
-                                   if isinstance(x, dict)])
+                                   if isinstance(x, dict)], as_=as_)
     if layout is not None and isinstance(d, dict) and not layout_fits(layout, d):
         layout = None  # positions drawn for another workflow or revision: laid out automatically instead
     if layout is None and isinstance(d, dict) and d.get("id"):
         layout = {}  # a standalone import is laid out automatically
-    return save_definition(ctx, d, layout, "import")
+    return save_definition(ctx, d, layout, "import", as_=as_)
 
 
-def install_dependencies(ctx: AppContext, items: list[tuple[Any, Any]], source: str = "import") -> list[str]:
+def install_dependencies(ctx: AppContext, items: list[tuple[Any, Any]], source: str = "import",
+                         as_: str | None = None) -> list[str]:
     """Store the definitions a composite workflow calls (callees first), each at exactly the revision its callers
     name, with its layout; an identical stored revision is kept, other content under that identity is refused."""
     eng = engine(ctx)
@@ -444,6 +454,11 @@ def install_dependencies(ctx: AppContext, items: list[tuple[Any, Any]], source: 
         if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not isinstance(d.get("revision"), int):
             raise _problems_error([{"path": "dependencies", "message": "each dependency is a project with a "
                                                                         "workflow.json that names its id and revision"}])
+        if not library.visible(ctx, d["id"], as_):
+            raise conflict("CHILD_NOT_ACCESSIBLE", f"dependencies: {d['id']}@{d['revision']} is not a workflow you may "
+                                                   f"install or call", problems=[{
+                               "path": f"dependencies.{d['id']}@{d['revision']}", "code": "child_not_accessible",
+                               "message": "not a workflow you may install or call"}])
         try:
             created = deps.install(ctx.db, eng.releases, eng.resolver, d, source)
         except deps.DependencyConflict as exc:
@@ -475,7 +490,7 @@ def _draft_json(ctx: AppContext, row: WfDraft) -> dict[str, Any]:
     d = json.loads(row.definition_json)
     # publishing assigns the revision: a draft that names none is checked as the one it would become
     p = validate(d if "revision" in d else dict(d, revision=(row.base_revision or 0) + 1), engine(ctx).releases,
-                 engine(ctx).resolver)
+                 delegation.resolver(ctx, None))
     return {"definition": d, "layout": json.loads(row.layout_json) if row.layout_json else {}, "baseRevision": row.base_revision,
             "token": row.token, "updated": iso(row.updated_at), "valid": not p.errors, "errors": p.errors, "warnings": p.warnings}
 
@@ -500,16 +515,17 @@ def get_workflow(wf_id: str, revision: int | None = None, ctx: AppContext = Depe
     with ctx.db.read() as s:
         revs = [{"revision": r.revision, "source": r.source, "created": iso(r.created_at)}
                 for r in s.scalars(select(WfDefinition).where(WfDefinition.wf_id == wf_id).order_by(WfDefinition.revision))]
-    p = validate(d, engine(ctx).releases, engine(ctx).resolver)
+    p = validate(d, engine(ctx).releases, delegation.resolver(ctx, None))
     return {"definition": d, "layout": _layout(ctx, wf_id), "revisions": revs, "errors": p.errors, "warnings": p.warnings,
             "draft": draft}
 
 
 @router.put("/workflows/{wf_id}")
-def put_workflow(wf_id: str, body: SaveIn, ctx: AppContext = Depends(require_auth_mutating)):
+def put_workflow(wf_id: str, body: SaveIn, as_: str | None = Query(None, alias="as"),
+                 ctx: AppContext = Depends(require_auth_mutating)):
     if body.definition.get("id") != wf_id:
         raise bad_request("the definition's id is not the workflow's", "ID_MISMATCH")
-    return save_definition(ctx, body.definition, body.layout, "editor", body.baseRevision)
+    return save_definition(ctx, body.definition, body.layout, "editor", body.baseRevision, as_=as_)
 
 
 @router.put("/workflows/{wf_id}/layout")
@@ -593,12 +609,15 @@ def _project_layout(ctx: AppContext, d: dict[str, Any], strict: bool = False) ->
     if strict and lay.get("revision") not in (None, d["revision"]):
         lay = {}  # the stored layout was drawn for another revision
     return {"workflow": d["id"], "revision": d["revision"], "nodes": dict(lay.get("nodes") or {}),
-            **({"data": dict(lay.get("data") or {})} if is_native(d) else {})}
+            **({"data": dict(lay.get("data") or {})} if is_native(d) else {}),
+            **({k: lay[k] for k in ("calls", "view") if lay.get(k)} if is_native(d) else {})}
 
 
 @router.get("/workflows/{wf_id}/export")
-def export_workflow(wf_id: str, revision: int | None = None, ctx: AppContext = Depends(require_auth)):
-    p = project(ctx, wf_id, revision)
+def export_workflow(wf_id: str, revision: int | None = None, as_: str | None = Query(None, alias="as"),
+                    ctx: AppContext = Depends(require_auth)):
+    library.guard(ctx, as_, wf_id)
+    p = delegation.reduce_project(ctx, as_, project(ctx, wf_id, revision))
     return {"definition": p["workflow.json"], "layout": p["layout.json"], "project": p}
 
 
@@ -634,7 +653,9 @@ class StartIn(BaseModel):
 
 
 @router.post("/workflows/{wf_id}/runs", status_code=201)
-async def start_run(wf_id: str, body: StartIn, wait: bool = False, ctx: AppContext = Depends(require_auth_mutating)):
+async def start_run(wf_id: str, body: StartIn, wait: bool = False, as_: str | None = Query(None, alias="as"),
+                    ctx: AppContext = Depends(require_auth_mutating)):
+    library.guard(ctx, as_, wf_id)
     try:
         d = load_definition(ctx, wf_id, body.revision)
     except ApiError:
@@ -646,7 +667,8 @@ async def start_run(wf_id: str, body: StartIn, wait: bool = False, ctx: AppConte
     eng = engine(ctx)
     try:
         if is_native(d):
-            return await _start_native(ctx, wf_id, d, body, wait)
+            delegation.refuse_hidden(ctx, as_, d)  # the closure must be callable by the principal that starts it
+            return await _start_native(ctx, wf_id, d, body, wait, as_)
         if body.values:
             raise bad_request(f"stored input versions are for native (schema 3 / 4) workflows; {wf_id} is schema "
                               f"{d.get('schemaVersion')}", "NOT_NATIVE")
@@ -679,7 +701,8 @@ async def start_run(wf_id: str, body: StartIn, wait: bool = False, ctx: AppConte
     return run_summary(ctx, rid)
 
 
-async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: StartIn, wait: bool) -> dict[str, Any]:
+async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: StartIn, wait: bool,
+                        as_: str | None = None) -> dict[str, Any]:
     """A native run. Its world is a fixture's: the one named, else the first shipped fixture of this workflow, else the
     release's generic world (an authored graph: the inputs are then the request's own, nothing is seeded). The
     release's handlers and scripted model run either way; this host has no live model binding for a native release."""
@@ -712,6 +735,7 @@ async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: St
         raise _svc(exc)
     except DefinitionError as exc:
         raise _problems_error(exc.problems)
+    delegation.record_principal(ctx, rid, as_)
     if wait:
         await _drive(ctx, rid)
     else:
@@ -806,7 +830,7 @@ def get_run(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppContext
     if is_native(out["definition"]):
         eng = engine(ctx)
         try:
-            return native.redact_run(eng, out, native.viewer_of(as_, eng.reg(out["definition"])))
+            return delegation.reduce_run(ctx, rid, as_, native.redact_run(eng, out, native.viewer_of(as_, eng.reg(out["definition"]))))
         except native.ServiceError as exc:
             raise _svc(exc)
     if as_ is not None:
@@ -839,7 +863,7 @@ def _run_viewer(ctx: AppContext, rid: str, as_: str | None) -> str:
 def get_run_data(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
     """Every data version of a native run with its lineage, as the (simulated) observer principal may see it."""
     try:
-        return native.run_data(engine(ctx), rid, _run_viewer(ctx, rid, as_))
+        return delegation.reduce(ctx, rid, as_, native.run_data(engine(ctx), rid, _run_viewer(ctx, rid, as_)))
     except native.ServiceError as exc:
         raise _svc(exc)
 
@@ -850,7 +874,7 @@ def get_run_replay(rid: str, iteration: int | None = Query(None, ge=0), loop: st
     """One iteration of a native run as it was committed (default: the last): each node's state and route, and for
     each input the version that was read, or whether it is pending or was skipped. No newer value is substituted."""
     try:
-        return native.replay(engine(ctx), rid, _run_viewer(ctx, rid, as_), iteration, loop)
+        return delegation.reduce(ctx, rid, as_, native.replay(engine(ctx), rid, _run_viewer(ctx, rid, as_), iteration, loop))
     except native.ServiceError as exc:
         raise _svc(exc)
 
@@ -869,7 +893,8 @@ def get_run_artifact(rid: str, ref: str = Query(..., max_length=200), version: i
 def compare_runs(a: str, b: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
     """Two native runs compared by stable ID: changed pins and bindings, each data node and the first difference."""
     try:
-        return native.compare_runs(engine(ctx), a, b, _run_viewer(ctx, a, as_))
+        return delegation.reduce(ctx, b, as_, delegation.reduce(
+            ctx, a, as_, native.compare_runs(engine(ctx), a, b, _run_viewer(ctx, a, as_))))
     except native.ServiceError as exc:
         raise _svc(exc)
 
@@ -1060,7 +1085,7 @@ def get_traces(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppCont
         eng = engine(ctx)
         try:
             viewer = native.viewer_of(as_, eng.reg(d))
-            return {"traces": native.redact_traces(eng, d, traces, viewer), "viewer": viewer}
+            return delegation.reduce(ctx, rid, as_, {"traces": native.redact_traces(eng, d, traces, viewer), "viewer": viewer})
         except native.ServiceError as exc:
             raise _svc(exc)
     if as_ is not None:

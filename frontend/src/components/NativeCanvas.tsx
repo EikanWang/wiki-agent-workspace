@@ -9,7 +9,7 @@ import type React from "react";
 import { ApiError, del, get, post, put } from "../api";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
-import { CallInspector, callLabel, callPorts, ExtractPanel, ImplementationChoice, useCallInterfaces } from "./Composition";
+import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
 import type { DataRec, Fixture, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
 import "./NativeCanvas.css";
 
@@ -213,6 +213,8 @@ function place(def0: WDef, reg: NRegistry, stencil: string, loop: string): Res {
   } else return { error: `The release ${reg.release} has no stencil ${stencil}` };
   const id = uid(nodeIds(def), h ? h.name.slice(h.name.lastIndexOf(".") + 1) : stencil);
   scope.nodes[id] = n;
+  // a schema-4 graph returns exactly the statuses of its one End handler
+  if (h?.kind === "end" && !loop && def.schemaVersion === 4 && Array.isArray(h.statuses)) def.returns = [...h.statuses];
   if (!scope.entry && n.kind !== "end") scope.entry = id;
   return { def, sel: join(loop, id) };
 }
@@ -461,7 +463,9 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
   const folded = new Map<string, DRef>();
   if (mode === "control") for (const d of data) { const p = producer.get(d.id); if (p && (p.what === "output" || p.what === "result") && layout.data?.[d.id]?.folded !== false) folded.set(d.id, p); }
   const dh = (d: DataEnt) => DH + (values ? 14 : 0) + (layout.data?.[d.id]?.folded === false ? fieldsOf(reg, d.rec.type).length * 14 : 0) + (layout.data?.[d.id]?.pinned ?? []).length * 14;
-  const nh = (p: string) => HEAD + ROW * Math.max(ports[p].ins.length, ports[p].outs.length + ports[p].outcomes.length, 1) + 8 + ROW * [...folded.values()].filter((r) => r.node === p).length;
+  const inner = (e: { path: string; node: NNode }) => (e.node.kind !== "workflowAgent" ? 0 : 1 + (callExpanded(layout, e.path) ? callChildNodes(e.node)?.length ?? 0 : 0));
+  const rowsOf = Object.fromEntries(ents.map((e) => [e.path, inner(e)]));
+  const nh = (p: string) => HEAD + ROW * Math.max(ports[p].ins.length, ports[p].outs.length + ports[p].outcomes.length, 1) + 8 + ROW * [...folded.values()].filter((r) => r.node === p).length + ROW * (rowsOf[p] ?? 0);
   const autoOp: Record<string, Box> = {}, autoDat: Record<string, { x: number; y: number }> = {};
   const made = (path: string, whats: string[]) => data.filter((d) => !folded.has(d.id) && producer.get(d.id)?.node === path && whats.includes(producer.get(d.id)!.what));
   const stack = (ds: DataEnt[], x: number, y: number) => { for (const d of ds) { autoDat[d.id] = { x, y }; y += dh(d) + 10; } return y; };
@@ -581,9 +585,13 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
   }, [text]);
   // the layout is stored as it is drawn: with the saved revision, or inside the draft when the graph is the stored draft
   const layoutText = w ? stable(w.layout) : "";
+  const pendingLayout = useRef<(() => void) | null>(null);
+  useEffect(() => () => pendingLayout.current?.(), []); // leaving the canvas still stores the last layout change
   useEffect(() => {
+    pendingLayout.current = null;
     if (!w || older || layoutText === w.storedLayout || !(clean || (w.draft && text === w.stored))) return;
-    const t = window.setTimeout(() => {
+    const save = () => {
+      pendingLayout.current = null;
       chain.current = chain.current.then(async () => {
         const c = live.current;
         if (!c || c.stamp !== w.stamp || stable(c.layout) === c.storedLayout) return;
@@ -602,7 +610,9 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
           opts.current.onMsg({ text: `The layout was not saved — ${errText(e)}`, error: true });
         }
       });
-    }, 250);
+    };
+    pendingLayout.current = save;
+    const t = window.setTimeout(save, 250);
     return () => window.clearTimeout(t);
   }, [layoutText, text, clean, older]);
 
@@ -745,10 +755,30 @@ const curve = (x1: number, y1: number, s1: number, x2: number, y2: number, s2: n
   return `M${x1},${y1} C${x1 + s1 * k},${y1} ${x2 + s2 * k},${y2} ${x2},${y2}`;
 };
 const slotOf = (port: string) => (port.startsWith("slots.") ? port.slice(6).split(".")[0] : null);
-function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, readOnly, onSel, onMove, onWire, onExpand, onMark }: {
+/** The last rows of a call node: a toggle, and (expanded) the nodes of its pinned child; its ports stay on the boundary. */
+function CallInner({ n, path, w, y, expanded, onToggle }: { n: NNode; path: string; w: number; y: number; expanded: boolean; onToggle?: (path: string) => void }) {
+  const kids = expanded ? callChildNodes(n) : undefined;
+  return (
+    <g transform={`translate(8,${y})`} data-testid="ncv-call-inner" data-node={path} data-expanded={expanded ? "true" : "false"}>
+      <g className="ncv-folded" role="button" tabIndex={onToggle ? 0 : -1} aria-pressed={expanded} aria-label={`${expanded ? "Collapse" : "Expand"} the child of ${path} inline`}
+        onClick={(ev) => { ev.stopPropagation(); onToggle?.(path); }} onKeyDown={onKey(() => onToggle?.(path))} onPointerDown={(ev) => ev.stopPropagation()} onDoubleClick={(ev) => ev.stopPropagation()}
+        data-testid="ncv-call-toggle" data-node={path} data-expanded={expanded ? "true" : "false"}>
+        <path d={`M0,0 h${w - 16} v${ROW - 2} h-${w - 16} z`} />
+        <text x={4} y={ROW - 5} className="meta">{expanded ? "⊟ child nodes" : "⊞ child nodes"}</text>
+      </g>
+      {expanded && !kids && <text x={4} y={ROW * 2 - 5} className="meta">loading…</text>}
+      {(kids ?? []).map((k, i) => (
+        <text key={k.path} x={4 + 8 * (k.path.split("/").length - 1)} y={ROW * (i + 2) - 5} className="meta" data-testid="ncv-call-child" data-node={k.path} data-kind={k.node.kind}>
+          {ICON[k.node.kind] ?? "◻"} {cut(`${k.path.slice(k.path.lastIndexOf("/") + 1)} · ${k.node.kind === "workflowAgent" ? refText(refOf(k.node)) : k.node.handler ?? k.node.kind}`, Math.floor((w - 24) / 6))}
+        </text>
+      ))}
+    </g>
+  );
+}
+function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, readOnly, onSel, onMove, onWire, onExpand, onMark, onOpen, onToggleCall }: {
   def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; readOnly: boolean;
   onSel: (k: string | null) => void; onMove: (key: string, dx: number, dy: number) => void; onWire: (from: WireFrom, to: WireTo | null) => void;
-  onExpand: (id: string) => void; onMark: (path: string) => void;
+  onExpand: (id: string) => void; onMark: (path: string) => void; onOpen?: (path: string) => void; onToggleCall?: (path: string) => void;
 }) {
   const svg = useRef<SVGSVGElement | null>(null);
   // the gesture in progress is read by the window listeners: it lives in a ref, and `tick` redraws it
@@ -872,7 +902,8 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
         return (
           <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}`} transform={`translate(${b.x},${b.y})`}
             tabIndex={0} role="button" aria-pressed={sel === e.path} aria-label={`Operation ${e.path} (${meta})${bad ? `, ${bad} diagnostics` : ""}${st ? `, ${STATE[st.state] ?? st.state}` : ""}`}
-            onClick={click(e.path)} onKeyDown={onKey(() => onSel(e.path))} onPointerDown={press(e.path)}
+            onClick={click(e.path)} onKeyDown={onKey(() => (kind === "workflowAgent" && sel === e.path && onOpen ? onOpen(e.path) : onSel(e.path)))} onPointerDown={press(e.path)}
+            onDoubleClick={kind === "workflowAgent" && onOpen ? (ev) => { ev.stopPropagation(); onOpen(e.path); } : undefined}
             data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
             <title>{`${e.path} — ${meta}`}</title>
             <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
@@ -896,6 +927,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
                 <text x={4} y={ROW - 5} className="meta">▤ {cut(id, 20)} ⊞</text>
               </g>
             ))}
+            {kind === "workflowAgent" && <CallInner n={n} path={e.path} w={b.w} y={HEAD + ROW * (rows + mine.length) + 4} expanded={callExpanded(layout, e.path)} onToggle={onToggleCall} />}
           </g>
         );
       })}
@@ -1062,6 +1094,27 @@ function Pick({ label, test, value, options, disabled, none, onChange }: {
   );
 }
 
+/** The returns of a schema-4 workflow (what a caller routes): the statuses of its End handler. */
+function ReturnsField({ ed, statuses, ro }: { ed: Editor; statuses?: string[]; ro: boolean }) {
+  const cur = Array.isArray(ed.def.returns) ? ed.def.returns : [];
+  const [text, setText] = useState(cur.join(", "));
+  useEffect(() => setText(cur.join(", ")), [cur.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = (rs: string[]) => ed.commit({ ...ed.def, returns: [...new Set(rs.filter(Boolean))] });
+  const derived = statuses ?? [];
+  const same = derived.length === cur.length && derived.every((x, i) => x === cur[i]);
+  return (
+    <fieldset className="wf-fieldset" data-testid="ncv-returns" data-returns={cur.join(",")}>
+      <legend>Returns (the outcomes a caller of this workflow routes)</legend>
+      <span className="ncv-line">
+        <input value={text} disabled={ro} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); set(text.split(",").map((x) => x.trim())); } }}
+          aria-label="Returns, comma separated" spellCheck={false} data-testid="ncv-returns-input" />
+        <button className="btn" disabled={ro || text.split(",").map((x) => x.trim()).filter(Boolean).join(",") === cur.join(",")} onClick={() => set(text.split(",").map((x) => x.trim()))} data-testid="ncv-returns-apply">Apply</button>
+        <button className="btn" disabled={ro || !derived.length || same} onClick={() => set(derived)} data-testid="ncv-returns-derive" title="Use the statuses the End handler declares">Use the End's statuses</button>
+      </span>
+      <span className="small muted">{derived.length ? `The End handler returns ${derived.join(", ")}; the returns must be exactly these.` : "The End handler declares no statuses."}</span>
+    </fieldset>
+  );
+}
 function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: { ed: Editor; reg: NRegistry; path: string; ro: boolean; problems: Problem[]; askDelete: (target: string) => void; onCommitted: (revision: number, text: string) => Promise<void> }) {
   const def = ed.def, n = nodeAt(def, path);
   const [type, setType] = useState("");
@@ -1104,7 +1157,8 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
       {kind === "agent" && (resolved
         ? <button className="btn" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: ed.id, revision: ed.saved!.revision, nodePath: path.split("/"), returnTo: `wf:${ed.id}` }))} data-testid="ncv-open-skill">Open bound Skill</button>
         : <div className="small muted" data-testid="ncv-skill-unresolved">unsaved graph: no resolved binding — save a revision to open the bound Skill</div>)}
-      {(kind === "agent" || kind === "task") && ed.def.schemaVersion === 4 && <ImplementationChoice key={`${ed.stamp}:${path}`} ed={ed} path={path} kind={kind} ro={ro} onCommitted={onCommitted} />}
+      {(kind === "agent" || kind === "task" || kind === "workflowAgent") && ed.def.schemaVersion === 4 && <ImplementationChoice key={`${ed.stamp}:${path}`} ed={ed} path={path} kind={kind} ro={ro} onCommitted={onCommitted} />}
+      {kind === "end" && !loop && ed.def.schemaVersion === 4 && <ReturnsField ed={ed} statuses={h?.statuses} ro={ro} />}
       {kind === "decision" && <Pick label="Comparison (left ? right)" test="ncv-op" value={n.op ?? ""} disabled={ro} none={false} options={Object.entries(OPS).map(([value, label]) => ({ value, label }))} onChange={(v) => change((m) => { m.op = v; })} />}
       {kind === "loop" && <>
         <Pick label="Entry (first body node of each iteration)" test="ncv-loop-entry" value={n.entry ?? ""} disabled={ro} none="— none —" options={nodeOpts(bodyNodes)} onChange={(v) => change((m) => { m.entry = v; })} />
@@ -1613,6 +1667,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const selData = sel?.startsWith("data:") ? sel.slice(5) : null;
   const kinds = def ? [...new Set(entries(def).map((e) => String(e.node.kind)))] : [];
   const runRow = runs.find((r) => r.id === run);
+  const childOpen = !replaying && (view.open ?? []).length > 0;
   return (
     <div className="agentsys-design ncv" onKeyDown={keys} data-testid="ncv" data-readonly={ro ? "true" : "false"}>
       {!ro && (
@@ -1652,8 +1707,8 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
           </span>
           <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
             title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
-          <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
-            title="Move the marked top-level nodes (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
+          <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
+            title="Move the marked nodes of one scope (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
           <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>
           <label className="small ncv-seg">Replay run
             <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
@@ -1683,9 +1738,10 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
           </div>
         )}
         {ed.notice && !replaying && <div className={`small ncv-notice${ed.notice.error ? " error-text" : ""}`} role={ed.notice.error ? "alert" : "status"} data-testid="ncv-notice" data-error={ed.notice.error ? "true" : "false"}>{ed.notice.text}</div>}
-        <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box">
+        {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
+        <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
           {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} readOnly={ro}
-            onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} />
+            onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
           {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}
         </div>
@@ -1711,7 +1767,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
         </div>
       </div>
       <div className="agentsys-inspector" data-testid="wf-inspector">
-        {extracting && !replaying && <ExtractPanel ed={ed} nodes={picked().filter((p) => !p.includes("/"))} ro={ro} onClose={() => setExtracting(false)} onCommitted={onCommitted} />}
+        {extracting && !replaying && <ExtractPanel ed={ed} nodes={picked()} ro={ro} onClose={() => setExtracting(false)} onCommitted={onCommitted} />}
         {impact && pending && (
           <div className="agentsys-form ncv-confirm" role="alertdialog" aria-label={`Delete ${pending.replace(/^data:/, "")}?`} data-testid="ncv-delete-panel" data-target={pending}>
             <h4>Delete {pending.startsWith("data:") ? `the data node ${leaf(pending)}` : `the node ${pending}`}?</h4>
@@ -1745,6 +1801,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
             <Pick label="Entry (the first node of a run)" test="ncv-entry" value={ed.def.entry ?? ""} disabled={ro} none="— none —" options={peersOf(ed.def, "").filter(([, n]) => n.kind !== "end").map(([k, n]) => ({ value: k, label: `${k} (${n.kind})` }))}
               onChange={(v) => ed.commit({ ...ed.def, entry: v })} />
             <div className="small muted">Select a node or a data node to edit its properties; every drag on the canvas has a control here.</div>
+            {ed.def.schemaVersion === 4 && <UseAsAgent ed={ed} onDone={(text) => ed.say({ text })} />}
           </div>
           {overview}
         </>}
@@ -1754,14 +1811,14 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
 }
 
 /** A read-only drawing of a definition (an opened child workflow): no palette, no wiring, no editing. */
-export function GraphPreview({ def, reg, layout, sel, onSel }: { def: WDef; reg: NRegistry; layout: NLayout | null; sel: string | null; onSel: (k: string | null) => void }) {
+export function GraphPreview({ def, reg, layout, sel, onSel, onOpen }: { def: WDef; reg: NRegistry; layout: NLayout | null; sel: string | null; onSel: (k: string | null) => void; onOpen?: (path: string) => void }) {
   const calls = useCallInterfaces(def);
   const l = useMemo(() => layout ?? {}, [layout]), mode = modeOf(l);
   const geo = useMemo(() => geometry(def, reg, l, mode), [def, reg, l, mode, calls]);
   const none = () => undefined;
   return (
     <div className="agentsys-graph-box ncv-box" data-testid="cmp-graph" data-readonly="true">
-      <Sheet def={def} reg={reg} layout={l} geo={geo} mode={mode} zoom={0.85} sel={sel} marks={[]} problems={[]} overlay={null} readOnly onSel={onSel} onMove={none} onWire={none} onExpand={none} onMark={none} />
+      <Sheet def={def} reg={reg} layout={l} geo={geo} mode={mode} zoom={0.85} sel={sel} marks={[]} problems={[]} overlay={null} readOnly onSel={onSel} onMove={none} onWire={none} onExpand={none} onMark={none} onOpen={onOpen} />
     </div>
   );
 }

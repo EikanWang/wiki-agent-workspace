@@ -10,8 +10,14 @@
 .cmp-switch label, .cmp-repair label { display: flex; flex-direction: column; gap: 2px; }
 .cmp-repair { border-top: 1px dashed var(--border); margin-top: 6px; padding-top: 6px; display: flex; flex-direction: column; gap: 6px; }
 .cmp-contract th { white-space: nowrap; }
-.cmp-child { gap: 8px; }
+.cmp-child { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--primary); border-radius: 8px; }
+.cmp-child-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .cmp-child .ncv-box { max-height: 56vh; min-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.cmp-child-actions { display: flex; flex-direction: column; gap: 4px; }
+.cmp-callers { margin: 2px 0; padding-left: 16px; }
+.cmp-inv-details { margin-top: 6px; font-size: 12px; }
+.cmp-inv-steps { margin: 0; padding-left: 18px; max-height: 180px; overflow: auto; }
+.cmp-inv-canvas .ncv-box { max-height: 40vh; min-height: 160px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .cmp-crumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px; font-weight: 400; font-size: 13px; }
 .cmp-child-node, .cmp-child-calls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .cmp-extract input { width: 100%; }

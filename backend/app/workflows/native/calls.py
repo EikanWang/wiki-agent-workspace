@@ -37,6 +37,7 @@ from .types import check
 
 NAMESPACE = uuid.UUID("5d1f1d9e-3c55-4f0e-9a43-7f0c2b9a6e41")
 BUDGET_CODE = "root_budget_exhausted"
+DENIED = "access_denied"  # the principal that started the run may not (or no longer) call a child
 TERMINAL = ("completed", "partial", "blocked", "failed")
 
 
@@ -95,6 +96,9 @@ def launch(a: Any) -> None:
     pinned = (run.resolved.get("_definitions") or {}).get(ident)
     if not isinstance(pinned, dict):
         raise rt._Halt("unknown_workflow", f"{here}: {ident} is not among the definitions this run pinned", path=here)
+    who = run.resolved.get("_principal")
+    if not _may(engine, who, ref["id"]):  # each hop: the current host policy, for the principal that started the run
+        raise rt._Halt(DENIED, f"{here}: the principal {who or 'author'} may not call this child workflow", path=here)
     child = pinned["definition"]
     if rt.sha(child) != pinned.get("sha256"):
         raise rt._Halt("definition_changed", f"{here}: the pinned bytes of {ident} do not match their digest", path=here)
@@ -123,6 +127,8 @@ def launch(a: Any) -> None:
     defs = run.resolved.get("_definitions") or {}
     resolved = rt.resolve_pins(engine, child, definitions=defs)
     resolved["_policy"] = dict(policy)
+    if who:
+        resolved["_principal"] = who
     root = run.root or run.id
     resolved["_call"] = {"parent": run.id, "root": root, "operation": a.op_id, "path": here, "depth": run.depth + 1,
                          "workflow": dict(ref), "sha256": pinned["sha256"]}
@@ -260,7 +266,9 @@ async def deliver(engine: Any, child_id_: str, notify: bool = False) -> bool:
             return False
         node, arm = site
         try:
-            if child.status in ("failed", "blocked"):
+            if not _may(engine, parent.resolved.get("_principal"), str(child.definition.get("id"))):
+                _deny(engine, dataclasses.replace(parent, node=node), child, parent.resolved.get("_principal"))
+            elif child.status in ("failed", "blocked"):
                 _propagate(engine, dataclasses.replace(parent, node=node), child)
             else:
                 _consume(engine, dataclasses.replace(parent, node=node), child, arm, parent)
@@ -286,6 +294,21 @@ class _Child:
 def _next_seq(engine: Any, run_id: str) -> int:
     with engine.db.read() as s:
         return (s.scalar(select(func.max(WfTransition.seq)).where(WfTransition.run_id == run_id)) or 0) + 1
+
+
+def _may(engine: Any, who: str | None, wf_id: str) -> bool:
+    may = getattr(engine, "may_call", None)
+    return may is None or bool(may(who, wf_id))
+
+
+def _deny(engine: Any, view: Any, child: _Child, who: str | None) -> None:
+    """The principal may no longer call the child: its result is consumed unused and the caller fails."""
+    seq = _next_seq(engine, view.id)
+    engine._terminal(view, "failed", DENIED, f"{child.call_path}: the principal {who or 'author'} may no longer call "
+                                             f"this child workflow: its result is not used", child.call_key,
+                     extra={"path": child.call_path, "code": DENIED},
+                     rows=[WfReturn(child_run_id=child.id, parent_run_id=view.id, op_id=child.call_key, status=child.status,
+                                    parent_seq=seq, duplicates=0, consumed_at=utcnow())])
 
 
 def _propagate(engine: Any, view: Any, child: _Child) -> None:
@@ -339,7 +362,9 @@ def _consume(engine: Any, view: Any, child: _Child, arm: str | None, parent: Any
     if arm is not None and fk is not None:
         fk["parked"].pop(arm, None)
         dest = route.get("node")
-        if parent.status == "running":  # another arm holds the cursor: this arm continues when it is picked
+        if parent.status == "running" or fk["current"] is not None:
+            # another arm holds the cursor (running, or waiting at its own Wait or call): this arm continues when it is
+            # picked; the cursor and that arm's position are left alone
             if dest == fk["join"]:
                 fk["done"].append(arm)
             else:
@@ -378,7 +403,13 @@ def fence(engine: Any, run_id: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------- inspection
-STEP_KINDS = ("enter", "repeat", "node", "call", "return", "wait", "resume", "timeout", "exit", "end", "duplicate",
+def _call_iteration(key: str | None) -> int | None:
+    """The caller's Loop iteration in a call key (`run:loop:iteration:node`; `-` outside a Loop)."""
+    parts = (key or "").split(":")
+    return int(parts[-2]) if len(parts) >= 4 and parts[-2].isdigit() else None
+
+
+STEP_KINDS = ("retry", "enter", "repeat", "node", "call", "return", "wait", "resume", "timeout", "exit", "end", "duplicate",
               "fail", "block")
 
 
@@ -405,6 +436,16 @@ def tree(engine: Any, root_id: str, visible: Any = None) -> dict[str, Any]:
         for t in s.scalars(select(WfTransition).where(WfTransition.run_id.in_(ids)).order_by(WfTransition.seq)):
             steps.setdefault(t.run_id, []).append(t)
         used = s.scalar(select(func.count()).select_from(WfCharge).where(WfCharge.root_id == root_id)) or 0
+        bound: dict[str, list[dict[str, Any]]] = {}  # a child's run inputs / a caller's mapped outputs, by version
+        returned: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for v in s.scalars(select(WfData).where(WfData.run_id.in_(ids), WfData.source.in_(("input", "call")))
+                           .order_by(WfData.seq)):
+            ver = {"data": v.data_id, "port": v.port, "version": v.id, "seq": v.seq, "type": v.type_name,
+                   "sha256": v.sha256}
+            if v.source == "input":
+                bound.setdefault(v.run_id, []).append(ver)
+            elif v.op_id:
+                returned.setdefault((v.run_id, v.op_id), []).append(ver)
     nodes: dict[str, dict[str, Any]] = {}
     hidden: set[str] = set()
     for r in rows:
@@ -419,7 +460,11 @@ def tree(engine: Any, root_id: str, visible: Any = None) -> dict[str, Any]:
         nodes[r.id] = {
             "run": r.id, "workflow": {"id": r.wf_id, "revision": r.revision}, "status": r.status,
             "exitReason": r.exit_reason, "depth": r.depth or 1, "path": r.call_path, "operation": r.call_key,
-            "parent": r.parent_id, "iteration": r.iteration,
+            "parent": r.parent_id, "iteration": r.iteration, "parentIteration": _call_iteration(r.call_key),
+            "activeNode": r.node if r.status in ("running", "waiting") else None,
+            "inputs": bound.get(r.id, []) if r.parent_id else [],
+            "returned": returned.get((r.parent_id, r.call_key), []) if r.parent_id and r.call_key else [],
+            "retries": sum(1 for t in steps.get(r.id, []) if t.kind == "retry"),
             "return": ({"status": ret.status, "parentSeq": ret.parent_seq, "duplicates": ret.duplicates} if ret else None),
             "steps": [{"seq": t.seq, "kind": t.kind, "loop": t.loop_node, "iteration": t.iteration, "node": t.node,
                        "path": _step_path(r.wf_id, r.call_path, t.loop_node, t.iteration, t.node), "outcome": t.outcome,

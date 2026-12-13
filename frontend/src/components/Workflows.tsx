@@ -350,6 +350,14 @@ export function WorkflowsList({ active, onOpen, version }: { active: string | nu
     }
   }, []);
   useEffect(() => { void load(); }, [load, version]);
+  // a workflow opened from another view (Composition: a fork, the child of a call, the caller an Agent is used in)
+  const opener = useRef(onOpen);
+  opener.current = onOpen;
+  useEffect(() => {
+    const on = (e: Event) => { const id = (e as CustomEvent<{ id: string }>).detail?.id; if (id) void load().then(() => opener.current(id)); };
+    window.addEventListener("waw:open-workflow", on);
+    return () => window.removeEventListener("waw:open-workflow", on);
+  }, [load]);
   // a native release (its registry says so) makes schema 3 / 4 graphs; any other one schema 2
   const release = form?.release;
   useEffect(() => {
