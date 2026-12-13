@@ -25,6 +25,7 @@ from ..deps import AppContext
 from ..errors import ApiError
 from ..models import WfRun
 from ..skill_packages import ENTRY, HOST_ID, PackageProblem, build_tree, file_view, tree_view
+from .native import nesting
 from .native import packages as npk
 from .native.grammar import all_data, all_nodes
 
@@ -88,11 +89,22 @@ def resolve_binding(ctx: AppContext, host: str | None, workflow: str | None, rev
 
     if host != HOST_ID:
         raise PackageProblem("unknown_host", f"no workflow host {host!r} (this app is the host {HOST_ID!r})", 404)
+    from . import library
+
     d, pins = _definition(ctx, workflow or "", revision, run)
-    n = _node(d, node_path)
-    where = f"{d.get('id')} revision {d.get('revision')}, node {'/'.join(node_path)}"
+    try:  # a path through workflow Agent nodes names a node of the pinned child revision
+        d, local, pins, ancestry = nesting.descend(engine(ctx), d, node_path, pins, run=run,
+                                                   visible=lambda w: library.visible(ctx, w, None))
+    except nesting.NestingProblem as exc:
+        raise PackageProblem(exc.code, exc.message, exc.status, **exc.details) from None
+    n = _node(d, local)
+    where = f"{d.get('id')} revision {d.get('revision')}, node {'/'.join(local)}"
     if n is None:
         raise PackageProblem("no_binding", f"{where}: no such node", 404)
+    if n.get("kind") == "workflowAgent":
+        raise PackageProblem("not_agent", f"{where} calls the workflow {n['workflow']['id']} revision "
+                                          f"{n['workflow']['revision']}: open that workflow; its own Agent leaves bind "
+                                          f"their Skills", 400, kind="workflowAgent", workflow=dict(n["workflow"]))
     if n.get("kind") != "agent":
         raise PackageProblem("not_agent", f"{where} is a {n.get('kind')} node: only an Agent node binds a Skill", 400,
                              kind=n.get("kind"))
@@ -100,6 +112,7 @@ def resolve_binding(ctx: AppContext, host: str | None, workflow: str | None, rev
     binding: dict[str, Any] = {
         "schemaVersion": BINDING_SCHEMA, "host": HOST_ID, "workflow": d["id"], "revision": d["revision"], "run": run,
         "nodePath": list(node_path), "graphSchema": d.get("schemaVersion"), "registry": d.get("registry"),
+        "ancestry": ancestry, "path": nesting.lexical(ancestry, d, local),
         "registryDigest": None, "handler": n.get("handler"), "role": n.get("role"), "skillRef": n.get("skill"),
         "digest": None, "outcomes": [], "next": {oc: _target(r) for oc, r in (n.get("next") or {}).items()},
         "contract": {"inputs": {}, "outputs": {}}, "sourceAccess": "unavailable"}

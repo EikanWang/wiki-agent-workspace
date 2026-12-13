@@ -264,8 +264,10 @@ def test_grammar_diagnostics_name_the_offending_path():
     # a control node has its own closed shape (a Decision has no handler and needs an operator)
     got = edit(lambda d: d["nodes"]["project"].update(kind="decision"))
     assert ("nodes.project.handler", "unknown_field") in got and ("nodes.project.op", "missing_field") in got
-    # composition is recognised and refused at its path; schema 3 is one top-level Loop followed by End
-    assert ("nodes.project.kind", "unsupported_capability") in edit(lambda d: d["nodes"]["project"].update(kind="workflowAgent"))
+    # a call has its own closed shape (no handler; it names the child revision); schema 3 is one top-level Loop
+    # followed by End
+    got = edit(lambda d: d["nodes"]["project"].update(kind="workflowAgent"))
+    assert ("nodes.project.handler", "unknown_field") in got and ("nodes.project.workflow", "missing_field") in got
     assert ("nodes", "unsupported_nesting") in edit(lambda d: (d.update(schemaVersion=3), d.pop("returns")))
 
 
@@ -343,10 +345,11 @@ def test_dat08_restricted_fields_cannot_be_selected():
     cfg = dict(reg.handlers["profile.project"].config, include=["latencyUs", "counters", "trace"])
     view, diags = profile.project(reg, p, cfg)
     assert view is None and diags[0]["code"] == "not_projectable" and diags[0]["path"] == "trace"
-    # a child return: workflowAgent is not available in this build; such a graph is refused at its path
+    # a child return: a call must name an exact child revision (the restricted child return itself is refused at its
+    # consumer: test_workflows_composition.py, DAT-08)
     d = profile.definition_for(revision="A")
     d["nodes"]["child"] = {"kind": "workflowAgent", "workflow": "x", "in": {"profile": "source"}, "out": {}, "next": {}}
-    assert ("nodes.child.kind", "unsupported_capability") in [(e["path"], e.get("code")) for e in validate(d, regs).errors]
+    assert ("nodes.child.workflow", "bad_reference") in [(e["path"], e.get("code")) for e in validate(d, regs).errors]
     assert grammar.is_native(d)
 
 

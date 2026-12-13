@@ -711,6 +711,37 @@ class WfRun(Base):
     # engine-owned records outside the editable state: wait deadlines, slot reservations, promotions
     ledger_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     seal_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # the sealed output of the exiting transition
+    # composition (schema 4): a child invocation is a run of its own, keyed by the caller's logical operation
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    root_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    call_key: Mapped[str | None] = mapped_column(String(80), nullable=True, unique=True)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    call_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class WfReturn(Base):
+    """The once-only consumption of a child invocation's sealed result by its caller (duplicates are counted)."""
+
+    __tablename__ = "wf_returns"
+    child_run_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    parent_run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    op_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    parent_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    duplicates: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    consumed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WfCharge(Base):
+    """One executable node activation charged against its root invocation's work budget (once per operation, however
+    often it is retried)."""
+
+    __tablename__ = "wf_charges"
+    op_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    root_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("wf_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    node: Mapped[str] = mapped_column(String(64), nullable=False)
+    charged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class WfTransition(Base):

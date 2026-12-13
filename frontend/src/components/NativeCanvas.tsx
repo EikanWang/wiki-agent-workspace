@@ -9,6 +9,7 @@ import type React from "react";
 import { ApiError, del, get, post, put } from "../api";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
+import { CallInspector, callLabel, callPorts, ExtractPanel, ImplementationChoice, useCallInterfaces } from "./Composition";
 import type { DataRec, Fixture, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
 import "./NativeCanvas.css";
 
@@ -29,7 +30,7 @@ const BUDGET = "budget_exhausted", REASON = "reason";
 const ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const CONTROL: Record<string, string> = { decision: "Decision", branch: "Branch", merge: "Merge", fork: "Fork", join: "Join", loop: "Loop", end: "End" };
 const OPS: Record<string, string> = { eq: "= equals", ne: "≠ differs", lt: "< less than", lte: "≤ at most", gt: "> greater than", gte: "≥ at least" };
-const ICON: Record<string, string> = { agent: "◉", task: "⚙", end: "■", loop: "⟲", decision: "◇", branch: "⑂", merge: "⑃", fork: "⫚", join: "⫙", wait: "⏸" };
+const ICON: Record<string, string> = { agent: "◉", task: "⚙", end: "■", loop: "⟲", decision: "◇", branch: "⑂", merge: "⑃", fork: "⫚", join: "⫙", wait: "⏸", workflowAgent: "⧉" };
 const clone = <V,>(v: V): V => (v === undefined ? v : JSON.parse(JSON.stringify(v)) as V);
 const has = (o: object | null | undefined, k: string) => !!o && Object.prototype.hasOwnProperty.call(o, k);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -106,6 +107,8 @@ function portsOf(n: NNode, reg: NRegistry): Ports {
     case "fork": return { ins: [], outs: [{ name: "openedArms", type: "ArmList", required: true }], outcomes: (n.arms ?? []).map((a) => `arm:${a.id}`) };
     case "join": return { ins: more([], n.in), outs: [{ name: "completedArms", type: "ArmList", required: true }], outcomes: ["done"] };
     case "loop": return { ins: Object.keys(n.slots ?? {}).map((s) => ({ name: `slots.${s}`, required: true })), outs: more([], n.out), outcomes: reasonsOf(n) };
+    // a call's ports are its pinned child's interface (once it was read): run inputs, End outputs and returns
+    case "workflowAgent": { const c = callPorts(n); return { ins: more(c?.ins ?? [], n.in), outs: more(c?.outs ?? [], n.out), outcomes: [...new Set([...(c?.outcomes ?? []), ...next])] }; }
     default: return {
       ins: more((h?.inputs ?? []).map((p) => ({ name: p.name, type: p.type, required: p.required !== false })), n.in),
       outs: more((h?.outputs ?? []).map((p) => ({ name: p.name, type: p.type, required: p.required !== false })), n.out),
@@ -863,7 +866,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
       </defs>
       {ents.map((e) => {
         const n = e.node, b = op[e.path], kind = String(n.kind ?? "?"), p = ports[e.path], loop = kind === "loop";
-        const meta = [kind, n.handler, n.role, loop ? `at most ${n.maxIterations ?? "?"} iterations` : "", n.op ? OPS[n.op] ?? n.op : "", e.loop ? `in ${e.loop}` : ""].filter(Boolean).join(" · ");
+        const meta = [kind === "workflowAgent" ? callLabel(n) : kind, n.handler, n.role, loop ? `at most ${n.maxIterations ?? "?"} iterations` : "", n.op ? OPS[n.op] ?? n.op : "", e.loop ? `in ${e.loop}` : ""].filter(Boolean).join(" · ");
         const bad = badNode(e.path), st = overlay?.nodes[e.path], mine = [...folded.entries()].filter(([, r]) => r.node === e.path);
         const rows = Math.max(p.ins.length, p.outs.length + p.outcomes.length, 1), lw = loop ? PADL - 12 : NW / 2 - 12, rw = loop ? PADR - 12 : NW / 2 - 12;
         return (
@@ -874,7 +877,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
             <title>{`${e.path} — ${meta}`}</title>
             <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
             <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, loop ? 40 : 18)}</text>
-            <text x={10} y={31} className="meta">{cut(meta, loop ? 70 : 30)}</text>
+            <text x={10} y={31} className="meta" data-testid="ncv-node-meta">{kind === "workflowAgent" ? cut(callLabel(n), 34) : cut(meta, loop ? 70 : 30)}</text>
             {bad > 0 && <text x={b.w - 8} y={17} textAnchor="end" className="ncv-warn" data-testid="ncv-node-bad">⚠ {bad}</text>}
             {marks.includes(e.path) && <text x={b.w - (bad ? 34 : 8)} y={17} textAnchor="end" className="meta">☑ marked</text>}
             {st && <text x={b.w - 8} y={31} textAnchor="end" className={`meta ncv-state s-${st.state}`} data-testid="ncv-node-state">{STATE[st.state] ?? st.state}{st.outcome ? ` → ${st.outcome}` : ""}</text>}
@@ -1059,7 +1062,7 @@ function Pick({ label, test, value, options, disabled, none, onChange }: {
   );
 }
 
-function NodeInspector({ ed, reg, path, ro, problems, askDelete }: { ed: Editor; reg: NRegistry; path: string; ro: boolean; problems: Problem[]; askDelete: (target: string) => void }) {
+function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: { ed: Editor; reg: NRegistry; path: string; ro: boolean; problems: Problem[]; askDelete: (target: string) => void; onCommitted: (revision: number, text: string) => Promise<void> }) {
   const def = ed.def, n = nodeAt(def, path);
   const [type, setType] = useState("");
   if (!n) return null;
@@ -1089,17 +1092,19 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete }: { ed: Editor;
   const resolved = !!ed.saved && !ed.edited && !!nodeAt(ed.saved, path);
   return (
     <div className="agentsys-form ncv-inspector" data-testid="ncv-node-inspector" data-node={path} data-kind={kind}>
-      <h4>{ICON[kind] ?? "◻"} {path} <span className="muted small">{CONTROL[kind] ?? kind}{n.handler ? ` · ${n.handler}` : ""}</span></h4>
+      <h4>{ICON[kind] ?? "◻"} {path} <span className="muted small">{kind === "workflowAgent" ? callLabel(n) : CONTROL[kind] ?? kind}{n.handler ? ` · ${n.handler}` : ""}</span></h4>
       {where.filter((q) => !q.w.port).map((q, i) => <div key={i} className="error-text small" role="alert" data-testid="ncv-node-problem">⚠ {q.x.message}{q.x.repair ? ` — ${q.x.repair}` : ""}</div>)}
       <NameField value={id} label="Node id (label)" test="ncv-name" disabled={ro} hint="Renaming is an executable change: the id is renamed in the entry, every route, feedback mapping and paired node, and saved as a new revision."
         onRename={(to) => { const r = renameNode(def, ed.layout, path, to); if (ed.run(r) && "path" in r) ed.select(r.path); }} />
-      {h ? <div className="small">{h.title} <span className="muted">({h.kind} handler of {reg.release}{h.doc ? `: ${h.doc}` : ""})</span></div>
+      {kind === "workflowAgent" ? <CallInspector ed={ed} path={path} ro={ro} onCommitted={onCommitted} />
+        : h ? <div className="small">{h.title} <span className="muted">({h.kind} handler of {reg.release}{h.doc ? `: ${h.doc}` : ""})</span></div>
         : n.handler ? <div className="small error-text">The release {reg.release} registers no handler <code>{n.handler}</code>.</div>
           : <div className="small muted">Control node: no handler, role or Skill — the host runs this {CONTROL[kind] ?? kind} itself.</div>}
       {kind === "agent" && <div className="small">role <code>{n.role ?? "—"}</code> · Skill <code>{n.skill ?? "—"}</code></div>}
       {kind === "agent" && (resolved
         ? <button className="btn" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: ed.id, revision: ed.saved!.revision, nodePath: path.split("/"), returnTo: `wf:${ed.id}` }))} data-testid="ncv-open-skill">Open bound Skill</button>
         : <div className="small muted" data-testid="ncv-skill-unresolved">unsaved graph: no resolved binding — save a revision to open the bound Skill</div>)}
+      {(kind === "agent" || kind === "task") && ed.def.schemaVersion === 4 && <ImplementationChoice key={`${ed.stamp}:${path}`} ed={ed} path={path} kind={kind} ro={ro} onCommitted={onCommitted} />}
       {kind === "decision" && <Pick label="Comparison (left ? right)" test="ncv-op" value={n.op ?? ""} disabled={ro} none={false} options={Object.entries(OPS).map(([value, label]) => ({ value, label }))} onChange={(v) => change((m) => { m.op = v; })} />}
       {kind === "loop" && <>
         <Pick label="Entry (first body node of each iteration)" test="ncv-loop-entry" value={n.entry ?? ""} disabled={ro} none="— none —" options={nodeOpts(bodyNodes)} onChange={(v) => change((m) => { m.entry = v; })} />
@@ -1487,6 +1492,8 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const [seek, setSeek] = useState<{ x: number; y: number; n: number } | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
   const [loopPick, setLoopPick] = useState<string | null>(null);
+  const [extracting, setExtracting] = useState(false);
+  useEffect(() => { setExtracting(false); }, [ed.id]);
   const rp = useReplay(replayOn ? run : null, iter, viewer, loopPick);
   useEffect(() => { setIter(null); setLoopPick(null); }, [run]);
   const replaying = replayOn && !!run;
@@ -1494,7 +1501,8 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const overlay = replaying && rp?.def ? rp.replay : null;
   const ro = !!ed.readOnly || replaying;
   const layout = ed.layout, view = layout.view ?? {}, mode = modeOf(layout), zoom = clamp(typeof view.zoom === "number" ? view.zoom : 1);
-  const geo = useMemo(() => (def ? geometry(def, reg, layout, mode, !!overlay) : null), [def, reg, layout, mode, !!overlay]);
+  const calls = useCallInterfaces(def);
+  const geo = useMemo(() => (def ? geometry(def, reg, layout, mode, !!overlay) : null), [def, reg, layout, mode, !!overlay, calls]);
   const problems = replaying ? [] : ed.diag.errors;
   const exec = execOf(ed);
 
@@ -1588,8 +1596,9 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
     } else ed.say({ text: `Refused: a route stays inside its scope — ${from.node} cannot route to ${to.node}${loop ? "; leave the Loop through an exit (drop on its boundary)" : ""}.`, error: true });
   };
   const impact = pending && !replaying ? impactOf(ed.def, pending) : null;
+  const picked = () => [...new Set([...ed.marks, ...(sel && !sel.startsWith("data:") && !ed.marks.length ? [sel] : [])])];
   const doGroup = () => {
-    const paths = [...new Set([...ed.marks, ...(sel && !sel.startsWith("data:") && !ed.marks.length ? [sel] : [])])];
+    const paths = picked();
     const r = group(ed.def, layout, reg, entries(ed.def).map((e) => e.path).filter((p) => paths.includes(p)));
     if (ed.run(r)) for (const p of ed.marks) ed.mark(p);
   };
@@ -1643,6 +1652,8 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
           </span>
           <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
             title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
+          <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
+            title="Move the marked top-level nodes (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
           <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>
           <label className="small ncv-seg">Replay run
             <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
@@ -1700,6 +1711,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
         </div>
       </div>
       <div className="agentsys-inspector" data-testid="wf-inspector">
+        {extracting && !replaying && <ExtractPanel ed={ed} nodes={picked().filter((p) => !p.includes("/"))} ro={ro} onClose={() => setExtracting(false)} onCommitted={onCommitted} />}
         {impact && pending && (
           <div className="agentsys-form ncv-confirm" role="alertdialog" aria-label={`Delete ${pending.replace(/^data:/, "")}?`} data-testid="ncv-delete-panel" data-target={pending}>
             <h4>Delete {pending.startsWith("data:") ? `the data node ${leaf(pending)}` : `the node ${pending}`}?</h4>
@@ -1725,7 +1737,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
           <DataProps key={`props:${selData}`} ed={ed} reg={reg} dkey={selData} ro={ro} fixtures={fixtures} askDelete={setPending} onCommitted={onCommitted} />
           {dataEditor(selData) ?? <div className="small muted" data-testid="ncv-no-data-editor">Values, mapping and history open once this data node is part of a saved revision.</div>}
         </> : sel ? <>
-          <NodeInspector key={`props:${sel}`} ed={ed} reg={reg} path={sel} ro={ro} problems={problems} askDelete={setPending} />
+          <NodeInspector key={`props:${sel}`} ed={ed} reg={reg} path={sel} ro={ro} problems={problems} askDelete={setPending} onCommitted={onCommitted} />
           {opDetails(sel)}
         </> : <>
           <div className="agentsys-form ncv-inspector" data-testid="ncv-graph-inspector">
@@ -1737,6 +1749,19 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
           {overview}
         </>}
       </div>
+    </div>
+  );
+}
+
+/** A read-only drawing of a definition (an opened child workflow): no palette, no wiring, no editing. */
+export function GraphPreview({ def, reg, layout, sel, onSel }: { def: WDef; reg: NRegistry; layout: NLayout | null; sel: string | null; onSel: (k: string | null) => void }) {
+  const calls = useCallInterfaces(def);
+  const l = useMemo(() => layout ?? {}, [layout]), mode = modeOf(l);
+  const geo = useMemo(() => geometry(def, reg, l, mode), [def, reg, l, mode, calls]);
+  const none = () => undefined;
+  return (
+    <div className="agentsys-graph-box ncv-box" data-testid="cmp-graph" data-readonly="true">
+      <Sheet def={def} reg={reg} layout={l} geo={geo} mode={mode} zoom={0.85} sel={sel} marks={[]} problems={[]} overlay={null} readOnly onSel={onSel} onMove={none} onWire={none} onExpand={none} onMark={none} />
     </div>
   );
 }

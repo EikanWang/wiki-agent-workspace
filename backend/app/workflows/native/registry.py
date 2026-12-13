@@ -116,7 +116,7 @@ class NativeResult:
 @dataclass
 class NativeHandler:
     name: str
-    kind: str  # task | agent | end
+    kind: str  # task | agent | end | wait
     title: str
     doc: str
     inputs: dict[str, Port]
@@ -130,6 +130,9 @@ class NativeHandler:
     trusted: bool = False  # may read restricted fields of its inputs (a registered projection task)
     check: Callable | None = None  # agent: (ctx, values, reply data) -> list of problems
     preview: Callable | None = None  # projection tasks: (registry, value, config) -> (projected, diagnostics)
+    # wait: (ctx, values, event payload) -> NativeResult, or None when the adapter does not confirm the event; its
+    # config names the event, correlateBy {payload field: input port} and timeoutSeconds (outcome `timeout`)
+    resolve: Callable | None = None
 
 
 class NativeRegistry:
@@ -164,6 +167,9 @@ class NativeRegistry:
             h.identity = h.role.id
         elif h.kind == "end":
             assert h.statuses, h.name
+        elif h.kind == "wait":
+            assert h.resolve is not None and h.config.get("event") in self.events and h.outcomes.get("timeout") == (), h.name
+            assert set(h.config.get("correlateBy") or {}).issubset(self.events[h.config["event"]].correlation), h.name
         if not h.identity:
             h.identity = f"runtime:{h.name}"
         self.handlers[h.name] = h

@@ -86,6 +86,12 @@ class NativeContext:
     def now(self) -> float:
         return self.adapters.clock.now().timestamp()
 
+    async def effect(self, key: str, create: Any, find: Any = None, *, effect: str = "") -> dict[str, Any]:
+        """One external effect under its durable intent key (`<operation>#<key>`; the operation id carries the whole
+        invocation ancestry): the identity recorded for the key, else what `find()` reconciles for an intent an earlier
+        attempt left, else `create()`. An intent that cannot be settled stops the run `blocked / effect_unknown`."""
+        return await self.engine._effect(self, key, create, find, effect or key)
+
 
 # --------------------------------------------------------------------------- pins
 def projection_for(reg: NativeRegistry, d: dict[str, Any], consumer: str) -> tuple[str, NativeHandler] | None:
@@ -120,14 +126,39 @@ def bindings(reg: NativeRegistry, d: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def resolve_pins(engine: Any, d: dict[str, Any]) -> dict[str, Any]:
+def pin_definitions(resolver: Any, d: dict[str, Any], out: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Every definition `d` reaches through its calls (`id@revision` → its SHA-256 and its exact content)."""
+    out = {} if out is None else out
+    for _, n, _ in walk(d):
+        ref = n.get("workflow") if n.get("kind") == "workflowAgent" else None
+        if not isinstance(ref, dict):
+            continue
+        ident = f"{ref['id']}@{ref['revision']}"
+        if ident in out:
+            continue
+        child = resolver(ref["id"], ref["revision"]) if resolver is not None else None
+        if isinstance(child, dict):
+            out[ident] = {"sha256": sha(child), "definition": child}
+            pin_definitions(resolver, child, out)
+    return out
+
+
+def resolve_pins(engine: Any, d: dict[str, Any], definitions: dict[str, Any] | None = None) -> dict[str, Any]:
     """What a native run pins, each identity separately: product release, graph schema, workflow revision, registry
     release and digest, every node's handler (and an Agent's role, Skill, package identity and model) and the
-    consumer bindings with their projections. Control nodes pin the scheduler's own implementation."""
+    consumer bindings with their projections. Control nodes pin the scheduler's own implementation; a call pins the
+    exact child revision and its digest. A root pins every definition its calls reach (`_definitions`), which its
+    child invocations inherit: a restart, a replay and every descendant resolve the same bytes."""
     reg: NativeRegistry = engine.reg(d)
     nodes: dict[str, Any] = {}
     packages: dict[str, Any] = {}
+    defs = definitions if definitions is not None else pin_definitions(getattr(engine, "resolver", None), d)
     for path, n, _ in walk(d):
+        if n.get("kind") == "workflowAgent":
+            ident = f"{n['workflow']['id']}@{n['workflow']['revision']}"
+            nodes[path] = {"kind": "workflowAgent", "identity": f"workflow:{ident}", "workflow": dict(n["workflow"]),
+                           "sha256": (defs.get(ident) or {}).get("sha256")}
+            continue
         if "handler" not in n:
             nodes[path] = {"kind": n["kind"], "identity": f"scheduler:{n['kind']}"}
             continue
@@ -146,7 +177,8 @@ def resolve_pins(engine: Any, d: dict[str, Any]) -> dict[str, Any]:
                           "revision": d["revision"], "registry": reg.release},
             "_release": {"release": reg.release, "digest": reg.digest},
             "_nodes": nodes, "_packages": packages, "_bindings": bindings(reg, d), "_policy": dict(engine.policy),
-            "_principals": {k: list(v) for k, v in reg.principals.items()}}
+            "_principals": {k: list(v) for k, v in reg.principals.items()},
+            **({"_definitions": defs} if defs else {})}
 
 
 # --------------------------------------------------------------------------- artifact references
@@ -277,7 +309,7 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
                     state_json=_dumps({"data": state, "origin": derived}),
                     world_json=_dumps(world.to_json()) if world is not None and hasattr(world, "to_json") else None,
                     status="running", node=d["entry"], iteration=0, attempt=1, version=0, autopilot=autopilot,
-                    release=reg.release, ledger_json="{}"))
+                    release=reg.release, ledger_json="{}", root_id=rid, depth=1))
         s.flush()
         for r in rows:
             s.add(r)
@@ -376,19 +408,22 @@ class _Activation:
         self.state.pop("fork", None)
         self.iteration = iteration
 
-    def commit(self, values: dict[str, Any], transitions: list[dict[str, Any]], op: tuple[str, str, Any] | None = None) -> None:
+    def commit(self, values: dict[str, Any], transitions: list[dict[str, Any]], op: tuple[str, str, Any] | None = None,
+               **extra: Any) -> None:
         for t in transitions:
             for k in ("route_json", "decision_json"):
                 if k in t and not isinstance(t[k], str):
                     t[k] = _dumps(t[k])
         self.engine._commit(self.run, values=dict(values, state_json=_dumps(self.state)), transitions=transitions, op=op,
-                            rows=self.rows)
+                            rows=self.rows, **extra)
 
     def advance(self, outcome: str, route: dict[str, str], decision: dict[str, Any], note: str | None = None,
-                handler: str | None = None, attempt: int = 1, op: tuple[str, str, Any] | None = None) -> None:
-        """Commit this node's outputs together with its route: the next node, the next iteration, or the Loop's exit."""
+                handler: str | None = None, attempt: int = 1, op: tuple[str, str, Any] | None = None,
+                kind: str = "node", **extra: Any) -> None:
+        """Commit this node's outputs together with its route: the next node, the next iteration, or the Loop's exit
+        (`extra`: what commits with them, e.g. the resolved wait)."""
         run, loop, lid = self.run, self.loop, self.lid
-        first = dict(kind="node", loop_node=lid, iteration=run.iteration, node=run.node, handler=handler, attempt=attempt,
+        first = dict(kind=kind, loop_node=lid, iteration=run.iteration, node=run.node, handler=handler, attempt=attempt,
                      op_id=self.op_id, outcome=outcome, route_json=route, note=note, decision_json=decision)
         values: dict[str, Any] = dict(attempt=1, status="running")
         (k, v), = route.items()
@@ -396,7 +431,10 @@ class _Activation:
             values["node"], arm = self._arrive(v)
             if arm:
                 decision["arm"] = arm
-            self.commit(values, [first], op)
+            fk = self.state.get("fork")
+            if fk and values["node"] == fk["join"] and fk.get("parked"):
+                values["status"] = "waiting"  # every other arm waits for a child invocation
+            self.commit(values, [first], op, **extra)
             return
         assert loop is not None and lid is not None
         limit = loop["maxIterations"]
@@ -411,7 +449,7 @@ class _Activation:
             values |= dict(node=v, iteration=nxt)
             self.commit(values, [first, dict(kind="repeat", loop_node=lid, iteration=nxt, node=v, op_id=self.op_id,
                                              note=f"iteration {nxt} of at most {limit}", route_json={"node": v},
-                                             decision_json={"iteration": it, "slots": slots})], op)
+                                             decision_json={"iteration": it, "slots": slots})], op, **extra)
             return
         reason = v
         if k == "repeat":  # the repeat would exceed the limit: the Loop exits instead, and the denied repeat is kept
@@ -430,23 +468,51 @@ class _Activation:
                                          outcome=reason, route_json={"node": after},
                                          note=(f"the repeat at {v} would be iteration {run.iteration + 1} of at most {limit}"
                                                if k == "repeat" else f"exit {reason} in iteration {run.iteration}"),
-                                         decision_json={"reason": reason, "results": results, **more})], op)
+                                         decision_json={"reason": reason, "results": results, **more})], op, **extra)
 
     def _arrive(self, target: str) -> tuple[str, dict[str, Any] | None]:
-        """The node the cursor moves to. Arriving at the Join of the open Fork completes the current arm: the next arm
-        starts (arms run one after the other, in declaration order) and the Join itself runs after the last."""
-        fk = self.state.get("fork")
+        """The node the cursor moves to. Arriving at the Join of the open Fork completes the current arm: the next
+        runnable arm continues (an arm whose child invocation returned, then an arm not started yet, in declaration
+        order) and the cursor rests at the Join after the last; it runs once every arm arrived (an arm parked on a
+        child invocation makes the run wait there)."""
+        fk = fork_state(self.state)
+        if not fk:
+            return target, None
         info: dict[str, Any] | None = None
-        while fk and target == fk["join"] and len(fk["done"]) < len(fk["arms"]):
-            arm = fk["arms"][len(fk["done"])]
-            fk["done"].append(arm["id"])
-            info = {"fork": fk["node"], "completed": arm["id"]}
-            if len(fk["done"]) < len(fk["arms"]):
-                nxt = fk["arms"][len(fk["done"])]
-                target, info["opened"] = nxt["node"], nxt["id"]
-        if info is None and fk and len(fk["done"]) < len(fk["arms"]):
-            info = {"fork": fk["node"], "in": fk["arms"][len(fk["done"])]["id"]}
+        if target == fk["join"] and fk["current"] is not None:
+            info = {"fork": fk["node"], "completed": fk["current"]}
+            fk["done"].append(fk["current"])
+            fk["current"] = None
+            target = self.next_arm(fk, info)
+        elif fk["current"] is not None:
+            info = {"fork": fk["node"], "in": fk["current"]}
         return target, info
+
+    def next_arm(self, fk: dict[str, Any], info: dict[str, Any]) -> str:
+        """Make the next runnable arm current and return where it continues (the Join when none can run)."""
+        for arm in fk["arms"]:
+            if arm["id"] in fk["ready"]:
+                fk["current"], info["resumed"] = arm["id"], arm["id"]
+                return fk["ready"].pop(arm["id"])
+        for arm in fk["arms"]:
+            if arm["id"] not in fk["done"] and arm["id"] not in fk["parked"]:
+                fk["current"], info["opened"] = arm["id"], arm["id"]
+                return arm["node"]
+        return fk["join"]
+
+
+def fork_state(state: dict[str, Any]) -> dict[str, Any] | None:
+    """The open Fork with its arm bookkeeping: `current` (the arm the cursor is in), `parked` (arm → the call it waits
+    for) and `ready` (arm → where it continues after its child returned). A Fork opened before arms could park ran its
+    arms strictly one after the other: its current arm is the first one not done."""
+    fk = state.get("fork")
+    if not fk:
+        return None
+    if "current" not in fk:
+        fk["current"] = fk["arms"][len(fk["done"])]["id"] if len(fk["done"]) < len(fk["arms"]) else None
+    fk.setdefault("parked", {})
+    fk.setdefault("ready", {})
+    return fk
 
 
 async def step(engine: Any, run: Any) -> None:
@@ -474,9 +540,17 @@ async def _step(engine: Any, run: Any) -> None:
         return
     a = _Activation(engine, run)
     kind = a.node["kind"]
+    from . import calls
+
     try:
+        if kind != "loop" and not calls.charge(a):
+            return
         if kind in HANDLED:
             await _handled(a)
+        elif kind == "workflowAgent":
+            calls.launch(a)
+        elif kind == "wait":
+            register_wait(a)
         else:
             {"loop": _enter, "decision": _decision, "branch": _branch, "merge": _merge, "fork": _fork, "join": _join}[kind](a)
     except _Halt as h:
@@ -548,21 +622,23 @@ def _fork(a: _Activation) -> None:
     ids = [x["id"] for x in n["arms"]]
     made = {"openedArms": a.write(n["out"]["openedArms"], ids, "output", "openedArms")}
     a.state["fork"] = {"node": a.run.node, "join": n["join"], "arms": [{"id": x["id"], "node": x["node"]} for x in n["arms"]],
-                       "done": []}
+                       "done": [], "current": ids[0], "parked": {}, "ready": {}}
     a.advance("opened", {"node": n["arms"][0]["node"]}, {"arms": ids, "inputs": {}, "outputs": made},
               note=f"opened {', '.join(ids)}")
 
 
 def _join(a: _Activation) -> None:
     n = a.node
-    fk = a.state.get("fork")
-    if not fk or fk["node"] != n["fork"] or fk["done"] != [x["id"] for x in fk["arms"]]:
+    fk = fork_state(a.state)
+    ids = [x["id"] for x in fk["arms"]] if fk else []
+    if not fk or fk["node"] != n["fork"] or sorted(fk["done"]) != sorted(ids) or fk["parked"] or fk["ready"]:
         raise _Halt("join_incomplete", f"{a.path}: not every arm of {n['fork']} arrived")
     inputs = {port: a.need(did, port).audit for port, did in n["in"].items()}
-    made = {"completedArms": a.write(n["out"]["completedArms"], list(fk["done"]), "output", "completedArms")}
+    made = {"completedArms": a.write(n["out"]["completedArms"], ids, "output", "completedArms")}
+    order = list(fk["done"])
     del a.state["fork"]
-    a.advance("done", n["next"]["done"], {"arms": list(fk["done"]), "inputs": inputs, "outputs": made},
-              note=f"joined {', '.join(fk['done'])}")
+    a.advance("done", n["next"]["done"], {"arms": ids, "arrived": order, "inputs": inputs, "outputs": made},
+              note=f"joined {', '.join(ids)}")
 
 
 # --------------------------------------------------------------------------- task, agent and end nodes
@@ -585,7 +661,7 @@ def _authorize(a: _Activation, h: NativeHandler, refs: dict[str, _Ref]) -> None:
 
 
 async def _handled(a: _Activation) -> None:
-    from ..engine import Fail
+    from ..engine import EFFECT_UNKNOWN, EffectUnknown, Fail
 
     engine, run, n = a.engine, a.run, a.node
     h = a.reg.handlers[n["handler"]]
@@ -649,6 +725,9 @@ async def _handled(a: _Activation) -> None:
         except Fail as exc:
             engine._fail(run, exc.code, f"{a.path}: {exc}", op_id, status=exc.status)
             return
+        except EffectUnknown as exc:
+            engine._terminal(run, "blocked", EFFECT_UNKNOWN, f"{a.path}: {exc}", op_id, extra={"effectKey": exc.key})
+            return
     made = {port: a.write(did, outputs[port], "output", port) for port, did in (n.get("out") or {}).items() if port in outputs}
     # the audit record: what the handler reports never replaces the bound inputs and the committed outputs
     decision = {**(res.decision or {}), "inputs": bound, "outputs": made}
@@ -665,6 +744,96 @@ async def _handled(a: _Activation) -> None:
              [dict(kind="end", loop_node=run.loop, iteration=run.iteration, node=run.node, handler=h.name, attempt=hc.op_attempt,
                    op_id=op_id, outcome=res.status, note=res.note or res.status, decision_json=decision)],
              (op_id, "done", {"status": res.status}))
+
+
+# --------------------------------------------------------------------------- waits
+def register_wait(a: _Activation) -> None:
+    """Persist the wait with its correlation and absolute deadline (kept across restarts) before the run yields."""
+    engine, run, n = a.engine, a.run, a.node
+    h = a.reg.handlers[n["handler"]]
+    cfg = h.config
+    refs = {port: a.need(did, port) for port, did in (n.get("in") or {}).items()}
+    _authorize(a, h, refs)
+    corr = {f: refs[port].value if port in refs else None for f, port in (cfg.get("correlateBy") or {}).items()}
+    if any(v in (None, "") for v in corr.values()):
+        raise _Halt("invalid_output", f"{a.path}: nothing to correlate the wait by ({sorted(corr)})")
+    deadline = (run.ledger.get("deadlines") or {}).get(a.op_id)
+    kept = deadline is not None
+    if deadline is None:
+        deadline = engine.adapters(run.id).clock.now().timestamp() + cfg["timeoutSeconds"]
+    engine._op_started(run, a.path, h, a.op_id)
+    a.commit(dict(status="waiting"),
+             [dict(kind="wait", loop_node=run.loop, iteration=run.iteration, node=run.node, handler=h.name, op_id=a.op_id,
+                   note=f"waiting for {cfg['event']}" + (" (original deadline)" if kept else ""),
+                   decision_json={"event": cfg["event"], "correlation": corr, "timeoutSeconds": cfg["timeoutSeconds"],
+                                  "deadline": deadline, "deadlineKept": kept,
+                                  "inputs": {port: r.audit for port, r in refs.items()}})],
+             wait=dict(id=new_id(), run_id=run.id, op_id=a.op_id, node=run.node, iteration=run.iteration,
+                       event_type=cfg["event"], channel=run.channel, correlation_json=_dumps(corr), deadline=deadline,
+                       status="active"),
+             ledger={"deadlines": {a.op_id: deadline}} if not kept else None)
+
+
+async def resume_wait(engine: Any, run: Any, wait_id: str, event_id: str, op_id: str, payload: dict[str, Any]) -> bool:
+    """Resolve the active wait with one inbox event (the engine holds the run lock): the handler confirms it (or the
+    run keeps waiting and the event is ignored), and its outputs, the route and the consumed event commit together."""
+    from ..engine import EFFECT_UNKNOWN, Conflict, EffectUnknown, Fail
+
+    a = _Activation(engine, run)
+    n = a.node
+    h = a.reg.handlers[n["handler"]]
+    refs = {port: a.need(did, port) for port, did in (n.get("in") or {}).items()}
+    values = {port: r.value for port, r in refs.items()}
+    hc = NativeContext(engine, run, h, a.path, op_id, engine.adapters(run.id))
+    try:
+        res = h.resolve(hc, values, payload)  # type: ignore[misc]
+        if inspect.isawaitable(res):
+            res = await res
+        if res is None:
+            with engine.db.write() as s:
+                from ...models import WfEvent
+
+                ev = s.get(WfEvent, event_id)
+                if ev is not None:
+                    ev.status, ev.note, ev.handled_at, ev.run_id = "ignored", "not confirmed", utcnow(), run.id
+            return False
+        outputs = _accept(a.reg, h, res)
+    except InvalidOutput as exc:
+        engine._fail(run, "invalid_output", f"{a.path}: {exc}", op_id)
+        return False
+    except Fail as exc:
+        engine._fail(run, exc.code, f"{a.path}: {exc}", op_id, status=exc.status)
+        return False
+    except EffectUnknown as exc:
+        engine._terminal(run, "blocked", EFFECT_UNKNOWN, f"{a.path}: {exc}", op_id, extra={"effectKey": exc.key})
+        return False
+    except TransientError as exc:
+        log.warning("run %s: resolving %s failed (%s); the event stays pending", run.id, event_id, exc)
+        return False
+    made = {port: a.write(did, outputs[port], "output", port) for port, did in (n.get("out") or {}).items() if port in outputs}
+    decision = {**(res.decision or {}), "event": event_id, "inputs": {p: r.audit for p, r in refs.items()}, "outputs": made}
+    try:
+        a.advance(res.outcome, n["next"][res.outcome], decision, note=res.note or f"resumed by {h.config['event']}",
+                  handler=h.name, op=(op_id, "done", {"outcome": res.outcome}), kind="resume",
+                  wait_done=(wait_id, "resolved", event_id))
+    except Conflict:
+        return False
+    return True
+
+
+def expire_wait(engine: Any, run: Any, wait_id: str, op_id: str, deadline: float, now: float, etype: str) -> bool:
+    """Time the active wait out (no matching event committed by its deadline): route `timeout`."""
+    from ..engine import Conflict
+
+    a = _Activation(engine, run)
+    h = a.reg.handlers[a.node["handler"]]
+    try:
+        a.advance("timeout", a.node["next"]["timeout"], {"deadline": deadline, "at": now},
+                  note=f"no matching {etype} by the deadline", handler=h.name, op=(op_id, "done", {"outcome": "timeout"}),
+                  kind="timeout", wait_done=(wait_id, "timed_out", None))
+    except Conflict:
+        return False
+    return True
 
 
 def _accept(reg: NativeRegistry, h: NativeHandler, res: Any) -> dict[str, Any]:

@@ -27,7 +27,14 @@ port, a Loop's iteration binding, a Loop slot's `current` or a Loop result (`out
 A route is one of {"node": id}, {"repeat": id} (a Loop body: start the next iteration at that body node) or
 {"exit": reason} (a Loop body: leave the Loop). This first native profile supports one top-level Loop followed by End
 (schema 3 and 4), or a schema-4 top-level body that ends at End and routes with {"node"} only; any other nesting is
-refused at its location. `wait` and `workflowAgent` are recognised and refused with `unsupported_capability`.
+refused at its location.
+
+    wait           {kind, handler, in, out, next}   a registered wait handler: its event, correlation and timeout
+    workflowAgent  {kind, workflow: {id, revision}, in, out, next}   (schema 4) a call of a child workflow: `in` binds
+                   its public inputs, `out` maps each public output (the child End's out ports) to a new data id of
+                   this scope and `next` names exactly the child's returns. The reference resolves within this host;
+                   an active ancestor (a cycle) and a call deeper than the depth limit (the root counts as 1) are
+                   refused with the full reference path.
 
 Besides the shape, validation checks that every required input is available on every path that reaches its consumer
 (per outcome, per Branch case at a Merge, per Fork arm at a Join, and across Loop boundaries: a repeat starts a fresh
@@ -46,7 +53,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from ..definition import WF_ID_RE, Problems
-from .registry import NativeRegistry
+from .registry import NativeHandler, NativeRegistry, Port
 from .types import RESTRICTED, resolve, restricted_paths, type_label
 from .types import check as check_value
 
@@ -66,11 +73,14 @@ NODE_KEYS = {
     "fork": {"kind", "arms", "out", "join"},
     "join": {"kind", "fork", "in", "out", "next"},
     "loop": {"kind", "entry", "maxIterations", "iteration", "slots", "data", "nodes", "publish", "out", "next"},
+    "wait": {"kind", "handler", "in", "out", "next"},
+    "workflowAgent": {"kind", "workflow", "in", "out", "next"},
 }
 SLOT_KEYS = {"initial", "current", "feedback"}
 HANDLED = ("task", "agent", "end")
 CONTROL = ("decision", "branch", "merge", "fork", "join", "loop")
-LATER = ("wait", "workflowAgent")
+LATER: tuple[str, ...] = ()
+MAX_DEPTH = 8  # the call depth limit of the test host (the root counts as 1)
 OPS = ("eq", "ne", "lt", "lte", "gt", "gte")
 NUMERIC = ("positiveInteger", "integer", "finiteNumber")
 BUDGET = "budget_exhausted"
@@ -133,7 +143,9 @@ class Sig:
     handler: Any = None
 
 
-def validate(d: Any, regs: dict[str, Any]) -> Problems:
+def validate(d: Any, regs: dict[str, Any], resolve: Any = None, stack: tuple[str, ...] = ()) -> Problems:
+    """The problems of `d`. `resolve(id, revision)` returns a stored definition (or None): what a `workflowAgent`
+    calls; `stack` is the chain of active callers (their `id@revision`), outermost first."""
     p = P()
     if not isinstance(d, dict):
         p.e("", "not_an_object", "a workflow definition is a JSON object")
@@ -171,8 +183,39 @@ def validate(d: Any, regs: dict[str, Any]) -> Problems:
         return p
     if reg is None:
         return p
-    _V(d, data, nodes, reg, p, sv).run()
+    v = _V(d, data, nodes, reg, p, sv)
+    v.resolve, v.stack = resolve, stack
+    v.max_depth = int(getattr(resolve, "max_depth", MAX_DEPTH) or MAX_DEPTH)
+    v.run()
     return p
+
+
+def interface_of(d: dict[str, Any]) -> tuple[dict[str, str], dict[str, str], list[str]] | None:
+    """A schema-4 definition's public interface: input name → type, output port → type (the End's out) and its
+    returns; None without exactly one End."""
+    nodes = _map(d.get("nodes"))
+    ends = [n for n in nodes.values() if isinstance(n, dict) and n.get("kind") == "end"]
+    if len(ends) != 1:
+        return None
+    recs = all_data(d)
+    ins = {r["input"]: r.get("type") for r in _map(d.get("data")).values() if isinstance(r, dict) and isinstance(r.get("input"), str)}
+    outs = {port: recs.get(did, {}).get("type") for port, did in _map(ends[0].get("out")).items() if isinstance(did, str)}
+    return ins, outs, [x for x in d.get("returns") or [] if isinstance(x, str)]
+
+
+def call_contract(d: dict[str, Any], reg: NativeRegistry) -> NativeHandler | None:
+    """The typed contract of a call of `d`: its public inputs (all required), its public outputs (written together for
+    every declared return) and one outcome per return. A composite node loads no Skill and has no handler of its own."""
+    face = interface_of(d)
+    if face is None:
+        return None
+    ins, outs, returns = face
+    if any(not isinstance(t, str) or t not in reg.types for t in (*ins.values(), *outs.values())):
+        return None
+    ident = f"{d.get('id')}@{d.get('revision')}"
+    return NativeHandler(f"workflow:{ident}", "workflowAgent", f"Workflow {ident}", "a child workflow invocation",
+                         inputs={k: Port(t) for k, t in ins.items()}, outputs={k: Port(t) for k, t in outs.items()},
+                         outcomes={r: tuple(outs) for r in returns}, run=lambda *a: None, identity=f"workflow:{ident}")
 
 
 class _V:
@@ -190,6 +233,9 @@ class _V:
         self.plain: list[tuple[str, str, str, str, Any]] = []  # (diagnostic path, node, port, data id, handler): its reads
         self.selectors: list[tuple[str, str, str]] = []  # (diagnostic path, node, data id): Branch selectors
         self.arm_of: dict[tuple[str, str], tuple[str, str]] = {}  # (scope prefix, node id) → (fork, arm)
+        self.resolve: Any = None  # (workflow id, revision) → definition | None
+        self.stack: tuple[str, ...] = ()
+        self.max_depth = MAX_DEPTH
         self.node_ids = {k for k in nodes if isinstance(k, str)}
         for n in nodes.values():
             if isinstance(n, dict) and isinstance(n.get("nodes"), dict):
@@ -419,7 +465,7 @@ class _V:
         for oc, r in nx.items():
             rp, edge = f"{np}.next.{oc}", {"from": me, "outcome": str(oc)}
             if oc not in outcomes:
-                p.e(rp, "unknown_outcome" if what == "outcome" else "unknown_case",
+                p.e(rp, {"outcome": "unknown_outcome", "case": "unknown_case"}.get(what, f"unknown_{what}"),
                     f"{me} has no {what} {oc!r} ({', '.join(outcomes) or 'none'})", me, edge=edge, repair=f"remove next.{oc}")
                 continue
             if (not isinstance(r, dict) or len(r) != 1 or next(iter(r)) not in ("node", "repeat", "exit")
@@ -479,6 +525,13 @@ class _V:
             if n.get("skill") != h.role.skill:
                 p.e(f"{np}.skill", "bad_binding", f"{reg.release} binds {h.role.id} to the Skill {h.role.skill}", me,
                     repair=f"set skill to {h.role.skill}")
+        return self._ports(nid, n, np, prefix, home, nodes, h)
+
+    def _ports(self, nid: str, n: dict[str, Any], np: str, prefix: str, home: str, nodes: dict[str, Any],
+               h: NativeHandler) -> Sig:
+        """A handled node's (or a call's) port bindings and routes against its typed contract `h`."""
+        p, me, kind = self.p, f"{prefix}{nid}", n["kind"]
+        call = kind == "workflowAgent"
         sig = Sig(kind, np, handler=h)
         m_in = n.get("in")
         if not isinstance(m_in, dict):
@@ -489,8 +542,8 @@ class _V:
             pp = f"{np}.in.{port}"
             spec = h.inputs.get(port)
             if spec is None:
-                p.e(pp, "unknown_port", f"{h.name} has no input port {port!r} (ports: {', '.join(h.inputs) or 'none'})", me,
-                    port, repair=f"remove in.{port}")
+                p.e(pp, "unknown_port", f"{h.name} has no {'public input' if call else 'input port'} {port!r} (ports: "
+                                        f"{', '.join(h.inputs) or 'none'})", me, port, repair=f"remove in.{port}")
                 continue
             if not self.bind(did, home, pp, me, port):
                 continue
@@ -501,8 +554,9 @@ class _V:
             self.plain.append((pp, me, port, did, h))
         for port, spec in h.inputs.items():
             if spec.required and port not in m_in:
-                p.e(f"{np}.in", "missing_port", f"the required input port {port!r} ({spec.type}) is not bound", me, port,
-                    repair=f"bind in.{port} to a {spec.type} value")
+                p.e(f"{np}.in", "missing_input" if call else "missing_port",
+                    f"the required input {'of ' + h.name + ' ' if call else 'port '}{port!r} ({spec.type}) is not bound", me,
+                    port, repair=f"bind in.{port} to a {spec.type} value")
         m_out = n.get("out")
         if not isinstance(m_out, dict):
             if "out" in n:
@@ -516,7 +570,9 @@ class _V:
             pp = f"{np}.out.{port}"
             spec = h.outputs.get(port)
             if spec is None:
-                p.e(pp, "unknown_port", f"{h.name} has no output port {port!r} (ports: {', '.join(h.outputs) or 'none'})",
+                p.e(pp, "unknown_port", f"{h.name} has no {'public output' if call else 'output port'} {port!r} (ports: "
+                                        f"{', '.join(h.outputs) or 'none'}"
+                                        + ("; internal values of a child never cross its boundary)" if call else ")"),
                     me, port, repair=f"remove out.{port}")
                 continue
             if not self.bind(did, home, pp, me, port, write=True):
@@ -539,10 +595,68 @@ class _V:
                     repair=f"bind out.{port} to a {spec.type} data record")
         sig.gen = {oc: {bound[x] for x in ports if x in bound} for oc, ports in h.outcomes.items()}
         if kind != "end":
-            self.routes(n, np, me, nid, list(h.outcomes), "outcome", nodes, home, sig)
+            self.routes(n, np, me, nid, list(h.outcomes), "return" if call else "outcome", nodes, home, sig)
         return sig
 
-    _task = _agent = _end = _handled
+    _task = _agent = _end = _wait = _handled
+
+    # ---------------------------------------------------------------- composition (schema 4)
+    def _workflowAgent(self, nid: str, n: dict[str, Any], np: str, prefix: str, home: str,
+                       nodes: dict[str, Any]) -> Sig | None:
+        """A call of a child workflow: the exact reference resolves (within this host) to a schema-4 definition of the
+        same release that is neither an active ancestor nor deeper than the call depth limit; its public inputs and
+        outputs are then bound like the ports of a handler, and `next` names exactly its declared returns."""
+        p, me = self.p, f"{prefix}{nid}"
+        ref = n.get("workflow")
+        if self.sv != 4:
+            p.e(f"{np}.kind", "unsupported_capability", "a workflowAgent needs schemaVersion 4 (composition)", me,
+                repair="set schemaVersion to 4 and declare returns")
+            return None
+        if not (isinstance(ref, dict) and set(ref) == {"id", "revision"} and isinstance(ref.get("id"), str)
+                and WF_ID_RE.fullmatch(ref["id"]) and type(ref.get("revision")) is int and ref["revision"] >= 1):
+            if "workflow" in n:
+                p.e(f"{np}.workflow", "bad_reference", "workflow is exactly {id, revision}: a stable workflow id and a "
+                                                       "positive revision (no floating names)", me,
+                    repair='name the child as {"id": "<workflow>", "revision": <n>}')
+            return None
+        ident = f"{ref['id']}@{ref['revision']}"
+        chain = [*self.stack, f"{self.d.get('id')}@{self.d.get('revision')}"]
+        if ref["id"] in [x.rsplit("@", 1)[0] for x in chain]:
+            path = " → ".join([*chain, ident])
+            p.e(f"{np}.workflow", "workflow_cycle", f"{me} calls {ident}, an active ancestor of this call: {path}", me,
+                repair="call a different workflow (a Loop provides bounded repetition)", cycle=[*chain, ident])
+            return None
+        if len(chain) + 1 > self.max_depth:
+            path = " → ".join([*chain, ident])
+            p.e(f"{np}.workflow", "depth_exceeded", f"calling {ident} at {me} makes the call depth {len(chain) + 1}, "
+                                                   f"above the limit {self.max_depth} (the root counts as 1): {path}", me,
+                repair="flatten a level of the composition", chain=[*chain, ident])
+            return None
+        child = self.resolve(ref["id"], ref["revision"]) if self.resolve is not None else None
+        if not isinstance(child, dict):
+            p.e(f"{np}.workflow", "unknown_workflow", f"{ident} is not a workflow revision this host resolves", me,
+                repair="save the child first, or pick an existing revision")
+            return None
+        if child.get("schemaVersion") != 4:
+            p.e(f"{np}.workflow", "not_callable", f"{ident} is schema {child.get('schemaVersion')}: a callable definition is "
+                                                  f"schema 4 (an earlier one needs a validated native conversion)", me)
+            return None
+        if child.get("registry") != self.reg.release:
+            p.e(f"{np}.workflow", "registry_mismatch", f"{ident} runs on {child.get('registry')}, this graph on "
+                                                       f"{self.reg.release}", me, repair="call a child of the same release")
+            return None
+        sub = validate(child, {self.reg.release: self.reg}, self.resolve, tuple(chain))
+        for e in sub.errors[:1]:
+            code = e.get("code") if e.get("code") in ("workflow_cycle", "depth_exceeded") else "child_invalid"
+            p.e(f"{np}.workflow", code, f"{ident}: {e.get('path')}: {e.get('message')}", me,
+                **{k: e[k] for k in ("cycle", "chain") if k in e})
+        if sub.errors:
+            return None
+        h = call_contract(child, self.reg)
+        if h is None:
+            p.e(f"{np}.workflow", "child_invalid", f"{ident} has no single End with typed outputs", me)
+            return None
+        return self._ports(nid, n, np, prefix, home, nodes, h)
 
     # ---------------------------------------------------------------- control nodes (no handler, no Skill, no authority)
     def ins(self, n: dict[str, Any], np: str, me: str, home: str, ports: tuple[str, ...], sig: Sig) -> dict[str, str]:

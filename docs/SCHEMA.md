@@ -671,7 +671,7 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `revision` | INTEGER | 1, 2, …: assigned on save (the latest + 1); an unchanged save or re-import adds none. |
 | `title` | TEXT, nullable | The definition's `title`. |
 | `definition_json` | TEXT | The validated definition, always schema 2 (schemaVersion, id, revision, registry, entry, nodes; a schema-1 import is resolved once through the compatibility manifest). No layout. |
-| `source` | TEXT | `editor`, `import`, `template`, `binding` (Commit binding), `expose` (a row wired to a consumer) or `adoption` (a Skill adoption of the component library, see `wf_adoptions`). |
+| `source` | TEXT | `editor`, `import`, `template`, `binding` (Commit binding), `expose` (a row wired to a consumer), `adoption` (a Skill adoption of the component library, see `wf_adoptions`), `workflow` (a call site switched to another child workflow revision) or `extract` (a subgraph extracted as a child workflow: the child's revision 1 and the caller's new revision). |
 | `created_at` | DATETIME | When the revision was saved. |
 
 ## `wf_layouts` — where the editor draws a workflow
@@ -736,7 +736,41 @@ transaction that stores the new `wf_definitions` revision.
 | `ledger_json` | TEXT, nullable | The run ledger: what the run has seen, by namespace (evidence revisions, claim decisions, measurement ids, …), committed with each transition. |
 | `seal_json` | TEXT, nullable | The end node's result, sealed with the exiting transition before the terminal status: a restart reuses it instead of recomputing it. |
 | `autopilot` | BOOLEAN | Fixture runs: the synthetic world merges PRs and delivers its own events. |
+| `parent_id` | TEXT, nullable, FK → `wf_runs.id` | A child invocation: the invocation whose `workflowAgent` node called it (`NULL`: a root run). |
+| `root_id` | TEXT, nullable | The root run of the invocation tree (a root names itself; `NULL` on rows from before composition means the row itself). Children share their root's adapters, fixture world, work budget and pinned closure (`resolved_json` → `_definitions`). |
+| `call_key` | TEXT, nullable, unique | A child invocation: the caller's logical operation (`run:loop:iteration:node`). The child's id is derived from it, so a restart finds the invocation it already created instead of starting another. |
+| `depth` | INTEGER, nullable | 1 for a root, the caller's depth + 1 for a child (at most `maxCallDepth`). |
+| `call_path` | TEXT, nullable | A child invocation's full lexical path, one `workflow/loop[iteration]/node` per call, joined with ` → ` (`optimize/tune[2]/roundAgent → round-cycle/attempts[1]/build`). |
 | `created_at`, `updated_at`, `finished_at` | DATETIME | Timestamps. |
+
+## `wf_returns` — child results consumed by their caller
+
+One row per child invocation whose sealed result its caller consumed. It is written in the caller's transaction that
+maps the child's public outputs and routes on its return, so a result is consumed exactly once.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `child_run_id` | TEXT, PK | The child invocation. |
+| `parent_run_id` | TEXT, FK → `wf_runs.id` | The caller. |
+| `op_id` | TEXT | The caller's operation (the call node in its iteration). |
+| `status` | TEXT | The return the caller routed on (`completed`, `partial`). |
+| `parent_seq` | INTEGER | The caller transition (`kind` `return`) that consumed it. |
+| `duplicates` | INTEGER | How often the same result was delivered again (each recorded as a `duplicate` transition; none advances the caller). |
+| `consumed_at` | DATETIME | When it was consumed. |
+
+## `wf_charges` — the work budget of an invocation tree
+
+One row per executable node activation, charged against the root before the activation is dispatched (a retry of the
+same operation is not charged again). The root's `maxActivations` bounds the rows of one tree; the activation that
+would exceed it blocks with `root_budget_exhausted` instead.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `op_id` | TEXT, PK | The logical operation charged. |
+| `root_id` | TEXT | The root run whose budget it uses. |
+| `run_id` | TEXT, FK → `wf_runs.id` | The invocation the activation belongs to. |
+| `node` | TEXT | Its node. |
+| `charged_at` | DATETIME | When it was charged. |
 
 ## `wf_transitions` — the transition and decision log
 
@@ -746,7 +780,7 @@ transaction that stores the new `wf_definitions` revision.
 | `run_id` | TEXT | The run. |
 | `seq` | INTEGER | 1, 2, … within the run. |
 | `at` | DATETIME | When it was committed. |
-| `kind` | TEXT | `start`, `enter` (a loop), `node`, `repeat`, `exit`, `retry`, `wait`, `resume`, `timeout`, `event` (a late or historical event acknowledged), `fail`, `end`. |
+| `kind` | TEXT | `start`, `enter` (a loop), `node`, `repeat`, `exit`, `retry`, `wait`, `resume`, `timeout`, `event` (a late or historical event acknowledged), `call` (a child invocation created), `return` (a child result consumed), `duplicate` (a child result delivered again, ignored), `fail`, `block`, `end`. |
 | `loop_node`, `iteration`, `node` | TEXT, INTEGER, TEXT | Where it happened. |
 | `handler` | TEXT, nullable | The node's handler. |
 | `attempt` | INTEGER | The attempt that produced it. |
@@ -882,7 +916,7 @@ Every value a native (schema 3 / 4) run binds or produces, as an immutable versi
 | `type_name` | TEXT | The registry type of the value. |
 | `sha256` | TEXT | SHA-256 of the canonical JSON of the value. |
 | `value_json` | TEXT | The value, restricted fields included (the API redacts them per observer). |
-| `source` | TEXT | `input` (a run input), `literal`, `output` (a node's output port), `iteration` (a Loop's round number), `slot` (a Loop slot's value of a round) or `loop` (a result a Loop publishes on exit). |
+| `source` | TEXT | `input` (a run input), `literal`, `output` (a node's output port), `iteration` (a Loop's round number), `slot` (a Loop slot's value of a round), `loop` (a result a Loop publishes on exit) or `call` (a child invocation's public output, mapped by the caller when it consumed the return). |
 | `node`, `port`, `op_id` | TEXT, nullable | The producer: node and port (for an input, `port` is the input name) and the operation id. |
 | `value_ref` | TEXT, nullable | The `wf_values` version a run input was taken from. |
 | `origin` | TEXT | `fixture`, `live`, or the stored value's origin (`example`, `input`, `simulation`, `correction`). |

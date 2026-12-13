@@ -1,0 +1,856 @@
+"""Composition on the one scheduler (requirements V7, contracts/Composition.md parts I–L): the three-level reference
+project of part K (CMP-02…CMP-04, OBS-01), cycles and sibling reuse (CMP-05), boundary diagnostics (CMP-06), restart
+and duplicate returns (CMP-07, RUN-02), a wait inside one arm of a fork (CMP-08), private markers (CMP-09), pinned
+child revisions and per-site adoption (CMP-10, AGT-04), depth, work and effect limits (CMP-11), one Skill per leaf
+activation (AGT-01), a restricted child return (DAT-08), a capability revoked during a wait (RUN-03) and replay
+(OBS-03). Synthetic data only: the release `composition-fixture@1` is test-only and has no external side effect."""
+
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+from sqlalchemy import select
+
+from backend.app.db import Database
+from backend.app.models import (WfCharge, WfData, WfDefinition, WfEvent, WfIntent, WfInvocation, WfOperation, WfReturn,
+                                WfRun, WfTrace, WfTransition, WfWait)
+from backend.app.workflows.engine import DefinitionError, Engine
+from backend.app.workflows.fixtures import SimulatedCrash
+from backend.app.workflows.native import calls, catalogue, composition, dependencies, grammar
+
+R = composition.RELEASE
+GENERIC = catalogue.generic(R)
+LEAF = "optimize/tune[1]/roundAgent → round-cycle/attempts[2]/build → candidate/implement"
+
+
+@pytest.fixture
+def db(tmp_path) -> Database:
+    d = Database(tmp_path / "wf.sqlite3")
+    d.migrate()
+    return d
+
+
+def restarted(db: Database, **kw) -> Engine:
+    """Another process: a new engine whose adapters are rebuilt from each root's persisted fixture world."""
+    return Engine(db, adapters_factory=lambda r: catalogue.adapters_for(
+        r.fixture, catalogue.make_world(r.fixture, json.loads(r.world_json) if r.world_json else None)), **kw)
+
+
+def store(eng: Engine, *ds: dict) -> None:
+    for d in ds:
+        dependencies.install(eng.db, eng.releases, eng.resolver, d, "import")
+
+
+def runs(db: Database, wf: str | None = None) -> list[WfRun]:
+    with db.read() as s:
+        q = select(WfRun).order_by(WfRun.created_at, WfRun.call_key)
+        return list(s.scalars(q.where(WfRun.wf_id == wf) if wf else q))
+
+
+def row(db: Database, rid: str) -> WfRun:
+    with db.read() as s:
+        r = s.get(WfRun, rid)
+        assert r is not None
+        return r
+
+
+def trs(db: Database, rid: str) -> list[WfTransition]:
+    with db.read() as s:
+        return list(s.scalars(select(WfTransition).where(WfTransition.run_id == rid).order_by(WfTransition.seq)))
+
+
+def values(db: Database, rid: str, did: str) -> list[tuple[int, object, str]]:
+    with db.read() as s:
+        return [(r.iteration, json.loads(r.value_json), r.source) for r in
+                s.scalars(select(WfData).where(WfData.run_id == rid, WfData.data_id == did).order_by(WfData.seq))]
+
+
+def world(db: Database, rid: str) -> dict:
+    return json.loads(row(db, row(db, rid).root_id or rid).world_json or "{}")
+
+
+def out(db: Database, rid: str) -> dict:
+    return json.loads(row(db, rid).output_json or "{}")
+
+
+def wf(wid: str, entry: str, data: dict, nodes: dict, returns=("completed",), revision: int = 1) -> dict:
+    return {"schemaVersion": 4, "id": wid, "revision": revision, "registry": R, "entry": entry, "returns": list(returns),
+            "data": data, "nodes": nodes}
+
+
+LAT = {"latency": {"type": "LatencyUs", "input": "latencyUs"}, "final": {"type": "LatencyUs"}}
+
+
+def done(src: str) -> dict:
+    return {"kind": "end", "handler": "demo.done", "in": {"latency": src}, "out": {"final": "final"}}
+
+
+def call(wid: str, ins: dict, outs: dict, nxt: str, revision: int = 1) -> dict:
+    return {"kind": "workflowAgent", "workflow": {"id": wid, "revision": revision}, "in": ins, "out": outs,
+            "next": {"completed": {"node": nxt}}}
+
+
+def copy_child(revision: int = 1) -> dict:
+    return wf("copy-child", "copy", {**LAT, "copied": {"type": "LatencyUs"}}, {
+        "copy": {"kind": "task", "handler": "demo.copy", "in": {"latency": "latency"}, "out": {"latency": "copied"},
+                 "next": {"done": {"node": "done"}}},
+        "done": done("copied" if revision == 1 else "latency")}, revision=revision)
+
+
+def approval_child() -> dict:
+    return wf("approval", "hold", {**LAT, "ticket": {"type": "Ticket", "input": "ticket"}, "approver": {"type": "Ticket"}}, {
+        "hold": {"kind": "wait", "handler": "demo.hold", "in": {"ticket": "ticket"}, "out": {"approver": "approver"},
+                 "next": {"approved": {"node": "done"}, "timeout": {"node": "done"}}},
+        "done": done("latency")})
+
+
+def fan(a: tuple[str, int] = ("approval", 1), b: tuple[str, int] = ("copy-child", 1)) -> dict:
+    """A Fork whose two arms each call a child; the Join reads both public results."""
+    ins_a = {"latencyUs": "latency", "ticket": "ticket"} if a[0] == "approval" else {"latencyUs": "latency"}
+    return wf("fan", "fork", {**LAT, "ticket": {"type": "Ticket", "input": "ticket"}, "opened": {"type": "ArmList"},
+                              "arms": {"type": "ArmList"}, "aFinal": {"type": "LatencyUs"}, "bFinal": {"type": "LatencyUs"}}, {
+        "fork": {"kind": "fork", "arms": [{"id": "a", "node": "callA"}, {"id": "b", "node": "callB"}],
+                 "out": {"openedArms": "opened"}, "join": "join"},
+        "callA": call(a[0], ins_a, {"final": "aFinal"}, "join", a[1]),
+        "callB": call(b[0], {"latencyUs": "latency"}, {"final": "bFinal"}, "join", b[1]),
+        "join": {"kind": "join", "fork": "fork", "in": {"a": "aFinal", "b": "bFinal"}, "out": {"completedArms": "arms"},
+                 "next": {"done": {"node": "done"}}},
+        "done": done("bFinal")})
+
+
+FAN_IN = {"latencyUs": 5, "ticket": "T-1"}
+
+
+async def run_generic(eng: Engine, d: dict, inputs: dict, **world) -> str:
+    w = catalogue.make_world(GENERIC)
+    w.data.update(world)
+    return await catalogue.run_fixture(eng, GENERIC, d, inputs=inputs, world=w)
+
+
+# =========================================================================== CMP-02 / OBS-01 the reference project
+async def test_cmp02_the_three_level_project_matches_part_k(db):
+    eng = Engine(db)
+    rid = await catalogue.run_fixture(eng, "optimize-default")
+    r = row(db, rid)
+    assert (r.status, r.exit_reason, r.depth, r.root_id, r.parent_id) == ("completed", "target_met", 1, rid, None)
+    assert out(db, rid)["outputs"] == {"final": 69, "status": "completed"}
+    # one root, two Round invocations, three Candidate invocations, each with its full lexical path
+    rounds, cands = runs(db, "round-cycle"), runs(db, "candidate")
+    assert [x.call_path for x in rounds] == ["optimize/tune[1]/roundAgent", "optimize/tune[2]/roundAgent"]
+    assert [x.call_path for x in cands] == [
+        "optimize/tune[1]/roundAgent → round-cycle/attempts[1]/build",
+        "optimize/tune[1]/roundAgent → round-cycle/attempts[2]/build",
+        "optimize/tune[2]/roundAgent → round-cycle/attempts[1]/build"]
+    assert [(x.depth, x.root_id) for x in rounds + cands] == [(2, rid)] * 2 + [(3, rid)] * 3
+    assert {x.parent_id for x in rounds} == {rid} and [x.parent_id for x in cands] == [rounds[0].id] * 2 + [rounds[1].id]
+    assert all(x.status == "completed" for x in rounds + cands)
+    assert len({x.id for x in rounds + cands}) == 5 and len({x.call_key for x in rounds + cands}) == 5
+    # three Analyst and three Implementer calls, each in its own Candidate invocation
+    with db.read() as s:
+        inv = list(s.scalars(select(WfInvocation).order_by(WfInvocation.created_at)))
+    assert [(i.role, i.run_id) for i in inv] == [(role, c.id) for c in cands for role in ("demo.analyst", "demo.engineer")]
+    # the parent receives (76, 24) then (69, 7), as call outputs; the 99 µs sample never reaches it
+    assert values(db, rid, "verified") == [(1, 76, "call"), (2, 69, "call")]
+    assert values(db, rid, "saved") == [(1, 24, "call"), (2, 7, "call")]
+    compares = [t for t in trs(db, rid) if t.node == "compare" and t.kind == "node"]
+    assert [(t.iteration, t.outcome) for t in compares] == [(1, "done"), (2, "done")]
+    read = [json.loads(t.decision_json)["inputs"]["left"]["version"] for t in compares]
+    with db.read() as s:
+        assert [json.loads(s.get(WfData, v).value_json) for v in read] == [76, 69]
+    assert all("99" not in (t.note or "") for t in trs(db, rid))
+    # the trusted check observed 99, 76 and 69; the rejected sample stays in its own audit record
+    assert [c[1:] for c in world(db, rid)["calls"] if c[0] == "demo.check"] == [[100, "1.1", 99], [100, "1.2", 76],
+                                                                               [76, "2.1", 69]]
+    checks = [t for t in trs(db, rounds[0].id) if t.node == "check" and t.kind == "node"]
+    assert [json.loads(t.decision_json)["sample"]["observedUs"] for t in checks] == [99, 76]
+    assert values(db, rounds[0].id, "measured") == [(1, 100, "output"), (2, 76, "output")]
+    # the second outer call starts its own local Loop at attempt 1, with the verified 76 µs as its baseline
+    assert [(t.kind, t.iteration) for t in trs(db, rounds[1].id) if t.kind in ("enter", "repeat")] == [("enter", 1)]
+    start = json.loads(trs(db, rounds[1].id)[0].decision_json)
+    assert start["caller"] == rid and start["path"] == "optimize/tune[2]/roundAgent" and start["depth"] == 2
+    with db.read() as s:
+        assert json.loads(s.get(WfData, start["inputs"]["baseUs"]["version"]).value_json) == 76
+    # one consumed return per call, no duplicate; every activation charged once against the root
+    with db.read() as s:
+        rets = list(s.scalars(select(WfReturn)))
+        charged = s.scalar(select(WfCharge.root_id).distinct())
+    assert len(rets) == 5 and {x.duplicates for x in rets} == {0} and charged == rid
+    assert calls.charges(eng, rid) == 7 + 5 + 3 + 9
+
+
+async def test_obs01_the_invocation_tree_explains_the_nested_run(db):
+    eng = Engine(db)
+    rid = await catalogue.run_fixture(eng, "optimize-default")
+    t = calls.tree(eng, rid)
+    assert (t["workflow"], t["status"], t["depth"], t["activations"]) == ({"id": "optimize", "revision": 1}, "completed", 1, 24)
+    assert [c["path"] for c in t["children"]] == ["optimize/tune[1]/roundAgent", "optimize/tune[2]/roundAgent"]
+    assert [len(c["children"]) for c in t["children"]] == [2, 1]  # three inner attempts across the two calls
+    assert [c["return"]["status"] for c in t["children"]] == ["completed", "completed"]
+    paths = [s["path"] for c in t["children"] for g in c["children"] for s in g["steps"] if s["kind"] == "node"]
+    assert LEAF in paths
+    assert [s["iteration"] for s in t["steps"] if s["node"] == "compare"] == [1, 2]  # two parent comparisons
+    notes = [s["note"] for c in t["children"] for s in c["steps"] if s["node"] == "check" and s["kind"] == "node"]
+    assert notes == ["1.1: rejected", "1.2: 100 → 76 µs accepted", "2.1: 76 → 69 µs accepted"]
+
+
+# =========================================================================== CMP-03 / CMP-04 the other observations
+async def test_cmp03_a_partial_round_exits_round_exhausted(db):
+    rid = await catalogue.run_fixture(Engine(db), "optimize-obs-98")
+    assert (row(db, rid).status, row(db, rid).exit_reason) == ("partial", "round_exhausted")
+    assert out(db, rid)["outputs"] == {"final": 100, "status": "partial"}
+    (rnd,) = runs(db, "round-cycle")
+    assert (rnd.status, rnd.exit_reason) == ("partial", "budget_exhausted")
+    assert out(db, rnd.id)["outputs"] == {"verifiedUs": 100, "savedUs": 0}
+    assert [t.outcome for t in trs(db, rnd.id) if t.node == "check" and t.kind == "node"] == ["rejected", "rejected"]
+    assert len(runs(db, "candidate")) == 2
+    assert not [t for t in trs(db, rid) if t.node == "compare"]  # no comparison, no second outer call
+    assert values(db, rid, "verified") == [(1, 100, "call")]
+
+
+@pytest.mark.parametrize("name, final, rounds", [("optimize-goal-76", 76, 1), ("optimize-goal-68", 69, 2)])
+async def test_cmp04_other_goals(db, name, final, rounds):
+    rid = await catalogue.run_fixture(Engine(db), name)
+    want = composition.FIXTURES[name]["expected"]
+    assert (row(db, rid).status, row(db, rid).exit_reason) == (want["status"], want["exitReason"])
+    assert out(db, rid)["outputs"]["final"] == final
+    assert [x.status for x in runs(db, "round-cycle")] == ["completed"] * rounds
+
+
+# =========================================================================== CMP-05 cycles and sibling reuse
+def chain(wid: str, callee: str) -> dict:
+    return wf(wid, "call", {**LAT, "got": {"type": "LatencyUs"}},
+              {"call": call(callee, {"latencyUs": "latency"}, {"final": "got"}, "done"), "done": done("got")})
+
+
+async def test_cmp05_cycles_are_rejected_with_their_path_and_siblings_get_separate_invocations(db):
+    eng = Engine(db)
+    a, b = chain("cyc-a", "cyc-b"), chain("cyc-b", "cyc-a")
+    with db.write() as s:  # stored behind the validator's back: an indirect cycle a → b → a
+        s.add(WfDefinition(id="b1", wf_id="cyc-b", revision=1, definition_json=json.dumps(b), source="import"))
+    p = grammar.validate(a, eng.releases, eng.resolver)
+    cyc = [e for e in p.errors if e.get("code") == "workflow_cycle"] or \
+          [e for e in p.errors if "workflow_cycle" in json.dumps(e)]
+    assert cyc and "cyc-a@1" in json.dumps(cyc[0]) and "cyc-b@1" in json.dumps(cyc[0])
+    with pytest.raises(DefinitionError):
+        catalogue.start_fixture(eng, GENERIC, a, inputs={"latencyUs": 1})
+    # one child reused at two sibling sites: two invocations, each with its own state
+    store(eng, copy_child())
+    rid = await run_generic(eng, fan(a=("copy-child", 1)), {"latencyUs": 5, "ticket": "T"})
+    assert row(db, rid).status == "completed"
+    kids = runs(db, "copy-child")
+    assert [k.call_path for k in kids] == ["fan/callA", "fan/callB"] and kids[0].id != kids[1].id
+    assert [values(db, k.id, "copied") for k in kids] == [[(0, 5, "output")]] * 2
+    assert len({json.loads(k.state_json)["data"]["copied"] for k in kids}) == 2  # distinct versions
+    assert [c for c in world(db, rid)["calls"] if c[0] == "demo.copy"] == [["demo.copy", 5]] * 2
+
+
+# =========================================================================== CMP-06 boundary diagnostics
+def _optimize_with(edit) -> dict:
+    d = composition.load("optimize")
+    edit(d, d["nodes"]["tune"]["nodes"]["roundAgent"])
+    return d
+
+
+def _ms(d, n):
+    d["data"]["ms"] = {"type": "LatencyMs", "input": "ms"}
+    n["in"]["baseUs"] = "ms"
+
+
+def _internal(d, n):
+    n["out"]["latest"] = "latest"
+    d["nodes"]["tune"]["data"]["latest"] = {"type": "LatencyUs"}
+
+
+@pytest.mark.parametrize("edit, path, code", [
+    (lambda d, n: n["in"].pop("outerRound"), "nodes.tune.nodes.roundAgent.in", "missing_input"),
+    (_ms, "nodes.tune.nodes.roundAgent.in.baseUs", "unit_mismatch"),
+    (_internal, "nodes.tune.nodes.roundAgent.out.latest", "unknown_port"),
+    (lambda d, n: n["next"].pop("partial"), "nodes.tune.nodes.roundAgent.next", "missing_route"),
+])
+async def test_cmp06_each_boundary_error_is_reported_at_the_call(db, edit, path, code):
+    eng = Engine(db)
+    catalogue.install_dependencies(eng, "optimize-default")
+    p = grammar.validate(_optimize_with(edit), eng.releases, eng.resolver)
+    assert any(e["path"] == path and e.get("code") == code for e in p.errors), p.errors
+
+
+# =========================================================================== CMP-07 / RUN-02 restart and duplicates
+async def test_cmp07_a_crash_after_child_creation_reuses_the_recorded_invocation(db):
+    eng = Engine(db)
+    catalogue.install_dependencies(eng, "optimize-default")
+    rid = catalogue.start_fixture(eng, "optimize-default")
+    await eng.drive(rid, until=lambda r: r.status == "waiting")  # the call committed with its child; "crash"
+    assert row(db, rid).status == "waiting" and [x.status for x in runs(db, "round-cycle")] == ["running"]
+    eng2 = restarted(db)
+    await eng2.recover()
+    assert (row(db, rid).status, out(db, rid)["outputs"]["final"]) == ("completed", 69)
+    assert len(runs(db, "round-cycle")) == 2 and len(runs(db, "candidate")) == 3
+    assert world(db, rid)["modelCalls"] == 6
+
+
+async def test_cmp07_a_crash_after_a_child_seal_delivers_the_sealed_result_once(db, monkeypatch):
+    eng = Engine(db)
+    real = calls.deliver
+    crashed = []
+
+    async def crash_once(engine, child, notify=False):
+        if not crashed:
+            crashed.append(child)
+            raise SimulatedCrash("the worker dies after the child sealed its result")
+        return await real(engine, child, notify)
+
+    monkeypatch.setattr(calls, "deliver", crash_once)
+    with pytest.raises(SimulatedCrash):
+        await catalogue.run_fixture(eng, "optimize-default")
+    monkeypatch.setattr(calls, "deliver", real)
+    (first,) = runs(db, "candidate")
+    assert crashed == [first.id] and first.status == "completed"
+    with db.read() as s:
+        assert s.get(WfReturn, first.id) is None  # sealed, not consumed
+    rid = runs(db, "optimize")[0].id
+    calls_before = list(world(db, rid)["calls"])
+    eng2 = restarted(db)
+    await eng2.recover()
+    assert (row(db, rid).status, out(db, rid)["outputs"]["final"]) == ("completed", 69)
+    assert len(runs(db, "candidate")) == 3  # the sealed child was delivered, not rerun
+    assert world(db, rid)["calls"][:len(calls_before)] == calls_before
+    assert [c[0] for c in world(db, rid)["calls"]].count("demo.analyze") == 3
+    # a duplicate return is recorded and changes nothing
+    rnd = runs(db, "round-cycle")[0]
+    before = (row(db, rnd.id).version, values(db, rnd.id, "plan"))
+    assert await calls.deliver(eng2, first.id) is False
+    with db.read() as s:
+        assert s.get(WfReturn, first.id).duplicates == 1
+    assert (row(db, rnd.id).version, values(db, rnd.id, "plan")) == before
+    assert [t.kind for t in trs(db, rnd.id)].count("duplicate") == 1
+    assert [t.kind for t in trs(db, rnd.id)].count("return") == 2  # one effective continuation per call
+
+
+def publisher() -> dict:
+    return wf("publisher", "publish", {**LAT, "receipt": {"type": "Receipt"}}, {
+        "publish": {"kind": "task", "handler": "demo.publish", "in": {"latency": "latency"}, "out": {"receipt": "receipt"},
+                    "next": {"done": {"node": "done"}}},
+        "done": done("latency")})
+
+
+def pub_root() -> dict:
+    return wf("pub-root", "call", {**LAT, "got": {"type": "LatencyUs"}},
+              {"call": call("publisher", {"latencyUs": "latency"}, {"final": "got"}, "done"), "done": done("got")})
+
+
+async def test_run02_an_effect_in_a_child_is_reconciled_by_its_intent_after_a_crash(db):
+    eng = Engine(db)
+    store(eng, publisher())
+    with pytest.raises(SimulatedCrash):
+        await run_generic(eng, pub_root(), {"latencyUs": 7}, crashAfterWrite=True)
+    rid = runs(db, "pub-root")[0].id
+    assert len(world(db, rid)["published"]) == 1
+    await restarted(db).recover()
+    assert row(db, rid).status == "completed"
+    assert len(world(db, rid)["published"]) == 1  # reconciled, not written again
+    with db.read() as s:
+        (i,) = list(s.scalars(select(WfIntent)))
+    kid = runs(db, "publisher")[0]
+    assert (i.status, i.how, i.run_id) == ("done", "reconciled", kid.id)
+    assert i.key.startswith(f"{kid.id}:-:0:publish#")  # the intent key carries the invocation ancestry
+
+
+# =========================================================================== CMP-08 a wait inside one fork arm
+async def test_cmp08_a_wait_in_one_arm_does_not_block_the_other(db):
+    eng = Engine(db)
+    store(eng, approval_child(), copy_child())
+    rid = await run_generic(eng, fan(), FAN_IN)
+    a, b = runs(db, "approval")[0], runs(db, "copy-child")[0]
+    assert (row(db, rid).status, row(db, rid).node, a.status, b.status) == ("waiting", "join", "waiting", "completed")
+    assert [t.kind + ":" + (t.node or "") for t in trs(db, rid)][-3:] == ["call:callA", "call:callB", "return:callB"]
+    with db.read() as s:
+        (w,) = list(s.scalars(select(WfWait)))
+    assert (w.run_id, w.status, json.loads(w.correlation_json)) == (a.id, "active", {"ticket": "T-1"})
+    eng2 = restarted(db)  # a restart while the arm waits
+    await eng2.recover()
+    assert row(db, rid).status == "waiting"
+    ch = eng2.load(rid).channel
+    other = await eng2.deliver_event("demo.approved", {"ticket": "T-9", "by": "x"}, ch)
+    assert other["resumed"] == [] and row(db, a.id).status == "waiting"
+    res = await eng2.deliver_event("demo.approved", {"ticket": "T-1", "by": "reviewer"}, ch)
+    assert res["resumed"] == [a.id]  # only its child resumes
+    assert (row(db, rid).status, row(db, a.id).status) == ("completed", "completed")
+    kinds = [(t.kind, t.node) for t in trs(db, rid)]
+    assert kinds.count(("node", "join")) == 1 and kinds.index(("return", "callB")) < kinds.index(("return", "callA"))
+    assert json.loads([t for t in trs(db, rid) if t.node == "join"][0].decision_json)["outputs"]
+    assert values(db, rid, "arms") == [(0, ["a", "b"], "output")]
+    dup = await eng2.deliver_event("demo.approved", {"ticket": "T-1", "by": "reviewer"}, ch)
+    assert dup["duplicate"] is True and [k for k, n in kinds].count("end") == 1
+
+
+# =========================================================================== CMP-09 private markers
+async def test_cmp09_private_markers_never_leave_their_leaf(db):
+    eng = Engine(db)
+    w = catalogue.make_world("optimize-default")
+    w.data["toolProbe"] = True
+    rid = await catalogue.run_fixture(eng, "optimize-default", world=w)
+    assert row(db, rid).status == "completed"
+    with db.read() as s:
+        invs = list(s.scalars(select(WfInvocation)))
+        traces = list(s.scalars(select(WfTrace)))
+        public = [json.dumps([r.state_json, r.output_json, r.inputs_json, r.definition_json]) for r in s.scalars(select(WfRun))]
+        public += [t.decision_json or "" for t in s.scalars(select(WfTransition))] + \
+                  [t.note or "" for t in s.scalars(select(WfTransition))]
+        public += [d.value_json for d in s.scalars(select(WfData))]
+        public += [o.external_json or "" for o in s.scalars(select(WfOperation))]
+        public += [i.input_json or "" for i in invs] + [i.authz_json for i in invs]
+    public.append(json.dumps(calls.tree(eng, rid)))
+    for marker in (composition.MARKER, composition.TOOL_MARKER):
+        assert not [p for p in public if marker in p], marker
+    analyst = [i for i in invs if i.role == "demo.analyst"]
+    assert all(json.loads(i.authz_json) == [{"tool": "private.read", "allowed": False, "reason": "not granted to the leaf"}]
+               for i in analyst)
+    # the Skill text reached the Analyst's own activations only; its trace keeps the protected text by digest
+    assert world(db, rid)["markerSeen"] == [["demo.analyze", True], ["demo.implement", False]] * 3
+    assert not [t for t in traces if composition.MARKER in t.request_json + t.replies_json]
+    assert all(m.get("protected") for t in traces for r in json.loads(t.request_json) for m in r["messages"]
+               if m["role"] == "system")
+    # exporting an internal child value through the caller's mapping is refused
+    p = grammar.validate(_optimize_with(_internal), eng.releases, eng.resolver)
+    assert any(e.get("code") == "unknown_port" for e in p.errors)
+
+
+# =========================================================================== CMP-10 / AGT-04 pinned child revisions
+async def test_cmp10_agt04_a_run_keeps_its_pinned_child_and_only_the_adopting_site_changes(db):
+    eng = Engine(db)
+    store(eng, copy_child(), approval_child())
+    v1 = fan(a=("copy-child", 1))
+    rid = catalogue.start_fixture(eng, GENERIC, v1, inputs=FAN_IN)
+    await eng.drive(rid, until=lambda r: r.status == "waiting")  # both calls committed; "crash"
+    # the shared child gets a revision 2; a new caller revision adopts it at site B only
+    store(eng, copy_child(2))
+    v2 = copy.deepcopy(v1)
+    v2["revision"] = 2
+    v2["nodes"]["callB"]["workflow"]["revision"] = 2
+    assert not grammar.validate(v2, eng.releases, eng.resolver).errors
+    await restarted(db).recover()
+    old = [k for k in runs(db, "copy-child") if k.parent_id == rid]
+    assert row(db, rid).status == "completed" and [k.revision for k in old] == [1, 1]
+    pinned = json.loads(row(db, rid).resolved_json)["_definitions"]
+    assert set(pinned) == {"copy-child@1"}
+    assert all(json.loads(k.definition_json) == pinned["copy-child@1"]["definition"] == copy_child() for k in old)
+    rid2 = await run_generic(restarted(db), v2, FAN_IN)
+    new = [k for k in runs(db, "copy-child") if k.parent_id == rid2]
+    assert row(db, rid2).status == "completed" and [(k.call_path, k.revision) for k in new] == [("fan/callA", 1),
+                                                                                                ("fan/callB", 2)]
+    assert set(json.loads(row(db, rid2).resolved_json)["_definitions"]) == {"copy-child@1", "copy-child@2"}
+    # a stored revision is immutable: other content under copy-child@1 is refused
+    with pytest.raises(dependencies.DependencyConflict):
+        store(eng, dict(copy_child(2), revision=1))
+
+
+# =========================================================================== CMP-11 depth, work and effect limits
+async def test_cmp11_excess_depth_is_rejected_before_launch(db):
+    eng = Engine(db)
+    leaf = copy_child()
+    store(eng, leaf)
+    callee = "copy-child"
+    for i in range(1, 8):  # depth: link7 → … → link1 → copy-child is 8 levels
+        store(eng, chain(f"link{i}", callee))
+        callee = f"link{i}"
+    assert not grammar.validate(chain("top8", "link6"), eng.releases, eng.resolver).errors  # 8 levels: allowed
+    p = grammar.validate(chain("top9", "link7"), eng.releases, eng.resolver)
+    assert any("depth_exceeded" in json.dumps(e) for e in p.errors), p.errors
+    with pytest.raises(DefinitionError):
+        catalogue.start_fixture(eng, GENERIC, chain("top9", "link7"), inputs={"latencyUs": 1})
+    assert not runs(db, "top9")
+    rid = await run_generic(eng, chain("top8", "link6"), {"latencyUs": 3})
+    assert row(db, rid).status == "completed" and max(r.depth for r in runs(db)) == 8
+
+
+async def test_cmp11_the_root_work_budget_blocks_and_fences_pending_descendants(db):
+    eng = Engine(db, policy={"maxActivations": 5})
+    store(eng, approval_child(), copy_child())
+    rid = await run_generic(eng, fan(), FAN_IN)
+    a, b = runs(db, "approval")[0], runs(db, "copy-child")[0]
+    assert (b.status, b.exit_reason) == ("blocked", "root_budget_exhausted")
+    assert (row(db, rid).status, row(db, rid).exit_reason) == ("blocked", "root_budget_exhausted")
+    assert out(db, rid)["child"] == b.id and out(db, rid)["path"] == "fan/callB"
+    assert (a.status, a.exit_reason) == ("blocked", "fenced")
+    with db.read() as s:
+        assert [w.status for w in s.scalars(select(WfWait))] == ["cancelled"]
+    assert calls.charges(eng, rid) == 5
+    assert values(db, b.id, "copied") == [(0, 5, "output")]  # the last verified state is kept
+    assert out(db, rid)["lastVerifiedState"]["data"]
+
+
+async def test_cmp11_an_uncertain_write_in_a_child_propagates_effect_unknown(db):
+    eng = Engine(db)
+    store(eng, publisher())
+    with pytest.raises(SimulatedCrash):
+        await run_generic(eng, pub_root(), {"latencyUs": 7}, crashAfterWrite=True)
+    rid = runs(db, "pub-root")[0].id
+    with db.write() as s:  # the provider can no longer say whether the write happened
+        r = s.get(WfRun, rid)
+        w = json.loads(r.world_json)
+        w["ambiguous"] = True
+        r.world_json = json.dumps(w)
+    await restarted(db).recover()
+    kid = runs(db, "publisher")[0]
+    assert (kid.status, kid.exit_reason) == ("blocked", "effect_unknown")
+    assert (row(db, rid).status, row(db, rid).exit_reason) == ("blocked", "effect_unknown")
+    o = out(db, rid)
+    assert o["effectKey"] == out(db, kid.id)["effectKey"] and o["path"] == "pub-root/call"
+    assert "cannot say" not in (row(db, rid).error or "")  # the child's error text stays in the child
+    assert len(world(db, rid)["published"]) == 1
+
+
+# =========================================================================== AGT-01 one Skill per leaf activation
+async def test_agt01_one_skill_reused_in_separate_child_invocations(db):
+    rid = await catalogue.run_fixture(Engine(db), "optimize-default")
+    with db.read() as s:
+        inv = [i for i in s.scalars(select(WfInvocation)) if i.role == "demo.analyst"]
+    assert len(inv) == 3 and len({i.run_id for i in inv}) == 3 and len({i.op_id for i in inv}) == 3
+    assert {(i.skill_ref, i.skill_sha256) for i in inv} == {(inv[0].skill_ref, inv[0].skill_sha256)}
+    assert inv[0].skill_ref == "demo.analyst@1"
+    # each activation sees only its own invocation's inputs (no shared memory between calls)
+    assert [json.loads(i.input_json) for i in inv] == [{"base": 100, "outerRound": 1, "attempt": 1},
+                                                       {"base": 100, "outerRound": 1, "attempt": 2},
+                                                       {"base": 76, "outerRound": 2, "attempt": 1}]
+    assert row(db, rid).status == "completed"
+
+
+# =========================================================================== DAT-08 a restricted child return
+def test_dat08_a_restricted_field_returned_by_a_child_is_refused_at_its_consumer(db):
+    eng = Engine(db)
+    child = wf("audit-child", "audit", {"latency": LAT["latency"], "plan": {"type": "AuditedPlan"}, "out": {"type": "AuditedPlan"}}, {
+        "audit": {"kind": "task", "handler": "demo.audit", "in": {"latency": "latency"}, "out": {"plan": "plan"},
+                  "next": {"done": {"node": "ret"}}},
+        "ret": {"kind": "end", "handler": "demo.returnAudit", "in": {"plan": "plan"}, "out": {"plan": "out"}}})
+    store(eng, child)
+    root = wf("audit-root", "call", {**LAT, "got": {"type": "AuditedPlan"}, "seen": {"type": "LatencyUs"}}, {
+        "call": call("audit-child", {"latencyUs": "latency"}, {"plan": "got"}, "inspect"),
+        "inspect": {"kind": "task", "handler": "demo.inspect", "in": {"plan": "got"}, "out": {"latency": "seen"},
+                    "next": {"done": {"node": "done"}}},
+        "done": done("seen")})
+    p = grammar.validate(root, eng.releases, eng.resolver)
+    assert [(e["path"], e["code"]) for e in p.errors] == [("nodes.inspect.in.plan", "restricted_transfer")]
+    assert "reviewer only" not in json.dumps(p.errors)
+
+
+# =========================================================================== RUN-03 a capability revoked during a wait
+def gated() -> dict:
+    d = composition.load("candidate")
+    d["id"] = "gated"
+    d["entry"] = "hold"
+    d["data"]["ticket"] = {"type": "Ticket", "input": "ticket"}
+    d["data"]["approver"] = {"type": "Ticket"}
+    d["nodes"]["hold"] = {"kind": "wait", "handler": "demo.hold", "in": {"ticket": "ticket"}, "out": {"approver": "approver"},
+                          "next": {"approved": {"node": "analyze"}, "timeout": {"node": "analyze"}}}
+    return d
+
+
+def gated_root() -> dict:
+    return wf("gated-root", "call", {
+        "base": {"type": "LatencyUs", "input": "baseUs"}, "one": {"type": "Iteration", "literal": 1},
+        "ticket": {"type": "Ticket", "input": "ticket"}, "plan": {"type": "PlanRef"}, "patch": {"type": "PatchRef"},
+        "final": {"type": "PlanRef"}, "fpatch": {"type": "PatchRef"}}, {
+        "call": {"kind": "workflowAgent", "workflow": {"id": "gated", "revision": 1},
+                 "in": {"baseUs": "base", "outerRound": "one", "attempt": "one", "ticket": "ticket"},
+                 "out": {"plan": "plan", "patch": "patch"}, "next": {"completed": {"node": "done"}}},
+        "done": {"kind": "end", "handler": "demo.returnCandidate", "in": {"plan": "plan", "patch": "patch"},
+                 "out": {"plan": "final", "patch": "fpatch"}}})
+
+
+async def test_run03_a_role_revoked_during_a_wait_never_runs_and_a_duplicate_resume_is_ignored(db):
+    eng = Engine(db)
+    store(eng, gated())
+    rid = await run_generic(eng, gated_root(), {"baseUs": 100, "ticket": "T-3"})
+    kid = runs(db, "gated")[0]
+    assert (row(db, rid).status, kid.status) == ("waiting", "waiting")
+    eng2 = restarted(db)
+    eng2.revoked["demo.analyst"] = {"*"}  # the host policy changes while the child waits
+    ch = eng2.load(rid).channel
+    first = await eng2.deliver_event("demo.approved", {"ticket": "T-3", "by": "reviewer"}, ch)
+    assert first["resumed"] == [kid.id]
+    k = row(db, kid.id)
+    assert k.status in ("failed", "blocked") and world(db, rid)["modelCalls"] == 0  # the revoked leaf never ran
+    assert (row(db, rid).status, row(db, rid).exit_reason) == (k.status, k.exit_reason)
+    seq = len(trs(db, kid.id))
+    dup = await eng2.deliver_event("demo.approved", {"ticket": "T-3", "by": "reviewer"}, ch)
+    assert dup["duplicate"] is True and dup["resumed"] == [] and len(trs(db, kid.id)) == seq
+    with db.read() as s:
+        assert [e.deliveries for e in s.scalars(select(WfEvent))] == [2]
+
+
+# =========================================================================== OBS-03 replay writes nothing
+async def test_obs03_replaying_a_finished_tree_repeats_no_call_or_publication(db):
+    eng = Engine(db)
+    store(eng, publisher())
+    rid = await run_generic(eng, pub_root(), {"latencyUs": 7})
+    before = (world(db, rid), [r.version for r in runs(db)])
+    for _ in range(2):
+        e = restarted(db)
+        await e.recover()
+        await e.drive(rid)
+        assert await calls.settle(e, rid) is False
+    assert (world(db, rid), [r.version for r in runs(db)]) == before
+    assert len(world(db, rid)["published"]) == 1
+
+
+# =========================================================================== the portable project, over the API
+W = "/api/v1/workflows"
+
+
+async def test_cmp01_the_template_export_and_import_carry_the_exact_dependency_closure(running_app, settings, tmp_path,
+                                                                                         workspace):
+    from tests.backend.conftest import make_settings
+
+    h = await running_app()
+    api = h.api
+    r = await api.post(f"{W}/templates/optimize")
+    assert r.status_code == 201, r.text
+    listed = {w["id"] for w in (await api.get(W)).json()["workflows"]}
+    assert {"optimize", "round-cycle", "candidate"} <= listed
+    run = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
+    assert (run["status"], run["exitReason"], run["depth"], run["parent"]) == ("completed", "target_met", 1, None)
+    inv = (await api.get(f"{W}/runs/{run['id']}/invocations")).json()
+    assert inv["root"] == run["id"] and [c["path"] for c in inv["tree"]["children"]] == \
+        ["optimize/tune[1]/roundAgent", "optimize/tune[2]/roundAgent"]
+    leaf = inv["tree"]["children"][0]["children"][1]
+    child = (await api.get(f"{W}/runs/{leaf['run']}/invocations")).json()
+    assert child["root"] == run["id"] and child["selected"] == leaf["run"]  # a child is inspected through its root
+    roots = [x["id"] for x in (await api.get(f"{W}/runs/list")).json()["runs"]]
+    everything = (await api.get(f"{W}/runs/list?children=true")).json()["runs"]
+    assert roots == [run["id"]] and len(everything) == 6
+    assert "optimize/tune[1]/roundAgent → round-cycle/attempts[2]/build" in {x["callPath"] for x in everything if x["depth"] == 3}
+
+    p = (await api.get(f"{W}/optimize/export")).json()["project"]
+    assert [(x["workflow.json"]["id"], x["workflow.json"]["revision"]) for x in p["dependencies"]] == \
+        [("candidate", 1), ("round-cycle", 1)]
+    text = json.dumps(p)
+
+    # another, empty workspace: the project loads as one dependency graph and runs the same way
+    other = await running_app(make_settings(tmp_path / "other", workspace))
+    r = await other.api.post(f"{W}/import", json={"text": text})
+    assert r.status_code == 201, r.text
+    run2 = (await other.api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
+    assert (run2["status"], run2["exitReason"]) == ("completed", "target_met")
+    # importing it again keeps the identical dependencies; other content under a pinned identity is refused
+    assert (await other.api.post(f"{W}/import", json={"text": text})).status_code == 201
+    bad = json.loads(text)
+    bad["dependencies"][0]["workflow.json"]["title"] = "Someone else's candidate"
+    r = await other.api.post(f"{W}/import", json={"text": json.dumps(bad)})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "DEPENDENCY_CONFLICT"
+    # pins resolve the same after a restart
+    await h.stop()
+    h = await running_app(settings)
+    again = (await h.api.get(f"{W}/runs/{run['id']}/invocations")).json()
+    assert again["tree"] == inv["tree"]
+
+
+async def test_cmp01_a_missing_dependency_is_reported_at_the_caller(running_app):
+    h = await running_app()
+    d = composition.load("round-cycle")
+    r = await h.api.post(f"{W}/import", json={"text": json.dumps(d)})
+    assert r.status_code == 400, r.text
+    problems = r.json()["error"]["details"]["problems"]
+    assert any(e["path"] == "nodes.attempts.nodes.build.workflow" for e in problems), problems
+
+
+# =========================================================================== AGT-02 switch a leaf to a child workflow
+L = "/api/v1/library"
+GRANTS = ["demo.analyst: (none)", "demo.engineer: (none)"]  # each leaf role, with no resource grant
+
+
+def leafy() -> dict:
+    return wf("leafy", "step", {"base": {"type": "LatencyUs", "input": "baseUs"}, "outer": {"type": "Iteration", "literal": 1},
+                                "got": {"type": "LatencyUs"}, "final": {"type": "LatencyUs"}}, {
+        "step": {"kind": "task", "handler": "demo.copy", "in": {"latency": "base"}, "out": {"latency": "got"},
+                 "next": {"done": {"node": "done"}}},
+        "done": done("got")})
+
+
+async def test_agt02_a_child_with_two_returns_needs_an_explicit_route_repair(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/round-cycle")).status_code == 201
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(leafy())})).status_code == 201
+    ref = {"id": "round-cycle", "revision": 1}
+    pv = (await api.post(f"{L}/workflows/leafy/implementation/preview", json={"site": ["step"], "workflow": ref})).json()
+    assert not pv["runnable"]
+    repair = [x for x in pv["diagnostics"] if x["code"] == "route_repair"]
+    assert repair and repair[0]["lost"] == ["done"] and repair[0]["returns"] == ["completed", "partial"]
+    assert repair[0]["path"] == "nodes.step.next" and pv["node"]["next"] == {}  # done never stands in for a return
+    assert {x["code"] for x in pv["diagnostics"]} >= {"route_repair", "missing_input"}
+    assert pv["before"] == {"implementation": "handler", "handler": "demo.copy", "inputs": {"latency": "LatencyUs"},
+                            "outputs": {"latency": "LatencyUs"}, "outcomes": ["done"]}
+    assert pv["after"]["outcomes"] == ["completed", "partial"] and set(pv["after"]["inputs"]) == {"baseUs", "outerRound"}
+    assert pv["hierarchy"] == {"workflow": "round-cycle", "revision": 1, "calls": [
+        {"site": "attempts/build", "workflow": "candidate", "revision": 1, "calls": []}]}
+    assert pv["grants"] == {"from": [], "to": GRANTS}  # the transitive grants the switch introduces
+    # the incompatible work is kept as a draft with its errors; the saved revision is untouched and still runs
+    r = await api.post(f"{L}/workflows/leafy/implementation", json={"site": ["step"], "workflow": ref, "revision": 1,
+                                                                   "token": pv["token"], "asDraft": True})
+    assert r.status_code == 201, r.text
+    assert r.json()["draft"]["valid"] is False and r.json()["draft"]["errors"]
+    refused = await api.post(f"{L}/workflows/leafy/implementation", json={"site": ["step"], "workflow": ref, "revision": 1,
+                                                                         "token": pv["token"]})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "NOT_ADOPTABLE"
+    old = (await api.post(f"{W}/leafy/runs?wait=true", json={"inputs": {"baseUs": 100}})).json()
+    assert (old["status"], old["revision"]) == ("completed", 1)
+    # the explicit repair: bindings, the new destination of the saving, and a route for each return
+    fix = {"in": {"baseUs": "base", "outerRound": "outer"}, "out": {"verifiedUs": "got", "savedUs": "saving"},
+           "data": {"saving": {"type": "DeltaUs"}}, "next": {"completed": {"node": "done"}, "partial": {"node": "done"}}}
+    pv = (await api.post(f"{L}/workflows/leafy/implementation/preview",
+                         json={"site": ["step"], "workflow": ref, "repair": fix})).json()
+    assert pv["runnable"], pv["diagnostics"]
+    assert (await api.delete(f"{W}/leafy/draft")).status_code == 200
+    r = await api.post(f"{L}/workflows/leafy/implementation", json={"site": ["step"], "workflow": ref, "repair": fix,
+                                                                   "revision": 1, "token": pv["token"],
+                                                                   "requestId": "switch-0001"})
+    assert r.status_code == 201, r.text
+    assert (r.json()["fromRevision"], r.json()["toRevision"]) == (1, 2)
+    new = (await api.post(f"{W}/leafy/runs?wait=true", json={"inputs": {"baseUs": 100}})).json()
+    assert (new["status"], new["revision"]) == ("completed", 2)
+    tree = (await api.get(f"{W}/runs/{new['id']}/invocations")).json()["tree"]
+    assert [c["path"] for c in tree["children"]] == ["leafy/step"] and len(tree["children"][0]["children"]) == 2
+    again = await api.post(f"{L}/workflows/leafy/implementation", json={"site": ["step"], "workflow": ref, "repair": fix,
+                                                                       "revision": 1, "token": pv["token"],
+                                                                       "requestId": "switch-0001"})
+    assert again.json()["replayed"] is True  # the same request returns the same receipt
+
+
+# =========================================================================== AGT-03 open a composite, then its leaf
+async def test_agt03_only_the_nested_leaf_offers_its_bound_skill(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    SP = "/api/v1/skill-packages"
+    q = "host=local&workflow=optimize&revision=1"
+    comp = await api.get(f"{SP}/bound?{q}&path=tune/roundAgent")
+    assert comp.status_code == 400
+    e = comp.json()["error"]
+    assert e["code"] == "not_agent" and e["details"]["kind"] == "workflowAgent"
+    assert e["details"]["workflow"] == {"id": "round-cycle", "revision": 1}
+    leaf = (await api.get(f"{SP}/bound?{q}&path=tune/roundAgent/attempts/build/analyze")).json()
+    b = leaf["binding"]
+    assert (b["workflow"], b["revision"], b["skillRef"], b["sourceAccess"]) == ("candidate", 1, "demo.analyst@1", "readable")
+    assert b["path"] == "optimize/tune/roundAgent → round-cycle/attempts/build → candidate/analyze"
+    assert [(a["workflow"], a["node"]) for a in b["ancestry"]] == [("optimize", "tune/roundAgent"),
+                                                                    ("round-cycle", "attempts/build")]
+    text = (await api.get(f"{SP}/bound/file?{q}&path=tune/roundAgent/attempts/build/analyze&file=SKILL.md")).json()
+    assert composition.MARKER in text["text"]  # the author may read the authorized leaf's own Skill
+    run = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
+    pinned = (await api.get(f"{SP}/bound?host=local&run={run['id']}&path=tune/roundAgent/attempts/build/implement")).json()
+    assert (pinned["binding"]["workflow"], pinned["binding"]["skillRef"]) == ("candidate", "demo.engineer@1")
+    # current permission: a hidden child is not resolved through its caller
+    assert (await api.post(f"{L}/visibility", json={"workflow": "candidate", "visibility": "reviewer"})).status_code == 200
+    hidden = await api.get(f"{SP}/bound?{q}&path=tune/roundAgent/attempts/build/analyze")
+    assert hidden.status_code == 404
+
+
+# =========================================================================== VIS-02 / AGT-04 extract, then adopt upward
+async def test_vis02_agt04_extract_a_subgraph_and_adopt_it_one_site_at_a_time(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    # half of a fork: refused with the missing boundary
+    await api.post(f"{W}/templates/round-cycle")
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(copy_child())})).status_code == 201
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(fan(a=("copy-child", 1)))})).status_code == 201
+    bad = (await api.post(f"{L}/workflows/fan/extract/preview", json={"nodes": ["fork", "callA"], "id": "half"})).json()
+    cut = [x for x in bad["diagnostics"] if x["code"] == "incomplete_boundary"]
+    assert not bad["runnable"] and cut and cut[0]["missing"] == ["callB", "join"] and cut[0]["boundary"] == "fork"
+    # the Analyst and Implementer leaves of candidate@1 become candidate-core@1
+    pv = (await api.post(f"{L}/workflows/candidate/extract/preview",
+                         json={"nodes": ["analyze", "implement"], "id": "candidate-core"})).json()
+    assert pv["runnable"], pv["diagnostics"]
+    assert pv["boundary"] == {"entry": ["analyze"], "exit": ["return"], "inputs": ["attemptNo", "base", "outer"],
+                              "outputs": ["plan", "patch"]}
+    assert [(g["node"], g["role"], g["skill"]) for g in pv["grants"]] == [("analyze", "demo.analyst", "demo.analyst@1"),
+                                                                         ("implement", "demo.engineer", "demo.engineer@1")]
+    assert pv["child"]["nodes"]["analyze"]["skill"] == "demo.analyst@1"  # the leaves keep their exact bindings
+    r = await api.post(f"{L}/workflows/candidate/extract", json={"nodes": ["analyze", "implement"], "id": "candidate-core",
+                                                                "revision": 1, "token": pv["token"]})
+    assert r.status_code == 201, r.text
+    assert r.json()["created"] == ["candidate-core@1"] and r.json()["toRevision"] == 2
+    # adopt candidate@2 at round-cycle's one site, then round-cycle@2 at optimize's; revision 1 of each is untouched
+    for wid, site, ref in (("round-cycle", ["attempts", "build"], {"id": "candidate", "revision": 2}),
+                           ("optimize", ["tune", "roundAgent"], {"id": "round-cycle", "revision": 2})):
+        pv = (await api.post(f"{L}/workflows/{wid}/implementation/preview", json={"site": site, "workflow": ref})).json()
+        assert pv["runnable"], pv["diagnostics"]
+        assert pv["versions"]["interface"]["outcomes"]["changed"] is False
+        assert pv["versions"]["nodes"]
+        r = await api.post(f"{L}/workflows/{wid}/implementation", json={"site": site, "workflow": ref, "revision": 1,
+                                                                       "token": pv["token"]})
+        assert r.status_code == 201, r.text
+    v1 = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default", "revision": 1})).json()
+    v2 = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
+    for run, rev, depth in ((v1, 1, 3), (v2, 2, 4)):
+        assert (run["status"], run["exitReason"], run["revision"]) == ("completed", "target_met", rev)
+        d = (await api.get(f"{W}/runs/{run['id']}")).json()
+        assert d["output"]["outputs"]["final"] == 69  # the extraction preserved the public behaviour
+        rows = (await api.get(f"{W}/runs/list?children=true")).json()["runs"]
+        assert max(x["depth"] for x in rows if x["root"] == run["id"]) == depth
+
+
+# =========================================================================== CMP-12 the earlier projects, unchanged
+async def test_cmp12_schema_2_and_3_projects_reopen_and_run_as_before(running_app):
+    from backend.app.workflows.fixtures import TEMPLATES_DIR
+
+    h = await running_app()
+    api = h.api
+    tpl2 = json.loads((TEMPLATES_DIR / "wiki-evidence-review.json").read_text("utf-8"))
+    r = await api.post(f"{W}/import", json={"text": json.dumps(tpl2)})
+    assert r.status_code == 201 and r.json()["definition"] == tpl2
+    assert (await api.post(f"{W}/templates/latency-canvas")).status_code == 201
+    tpl3 = (await api.get(f"{W}/latency-canvas")).json()["definition"]
+    assert tpl3["schemaVersion"] == 3
+    for wid, tpl, body in (("wiki-evidence-review", tpl2, {"mode": "fixture"}), ("latency-canvas", tpl3, {})):
+        exp = (await api.get(f"{W}/{wid}/export")).json()["project"]
+        assert exp["workflow.json"] == tpl and "dependencies" not in exp  # no composition is added to them
+        again = (await api.post(f"{W}/import", json={"bundle": exp})).json()
+        assert again["created"] is False and again["definition"] == tpl
+        run = (await api.post(f"{W}/{wid}/runs?wait=true", json=body)).json()
+        assert run["status"] == "completed", run
+        rows = (await api.get(f"{W}/runs/list?children=true")).json()["runs"]
+        assert [(x["depth"], x["parent"]) for x in rows if x["id"] == run["id"]] in ([(1, None)], [(None, None)])
+    # the Analyst leaf offers its Skill; its composite caller offers workflow actions (AGT-03 covers the path)
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    pv = (await api.post(f"{L}/workflows/optimize/implementation/preview",
+                         json={"site": ["tune", "roundAgent"], "workflow": {"id": "round-cycle", "revision": 1}})).json()
+    assert pv["unchanged"] is True and pv["runnable"] is False and pv["diagnostics"] == []
+
+
+# =========================================================================== OBS-03 a restricted viewer's trace
+async def test_obs03_a_restricted_viewer_sees_a_hidden_child_as_an_opaque_reference(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    run = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
+    full = (await api.get(f"{W}/runs/{run['id']}/invocations")).json()["tree"]
+    leaves = [g for c in full["children"] for g in c["children"]]
+    assert len(full["children"]) == 2 and len(leaves) == 3 and all(g["workflow"]["id"] == "candidate" for g in leaves)
+    assert (await api.post(f"{L}/visibility", json={"workflow": "candidate", "visibility": "reviewer"})).status_code == 200
+    reduced = (await api.get(f"{W}/runs/{run['id']}/invocations")).json()
+    hidden = [g for c in reduced["tree"]["children"] for g in c["children"]]
+    assert hidden == [{"run": None, "restricted": True, "children": []}] * 3  # no id, path, step or value of the hidden child
+    text = json.dumps(reduced)
+    assert "candidate" not in text and composition.MARKER not in text
+    for g in leaves:
+        for url in (f"{W}/runs/{g['run']}", f"{W}/runs/{g['run']}/traces", f"{W}/runs/{g['run']}/data",
+                    f"{W}/runs/{g['run']}/invocations"):
+            assert (await api.get(url)).status_code == 404, url
+    root_traces = (await api.get(f"{W}/runs/{run['id']}/traces")).text
+    assert composition.MARKER not in root_traces
+    assert (await api.get(f"{W}/runs/{run['id']}/invocations?as=reviewer")).json()["tree"] == full
+
+
+async def test_cmp01_a_called_child_cannot_be_deleted_under_its_caller(running_app):
+    h = await running_app()
+    api = h.api
+    assert (await api.post(f"{W}/templates/optimize")).status_code == 201
+    r = await api.delete(f"{W}/candidate")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "IN_USE"
+    assert r.json()["error"]["details"]["callers"] == ["round-cycle@1"]
+    assert (await api.get(f"{W}/candidate")).status_code == 200
+    for wid in ("optimize", "round-cycle", "candidate"):  # callers first
+        assert (await api.delete(f"{W}/{wid}")).status_code == 200

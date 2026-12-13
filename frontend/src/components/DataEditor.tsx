@@ -13,6 +13,7 @@ import { ApiError, del, get, post } from "../api";
 import { chooseAction, confirmAction } from "./Confirm";
 import { EditorBar, NativeCanvas, execOf, useCanvasEditor } from "./NativeCanvas";
 import type { DraftInfo, Source } from "./NativeCanvas";
+import { InvocationTree } from "./Composition";
 
 // --------------------------------------------------------------------------- types
 export interface T {
@@ -1480,9 +1481,12 @@ function NativeRuns({ wf, d, reg, fixtures, runs, run, setRun, start, viewer, ve
   const [epoch, setEpoch] = useState(0);
   const vals = useLoad<ValuesData>(`${wf}|${d.revision}|${viewer}`, version, () => get(`/workflows/${encodeURIComponent(wf)}/values${query({ as: viewer, revision: d.revision })}`),
     (e) => onMsg({ text: `The stored values could not be loaded — ${errText(e)}`, error: true }));
-  const data = useRunData(run, viewer, version, onMsg).data;
-  const detail = useLoad<RunDetail>(run ? `${run}|${viewer}` : null, version, () => get(`/workflows/runs/${run}${query({ as: viewer })}`),
-    (e) => onMsg({ text: `Run ${run?.slice(0, 8)} could not be loaded — ${errText(e)}`, error: true })).data;
+  // a child invocation picked in the invocation tree shows its own run data
+  const [drill, setDrill] = useState<{ root: string; run: string } | null>(null);
+  const at = drill && drill.root === run ? drill.run : run;
+  const data = useRunData(at, viewer, version, onMsg).data;
+  const detail = useLoad<RunDetail>(at ? `${at}|${viewer}` : null, version, () => get(`/workflows/runs/${at}${query({ as: viewer })}`),
+    (e) => onMsg({ text: `Run ${at?.slice(0, 8)} could not be loaded — ${errText(e)}`, error: true })).data;
   // the typed run inputs of the definition; the server adds which of their paths are restricted
   const inputs: InputInfo[] = Object.entries(d.data ?? {}).filter(([, r]) => typeof r?.input === "string")
     .map(([k, r]) => ({ name: r.input as string, data: k, type: r.type, restricted: vals.data?.inputs.find((i) => i.name === r.input)?.restricted }));
@@ -1569,13 +1573,14 @@ function NativeRuns({ wf, d, reg, fixtures, runs, run, setRun, start, viewer, ve
           ))}
         </div>
         {data && detail && (
-          <div className="wf-run" data-testid="dat-run" data-run={run ?? ""}>
+          <div className="wf-run" data-testid="dat-run" data-run={run ?? ""} data-shown={at ?? ""}>
             <div className="wf-run-head">
               {detail.synthetic ? <span className="wf-badge fixture" data-testid="dat-run-synthetic">{detail.fixture ? `FIXTURE ${detail.fixture} · ` : ""}synthetic data</span> : <span className="wf-badge">{detail.fixture ? `fixture ${detail.fixture}` : "no fixture"}</span>}
               <span className={`wf-status s-${detail.status}`} data-testid="dat-run-status">{detail.status}</span>
               {detail.errorCode && <code className="error-text" data-testid="dat-run-error">{detail.errorCode}</code>}
               <span className="small">workflow <code>{String(data.identity?.workflow)}</code> r{String(data.identity?.revision)} · schema {String(data.identity?.schemaVersion)} · {data.release?.release} · product {String(data.identity?.product)}</span>
             </div>
+            <InvocationTree run={run} selected={at} version={version} onSelect={(r) => setDrill(r && run ? { root: run, run: r } : null)} />
             {detail.output && <pre className="wf-output" data-testid="dat-run-output">{j(detail.output)}</pre>}
             <h4 className="wf-h">Bindings</h4>
             <table className="wf-table" data-testid="dat-run-bindings"><tbody>{Object.entries(data.bindings ?? {}).map(([k, b]) => <tr key={k}><td><code>{k}</code></td><td>{b.producer}</td><td>{b.projection ? <code>{JSON.stringify(b.projection)}</code> : ""}</td></tr>)}</tbody></table>

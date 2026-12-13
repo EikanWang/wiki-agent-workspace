@@ -730,7 +730,7 @@ def preview(ctx: AppContext, eng: Any, d: dict[str, Any], selected: list[list[st
                                               f"{', '.join('/'.join(o['nodePath']) for o in others)}: those sites bind the "
                                               f"same role", "nodes",
                                repair="select every site of the role, or keep this caller on its release"))
-        p = validate(nd, eng.releases)
+        p = validate(nd, eng.releases, eng.resolver)
         diags += [{"severity": "error", **e} for e in p.errors]
     unchanged = to_reg is not None and not changed and to_reg.release == reg.release
     diff = ([{"path": _pointer(k.split("/")), "from": before[k]["skill"], "to": target} for k in changed]  # type: ignore[index]
@@ -828,7 +828,7 @@ def preview_model(ctx: AppContext, eng: Any, d: dict[str, Any], selected: list[l
                                               f"{', '.join('/'.join(o['nodePath']) for o in others)}: those sites bind the "
                                               f"same role", "nodes",
                                repair="select every site of the role, or keep this caller on its release"))
-        diags += [{"severity": "error", **e} for e in validate(nd, eng.releases).errors]
+        diags += [{"severity": "error", **e} for e in validate(nd, eng.releases, eng.resolver).errors]
     unchanged = to_reg is not None and to_reg.release == reg.release
     diff = [{"path": "/registry", "from": reg.release, "to": to_reg.release}] if to_reg is not None and not unchanged else []
     body = {"workflow": d["id"], "head": d["revision"], "definition": _sha(json.loads(_canon(d))), "sites": keys,

@@ -22,6 +22,7 @@ run with no credentials, no network and no GPU.
 - [Native workflows (schema 3 / 4) and the Data editor](#native-workflows-schema-3--4-and-the-data-editor): the
   profile demonstration
 - [The component library](#the-component-library): find, publish a Skill revision, adopt it at one caller, archive
+- [Composition](#composition): child workflows, their invocations, dependencies, extraction and recovery
 - [HTTP API](#http-api)
 - [Where the code is](#where-the-code-is)
 
@@ -663,6 +664,75 @@ query (default `author`).
 **Simulated in this host:** the principals (`?as=`), and the approval of the release a publish registers (the host
 approves its own derived release; there is no separate reviewer or release service).
 
+## Composition
+
+A schema-4 graph can call another saved workflow as an Agent (requirements `Agent_System_V7`, contracts
+`Composition.md`, modules 05, 07 and 08). The call node is `{"kind": "workflowAgent", "workflow": {"id",
+"revision"}, "in", "out", "next"}`. It names an exact child revision; nothing floats to a newer one. The call's
+inputs are the child's run inputs, its outputs the child's End outputs, and its routes the child's declared
+`returns`. A leaf outcome such as `done` never stands in for `completed` or `partial`. The code is
+`native/calls.py` (the runtime), `native/nesting.py` (node paths through calls), `native/dependencies.py` (the
+dependency graph), `native/composition.py` with `native/composition/` (the fixture project) and `agents.py` (switch,
+adopt and extract).
+
+```bash
+# CMP-01 … CMP-12, AGT-01 … AGT-04, VIS-02, DAT-08 (child return), RUN-02, RUN-03, OBS-01 … OBS-03 (no credentials)
+.venv/bin/python -m pytest tests/backend/test_workflows_composition.py -q
+# the composition fixture project (optimize@1 → round-cycle@1 → candidate@1), with the K1 trace oracle
+.venv/bin/python -m backend.app.workflows run-fixtures --release composition-fixture@1
+```
+
+**Invocations.** Each call creates one child run (`wf_runs.parent_id`, `root_id`, `depth`, `call_path`). Its id is
+derived from the caller's logical operation (`call_key`), so a restart finds the child it already created. A child
+runs with its root's adapters, fixture world and pinned closure: the root pins every reachable revision when it
+starts (`resolved_json` → `_definitions`), so a later revision of a child never changes a running tree. Fork arms
+that call children run as separate invocations; a wait inside a child (or an arm) parks only that invocation. The
+caller consumes a child's sealed result exactly once (`wf_returns`). It maps the public outputs, records a `return`
+transition and routes on the child's status. A second delivery of the same result is a `duplicate` transition that
+changes nothing. A child that fails or blocks makes its caller fail or block at the call node, with the child's
+reason.
+
+**Limits.** At most 8 nested calls (`maxCallDepth`), and 100 executable activations per tree (`maxActivations`),
+charged once per operation in `wf_charges`. The activation that would exceed the budget blocks the tree with
+`root_budget_exhausted`. A call cycle (`workflow_cycle`), a missing child (`dependency_unavailable`), an unbound or
+mistyped port (`missing_input`, `unit_mismatch`, `unknown_port`) and an unrouted return (`missing_route`) are refused
+when the graph is saved, at the node's JSON path.
+
+**Dependencies.** `GET /workflows/{id}/export` lists every reachable definition under `dependencies` (callees
+first). Import, a template and a fixture install them at their exact revisions. An identical stored revision is
+kept; different content under the same `id@revision` is refused with 409 `DEPENDENCY_CONFLICT` and nothing is
+stored.
+
+**Inspection.** `GET /workflows/runs/{rid}/invocations` returns the whole tree of the run's root: per invocation its
+workflow and revision, status and reason, depth, full lexical path, the caller's operation, the return the caller
+consumed (with its caller transition and duplicates), its steps and its children, plus the activations charged.
+`GET /workflows/runs/list` lists root runs only unless `children=true`. A child the principal may not see appears as
+`{"run": null, "restricted": true}`. The bound Skill of a leaf inside a child opens from the caller with the full node
+path (`GET /skill-packages/bound?workflow=optimize&revision=1&path=tune/roundAgent/attempts/build/analyze`, or
+`run=` for the revisions a run pinned). The binding names the child revision, the `ancestry` of calls and the full
+path. The call node itself has no Skill (`not_agent`, `kind: workflowAgent`), and a child the principal may not see
+is 404.
+
+**Switch an implementation, adopt a child revision.** `POST /library/workflows/{id}/implementation/preview {site,
+workflow, repair?, revision?}` shows the change at one site: the contract `before` and `after`, which bindings and
+routes are `kept`, the child `hierarchy`, the `versions` difference against the site's current child (nodes,
+dependencies, grants, interface), the transitive `grants`, the `otherSites` that call the same child, and the
+`diagnostics`. A route that cannot be kept gives `route_repair` with the `lost` outcomes and the child's `returns`.
+The `repair` names the bindings (`in`, `out`), new data records (`data`) and a route per return (`next`). The commit
+`POST /library/workflows/{id}/implementation {…, revision, token, requestId?}` checks the head and the preview again
+and stores the caller's next revision with a receipt (`wf_adoptions`, `source` `workflow`). With `asDraft: true` an
+incompatible change is kept as the caller's draft with its errors. Saved revisions and other callers are unchanged.
+
+**Extract as Agent.** `POST /library/workflows/{id}/extract/preview {nodes, id, node?, title?}` checks that the
+top-level selection has one entry and one exit, contains every Fork with its arms and Join and every Branch with its
+Merge (`incomplete_boundary` names the `missing` nodes), and returns values a registered untrusted End passes through.
+It shows the derived `boundary` and `interface`, the leaves (with their roles, Skills and grants) that move, and the
+child. `POST /library/workflows/{id}/extract {…, revision, token, requestId?}` stores the child's revision 1 and the
+caller's next revision together.
+
+**Simulated in this host:** the composition fixture's leaves (`ScriptedLeaves`: scripted Analyst and Implementer
+replies, with the protected system message recorded as a digest only) and its events (`native/composition.py`).
+
 ## HTTP API
 
 All endpoints are under `/api/v1` and need the session; mutating ones also need the CSRF header. Errors are
@@ -706,6 +776,10 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `POST /library/workflows/{id}/adoptions/preview` | `{sites: [[node path]], skill \| model, revision?}` → `head`, `diff`, `affected`, `otherSites`, `from`, `to`, `diagnostics`, `unchanged`, `runnable`, `token` |
 | `POST /library/workflows/{id}/adoptions` · `GET /library/workflows/{id}/adoptions` | `{sites, skill \| model, revision, token, requestId?}` → 201 the receipt (`fromRevision`, `toRevision`, `sites`, `from`, `to`, `diff`, `replayed`); the receipts of a workflow |
 | `GET /library/visibility[?as=]` · `POST /library/visibility` | the restricted workflows the principal may see; `{workflow, visibility}` |
+| `GET /workflows/runs/{rid}/invocations[?as=]` | `root`, `selected` and the invocation `tree` of the run's root (see [Composition](#composition)); `GET /workflows/runs/list?children=true` lists child invocations too |
+| `POST /library/workflows/{id}/implementation/preview` | `{site: [node path], workflow: {id, revision}, repair?: {in, out, next, data}, revision?}` → `before`, `after`, `node`, `kept`, `orphaned`, `hierarchy`, `versions`, `grants`, `otherSites`, `diagnostics`, `unchanged`, `runnable`, `token` |
+| `POST /library/workflows/{id}/implementation` | `{site, workflow, repair?, revision, token, requestId?, asDraft?}` → 201 the receipt (`fromRevision`, `toRevision`, `replayed`), or with `asDraft` the caller's `draft` and `diagnostics`; 409 `NOT_ADOPTABLE`, `STALE_PREVIEW`, `DRAFT_CONFLICT`, `REQUEST_CONFLICT` |
+| `POST /library/workflows/{id}/extract/preview` · `POST /library/workflows/{id}/extract` | `{nodes, id, node?, title?, revision?}` → `boundary`, `interface`, `grants`, `child`, `diagnostics`, `runnable`, `token`; the commit (`revision`, `token`, `requestId?`) → 201 the receipt with `created` |
 
 ## Where the code is
 
@@ -726,7 +800,8 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `routes.py` | the API |
 | `__main__.py` | the CLI |
 | `templates/`, `templates/legacy/`, `skills/` | the templates (revision 4; the `reference@1` ones) and the roles' Skills |
-| `native/` | schema 3 / 4: `grammar.py`, `runtime.py`, `types.py`, `packages.py`, `registry.py`, `profile.py` (the profile releases, handlers, scripted model and fixtures; the copied fixture files in `profile/`), `service.py` (the Data editor's server side) |
+| `native/` | schema 3 / 4: `grammar.py`, `runtime.py`, `types.py`, `packages.py`, `registry.py`, `profile.py` (the profile releases, handlers, scripted model and fixtures; the copied fixture files in `profile/`), `service.py` (the Data editor's server side), `calls.py`, `nesting.py`, `dependencies.py`, `composition.py` and `composition/` (composition: the runtime, nested paths, the dependency graph, the fixture project) |
+| `agents.py`, `library.py`, `bindings.py` | switch / adopt / extract an Agent implementation; the component library; bound Skills |
 
 The UI is `frontend/src/components/Workflows.tsx` (`DataEditor.tsx` for schema 3 / 4). The tests are
 `tests/backend/test_workflows*.py`, the `Workflows:` test in `tests/frontend/app.spec.ts` and

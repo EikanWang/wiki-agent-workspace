@@ -689,7 +689,7 @@ def expose(eng: Any, d: dict[str, Any], source: str, field: str, row: str, consu
             fb = s.get("feedback") or {}
             if nid in fb:
                 fb[pn] = fb.pop(nid)
-    p = validate(nd, eng.releases)
+    p = validate(nd, eng.releases, eng.resolver)
     if p.errors:
         raise ServiceError("INVALID_EXPOSE", f"exposing {source}.{field}[{row}] to {consumer}: {p.errors[0]['message']}", p.errors)
     return {"definition": nd, "added": {"node": f"{lid}/{pn}" if lid else pn, "handler": pick.name, "literal": lit,

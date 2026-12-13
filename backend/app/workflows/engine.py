@@ -44,6 +44,9 @@ TERMINAL = ("completed", "partial", "blocked", "failed")
 # The pinned execution policy (fixture defaults, §3.1 rule 5): retries of transient transport errors after the first
 # attempt and their virtual delays, the time limit of one non-wait attempt and the tool calls of one invocation.
 DEFAULT_POLICY = {"retries": 2, "retryDelays": [1, 2], "attemptTimeoutSeconds": 60, "maxToolCalls": 20}
+# composition (schema 4): the executable node activations of one root invocation and all its descendants, and the
+# call depth (the root counts as 1)
+COMPOSITION_POLICY = {"maxActivations": 100, "maxCallDepth": 8}
 EFFECT_UNKNOWN = "effect_unknown"
 
 
@@ -105,10 +108,15 @@ class RunView:
     registry: str = CURRENT_RELEASE
     ledger: dict[str, Any] = field(default_factory=dict)
     seal: dict[str, Any] | None = None
+    parent: str | None = None  # composition: the caller's run (a child invocation)
+    root: str | None = None
+    depth: int = 1
+    call_path: str | None = None  # the lexical call path of a child (optimize/tune[1]/roundAgent → …)
 
     @property
     def channel(self) -> str:
-        return channel_of(self.id, self.mode)
+        """A child invocation shares its root's channel (one world); its waits are scoped by their correlation."""
+        return channel_of(self.root or self.id, self.mode)
 
     @property
     def seq(self) -> int:
@@ -121,7 +129,8 @@ class RunView:
         return cls(r.id, d, json.loads(r.resolved_json), json.loads(r.inputs_json),
                    json.loads(r.state_json), r.status, r.loop_node, r.node, r.iteration, r.attempt, r.version,
                    r.exit_reason, r.mode, bool(r.autopilot), r.release or release_of(d),
-                   json.loads(r.ledger_json) if r.ledger_json else {}, json.loads(r.seal_json) if r.seal_json else None)
+                   json.loads(r.ledger_json) if r.ledger_json else {}, json.loads(r.seal_json) if r.seal_json else None,
+                   r.parent_id, r.root_id, r.depth or 1, r.call_path)
 
 
 @dataclass
@@ -237,6 +246,20 @@ class HandlerContext:
         return self.engine.accepted_attempt(self.run.id, op_id)
 
 
+class Resolver:
+    """The stored workflow revisions a `workflowAgent` names (exact id and revision; nothing floating)."""
+
+    def __init__(self, db: Database, max_depth: int):
+        self.db, self.max_depth = db, max_depth
+
+    def __call__(self, wf_id: str, revision: int) -> dict[str, Any] | None:
+        from ..models import WfDefinition
+
+        with self.db.read() as s:
+            row = s.scalar(select(WfDefinition).where(WfDefinition.wf_id == wf_id, WfDefinition.revision == revision))
+            return json.loads(row.definition_json) if row is not None else None
+
+
 class Engine:
     def __init__(self, db: Database, registry: Registry | None = None,
                  adapters_factory: Callable[[WfRun], Adapters] | None = None,
@@ -248,12 +271,14 @@ class Engine:
             self.releases[registry.release] = registry
         self.registry = registry or self.releases.get(CURRENT_RELEASE) or next(iter(self.releases.values()))
         self.adapters_factory = adapters_factory
-        self.policy = {**DEFAULT_POLICY, "retries": max_retries, **(policy or {})}
+        self.policy = {**DEFAULT_POLICY, **COMPOSITION_POLICY, "retries": max_retries, **(policy or {})}
         self.max_retries = self.policy["retries"]
         self.output_retries = output_retries  # an agent's reply refused by its contract is asked again this often
         self.revoked: dict[str, set[str]] = {}  # the current host policy: role id → revoked tools ("*": the role)
         self._adapters: dict[str, Adapters] = {}
+        self._roots: dict[str, str] = {}  # a child invocation → its root (whose adapters and world it shares)
         self._locks: dict[str, asyncio.Lock] = {}
+        self.resolver = Resolver(db, int(self.policy["maxCallDepth"]))
 
     def reg(self, run: RunView | dict[str, Any]) -> Registry:
         rel = run.registry if isinstance(run, RunView) else release_of(run)
@@ -271,8 +296,19 @@ class Engine:
 
     def adapters(self, run_id: str) -> Adapters:
         if run_id not in self._adapters:
-            if self.adapters_factory is None:
+            with self.db.read() as s:
+                row = s.get(WfRun, run_id)
+                root = row.root_id if row is not None else None
+            if self.adapters_factory is None and not (root and root != run_id):
                 raise RuntimeError(f"no adapters for run {run_id}")
+            with self.db.read() as s:
+                row = s.get(WfRun, run_id)
+                assert row is not None
+                root = row.root_id
+            if root and root != run_id:  # a child invocation runs in its root's world (one scripted model and clock)
+                self._adapters[run_id] = self.adapters(root)
+                self._roots[run_id] = root
+                return self._adapters[run_id]
             with self.db.read() as s:
                 row = s.get(WfRun, run_id)
                 assert row is not None
@@ -289,7 +325,7 @@ class Engine:
     # ------------------------------------------------------------------ start
     def prepare(self, definition: dict[str, Any]) -> dict[str, Any]:
         """The schema-2 definition (schema 1 resolved once through the compatibility manifest); DefinitionError."""
-        d, p = prepare(definition, self.releases)
+        d, p = prepare(definition, self.releases, self.resolver)
         if p.errors:
             raise DefinitionError(p.errors)
         return d
@@ -399,14 +435,18 @@ class Engine:
                 op: tuple[str, str, Any] | None = None, artifacts: list[dict[str, Any]] | None = None,
                 wait: dict[str, Any] | None = None, wait_done: tuple[str, str, str | None] | None = None,
                 node: str | None = None, ledger: dict[str, dict[str, Any]] | None = None,
-                rows: list[Any] | None = None) -> None:
+                rows: list[Any] | None = None, hook: Callable[[Any], None] | None = None) -> None:
         """One transaction, conditional on the run sequence the caller read: the state patch, the route, the log, the
-        operation's completion, artifacts, the wait, the engine-owned ledger and (native runs) new data versions."""
+        operation's completion, artifacts, the wait, the engine-owned ledger and (native runs) new data versions;
+        `hook(session)` adds what must commit with them (a child invocation's start)."""
         world = self._adapters.get(run.id).world if run.id in self._adapters else None
+        owner = self._roots.get(run.id, run.id)  # a child invocation's world is its root's
         with self.db.write() as s:
             vals = dict(values, version=run.version + 1, updated_at=utcnow())
-            if world is not None and hasattr(world, "to_json"):
+            if world is not None and hasattr(world, "to_json") and owner == run.id:
                 vals["world_json"] = _dumps(world.to_json())
+            elif world is not None and hasattr(world, "to_json"):
+                s.execute(update(WfRun).where(WfRun.id == owner).values(world_json=_dumps(world.to_json())))
             if ledger:
                 merged = copy.deepcopy(run.ledger)
                 for ns, entries in ledger.items():
@@ -448,6 +488,8 @@ class Engine:
                     e = s.get(WfEvent, event_id)
                     if e is not None:
                         e.status, e.run_id, e.wait_id, e.handled_at = "consumed", run.id, wid, utcnow()
+            if hook is not None:
+                hook(s)
 
     def _op_started(self, run: RunView, node: str, h: Handler, op_id: str) -> int:
         with self.db.write() as s:
@@ -543,7 +585,30 @@ class Engine:
         return {**self.policy, **(run.resolved.get("_policy") or {})}
 
     async def drive(self, run_id: str, *, max_steps: int = 500, until: Callable[[RunView], bool] | None = None) -> str:
-        """Run `run_id` from its checkpoint until it waits or ends (or `until(run)` holds before a step); its status."""
+        """Run `run_id` from its checkpoint until it waits or ends (or `until(run)` holds before a step); its status.
+        A native caller waiting for child invocations drives them (one worker drives the whole tree) and consumes
+        each sealed return; a child that ends delivers its return to its caller (it never drives the caller)."""
+        while True:
+            status = await self._drive(run_id, max_steps, until)
+            run = self.load(run_id)
+            if run.definition.get("schemaVersion") != 4:
+                return status
+            from .native import calls
+
+            if status == "waiting" and not (until is not None and until(run)) and await calls.settle(self, run_id):
+                continue
+            if status in ("failed", "blocked"):
+                calls.fence(self, run_id)
+            if status in TERMINAL and run.parent:
+                await calls.deliver(self, run_id, notify=True)
+            return self.load(run_id).status
+
+    def root_of(self, run_id: str) -> str:
+        with self.db.read() as s:
+            r = s.get(WfRun, run_id)
+            return (r.root_id or r.id) if r is not None else run_id
+
+    async def _drive(self, run_id: str, max_steps: int, until: Callable[[RunView], bool] | None) -> str:
         for _ in range(max_steps):
             async with self._lock(run_id):
                 run = self.load(run_id)
@@ -765,7 +830,7 @@ class Engine:
                      artifacts=res.artifacts, node=run.node, ledger=res.ledger or None, **(extra or {}))
 
     def _terminal(self, run: RunView, status: str, reason: str, message: str, op_id: str | None = None,
-                  extra: dict[str, Any] | None = None) -> None:
+                  extra: dict[str, Any] | None = None, rows: list[Any] | None = None) -> None:
         """An engine-level terminal path (§7.3): an uncertain external write, an executor or handler error."""
         out = {"status": status, "exitReason": reason, "error": message[:4000], "lastVerifiedState": run.state,
                "failedOperation": op_id, **(extra or {})}
@@ -775,7 +840,7 @@ class Engine:
                                        iteration=run.iteration, node=run.node, attempt=run.attempt, op_id=op_id,
                                        outcome=reason, note=message[:4000],
                                        decision_json=_dumps(extra) if extra else None)],
-                     op=(op_id, "failed", None) if op_id else None)
+                     op=(op_id, "failed", None) if op_id else None, rows=rows)
 
     def _fail(self, run: RunView, code: str, message: str, op_id: str | None = None, status: str = "failed") -> None:
         self._terminal(run, status, code, message, op_id)
@@ -1043,6 +1108,9 @@ class Engine:
             st = s.get(WfEvent, eid).status  # type: ignore[union-attr]
         for rid in resumed:
             await self.drive(rid)
+            root = self.root_of(rid)
+            if root != rid:  # a child invocation resumed: its callers continue with its return
+                await self.drive(root)
         return {"event": eid, "duplicate": False, "resumed": resumed, "status": st}
 
     def _channel_of_run(self, run_id: str) -> str | None:
@@ -1087,6 +1155,10 @@ class Engine:
             run = self.load(run_id)
             if run.status != "waiting" or run.node != w.node or run.iteration != w.iteration:
                 return False
+            if run.definition.get("schemaVersion") in (3, 4):
+                from .native import runtime
+
+                return await runtime.resume_wait(self, run, wait_id, event_id, wop, payload)
             n = find_node(run.definition, run.loop, run.node)  # type: ignore[arg-type]
             h = self.reg(run).handlers[n["handler"]]
             hc = HandlerContext(self, run, h, run.node, wop, self.adapters(run_id), payload=payload)  # type: ignore[arg-type]
@@ -1170,6 +1242,12 @@ class Engine:
                     if w is None or w.status != "active" or run.status != "waiting":
                         return False
                     op_id = w.op_id
+                if run.definition.get("schemaVersion") in (3, 4):
+                    from .native import runtime
+
+                    if not runtime.expire_wait(self, run, wid, op_id, deadline, ad.clock.now().timestamp(), etype):
+                        return False
+                    break
                 n = find_node(run.definition, run.loop, run.node)  # type: ignore[arg-type]
                 h = self.reg(run).handlers[n["handler"]]
                 res = Result("timeout", note=f"no matching {etype} by the deadline",
@@ -1190,6 +1268,9 @@ class Engine:
         for rid in rids:
             if await self._expire(rid):
                 moved.append(rid)
+                root = self.root_of(rid)
+                if root != rid:
+                    await self.drive(root)
         return moved
 
     async def recover(self) -> dict[str, list[str]]:
@@ -1198,6 +1279,15 @@ class Engine:
         with self.db.read() as s:
             running = list(s.scalars(select(WfRun.id).where(WfRun.status == "running")))
             waiting = list(s.scalars(select(WfRun.id).where(WfRun.status == "waiting")))
+            # composition: a child invocation is driven through its root, which settles the whole tree (a sealed
+            # return its caller missed is delivered, never rerun); a waiting caller of child invocations is a root too
+            kids = {r.id: r.root_id for r in s.scalars(select(WfRun).where(WfRun.status.in_(("running", "waiting")),
+                                                                           WfRun.parent_id.is_not(None)))}
+            callers = set(s.scalars(select(WfRun.parent_id).where(WfRun.parent_id.in_(waiting)))) if waiting else set()
+            roots = [kids[r] or r for r in [*running, *waiting] if r in kids]
+            roots += [s.get(WfRun, r).root_id or r for r in waiting if r in callers]  # type: ignore[union-attr]
+        running = list(dict.fromkeys([r for r in running if r not in kids] + roots))
+        waiting = [r for r in waiting if r not in kids and r not in running]
         out: dict[str, list[str]] = {"resumed": [], "matched": []}
         for rid in running:
             try:

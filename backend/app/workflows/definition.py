@@ -231,13 +231,14 @@ def upgrade(d: dict[str, Any], regs: Registry | Releases) -> tuple[dict[str, Any
     return out, p
 
 
-def prepare(d: Any, regs: Registry | Releases) -> tuple[Any, Problems]:
+def prepare(d: Any, regs: Registry | Releases, resolve: Any = None) -> tuple[Any, Problems]:
     """The schema-2 form of `d` (schema 1 resolved once through the compatibility manifest) and its problems. A
-    native graph (schema 3 / 4) is validated by `native.grammar` and stays as it is."""
+    native graph (schema 3 / 4) is validated by `native.grammar` and stays as it is (`resolve(id, revision)`: the
+    stored definitions its calls name)."""
     if isinstance(d, dict) and d.get("schemaVersion") in (3, 4):
         from .native import grammar
 
-        return d, grammar.validate(d, _releases(regs))
+        return d, grammar.validate(d, _releases(regs), resolve)
     if isinstance(d, dict) and d.get("schemaVersion") == 1:
         d2, p1 = upgrade(d, regs)
         if d2.get("schemaVersion") == 1:
@@ -249,10 +250,10 @@ def prepare(d: Any, regs: Registry | Releases) -> tuple[Any, Problems]:
 
 
 # --------------------------------------------------------------------------- validation
-def validate(d: Any, regs: Registry | Releases) -> Problems:
+def validate(d: Any, regs: Registry | Releases, resolve: Any = None) -> Problems:
     regs = _releases(regs)
     if isinstance(d, dict) and d.get("schemaVersion") in (1, 3, 4):
-        return prepare(d, regs)[1]
+        return prepare(d, regs, resolve)[1]
     p = Problems()
     if not isinstance(d, dict):
         p.err("", "a workflow definition is a JSON object")
