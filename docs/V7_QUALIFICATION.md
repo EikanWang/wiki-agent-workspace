@@ -9,7 +9,7 @@ Simulated services:
 - the Skill host: the in-app skill library and packages under a temporary state directory
 - the browser tests' server: tests/frontend/start_server.py (fake GitHub / Google sign-in, fake review queue)
 
-Totals: failed 1, out of scope 7, passed 116 (of 124)
+Totals: failed 2, out of scope 7, passed 115 (of 124)
 
 | Case | Verdict | Mode | Observed | First divergence |
 |---|---|---|---|---|
@@ -17,7 +17,7 @@ Totals: failed 1, out of scope 7, passed 116 (of 124)
 | LIB-02 | passed | the app through its HTTP API (pytest, in-process server, temporary state) | 1/1 evidence tests passed | — |
 | LIB-03 | passed | the app through its HTTP API (pytest, in-process server, temporary state) | 1/1 evidence tests passed | — |
 | LIB-04 | passed | the app through its HTTP API (pytest, in-process server, temporary state); browser (Playwright, production build, e2e server with simulated services) | 3/3 evidence tests passed | — |
-| ADP-01 | passed | the app through its HTTP API (pytest, in-process server, temporary state); browser (Playwright, production build, e2e server with simulated services); live adapter `agent-cli` against the fake agent CLI (a simulated provider: no model was called) | 5/5 evidence tests passed | — |
+| ADP-01 | failed | the app through its HTTP API (pytest, in-process server, temporary state); browser (Playwright, production build, e2e server with simulated services); live adapter `agent-cli` against the fake agent CLI (a simulated provider: no model was called); LIVE, not re-run by this script: one real call of `agent-cli` on 2026-12-14 (opencode → bedrock-runtime-anthropic/global.anthropic.claude-haiku-5-5, reported by the provider; validation ok), recorded in `tests/acceptance/live/adp01-2026-12-14.json` | 5/5 evidence tests passed; the evidence does not reach the whole case | evidence gap: the assembled tool lists of the two roles hold only their permitted actions and no credential value is exported (the tests); but the one real call (opencode, the live record) ran as opencode's `build` agent, which allows every action: the real tool list offered to the model was the CLI's own tools, not the empty list the agent-cli profile permits (`_read_only` restricts only codex and antigravity). The model used no tool in that call |
 | ADP-02 | passed | the app through its HTTP API (pytest, in-process server, temporary state); browser (Playwright, production build, e2e server with simulated services) | 2/2 evidence tests passed | — |
 | ADP-03 | passed | the executor called directly (pytest, Engine(db) with a temporary database; no app, no server) (1 of 2 backend tests); the app through its HTTP API (pytest, in-process server, temporary state) (1 of 2 backend tests) | 2/2 evidence tests passed | — |
 | DAT-01 | passed | the app through its HTTP API (pytest, in-process server, temporary state); browser (Playwright, production build, e2e server with simulated services) | 3/3 evidence tests passed | — |
@@ -208,13 +208,13 @@ cd frontend && npx playwright test library.spec.ts -g "LIB\\-04:\\ a\\ caller\\ 
 
 ### ADP-01 (Product, acceptance/Product.md:11)
 
-- **Verdict:** passed
-- **Mode:** the app through its HTTP API (pytest, in-process server, temporary state); browser (Playwright, production build, e2e server with simulated services); live adapter `agent-cli` against the fake agent CLI (a simulated provider: no model was called)
+- **Verdict:** failed
+- **Mode:** the app through its HTTP API (pytest, in-process server, temporary state); browser (Playwright, production build, e2e server with simulated services); live adapter `agent-cli` against the fake agent CLI (a simulated provider: no model was called); LIVE, not re-run by this script: one real call of `agent-cli` on 2026-12-14 (opencode → bedrock-runtime-anthropic/global.anthropic.claude-haiku-5-5, reported by the provider; validation ok), recorded in `tests/acceptance/live/adp01-2026-12-14.json`
 - **Revision and environment:** the review round 2 commit (parent ea84e60), run on its working tree, Linux-7.0.0-43-generic-x86_64-with-glibc2.43
 - **Stimulus:** Reuse one model profile in two roles with different tools.
 - **Expected:** Each real assembled tool list contains only its permitted actions. No credential value appears in the export.
-- **Observed:** 5/5 evidence tests passed
-- **First divergence:** none
+- **Observed:** 5/5 evidence tests passed; the evidence does not reach the whole case
+- **First divergence:** evidence gap: the assembled tool lists of the two roles hold only their permitted actions and no credential value is exported (the tests); but the one real call (opencode, the live record) ran as opencode's `build` agent, which allows every action: the real tool list offered to the model was the CLI's own tools, not the empty list the agent-cli profile permits (`_read_only` restricts only codex and antigravity). The model used no tool in that call
 - **Command:**
 
 ```
@@ -222,7 +222,7 @@ cd frontend && npx playwright test library.spec.ts -g "LIB\\-04:\\ a\\ caller\\ 
 cd frontend && npx playwright test library.spec.ts -g "ADP\\-01\\ \\(live\\ adapter\\):\\ a\\ profile\\ on\\ the\\ host's\\ agent\\ CLI\\ is\\ "
 cd frontend && npx playwright test native.spec.ts -g "Live\\ run:\\ the\\ Analyst\\ adopted\\ on\\ a\\ live\\ model\\ profile\\ \\(the\\ f"
 ```
-- **Evidence:** `tests/backend/test_workflow_library.py::test_adp01_one_model_adapter_serves_roles_with_their_own_tool_lists`, `tests/backend/test_workflows_hostmodel.py::test_the_agent_cli_contract_pins_provider_and_model_and_stores_no_secret`, `tests/backend/test_workflows_hostmodel.py::test_a_live_native_run_calls_the_pinned_live_profile_and_is_labelled_live`, `tests/frontend/library.spec.ts::ADP-01 (live adapter): a profile on the host's agent CLI is made from the form and checked in isolation; requested and observed identity are shown`, `tests/frontend/native.spec.ts::Live run: the Analyst adopted on a live model profile (the fake opencode CLI) answers a run labelled LIVE`
+- **Evidence:** `tests/backend/test_workflow_library.py::test_adp01_one_model_adapter_serves_roles_with_their_own_tool_lists`, `tests/backend/test_workflows_hostmodel.py::test_the_agent_cli_contract_pins_provider_and_model_and_stores_no_secret`, `tests/backend/test_workflows_hostmodel.py::test_a_live_native_run_calls_the_pinned_live_profile_and_is_labelled_live`, `tests/frontend/library.spec.ts::ADP-01 (live adapter): a profile on the host's agent CLI is made from the form and checked in isolation; requested and observed identity are shown`, `tests/frontend/native.spec.ts::Live run: the Analyst adopted on a live model profile (the fake opencode CLI) answers a run labelled LIVE`, `tests/acceptance/live/adp01-2026-12-14.json`
 
 ### ADP-02 (Product, acceptance/Product.md:12)
 

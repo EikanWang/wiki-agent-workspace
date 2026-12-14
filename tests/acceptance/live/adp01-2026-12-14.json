@@ -1,0 +1,107 @@
+{
+ "case": "ADP-01",
+ "kind": "live",
+ "note": "One real call of the live model adapter agent-cli, made once by hand with the user's approval; qualify_v7.py does not repeat it. It is the isolated check of one live profile (POST /api/v1/library/models/{name}/check): one fresh opencode session, outside every workflow.",
+ "date": "2026-12-14",
+ "revision": "0cf389b (main)",
+ "host": {
+  "server": "a temporary instance on 127.0.0.1 with its own empty state directory and workspace; [workflows] live_models = true in that instance only",
+  "providerCli": "opencode v2.5.1 (the real CLI on PATH, not tests/fakes/fake-opencode)",
+  "connection": "the CLI's own Amazon Bedrock login on this host; no credential in the profile, request or report"
+ },
+ "profile": {
+  "create": {
+   "ref": "host-haiku@1",
+   "adapter": "agent-cli",
+   "settings": {
+    "provider": "opencode",
+    "model": "bedrock-runtime-anthropic/global.anthropic.claude-haiku-5-5",
+    "structuredOutput": true,
+    "toolCalls": false,
+    "inputModalities": [
+     "text"
+    ],
+    "maxOutputChars": 2000,
+    "timeoutSeconds": 180
+   },
+   "created": true
+  }
+ },
+ "check": {
+  "profile": "host-haiku@1",
+  "adapter": "agent-cli",
+  "mode": "live",
+  "input": "Answer with exactly this JSON object and nothing else: {\"outcome\": \"done\", \"data\": {\"echo\": \"fdc1046637\"}}",
+  "requested": {
+   "provider": "opencode",
+   "model": "bedrock-runtime-anthropic/global.anthropic.claude-haiku-5-5",
+   "settings": {
+    "inputModalities": [
+     "text"
+    ],
+    "maxOutputChars": 2000,
+    "model": "bedrock-runtime-anthropic/global.anthropic.claude-haiku-5-5",
+    "provider": "opencode",
+    "structuredOutput": true,
+    "timeoutSeconds": 180,
+    "toolCalls": false
+   }
+  },
+  "observed": {
+   "provider": "opencode",
+   "model": "bedrock-runtime-anthropic/global.anthropic.claude-haiku-5-5",
+   "variant": "default",
+   "reported": true,
+   "session": "a059fc2c-58ee-468a-9575-06838f494298",
+   "job": "9bdce58f-ec74-4b25-b405-225551fc23b3"
+  },
+  "reproducible": false,
+  "limitation": "the provider names no immutable model build: the identifier it reported is recorded, and a later call to the same identifier may answer differently (replay a run from its recorded replies, not by calling again)",
+  "durationMs": 2492,
+  "reply": {
+   "outcome": "done",
+   "data": {
+    "echo": "fdc1046637"
+   }
+  },
+  "validation": {
+   "ok": true,
+   "problems": []
+  },
+  "error": null,
+  "at": "2026-12-14T20:07:47Z"
+ },
+ "providerRecord": {
+  "source": "opencode session export ses_d89d4dd16ffelyJCrm45vW7Rpx",
+  "session": "ses_d89d4dd16ffelyJCrm45vW7Rpx",
+  "model": {
+   "id": "global.anthropic.claude-haiku-5-5",
+   "providerID": "bedrock-runtime-anthropic",
+   "variant": "default"
+  },
+  "assistantMessages": 1,
+  "finish": "stop",
+  "rawFinish": "end_turn",
+  "tokens": {
+   "input": 4,
+   "output": 29,
+   "reasoning": 0,
+   "cache": {
+    "read": 0,
+    "write": 7797
+   }
+  },
+  "costReported": 0,
+  "costNote": "opencode reports 0 for this provider: the cost is not reported, not zero",
+  "toolCalls": 0,
+  "opencodeAgent": "build",
+  "prompt": "You are checking that a model profile answers. Do not use any tool, file or command.\n\nAnswer with exactly this JSON object and nothing else: {\"outcome\": \"done\", \"data\": {\"echo\": \"fdc1046637\"}}",
+  "answer": "{\"outcome\": \"done\", \"data\": {\"echo\": \"fdc1046637\"}}"
+ },
+ "findings": [
+  "The provider reported the model that answered; it equals the requested identifier.",
+  "The reply passed the check's validation (outcome done, data.echo equals the probe's nonce).",
+  "Not covered by this call: the case's two roles with different tool lists (this was one call of one profile; the tool lists are checked by test_adp01_one_model_adapter_serves_roles_with_their_own_tool_lists).",
+  "Divergence from the documented contract: for the opencode provider the call is not made read-only. `_read_only` selects a read-only sandbox only for codex and antigravity (backend/app/agents/jobs.py); opencode ran the probe as its `build` agent, whose own file and shell tools are available by default. The model used no tool here. docs/WORKFLOWS.md says the session is offered no tool."
+ ]
+}

@@ -13,7 +13,8 @@ first divergence and evidence. A missing or failed test is never a pass.
 
 `--package` is the requirements package directory (default requirements/20261212/Agent_System_V7); its Cases.csv and
 the case tables give the IDs and the expected observations. Every service in these runs is simulated (see SIMULATED);
-the live adapter case (ADP-01) is run against the fake agent CLI unless the run is pointed at a real one.
+the live adapter case (ADP-01) is run against the fake agent CLI unless the run is pointed at a real one. A case's
+`liveRecord` names a recorded real call (tests/acceptance/live/): it is reported as live evidence and never re-run.
 It exits 0 when every case was run and recorded (whatever the verdicts), 2 when the map and Cases.csv disagree.
 """
 
@@ -150,6 +151,12 @@ def mode(entry: dict[str, Any]) -> str:
     if entry.get("live"):
         kinds.append(f"live adapter `{entry['live']}` against the fake agent CLI (a simulated provider: no model "
                      "was called)")
+    if entry.get("liveRecord"):
+        rec = json.loads((ROOT / entry["liveRecord"]).read_text("utf-8"))
+        seen = rec["check"]["observed"]
+        kinds.append(f"LIVE, not re-run by this script: one real call of `{rec['check']['adapter']}` on "
+                     f"{rec['date']} ({seen['provider']} → {seen['model']}, reported by the provider; validation "
+                     f"{'ok' if rec['check']['validation']['ok'] else 'failed'}), recorded in `{entry['liveRecord']}`")
     return "; ".join(kinds) or "none"
 
 
@@ -233,7 +240,7 @@ def main() -> int:
         records.append({"case": cid, "suite": c["suite"], "module": c["module"], "source": c["source"],
                         "mode": mode(e), "revision": env["revision"], "command": command(e),
                         "stimulus": c["stimulus"], "expected": c["expected"], "observed": obs, "verdict": v,
-                        "firstDivergence": div, "evidence": e["tests"]})
+                        "firstDivergence": div, "evidence": e["tests"] + ([e["liveRecord"]] if e.get("liveRecord") else [])})
     counts: dict[str, int] = {}
     for r in records:
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1

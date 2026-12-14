@@ -364,7 +364,7 @@ poll_seconds = 120
 
 | adapter | live implementation |
 |---|---|
-| model | each invocation is a new agent session of the configured provider / model (origin `agentsys`), read-only, in an empty scratch folder under `<state dir>/workflow-sandbox/`. Tools are offered as a JSON protocol and run by the engine through the role's gateway. The gateway's 20-call limit applies |
+| model | each invocation is a new agent session of the configured provider / model (origin `agentsys`), read-only for codex and antigravity (opencode: see [the `agent-cli` limitation](ACCEPTANCE.md#live-call-adp-01)), in an empty scratch folder under `<state dir>/workflow-sandbox/`. Tools are offered as a JSON protocol and run by the engine through the role's gateway. The gateway's 20-call limit applies |
 | sources | Git checkouts. A file's revision is the short hash of the last commit that changed it; older revisions are read with `git show`. A page's scope IDs come from its front matter (`scope: [R1, R2]` or a `- R1` list); a page without one has no verified scope |
 | bench | trusted shell commands you write (see below). Job, profile and patch records are kept under `<state dir>/workflow-bench/`, so a retried job returns its first record |
 | GitHub | the `gh` CLI with the host's login. Writes are recorded first in `<state dir>/workflow-effects/` and carry their intent key: PR bodies `<!-- waw-workflow-op: KEY -->`, link comments, commit-status descriptions |
@@ -727,7 +727,7 @@ the host's agent CLIs instead of the scripted fixture. It is the only live adapt
 | `provider` | `opencode`, `codex` or `antigravity`: a provider enabled in `[providers]` of `config.toml` |
 | `model` | the provider's model identifier (up to 200 characters); empty means the provider's default |
 | `structuredOutput` | `true`: the reply is the last JSON object of the answer, checked like a scripted reply |
-| `toolCalls` | fixed `false`: the CLI session is read-only and is offered no tool |
+| `toolCalls` | fixed `false`: the workflow offers the leaf no tool (but see the opencode limitation below) |
 | `inputModalities` | `["text"]` |
 | `maxOutputChars` | at most 20000 |
 | `timeoutSeconds` | at most 300 |
@@ -737,6 +737,11 @@ with the profile, and no credential appears in a request, a report or a run.
 
 Each call is a fresh session in an empty scratch folder under `<state dir>/workflow-sandbox/`, so no call shares
 messages or memory with another.
+
+Known limitation, seen in the one real call ([ACCEPTANCE.md](ACCEPTANCE.md#live-call-adp-01)): the session is made
+read-only only for codex and antigravity (their read-only sandbox). opencode runs it as its default `build` agent,
+which allows every action, so the model is offered opencode's own tools inside the scratch folder. In that call it
+used none. This is why ADP-01 is recorded as failed.
 
 **Turning it on.** Live calls cost the provider account's credits, so they are off by default. Set
 `live_models = true` in `[workflows]` of `config.toml` (see [CONFIGURATION.md](CONFIGURATION.md)). Without it a

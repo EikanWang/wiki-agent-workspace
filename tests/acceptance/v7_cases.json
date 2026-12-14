@@ -30,7 +30,9 @@
    "tests/frontend/library.spec.ts::ADP-01 (live adapter): a profile on the host's agent CLI is made from the form and checked in isolation; requested and observed identity are shown",
    "tests/frontend/native.spec.ts::Live run: the Analyst adopted on a live model profile (the fake opencode CLI) answers a run labelled LIVE"
   ],
-  "live": "agent-cli"
+  "live": "agent-cli",
+  "liveRecord": "tests/acceptance/live/adp01-2026-12-14.json",
+  "gap": "the assembled tool lists of the two roles hold only their permitted actions and no credential value is exported (the tests); but the one real call (opencode, the live record) ran as opencode's `build` agent, which allows every action: the real tool list offered to the model was the CLI's own tools, not the empty list the agent-cli profile permits (`_read_only` restricts only codex and antigravity). The model used no tool in that call"
  },
  "ADP-02": {
   "tests": [
