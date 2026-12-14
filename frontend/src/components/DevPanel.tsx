@@ -2,16 +2,21 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, DevInfo, DevWorkspace, WorkspaceInfo, del, get, subscribeGlobal } from "../api";
 import { chooseAction } from "./Confirm";
 import DevSetupDialog, { DevSetupPreset, parsePrRef } from "./DevSetupDialog";
+import GhUser from "./GhUser";
+import { FoundPr, ago, githubSearchBox, useGithubSearch } from "./GithubSearch";
 import { PlusIcon } from "./Icons";
 import MyPrs from "./MyPrs";
+import { PrStatus } from "./ReviewsPanel";
 
 /** Sidebar of PR Development: the development workspaces (newest activity first) and "New". */
-export default function DevPanel({ activeId, workspaces, onOpen, preset, onPresetUsed, onFold }: {
+export default function DevPanel({ activeId, workspaces, onOpen, onOpenPr, preset, onPresetUsed, onFold }: {
   /** fold the list (the sidebar); the workspace's toolbar has » to show it again */
   onFold?: () => void;
   activeId: string | null;
   workspaces: WorkspaceInfo[];
   onOpen: (id: string, discuss?: boolean) => void;
+  /** open an issue (or a PR) as a tab; without it (GitHub is not available to you) there is no GitHub search */
+  onOpenPr?: (repo: string, number: number, title?: string) => void;
   /** open the setup dialog prefilled (e.g. "Open in Development" from a PR tab) */
   preset: DevSetupPreset | null;
   onPresetUsed: () => void;
@@ -24,6 +29,38 @@ export default function DevPanel({ activeId, workspaces, onOpen, preset, onPrese
   const [prRef, setPrRef] = useState("");
   const pr = parsePrRef(prRef);
   const matches = list?.filter((d) => pr && d.pr_number === pr.number && d.github_repo?.toLowerCase() === pr.repo.toLowerCase()) ?? [];
+  // search pull requests and issues on GitHub: a PR opens its workspace (or sets one up), an issue opens in a tab
+  const ghSearch = useGithubSearch();
+  const openFound = (p: FoundPr, discuss = false) => {
+    if (!list || !info) return;
+    const ws = list.find((d) => d.pr_number === p.number && d.github_repo?.toLowerCase() === p.repo.toLowerCase());
+    if (ws) return onOpen(ws.id, discuss);
+    setDiscussSetup(discuss);
+    setSetup({ mode: "pr", github_repo: p.repo, pr_number: p.number });
+  };
+  const foundPr = (p: FoundPr) => {
+    const ws = list?.find((d) => d.pr_number === p.number && d.github_repo?.toLowerCase() === p.repo.toLowerCase());
+    return (
+      <button key={`${p.repo}#${p.number}`} className={`review-pr ${p.draft ? "draft" : ""}`} onClick={() => openFound(p)}
+        title={`${p.repo}#${p.number}\n${p.title}\n${ws ? `Opens its workspace: ${ws.name}` : "Sets up a workspace for it"}`}
+        data-testid="found-pr" data-number={p.number} data-repo={p.repo}>
+        <span className={`ci-dot ${(p.ci ?? "none").toLowerCase()}`} aria-hidden />
+        <span className="review-pr-main">
+          <span className="review-pr-title"><PrStatus state={p.state} draft={p.draft} />{" "}{p.title}</span>
+          <span className="review-pr-meta muted small">
+            {p.repo}#{p.number} · <GhUser login={p.author} bold={false} inButton /> · {ago(p.updated_at)} · <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span>
+            {ws && <span className="chip" title={`Has a workspace here: ${ws.name}`} data-testid="found-pr-workspace">workspace</span>}
+          </span>
+        </span>
+        <span className="review-pr-side">
+          <span role="button" tabIndex={0} className="icon-btn small" aria-label={`Chat with the agent about #${p.number}`} data-testid="found-pr-chat"
+            title={`Chat with the agent about this PR: opens ${ws ? "its workspace" : "the setup of a workspace for it"}, then a new task in the agent panel`}
+            onClick={(e) => { e.stopPropagation(); openFound(p, true); }}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); e.preventDefault(); openFound(p, true); } }}>💬</span>
+        </span>
+      </button>
+    );
+  };
   const load = useCallback(async () => {
     try {
       const r = await get<{ workspaces: DevWorkspace[] }>("/dev/workspaces");
@@ -83,6 +120,7 @@ export default function DevPanel({ activeId, workspaces, onOpen, preset, onPrese
             : <button className="btn small" disabled={!pr || !info || !list}>{matches.length ? "Open PR discussion" : "Set up PR discussion…"}</button>}
         </form>
       </details>
+      {onOpenPr && githubSearchBox(ghSearch, { id: "dev", pr: foundPr, onOpenIssue: (i) => onOpenPr(i.repo, i.number, `#${i.number} ${i.title}`) })}
       <MyPrs list={list ?? []} activeId={activeId} onOpen={onOpen} onSetup={(p, discuss) => { setDiscussSetup(!!discuss); setSetup(p); }}
         onCreated={(d, discuss) => { void load(); onOpen(d.id, discuss); }} />
       <div className="dev-list">

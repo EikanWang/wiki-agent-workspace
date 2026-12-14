@@ -439,9 +439,12 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
 - Each PR shows its status next to the CI dot: **Ready** (open, ready for review) or **Draft**; search results
   can also be **Merged** or **Closed**.
 - the **level badge** at the end of a row (see *Priority levels* above); the PR tab's toolbar has the same menu.
-- **🔍 Search pull requests on GitHub…**: GitHub's search syntax (`xpu repo:pytorch/pytorch`, `author:…`,
-  `label:…`), `owner/repo#123` or a PR link; **Open** PRs by default — merged and closed ones only with *Closed /
-  merged* (or *All*). Click a result to open it as a tab. Esc closes the search.
+- **🔍 Search pull requests and issues on GitHub…**: GitHub's search syntax (`xpu repo:pytorch/pytorch`,
+  `author:…`, `label:…`), `owner/repo#123`, or a PR or issue link. Pull requests and issues are both found — choose
+  **Pull requests** or **Issues** for one kind only (`is:pr` / `is:issue` in the text decides instead); **Open**
+  ones by default — merged and closed ones only with *Closed / merged* (or *All*). An issue's row shows *issue* or
+  *RFC*, its author, comments and labels, and **XPU** when it is an XPU issue. Click a result to open it as a tab.
+  Esc closes the search. The same search is in the [PR Development](#creating-one) sidebar.
 - each PR shows who *asked* you for the review;
 - **⚙ → Repositories**: **watch** a repository (`owner/name`) to also list all its open PRs (newest 40,
   in a *Watched repositories* section), stop watching it, and **show again** a
@@ -707,6 +710,13 @@ workspace (choose one if there are several), or complete the prefilled workspace
 project-wide task labelled with the PR. Use **Ask** for a question, **Address review comments** to work through
 feedback, or **Rebase PR** to request a local rebase onto the PR’s latest base. Type your instruction and send it.
 Rebase leaves publishing to you: inspect the result before pushing.
+
+**🔍 Search pull requests and issues on GitHub…** below it is the search of the Reviews sidebar (GitHub's search
+syntax, `owner/repo#123`, a PR or issue link; *PRs and issues* / *Pull requests* / *Issues*; *Open* / *Closed /
+merged* / *All*), shown when you are signed in with GitHub as the server's `gh` account. Click a **pull request** to
+open its workspace, or the prefilled setup when it has none (*workspace* marks one that has); **💬** on its row does
+the same and then opens the agent panel on a new task about it, like **Discuss a PR**. Click an **issue** to open it
+in a tab (description, comments, **Analyze root cause**); the search stays in the sidebar.
 
 **+** (or *New development workspace*) asks:
 

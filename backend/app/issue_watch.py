@@ -242,9 +242,9 @@ def _found(rx: re.Pattern[str] | None, text: str) -> list[str]:
     return seen
 
 
-def classify(node: dict[str, Any], conf: dict[str, Any], login: str, hits: set[str]) -> dict[str, Any] | None:
+def classify(node: dict[str, Any], conf: dict[str, Any], login: str, hits: set[str], any_issue: bool = False) -> dict[str, Any] | None:
     """An issue as listed (without its description), or None when it is not one to look at. hits: why searches found
-    it ("mention", "assigned", ...)."""
+    it ("mention", "assigned", ...). any_issue (a search of your own): never None, such an issue has no `why`."""
     repo = (node.get("repository") or {}).get("nameWithOwner") or ""
     labels = [{"name": x["name"], "color": x.get("color")} for x in (node.get("labels") or {}).get("nodes") or [] if x and x.get("name")]
     names = {x["name"].lower() for x in labels}
@@ -271,9 +271,10 @@ def classify(node: dict[str, Any], conf: dict[str, Any], login: str, hits: set[s
     related = [] if xpu else [w for w in _found(rre, title) + _found(rre, body)]
     related = list(dict.fromkeys(related))
     if not xpu:
-        if not related or not (rfc or assigned or mentioned):
+        if related and (rfc or assigned or mentioned):
+            why.append(f"{'an RFC' if rfc else 'assigned to you' if assigned else 'mentions you'} about {', '.join(related[:3])}")
+        elif not any_issue:
             return None  # only XPU-related issues are listed
-        why.append(f"{'an RFC' if rfc else 'assigned to you' if assigned else 'mentions you'} about {', '.join(related[:3])}")
     if xpu and assigned:
         why.append("assigned to you")
     elif xpu and mentioned:

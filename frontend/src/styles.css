@@ -947,6 +947,8 @@ input.grow { flex: 1; min-width: 0; }
 .reviews-search { padding: 4px 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
 .reviews-results { display: flex; flex-direction: column; max-height: 45vh; overflow: auto; }
 .reviews-search select { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font-size: 12px; }
+.reviews-search-opts { justify-content: flex-start; }
+.dev-panel .reviews-search { flex: none; }
 .btn.pr-star.on { color: #9a6700; border-color: #d4a72c; }
 .pr-title-row .pr-status { font-size: 12px; line-height: 20px; padding: 0 8px; }
 .pr-ci-box { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin: 4px 0 8px; display: flex; flex-direction: column; gap: 6px; background: var(--card); }

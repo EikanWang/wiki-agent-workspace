@@ -2497,11 +2497,29 @@ test("GitHub review hub: priority requests, hide a repository, watch a repositor
   await expect(page.getByTestId("priority-agent-on")).not.toBeChecked();
   await expect(level(201)).toHaveAttribute("data-level", "P2");
   await page.getByTestId("reviews-settings-repos").click(); // hidden / watched repositories
-  // search pull requests on GitHub: open ones by default, closed / merged on request
+  // search pull requests and issues on GitHub: open ones by default, closed / merged on request
   await page.getByTestId("reviews-search-open").click();
   await page.getByTestId("reviews-search").fill("gemm");
   await page.getByTestId("reviews-search").press("Enter");
-  await expect(page.getByTestId("reviews-results").locator('[data-number="201"]')).toHaveCount(1);
+  const found = page.getByTestId("reviews-results");
+  await expect(found.locator('[data-testid="review-pr"][data-number="201"]')).toHaveCount(1);
+  // an issue is found too (an XPU one, as in the Issues list); only issues / only pull requests on request
+  const foundIssue = found.locator('[data-testid="found-issue"][data-number="555"]');
+  await expect(foundIssue).toContainText("XPU OOM on large batch");
+  await expect(foundIssue.getByTestId("found-issue-kind")).toHaveText("issue");
+  await expect(foundIssue).toContainText("XPU");
+  await page.getByTestId("reviews-search-kind").selectOption("issue");
+  await expect(found.getByTestId("review-pr")).toHaveCount(0);
+  await expect(found).toContainText("is:issue gemm is:open");
+  // click it: the issue opens in a tab
+  await foundIssue.click();
+  await expect(page.getByTestId("issue-view")).toContainText("XPU OOM on large batch");
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').filter({ hasText: "#555" }).getByTestId("doc-tab-close").click();
+  await page.getByTestId("reviews-search-kind").selectOption("pr");
+  await expect(found.getByTestId("found-issue")).toHaveCount(0);
+  await expect(found.locator('[data-testid="review-pr"][data-number="201"]')).toHaveCount(1);
+  await page.getByTestId("reviews-search-kind").selectOption("all");
+  await expect(foundIssue).toHaveCount(1);
   await page.getByTestId("reviews-search-state").selectOption("closed");
   await expect(page.getByTestId("reviews-results")).toContainText("Nothing found");
   await page.getByTestId("reviews-search").press("Escape");
@@ -4620,6 +4638,53 @@ test("PR Development: your pull requests of a repository; check one out in a fol
   await expect(page.getByTestId("dev-item")).toHaveCount(items - 1, { timeout: 15000 });
   await expect(page.getByTestId("dev-view")).toHaveCount(0);
   expect(fs.existsSync(path.join(proj, "app.py"))).toBe(true);
+  await page.getByTestId("activity-files").click();
+});
+
+test("PR Development: search pull requests and issues on GitHub; a PR sets up its workspace, an issue opens in a tab", async ({ page }) => {
+  // signed in with the access token GitHub is not yours here: no search
+  await login(page);
+  await page.getByTestId("activity-development").click();
+  await expect(page.getByTestId("dev-panel")).toBeVisible();
+  await expect(page.getByTestId("dev-search-open")).toHaveCount(0);
+  await page.getByTestId("activity-files").click();
+  await signOut(page);
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-development").click();
+  await page.getByTestId("dev-search-open").click();
+  await page.getByTestId("dev-search").fill("gemm");
+  await page.getByTestId("dev-search").press("Enter");
+  const found = page.getByTestId("dev-results");
+  const pr = found.locator('[data-testid="found-pr"][data-number="201"]');
+  const issue = found.locator('[data-testid="found-issue"][data-number="555"]');
+  await expect(pr).toHaveCount(1);
+  await page.getByTestId("dev-search-state").selectOption("all"); // (an earlier test may have closed the issue)
+  await expect(issue).toContainText("XPU OOM on large batch");
+  // only issues, only pull requests
+  await page.getByTestId("dev-search-kind").selectOption("issue");
+  await expect(found.getByTestId("found-pr")).toHaveCount(0);
+  await expect(issue).toHaveCount(1);
+  await page.getByTestId("dev-search-kind").selectOption("pr");
+  await expect(issue).toHaveCount(0);
+  await page.getByTestId("dev-search-kind").selectOption("all");
+  // an issue opens in a tab; the search stays in the sidebar
+  await issue.click();
+  await expect(page.getByTestId("issue-view")).toContainText("XPU OOM on large batch");
+  await expect(found).toBeVisible();
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').filter({ hasText: "#555" }).getByTestId("doc-tab-close").click();
+  // a pull request without a workspace: the setup of one for it
+  await pr.click();
+  await expect(page.getByTestId("dev-setup")).toBeVisible();
+  await expect(page.getByTestId("dev-pr")).toHaveValue("intel/torch-xpu-ops#201");
+  await page.getByTestId("dev-setup").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("dev-setup")).toHaveCount(0);
+  // Esc closes the search
+  await page.getByTestId("dev-search").press("Escape");
+  await expect(page.getByTestId("dev-search-open")).toBeVisible();
+  await expect(found).toHaveCount(0);
   await page.getByTestId("activity-files").click();
 });
 

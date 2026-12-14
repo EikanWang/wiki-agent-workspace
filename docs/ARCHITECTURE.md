@@ -274,6 +274,10 @@ backend/app/
                    (REST POST / DELETE pulls/{n}/requested_reviewers); /ci-failures: check-runs of the head commit,
                    failing GitHub Actions jobs' logs saved to snapshots/github/<o>/<r>/<n>.ci/ (excerpt = output
                    before the ##[error] marks); /definition (code_nav.py); /cache (github_cache.py)
+                   · GET /github/search (the search box of Reviews and PR Development): one GraphQL search of pull
+                   requests and issues (kind=all|pr|issue, state=open|closed|all; is:pr / is:issue in the text
+                   decides); a PR as in the queue (with its level), an issue as issue_watch.classify gives it
+                   (any_issue: also one that is not listed), without a level
                    · agent review: a thread created with pr_review=true gets numbered diffs and the ```waw-review
                    contract in its prompt (annotations.build_pr_prompt); the run is recorded in kv
                    agent_review:<repo>#<n> and, once its message completes, GET .../comments turns the block into
@@ -561,7 +565,8 @@ frontend/src/
     PR Review      ReviewsPanel, PrView, PrConversation (the Overview as GitHub's Conversation tab: timeline,
                    merge box, comment box, side column; Octicons), PrDiff, DefinitionPeek, AgentFindings, DeferMenu,
                    MonitorsPanel, ReviewPriority, ReviewLearning, ReviewSkills, CommentStyles, LocalRepo, GhUser
-                   (+ GhAvatar), GithubRate
+                   (+ GhAvatar), GithubRate, GithubSearch (GET /github/search: pull requests and issues; the box
+                   of ReviewsPanel and of DevPanel, each giving its own row for a pull request)
     PR Development DevPanel, MyPrs, DevSetupDialog, DevView, DevTabs, DevAgentPanel, DevChanges, DevTerminal,
                    DevPrState, DevBench; webide/ (the web editor: WebIde workbench — explorer, search, problems,
                    tabs, quick open, status bar — around a trimmed Monaco build (monaco.ts), languages.ts, lsp.ts:
