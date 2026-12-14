@@ -350,9 +350,10 @@ def _fresh(base: str, taken: set[str]) -> str:
 
 
 def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: str, node_id: str | None = None,
-                    title: str | None = None) -> dict[str, Any]:
+                    title: str | None = None, known: frozenset[tuple[str, str]] = frozenset()) -> dict[str, Any]:
     """What extracting the nodes `selected` of the head `d` (top-level ids, or `loop/node` paths of one Loop body) as
-    the child `child_id`@1 would produce."""
+    the child `child_id`@1 would produce. `known`: the problems (code, path) the caller already has (a working copy
+    still being built), which the extraction neither causes nor has to fix."""
     if d.get("schemaVersion") != 4:
         raise bad_request("extraction produces a schema 4 call: migrate the graph first", "NOT_SCHEMA_4")
     if not WF_ID_RE.fullmatch(child_id or ""):
@@ -492,7 +493,7 @@ def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: 
         pc = validate(child, eng.releases, resolve)
         diags += [{"severity": "error", **e, "path": f"child.{e['path']}"} for e in pc.errors]
         pp = validate(cand, eng.releases, resolve)
-        diags += [{"severity": "error", **e} for e in pp.errors]
+        diags += [{"severity": "error", **e} for e in pp.errors if (e["code"], e["path"]) not in known]
     if eng.resolver(child_id, 1) is not None:
         diags.append(_diag("id_taken", f"{child_id} is a stored workflow: an extraction creates a new one", "id",
                            repair="choose another child id"))
@@ -672,10 +673,11 @@ class ExtractIn(BaseModel):
     node: str | None = Field(None, max_length=64)
     title: str | None = Field(None, max_length=200)
     revision: int | None = None
+    definition: dict[str, Any] | None = None  # the editor's working copy (never published, or with unpublished edits)
 
 
 class ExtractCommitIn(ExtractIn):
-    revision: int
+    revision: int | None = None
     token: str = Field(..., max_length=64)
     requestId: str | None = Field(None, min_length=8, max_length=64, pattern="^[A-Za-z0-9._:-]+$")
 
@@ -684,9 +686,31 @@ class ExtractCommitIn(ExtractIn):
 def preview_extraction(wf_id: str, body: ExtractIn, as_: str | None = Query(None, alias="as"),
                        ctx: AppContext = Depends(require_auth)):
     """Preview extracting top-level nodes (or nodes of one Loop body) as a child workflow called in their place."""
-    d = _head(ctx, wf_id, body.revision)
-    pv = _scoped(ctx, as_, preview_extract(_engine(ctx), d, body.nodes, body.id, body.node, body.title))
+    if body.definition is not None:
+        pv = _scoped(ctx, as_, _extract_working(ctx, wf_id, body))
+    else:
+        d = _head(ctx, wf_id, body.revision)
+        pv = _scoped(ctx, as_, preview_extract(_engine(ctx), d, body.nodes, body.id, body.node, body.title))
     pv["callers"] = callers_of(ctx, wf_id, as_)
+    return pv
+
+
+def _extract_working(ctx: AppContext, wf_id: str, body: ExtractIn) -> dict[str, Any]:
+    """The extraction from the working copy `body.definition` of `wf_id`: its own unfinished parts stay its own."""
+    from .routes import _latest, load_definition, load_draft
+
+    d = body.definition or {}
+    if d.get("id") != wf_id:
+        raise bad_request("the definition's id is not the workflow's", "ID_MISMATCH")
+    if load_draft(ctx, wf_id) is None:
+        load_definition(ctx, wf_id)  # a workflow this host has (404 otherwise)
+    with ctx.db.read() as s:
+        last = _latest(s, wf_id)
+    eng = _engine(ctx)
+    d = dict(d, revision=(last.revision if last is not None else 0) + 1)
+    known = frozenset((e["code"], e["path"]) for e in validate(d, eng.releases, eng.resolver).errors)
+    pv = preview_extract(eng, d, body.nodes, body.id, body.node, body.title, known)
+    pv["working"] = True
     return pv
 
 
@@ -694,9 +718,38 @@ def preview_extraction(wf_id: str, body: ExtractIn, as_: str | None = Query(None
 def commit_extraction(wf_id: str, body: ExtractCommitIn, as_: str | None = Query(None, alias="as"),
                       ctx: AppContext = Depends(require_auth_mutating)):
     eng = _engine(ctx)
+    if body.definition is not None:
+        return _commit_working(ctx, wf_id, body, as_)
+    if body.revision is None:
+        raise bad_request("revision: the head revision the extraction was previewed on", "NO_REVISION")
     return _commit(ctx, eng, wf_id, "extract", {"nodes": sorted(set(body.nodes)), "child": body.id,
                                                  "node": body.node}, body.revision, body.token, body.requestId,
                    lambda d: preview_extract(eng, d, body.nodes, body.id, body.node, body.title), False, as_)
+
+
+def _commit_working(ctx: AppContext, wf_id: str, body: ExtractCommitIn, as_: str | None) -> dict[str, Any]:
+    """Store the child of a working-copy extraction as its revision 1; the caller's rewritten working copy goes back
+    to the editor, which keeps it as the draft (nothing of the caller is published)."""
+    from .delegation import refuse_hidden
+
+    pv = _extract_working(ctx, wf_id, body)
+    if pv["token"] != body.token:
+        raise conflict("STALE_PREVIEW", f"the working copy of {wf_id} changed since this extraction was previewed: "
+                                        f"preview it again")
+    if pv.get("candidate") is not None:
+        refuse_hidden(ctx, as_, pv["candidate"])
+    if not pv["runnable"]:
+        raise conflict("NOT_ADOPTABLE", "the extraction cannot be committed: "
+                       + "; ".join(x["message"] for x in pv["diagnostics"][:3]), problems=pv["diagnostics"])
+    c = pv["child"]
+    with ctx.db.write() as s:
+        if s.scalar(select(WfDefinition.id).where(WfDefinition.wf_id == c["id"])) is not None:
+            raise conflict("ID_TAKEN", f"{c['id']} was stored meanwhile; nothing changed")
+        s.add(WfDefinition(id=new_id(), wf_id=c["id"], revision=1, title=c.get("title"), definition_json=json.dumps(c),
+                           source="extract"))
+    caller = {k: v for k, v in pv["candidate"].items() if k != "revision"}
+    return {"workflow": wf_id, "kind": "extract", "working": True, "created": [f"{c['id']}@1"], "caller": caller,
+            "callNode": pv["callNode"], "nodes": pv["nodes"], "replayed": False}
 
 
 # --------------------------------------------------------------------------- callers and interfaces

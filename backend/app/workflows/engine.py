@@ -325,7 +325,7 @@ class Engine:
     # ------------------------------------------------------------------ start
     def prepare(self, definition: dict[str, Any]) -> dict[str, Any]:
         """The schema-2 definition (schema 1 resolved once through the compatibility manifest); DefinitionError."""
-        d, p = prepare(definition, self.releases, self.resolver)
+        d, p = prepare(definition, self.releases, getattr(self, "resolver", None))  # only a call needs the store
         if p.errors:
             raise DefinitionError(p.errors)
         return d

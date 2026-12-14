@@ -741,7 +741,11 @@ child, and the `callers` of the workflow. A selection across scopes is `nested_s
 not cut the Loop's feedback edge: a selected node that routes `repeat` or `exit` is `feedback_edge`. The new call node
 then takes the region's place in the body (entry, routes and slot feedback). `POST
 /library/workflows/{id}/extract {…, revision, token, requestId?}` stores the child's revision 1 and the
-caller's next revision together.
+caller's next revision together. With `definition` (the editor's working copy of a workflow never published or with
+unpublished edits) instead of `revision`, the preview reads that copy, and the problems the copy already has are not
+the extraction's (a problem inside the region is the child's, and blocks it). The commit then stores only the child
+and returns the rewritten working copy (`caller`, `callNode`), which the editor keeps until it is saved as the draft
+or published. Only a region with one exit is extracted: its child returns `completed` only.
 
 **Delegation.** A call site may name a child only when the principal who makes the change (`?as=`, default
 `author`) may see that child and everything it calls in turn (`delegation.py`). For that principal a workflow it may

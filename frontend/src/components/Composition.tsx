@@ -252,6 +252,14 @@ function useTrail(def: Editor["def"], sites: string[]) {
 export const openWorkflow = (id: string) => window.dispatchEvent(new CustomEvent("waw:open-workflow", { detail: { id } }));
 
 /** An opened child, drawn in place of the caller's canvas (read-only): the call path is the layout's `view.open`. */
+/** Focus the operation `node` of the canvas `box` once it is drawn (a level of the child view may still be loading). */
+function focusOp(box: string, node: string, tries = 30) {
+  window.setTimeout(() => {  // after the view it returns to is rendered
+    const el = document.querySelector<SVGGElement>(`[data-testid="${box}"] [data-testid="dat-op"][data-node="${CSS.escape(node)}"]`);
+    if (el) el.focus();
+    else if (tries > 0) window.requestAnimationFrame(() => focusOp(box, node, tries - 1));
+  }, 0);
+}
 export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; viewer: string; ro: boolean; onSel: (k: string | null) => void; onCommitted: Committed }) {
   const sites = ed.layout.view?.open ?? [], at = sites.join(">");
   const st = useTrail(ed.def, sites);
@@ -275,12 +283,15 @@ export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; 
   const back = (site: string) => {
     openCalls(ed, []);
     onSel(site);
-    window.setTimeout(() => document.querySelector<SVGGElement>(`[data-testid="ncv-box"] [data-testid="dat-op"][data-node="${CSS.escape(site)}"]`)?.focus(), 0);
+    focusOp("ncv-box", site);
   };
-  const up = (i: number, select?: string) => {
+  /** Back to level `i` (0: the caller itself): the call site it was left through is selected and focused again. */
+  const up = (i: number) => {
     if (i <= 0) { back(sites[0]); return; }
+    const site = sites[i];
     openCalls(ed, sites.slice(0, i));
-    setPick({ at: sites.slice(0, i).join(">"), node: select ?? null });
+    setPick({ at: sites.slice(0, i).join(">"), node: site ?? null });
+    if (site) focusOp("cmp-graph", site);
   };
   const openCall = (path: string) => { if (def && refOf(nodeAt(def, path))) { openCalls(ed, [...sites, path]); setChange(false); } };
   const node = def && sel ? nodeAt(def, sel) : undefined;
@@ -310,7 +321,7 @@ export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; 
           {sites.map((s, i) => (
             <span key={i}>
               <span className="muted"> › </span>
-              <button className="link-btn" onClick={() => up(i, s)} data-testid="cmp-crumb-site" data-level={i} data-site={s} title={`The call ${s} in ${i ? refText(levels[i - 1]?.ref) : ed.id}`}>{s}</button>
+              <button className="link-btn" onClick={() => up(i)} data-testid="cmp-crumb-site" data-level={i} data-site={s} title={`The call ${s} in ${i ? refText(levels[i - 1]?.ref) : ed.id}`}>{s}</button>
               <span className="muted"> › </span>
               {i === sites.length - 1
                 ? <b aria-current="page" data-testid="cmp-crumb-current">{levels[i] ? refText(levels[i].ref) : "…"}</b>
@@ -878,10 +889,12 @@ export function ExtractPanel({ ed, nodes, ro, onClose, onCommitted }: { ed: Edit
   const [pv, setPv] = useState<{ key: string; p: ExtractPreview } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const why = blocker(ed, ro);
-  const key = `${nodes.join(",")}|${id}|${call}`;
+  /** A graph never published, or with unpublished edits, is extracted from its working copy, which is then rewritten here. */
+  const working = !ro && !ed.readOnly && (!ed.saved || ed.edited);
+  const why = working ? (ed.def.schemaVersion !== 4 ? "A call of a child workflow is a schema 4 node: migrate the graph first." : null) : blocker(ed, ro);
+  const key = `${nodes.join(",")}|${id}|${call}|${working ? JSON.stringify(ed.def) : ed.head}`;
   const p = pv && pv.key === key ? pv.p : null;
-  const body = () => ({ nodes, id: id.trim(), ...(call.trim() ? { node: call.trim() } : {}), revision: ed.head });
+  const body = () => ({ nodes, id: id.trim(), ...(call.trim() ? { node: call.trim() } : {}), ...(working ? { definition: ed.def } : { revision: ed.head }) });
   const preview = async () => {
     setBusy(true); setErr(null);
     try { setPv({ key, p: await post<ExtractPreview>(`/library/workflows/${cap(ed.id)}/extract/preview`, body()) }); }
@@ -892,10 +905,16 @@ export function ExtractPanel({ ed, nodes, ro, onClose, onCommitted }: { ed: Edit
     if (!p) return;
     setBusy(true); setErr(null);
     try {
-      const r = await post<{ toRevision: number; created: string[] }>(`/library/workflows/${cap(ed.id)}/extract`, { ...body(), revision: p.head, token: p.token });
+      const r = await post<{ toRevision?: number; created: string[]; caller?: NativeDef; callNode?: string }>(`/library/workflows/${cap(ed.id)}/extract`, { ...body(), ...(working ? {} : { revision: p.head }), token: p.token });
       for (const m of ed.marks) ed.mark(m);
+      const made = r.created.join(", ") || `${id}@1`;
+      if (working && r.caller) {
+        if (ed.run({ def: r.caller, layout: ed.layout, sel: r.callNode })) ed.say({ text: `Extracted ${nodes.join(", ")} as ${made}: ${r.callNode} calls it in the working copy of ${ed.id}: save the draft or publish to keep it.` });
+        onClose();
+        return;
+      }
       onClose();
-      await onCommitted(r.toRevision, `Extracted ${nodes.join(", ")} as ${r.created.join(", ") || `${id}@1`}: revision ${r.toRevision} of ${ed.id} calls it.`);
+      await onCommitted(r.toRevision ?? ed.head, `Extracted ${nodes.join(", ")} as ${made}: revision ${r.toRevision} of ${ed.id} calls it.`);
     } catch (e) {
       setErr(`The extraction was not committed — ${errText(e)}`);
     } finally {
@@ -906,7 +925,7 @@ export function ExtractPanel({ ed, nodes, ro, onClose, onCommitted }: { ed: Edit
   return (
     <div className="agentsys-form cmp-extract" role="region" aria-label="Extract as Agent" data-testid="cmp-extract" data-nodes={nodes.join(",")}>
       <h4>⧉ Extract as Agent</h4>
-      <div className="small">Moves the nodes {nodes.length ? nodes.map((n) => <code key={n}>{n} </code>) : "(none marked)"} (of one scope: the top level or one Loop body) into a new child workflow (its revision 1) and calls it in their place, in the next revision of {ed.id}.
+      <div className="small" data-testid="cmp-extract-mode" data-working={working ? "true" : "false"}>Moves the nodes {nodes.length ? nodes.map((n) => <code key={n}>{n} </code>) : "(none marked)"} (of one scope: the top level or one Loop body) into a new child workflow (its revision 1) and calls it in their place, {working ? <>in the working copy of {ed.id} (save the draft or publish it to keep the change)</> : <>in the next revision of {ed.id}</>}.
         Mark nodes with Shift+click or the “include” checkbox.</div>
       {why && <div className="small muted" role="status" data-testid="cmp-extract-blocked">{why}</div>}
       <label className="small">Child workflow id
@@ -940,7 +959,7 @@ export function ExtractPanel({ ed, nodes, ro, onClose, onCommitted }: { ed: Edit
           {missing.length > 0 && <button className="btn small" disabled={busy || !!why} onClick={() => { for (const m of missing) if (!ed.marks.includes(m)) ed.mark(m); }} data-testid="cmp-extract-add-missing">Mark {missing.join(", ")} too</button>}
           <span className="ncv-line">
             <button className="btn primary" disabled={busy || !!why || !p.runnable} onClick={() => void commit()} data-testid="cmp-extract-commit"
-              title={p.runnable ? `Store ${id}@1 and revision ${p.head + 1} of ${ed.id}` : "Only an extraction without diagnostics can be committed"}>Commit</button>
+              title={!p.runnable ? "Only an extraction without diagnostics can be committed" : working ? `Store ${id}@1 and call it from the working copy of ${ed.id}` : `Store ${id}@1 and revision ${p.head + 1} of ${ed.id}`}>Commit</button>
           </span>
         </div>
       )}

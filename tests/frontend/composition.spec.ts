@@ -17,7 +17,7 @@ const partK = (name: string) => JSON.parse(fs.readFileSync(path.join(PART_K, `${
 test.use({ viewport: { width: 1680, height: 1000 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 // the template's leaves are callers of the shipped Skills and model (library.spec.ts counts them): callers go first
-const MADE = ["round-fork", "cand-x", "cand-part", "k-optimize", "k-round", "k-candidate", "leafy", "leafy-c", "leafy-x", "leafy-step", "half", "fan", "copy-child", "optimize", "round-cycle", "candidate"];
+const MADE = ["round-fork", "cand-x", "cand-part", "k-optimize", "k-round", "k-candidate", "leafy", "leafy-c", "leafy-x", "leafy-step", "leafy-w", "leafy-wstep", "half", "fan", "copy-child", "optimize", "round-cycle", "candidate"];
 test.afterEach(async ({ page }) => {
   await page.evaluate(async (ids) => {
     const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
@@ -256,6 +256,17 @@ test("a call node shows its child's interface and hierarchy, opens the child rea
   await child.getByTestId("cmp-crumb-workflow").click();
   await expect(child).toHaveAttribute("data-workflow", "round-cycle");
   await expect(child.getByTestId("cmp-crumb-current")).toHaveText("round-cycle@1");
+  // a nested return selects and focuses the call site it came through (crumb, Back, and the call's own crumb)
+  await expect(child.getByTestId("cmp-child-node")).toHaveAttribute("data-node", "attempts/build");
+  await expect(op(child, "attempts/build")).toBeFocused();
+  for (const way of ["cmp-child-up", "cmp-crumb-site"]) {
+    await op(child, "attempts/build").dblclick();
+    await expect(child).toHaveAttribute("data-workflow", "candidate");
+    await (way === "cmp-crumb-site" ? child.locator('[data-testid="cmp-crumb-site"][data-level="1"]') : child.getByTestId(way)).click();
+    await expect(child).toHaveAttribute("data-workflow", "round-cycle");
+    await expect(child.getByTestId("cmp-child-node")).toHaveAttribute("data-node", "attempts/build");
+    await expect(op(child, "attempts/build")).toBeFocused();
+  }
   // the child's own actions: its callers (each site adoptable), Edit as draft and Fork
   const callers = child.getByTestId("cmp-child-callers");
   await expect(callers.locator('[data-testid="cmp-child-callers-item"][data-workflow="optimize"]')).toHaveAttribute("data-site", "tune/roundAgent");
@@ -737,6 +748,36 @@ test("Extract as Agent refuses half a fork with the missing boundary, and extrac
   await expect(calls).toHaveCount(1);
   await expect(calls.getByTestId("ncv-node-meta")).toHaveText("Workflow Agent · leafy-step@1");
   expect((await call("GET", "/workflows/leafy-step")).body.definition.revision).toBe(1);
+  expect(errs).toEqual([]);
+});
+
+test("a never-published draft creates a child from a node's ports; the working copy calls it and publishes", async ({ page }) => {
+  const { call, errs } = await login(page);
+  for (const id of ["leafy-w", "leafy-wstep"]) await call("DELETE", `/workflows/${id}`);
+  const { revision: _r, ...work } = leafy("leafy-w");
+  const r = await call("PUT", "/workflows/leafy-w/draft", { definition: work, layout: {}, baseRevision: 0, token: null });
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  const view = await openFromList(page, "leafy-w");
+  await expect(view).not.toHaveAttribute("data-saved", /\d/);
+  await selectNode(view, "step");
+  await inspector(view).getByTestId("cmp-impl-workflow").check();
+  await inspector(view).getByTestId("cmp-impl-extract").click();
+  const ex = inspector(view).getByTestId("cmp-extract");
+  await expect(ex.getByTestId("cmp-extract-mode")).toHaveAttribute("data-working", "true");
+  await expect(ex.getByTestId("cmp-extract-blocked")).toHaveCount(0);
+  await ex.getByTestId("cmp-extract-id").fill("leafy-wstep");
+  await ex.getByTestId("cmp-extract-preview").click();
+  await expect(ex.getByTestId("cmp-extract-result")).toHaveAttribute("data-runnable", "true");
+  await expect(ex.getByTestId("cmp-extract-interface")).toContainText("inputs base (LatencyUs)");
+  await ex.getByTestId("cmp-extract-commit").click();
+  await expect(op(view, "leafy_wstepAgent")).toHaveAttribute("data-kind", "workflowAgent");
+  expect((await call("GET", "/workflows/leafy-wstep")).body.definition.revision).toBe(1);
+  await publish(view);
+  const pub = (await call("GET", "/workflows/leafy-w")).body.definition;
+  expect(pub.entry).toBe("leafy_wstepAgent");
+  expect(pub.nodes.leafy_wstepAgent.workflow).toEqual({ id: "leafy-wstep", revision: 1 });
+  const run = await call("POST", "/workflows/leafy-w/runs?wait=true", { inputs: { baseUs: 9 } });
+  expect(run.body.status).toBe("completed");
   expect(errs).toEqual([]);
 });
 

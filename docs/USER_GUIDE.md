@@ -1584,13 +1584,16 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
   Place an Agent, choose **Implementation: Workflow**, pick a child and revision, and click **Use here**. The node
   takes the child's inputs, outputs and returns as its ports. This works in an unsaved draft and inside a Loop
   body. **Create a child from its ports…** on a Task or Agent node makes a new workflow with that node's public
-  ports and calls it there. **Use as Agent…** on an eligible workflow (one End, declared returns) lets you choose a
-  caller and a site to call it from.
+  ports and calls it there. In a draft that was never published (or has unpublished edits), the child is stored
+  at once and the working copy calls it: save the draft or publish to keep the call. **Use as Agent…** on an
+  eligible workflow (one End, declared returns) lets you choose a caller and a site to call it from. Only a part
+  with one exit becomes a child: its only return is `completed`.
 - **Open a call.** Select a Workflow Agent node. The inspector shows the child revision, its interface and its call
   hierarchy (each level collapses and expands; **open** shows that call). Double-click the node (or press Enter on
-  it) to open the pinned child read-only on the canvas, or use **Open child**. **Expand** draws the child inline,
-  with its interface ports on the boundary. The breadcrumb (`optimize › tune/roundAgent › round-cycle@1`) goes back
-  up one level per segment, and going back selects and focuses the call node again. Which calls are expanded and
+  it) to open the pinned child read-only on the canvas, or use **Open child**. **Expand** lists the child's nodes
+  inside the call box, whose ports stay the child's interface (the child's edges and data, and the calls inside it,
+  are shown when you open it). The breadcrumb (`optimize › tune/roundAgent › round-cycle@1`) goes back up one level
+  per segment. Going back to any level selects and focuses the call node you left it through. Which calls are expanded and
   which child was open are kept in the layout, so they come back after a reload and an export / import. A call node
   has no bound Skill: only the Agent leaves inside the child offer **Open bound Skill**, which resolves the Skill
   through the full path of calls (`optimize/tune/roundAgent → round-cycle/attempts/build → candidate/analyze`).

@@ -1224,3 +1224,46 @@ async def test_vis02_extract_a_region_of_a_loop_body_without_cutting_its_feedbac
     run = (await api.post(f"{W}/optimize/runs?wait=true", json={"fixture": "optimize-default"})).json()
     assert (run["status"], run["exitReason"]) == ("completed", "target_met")
     assert (await api.get(f"{W}/runs/{run['id']}")).json()["output"]["outputs"]["final"] == 69
+
+
+async def test_h1_a_child_is_created_from_the_ports_of_a_node_of_a_never_published_draft(running_app):
+    h = await running_app()
+    api = h.api
+    work = {k: v for k, v in leafy().items() if k != "revision"}
+    work["id"] = "fresh"
+    work["data"]["spare"] = {"type": "NoSuchType"}  # the draft is still being built: its own problem stays its own
+    assert (await api.put(f"{W}/fresh/draft", json={"definition": work})).status_code == 200
+    body = {"nodes": ["step"], "id": "fresh-step", "definition": work}
+    stored = await api.post(f"{L}/workflows/fresh/extract/preview", json={k: v for k, v in body.items() if k != "definition"})
+    assert stored.status_code == 404  # without the working copy there is nothing published to extract from
+    pv = (await api.post(f"{L}/workflows/fresh/extract/preview", json=body)).json()
+    assert pv["runnable"], pv["diagnostics"]
+    assert (pv["working"], pv["callNode"], pv["boundary"]["exit"]) == (True, "fresh_stepAgent", ["done"])
+    assert pv["interface"] == {"inputs": {"base": "LatencyUs"}, "outputs": {"final": "LatencyUs"}, "returns": ["completed"]}
+    edited = copy.deepcopy(work)
+    edited["data"]["other"] = {"type": "LatencyUs"}
+    r = await api.post(f"{L}/workflows/fresh/extract", json={**body, "definition": edited, "token": pv["token"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "STALE_PREVIEW"
+    r = await api.post(f"{L}/workflows/fresh/extract", json={**body, "token": pv["token"]})
+    assert r.status_code == 201, r.text
+    got = r.json()
+    assert (got["created"], got["callNode"], got["working"]) == (["fresh-step@1"], "fresh_stepAgent", True)
+    caller = got["caller"]
+    assert "revision" not in caller and caller["entry"] == "fresh_stepAgent" and "spare" in caller["data"]
+    assert caller["nodes"]["fresh_stepAgent"]["workflow"] == {"id": "fresh-step", "revision": 1}
+    assert (await api.get(f"{W}/fresh-step")).json()["definition"]["nodes"]["step"]["handler"] == "demo.copy"
+    with h.app.state.ctx.db.read() as s:  # the caller itself is not published by the extraction
+        assert s.scalar(select(WfDefinition).where(WfDefinition.wf_id == "fresh")) is None
+    again = await api.post(f"{L}/workflows/fresh/extract", json={**body, "token": pv["token"]})
+    assert again.status_code == 409  # the child id is now taken
+    # a problem inside the region is the child's: it blocks the extraction
+    broken = copy.deepcopy(work)
+    broken["nodes"]["step"]["in"] = {"latency": "nowhere"}
+    bad = (await api.post(f"{L}/workflows/fresh/extract/preview", json={**body, "id": "fresh-two", "definition": broken})).json()
+    assert not bad["runnable"]
+    # once its own problem is fixed, the working copy publishes and runs the new child
+    caller["data"].pop("spare")
+    assert (await api.put(f"{W}/fresh", json={"definition": dict(caller, revision=1)})).status_code in (200, 201)
+    run = (await api.post(f"{W}/fresh/runs?wait=true", json={"inputs": {"baseUs": 7}})).json()
+    assert run["status"] == "completed"
+    assert (await api.get(f"{W}/runs/{run['id']}")).json()["output"]["outputs"]["final"] == 7
