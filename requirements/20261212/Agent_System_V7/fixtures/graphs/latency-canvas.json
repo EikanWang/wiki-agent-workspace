@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 3,
+  "id": "latency-canvas",
+  "revision": 1,
+  "registry": "canvas-fixture@1",
+  "entry": "tune",
+  "data": {
+    "start": {"type": "LatencyUs", "input": "startUs"},
+    "goal": {"type": "LatencyUs", "input": "goalUs"},
+    "last": {"type": "LatencyUs"},
+    "why": {"type": "ExitReason"},
+    "final": {"type": "LatencyUs"},
+    "status": {"type": "RunStatus"}
+  },
+  "nodes": {
+    "tune": {
+      "kind": "loop",
+      "entry": "measure",
+      "maxIterations": 2,
+      "iteration": "round",
+      "slots": {
+        "baseline": {"initial": "start", "current": "current", "feedback": {"measure": "verified"}}
+      },
+      "data": {
+        "current": {"type": "LatencyUs"},
+        "round": {"type": "Iteration"},
+        "verified": {"type": "LatencyUs"},
+        "saved": {"type": "DeltaUs"},
+        "met": {"type": "Boolean"},
+        "selected": {"type": "Case"}
+      },
+      "nodes": {
+        "measure": {
+          "kind": "task",
+          "handler": "fixture.measure",
+          "in": {"baseline": "current", "round": "round"},
+          "out": {"verified": "verified", "saved": "saved"},
+          "next": {"done": {"node": "compare"}}
+        },
+        "compare": {
+          "kind": "decision",
+          "op": "lte",
+          "in": {"left": "verified", "right": "goal"},
+          "out": {"value": "met"},
+          "next": {"done": {"node": "route"}}
+        },
+        "route": {
+          "kind": "branch",
+          "in": {"selector": "met"},
+          "out": {"selected": "selected"},
+          "next": {
+            "true": {"exit": "target_met"},
+            "false": {"repeat": "measure"}
+          }
+        }
+      },
+      "publish": {
+        "target_met": {"latency": "verified"},
+        "budget_exhausted": {"latency": "verified"}
+      },
+      "out": {"latency": "last", "reason": "why"},
+      "next": {"target_met": "finish", "budget_exhausted": "finish"}
+    },
+    "finish": {
+      "kind": "end",
+      "handler": "fixture.finish",
+      "in": {"latency": "last", "reason": "why"},
+      "out": {"final": "final", "status": "status"}
+    }
+  }
+}

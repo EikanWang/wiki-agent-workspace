@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 4,
+  "id": "profile-analysis",
+  "revision": 1,
+  "registry": "profile-demo@1",
+  "entry": "project",
+  "returns": [
+    "completed"
+  ],
+  "data": {
+    "source": {
+      "type": "KernelProfile",
+      "input": "profile"
+    },
+    "goal": {
+      "type": "LatencyUs",
+      "input": "goalUs"
+    },
+    "visible": {
+      "type": "AnalystView"
+    },
+    "comment": {
+      "type": "Analysis"
+    },
+    "result": {
+      "type": "Analysis"
+    }
+  },
+  "nodes": {
+    "project": {
+      "kind": "task",
+      "handler": "profile.project",
+      "in": {
+        "source": "source"
+      },
+      "out": {
+        "view": "visible"
+      },
+      "next": {
+        "done": {
+          "node": "analyze"
+        }
+      }
+    },
+    "analyze": {
+      "kind": "agent",
+      "handler": "profile.analyze",
+      "role": "profile.analyst",
+      "skill": "profile.analyst@1",
+      "in": {
+        "profile": "visible",
+        "goalUs": "goal"
+      },
+      "out": {
+        "analysis": "comment"
+      },
+      "next": {
+        "done": {
+          "node": "finish"
+        }
+      }
+    },
+    "finish": {
+      "kind": "end",
+      "handler": "profile.finish",
+      "in": {
+        "analysis": "comment"
+      },
+      "out": {
+        "analysis": "result"
+      }
+    }
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "release": "profile-demo@2",
+  "mode": "fixture",
+  "model": {
+    "id": "scripted@1",
+    "externalTools": []
+  },
+  "leaf": {
+    "handler": "profile.analyze",
+    "role": "profile.analyst",
+    "skill": "profile.analyst@1",
+    "package": "profile-analyst",
+    "model": "scripted@1",
+    "grants": []
+  },
+  "types": {
+    "KernelProfile": {
+      "revision": 1,
+      "fields": [
+        {
+          "id": "latencyUs",
+          "label": "Measured latency",
+          "type": "positiveInteger",
+          "unit": "µs",
+          "required": true
+        },
+        {
+          "id": "counters",
+          "type": "collection",
+          "key": "id",
+          "item": "Counter",
+          "required": true
+        },
+        {
+          "id": "extra",
+          "type": "map",
+          "valueType": "string",
+          "required": false
+        },
+        {
+          "id": "analysis",
+          "type": "document",
+          "mediaType": "text/markdown",
+          "required": false
+        },
+        {
+          "id": "trace",
+          "type": "artifact",
+          "required": false,
+          "visibility": "reviewer"
+        }
+      ]
+    },
+    "Counter": {
+      "required": [
+        "id",
+        "value",
+        "unit"
+      ],
+      "id": "string",
+      "value": "finiteNumber",
+      "unit": [
+        "GB/s",
+        "%"
+      ]
+    },
+    "AnalystView": {
+      "fields": [
+        "latencyUs",
+        "counters"
+      ],
+      "required": [
+        "latencyUs",
+        "counters"
+      ]
+    },
+    "LatencyUs": "positive integer microseconds",
+    "Analysis": {
+      "required": [
+        "gapUs",
+        "usedIds"
+      ],
+      "gapUs": "signed integer microseconds",
+      "usedIds": "ordered list of counter IDs"
+    }
+  },
+  "projection": {
+    "handler": "profile.project",
+    "target": "analyze.profile",
+    "include": [
+      "latencyUs",
+      "counters"
+    ],
+    "requiredIds": [
+      "bandwidth",
+      "l2_hit"
+    ],
+    "itemFields": [
+      "id",
+      "value",
+      "unit"
+    ]
+  }
+}

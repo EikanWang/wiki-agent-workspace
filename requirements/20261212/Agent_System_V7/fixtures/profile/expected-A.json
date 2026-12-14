@@ -1,0 +1,29 @@
+{
+  "agentInput": {
+    "profile": {
+      "latencyUs": 76,
+      "counters": [
+        {
+          "id": "bandwidth",
+          "value": 315,
+          "unit": "GB/s"
+        }
+      ]
+    },
+    "goalUs": 70
+  },
+  "terminalOutput": {
+    "analysis": {
+      "gapUs": 6,
+      "usedIds": [
+        "bandwidth"
+      ]
+    }
+  },
+  "status": "completed",
+  "steps": [
+    "project.done",
+    "analyze.done",
+    "finish"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "schemaVersion":4, "id":"candidate", "revision":1,
+  "registry":"composition-fixture@1", "entry":"analyze","returns":["completed"],
+  "data":{
+    "base":{"type":"LatencyUs","input":"baseUs"},
+    "outer":{"type":"Iteration","input":"outerRound"},
+    "attemptNo":{"type":"Iteration","input":"attempt"},
+    "plan":{"type":"PlanRef"},"patch":{"type":"PatchRef"},
+    "publicPlan":{"type":"PlanRef"},"publicPatch":{"type":"PatchRef"}
+  },
+  "nodes":{
+    "analyze":{
+      "kind":"agent","handler":"demo.analyze","role":"demo.analyst","skill":"demo.analyst@1",
+      "in":{"base":"base","outerRound":"outer","attempt":"attemptNo"},
+      "out":{"plan":"plan"},"next":{"done":{"node":"implement"}}
+    },
+    "implement":{
+      "kind":"agent","handler":"demo.implement","role":"demo.engineer","skill":"demo.engineer@1",
+      "in":{"base":"base","plan":"plan"},"out":{"patch":"patch"},"next":{"done":{"node":"return"}}
+    },
+    "return":{
+      "kind":"end","handler":"demo.returnCandidate",
+      "in":{"plan":"plan","patch":"patch"},"out":{"plan":"publicPlan","patch":"publicPatch"}
+    }
+  }
+}
