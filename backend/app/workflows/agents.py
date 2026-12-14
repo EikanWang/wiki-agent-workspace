@@ -58,9 +58,11 @@ def _npath(key: str) -> str:
     return "nodes." + ".nodes.".join(key.split("/"))
 
 
-def _resolver(eng: Any, extra: dict[tuple[str, int], dict[str, Any]] | None = None) -> Any:
+def _resolver(eng: Any, extra: dict[tuple[str, int], dict[str, Any]] | None = None, base: Any = None) -> Any:
+    base = base or eng.resolver
+
     def res(wf_id: str, revision: int) -> dict[str, Any] | None:
-        return (extra or {}).get((wf_id, revision)) or eng.resolver(wf_id, revision)
+        return (extra or {}).get((wf_id, revision)) or base(wf_id, revision)
     res.max_depth = eng.resolver.max_depth  # type: ignore[attr-defined]
     return res
 
@@ -350,10 +352,12 @@ def _fresh(base: str, taken: set[str]) -> str:
 
 
 def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: str, node_id: str | None = None,
-                    title: str | None = None, known: frozenset[tuple[str, str]] = frozenset()) -> dict[str, Any]:
+                    title: str | None = None, known: frozenset[tuple[str, str]] = frozenset(),
+                    base: Any = None) -> dict[str, Any]:
     """What extracting the nodes `selected` of the head `d` (top-level ids, or `loop/node` paths of one Loop body) as
     the child `child_id`@1 would produce. `known`: the problems (code, path) the caller already has (a working copy
-    still being built), which the extraction neither causes nor has to fix."""
+    still being built), which the extraction neither causes nor has to fix. `base`: the stored revisions the principal
+    may call (`delegation.resolver`): a workflow it may not see is validated as one that does not exist."""
     if d.get("schemaVersion") != 4:
         raise bad_request("extraction produces a schema 4 call: migrate the graph first", "NOT_SCHEMA_4")
     if not WF_ID_RE.fullmatch(child_id or ""):
@@ -489,7 +493,7 @@ def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: 
         if loop:
             holder["data"] = {k: v for k, v in (holder.get("data") or {}).items() if k not in drop}
         cand["data"] = {k: v for k, v in (cand.get("data") or {}).items() if k not in drop}
-        resolve = _resolver(eng, {(child_id, 1): child})
+        resolve = _resolver(eng, {(child_id, 1): child}, base)
         pc = validate(child, eng.releases, resolve)
         diags += [{"severity": "error", **e, "path": f"child.{e['path']}"} for e in pc.errors]
         pp = validate(cand, eng.releases, resolve)
@@ -543,6 +547,8 @@ def _commit(ctx: AppContext, eng: Any, wf_id: str, kind: str, payload_in: dict[s
                            head=last.revision, base=base_revision)
         if pv.get("candidate") is not None:
             refuse_hidden(ctx, as_, pv["candidate"])  # every child the change names must be one the principal may call
+            if kind == "extract":
+                refuse_hidden(ctx, as_, pv["child"], direct_too=False)  # and so must every child the new one calls
         if as_draft:
             if pv.get("candidate") is None:
                 raise conflict("NOT_ADOPTABLE", "there is no candidate graph to keep", problems=pv["diagnostics"])
@@ -627,17 +633,26 @@ class CallCommitIn(CallIn):
 
 def _call_args(ctx: AppContext, body: CallIn, as_: str | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     ref = body.workflow.model_dump() if body.workflow else None
-    if ref is not None:
-        library.guard(ctx, as_, ref["id"])  # a child the principal may not see is not there (404, as for an unknown id)
+    if ref is not None and (not library.visible(ctx, ref["id"], as_) or _engine(ctx).resolver(ref["id"], ref["revision"]) is None):
+        _absent(ref["id"], ref["revision"])  # a child the principal may not see is not there, exactly as an unknown one
     return ref, body.repair.plain() if body.repair else None
 
 
-def _scoped(ctx: AppContext, as_: str | None, pv: dict[str, Any]) -> dict[str, Any]:
-    """A preview with the call sites its candidate cannot keep for this principal (they block the commit)."""
+def _absent(wf_id: str, revision: int | None = None) -> None:
+    """Refuse a workflow (revision) that is not stored, or that the principal may not see: the same answer for both."""
+    raise not_found(f"no workflow {wf_id!r}" + (f" revision {revision}" if revision else ""), "NO_WORKFLOW")
+
+
+def _scoped(ctx: AppContext, as_: str | None, pv: dict[str, Any], working: bool = False) -> dict[str, Any]:
+    """A preview with the call sites its candidate (and an extraction's new child) cannot keep for this principal
+    (they block the commit). A site the principal supplied or moves is already validated through its resolver, so one
+    naming a hidden workflow reads as `unknown_workflow` there, exactly as one naming an absent workflow."""
     from .delegation import blocked_sites
 
     cand = pv.pop("candidate")
-    extra = blocked_sites(ctx, as_, cand) if cand is not None else []
+    extra = blocked_sites(ctx, as_, cand, direct_too=not working) if cand is not None else []
+    if cand is not None and isinstance(pv.get("child"), dict):
+        extra += blocked_sites(ctx, as_, pv["child"], direct_too=False, prefix="child.")
     if extra:
         pv["diagnostics"] = [*pv["diagnostics"], *extra]
         pv["runnable"] = False
@@ -687,15 +702,22 @@ def preview_extraction(wf_id: str, body: ExtractIn, as_: str | None = Query(None
                        ctx: AppContext = Depends(require_auth)):
     """Preview extracting top-level nodes (or nodes of one Loop body) as a child workflow called in their place."""
     if body.definition is not None:
-        pv = _scoped(ctx, as_, _extract_working(ctx, wf_id, body))
+        pv = _scoped(ctx, as_, _extract_working(ctx, wf_id, body, as_), working=True)
     else:
         d = _head(ctx, wf_id, body.revision)
-        pv = _scoped(ctx, as_, preview_extract(_engine(ctx), d, body.nodes, body.id, body.node, body.title))
+        pv = _scoped(ctx, as_, preview_extract(_engine(ctx), d, body.nodes, body.id, body.node, body.title,
+                                               base=_principal_resolver(ctx, as_)))
     pv["callers"] = callers_of(ctx, wf_id, as_)
     return pv
 
 
-def _extract_working(ctx: AppContext, wf_id: str, body: ExtractIn) -> dict[str, Any]:
+def _principal_resolver(ctx: AppContext, as_: str | None) -> Any:
+    from .delegation import resolver
+
+    return resolver(ctx, as_)
+
+
+def _extract_working(ctx: AppContext, wf_id: str, body: ExtractIn, as_: str | None) -> dict[str, Any]:
     """The extraction from the working copy `body.definition` of `wf_id`: its own unfinished parts stay its own."""
     from .routes import _latest, load_definition, load_draft
 
@@ -708,8 +730,9 @@ def _extract_working(ctx: AppContext, wf_id: str, body: ExtractIn) -> dict[str, 
         last = _latest(s, wf_id)
     eng = _engine(ctx)
     d = dict(d, revision=(last.revision if last is not None else 0) + 1)
-    known = frozenset((e["code"], e["path"]) for e in validate(d, eng.releases, eng.resolver).errors)
-    pv = preview_extract(eng, d, body.nodes, body.id, body.node, body.title, known)
+    base = _principal_resolver(ctx, as_)
+    known = frozenset((e["code"], e["path"]) for e in validate(d, eng.releases, _resolver(eng, None, base)).errors)
+    pv = preview_extract(eng, d, body.nodes, body.id, body.node, body.title, known, base)
     pv["working"] = True
     return pv
 
@@ -724,7 +747,8 @@ def commit_extraction(wf_id: str, body: ExtractCommitIn, as_: str | None = Query
         raise bad_request("revision: the head revision the extraction was previewed on", "NO_REVISION")
     return _commit(ctx, eng, wf_id, "extract", {"nodes": sorted(set(body.nodes)), "child": body.id,
                                                  "node": body.node}, body.revision, body.token, body.requestId,
-                   lambda d: preview_extract(eng, d, body.nodes, body.id, body.node, body.title), False, as_)
+                   lambda d: preview_extract(eng, d, body.nodes, body.id, body.node, body.title,
+                                             base=_principal_resolver(ctx, as_)), False, as_)
 
 
 def _commit_working(ctx: AppContext, wf_id: str, body: ExtractCommitIn, as_: str | None) -> dict[str, Any]:
@@ -732,12 +756,13 @@ def _commit_working(ctx: AppContext, wf_id: str, body: ExtractCommitIn, as_: str
     to the editor, which keeps it as the draft (nothing of the caller is published)."""
     from .delegation import refuse_hidden
 
-    pv = _extract_working(ctx, wf_id, body)
+    pv = _extract_working(ctx, wf_id, body, as_)
     if pv["token"] != body.token:
         raise conflict("STALE_PREVIEW", f"the working copy of {wf_id} changed since this extraction was previewed: "
                                         f"preview it again")
     if pv.get("candidate") is not None:
-        refuse_hidden(ctx, as_, pv["candidate"])
+        refuse_hidden(ctx, as_, pv["candidate"], direct_too=False)
+        refuse_hidden(ctx, as_, pv["child"], direct_too=False)
     if not pv["runnable"]:
         raise conflict("NOT_ADOPTABLE", "the extraction cannot be committed: "
                        + "; ".join(x["message"] for x in pv["diagnostics"][:3]), problems=pv["diagnostics"])
@@ -780,16 +805,21 @@ def callers_of(ctx: AppContext, wf_id: str, as_: str | None) -> list[dict[str, A
 @router.get("/library/workflows/{wf_id}/callers", dependencies=[Depends(library.scope)])
 def get_callers(wf_id: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
     """The call sites that name a revision of `wf_id` (H.6: the callers visible to the author, for adoption)."""
+    from .routes import load_definition
+
+    load_definition(ctx, wf_id)  # an unknown workflow is refused as a hidden one is (library.scope)
     return {"workflow": wf_id, "callers": callers_of(ctx, wf_id, as_)}
 
 
-@router.get("/library/workflows/{wf_id}/interface", dependencies=[Depends(library.scope)])
+@router.get("/library/workflows/{wf_id}/interface")
 def get_interface(wf_id: str, revision: int | None = None, registry: str | None = None,
-                  ctx: AppContext = Depends(require_auth)):
+                  as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
     """Whether a revision can be used as an Agent (H.3 Use as Agent) under `registry` (default: its own), and its
     public contract: inputs, outputs and returns."""
     from .routes import load_definition
 
+    if not library.visible(ctx, wf_id, as_):
+        _absent(wf_id, revision)  # as load_definition answers for a workflow (revision) that is not stored
     d = load_definition(ctx, wf_id, revision)
     eng = _engine(ctx)
     reg = eng.releases.get(registry or d.get("registry") or "")

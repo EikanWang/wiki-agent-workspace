@@ -751,7 +751,11 @@ or published. Only a region with one exit is extracted: its child returns `compl
 `author`) may see that child and everything it calls in turn (`delegation.py`). For that principal a workflow it may
 not see is not there: save, import, validate and the switch / extract previews report `unknown_workflow` (or
 `child_not_accessible` at the caller's own call site when the hidden workflow is further down), and a bundled
-dependency it may not see is refused with 409 `CHILD_NOT_ACCESSIBLE`. A run records the principal that started it
+dependency it may not see is refused with 409 `CHILD_NOT_ACCESSIBLE`. An extraction checks the call sites it moves
+into the new child the same way: in both previews (stored head and working copy) a hidden child there reads as an
+absent one (`unknown_workflow` at `child.nodes.…`, without its ports), and the commit stores nothing. A switch to a
+hidden child revision, its `/interface` and its `/callers` answer 404 `NO_WORKFLOW` with the message an absent one
+gets. A run records the principal that started it
 (`_principal` among the root's pins, copied to every child). A run whose closure reaches a hidden workflow is refused
 before anything runs (409 `CHILD_NOT_ACCESSIBLE`, naming only the caller's call sites). The host policy is checked
 again at each hop: when a child is about to be created and when its result is consumed. If the principal may no

@@ -1267,3 +1267,98 @@ async def test_h1_a_child_is_created_from_the_ports_of_a_node_of_a_never_publish
     run = (await api.post(f"{W}/fresh/runs?wait=true", json={"inputs": {"baseUs": 7}})).json()
     assert run["status"] == "completed"
     assert (await api.get(f"{W}/runs/{run['id']}")).json()["output"]["outputs"]["final"] == 7
+
+
+def _same_as_absent(pv: dict, hidden: str, absent: str) -> list:
+    """The diagnostics of a preview, with the hidden id written as the absent one (they must then be identical)."""
+    return sorted(json.dumps(x, sort_keys=True).replace(hidden, absent) for x in pv["diagnostics"])
+
+
+async def _hidden_copy_child(running_app):
+    """copy-child hidden from the default principal (author), with `old` and `mid` stored as its callers before."""
+    h = await running_app()
+    for d in (copy_child(), chain("old", "copy-child"), chain("mid", "copy-child")):
+        assert (await h.api.post(f"{W}/import", json={"text": json.dumps(d)})).status_code == 201
+    assert (await h.api.post(f"{L}/visibility", json={"workflow": "copy-child", "visibility": "reviewer"})).status_code == 200
+    assert (await h.api.get(f"{W}/copy-child")).status_code == 404
+    return h
+
+
+def _stored(h) -> set:
+    with h.app.state.ctx.db.read() as s:
+        return {(w, r) for w, r in s.execute(select(WfDefinition.wf_id, WfDefinition.revision))}
+
+
+def _work(callee: str, port: str | None = None, wid: str = "sneak") -> dict:
+    d = {k: v for k, v in chain(wid, callee).items() if k != "revision"}
+    if port:
+        d["nodes"]["call"]["in"] = {port: "latency"}
+    return d
+
+
+async def test_c3_13_working_copy_extraction_of_a_call_of_a_hidden_workflow_reads_as_absent_and_stores_nothing(running_app):
+    h = await _hidden_copy_child(running_app)
+    api, work, before = h.api, _work, _stored(h)
+    assert (await api.put(f"{W}/sneak/draft", json={"definition": work("copy-child")})).status_code == 200
+    # the working copy: a hidden child named in the region reads exactly as an absent one, interface included
+    for port in (None, "wrongPort"):
+        got = {}
+        for callee in ("copy-child", "nope-child"):
+            body = {"nodes": ["call"], "id": "sneak-x", "definition": work(callee, port)}
+            r = await api.post(f"{L}/workflows/sneak/extract/preview", json=body)
+            assert r.status_code == 200, r.text
+            got[callee] = r.json()
+            assert not got[callee]["runnable"]
+        assert _same_as_absent(got["copy-child"], "copy-child", "nope-child") == _same_as_absent(got["nope-child"], "nope-child", "nope-child")
+        text = json.dumps(got["copy-child"]["diagnostics"])  # nothing of the hidden child's interface (its port names)
+        assert "ports:" not in text and "is not bound" not in text and "not a workflow you may call" not in text
+        assert port is None or "latencyUs" not in text
+        codes = {(x["code"], x["path"]) for x in got["copy-child"]["diagnostics"]}
+        assert ("unknown_workflow", "child.nodes.call.workflow") in codes, codes
+        r = await api.post(f"{L}/workflows/sneak/extract", json={"nodes": ["call"], "id": "sneak-x",
+                                                                  "definition": work("copy-child", port),
+                                                                  "token": got["copy-child"]["token"]})
+        assert r.status_code == 409, r.text
+    # a visible child that reaches the hidden one blocks the extraction too, as it blocks an import of the same call
+    assert (await api.put(f"{W}/sneaky/draft", json={"definition": _work("mid", wid="sneaky")})).status_code == 200
+    pv = (await api.post(f"{L}/workflows/sneaky/extract/preview",
+                         json={"nodes": ["call"], "id": "sneak-m", "definition": _work("mid", wid="sneaky")})).json()
+    assert not pv["runnable"]
+    assert ("child_invalid", "child.nodes.call.workflow") in {(x["code"], x["path"]) for x in pv["diagnostics"]}
+    imp = (await api.post(f"{W}/import", json={"text": json.dumps(chain("direct", "mid"))})).json()["error"]
+    assert imp["code"] == "INVALID_DEFINITION" and [x["message"] for x in pv["diagnostics"] if x["path"] == "child.nodes.call.workflow"] \
+        == [x["message"] for x in imp["details"]["problems"] if x["path"] == "nodes.call.workflow"]
+    r = await api.post(f"{L}/workflows/sneaky/extract", json={"nodes": ["call"], "id": "sneak-m", "definition": _work("mid", wid="sneaky"),
+                                                              "token": pv["token"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] in ("NOT_ADOPTABLE", "CHILD_NOT_ACCESSIBLE")
+    assert _stored(h) == before  # nothing was stored, for anyone
+
+
+async def test_c3_13_stored_extraction_of_a_call_of_a_hidden_workflow_reads_as_absent_and_stores_nothing(running_app):
+    h = await _hidden_copy_child(running_app)
+    api, before = h.api, _stored(h)
+    pv = (await api.post(f"{L}/workflows/old/extract/preview", json={"nodes": ["call"], "id": "old-x"})).json()
+    assert not pv["runnable"]
+    assert ("unknown_workflow", "child.nodes.call.workflow") in {(x["code"], x["path"]) for x in pv["diagnostics"]}
+    assert "ports:" not in json.dumps(pv["diagnostics"]) and "is not bound" not in json.dumps(pv["diagnostics"])
+    r = await api.post(f"{L}/workflows/old/extract", json={"nodes": ["call"], "id": "old-x", "revision": 1, "token": pv["token"]})
+    assert r.status_code == 409, r.text
+    assert _stored(h) == before  # neither old-x@1 nor old@2
+
+
+async def test_c3_13_the_other_previews_answer_a_hidden_child_as_an_absent_one(running_app):
+    h = await _hidden_copy_child(running_app)
+    api = h.api
+    leaf = {**leafy(), "id": "plain"}
+    assert (await api.post(f"{W}/import", json={"text": json.dumps(leaf)})).status_code == 201
+    seen = {}
+    for callee in ("copy-child", "nope-child"):
+        imp = await api.post(f"{L}/workflows/plain/implementation/preview",
+                             json={"site": ["step"], "workflow": {"id": callee, "revision": 1}})
+        iface = await api.get(f"{L}/workflows/{callee}/interface", params={"revision": 1})
+        bare = await api.get(f"{L}/workflows/{callee}/interface")
+        callers = await api.get(f"{L}/workflows/{callee}/callers")
+        commit = await api.post(f"{L}/workflows/plain/implementation",
+                                json={"site": ["step"], "workflow": {"id": callee, "revision": 1}, "revision": 1, "token": "0" * 64})
+        seen[callee] = [(x.status_code, x.text.replace(callee, "X")) for x in (imp, iface, bare, callers, commit)]
+    assert seen["copy-child"] == seen["nope-child"], seen

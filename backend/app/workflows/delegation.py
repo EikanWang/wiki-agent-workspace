@@ -6,8 +6,9 @@ The delegation rule of this host:
     naming      A call site may name a child workflow only when the principal who makes the change (the request's
                 `?as=`, default `author`) may see that child and everything it calls in turn. For that principal a
                 workflow it may not see is not there: save, import, validate, the drafts it reads and the Agent
-                switch / extract commits resolve calls through `resolver(ctx, as_)`, which reports such a call as
-                `unknown_workflow`, exactly as for an id that is not stored.
+                switch / extract previews and commits (including the call sites an extraction moves into its new
+                child) resolve calls through `resolver(ctx, as_)`, which reports such a call as `unknown_workflow`,
+                exactly as for an id that is not stored.
     launch      A run records the principal that started it (`_principal` among the pins of its root, inherited by
                 every child invocation). A run whose closure reaches a workflow that principal may not see is refused
                 before anything runs (409 CHILD_NOT_ACCESSIBLE, naming only the caller's own call sites).
@@ -57,8 +58,11 @@ def resolver(ctx: AppContext, as_: str | None) -> Any:
     return ScopedResolver(ctx, base, as_) if library.store(ctx).index()["hidden"] else base
 
 
-def blocked_sites(ctx: AppContext, as_: str | None, d: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each call site of `d` through which it reaches a workflow `as_` may not see (the hidden one is not named)."""
+def blocked_sites(ctx: AppContext, as_: str | None, d: dict[str, Any], direct_too: bool = True,
+                  prefix: str = "") -> list[dict[str, Any]]:
+    """Each call site of `d` through which it reaches a workflow `as_` may not see (the hidden one is not named).
+    `direct_too=False`: content the principal supplied or moves, validated through `resolver(ctx, as_)`, where a site
+    naming a hidden workflow is already `unknown_workflow` (reporting it here as well would tell hidden from absent)."""
     if not library.store(ctx).index()["hidden"]:
         return []
     from .routes import engine
@@ -71,18 +75,20 @@ def blocked_sites(ctx: AppContext, as_: str | None, d: dict[str, Any]) -> list[d
             continue
         ident = f"{ref['id']}@{ref.get('revision')}"
         direct = not library.visible(ctx, ref["id"], as_)
+        if direct and not direct_too:
+            continue
         child = None if direct else base(ref["id"], ref.get("revision"))  # not stored: validation reports it
         if direct or (isinstance(child, dict) and any(not library.visible(ctx, str(x.get("id")), as_)
                                                       for x in deps.reachable(base, child))):
-            out.append({"path": "nodes." + ".nodes.".join(key.split("/")) + ".workflow", "site": key.split("/"),
+            out.append({"path": prefix + "nodes." + ".nodes.".join(key.split("/")) + ".workflow", "site": key.split("/"),
                         "code": "child_not_accessible", "severity": "error",
                         "message": f"{key} calls {ident}, which is not a workflow you may call"
                                    if direct else f"{key} calls {ident}, which reaches a workflow you may not call"})
     return out
 
 
-def refuse_hidden(ctx: AppContext, as_: str | None, d: dict[str, Any]) -> None:
-    sites = blocked_sites(ctx, as_, d)
+def refuse_hidden(ctx: AppContext, as_: str | None, d: dict[str, Any], direct_too: bool = True) -> None:
+    sites = blocked_sites(ctx, as_, d, direct_too)
     if sites:
         raise conflict("CHILD_NOT_ACCESSIBLE", f"{d.get('id')}: " + "; ".join(x["message"] for x in sites[:3]),
                        problems=sites)
