@@ -324,8 +324,9 @@ class JobManager:
                 except Exception:
                     pre_sha = None
             skill_roots: list[Path] = []
+            skill_deny: list[str] = []
             if kind in ("turn", "review", "preview"):
-                prompt, skill_roots = self._with_skills(prompt, root, cwd, context)
+                prompt, skill_roots, skill_deny = self._with_skills(prompt, root, cwd, context)
             isolate = context.get("_isolate") if context.get("_isolate") in ("instructions", "full") else None
             if isinstance(context.get("_instructions"), list):
                 from .. import instructions
@@ -360,7 +361,7 @@ class JobManager:
                                title=display_name or (doc_path and f"Wiki: {doc_path}"),
                                cwd=cwd, sandbox=sandbox, model=model, variant=variant,
                                attachments=attachments,
-                               remote=remote, skill_roots=[] if remote else skill_roots,
+                               remote=remote, skill_roots=[] if remote else skill_roots, skill_deny=[] if remote else skill_deny,
                                path=[Path(p) for p in context.get("_path") or []] if not remote else [],
                                network=bool(context.get("_network")), writable=[Path(p) for p in context.get("_writable") or []],
                                web_search=bool(context.get("_web_search")), isolate=isolate)
@@ -475,10 +476,18 @@ class JobManager:
         folder and every connected folder (repositories' local checkouts, PR repositories' wikis)."""
         from ..skills import connected_folders
 
-        folders: list[Path] = []
-        for p in [*[Path(x) for x in context.get("_skill_folders") or []], cwd, root, *[Path(x) for x in context.get("_ref_folders") or []],
-                  *([rt.root for rt in self.registry.runtimes.values()] if self.registry is not None else []),
+        folders = self.own_skill_folders(root, cwd, context)
+        for p in [*([rt.root for rt in self.registry.runtimes.values()] if self.registry is not None else []),
                   *connected_folders(self.db)]:
+            if p is not None and p not in folders:
+                folders.append(p)
+        return folders
+
+    def own_skill_folders(self, root: Path | None, cwd: Path | None, context: dict[str, Any]) -> list[Path]:
+        """The turn's own folders, whose skills a chat gets by default: those the request names (`_skill_folders`),
+        its working and session folder, and the reference folders of this discussion (`_ref_folders`)."""
+        folders: list[Path] = []
+        for p in [*[Path(x) for x in context.get("_skill_folders") or []], cwd, root, *[Path(x) for x in context.get("_ref_folders") or []]]:
             if p is not None and p not in folders:
                 folders.append(p)
         return folders
@@ -531,12 +540,15 @@ class JobManager:
         except TargetError as exc:
             raise ProviderError(exc.code, exc.message)
 
-    def _with_skills(self, prompt: str, root: Path | None, cwd: Path | None, context: dict[str, Any]) -> tuple[str, list[Path]]:
+    def _with_skills(self, prompt: str, root: Path | None, cwd: Path | None,
+                     context: dict[str, Any]) -> tuple[str, list[Path], list[str]]:
+        """(the prompt with its skills list, the skill folders OpenCode loads for the turn, the SKILL.md files the
+        turn must not use although its CLI may find them by itself)."""
         from .. import skills as sk
 
         if "_skill_list" in context:
             # an agent of an agent system: only the skills it was given, already listed in its prompt
-            return prompt, []
+            return prompt, [], []
         remote = context.get("_remote")
         if remote:
             # on an SSH host: the skills of every connected folder were copied there (`skill_map`: local skill folder →
@@ -544,15 +556,35 @@ class JobManager:
             mapping = remote.get("skill_map") or {}
             found = sk.discover_in_roots([Path(x) for x in mapping])
             section = sk.prompt_section(found, mapping)
-            return (prompt + "\n\n" + section if section else prompt), []
+            return (prompt + "\n\n" + section if section else prompt), [], []
+        choice = context.get("_skill_choice")
+        if isinstance(choice, dict):
+            # a chat: the skills of its own folders, or exactly those ticked for it (`paths`)
+            try:
+                own = self.own_skill_folders(root, cwd, context)
+                offered = sk.offered(own, self.skill_folders(root, cwd, context))
+            except Exception:  # pragma: no cover - never fail a turn over skill discovery
+                log.exception("skill discovery failed")
+                return prompt, [], []
+            chosen = choice.get("paths") if isinstance(choice.get("paths"), list) else None
+            given = sk.ticked(offered, chosen)
+            if chosen is None:
+                section = sk.prompt_section(given, chosen=True)
+                return (prompt + "\n\n" + section if section else prompt), sk.skill_roots(own), []
+            ids = {sk.skill_id(s["path"]) for s in given}
+            # (unticked skills of its own folders: its CLI may find them by itself)
+            off = [s for s in offered if s["own"] and s not in given]
+            section = sk.prompt_section(given, chosen=True, unchosen=off)
+            deny = [s["path"] for s in off if sk.skill_id(s["path"]) not in ids]
+            return (prompt + "\n\n" + section if section else prompt), [Path(s["path"]).parent for s in given], deny
         folders = self.skill_folders(root, cwd, context)
         try:
             found = sk.discover(folders)
         except Exception:  # pragma: no cover - never fail a turn over skill discovery
             log.exception("skill discovery failed")
-            return prompt, []
+            return prompt, [], []
         section = sk.prompt_section(found)
-        return (prompt + "\n\n" + section if section else prompt), sk.skill_roots(folders)
+        return (prompt + "\n\n" + section if section else prompt), sk.skill_roots(folders), []
 
     def _root_and_locks(self, workspace_id: str | None):
         """Root folder and lock service of the session's workspace (multi-root windows)."""

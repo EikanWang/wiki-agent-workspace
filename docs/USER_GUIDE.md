@@ -638,7 +638,8 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     review or only with *Learn now*, learn from other reviewers, and the model: the app's agent (default) or the
     Repo Insights model endpoint (your comments are then sent there).
   - **Review skills.** Every agent review also gets the skills (`<skill>/SKILL.md`) of the repository's connected
-    local checkout, its wiki and the other open and connected folders: its prompt lists each name and description,
+    local checkout, its wiki and the repository's reference folders (or those ticked in the PR tab's skills chip,
+    see [Skills of a chat](#skills-of-a-chat)): its prompt lists each name and description,
     and the agent reads the SKILL.md that matches. **⚙ → Skills** lists them for a repository — those about reviews
     first, *Show all* for the rest — and **Edit** opens one: **Save** (Ctrl+S) is refused if the file changed on
     disk since it was read (**Reload from disk** reads it again), and keeps the `---` header with `name:` and
@@ -883,20 +884,28 @@ pushes or switches branches — that stays with you. The session's model and eff
 - **PR Development** — the agent panel's *All* view (the project), 💬 on a folder in the explorer, the *This file*
   view (each file has its own discussions and agent session), or a selection.
 
-The agent gets the skills of the project the folder or file belongs to first (that folder, then its parents up to the
-repository root), then those of the reference folders that apply to this discussion (⧉ / *+ folders*), then those of
-every open folder and every connected folder (repositories' local checkouts and PR repositories' wikis).
+By default the agent gets the skills of the chat's own folders: the project the folder or file belongs to (that
+folder, then its parents up to the repository root), the window's folder, and the reference folders that apply to
+this discussion (⧉ / *+ folders*). The skills of the other open and connected folders are offered unticked in the
+skills chip (see [Skills](#skills)). PR Development also gets those of every open folder and every connected folder
+(repositories' local checkouts and PR repositories' wikis).
 
 ### Skills
 
-Every agent turn — wiki discussions, folder chats, PR tabs and PR Development — gets the **skills of the current
-folder and of every connected folder and project**: every folder open in the window (and their project roots, e.g.
-the repository a wiki sub-folder belongs to), plus for PR Development the worktree, its source checkout and the
-reference wiki, and for a PR tab the PR's connected local checkout. **Reference folders** give their skills only where
-they apply: a chat's own (**Reference folders** in its header) to that chat alone, a wiki folder's (⧉) to that
-folder's discussions and chats, a repository's to its PRs (or, in Repo Insights, to its discussions and chats); adding
-one to a chat does not change the skills of any other session. Skills are the `SKILL.md` files (any depth) under
-`.opencode/skills`, `.claude/skills`, `.agents/skills` and `.codex/skills`.
+Skills are the `SKILL.md` files (any depth) under `.opencode/skills`, `.claude/skills`, `.agents/skills` and
+`.codex/skills`. Which ones an agent turn gets depends on where you ask:
+
+- **Wiki discussions, folder chats, Local files and Machines chats, PR tabs**: by default the **skills of the chat's
+  own folders**. These are the folder or file the chat is about and its project root (e.g. the repository a wiki
+  sub-folder belongs to), the window's folder (for a folder chat also its reference wiki), for a PR tab the PR's
+  connected local checkout, and the reference folders that apply. The skills of the other open and connected
+  folders are not given, but you can tick them (below).
+- **PR Development** gets the **skills of every connected folder and project**: the worktree, its source checkout,
+  the reference wiki, and every folder open in the window and their project roots.
+
+**Reference folders** give their skills only where they apply: a chat's own (**Reference folders** in its header)
+to that chat alone, a wiki folder's (⧉) to that folder's discussions and chats, a repository's to its PRs (or, in
+Repo Insights, to its discussions and chats). Adding one to a chat does not change the skills of any other session.
 
 - **OpenCode** loads them as its own skills for the turn (`skills.paths` in its configuration for that run).
 - **Codex** and **Google Antigravity** have no setting for extra skill folders; the turn's prompt lists them — name,
@@ -907,6 +916,20 @@ one to a chat does not change the skills of any other session. Skills are the `S
 
 **N skills** in the discussion panel, the chat header and the PR Development agent panel lists them.
 
+#### Skills of a chat
+
+In a wiki page's discussion panel and in a chat's header, **N skills** lists the chat's own folders' skills (ticked)
+and, under *Other open and connected folders*, those of the other folders (unticked). Tick or untick a skill and the
+choice is saved for this chat (for a wiki page: for its discussions); the chip shows **✓**. From then on the agent
+gets exactly the ticked skills: the prompt lists them, OpenCode loads their folders for the turn, and the agent is
+told not to use the unticked ones. If you untick a skill of the chat's own folders (which the agent CLI would find
+by itself), it is also turned off in the CLI: OpenCode runs the turn on a private server (`run --standalone`) with a
+`skill` deny permission for it, and Codex gets it disabled in `skills.config`. **default** goes back to the skills of
+the chat's own folders. A skill added to a folder later is not given to a chat that has a choice until you tick it.
+Skills the CLI finds outside the listed folders (your global skills, its built-in ones) are not affected. PR
+Development, and a chat whose agent runs on a machine, have a read-only list: there every connected folder's skills
+are given.
+
 #### AGENTS.md of a chat
 
 **N AGENTS.md** next to **N skills** — in a wiki page's discussion panel, and in the header of folder chats, Local
@@ -916,7 +939,7 @@ The `AGENTS.md` / `CLAUDE.md` files of the skill, reference and open folders are
 by its absolute path. Tick or untick a file and the choice is saved for this chat (for a wiki page: for its
 discussions); the chip shows **✓**. From then on the agent gets exactly the ticked files, in that order (their text
 on the session's first turn and whenever one changes), and its CLI's own AGENTS.md lookup is turned off for the
-chat's turns. Skills are loaded as before. **default** goes back to what the CLI loads by itself. A chat whose agent
+chat's turns. The skills are chosen separately ([Skills of a chat](#skills-of-a-chat)). **default** goes back to what the CLI loads by itself. A chat whose agent
 runs on a machine (and PR Development) has no chip: there the CLI's own files cannot be turned off.
 
 ### Terminal, build & test, changes, pull request
@@ -1306,6 +1329,13 @@ doing all of it itself. Tick **delegate before answering** for it when it must a
   Choosing another agent, model or session for a reply answers it with that agent instead, and the discussion leaves
   the team. A side question of a chat a system answers is answered by that system too, in a run of its own.
 - The runs are listed with the system's other runs, named by the question; the run view says which discussion asked.
+- **Wiki discussions and folder chats**: the team works in the wiki, like the discussion's single agent — the wiki is
+  each agent's working folder, so an agent whose AGENTS.md list is on **default** is given the wiki's own `AGENTS.md`
+  (and its project's) with the global one. The agents read the wiki's files directly and change them only when your
+  question asks for a change (they are told which paths you locked); notes for the team go to the run's shared folder.
+  An agent that works on a machine keeps the shared folder as its folder on this server and is told where the wiki
+  is. A Control Center chat's team keeps the shared folder too. A discussion whose earlier runs worked in the shared
+  folder goes on in the wiki with new agent sessions (the question carries the conversation so far).
 - **Local files chats**: the team works in the chat's own folder, like the chat's single agent — every agent's
   working folder is that folder, so they read and change its files directly (notes for the team go to the run's shared
   folder). Every agent of the system must work where that folder is: *this server* for a folder of this server, the
@@ -1337,13 +1367,6 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
   - solid arrows lead to the next node;
   - dashed **↻ outcome** arrows start the next iteration;
   - **⇥ outcome → exit reason** labels leave the loop through the matching port on its border, which leads on to
-- **Wiki discussions and folder chats**: the team works in the wiki, like the discussion's single agent — the wiki is
-  each agent's working folder, so an agent whose AGENTS.md list is on **default** is given the wiki's own `AGENTS.md`
-  (and its project's) with the global one. The agents read the wiki's files directly and change them only when your
-  question asks for a change (they are told which paths you locked); notes for the team go to the run's shared folder.
-  An agent that works on a machine keeps the shared folder as its folder on this server and is told where the wiki
-  is. A Control Center chat's team keeps the shared folder too. A discussion whose earlier runs worked in the shared
-  folder goes on in the wiki with new agent sessions (the question carries the conversation so far).
     the next node.
 
   Drag nodes to move them. Positions are a layout kept apart from the definition, and **Auto layout** forgets them.

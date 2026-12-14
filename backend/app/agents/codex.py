@@ -275,6 +275,8 @@ class CodexAdapter(AgentAdapter):
             from ..instructions import codex_args
 
             common += codex_args(cwd, ctx.isolate)
+        if ctx.skill_deny and ctx.remote is None and ctx.isolate != "full":  # (full: every skill it finds is off already)
+            common += ["-c", "skills.config=[" + ", ".join(f"{{path={json.dumps(p)}, enabled=false}}" for p in dict.fromkeys(ctx.skill_deny)) + "]"]
         if ctx.native_session_id:
             args = [exe, "exec", "resume", *common, "-c", f'sandbox_mode="{sandbox}"', ctx.native_session_id, "-"]
         else:

@@ -303,7 +303,8 @@ class OpenCodeCliAdapter(AgentAdapter):
         v2 = is_v2(version)
         args = [self.exe or "opencode", "run", "--format", "json"]
         isolate = ctx.isolate if ctx.remote is None else None
-        if isolate and v2:  # (the background service has its own environment: a private server gets the turn's)
+        # (the background service has its own environment: a private server gets the turn's, e.g. its skill denials)
+        if (isolate or (ctx.skill_deny and ctx.remote is None)) and v2:
             args.append("--standalone")
         if not v2:
             args += ["--dir", str(ctx.cwd or ctx.workspace)]  # v2 has no --dir: the process cwd is the session folder
@@ -339,10 +340,10 @@ class OpenCodeCliAdapter(AgentAdapter):
         if stdin is None:
             tail += ["--", ctx.prompt]
         env = None
-        if ctx.skill_roots and ctx.remote is None:
-            from ..skills import opencode_env
+        if (ctx.skill_roots or ctx.skill_deny) and ctx.remote is None:
+            from ..skills import opencode_env, skill_id
 
-            env = opencode_env(ctx.skill_roots)
+            env = opencode_env(ctx.skill_roots, deny=[skill_id(p) for p in ctx.skill_deny], v2=v2)
         if isolate:
             from .. import instructions
 

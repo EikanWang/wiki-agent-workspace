@@ -687,8 +687,8 @@ async def test_reference_folders_offer_their_skills_to_that_agent_only_and_never
         ctxs = {st["agent"]: json.loads(db.get(Job, st["job_id"]).context_json) for st in run["steps"]}
     assert ctxs["lead"]["_ref_folders"] == [str(ref)] and ctxs["lead"]["_skill_list"] == [] and "_ref_folders" not in ctxs["helper"]
     # the job layer adds no skills of its own to an agent system's turn, reference folders or not
-    prompt, roots = h.ctx.jobs._with_skills("P", None, Path(run["folder"]), ctxs["lead"])
-    assert prompt == "P" and roots == []
+    prompt, roots, deny = h.ctx.jobs._with_skills("P", None, Path(run["folder"]), ctxs["lead"])
+    assert prompt == "P" and roots == [] and deny == []
     # ticked, it is given, to that agent only
     lead["skills"] = [bench]
     s = await design(api, {**{k: s[k] for k in ("name", "entry", "edges")}, "agents": [lead, helper]})

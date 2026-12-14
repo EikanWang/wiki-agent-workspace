@@ -108,6 +108,8 @@ class TurnContext:
     remote: Any = None
     # skill folders of the connected folders / projects (OpenCode loads them via its config for the turn)
     skill_roots: list[Path] = field(default_factory=list)
+    # SKILL.md files not chosen for the chat that the CLI may find by itself: OpenCode denies them, Codex disables them
+    skill_deny: list[str] = field(default_factory=list)
     # turn off what the CLI loads by itself (app.instructions): "instructions" its AGENTS.md files, "full" its skills too
     isolate: str | None = None
     # folders put first on the agent's PATH (a machine chat's helpers); local turns

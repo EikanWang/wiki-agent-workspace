@@ -156,6 +156,51 @@ async def test_a_chat_s_agents_md_choice(api: Api, workspace: Path, tmp_path: Pa
     assert not t["standalone"] and "PROJECT INSTRUCTIONS" not in t["prompt"]
 
 
+async def test_a_chat_s_skill_choice(running_app, settings, workspace: Path, tmp_path: Path, fake_env: Path):
+    own_a, own_b = _skill(workspace, "own-a"), _skill(workspace, "own-b")
+    other = tmp_path / "other-folder"
+    other.mkdir()
+    other_c = _skill(other, "other-c")
+    settings.workspaces = [{"root": str(other), "name": "other"}]
+    h = await running_app(settings)
+    api = h.api
+    doc = await api.open_doc()
+    did = doc["document_id"]
+    got = (await api.get("/api/v1/agent-skills", params={"doc_id": did})).json()
+    assert got["supported"] and got["chosen"] is None
+    assert [(s["path"], s["own"], s["ticked"]) for s in got["skills"]] == [
+        (str(own_a), True, True), (str(own_b), True, True), (str(other_c), False, False)]
+    window = (await api.get("/api/v1/agent-skills")).json()  # without a chat: read-only
+    assert not window["supported"] and window["chosen"] is None
+
+    async def ask(text: str) -> dict:
+        r = await api.post(f"/api/v1/documents/{did}/threads", json={"whole_document": True, "version_sha256": doc["sha256"], "question": text})
+        assert r.status_code == 201, r.text
+        assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "completed"
+        return _turns(fake_env)[-1]
+
+    t = await ask("default")  # its own folder's skills, as the CLI finds them by itself
+    assert "SKILLS chosen for this chat" in t["prompt"] and str(own_b) in t["prompt"] and "other-c" not in t["prompt"]
+    assert not t["standalone"] and "SKILLS NOT CHOSEN" not in t["prompt"]
+    for bad in (["rel/SKILL.md"], [str(tmp_path / "nope" / "SKILL.md")]):
+        r = await api.put("/api/v1/agent-skills", json={"doc_id": did, "paths": bad})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_SKILL"
+    got = (await api.put("/api/v1/agent-skills", json={"doc_id": did, "paths": [str(own_a), str(other_c)]})).json()
+    assert got["chosen"] == [str(own_a), str(other_c)] and [s["ticked"] for s in got["skills"]] == [True, False, True]
+    t = await ask("chosen")  # exactly the ticked ones; the unticked one of its own folder is denied to the CLI
+    p = t["prompt"]
+    assert f"other-c: the other-c skill — {other_c}" in p and f"own-a: the own-a skill — {own_a}" in p
+    assert f"SKILLS NOT CHOSEN for this chat: do not load or follow them, even if your tools list them: own-b ({own_b})" in p
+    assert t["standalone"]
+    cfg = json.loads(t["env"]["OPENCODE_CONFIG_CONTENT"])
+    assert {"action": "skill", "resource": "own-b", "effect": "deny"} in cfg["permissions"]
+    assert not any(r.get("resource") in ("own-a", "other-c") for r in cfg["permissions"])
+    assert str(other_c.parent) in cfg["skills"]["paths"] and str(own_a.parent) in cfg["skills"]["paths"]
+    assert (await api.put("/api/v1/agent-skills", json={"doc_id": did, "paths": None})).json()["chosen"] is None
+    t = await ask("back")
+    assert not t["standalone"] and "other-c" not in t["prompt"] and str(own_b) in t["prompt"]
+
+
 def test_codex_isolation_args(tmp_path: Path, monkeypatch):
     from backend.app import instructions
 

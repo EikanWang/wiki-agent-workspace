@@ -1,8 +1,9 @@
 """The skills an agent PR review gets, per repository, and editing them (Reviews ▸ settings ▸ Skills).
 
-A review turn of `owner/name` runs in the repository's agent wiki (else the wiki of the request) and gets the skills of
-the PR's connected local checkout, the wiki, every open folder and every connected folder (`skills.discover`, first
-definition of a name wins), listed in its prompt. Skills are discovered anew for every turn, so a saved SKILL.md is
+A review turn of `owner/name` runs in the repository's agent wiki (else the wiki of the request) and gets by default
+the skills of the PR's connected local checkout, the wiki and the repository's reference folders (`skills.discover`,
+first definition of a name wins), listed in its prompt; a PR tab's own choice of skills (its skills chip) is not
+reflected here. Skills are discovered anew for every turn, so a saved SKILL.md is
 what the next review reads; the list is read again after a save to show what that review will see.
 
 Only SKILL.md files of that list can be read or written here, and a write must name the version it replaces.
@@ -59,7 +60,7 @@ def review_folders(ctx: Any, repo: str | None) -> tuple[list[Path], str | None, 
     from .kv import context_dirs
 
     refs = context_dirs(ctx, f"repo:{repo.lower()}") if repo else []  # the repository's reference folders
-    folders = ctx.jobs.skill_folders(root, None, {"_skill_folders": [checkout] if checkout else [], "_ref_folders": refs})
+    folders = ctx.jobs.own_skill_folders(root, None, {"_skill_folders": [checkout] if checkout else [], "_ref_folders": refs})
     return folders, wiki, checkout
 
 

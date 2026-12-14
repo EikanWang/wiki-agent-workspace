@@ -737,7 +737,7 @@ async def test_skills_of_connected_folders_and_projects(running_app, dev_setting
     paths = cfg["skills"]["paths"]
     assert str(workspace / ".opencode/skills") in paths and str(other / ".agents/skills") in paths
     assert str(src / ".claude/skills") in paths  # the source checkout (the skill is not committed, so not in the worktree)
-    # wiki discussions get them too (all open folders)
+    # a wiki page's discussions get those of their own folder; the other open folder's are offered unticked
     doc = await api.open_doc()
     from conftest import anchor_for
 
@@ -745,7 +745,10 @@ async def test_skills_of_connected_folders_and_projects(running_app, dev_setting
     r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q"})
     await api.wait_job(r.json()["job_id"])
     prompt = (fake_env / "opencode_last_prompt").read_text()
-    assert "other-folder-skill" in prompt and "wiki-style" in prompt
+    assert "other-folder-skill" not in prompt and "wiki-style" in prompt
+    listed = (await api.get("/api/v1/agent-skills", params={"doc_id": doc["document_id"]})).json()
+    assert listed["supported"] and listed["chosen"] is None
+    assert {s["name"]: (s["own"], s["ticked"]) for s in listed["skills"]} == {"wiki-style": (True, True), "other-folder-skill": (False, False)}
     # an existing OPENCODE_CONFIG_CONTENT is merged, not replaced
     from backend.app.skills import opencode_env
 
@@ -808,8 +811,8 @@ async def test_dev_terminals(running_app, dev_settings, tmp_path, fake_env):
 
 
 async def test_skills_for_every_chat_and_discussion(running_app, dev_settings, tmp_path, fake_env, workspace):
-    """Wiki discussions, folder chats, PR development (local, SSH, both providers) get the skills of the current
-    folder and every connected folder — also those at a connected folder's project root."""
+    """Folder chats get the skills of their own folder and its project root; PR development (local, SSH, both
+    providers) those of the current folder and every connected folder — also those at a project root."""
     _skill(workspace, ".opencode/skills", "wiki-style", "How pages are written.")
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -834,9 +837,9 @@ async def test_skills_for_every_chat_and_discussion(running_app, dev_settings, t
     await api.wait_job(r.json()["job_id"])
     api.ws = None
     p = (fake_env / "opencode_last_prompt").read_text()
-    assert "repo-root-skill" in p and "wiki-style" in p
+    assert "repo-root-skill" in p and "wiki-style" not in p  # (the other open folder's skill: offered, unticked)
     paths = json.loads((fake_env / "opencode_last_config_content").read_text())["skills"]["paths"]
-    assert str(repo / ".claude/skills") in paths and str(workspace / ".opencode/skills") in paths
+    assert str(repo / ".claude/skills") in paths and str(workspace / ".opencode/skills") not in paths
     # Codex: no skills config — the same list in its prompt (the way Codex lists skills itself)
     src, _ = make_source(tmp_path)
     d = await new_branch_ws(api, src, h.ctx.workspace_id)

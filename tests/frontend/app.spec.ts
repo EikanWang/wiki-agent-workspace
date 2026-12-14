@@ -8217,6 +8217,42 @@ test("Chats: choose the AGENTS.md files of a chat in its header", async ({ page 
   await expect(page.getByTestId("chat-view").getByTestId("agents-md-chip")).toHaveText("1 AGENTS.md");
 });
 
+test("Chats: choose the skills of a chat in its header", async ({ page }) => {
+  const tag = Date.now().toString(36);
+  const dir = path.join(workspaceDir(), ".claude", "skills", `e2e-chat-skill-${tag}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "SKILL.md");
+  fs.writeFileSync(file, `---\nname: e2e-chat-skill-${tag}\ndescription: only for this test\n---\nbody\n`);
+  try {
+    await login(page);
+    const root = page.getByTestId("tree-root").first();
+    await root.locator(".tree-root").hover();
+    await page.getByTestId("tree-chats-root").click();
+    await page.getByTestId("chat-first").fill(`Skills question ${tag}`);
+    await page.keyboard.press("Enter");
+    const chat = page.getByTestId("chat-view");
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 30000 });
+    const chip = chat.getByTestId("skills-chip");
+    await expect(chip).toHaveText(/^\d+ skills?$/);
+    const n = Number((await chip.textContent())!.split(" ")[0]);
+    await chip.click();
+    const box = page.getByTestId("skills-list").locator(`[data-testid="skills-item"][data-path="${file}"]`);
+    await expect(box).toBeChecked();  // of the chat's own folder: ticked by default
+    await box.click();  // (saved at once)
+    await expect(chip).toHaveText(`${n - 1} skill${n - 1 === 1 ? "" : "s"} ✓`);
+    await expect(box).not.toBeChecked();
+    // kept for this chat; "default" goes back to its own folders' skills
+    await page.reload();
+    const again = page.getByTestId("chat-view").getByTestId("skills-chip");
+    await expect(again).toHaveText(`${n - 1} skill${n - 1 === 1 ? "" : "s"} ✓`);
+    await again.click();
+    await page.getByTestId("skills-reset").click();
+    await expect(again).toHaveText(`${n} skill${n === 1 ? "" : "s"}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Agent systems: a folder chat answered by an agent system, its follow-up goes to the same team, open the run", async ({ page }) => {
   const errs: string[] = [];
   page.on("pageerror", (e) => errs.push(String(e)));

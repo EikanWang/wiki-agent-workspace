@@ -629,6 +629,7 @@ class ThreadService:
                    "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         context |= self._instructions_ctx(doc, context)
+        context |= self._skills_choice_ctx(doc, context)
         if sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id,
                                          workdir=self._chat_workdir(doc, dev_extra))
@@ -775,6 +776,7 @@ class ThreadService:
                    **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         context |= self._instructions_ctx(doc, context)
+        context |= self._skills_choice_ctx(doc, context)
         # (not for PR Development, whose turns carry the editor's current file / selection, nor for chats that add
         # fresh data every turn: Control Center and Repo Insights)
         fresh_data = bool(trend) or (is_chat_path(doc.path) and not local and self._chat_scope(doc) != "wiki")
@@ -1038,8 +1040,11 @@ class ThreadService:
             if local and (local.get("machine") or local.get("drive")):
                 return {}  # (on a machine its skills there load natively and the window's are copied there; a machine chat has no project)
             if local:
+                from .local_chat import wiki_root
+
                 p = Path(local["path"])
-                return {"_skill_folders": [str(p if local["kind"] == "folder" else p.parent), local["cwd"]]}
+                wiki = wiki_root(self.ctx, local)  # (its reference wiki)
+                return {"_skill_folders": [str(p if local["kind"] == "folder" else p.parent), local["cwd"], *([wiki] if wiki else [])]}
             about = chat_about(self.ctx, self.docs.workspace_id, doc.path)
             if not about:
                 return {}
@@ -1073,6 +1078,19 @@ class ThreadService:
         assert self.jobs is not None
         folders = [str(p) for p in self.jobs.skill_folders(self.docs.root, native, {**self._skill_ctx(doc), "_ref_folders": self._refs(doc.path)})]
         return True, native, folders
+
+    def skills_choosable(self, doc: Document) -> bool:
+        """Whether the skills of this chat (or page's discussions) can be chosen: as its AGENTS.md files, not in PR
+        Development nor when the agent runs on a machine (there every connected folder's skills are copied)."""
+        return self.instruction_folders(doc)[0]
+
+    def _skills_choice_ctx(self, doc: Document, context: dict[str, Any]) -> dict[str, Any]:
+        """The skills of this chat: those of its own folders, or those chosen for it (`_skill_choice`)."""
+        from .skills import chat_choice
+
+        if context.get("_remote") or not self.skills_choosable(doc):
+            return {}
+        return {"_skill_choice": {"paths": chat_choice(self.ctx, doc.id)}}
 
     def _instructions_ctx(self, doc: Document, context: dict[str, Any]) -> dict[str, Any]:
         """The AGENTS.md files chosen for this chat (or page's discussions), given instead of those the CLI finds."""

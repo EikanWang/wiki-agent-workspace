@@ -76,9 +76,13 @@ backend/app/
   sessions.py      SessionService: app sessions, create/link provider sessions, model/variant, default agent
                    (kv agent_defaults); /agent-sessions, /providers/{p}/models
   skills.py        skills of the connected folders and projects (SKILL.md under .opencode/.claude/.agents/.codex
-                   skills): discovered per turn by JobManager (open folders + `_skill_folders` of the request), added
-                   to OpenCode's config (OPENCODE_CONFIG_CONTENT skills.paths) and listed in every prompt;
-                   /agent-skills
+                   skills): discovered per turn by JobManager (own_skill_folders: `_skill_folders` of the request,
+                   cwd, root, `_ref_folders`; skill_folders: those + open and connected folders), added to OpenCode's
+                   config (OPENCODE_CONFIG_CONTENT skills.paths) and listed in every prompt. A chat or page's
+                   discussions (ThreadService `_skill_choice`, not PR Development / machine agents) gets its own
+                   folders' skills, or those chosen: kv skills:<document id> {paths}, GET/PUT /agent-skills; unticked
+                   own skills are denied (OpenCode `skill` deny permission on a `run --standalone`, Codex
+                   skills.config enabled=false)
   instructions.py  AGENTS.md files and isolated turns. candidates(): the global file (OpenCode's AGENTS.md, else
                    ~/.claude/CLAUDE.md) and a working folder's project files (native, ticked by default), then those of
                    other folders (unticked). JobManager puts the files of `_instructions` first in the prompt
