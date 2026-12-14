@@ -28,8 +28,16 @@ export interface Definition {
   registry?: string; registryDigest?: string;
   nodes: Record<string, WfNode>;
 }
-/** layout.json: positions keyed by node path ("loop.child"), tagged with the workflow id and revision. */
-interface Layout { workflow?: string; revision?: number | null; nodes?: Record<string, { x: number; y: number }> }
+/** layout.json: positions keyed by node path ("loop.child"), tagged with the workflow id and revision; `data`: the
+    canvas state of the derived data nodes (folded, position), keyed by field. */
+interface Layout { workflow?: string; revision?: number | null; nodes?: Record<string, { x: number; y: number }>; data?: Record<string, DataLayout> }
+interface DataLayout { folded?: boolean; x?: number; y?: number }
+/** A derived data node of a schema-2 graph (GET /workflows/{id}/derived-data): computed from the registry, never stored. */
+interface DerivedRec {
+  id: string; type: string; input: boolean; visibility: string[] | null;
+  producers: { version: string; node: string | null; port: string | null }[];
+  readers: { node: string; port: string; via?: string; reads: string[] }[];
+}
 interface Problem { path: string; message: string; node?: string; edge?: { from: string; outcome?: string; to?: string; exit?: string } }
 interface HandlerInfo {
   name: string; kind: string; title: string; doc: string; identity?: string | null;
@@ -198,11 +206,36 @@ function clip(ax: number, ay: number, b: Box): [number, number] {
 // --------------------------------------------------------------------------- canvas
 type NodeState = "active" | "waiting" | "visited" | "failed" | undefined;
 
-function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
+const DATA_PREFIX = "data:";
+const DW = 150, DH = 28, DWX = 250;
+
+/** Where the derived data nodes are drawn: their layout position, or a row under the graph. */
+function dataBoxes(data: DerivedRec[], layout: Layout, g: Geometry): Record<string, Box & { rec: DerivedRec; folded: boolean }> {
+  const out: Record<string, Box & { rec: DerivedRec; folded: boolean }> = {};
+  const top = g.height;
+  data.forEach((rec, i) => {
+    const l = layout.data?.[rec.id] ?? {};
+    const folded = l.folded !== false;
+    const h = folded ? DH : 40 + 14 * (rec.producers.length + rec.readers.length + 1);
+    const x = typeof l.x === "number" ? l.x : 40 + (i % 6) * (DW + 20);
+    const y = typeof l.y === "number" ? l.y : top + Math.floor(i / 6) * (DH + 18);
+    out[DATA_PREFIX + rec.id] = { key: DATA_PREFIX + rec.id, x, y, w: folded ? DW : DWX, h, node: { kind: "task" }, rec, folded };
+  });
+  return out;
+}
+
+function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly, data, onFold }: {
   d: Definition; layout: Layout; sel: string | null; onSel: (k: string | null) => void;
   onMove?: (key: string, x: number, y: number, done: boolean, moved: boolean) => void; problems: Problem[]; states?: Record<string, NodeState>; readOnly?: boolean;
+  data?: DerivedRec[] | null; onFold?: (id: string) => void;
 }) {
-  const g = useMemo(() => geometry(d, layout), [d, layout]);
+  const g0 = useMemo(() => geometry(d, layout), [d, layout]);
+  const dboxes = useMemo(() => (data ? dataBoxes(data, layout, g0) : {}), [data, layout, g0]);
+  const g = useMemo(() => {
+    let { width, height } = g0;
+    for (const b of Object.values(dboxes)) { width = Math.max(width, b.x + b.w + 40); height = Math.max(height, b.y + b.h + 40); }
+    return { ...g0, width, height };
+  }, [g0, dboxes]);
   const bad = useMemo(() => {
     const s = new Set<string>();
     for (const p of problems) { const k = problemKey(p); if (k) s.add(k); }
@@ -229,7 +262,7 @@ function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
     if (!dr || !onMove) return;
     const p = pt(e);
     const nx = Math.max(dr.loop ? 10 : 0, Math.round(p.x - dr.dx - dr.base.x)), ny = Math.max(dr.loop ? 40 : 0, Math.round(p.y - dr.dy - dr.base.y));
-    const b = g.boxes[dr.key];
+    const b = g.boxes[dr.key] ?? dboxes[dr.key];
     if (!b || nx !== b.x - dr.base.x || ny !== b.y - dr.base.y) dr.moved = true; // a click leaves the node in its place
     onMove(dr.key, nx, ny, done, !!dr.moved);
     if (done) drag.current = null;
@@ -313,6 +346,41 @@ function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
   };
   const loops = Object.values(g.boxes).filter((b) => b.node.kind === "loop");
   const rest = Object.values(g.boxes).filter((b) => b.node.kind !== "loop");
+  // derived data: a dashed connector from each producer node and to each reader of an expanded data node
+  const dataEdges: React.ReactNode[] = [];
+  for (const b of Object.values(dboxes)) {
+    if (b.folded) continue;
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    const ends: [string, "from" | "to"][] = [
+      ...[...new Set(b.rec.producers.map((p) => p.node).filter((n): n is string => !!n))].map((n): [string, "from"] => [n, "from"]),
+      ...[...new Set(b.rec.readers.map((r) => r.node))].map((n): [string, "to"] => [n, "to"])];
+    for (const [n, dir] of ends) {
+      const t = g.boxes[n];
+      if (!t) continue;
+      const [x1, y1] = clip(cx, cy, t);
+      const [x2, y2] = clip(t.x + t.w / 2, t.y + t.h / 2, b);
+      dataEdges.push(<path key={`${b.key}:${dir}:${n}`} className={`wf-data-edge ${dir}`} data-testid="wf-data-edge" data-edge={`${b.rec.id}:${dir}:${n}`}
+        d={dir === "from" ? `M${x1},${y1} L${x2},${y2}` : `M${x2},${y2} L${x1},${y1}`} fill="none" markerEnd="url(#wf-arrow-forward)" />);
+    }
+  }
+  const dataBox = (b: (typeof dboxes)[string]) => {
+    const r = b.rec;
+    const lines = b.folded ? [] : [
+      ...r.producers.map((p) => `← ${p.version}`),
+      ...r.readers.map((x) => `→ ${x.node}.${x.port}${x.via ? ` (${x.via})` : ""} reads ${x.reads.join(" | ")}`),
+    ];
+    return (
+      <g key={b.key} className={`wf-data ${b.folded ? "folded" : "expanded"} ${sel === b.key ? "selected" : ""}`} data-testid="wf-data" data-data={r.id}
+        data-folded={b.folded ? "true" : "false"} onPointerDown={(e) => down(e, b)}>
+        <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={12} />
+        <text x={b.x + 10} y={b.y + 18} className="name">◇ {r.id}<title>{`derived data: ${r.type}${r.input ? " (run input)" : ""}`}</title></text>
+        <text x={b.x + b.w - 20} y={b.y + 18} className="wf-data-fold" data-testid="wf-data-fold"
+          onPointerDown={(e) => { e.stopPropagation(); onFold?.(r.id); }}>{b.folded ? "+" : "−"}</text>
+        {!b.folded && <text x={b.x + 10} y={b.y + 34} className="meta">{r.type}{r.visibility ? ` · readers ${r.visibility.join(", ")}` : ""}</text>}
+        {lines.map((l, i) => <text key={i} x={b.x + 10} y={b.y + 48 + i * 14} className="meta" data-testid="wf-data-line">{short(l, 40)}<title>{l}</title></text>)}
+      </g>
+    );
+  };
   return (
     <div className="agentsys-graph-box wf-graph-box">
       <svg ref={svg} width={g.width} height={g.height} className="agentsys-graph wf-graph" data-testid="wf-canvas"
@@ -326,7 +394,9 @@ function Canvas({ d, layout, sel, onSel, onMove, problems, states, readOnly }: {
         </defs>
         {loops.map(box)}
         {edges}
+        {dataEdges}
         {rest.map(box)}
+        {Object.values(dboxes).map(dataBox)}
       </svg>
     </div>
   );
@@ -584,10 +654,35 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
       if (done) setMsg((m) => (m?.error ? m : null));
     }
     setLayout((l) => {
-      const n = { ...l, nodes: { ...(l.nodes ?? {}), [key]: { x, y } } };
+      const n = key.startsWith(DATA_PREFIX)
+        ? { ...l, data: { ...(l.data ?? {}), [key.slice(DATA_PREFIX.length)]: { ...(l.data?.[key.slice(DATA_PREFIX.length)] ?? {}), x, y } } }
+        : { ...l, nodes: { ...(l.nodes ?? {}), [key]: { x, y } } };
       if (done && ownLayout) {
         window.clearTimeout(layoutTimer.current);
         layoutTimer.current = window.setTimeout(() => void put(`/workflows/${id}/layout`, { layout: n }).catch(() => undefined), 200);
+      }
+      return n;
+    });
+  };
+  // the derived data view of the saved revision (schema 2): folding and moving a data node is a layout change only
+  const [showData, setShowData] = useState(false);
+  const [derived, setDerived] = useState<DerivedRec[] | null>(null);
+  const savedRev = saved ? def?.revision : undefined;
+  useEffect(() => {
+    if (!showData || !savedRev) { setDerived(null); return; }
+    let live = true;
+    get<{ data: DerivedRec[] }>(`/workflows/${encodeURIComponent(id)}/derived-data?revision=${savedRev}`)
+      .then((r) => { if (live) setDerived(r.data); })
+      .catch((e) => { if (live) { setDerived(null); setMsg({ text: (e as ApiError).message, error: true }); } });
+    return () => { live = false; };
+  }, [showData, savedRev, id]);
+  const fold = (did: string) => {
+    setLayout((l) => {
+      const cur = l.data?.[did] ?? {};
+      const n = { ...l, data: { ...(l.data ?? {}), [did]: { ...cur, folded: cur.folded === false } } };
+      if (ownLayout) { // the latest layout wins over a move still waiting to be stored
+        window.clearTimeout(layoutTimer.current);
+        layoutTimer.current = window.setTimeout(() => void put(`/workflows/${id}/layout`, { layout: n }).catch(() => undefined), 0);
       }
       return n;
     });
@@ -711,9 +806,13 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
               </select>
               <button className="btn small" onClick={() => { setLayout({}); if (ownLayout) void put(`/workflows/${id}/layout`, { layout: {} }).catch(() => undefined); }}
                 title="Forget the node positions and lay the graph out again" data-testid="wf-relayout">Auto layout</button>
+              <label className="small" title={saved ? "Draw the data each node reads and writes, derived from the registry release (never stored or run); fold, expand and move them: the layout keeps it" : "Only a saved revision has a derived data view"}>
+                <input type="checkbox" checked={showData} disabled={!saved} onChange={(e) => setShowData(e.target.checked)} data-testid="wf-show-data" /> data (derived)</label>
               <span className="muted small">Drag nodes to move them; positions are a layout, not part of the definition.</span>
             </div>
-            <Canvas d={def} layout={layout} sel={sel} onSel={setSel} onMove={onMove} problems={problems.errors} />
+            <Canvas d={def} layout={layout} sel={sel} onSel={setSel} onMove={onMove} problems={problems.errors}
+              data={showData && !changed ? derived : null} onFold={fold} />
+            {showData && changed && <div className="muted small" data-testid="wf-data-unsaved">The derived data view shows a saved revision: save or discard the changes first.</div>}
             <div className="agentsys-legend small">
               <span><span className="wf-swatch forward" /> next node</span>
               <span><span className="wf-swatch repeat" /> repeat (next iteration)</span>
@@ -722,7 +821,8 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
             </div>
           </div>
           <div className="agentsys-inspector" data-testid="wf-inspector">
-            {sel && reg ? <Inspector d={def} k={sel} reg={reg} handlers={handlers} edit={edit} problems={problems.errors} onSel={setSel}
+            {sel?.startsWith(DATA_PREFIX) ? <DataInspector rec={derived?.find((r) => DATA_PREFIX + r.id === sel) ?? null} onSel={setSel} />
+              : sel && reg ? <Inspector d={def} k={sel} reg={reg} handlers={handlers} edit={edit} problems={problems.errors} onSel={setSel}
               revision={!dirty && !draft && def.revision ? def.revision : null} />
               : <WorkflowForm d={def} edit={edit} />}
           </div>
@@ -766,6 +866,25 @@ function WorkflowForm({ d, edit }: { d: Definition; edit: (f: (d: Definition) =>
         </select>
       </label>
       <p className="muted small">Select a node to edit it. Agents return a registered outcome and data; only the routes drawn here decide where the run goes next.</p>
+    </div>
+  );
+}
+
+/** A derived data node of a schema-2 graph: read-only, it is computed from the registry's port maps. */
+function DataInspector({ rec, onSel }: { rec: DerivedRec | null; onSel: (k: string | null) => void }) {
+  if (!rec) return <div className="muted">This data node is not in the derived view.</div>;
+  return (
+    <div className="wf-inspector" data-testid="wf-data-inspector">
+      <h4>◇ {rec.id} <span className="muted small">derived data · {rec.type}{rec.input ? " · run input" : ""}</span></h4>
+      <p className="muted small">Derived from the registry release's port maps: it is not stored in the definition and is not
+        a step of the run. Folding and moving it change the layout only.{rec.visibility ? ` Readers: ${rec.visibility.join(", ")}.` : ""}</p>
+      <div className="small"><b>Versions</b> (one per producer port)</div>
+      <ul className="small">{rec.producers.map((p) => <li key={p.version}>{p.node
+        ? <a href="#" onClick={(e) => { e.preventDefault(); onSel(p.node); }}><code>{p.version}</code></a> : <code>{p.version}</code>}</li>)}</ul>
+      <div className="small"><b>Read by</b> (the versions that may reach the read along the routes)</div>
+      <ul className="small" data-testid="wf-data-readers">{rec.readers.map((r) => (
+        <li key={`${r.node}.${r.port}`}><a href="#" onClick={(e) => { e.preventDefault(); onSel(r.node); }}><code>{r.node}.{r.port}</code></a>
+          {r.via && <span className="muted"> via {r.via}</span>} reads {r.reads.map((x) => <code key={x}>{x} </code>)}</li>))}</ul>
     </div>
   );
 }
@@ -1021,6 +1140,9 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged, inputFields, blocked 
   const [err, setErr] = useState<string | null>(null);
   const [autopilot, setAutopilot] = useState(true);
   const [liveInputs, setLiveInputs] = useState<string | null>(null);
+  // whose view of a run is shown: the host's whole record, or one simulated principal's (the author's leaves out the
+  // role-private material of trusted steps: views2.py)
+  const [viewer, setViewer] = useState<"" | "author" | "reviewer">("");
   const loadRows = useCallback(async () => {
     try {
       const r = await get<{ runs: RunRow[] }>(`/workflows/runs/list?workflow=${encodeURIComponent(wf)}`);
@@ -1032,11 +1154,11 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged, inputFields, blocked 
   }, [wf]);
   useEffect(() => { void loadRows(); }, [loadRows]);
   const refresh = useCallback(async (rid: string) => {
-    const r = await get<RunDetail>(`/workflows/runs/${rid}`);
+    const r = await get<RunDetail>(`/workflows/runs/${rid}${viewer ? `?as=${viewer}` : ""}`);
     setRun(r);
     setRows((rs) => rs.map((x) => (x.id === r.id ? { ...x, ...r } : x)));
     return r;
-  }, []);
+  }, [viewer]);
   useEffect(() => {
     if (!open) { setRun(null); return; }
     let alive = true;
@@ -1121,6 +1243,13 @@ function Runs({ wf, def, fixtures, live, dirty, onChanged, inputFields, blocked 
         </div>
       )}
       {err && <div className="error-text" data-testid="wf-run-error">{err}</div>}
+      <div className="small wf-run-viewer">
+        <label title="Show the run as the host keeps it, or as a simulated principal may see it: the author's view leaves out the reviewer's reasons, the researcher's queries and tool-call arguments">
+          view as{" "}<select value={viewer} onChange={(e) => setViewer(e.target.value as typeof viewer)} data-testid="wf-run-viewer">
+            <option value="">host (whole run)</option><option value="author">author</option><option value="reviewer">reviewer</option>
+          </select></label>
+        {viewer === "author" && <span className="muted"> · role-private material of trusted steps is shown as <code>restricted</code></span>}
+      </div>
       <div className="wf-runs-body">
         <div className="wf-run-list">
           {rows.length === 0 && <div className="muted small">No run yet.</div>}

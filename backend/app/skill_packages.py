@@ -1074,19 +1074,26 @@ def _origin_visible(ctx: AppContext, origin: Any, viewer: str | None) -> bool:
 
 
 def _scope(request: Request) -> None:
-    """Route dependency: a draft or a binding of a workflow the `?as=` principal may not see does not exist for it."""
+    """Route dependency: a draft or a binding of a workflow the `?as=` principal may not see does not exist for it.
+    A draft forked from a bound Skill is that Skill's source: while host policy revokes the principal's `source`
+    privilege on the workflow, every operation on the draft but discarding it is refused (403 `source_denied`)."""
     from .workflows import library
 
     ctx, q = request.app.state.ctx, request.query_params
     library.guard(ctx, q.get("as"), q.get("workflow"), (q.get("run"),))
     draft_id = request.path_params.get("draft_id")
-    if draft_id and library.store(ctx).index()["hidden"]:
+    idx = library.store(ctx).index()
+    if draft_id and (idx["hidden"] or idx["revoked"]):
         try:
             origin = store(ctx).origin(draft_id)
         except PackageProblem:
             return  # the route reports the missing draft itself
         if not _origin_visible(ctx, origin, q.get("as")):
             raise _api(PackageProblem("no_such_draft", "no such draft", 404))
+        if (isinstance(origin, dict) and origin.get("kind") == "bound" and request.method != "DELETE"
+                and not library.allowed(ctx, origin.get("workflow"), q.get("as"), "source")):
+            raise _api(PackageProblem("source_denied", "host policy does not permit reading the source of the Skill "
+                                                       "this draft was made from: it can only be discarded", 403))
 
 
 router = APIRouter(dependencies=[Depends(_scope)])

@@ -293,33 +293,56 @@ async def test_dat03_a_unit_change_blocks_the_adoption_at_the_affected_ports_and
     assert (await api.post(f"{W}/templates/{profile.WORKFLOW}")).status_code == 201
     old = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-initial"})).json()
     rev1 = (await api.get(wf)).json()["definition"]
-    reviewed = eng.releases["profile-demo@2"]
-    ms = copy.copy(reviewed)  # profile-demo@2 whose required latency field is in ms instead of µs
-    ms.types = copy.deepcopy(reviewed.types)
-    lat = next(f for f in ms.types["KernelProfile"]["fields"] if f["id"] == "latencyUs")
+    kp = eng.reg(rev1).types["KernelProfile"]
+    # 1. an optional field: saved as type revision 2 in a new release, adopted as caller revision 2
+    plus = copy.deepcopy({"kind": "record", "fields": kp["fields"]})
+    plus["fields"].append({"id": "note", "type": {"kind": "scalar", "base": "string"}, "required": False})
+    r = await api.post(f"{wf}/types/save", json={"type": "KernelProfile", "draft": plus, "revision": 1})
+    assert r.status_code == 201, r.text
+    saved = r.json()
+    assert (saved["base"], saved["typeRevision"], saved["compatible"], saved["problems"]) == (rev1["registry"], 2, True, [])
+    assert [c["change"] for c in saved["changes"]] == ["added"] and saved["release"] != rev1["registry"]
+    again = await api.post(f"{wf}/types/save", json={"type": "KernelProfile", "draft": plus, "revision": 1})
+    assert (again.status_code, again.json()["release"], again.json()["created"]) == (200, saved["release"], False)
+    assert [x["revision"] for x in (await api.get(wf)).json()["revisions"]] == [1]  # saving adopts nothing
+    r = await api.post(f"{wf}/types/adopt", json={"release": saved["release"], "revision": 1})
+    assert r.status_code == 201 and r.json()["definition"]["registry"] == saved["release"], r.text
+    rev2 = r.json()["definition"]
+    assert rev2["revision"] == 2 and {**rev2, "registry": None, "revision": None} == {**rev1, "registry": None, "revision": None}
+    # 2. the unit of the required latency field: saved as type revision 3, its adoption refused at the affected ports
+    ms = copy.deepcopy(plus)
+    lat = next(f for f in ms["fields"] if f["id"] == "latencyUs")
     lat["type"] = {**lat["type"], "unit": "ms"}
+    r = await api.post(f"{wf}/types/save", json={"type": "KernelProfile", "draft": ms, "revision": 2})
+    assert r.status_code == 201, r.text
+    unit = r.json()
+    assert (unit["base"], unit["typeRevision"], unit["compatible"]) == (saved["release"], 3, False)
+    assert [c["change"] for c in unit["changes"]] == ["unit"]
     ports = {"nodes.project.in.source", "nodes.analyze.in.profile", "nodes.project.out.view"}
-    eng.releases["profile-demo@2"] = ms
-    try:
-        r = await api.post(f"{wf}/bindings", json={"consumer": "analyze.profile", "requiredIds": ["bandwidth", "l2_hit"]})
-        assert (r.status_code, r.json()["error"]["code"]) == (409, "INCOMPATIBLE_RELEASE"), r.text
-        probs = r.json()["error"]["details"]["problems"]
-        assert {p["code"] for p in probs} == {"incompatible_type"} and ports <= {p["path"] for p in probs}
-        assert all("unit of latencyUs changes" in p["message"] for p in probs)
-        assert [c["change"] for c in probs[0]["changes"]] == ["unit"]
-        # switching the registry by hand is the same adoption: refused at the same ports, nothing stored
-        r = await api.put(wf, json={"definition": {**rev1, "registry": "profile-demo@2"}, "baseRevision": 1})
-        assert (r.status_code, r.json()["error"]["code"]) == (400, "INVALID_DEFINITION"), r.text
-        assert ports <= {p["path"] for p in r.json()["error"]["details"]["problems"]}
-        assert [x["revision"] for x in (await api.get(wf)).json()["revisions"]] == [1]
-    finally:
-        eng.releases["profile-demo@2"] = reviewed
-    # the reviewed release (no unit change) is adopted; revision 1 and its run stay pinned to profile-demo@1
-    cb = (await api.post(f"{wf}/bindings", json={"consumer": "analyze.profile", "requiredIds": ["bandwidth", "l2_hit"]})).json()
-    assert cb["created"] and cb["definition"]["registry"] == "profile-demo@2"
+    assert ports <= {p["path"] for p in unit["problems"]}
+    r = await api.post(f"{wf}/types/adopt", json={"release": unit["release"], "revision": 2})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "INCOMPATIBLE_RELEASE"), r.text
+    probs = r.json()["error"]["details"]["problems"]
+    assert {p["code"] for p in probs} == {"incompatible_type"} and ports <= {p["path"] for p in probs}
+    assert all("unit of latencyUs changes" in p["message"] for p in probs)
+    assert [c["change"] for c in probs[0]["changes"]] == ["unit"]
+    # switching the registry by hand is the same adoption: refused at the same ports, nothing stored
+    r = await api.put(wf, json={"definition": {**rev2, "registry": unit["release"]}, "baseRevision": 2})
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "INVALID_DEFINITION"), r.text
+    assert ports <= {p["path"] for p in r.json()["error"]["details"]["problems"]}
+    assert [x["revision"] for x in (await api.get(wf)).json()["revisions"]] == [1, 2]
+    # prior callers stay pinned: revision 1 to its release, revision 2 to the optional-field revision
     assert (await api.get(f"{wf}?revision=1")).json()["definition"] == rev1
-    again = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-initial", "revision": 1})).json()
-    assert (again["release"], again["revision"], old["release"]) == ("profile-demo@1", 1, "profile-demo@1")
+    one = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-initial", "revision": 1})).json()
+    two = (await api.post(f"{wf}/runs?wait=true", json={"fixture": "profile-initial", "revision": 2})).json()
+    assert (one["release"], one["revision"], old["release"]) == (rev1["registry"], 1, rev1["registry"])
+    assert (two["release"], two["revision"], two["status"]) == (saved["release"], 2, "completed")
+    # the saved revisions survive a restart (they are releases of the component library)
+    eng.releases.pop(saved["release"]), eng.releases.pop(unit["release"])
+    from backend.app.workflows import library
+    library.store(h.ctx).install(eng)
+    assert eng.releases[unit["release"]].types["KernelProfile"]["revision"] == 3
+    assert eng.releases[saved["release"]].digest == saved["digest"]
 
 
 # =========================================================================== CAN-12 a layout edit and an export of V4
@@ -351,18 +374,39 @@ async def test_can12_moving_and_exporting_the_v4_definitions_keeps_runs_traces_r
         return out
 
     before = await snapshot()
-    placed = {}
+    ident = ("id", "workflow", "revision", "release", "mode", "fixture", "created", "iteration", "node")
+    act0 = (await api.get(f"{W}/runs/{active['id']}")).json()
+    # the derived data view: one data node per field, a version per producer port, the resolved read at each reader
+    derived = {t: {r["id"]: r for r in (await api.get(f"{W}/{t}/derived-data")).json()["data"]} for t in (PERF, WIKI)}
+    cur = derived[PERF]["currentBaseline"]
+    assert [p["version"] for p in cur["producers"]] == ["optimization_loop.profile.currentBaseline",
+                                                          "optimization_loop.promote.currentBaseline"]
+    read = next(r for r in cur["readers"] if r["node"] == "optimization_loop.propose")
+    assert read["reads"] == ["init", "optimization_loop.profile.currentBaseline", "optimization_loop.promote.currentBaseline"]
+    assert [p["version"] for p in derived[WIKI]["question"]["producers"]] == ["input"]
+    assert len(derived[WIKI]["sourceDecisions"]["producers"]) == 2
+    placed, folds = {}, {}
     for t in (PERF, WIKI):
         d = before[t]["definition"]
         assert (d["schemaVersion"], d["registry"], d["revision"]) == (2, "reference@4", 4)
         lay = (await api.get(f"{W}/{t}")).json()["layout"]
-        moved = {**lay, "nodes": {k: {"x": 40 * i, "y": 30 * i} for i, k in enumerate(d["nodes"])}}
+        ids = sorted(derived[t])
+        # move every node and data node, expand two data nodes (the rest stay folded), and one unknown id is dropped
+        data = {k: {"folded": i >= 2, "x": 500 + 20 * i, "y": 400 + 10 * i} for i, k in enumerate(ids)}
+        moved = {**lay, "nodes": {k: {"x": 40 * i, "y": 30 * i} for i, k in enumerate(d["nodes"])},
+                 "data": {**data, "noSuchField": {"folded": False, "x": 1, "y": 1}}}
         assert (await api.put(f"{W}/{t}/layout", json={"layout": moved})).status_code == 200
-        placed[t] = moved["nodes"]
+        placed[t], folds[t] = moved["nodes"], data
+        # fold one of the expanded ones again
+        data[ids[0]] = {**data[ids[0]], "folded": True}
+        assert (await api.put(f"{W}/{t}/layout", json={"layout": {**moved, "data": data}})).status_code == 200
     after = await snapshot()
-    assert after == before  # the definitions, revisions, export, runs and traces are unchanged by the move
-    for t in (PERF, WIKI):  # only the exported layout carries the move
-        assert (await api.get(f"{W}/{t}/export")).json()["layout"]["nodes"] == placed[t]
+    assert after == before  # the definitions, revisions, export, runs and traces are unchanged by the move and folds
+    for t in (PERF, WIKI):  # only the exported layout carries them
+        lay = (await api.get(f"{W}/{t}/export")).json()["layout"]
+        assert lay["nodes"] == placed[t] and lay["data"] == folds[t]
+        assert [k for k, v in lay["data"].items() if not v["folded"]] == [sorted(derived[t])[1]]
+        assert (await api.get(f"{W}/{t}/derived-data")).json()["data"] == list(derived[t].values())
     # the six Agent bindings, and no map the V4 definitions omit, are in the export
     agents = sorted((t, k, c) for t in (PERF, WIKI) for k, n in after[t]["export"]["nodes"].items()
                     for c, m in (n.get("nodes") or {}).items() if m.get("kind") == "agent")
@@ -370,8 +414,12 @@ async def test_can12_moving_and_exporting_the_v4_definitions_keeps_runs_traces_r
     text = (TEMPLATES_DIR / f"{PERF}.json").read_text("utf-8")
     assert after[PERF]["export"] == json.loads(text)
     # the active run still resumes under the same identity, and the fixture results are unchanged
+    act1 = (await api.get(f"{W}/runs/{active['id']}")).json()
+    assert {k: act1[k] for k in ident} == {k: act0[k] for k in ident} and act1["resolved"] == act0["resolved"]
     assert (await api.post(f"{W}/runs/{active['id']}/fixture", json={"action": "merge"})).status_code == 200
-    assert (await api.get(f"{W}/runs/{active['id']}")).json()["id"] == active["id"]
+    act2 = (await api.get(f"{W}/runs/{active['id']}")).json()
+    assert {k: act2[k] for k in ident[:7]} == {k: act0[k] for k in ident[:7]} and act2["resolved"] == act0["resolved"]
+    assert act2["transitions"][:len(act0["transitions"])] == act0["transitions"]  # it went on from where it waited
     again = {t: (await api.post(f"{W}/{t}/runs?wait=true", json={"mode": "fixture", "fixture": f})).json()
              for t, f in ((PERF, "perf4"), (WIKI, "wiki4"))}
     assert {t: (r["status"], r.get("exitReason"), r.get("output")) for t, r in again.items()} == \

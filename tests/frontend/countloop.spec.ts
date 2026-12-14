@@ -397,7 +397,7 @@ test("New workflow: the id and release are checked, a native release offers sche
   expect(errs).toEqual([]);
 });
 
-test("CAN-12: moving the nodes of the two shipped schema-2 workflows and exporting them keeps their definition", async ({ page }) => {
+test("CAN-12: moving the nodes and moving and folding the derived data of the two shipped schema-2 workflows, then exporting them, keeps their definition", async ({ page }) => {
   const IDS = ["wiki-evidence-review", "kernel-performance-optimization"];
   const AGENTS: Record<string, [string, string, string, string][]> = { // node, handler, role, Skill
     "wiki-evidence-review": [["review_loop.research", "wiki.research", "wiki.research", "wiki.research@1"], ["review_loop.source_review", "wiki.source_review", "wiki.source_review", "wiki.source_review@2"],
@@ -446,6 +446,41 @@ test("CAN-12: moving the nodes of the two shipped schema-2 workflows and exporti
     }
     await expect(view.getByTestId("wf-msg")).toHaveText("");
 
+    // the derived data view: one data node per field, folded; expand one written by two handlers, move it, fold
+    // another open and shut again
+    const derived = (await call("GET", `/workflows/${id}/derived-data`)).body.data as { id: string; producers: { version: string }[] }[];
+    await view.getByTestId("wf-show-data").check();
+    await expect(view.getByTestId("wf-data")).toHaveCount(derived.length);
+    await expect(view.locator('[data-testid="wf-data"][data-folded="false"]')).toHaveCount(0);
+    const multi = id === IDS[0] ? "sourceDecisions" : "currentBaseline";
+    const node = view.locator(`[data-testid="wf-data"][data-data="${multi}"]`);
+    await node.getByTestId("wf-data-fold").scrollIntoViewIfNeeded();
+    await node.getByTestId("wf-data-fold").dispatchEvent("pointerdown");
+    await expect(node).toHaveAttribute("data-folded", "false");
+    for (const p of derived.find((r) => r.id === multi)!.producers) await expect(node.getByTestId("wf-data-line").filter({ hasText: `← ${p.version}` })).toHaveCount(1);
+    await expect(view.locator(`[data-testid="wf-data-edge"][data-edge^="${multi}:"]`).first()).toBeAttached();
+    await node.locator("> rect").scrollIntoViewIfNeeded();
+    const r0 = (await node.locator("> rect").boundingBox())!;
+    await page.mouse.move(r0.x + 30, r0.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(r0.x + 90, r0.y + 50, { steps: 4 });
+    await page.mouse.up();
+    const r1 = (await node.locator("> rect").boundingBox())!;
+    expect(Math.abs(r1.x - r0.x - 60)).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("wf-data-inspector")).toContainText(multi);
+    const otherId = (await view.locator('[data-testid="wf-data"]').evaluateAll((els, m) => els.map((e) => e.getAttribute("data-data")).find((x) => x !== m), multi))!;
+    const o = view.locator(`[data-testid="wf-data"][data-data="${otherId}"]`);
+    await o.getByTestId("wf-data-fold").dispatchEvent("pointerdown");
+    await expect(o).toHaveAttribute("data-folded", "false");
+    await o.getByTestId("wf-data-fold").dispatchEvent("pointerdown");
+    await expect(o).toHaveAttribute("data-folded", "true");
+    await expect.poll(async () => (await call("GET", `/workflows/${id}`)).body.layout.data?.[multi]?.folded).toBe(false);
+    await expect.poll(async () => (await call("GET", `/workflows/${id}`)).body.layout.data?.[otherId]?.folded).toBe(true);
+    const placedData = (await call("GET", `/workflows/${id}`)).body.layout.data;
+    expect(Object.keys(placedData).sort()).toEqual([multi, otherId].sort());
+    await expect(view.getByTestId("wf-save")).toBeDisabled();
+    await expect(view.getByTestId("wf-save-draft")).toHaveCount(0);
+
     // Export: the project carries the same definition, and the layout apart from it
     const [download] = await Promise.all([page.waitForEvent("download"), view.getByTestId("wf-export").click()]);
     expect(download.suggestedFilename()).toBe(`${id}-r4.project.json`);
@@ -455,6 +490,7 @@ test("CAN-12: moving the nodes of the two shipped schema-2 workflows and exporti
     expect(project["layout.json"].workflow).toBe(id);
     expect(project["layout.json"].revision).toBe(4);
     expect(Object.keys(project["layout.json"].nodes).sort()).toEqual([...moves].sort());
+    expect(project["layout.json"].data).toEqual(placedData); // the folds and the data node's move, in the layout only
 
     // the stored definition is byte for byte what was shipped: schema 2, the release, the six bindings, no default
     // map written out, no new revision and no draft

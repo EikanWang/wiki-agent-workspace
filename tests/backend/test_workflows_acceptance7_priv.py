@@ -380,3 +380,84 @@ async def test_e15_an_execution_revoked_while_a_caller_waits_stops_it_at_the_nex
     assert r.json()["revoked"] == {}
     again = (await api.post(f"{W}/copy-child/runs?wait=true", json={"inputs": {"latencyUs": 5}})).json()
     assert again["status"] == "completed", again
+
+
+async def test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks_of_its_workflow(running_app, monkeypatch):
+    h = await running_app()
+    api = h.api
+    await optimize_run(api, monkeypatch)
+    b = (await api.get(f"{SP}/bound?host=local&workflow=candidate&revision=1&path=analyze")).json()
+    made = await api.post(f"{SP}/drafts", json={"kind": "bound", "host": "local", "workflow": "candidate", "revision": 1,
+                                                "nodePath": ["analyze"], "digest": b["binding"]["digest"]})
+    assert made.status_code == 201, made.text
+    draft = made.json()
+    did, token, snap = draft["id"], draft["token"], draft["tree"]["snapshot"]
+    assert (await api.post(f"{L}/workflows/candidate/fork", json={"id": "cand-copy"})).status_code == 201
+    pub = await api.put(f"{W}/cand-copy", json={"definition": {**(await api.get(f"{W}/cand-copy/draft")).json()["definition"]},
+                                                "baseRevision": 0})
+    assert pub.status_code in (200, 201), pub.text
+    D = f"{SP}/drafts/{did}"
+
+    def ops(q: str) -> list:
+        sep = "&" if q else "?"
+        return [("get", f"{D}{q}", None), ("get", f"{D}/file{q}{sep}path=SKILL.md", None),
+                ("get", f"{D}/archive{q}{sep}snapshot={snap}", None),
+                ("post", f"{D}/working{q}", {"ops": []}), ("post", f"{D}/save{q}", {"token": token, "ops": []}),
+                ("post", f"{D}/fork{q}", {"ops": []}), ("post", f"{D}/check{q}", {"snapshot": snap}),
+                ("post", f"{D}/export{q}", {"snapshot": snap, "format": "zip", "target": "/tmp/opencode/never.zip"}),
+                ("get", f"{SP}/bound/file?host=local&workflow=cand-copy&revision=1&path=analyze&file=SKILL.md"
+                        + (f"&as={q[4:]}" if q else ""), None)]
+
+    async def codes(q: str) -> list:
+        out = []
+        for m, url, body in ops(q):
+            r = await (api.get(url) if m == "get" else api.post(url, json=body))
+            out.append(r.status_code if r.status_code != 403 else r.json()["error"]["code"])
+            assert not leaks(r.text) or r.status_code == 200, url
+        return out
+
+    assert (await api.get(f"{D}/file?path=SKILL.md")).status_code == 200
+    r = await api.post(f"{L}/access", json={"workflow": "candidate", "principal": "author", "privilege": "source",
+                                            "granted": False})
+    assert r.status_code == 200
+    for q in ("", "?as=author"):  # reopen, read, work on, save, fork, check, export, archive; the fork of the workflow
+        assert await codes(q) == ["source_denied"] * 9, q
+    assert (await api.get(f"{D}/file?path=SKILL.md&as=reviewer")).status_code == 200  # only the author's was revoked
+    assert not list(__import__("pathlib").Path("/tmp/opencode").glob("never.zip"))
+    # granting it again opens the draft as it was; discarding it is always possible
+    await api.post(f"{L}/access", json={"workflow": "candidate", "principal": "author", "privilege": "source",
+                                        "granted": True})
+    got = await api.get(f"{D}/file?path=SKILL.md")
+    assert got.status_code == 200 and composition.MARKER in got.text
+    await api.post(f"{L}/access", json={"workflow": "candidate", "principal": "author", "privilege": "source",
+                                        "granted": False})
+    assert (await api.delete(D)).status_code in (200, 204)
+    assert did not in [x["id"] for x in (await api.get(f"{SP}/drafts")).json()["drafts"]]
+
+
+async def test_run03_e15_an_execution_revoked_during_a_wait_is_checked_again_and_the_next_action_never_runs(running_app):
+    from test_workflows_composition import copy_child, held
+
+    h = await running_app()
+    api = h.api
+    for d in (copy_child(), held("copy-child")):
+        assert (await api.post(f"{W}/import", json={"text": json.dumps(d)})).status_code == 201
+    run = (await api.post(f"{W}/held/runs?wait=true", json={"inputs": {"latencyUs": 5, "ticket": "T-1"},
+                                                            "autopilot": False})).json()
+    assert run["status"] == "waiting", run
+    rid = run["id"]
+    r = await api.post(f"{L}/access", json={"workflow": "held", "principal": "author", "privilege": "execution",
+                                            "granted": False})
+    assert r.status_code == 200
+    # the wait ends (its timeout, through the fixture's clock control): the resume checks the policy again
+    moved = await api.post(f"{W}/runs/{rid}/fixture", json={"action": "advance_clock", "seconds": 3601})
+    assert moved.status_code == 200, moved.text
+    assert (await api.get(f"{W}/runs/{rid}")).json()["status"] == "running"  # resumed, not yet driven (no autopilot)
+    assert (await api.post(f"{W}/runs/{rid}/fixture", json={"action": "continue"})).status_code == 200
+    got = (await api.get(f"{W}/runs/{rid}")).json()
+    assert (got["status"], got["exitReason"]) == ("failed", "access_denied"), got
+    # the revoked action (the call of copy-child after the wait) never ran: no child run, no transition into it
+    assert [(t["kind"], t["node"]) for t in got["transitions"]][-2:] == [("timeout", "hold"), ("fail", "call")], got
+    assert "revoked" in got["transitions"][-1]["note"]
+    assert (await api.get(f"{W}/runs/list?workflow=copy-child")).json()["runs"] == []
+    assert (await api.post(f"{W}/held/runs?wait=true", json={"inputs": {"latencyUs": 5, "ticket": "T-2"}})).status_code == 403

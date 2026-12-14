@@ -45,7 +45,7 @@
       }
     },
     "data": {
-      "description": "Native graphs: each data node's canvas state (folded, pinned rows or fields, position). Layout only: never part of execution.",
+      "description": "Each data node's canvas state, keyed by data id: of a native graph its folded state, pinned rows or fields and position; of a schema-2 graph the folded state and position of a derived data node (a state field or run input the registry's port maps read or write). Layout only: never part of execution.",
       "type": "object",
       "propertyNames": {
         "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"

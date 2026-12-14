@@ -20,6 +20,7 @@ It exits 0 when every case was run and recorded (whatever the verdicts), 2 when 
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
 import os
@@ -114,10 +115,36 @@ def playwright_results(report: Path) -> dict[str, tuple[str, str]]:
     return got
 
 
+_FUNCS: dict[str, dict[str, Any]] = {}
+
+
+def backend_kind(test: str) -> str:
+    """What a backend test drives, read from its source: the app through its HTTP API (it takes `running_app`), the
+    executor called directly (it, or a module helper it calls, constructs `Engine(...)`), or other backend modules
+    called directly."""
+    file, name = test.split("::", 1)
+    name = name.split("[", 1)[0]
+    if file not in _FUNCS:
+        tree = ast.parse((ROOT / file).read_text())
+        _FUNCS[file] = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    funcs = _FUNCS[file]
+    fn = funcs.get(name)
+    if fn is None:
+        return "unknown (the test is not in its file)"
+    if any(a.arg == "running_app" for a in fn.args.args):
+        return "the app through its HTTP API (pytest, in-process server, temporary state)"
+    called = {c.func.id for c in ast.walk(fn) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+    srcs = [ast.unparse(fn)] + [ast.unparse(funcs[c]) for c in called if c in funcs and c != name]
+    if any("Engine(" in x for x in srcs):
+        return "the executor called directly (pytest, Engine(db) with a temporary database; no app, no server)"
+    return "backend modules called directly (pytest, temporary state; no app, no server)"
+
+
 def mode(entry: dict[str, Any]) -> str:
     kinds = []
-    if any(t.startswith("tests/backend/") for t in entry["tests"]):
-        kinds.append("scripted fixtures through the real app (pytest, in-process server, temporary state)")
+    be = [backend_kind(t) for t in entry["tests"] if t.startswith("tests/backend/")]
+    for k in dict.fromkeys(be):
+        kinds.append(k if len(set(be)) == 1 else f"{k} ({be.count(k)} of {len(be)} backend tests)")
     if any(t.startswith("tests/frontend/") for t in entry["tests"]):
         kinds.append("browser (Playwright, production build, e2e server with simulated services)")
     if entry.get("live"):
@@ -151,6 +178,8 @@ def verdict(entry: dict[str, Any], results: dict[str, tuple[str, str]], e2e: boo
     observed = f"{len(passed)}/{len(ran)} evidence tests passed" if ran else "no test"
     bad = next(((t, s, m) for t, s, m in ran if s != "passed"), None)
     if entry.get("outOfScope"):
+        if bad is not None and bad[1] != "not run":  # the portion this host supports must hold
+            return "failed", observed, f"{bad[0]} {bad[1]}: {bad[2]}"
         return "out of scope", observed + " (the supported portion)" if ran else "not run", entry["outOfScope"]
     if entry.get("unavailable"):
         return "unavailable", observed, entry["unavailable"]

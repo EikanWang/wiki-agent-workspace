@@ -107,19 +107,19 @@ a performance result.
 
 ## Test report
 
-The run of 14 December 2026, on the Stage 4 commit (parent `a82dec6`), Linux x86-64, Python 3.14, Node 22, no GPU.
+The run of 14 December 2026, on the Stage 4 review round 1 commit (parent `fdbb102`), Linux x86-64, Python 3.14, Node 22, no GPU.
 The per-case records are in [V7_QUALIFICATION.md](V7_QUALIFICATION.md). Each record has the case ID, the mode, the
 revision and environment, the command, the expected and observed results, the verdict, the first divergence and the
 evidence. That file was written by `qualify_v7.py --junit … --playwright-json …` from the runs below.
 
 | run | result |
 |---|---|
-| `scripts/test.sh` (the whole backend regression suite) | 904 passed, 1 failed: `test_github_hub.py::test_pr_file_content_for_expanding_the_diff`, a known timing-flaky test unrelated to V7. It passes when run alone. |
-| Playwright, the 8 V7 browser specs (composition, library, native, canvas, bound, countloop, skills, run01) | 49 passed |
+| `scripts/test.sh` (the whole backend regression suite) | 910 passed, 2 failed: `test_github_hub.py::test_pr_file_content_for_expanding_the_diff` and `test_bench.py::test_runs_definitions_locks_compare_ab[local]`, known timing-flaky tests unrelated to V7. Both pass when run again. |
+| Playwright, the 10 V7 browser specs (composition, library, native, canvas, bound, countloop, skills, run01, review4, e13) | 55 passed |
 | `run-fixtures --release all` | 67/67 fixtures as expected |
 | `author_demo_v7.py` | 9/9 steps OK |
 | `tools/check_bundle.py` (in the package) | Kit OK, 124 case IDs |
-| the qualification | **115 passed, 2 failed, 7 out of scope, 0 unavailable** (of 124) |
+| the qualification | **116 passed, 1 failed, 7 out of scope, 0 unavailable** (of 124) |
 
 **Simulated services.** Every result above comes from simulated services and is labelled synthetic in the app:
 
@@ -137,8 +137,16 @@ No performance improvement is inferred from any of these runs: every latency in 
 | case | first divergence |
 |---|---|
 | DAT-05 | The simulated copy is forked with its own origin and value identity, the original bytes stay unchanged, and a live run refuses the copy (`SIMULATION_NOT_LIVE`). But no profile value carries approved claims or live gate evidence, so the case's last clause ("approved claims and live gate evidence stay associated with the original") is not shown. No live gate has run on this host. |
-| CAN-12 | The schema-2 canvas draws no derived data nodes for the V4 definitions, so there is nothing to fold. Moving and exporting keep the schema, the pinned registry, the six Agent bindings, the default-map omission, the traces, the fixture results and an active run's identity. |
 
 **Out of scope.** E06, E09, E14, E16, E22, E26 and E27 are optional capabilities of modules/03-Skills.md §8.1 that
 this host does not offer: candidate host tests, live model comparison and evaluation, and remote trial jobs.
+For E14 and E22 the portion this host supports is run, and a failure there would fail the case:
+
+- **E14.** The run part: without a candidate release, verifying a draft is refused and names the missing
+  prerequisite. Opening the bound package creates no run or invocation, and the package an invocation loaded is the
+  one its run records. Not run: "then with one", a host test through an approved candidate release whose invocation
+  names the candidate's package identity.
+- **E22.** The run part: the author sees the host's order (check → host test, absent with its reason → publish →
+  approve → adopt). Asking for the host test, or publishing before the check, is refused with zero production
+  writes. Not run: the host-test step itself, a passing host test of the checked snapshot before publication.
 

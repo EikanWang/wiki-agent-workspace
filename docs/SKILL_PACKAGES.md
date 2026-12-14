@@ -171,6 +171,16 @@ A snapshot passes when the package root is a portable Skill name (1–64 lowerca
 `description` has 1–1024 characters, the optional keys have the right type, and every local link of `SKILL.md` names
 a file of the package and stays inside it. A draft that fails can still be edited and saved.
 
+### Host tests (not offered)
+
+The Export tab also shows the order this host supports: **check → host test → publish → approve → adopt**. The host
+test step is struck through, because this host offers no candidate-release host tests. It has no approved
+candidate release of the draft and no isolated runner to run one before publication
+(`backend/app/skill_verification.py`). **Run host test…** asks anyway and shows the refusal
+(`VERIFICATION_UNAVAILABLE`), which names what is missing. Asking writes nothing: no release, revision, run, check or
+file. Opening a package, a draft or a bound Skill, checks its bytes against the identity its binding pins. It does
+not run the package, and it does not show which package an invocation loaded; a run's invocation record does.
+
 ## Export
 
 Export is offered only for a saved snapshot whose stored Check passed. The Export tab lists exactly the files that
@@ -268,6 +278,8 @@ everything that writes also needs the CSRF header.
 | `POST /drafts/{id}/save` | `token`, `ops` | The draft and `unchanged`; 409 `draft_conflict` with `token`, `snapshot`, `savedAt` |
 | `POST /drafts/{id}/fork` | `base`, `ops` | 201, the new draft (same origin, `origin.forkedFrom`) |
 | `POST /drafts/{id}/check` | `snapshot` | `snapshot`, `identity`, `checkedAt`, `ok`, `errors`, `warnings`, `files`, `current` |
+| `GET /drafts/{id}/verification` | — | the host's order of test and publication: `order[]` (`step`: check, host test, publish, approve, adopt; `offered`, `done`, `reason`), `available` (false: this host offers no candidate-release host tests), `missing[]`, `reason`, `opening` (opening a package is not verifying an invocation) |
+| `POST /drafts/{id}/verification` | — | 409 `VERIFICATION_UNAVAILABLE` with `missing[]` and `order[]`; nothing is written |
 | `POST /drafts/{id}/export` | `snapshot`, `format`, `target` | `snapshot`, `identity`, `format`, `target`, `files` |
 | `GET /drafts/{id}/archive` | `snapshot` | The checked snapshot as a `.zip` download |
 | `GET /bound` | `host`, `workflow`, `revision`, `path` (node path joined with `/`) | `binding`, `package` (or null), `diagnostics` |

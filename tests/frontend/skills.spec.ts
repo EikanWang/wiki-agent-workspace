@@ -713,3 +713,27 @@ test("Bound Skill, source denied (MOCKED host answer): the binding is shown, no 
   expect((await call(page, "GET", `${API}/drafts`)).body.drafts).toEqual([]);
   expect(errs).toEqual([]);
 });
+
+test("E22: the host's order of test and publication is shown; the absent host test is refused and writes nothing", async ({ page }) => {
+  const errs = await start(page);
+  await newDraft(page, "host-test-skill");
+  const view = page.getByTestId("skp-view");
+  const id = await draftId(page);
+  await view.getByTestId("skp-check").click();
+  await expect(view.getByTestId("skp-check-state")).toHaveAttribute("data-state", "passed");
+  const box = view.getByTestId("skp-host-test");
+  await expect(box).toHaveAttribute("data-available", "false");
+  const steps = box.getByTestId("skp-host-step");
+  await expect(steps).toHaveCount(5);
+  expect(await steps.evaluateAll((els) => els.map((e) => [e.getAttribute("data-step"), e.getAttribute("data-offered")]))).toEqual([
+    ["check", "true"], ["host test", "false"], ["publish", "true"], ["approve", "true"], ["adopt", "true"]]);
+  await expect(box.getByTestId("skp-host-test-gap")).toContainText("no candidate-release host tests");
+  await expect(box).toContainText("does not run it");
+  const before = (await call(page, "GET", `${API}/drafts/${id}`)).body;
+  await box.getByTestId("skp-host-test-run").click();
+  await expect(box.getByTestId("skp-host-test-refused")).toContainText("approved candidate release");
+  const after = (await call(page, "GET", `${API}/drafts/${id}`)).body;
+  expect([after.snapshot, after.savedAt, after.token, after.snapshots.length, after.check]).toEqual(
+    [before.snapshot, before.savedAt, before.token, before.snapshots.length, before.check]);
+  expect(errs).toEqual([]);
+});

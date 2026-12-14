@@ -20,7 +20,7 @@ from ..models import (WfAdoption, WfArtifact, WfDefinition, WfDraft, WfEvent, Wf
                       WfTrace, WfTransition, WfWait)
 from . import fixtures as fx
 from . import fixtures4 as fx4
-from . import delegation, library
+from . import delegation, derived2, library
 from . import schema as schemas
 from . import views2
 from .adapters import Adapters
@@ -33,6 +33,7 @@ from .native import calls
 from .native import hostmodel
 from .native import dependencies as deps
 from .native import service as native
+from .native import typerev
 from .native.grammar import all_data, all_nodes, inputs_of
 
 log = logging.getLogger(__name__)
@@ -271,6 +272,11 @@ def clean_layout(wf_id: str, layout: dict[str, Any], d: dict[str, Any]) -> dict[
         if isinstance(calls, dict):  # a workflow Agent shown expanded inline (folding is a layout action)
             lay["calls"] = {k: {"expanded": v.get("expanded") is True} for k, v in calls.items()
                             if k in sites and isinstance(v, dict)}
+    elif isinstance(layout.get("data"), dict) and layout["data"]:
+        # a schema-2 graph: the canvas state of its derived data nodes (derived2.py), keyed by field
+        ids2 = derived2.ids(d)
+        lay["data"] = {k: {"folded": v.get("folded", True) is not False, **_xy(v)}
+                       for k, v in layout["data"].items() if k in ids2 and isinstance(v, dict)}
     return lay
 
 
@@ -622,8 +628,22 @@ def _project_layout(ctx: AppContext, d: dict[str, Any], strict: bool = False) ->
     if strict and lay.get("revision") not in (None, d["revision"]):
         lay = {}  # the stored layout was drawn for another revision
     return {"workflow": d["id"], "revision": d["revision"], "nodes": dict(lay.get("nodes") or {}),
-            **({"data": dict(lay.get("data") or {})} if is_native(d) else {}),
+            **({"data": dict(lay.get("data") or {})} if is_native(d) or lay.get("data") else {}),
             **({k: lay[k] for k in ("calls", "view") if lay.get(k)} if is_native(d) else {})}
+
+
+@router.get("/workflows/{wf_id}/derived-data")
+def derived_data(wf_id: str, revision: int | None = None, as_: str | None = Query(None, alias="as"),
+                 ctx: AppContext = Depends(require_auth)):
+    """The derived data view of a schema-2 revision (derived2.py): never stored, never executed."""
+    library.guard(ctx, as_, wf_id)
+    d = load_definition(ctx, wf_id, revision)
+    if is_native(d):
+        raise bad_request("a native graph stores its data nodes: read them from the definition", "NOT_SCHEMA2")
+    reg = engine(ctx).releases.get(str(d.get("registry") or CURRENT_RELEASE))
+    if reg is None:
+        raise bad_request(f"the registry release {d.get('registry')} is not on this host", "UNKNOWN_RELEASE")
+    return {"workflow": wf_id, "revision": d.get("revision"), "registry": reg.release, "data": derived2.derive(d, reg)}
 
 
 @router.get("/workflows/{wf_id}/export")
@@ -1099,6 +1119,43 @@ def preview_type(wf_id: str, body: TypeDraftIn, as_: str | None = Query(None, al
         return native.type_draft(engine(ctx), d, body.type, body.draft, _viewer(ctx, d, as_))
     except native.ServiceError as exc:
         raise _svc(exc)
+
+
+class TypeAdoptIn(BaseModel):
+    release: str = Field(..., max_length=100)
+    revision: int | None = None
+
+
+@router.post("/workflows/{wf_id}/types/save", status_code=201)
+def save_type(wf_id: str, body: TypeDraftIn, response: Response, ctx: AppContext = Depends(require_auth_mutating)):
+    """Save a schema draft: the next revision of the record type, in a new release of the same family (nothing is
+    adopted; 200 and `created: false` when that revision was saved before). The reply says whether adopting it
+    would be refused and at which ports."""
+    try:
+        d = _native_def(ctx, wf_id, body.revision)
+        eng = engine(ctx)
+        reg = eng.reg(d)
+        record, changes = typerev.next_record(reg, body.type, body.draft)
+        out = library.store(ctx).save_type(eng, reg.release, body.type, record)
+        problems = native.release_type_problems(reg, eng.releases[out["release"]], d)
+    except native.ServiceError as exc:
+        raise _svc(exc)
+    if not out["created"]:
+        response.status_code = 200
+    return {**out, "type": body.type, "typeRevision": record["revision"], "changes": changes,
+            "compatible": not problems, "problems": problems}
+
+
+@router.post("/workflows/{wf_id}/types/adopt", status_code=201)
+def adopt_type(wf_id: str, body: TypeAdoptIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Adopt a saved type revision: a new revision bound to its release; 409 INCOMPATIBLE_RELEASE naming every
+    affected port when a type the graph uses changes incompatibly (nothing is stored; prior callers stay pinned)."""
+    try:
+        d = _head(ctx, wf_id, body.revision)
+        nd = typerev.adopt(engine(ctx), d, body.release)
+    except native.ServiceError as exc:
+        raise _svc(exc)
+    return save_definition(ctx, nd, None, "type", d["revision"])
 
 
 @router.get("/workflows/runs/{rid}/traces")

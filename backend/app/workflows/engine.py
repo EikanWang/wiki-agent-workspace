@@ -657,6 +657,13 @@ class Engine:
 
     async def _step(self, run: RunView) -> None:
         d = run.definition
+        may = getattr(self, "may_call", None)
+        who = run.resolved.get("_principal")
+        if may is not None and not may(who, str(d.get("id"))):
+            # host policy is checked again before every action, also after a wait: a revoked run never acts again
+            self._fail(run, "access_denied", f"the principal {who or 'author'} may no longer run {d.get('id')}: "
+                                             f"host policy revoked it")
+            return
         if d.get("schemaVersion") in (3, 4):
             from .native import runtime
 

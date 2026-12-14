@@ -424,6 +424,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import skill_packages
 
     api.include_router(skill_packages.router)
+    from . import skill_verification
+
+    api.include_router(skill_verification.router)
     from . import monitor
 
     api.include_router(monitor.router)

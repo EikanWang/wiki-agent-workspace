@@ -1054,7 +1054,8 @@ async def test_delegation_each_hop_rechecks_the_host_policy(running_app):
     r = row(eng.db, run["id"])
     assert (r.status, r.error_code) == ("failed", "access_denied") and "may not call" in r.error
     assert runs(eng.db, "copy-child") == []
-    # return: the child is hidden while it waits; its result is consumed unused and the caller fails
+    # resume: the child is hidden while it waits; its resume checks the policy again, so it never acts again, and
+    # the caller fails with it
     run = (await api.post(f"{W}/asks/runs?wait=true", json={"inputs": {"latencyUs": 5, "ticket": "T-2"}})).json()
     (kid,) = runs(eng.db, "approval")
     assert (run["status"], kid.status) == ("waiting", "waiting")
@@ -1062,8 +1063,8 @@ async def test_delegation_each_hop_rechecks_the_host_policy(running_app):
     await _hide(api, "approval")
     await eng.deliver_event("demo.approved", {"ticket": "T-2", "by": "reviewer"}, eng.load(run["id"]).channel)
     r = row(eng.db, run["id"])
-    assert row(eng.db, kid.id).status == "completed"
-    assert (r.status, r.error_code) == ("failed", "access_denied") and "its result is not used" in r.error
+    assert (row(eng.db, kid.id).status, row(eng.db, kid.id).error_code) == ("failed", "access_denied")
+    assert (r.status, r.error_code) == ("failed", "access_denied")
     assert values(eng.db, run["id"], "got") == []
     with eng.db.read() as s:
         assert s.get(WfReturn, kid.id) is not None

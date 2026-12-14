@@ -984,7 +984,7 @@ function DataInspector({ wf, d, reg, did, viewer, layout, saveLayout, fixtures, 
         {VIEWS.map((v) => <button key={v} role="tab" aria-selected={view === v} className={view === v ? "active" : ""} onClick={() => { if (v !== view) void guard.leave("view", `Opening ${v[0].toUpperCase() + v.slice(1)}`, () => setView(v)); }} data-testid={`dat-view-${v}`}>{v[0].toUpperCase() + v.slice(1)}</button>)}
       </div>
       <label className="wf-inline small"><input type="checkbox" checked={!(dl.folded ?? true)} onChange={(e) => setDl({ folded: !e.target.checked })} data-testid="dat-unfold" /> show fields on the canvas</label>
-      {view === "structure" && <StructureView api={api} d={d} reg={reg} type={rec.type} viewer={viewer} onMsg={onMsg} />}
+      {view === "structure" && <StructureView api={api} d={d} reg={reg} type={rec.type} viewer={viewer} onMsg={onMsg} onCommitted={onCommitted} />}
       {view === "values" && <ValuesView api={api} d={d} reg={reg} did={did} rec={rec} viewer={viewer} vals={values.data} loadError={values.error} runData={runData.data} fixtures={fixtures}
         reload={() => setVtick((x) => x + 1)} onMsg={onMsg} />}
       {view === "mapping" && <MappingView api={api} d={d} did={did} mapping={mapping.data?.consumers ?? null} loadError={mapping.error} values={values.data?.values ?? []} viewer={viewer}
@@ -995,7 +995,14 @@ function DataInspector({ wf, d, reg, did, viewer, layout, saveLayout, fixtures, 
   );
 }
 
-function StructureView({ api, d, reg, type, viewer, onMsg }: { api: string; d: NativeDef; reg: NRegistry; type: string; viewer: string; onMsg: OnMsg }) {
+/** A saved type revision (POST …/types/save): a new release of the family, not adopted yet. */
+interface SavedType {
+  release: string; base: string; typeRevision: number; created: boolean; compatible: boolean; problems: { path: string; message: string }[];
+}
+
+function StructureView({ api, d, reg, type, viewer, onMsg, onCommitted }: {
+  api: string; d: NativeDef; reg: NRegistry; type: string; viewer: string; onMsg: OnMsg; onCommitted: (revision: number, text: string) => Promise<void>;
+}) {
   const t = hasOwn(reg.types, type) ? reg.types[type] : undefined;
   const [draft, setDraft] = useState<string | null>(null);
   const [res, setRes] = useState<{ key: string; result?: DraftResult; error?: string } | null>(null);
@@ -1003,6 +1010,29 @@ function StructureView({ api, d, reg, type, viewer, onMsg }: { api: string; d: N
   // a result belongs to the draft text, the revision and the viewer it was computed for
   const key = `${type}|${d.revision}|${viewer}|${draft ?? ""}`;
   const out = res && res.key === key ? res : null;
+  const [saved, setSaved] = useState<{ key: string; r: SavedType } | null>(null);
+  const sv = saved && saved.key === key ? saved.r : null;
+  // explicit save: the draft becomes the next type revision in a new release; adopting it is a second, explicit step
+  const save = async () => {
+    if (draft == null) return;
+    try {
+      const r = await post<SavedType>(`${api}/types/save`, { type, draft: JSON.parse(draft), revision: d.revision });
+      setSaved({ key, r });
+      onMsg({ text: `${type} revision ${r.typeRevision} is saved in ${r.release}${r.created ? "" : " (saved before)"}; nothing is adopted yet` });
+    } catch (e) {
+      onMsg({ text: `The type revision was not saved — ${errText(e)}`, error: true });
+    }
+  };
+  const adopt = async () => {
+    if (!sv) return;
+    try {
+      const r = await post<{ definition: NativeDef }>(`${api}/types/adopt`, { release: sv.release, revision: d.revision });
+      setDraft(null); setRes(null); setSaved(null);
+      await onCommitted(r.definition.revision, `${type} revision ${sv.typeRevision} adopted · revision ${r.definition.revision} bound to ${sv.release}`);
+    } catch (e) {
+      onMsg({ text: `Not adopted — ${errText(e)}`, error: true });
+    }
+  };
   useDirty(`schema:${type}`, draft != null && draft !== j(t)
     ? { label: `the schema draft of ${type}`, lost: ["node", "view", "tab"], discard: () => setDraft(null) } : null);
   const check = async () => {
@@ -1031,10 +1061,12 @@ function StructureView({ api, d, reg, type, viewer, onMsg }: { api: string; d: N
       {t?.kind === "record" && (draft == null
         ? <button className="btn small" onClick={() => setDraft(j(t))} data-testid="dat-draft-open">Draft a change…</button>
         : <fieldset className="wf-fieldset">
-          <legend>Schema draft (not adopted: a new type revision needs a new reviewed release)</legend>
+          <legend>Schema draft (check it, save it as a type revision, then adopt it)</legend>
           <textarea rows={10} value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} aria-label={`Schema draft of ${type} (JSON)`} data-testid="dat-draft" />
           <div className="agentsys-row-buttons"><button className="btn small" onClick={() => void check()} data-testid="dat-draft-check">Check compatibility</button>
-            <button className="btn small" onClick={() => { seq.next(); setDraft(null); setRes(null); }} data-testid="dat-draft-discard">Discard draft</button>
+            <button className="btn small" onClick={() => void save()} disabled={!out?.result || out.result.changes.length === 0}
+              title="Save the draft as the next revision of this type, in a new release of the family (callers stay on theirs until they adopt it)" data-testid="dat-draft-save">Save type revision</button>
+            <button className="btn small" onClick={() => { seq.next(); setDraft(null); setRes(null); setSaved(null); }} data-testid="dat-draft-discard">Discard draft</button>
             <span className="muted small">checked against revision {d.revision} as {viewer || "the default viewer"}</span></div>
           {out?.error && <div className="small error-text" role="alert" data-testid="dat-draft-error">{out.error}</div>}
           {out?.result && (
@@ -1044,6 +1076,14 @@ function StructureView({ api, d, reg, type, viewer, onMsg }: { api: string; d: N
               {out.result.changes.length === 0 && <div className="muted">No field differs from the released type.</div>}
               {out.result.affected.length > 0 && <div>Affected ports: {out.result.affected.map((a) => <code key={a.path}>{a.path} </code>)}</div>}
               {out.result.examples.length > 0 && <div>Saved examples: {out.result.examples.map((x) => `${x.name} v${x.version} ${x.valid ? "valid" : "invalid"}`).join(" · ")}</div>}
+            </div>
+          )}
+          {sv && (
+            <div className="small" data-testid="dat-type-saved" data-release={sv.release} data-compatible={String(sv.compatible)}>
+              Type revision {sv.typeRevision} saved in <code>{sv.release}</code> (from {sv.base}).{" "}
+              {sv.compatible ? "Adopting it gives this workflow a new revision; earlier revisions stay pinned to their release."
+                : <span className="error-text">Adopting it is refused at {sv.problems.map((p) => <code key={p.path}>{p.path} </code>)}; earlier revisions stay pinned.</span>}
+              {" "}<button className="btn small" onClick={() => void adopt()} data-testid="dat-type-adopt">Adopt in this workflow</button>
             </div>
           )}
         </fieldset>)}

@@ -171,6 +171,9 @@ class SkillLibrary:
             for k in sorted(ready, key=lambda k: pending[k]["createdAt"]):
                 r = pending.pop(k)
                 base = eng.releases[r["base"]]
+                if r.get("type"):  # a saved type revision (save_type)
+                    eng.releases[k] = self.derive_type(base, k, r["type"], r["record"])
+                    continue
                 known = r["handler"] in getattr(base, "handlers", {}) and getattr(base, "native", False)
                 if r.get("model"):
                     profile = self.profile(eng, r["model"], idx)
@@ -191,7 +194,7 @@ class SkillLibrary:
         with self._lock:
             idx = self.index()
             for k, r in idx["releases"].items():
-                if (r["base"], r["handler"], r["skill"], r.get("model")) == (base, handler, ref, None) and k in eng.releases:
+                if (r["base"], r.get("handler"), r.get("skill"), r.get("model")) == (base, handler, ref, None) and k in eng.releases:
                     return {"release": k, "digest": eng.releases[k].digest, "base": base, "created": False}
             name, rev = ref.rpartition("@")[::2]
             e = (idx["skills"].get(name) or {}).get(rev)
@@ -206,6 +209,43 @@ class SkillLibrary:
             release = self._next_release(eng, idx, reg.family)
             new = self.derive(reg, release, handler, skill=ref, pkg=self._package(name, rev, e))
             idx["releases"][release] = {"base": base, "handler": handler, "role": h.role.id, "skill": ref,
+                                        "createdAt": _now(), "digest": new.digest}
+            self._write(idx)
+            eng.releases[release] = new
+            return {"release": release, "digest": new.digest, "base": base, "created": True}
+
+    # ----- type revisions (modules/04-Data.md: a new type revision on explicit save and adoption)
+    @staticmethod
+    def derive_type(base: NativeRegistry, release: str, type_name: str, record: dict[str, Any]) -> NativeRegistry:
+        """`base` with the record type `type_name` replaced by its next revision: a new immutable release (handlers,
+        packages and model are those of `base`)."""
+        types = copy.deepcopy(base.types)
+        types[type_name] = copy.deepcopy(record)
+        reg = NativeRegistry(release, types, mode=base.mode, model=copy.deepcopy(base.model),
+                             principals=dict(base.principals), family=base.family)
+        reg.base = base.base or base.release
+        reg.metadata = {"derivedFrom": base.release, "baseDigest": base.digest, "type": type_name,
+                        "typeRevision": record.get("revision")}
+        reg.artifacts = base.artifacts
+        reg.packages.packages.update(base.packages.packages)
+        reg.handlers.update(base.handlers)
+        reg.events = base.events
+        return reg
+
+    def save_type(self, eng: Any, base: str, type_name: str, record: dict[str, Any]) -> dict[str, Any]:
+        """Save `record` as the next revision of `type_name` in a release derived from `base` (minted once; the same
+        record on the same base is found again). Nothing is adopted: callers stay on the release they pin."""
+        with self._lock:
+            idx = self.index()
+            for k, r in idx["releases"].items():
+                if (r["base"], r.get("type"), r.get("record")) == (base, type_name, record) and k in eng.releases:
+                    return {"release": k, "digest": eng.releases[k].digest, "base": base, "created": False}
+            reg = eng.releases.get(base)
+            if reg is None or not getattr(reg, "native", False):
+                raise bad_request(f"{base} is not a native release of this host", "NO_TARGET")
+            release = self._next_release(eng, idx, reg.family)
+            new = self.derive_type(reg, release, type_name, record)
+            idx["releases"][release] = {"base": base, "type": type_name, "record": copy.deepcopy(record),
                                         "createdAt": _now(), "digest": new.digest}
             self._write(idx)
             eng.releases[release] = new
@@ -277,7 +317,7 @@ class SkillLibrary:
             if h.role.model == ref:
                 return {"release": base, "digest": reg.digest, "base": base, "created": False}
             for k, r in idx["releases"].items():
-                if (r["base"], r["handler"], r.get("model")) == (base, handler, ref) and k in eng.releases:
+                if (r["base"], r.get("handler"), r.get("model")) == (base, handler, ref) and k in eng.releases:
                     return {"release": k, "digest": eng.releases[k].digest, "base": base, "created": False}
             release = self._next_release(eng, idx, reg.family)
             new = self.derive(reg, release, handler, model=ref, profile=profile)
@@ -472,8 +512,15 @@ def allowed(ctx: AppContext, wf_id: str | None, viewer: str | None, privilege: s
     """Whether `viewer` may see the workflow and holds `privilege` (source, execution, audit) on it now."""
     if not visible(ctx, wf_id, viewer):
         return False
-    revoked = (store(ctx).index()["revoked"].get(wf_id or "") or {}).get(privilege) or []
-    return (viewer or "author") not in revoked
+    idx = store(ctx).index()
+    seen: set[str] = set()
+    w = wf_id or ""
+    while w and w not in seen:  # the source of a fork's Skills is its original's: a revocation there holds for the copy
+        seen.add(w)
+        if (viewer or "author") in ((idx["revoked"].get(w) or {}).get(privilege) or []):
+            return False
+        w = str((idx["origins"].get(w) or {}).get("workflow") or "") if privilege == "source" else ""
+    return True
 
 
 DENIED = {"source": ("SOURCE_DENIED", "reading the source of its Skills"),

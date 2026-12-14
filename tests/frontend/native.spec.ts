@@ -582,3 +582,47 @@ test("DAT-04: a map, a Markdown document and a trace reference survive save and 
   expect(JSON.stringify(input)).not.toMatch(/dat04|gemm|trace-8|Notes/);
   expect(errs).toEqual([]);
 });
+
+test("DAT-03: a schema draft saved as a type revision is adopted; a unit change is saved but its adoption is refused at the affected ports", async ({ page }) => {
+  const { view, call, errs } = await open(page);
+  const rel1 = (await call("GET", `/workflows/${WF}`)).body.definition.registry;
+  const revisions = async () => ((await call("GET", `/workflows/${WF}`)).body.revisions as { revision: number }[]).map((r) => r.revision);
+  const draftOf = async (change: (d: any) => void) => {
+    await openData(view, "source", "structure");
+    await view.getByTestId("dat-draft-open").click();
+    const d = JSON.parse(await view.getByTestId("dat-draft").inputValue());
+    change(d);
+    await view.getByTestId("dat-draft").fill(JSON.stringify(d, null, 2));
+    await view.getByTestId("dat-draft-check").click();
+  };
+  // an optional field: compatible; saved as the next type revision in a new release, adopted as revision 2
+  await draftOf((d) => d.fields.push({ id: "note", type: { kind: "scalar", base: "string" }, required: false }));
+  await expect(view.getByTestId("dat-draft-result")).toHaveAttribute("data-compatible", "true");
+  await view.getByTestId("dat-draft-save").click();
+  const saved = view.getByTestId("dat-type-saved");
+  await expect(saved).toHaveAttribute("data-compatible", "true");
+  const rel2 = (await saved.getAttribute("data-release"))!;
+  expect(rel2).not.toBe(rel1);
+  expect(await revisions()).toEqual([1]); // saving adopts nothing
+  await view.getByTestId("dat-type-adopt").click();
+  await expect(view.getByTestId("wf-msg")).toContainText(`bound to ${rel2}`);
+  await expect.poll(async () => (await call("GET", `/workflows/${WF}`)).body.definition.registry).toBe(rel2);
+  expect(await revisions()).toEqual([1, 2]);
+  // the unit of the required latency field: saved, but adopting it is refused at the ports it affects
+  await draftOf((d) => { const f = d.fields.find((x: any) => x.id === "latencyUs"); f.type = { ...f.type, unit: "ms" }; });
+  await expect(view.getByTestId("dat-draft-result")).toHaveAttribute("data-compatible", "false");
+  await expect(view.getByTestId("dat-draft-change").filter({ hasText: "latencyUs" })).toContainText("unit");
+  await view.getByTestId("dat-draft-save").click();
+  await expect(saved).toHaveAttribute("data-compatible", "false");
+  for (const p of ["nodes.project.in.source", "nodes.analyze.in.profile"]) await expect(saved).toContainText(p);
+  const rel3 = (await saved.getAttribute("data-release"))!;
+  await view.getByTestId("dat-type-adopt").click();
+  await expect(view.getByTestId("wf-msg")).toContainText("unit of latencyUs changes");
+  expect(await revisions()).toEqual([1, 2]);
+  const d = (await call("GET", `/workflows/${WF}`)).body.definition;
+  expect([d.revision, d.registry]).toEqual([2, rel2]);
+  expect((await call("GET", `/workflows/${WF}?revision=1`)).body.definition.registry).toBe(rel1); // prior callers stay pinned
+  expect(rel3).not.toBe(rel2);
+  await page.getByTestId("dat-draft-discard").click();
+  expect(errs).toEqual([]);
+});

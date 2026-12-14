@@ -55,6 +55,46 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const isMarkdown = (path: string) => /\.(md|markdown)$/i.test(path);
 const returnKey = (id: string) => `waw.skp.return.${id}`;
 
+interface Verification {
+  available: boolean; reason: string; missing: string[]; opening: string;
+  order: { step: string; offered: boolean; done: boolean; reason?: string; requires?: string; what?: string }[];
+}
+
+/** The host-supported order of test and publication (skill_verification.py): this host runs no candidate release
+ * before publication, and says so; asking for it writes nothing. */
+function HostTest({ url, snapshot, checked }: { url: string; snapshot: string; checked: boolean }) {
+  const [v, setV] = useState<Verification | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  useEffect(() => {
+    let on = true;
+    setRefused(null);
+    get<Verification>(`${url}/verification`).then((r) => { if (on) setV(r); }).catch(() => { if (on) setV(null); });
+    return () => { on = false; };
+  }, [url, snapshot, checked]);
+  if (!v) return null;
+  const ask = async () => {
+    try {
+      await post(`${url}/verification`, {});
+    } catch (e) {
+      setRefused((e as ApiError).message);
+    }
+  };
+  return (
+    <div className="skp-host-test small" data-testid="skp-host-test" data-available={String(v.available)}>
+      <div><b>Order on this host:</b>{" "}
+        {v.order.map((o, i) => (
+          <span key={o.step} data-testid="skp-host-step" data-step={o.step} data-offered={String(o.offered)} title={o.reason ?? o.what ?? ""}
+            className={o.offered ? "" : "muted"}>{i ? " → " : ""}{o.offered ? o.step : <s>{o.step}</s>}{o.done ? " ✓" : ""}</span>
+        ))}
+      </div>
+      {!v.available && <div className="muted" data-testid="skp-host-test-gap">Host test not available: {v.reason}.{" "}
+        <button type="button" className="btn small" onClick={() => void ask()} data-testid="skp-host-test-run">Run host test…</button></div>}
+      {refused && <div className="error-text" role="alert" data-testid="skp-host-test-refused">{refused}</div>}
+      <div className="muted">{v.opening}.</div>
+    </div>
+  );
+}
+
 // --------------------------------------------------------------------------- bytes
 const utf8 = new TextEncoder();
 
@@ -984,6 +1024,7 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
 
           {tab === "export" && (
             <div className="skp-export" data-testid="skp-export-tab">
+              <HostTest url={url} snapshot={saved.snapshot} checked={!!checked?.ok} />
               <div data-testid="skp-check-state" data-state={checked ? (checked.ok ? "passed" : "failed") : "unchecked"}>
                 Saved snapshot <span className="mono">{short(saved.snapshot)}</span>: {checked ? `check ${checked.ok ? "passed" : "failed"} (${when(checked.checkedAt)}), ${plural(checked.errors.length, "error")}, ${plural(checked.warnings.length, "warning")}` : "not checked"}.
               </div>

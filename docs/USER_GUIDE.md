@@ -1365,6 +1365,14 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
 
   Click the empty canvas to edit the title, description and entry node. **+ Add a node** adds a node (inside the
   selected loop when a loop or one of its nodes is selected).
+
+  Tick **data (derived)** above a saved revision to draw its data: one green ◇ node per state field or run input,
+  worked out from the registry release's port maps. Nothing about these nodes is stored in the definition, and they
+  are not steps of a run. Click **+** on one to expand it. It lists one version per node port that writes the field,
+  and for each reader, the versions that can reach that read. Dashed lines join it to its writers and readers.
+  Click **−** to fold it again. Dragging, folding and expanding are layout changes only, kept in the exported
+  `layout.json`. Click a data node to open its versions and readers in the inspector. An edited graph shows the
+  derived view again once it is saved or discarded.
 - **Validation.** The definition is checked as you edit. Each problem names its field (for example
   `nodes.optimization_loop.nodes.experiment.next.candidate`). The node and edge turn red, and **Save** stays disabled
   until every problem is fixed. **Save** stores a new revision (saving unchanged content adds none), and the
@@ -1414,6 +1422,12 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
   - the result. An end node's result is sealed before the run ends, and a restart reuses it.
 
   A live run waiting for a merge checks GitHub by itself. **Check the merge on GitHub** checks right away.
+
+  **view as** above the run list chooses whose view of the run is shown:
+  - **host (whole run)**, the default, shows the whole record;
+  - **author** shows what the workflow's author may see. The reviewer's private reasons, the researcher's queries
+    and the arguments of tool calls are replaced by `restricted`;
+  - **reviewer** shows what a reviewer may see.
 - Runs keep the revision, the registry release and the skill versions they started with. Deleting a workflow keeps
   its runs.
 
@@ -1469,8 +1483,12 @@ profile (see **Runs** below). See
 - Click a data node to open the **Data editor**:
   - **Structure** shows the type: fields, units, required and nullable flags, and restricted fields (🔒).
     **Draft a change…** checks a draft record type against the revision shown. It lists each change, whether it
-    is compatible, the ports a breaking change affects, and the saved examples it would invalidate. A draft is
-    never adopted here, because a new type revision needs a new reviewed registry release.
+    is compatible, the ports a breaking change affects, and the saved examples it would invalidate. **Save type
+    revision** saves the checked draft as the type's next revision, in a new release of the family. Saving adopts
+    nothing. The note under the draft names the release and says whether adopting it would be refused, and at which
+    ports. **Adopt in this workflow** then makes a new revision bound to that release. An incompatible change, such
+    as another unit for a required field, is refused with the ports it affects, and nothing is stored. Earlier
+    revisions and their runs keep the release they pinned.
   - **Values** holds the versioned inputs and examples of a run input. Choose a stored version, **a new value…**,
     or a fixture under **or import** and click **Import as a version**. Each field has its own editor: a number
     with its unit, a choice, rows you can append or remove, map entries, a Markdown document (shown as text, never
@@ -1553,7 +1571,10 @@ Skills, Agents, workflows, data types, examples, models, tools and stencils. See
 - **Fork a workflow.** On a saved workflow, type a new id next to **Fork as** and click **Fork into a draft**. The
   head revision is copied into an unpublished draft under that id and opens in the editor. The original does not
   change, and the library shows what the fork was made from.
-- **Revise a Skill.** Open a bound Skill from a caller, **Create draft**, edit, **Save** and **Check**. The draft is
+- **Revise a Skill.** Open a bound Skill from a caller, **Create draft**, edit, **Save** and **Check**. The
+  draft's Export tab shows this host's order of test and publication. The host test step is not offered: there is
+  no candidate release to run the draft through before it is published. **Run host test…** says so, and nothing
+  is written. The draft is
   then listed under **Drafts forked from this Skill**. **Publish revision** stores the checked snapshot as the next
   revision (`name@2`). Publishing changes no workflow: every caller still binds what it did. Clicking it again for
   the same snapshot (for example after a lost reply) returns the same revision; nothing is published twice.

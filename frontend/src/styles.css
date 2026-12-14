@@ -2534,6 +2534,11 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .wf-graph .wf-node.k-agent rect { stroke: var(--primary); }
 .wf-graph .wf-node.k-wait rect { stroke: var(--warn); }
 .wf-graph .wf-node.k-end rect { fill: var(--card); }
+.wf-graph .wf-data { cursor: grab; }
+.wf-graph .wf-data rect { fill: color-mix(in srgb, var(--green) 7%, var(--bg)); stroke: var(--green); stroke-dasharray: 4 2; stroke-width: 1.5; }
+.wf-graph .wf-data.selected rect { stroke-width: 3; }
+.wf-graph .wf-data .wf-data-fold { cursor: pointer; font-weight: 600; }
+.wf-graph .wf-data-edge { stroke: var(--green); stroke-dasharray: 3 3; opacity: .7; }
 .wf-graph .wf-node.selected > rect { stroke-width: 3; }
 .wf-graph .wf-node.bad > rect { stroke: var(--red); stroke-width: 3; stroke-dasharray: none; }
 .wf-graph .wf-node.st-visited > rect { stroke: var(--green); }

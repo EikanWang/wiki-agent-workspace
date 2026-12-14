@@ -204,14 +204,20 @@ def test_one_binary_byte_and_one_mode_each_invalidate_the_check(store, sample, t
     check0 = store.check(base["id"])
     assert check0["ok"] and check0["snapshot"] == base["snapshot"] and check0["current"]
 
+    # each draft is checked first, then changed by one byte or one mode bit: the check is not the new snapshot's
     one = store.import_path(str(sample))
+    two = store.import_path(str(sample))
+    for d in (one, two):
+        c = store.check(d["id"], d["snapshot"])
+        assert c["ok"] and c["current"] and c["snapshot"] == d["snapshot"]
+        store.export(d["id"], d["snapshot"], "zip", str(tmp_path / f"{d['id']}.zip"))  # the checked snapshot exports
     r1 = store.save(one["id"], one["token"], [{"op": "edit", "path": "assets/x.bin", "edits": [
         {"start": 1, "end": 2, "replacementBase64": base64.b64encode(b"\xfe").decode()}]}])
-    two = store.import_path(str(sample))
     r2 = store.save(two["id"], two["token"], [{"op": "mode", "path": "assets/x.bin", "executable": True}])
 
     for r, d in ((r1, one), (r2, two)):
-        assert r["snapshot"] != base["snapshot"] and r["check"] is None  # the earlier check is not this snapshot's
+        assert r["snapshot"] != d["snapshot"] and r["check"] is None  # the earlier check is not this snapshot's
+        assert [s["checked"] for s in r["snapshots"] if s["snapshot"] == d["snapshot"]] == [True]  # still its own
         assert [s for s in r["snapshots"] if s["head"]][0]["checked"] is False
         with pytest.raises(PackageProblem) as e:
             store.export(d["id"], r["snapshot"], "zip", str(tmp_path / "x.zip"))
@@ -444,7 +450,7 @@ def test_new_rename_remove_and_recover(store, tmp_path):
     moved = store.working(d["id"], None, ops + [{"op": "rename", "from": "references", "to": "docs"}])
     assert [e["path"] for e in moved["tree"]["entries"]] == ["SKILL.md", "docs/guide.md", "scripts/run.sh"]
     assert [(x["code"], x["line"]) for x in moved["diagnostics"] if x["severity"] == "error"] == [("broken_link", 8)]
-    assert b"references/guide.md" in store.read_bytes(d["id"], "SKILL.md") or True  # (unsaved: the head has no link yet)
+    assert b"references/guide.md" not in store.read_bytes(d["id"], "SKILL.md")  # unsaved: the head has no link yet
     assert "references/guide.md" in store.working(d["id"], None, ops + [{"op": "rename", "from": "references", "to": "docs"}], "SKILL.md")["file"]["text"]
     # undo = the same list without its last operation
     assert store.working(d["id"], None, ops)["tree"]["snapshot"] == w["tree"]["snapshot"]

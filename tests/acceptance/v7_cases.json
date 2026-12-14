@@ -60,7 +60,8 @@
  "DAT-03": {
   "tests": [
    "tests/backend/test_workflows_native.py::test_dat03_schema_draft_compatibility",
-   "tests/backend/test_workflows_acceptance7.py::test_dat03_a_unit_change_blocks_the_adoption_at_the_affected_ports_and_prior_callers_stay_pinned"
+   "tests/backend/test_workflows_acceptance7.py::test_dat03_a_unit_change_blocks_the_adoption_at_the_affected_ports_and_prior_callers_stay_pinned",
+   "tests/frontend/native.spec.ts::DAT-03: a schema draft saved as a type revision is adopted; a unit change is saved but its adoption is refused at the affected ports"
   ]
  },
  "DAT-04": {
@@ -81,7 +82,10 @@
   "tests": [
    "tests/backend/test_workflows_native.py::test_dat06_zero_false_null_absent_duplicate_are_distinct",
    "tests/backend/test_workflows_native.py::test_the_projection_rejects_before_any_model_call",
-   "tests/backend/test_workflows_acceptance7.py::test_dat06_null_absence_and_duplicate_keys_are_refused_through_the_api_with_distinct_codes"
+   "tests/backend/test_workflows_acceptance7.py::test_dat06_null_absence_and_duplicate_keys_are_refused_through_the_api_with_distinct_codes",
+   "tests/backend/test_workflows_acceptance7_r1.py::test_dat06_zero_is_stored_run_and_reaches_the_agents_projected_input",
+   "tests/backend/test_workflows_acceptance7_r1.py::test_dat06_false_is_stored_and_run_as_a_boolean_input_and_is_not_null_zero_or_a_string",
+   "tests/backend/test_workflows_acceptance7_r1.py::test_dat06_false_reaches_the_agents_captured_and_model_input"
   ]
  },
  "DAT-07": {
@@ -122,7 +126,8 @@
  },
  "VIS-01": {
   "tests": [
-   "tests/frontend/canvas.spec.ts::VIS-01: the three views are synchronized and never change the definition"
+   "tests/frontend/canvas.spec.ts::VIS-01: the three views are synchronized and never change the definition",
+   "tests/frontend/review4.spec.ts::VIS-01: one output read twice shares one value version; switching the three views changes neither the definition nor the execution"
   ]
  },
  "VIS-02": {
@@ -147,12 +152,15 @@
  "RUN-02": {
   "tests": [
    "tests/backend/test_workflows_perf4.py::test_perf09_replaying_the_second_selection_keeps_two_reservations",
-   "tests/backend/test_workflows_composition.py::test_run02_an_effect_in_a_child_is_reconciled_by_its_intent_after_a_crash"
+   "tests/backend/test_workflows_composition.py::test_run02_an_effect_in_a_child_is_reconciled_by_its_intent_after_a_crash",
+   "tests/backend/test_workflows_composition.py::test_cmp07_a_crash_after_a_child_seal_delivers_the_sealed_result_once"
   ]
  },
  "RUN-03": {
   "tests": [
-   "tests/backend/test_workflows_composition.py::test_run03_a_role_revoked_during_a_wait_never_runs_and_a_duplicate_resume_is_ignored"
+   "tests/backend/test_workflows_composition.py::test_run03_a_role_revoked_during_a_wait_never_runs_and_a_duplicate_resume_is_ignored",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_run03_e15_an_execution_revoked_during_a_wait_is_checked_again_and_the_next_action_never_runs",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_an_execution_revoked_while_a_caller_waits_stops_it_at_the_next_hop"
   ]
  },
  "OBS-01": {
@@ -184,13 +192,16 @@
  "E02": {
   "tests": [
    "tests/backend/test_skill_packages.py::test_broken_yaml_and_missing_link_are_saved_reopened_and_repaired_in_sequence",
-   "tests/backend/test_skill_packages.py::test_blocking_diagnostics"
+   "tests/backend/test_skill_packages.py::test_blocking_diagnostics",
+   "tests/frontend/review4.spec.ts::E02: broken YAML and a broken local reference are saved, reopened with navigable diagnostics and repaired in sequence; unrelated bytes are preserved"
   ]
  },
  "E03": {
   "tests": [
    "tests/backend/test_skill_packages.py::test_two_saves_from_one_token_one_wins_and_the_other_keeps_its_buffer",
-   "tests/frontend/skills.spec.ts::Conflict: a competing save keeps the author's text; Save as separate draft and Reload both work"
+   "tests/frontend/skills.spec.ts::Conflict: a competing save keeps the author's text; Save as separate draft and Reload both work",
+   "tests/frontend/skills.spec.ts::Undo takes unsaved operations back, the last one or any one in the Review tab",
+   "tests/backend/test_skill_packages.py::test_new_rename_remove_and_recover"
   ]
  },
  "E04": {
@@ -202,7 +213,8 @@
  },
  "E05": {
   "tests": [
-   "tests/backend/test_skill_packages.py::test_one_binary_byte_and_one_mode_each_invalidate_the_check"
+   "tests/backend/test_skill_packages.py::test_one_binary_byte_and_one_mode_each_invalidate_the_check",
+   "tests/backend/test_skill_packages.py::test_export_is_the_checked_snapshot_never_a_later_or_unchecked_one"
   ]
  },
  "E06": {
@@ -253,14 +265,16 @@
    "tests/backend/test_workflows_composition.py::test_cmp09_private_markers_never_leave_their_leaf",
    "tests/backend/test_workflows_acceptance7_priv.py::test_e13_wiki_markers_stay_out_of_export_list_invocations_and_the_writer_projection",
    "tests/backend/test_workflows_acceptance7_priv.py::test_e13_composition_markers_are_absent_from_every_run_view_and_export_but_reach_their_leaf",
-   "tests/backend/test_workflows_acceptance7_priv.py::test_e13_the_author_view_of_a_schema2_run_and_its_traces_holds_no_role_private_marker"
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e13_the_author_view_of_a_schema2_run_and_its_traces_holds_no_role_private_marker",
+   "tests/frontend/e13.spec.ts::E13: the author's view of a schema-2 run opened in the UI holds neither the reviewer's note nor the researcher's query"
   ]
  },
  "E14": {
   "tests": [
-   "tests/backend/test_workflow_library.py::test_an_adoption_is_refused_with_its_reason_and_stores_nothing"
+   "tests/backend/test_workflow_library.py::test_an_adoption_is_refused_with_its_reason_and_stores_nothing",
+   "tests/backend/test_skill_verification.py::test_e14_opening_a_package_is_not_verifying_an_invocation_on_a_host_without_a_candidate_release"
   ],
-  "outOfScope": "optional capability not offered by this host (When offering host tests. modules/03-Skills.md §8.1): candidate-release host tests not offered"
+  "outOfScope": "candidate-release host tests are not offered (modules/03-Skills.md §8.1 'Candidate execution: when offering host tests'; skill_verification.py). Not run: 'then with one': with an approved candidate release, a host test runs the draft's snapshot through that release and the invocation record names the candidate's package identity. Run (the portion this host supports): without a candidate release the verification is refused naming the missing prerequisite, opening the bound package creates no run or invocation, and an invocation's verified package is the one its run records"
  },
  "E15": {
   "tests": [
@@ -268,7 +282,9 @@
    "tests/frontend/skills.spec.ts::Bound Skill, source denied (MOCKED host answer): the binding is shown, no file is asked for or shown, no draft can be made",
    "tests/backend/test_workflows_acceptance7_priv.py::test_e15_execution_revocation_leaves_source_and_audit_readable",
    "tests/backend/test_workflows_acceptance7_priv.py::test_e15_source_execution_and_audit_are_revoked_independently_and_checked_on_every_operation",
-   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_an_execution_revoked_while_a_caller_waits_stops_it_at_the_next_hop"
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_an_execution_revoked_while_a_caller_waits_stops_it_at_the_next_hop",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks_of_its_workflow",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_run03_e15_an_execution_revoked_during_a_wait_is_checked_again_and_the_next_action_never_runs"
   ]
  },
  "E16": {
@@ -310,9 +326,11 @@
  },
  "E22": {
   "tests": [
-   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it"
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it",
+   "tests/backend/test_skill_verification.py::test_e22_the_host_order_of_test_and_publication_and_an_absent_prerequisite_are_shown_with_zero_writes",
+   "tests/frontend/skills.spec.ts::E22: the host's order of test and publication is shown; the absent host test is refused and writes nothing"
   ],
-  "outOfScope": "optional capability not offered by this host (When offering host tests. modules/03-Skills.md §8.1): host tests not offered so test->publication order absent"
+  "outOfScope": "candidate-release host tests are not offered (modules/03-Skills.md §8.1; skill_verification.py). Not run: the host-test step of the order (a passing host test of the checked snapshot before publication). Run (the portion this host supports): the host's order check → host test (absent, with its reason) → publish → approve → adopt is shown to the author, and asking for the absent host test or publishing without the check is refused with zero production writes"
  },
  "E23": {
   "tests": [
@@ -365,7 +383,8 @@
  },
  "ENG-02": {
   "tests": [
-   "tests/backend/test_workflows_api4.py::test_eng02_invalid_definitions_are_rejected_before_a_run"
+   "tests/backend/test_workflows_api4.py::test_eng02_invalid_definitions_are_rejected_before_a_run",
+   "tests/frontend/review4.spec.ts::ENG-02: a renamed outcome, a removed exit, an unknown node and a forward-edge cycle are refused before a run, naming the field or edge"
   ]
  },
  "ENG-03": {
@@ -639,10 +658,9 @@
  },
  "CAN-12": {
   "tests": [
-   "tests/frontend/countloop.spec.ts::CAN-12: moving the nodes of the two shipped schema-2 workflows and exporting them keeps their definition",
+   "tests/frontend/countloop.spec.ts::CAN-12: moving the nodes and moving and folding the derived data of the two shipped schema-2 workflows, then exporting them, keeps their definition",
    "tests/backend/test_workflows_acceptance7.py::test_can12_moving_and_exporting_the_v4_definitions_keeps_runs_traces_results_and_active_identities"
-  ],
-  "gap": "the schema-2 canvas draws no derived data nodes for the V4 definitions (contracts/Native.md: 'Display data nodes and existing outcomes as a derived view'), so there is nothing to fold; moving, exporting, the pinned registry, the six Agent bindings, traces, fixture results and an active run's identity are preserved"
+  ]
  },
  "CAN-13": {
   "tests": [

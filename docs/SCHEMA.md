@@ -671,7 +671,7 @@ The executable part of a workflow (docs/WORKFLOWS.md). Saving a changed definiti
 | `revision` | INTEGER | 1, 2, …: assigned on save (the latest + 1); an unchanged save or re-import adds none. |
 | `title` | TEXT, nullable | The definition's `title`. |
 | `definition_json` | TEXT | The validated definition, always schema 2 (schemaVersion, id, revision, registry, entry, nodes; a schema-1 import is resolved once through the compatibility manifest). No layout. |
-| `source` | TEXT | `editor`, `import`, `template`, `binding` (Commit binding), `expose` (a row wired to a consumer), `adoption` (a Skill adoption of the component library, see `wf_adoptions`), `workflow` (a call site switched to another child workflow revision) or `extract` (a subgraph extracted as a child workflow: the child's revision 1 and the caller's new revision). |
+| `source` | TEXT | `editor`, `import`, `template`, `binding` (Commit binding), `expose` (a row wired to a consumer), `type` (a saved type revision adopted: POST /workflows/{id}/types/adopt), `adoption` (a Skill adoption of the component library, see `wf_adoptions`), `workflow` (a call site switched to another child workflow revision) or `extract` (a subgraph extracted as a child workflow: the child's revision 1 and the caller's new revision). |
 | `created_at` | DATETIME | When the revision was saved. |
 
 ## `wf_layouts` — where the editor draws a workflow
