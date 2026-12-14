@@ -1207,7 +1207,15 @@ async def test_star_unstar_search_pr_state_and_issues(running_app):
                 "comments": {"totalCount": 1, "nodes": [{"databaseId": 1, "author": {"login": "dan"}, "body": "same here", "createdAt": "y", "url": None}]}}}}
         if "search(" in q:
             calls.append(("search", v["q"]))
-            return {"search": {"issueCount": 2, "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [requested_by(pr(1), "metaguy", company="Meta"), merged]}}
+            found = [] if "is:issue" in v["q"] else [requested_by(pr(1), "metaguy", company="Meta"), merged]
+            if "is:pr" not in v["q"]:  # issues are found too: one of the Issues list (XPU), an RFC that is not, a closed one
+                issue = lambda n, title, st="OPEN": {
+                    "__typename": "Issue", "number": n, "title": title, "url": f"https://github.com/pytorch/pytorch/issues/{n}", "state": st,
+                    "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-02T00:00:00Z", "author": {"login": "carol"},
+                    "repository": {"nameWithOwner": "pytorch/pytorch", "isPrivate": False}, "labels": {"nodes": [{"name": "triaged", "color": "ededed"}]},
+                    "assignees": {"nodes": [{"login": "EikanWang"}]}, "replies": {"totalCount": 3}}
+                found += [issue(5, "XPU OOM"), issue(6, "[RFC] A new dispatch key"), issue(9, "Old crash", "CLOSED")]
+            return {"search": {"issueCount": len(found), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": found}}
         return base(q, v)
 
     rest_calls: list = []
@@ -1218,13 +1226,30 @@ async def test_star_unstar_search_pr_state_and_issues(running_app):
     h.ctx.extra["gh_pr_files"] = lambda o, r, n: []
     h.ctx.extra["gh_rest"] = lambda m, p, b=None: rest_calls.append((m, p, b)) or {"state": "closed", "state_reason": (b or {}).get("state_reason")}
     api = h.api
-    # search: open PRs by default (a merged one is left out), closed on request
+    # search: pull requests and issues, open ones by default (a merged PR and a closed issue are left out), closed on request
     r = (await api.get("/api/v1/github/search?q=xpu%20repo:pytorch/pytorch")).json()
-    assert [x["number"] for x in r["items"]] == [1] and r["query"].endswith(" is:open") and r["items"][0]["priority"] is True
+    assert [(x["kind"], x["number"]) for x in r["items"]] == [("pr", 1), ("issue", 5), ("rfc", 6)]
+    assert r["query"] == "xpu repo:pytorch/pytorch is:open" and r["items"][0]["priority"] is True and r["total"] == 5
+    i5, i6 = r["items"][1], r["items"][2]
+    assert i5["xpu"] is True and i5["comments"] == 3 and i5["assigned"] is True and i5["labels"] == [{"name": "triaged", "color": "ededed"}]
+    assert i6["xpu"] is False and i6["why"] == [] and i6["state"] == "OPEN" and "level" not in i6
     r = (await api.get("/api/v1/github/search?q=xpu&state=closed")).json()
-    assert [x["number"] for x in r["items"]] == [8] and "is:closed" in r["query"]
+    assert [x["number"] for x in r["items"]] == [8, 9] and "is:closed" in r["query"]
+    # only pull requests / only issues: the choice, or is:pr / is:issue in the text (which decides)
+    r = (await api.get("/api/v1/github/search?q=xpu&kind=pr")).json()
+    assert r["query"] == "is:pr xpu is:open" and [x["number"] for x in r["items"]] == [1]
+    r = (await api.get("/api/v1/github/search?q=xpu&kind=issue&state=all")).json()
+    assert r["query"] == "is:issue xpu" and [x["number"] for x in r["items"]] == [5, 6, 9]
+    r = (await api.get("/api/v1/github/search?q=xpu%20is:issue&kind=pr")).json()
+    assert r["query"] == "xpu is:issue is:open" and [x["number"] for x in r["items"]] == [5, 6]
+    assert (await api.get("/api/v1/github/search?q=xpu&kind=nope")).json()["error"]["code"] == "INVALID_KIND"
+    # a link or owner/repo#number finds that pull request or issue
     r = (await api.get("/api/v1/github/search?q=https://github.com/pytorch/pytorch/pull/1")).json()
     assert r["query"].startswith("is:pr repo:pytorch/pytorch 1") and [x["number"] for x in r["items"]] == [1]
+    r = (await api.get("/api/v1/github/search?q=https://github.com/pytorch/pytorch/issues/5")).json()
+    assert r["query"].startswith("is:issue repo:pytorch/pytorch 5") and [x["number"] for x in r["items"]] == [5]
+    r = (await api.get("/api/v1/github/search", params={"q": "pytorch/pytorch#6"})).json()
+    assert r["query"] == "repo:pytorch/pytorch 6 is:open" and [(x["kind"], x["number"]) for x in r["items"]] == [("rfc", 6)]
     # un-star a priority PR: never priority; star another: always
     assert (await api.put("/api/v1/github/prefs", json={"unstar": "pytorch/pytorch#1"})).json()["unstarred"] == ["pytorch/pytorch#1"]
     assert (await api.get("/api/v1/github/search?q=xpu")).json()["items"][0]["priority"] is False
@@ -1325,6 +1350,7 @@ async def test_workflow_runs_awaiting_approval_and_merging(running_app):
 async def test_pr_file_content_for_expanding_the_diff(running_app, settings):
     import base64
 
+    github_hub.reset_cache()  # (the PR is cached in this process by the tests before: its files would be theirs)
     h = await running_app()
     as_github(h, "EikanWang")
     h.ctx.extra["gh_owner"] = lambda: "EikanWang"

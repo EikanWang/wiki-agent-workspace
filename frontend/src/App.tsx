@@ -1369,6 +1369,7 @@ export default function App() {
           {sidebarView === "development" && (
             <div className="sidebar-content">
               <DevPanel activeId={view === "development" ? devId : null} workspaces={workspaces} onOpen={(id, discuss) => { openDev(id || null); setDiscussDev(discuss ? id : null); }}
+                onOpenPr={hub?.available ? openPr : undefined}
                 preset={devPreset} onPresetUsed={() => setDevPreset(null)} onFold={() => updatePrefs({ listOpen: false })} />
             </div>
           )}

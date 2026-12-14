@@ -236,6 +236,46 @@ function PageCard({ src, html }: { src: string; html: string }) {
 }
 
 /**
+ * An HTML file of a wiki folder (a distilled page, …) as a page: in the same sandbox as the pages of answers (served by
+ * /html-view with their rules), filling the reader and scrolling itself. A relative link opens that file of the folder
+ * (`onOpen`), an absolute one goes where a link of an answer goes, a web link is shown for the user to open.
+ */
+export function HtmlFileView({ src, title, onOpen }: { src: string; title: string; onOpen: (href: string) => void }) {
+  const openRef = useRefOpen();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [link, setLink] = useState<string | null>(null);
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { waw?: unknown; href?: unknown; text?: unknown } | null;
+      if (!e.source || e.source !== frame.current?.contentWindow || !d || typeof d !== "object") return;
+      if (d.waw === "link" && typeof d.href === "string" && d.href.length <= 2000 && /^(https?:\/\/|mailto:)[^\s]+$/i.test(d.href)) setLink(d.href);
+      else if (d.waw === "open" && typeof d.href === "string" && d.href.length <= 4000) {
+        if (d.href.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(d.href)) {
+          if (openRef && isRefHref(d.href)) openRef(d.href);
+        } else onOpen(d.href);
+      } else if (d.waw === "prompt" && typeof d.text === "string" && d.text.trim()) {
+        void navigator.clipboard?.writeText(d.text.slice(0, 20000));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [openRef, onOpen]);
+  return (
+    <div className="html-file-view" data-testid="html-file-view">
+      {link && (
+        <div className="html-answer-link small" data-testid="html-answer-link">
+          <span className="muted">Link in the page:</span>
+          <a href={link} target="_blank" rel="noopener noreferrer" title={`Open in a new tab: ${link}`} onClick={() => setLink(null)}>{link} ↗</a>
+          <span className="spacer" />
+          <button type="button" className="icon-btn" onClick={() => setLink(null)} aria-label="Dismiss the link" title="Dismiss">×</button>
+        </div>
+      )}
+      <iframe ref={frame} src={src} sandbox={SANDBOX} title={title} referrerPolicy="no-referrer" className="html-file-frame" data-testid="html-file-frame" />
+    </div>
+  );
+}
+
+/**
  * The MD | HTML switch of a composer: the form of its conversation's answers. `thread`: the conversation replied to
  * (its form, changed at once); else `value` / `onChange` for a conversation the composer starts (useConversationFormat).
  */

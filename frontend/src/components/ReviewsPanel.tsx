@@ -6,6 +6,7 @@ import RefreshButton from "./RefreshButton";
 import MonitorsPanel from "./MonitorsPanel";
 import { chooseAction, confirmAction } from "./Confirm";
 import GhUser from "./GhUser";
+import { githubSearchBox, useGithubSearch } from "./GithubSearch";
 import { useRestoredScroll } from "../persist";
 import { uiSet } from "../uiState";
 import { GhRefreshSelect } from "../ghRefresh";
@@ -339,24 +340,8 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
   const [settings, setSettings] = useState(false);
   const learnSummary = useLearningSummary(true);
   const learnWaiting = learnSummary.proposed + learnSummary.flagged; // lessons the agent learned that wait for you
-  // search pull requests on GitHub (beyond the review queue)
-  const [search, setSearch] = useState<string | null>(null);
-  const [searchState, setSearchState] = useState<"open" | "closed" | "all">("open");
-  const [results, setResults] = useState<{ items: ReviewPR[]; total: number; query: string } | null>(null);
-  const [searching, setSearching] = useState(false);
-  const [searchErr, setSearchErr] = useState<string | null>(null);
-  const runSearch = async (state = searchState) => {
-    if (!search?.trim()) return;
-    setSearching(true);
-    setSearchErr(null);
-    try {
-      setResults(await get<{ items: ReviewPR[]; total: number; query: string }>(`/github/search?q=${encodeURIComponent(search.trim())}&state=${state}`));
-    } catch (e) {
-      setSearchErr((e as ApiError).message);
-    } finally {
-      setSearching(false);
-    }
-  };
+  // search pull requests and issues on GitHub (beyond the review queue)
+  const ghSearch = useGithubSearch();
   const listScroll = useRestoredScroll("reviews.list", !!queue);
   // several PRs selected (checkbox per row) → one Agent review for all of them
   const [selected, setSelected] = useState<Map<string, { repo: string; number: number }>>(() => new Map());
@@ -571,7 +556,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
         {prefs && (
           <LevelMenu pr={`${p.repo}#${p.number}`} level={p.level} source={p.level_source} reasons={p.level_reasons} levels={levels} compact
             agentOn={!!prefs.priority_agent?.enabled}
-            onSet={(lv) => change(`level:${p.repo}#${p.number}`, { set_level: { pr: `${p.repo}#${p.number}`, level: lv } }).then(() => { if (search) void runSearch(); })} />
+            onSet={(lv) => change(`level:${p.repo}#${p.number}`, { set_level: { pr: `${p.repo}#${p.number}`, level: lv } }).then(() => { if (ghSearch.text) void ghSearch.run(); })} />
         )}
       </span>
     </button>
@@ -790,33 +775,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
       <div className="pad-x"><GithubRate /></div>
       {settings && prefs && <ReviewsSettings prefs={prefs} busy={busy} change={change} auto={queue?.auto_review ?? null} issues={queue?.issues ?? null} problems={[...(queue?.watch_problems ?? []), ...(queue?.codeowned_problems ?? [])]} status={queue?.priority_agent ?? null} maintainers={queue?.maintainers ?? []} codeowned={queue?.codeowned ?? []}
         back={Object.fromEntries([...(queue?.items ?? []), ...(queue?.watched ?? []), ...(queue?.bot_cc ?? [])].filter((p) => p.hidden_ended).map((p) => [prKey(p), p.hidden_ended!.why]))} />}
-      <div className="reviews-search">
-        {search === null ? (
-          <button className="link-btn small" onClick={() => setSearch("")} data-testid="reviews-search-open">🔍 Search pull requests on GitHub…</button>
-        ) : (
-          <>
-            <div className="reviews-row">
-              <input autoFocus className="reviews-filter" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="xpu repo:pytorch/pytorch · author:me · owner/repo#123 · a PR link"
-                onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); if (e.key === "Escape") { setSearch(null); setResults(null); } }} data-testid="reviews-search" />
-              <select value={searchState} onChange={(e) => { const st = e.target.value as typeof searchState; setSearchState(st); void runSearch(st); }} aria-label="State" data-testid="reviews-search-state">
-                <option value="open">Open</option>
-                <option value="closed">Closed / merged</option>
-                <option value="all">All</option>
-              </select>
-              <button className="icon-btn small" onClick={() => { setSearch(null); setResults(null); }} aria-label="Close search">×</button>
-            </div>
-            {searching && <div className="muted small">Searching…</div>}
-            {searchErr && <div className="tree-error small">{searchErr}</div>}
-            {results && (
-              <div className="reviews-results" data-testid="reviews-results">
-                <div className="muted small">{results.items.length} of {results.total} · <code>{results.query}</code></div>
-                {results.items.map((p) => prRow(p, true))}
-                {results.items.length === 0 && <div className="muted small">Nothing found{searchState === "open" ? " among open PRs (choose Closed / merged to include those)" : ""}.</div>}
-              </div>
-            )}
-          </>
-        )}
-      </div>
+      {githubSearchBox(ghSearch, { id: "reviews", indent: true, pr: (p) => prRow(p, true), onOpenIssue: (i) => onOpenPr(i.repo, i.number, `#${i.number} ${i.title}`) })}
       <div className="reviews-controls">
         <input className="reviews-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter: repo, title, author, label…" data-testid="reviews-filter" />
         <div className="reviews-row">

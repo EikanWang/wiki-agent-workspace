@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from backend.app.models import Job, Message, Thread
+from backend.app.models import AgentSession, Job, Message, Thread
 
 
 async def start_chat(api, title="Capture questions"):
@@ -275,6 +275,87 @@ async def test_chat_distill_into_a_page_and_update_source_pages(running_app, wor
     r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={"whole_document": True, "version_sha256": doc["sha256"], "question": "q"})
     await api.wait_job(r.json()["job_id"])
     assert (await api.post(f"/api/v1/threads/{r.json()['thread_id']}/messages", json={"text": "-", "chat_action": "update"})).json()["error"]["code"] == "INVALID_ACTION"
+
+
+async def test_chat_distill_into_an_html_page_and_into_another_open_wiki(running_app, workspace, tmp_path):
+    from conftest import make_workspace
+
+    h = await running_app()
+    api = h.api
+    _, d = await start_chat(api)
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": "What does AOTAutograd do?"})
+    await api.wait_job(r.json()["job_id"])
+    thread, chat_session = r.json()["thread_id"], r.json()["session_id"]
+    # an HTML page: one self-contained file, written by the agent (not a ```waw-html block of its answer)
+    r = await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "-", "chat_action": "distill", "target_path": "notes/aot.html"})
+    assert r.status_code == 201, r.text
+    await api.wait_job(r.json()["job_id"])
+    page = (workspace / "notes" / "aot.html").read_text()
+    assert page.startswith("<!doctype html>") and "<li>What does AOTAutograd do?</li>" in page
+    with h.ctx.db.read() as s:
+        job = s.query(Job).order_by(Job.created_at.desc()).first()
+    assert "self-contained HTML file" in job.prompt and "do not put it in your answer as a ```waw-html block" in job.prompt
+    assert "Inline <style> and <script> only" in job.prompt and "Do not save it as a file" not in job.prompt
+    # it is shown in the reader in the sandbox of HTML answers, framed only
+    v = await api.get("/api/v1/html-view?path=notes/aot.html", headers={"sec-fetch-dest": "iframe"})
+    assert v.status_code == 200 and v.headers["content-type"].startswith("text/html")
+    assert "sandbox allow-scripts allow-forms" in v.headers["content-security-policy"] and "default-src 'none'" in v.headers["content-security-policy"]
+    assert "<li>What does AOTAutograd do?</li>" in v.text and "window.waw" in v.text  # (with the base stylesheet and helpers)
+    assert (await api.get("/api/v1/html-view?path=notes/aot.html", headers={"sec-fetch-dest": "document"})).json()["error"]["code"] == "PAGE_NOT_FRAMED"
+    assert (await api.get("/api/v1/html-view?path=docs/guide.md", headers={"sec-fetch-dest": "iframe"})).status_code == 404
+    assert (await api.get("/api/v1/html-view?path=../x.html", headers={"sec-fetch-dest": "iframe"})).status_code in (400, 403, 404)
+
+    # another wiki folder open in the window: the agent writes there, in a session of that folder (same agent); its
+    # locks apply; the chat goes on in its own session
+    other = tmp_path / "team-wiki"
+    make_workspace(other)
+    w = await api.post("/api/v1/workspaces", json={"root": str(other), "name": "Team"})
+    assert w.status_code == 201, w.text
+    ws2 = w.json()["id"]
+    (other / "locked").mkdir()
+    assert (await api.post("/api/v1/locks", json={"path": "locked"}, headers={"x-workspace": ws2})).status_code == 201
+    body = {"text": "-", "chat_action": "distill", "target_workspace": ws2}
+    assert (await api.post(f"/api/v1/threads/{thread}/messages", json={**body, "target_path": "locked/p.md"})).status_code == 423
+    assert (await api.post(f"/api/v1/threads/{thread}/messages", json={**body, "target_path": "x.txt"})).json()["error"]["code"] == "INVALID_PATH"
+    assert (await api.post(f"/api/v1/threads/{thread}/messages", json={**body, "target_workspace": "nope"})).status_code == 404
+    r = await api.post(f"/api/v1/threads/{thread}/messages", json={**body, "target_path": "chats/aot.md"})
+    assert r.status_code == 201, r.text
+    await api.wait_job(r.json()["job_id"])
+    assert (other / "chats" / "aot.md").read_text().startswith("# Distilled\n\n- What does AOTAutograd do?")
+    assert not (workspace / "chats" / "aot.md").exists()
+    with h.ctx.db.read() as s:
+        job = s.query(Job).order_by(Job.created_at.desc()).first()
+        shown = s.query(Message).filter_by(id=r.json()["message_id"]).one().content
+        sess = s.get(AgentSession, r.json()["session_id"])
+        chat = s.get(Thread, thread)
+        provider = s.get(AgentSession, chat_session).provider
+    assert shown == "Distill this conversation into the wiki page `chats/aot.md` of the folder \"Team\"."
+    assert sess.workspace_id == ws2 and sess.id != chat_session and sess.provider == provider
+    assert chat.last_session_id == chat_session
+    assert f"relative to the working directory, {other.resolve()}" in job.prompt and f"by their path in {workspace.resolve()}" in job.prompt
+    assert f"These paths of {other.resolve()} are LOCKED by the user and must NOT be modified: locked" in job.prompt
+    # the chat goes on in its own folder and session
+    r = await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "Thanks"})
+    assert r.json()["session_id"] == chat_session
+    await api.wait_job(r.json()["job_id"])
+    # a distill that failed is retried as that distill: the same page of the same folder, checked again
+    r = await api.post(f"/api/v1/threads/{thread}/messages", json={**body, "target_path": "chats/again.html", "text": "[[fail:model exploded]]"})
+    assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "failed"
+    r = await api.post(f"/api/v1/threads/{thread}/retry", json={"message_id": r.json()["agent_message_id"]})
+    assert r.status_code == 201, r.text
+    await api.wait_job(r.json()["job_id"])
+    with h.ctx.db.read() as s:
+        job = s.query(Job).order_by(Job.created_at.desc()).first()
+        shown = s.query(Message).filter_by(id=r.json()["message_id"]).one().content
+        sess = s.get(AgentSession, r.json()["session_id"])
+        chat = s.get(Thread, thread)
+    assert shown == "Distill this conversation into the wiki page `chats/again.html` of the folder \"Team\".\n\n[[fail:model exploded]]"
+    assert "distill this whole conversation into a wiki page at `chats/again.html`" in job.prompt and "self-contained HTML file" in job.prompt
+    assert sess.workspace_id == ws2 and chat.last_session_id == chat_session
+    await api.delete(f"/api/v1/workspaces/{ws2}")  # (the folder is closed since: the retry says so)
+    r = await api.post(f"/api/v1/threads/{thread}/retry", json={"message_id": r.json()["agent_message_id"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "WORKSPACE_NOT_OPEN"
 
 
 async def test_side_questions_about_a_part_of_an_answer_have_their_own_session_and_go_into_a_distill(running_app, workspace):

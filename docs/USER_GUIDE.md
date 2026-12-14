@@ -129,12 +129,16 @@ only) and locks apply as for documents. When the conversation is worth
 keeping, under **Turn into wiki content**:
 - **Distill into a new page** — give the page path (`folder/page.md`, suggested from the title) and an optional
   focus; the agent writes a standalone article from the conversation, linking the pages it came from, and touches
-  no other file;
+  no other file. **MD | HTML** chooses the page's form (it starts as the chat's answer form): a Markdown page
+  (`.md`) or one self-contained HTML page (`.html`, no network, in the look of [HTML answers](#html-answers-the-md--html-switches)).
+  **📁** browses for the page's folder: in this project or in any other wiki folder open in the window. In another
+  folder the agent (same agent and model, in a session of that folder) writes there, cites the chat's pages by
+  their path, and that folder's locks apply; the chat itself goes on in its own session;
 - **Update the pages it came from** — when the content mostly came from existing pages, the agent folds the
   conclusions and corrections back into those pages in place (optional note: which pages, what to leave alone).
 
 Both are ordinary changes in the project: **Review changes** opens the Diff view to keep, edit or revert them
-before committing. **✎** renames a chat; **☆** stars it — starred chats are listed apart, first, under **★ Starred**
+before committing (after a distill into another folder, *review the changes* opens that folder's Diff view). **✎** renames a chat; **☆** stars it — starred chats are listed apart, first, under **★ Starred**
 in the **Chat** menu. **Archive** (confirmed) removes a chat from the list; its conversation is kept. Chats are
 stored by the app, never as files in the project; opening one from *Recent* goes to the Chats page, which also
 comes back after a reload. Change summaries of a GitHub repository (⎇ in a PR tab) open here too.
@@ -435,9 +439,12 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
 - Each PR shows its status next to the CI dot: **Ready** (open, ready for review) or **Draft**; search results
   can also be **Merged** or **Closed**.
 - the **level badge** at the end of a row (see *Priority levels* above); the PR tab's toolbar has the same menu.
-- **🔍 Search pull requests on GitHub…**: GitHub's search syntax (`xpu repo:pytorch/pytorch`, `author:…`,
-  `label:…`), `owner/repo#123` or a PR link; **Open** PRs by default — merged and closed ones only with *Closed /
-  merged* (or *All*). Click a result to open it as a tab. Esc closes the search.
+- **🔍 Search pull requests and issues on GitHub…**: GitHub's search syntax (`xpu repo:pytorch/pytorch`,
+  `author:…`, `label:…`), `owner/repo#123`, or a PR or issue link. Pull requests and issues are both found — choose
+  **Pull requests** or **Issues** for one kind only (`is:pr` / `is:issue` in the text decides instead); **Open**
+  ones by default — merged and closed ones only with *Closed / merged* (or *All*). An issue's row shows *issue* or
+  *RFC*, its author, comments and labels, and **XPU** when it is an XPU issue. Click a result to open it as a tab.
+  Esc closes the search. The same search is in the [PR Development](#creating-one) sidebar.
 - each PR shows who *asked* you for the review;
 - **⚙ → Repositories**: **watch** a repository (`owner/name`) to also list all its open PRs (newest 40,
   in a *Watched repositories* section), stop watching it, and **show again** a
@@ -704,6 +711,13 @@ workspace (choose one if there are several), or complete the prefilled workspace
 project-wide task labelled with the PR. Use **Ask** for a question, **Address review comments** to work through
 feedback, or **Rebase PR** to request a local rebase onto the PR’s latest base. Type your instruction and send it.
 Rebase leaves publishing to you: inspect the result before pushing.
+
+**🔍 Search pull requests and issues on GitHub…** below it is the search of the Reviews sidebar (GitHub's search
+syntax, `owner/repo#123`, a PR or issue link; *PRs and issues* / *Pull requests* / *Issues*; *Open* / *Closed /
+merged* / *All*), shown when you are signed in with GitHub as the server's `gh` account. Click a **pull request** to
+open its workspace, or the prefilled setup when it has none (*workspace* marks one that has); **💬** on its row does
+the same and then opens the agent panel on a new task about it, like **Discuss a PR**. Click an **issue** to open it
+in a tab (description, comments, **Analyze root cause**); the search stays in the sidebar.
 
 **+** (or *New development workspace*) asks:
 
@@ -1327,7 +1341,11 @@ doing all of it itself. Tick **delegate before answering** for it when it must a
 - The next question of the discussion (a reply, or a retry) goes to the same system without choosing it again: a new
   run that goes on with the earlier run's agent sessions and shared folder, so the team remembers the discussion.
   Choosing another agent, model or session for a reply answers it with that agent instead, and the discussion leaves
-  the team. A side question of a chat a system answers is answered by that system too, in a run of its own.
+  the team. A side question of a chat a system answers is answered by that system too, in a run of its own. Its entry
+  agent, if it may delegate, delegates before it answers, as if **delegate before answering** were ticked for it: a
+  side question comes with the whole conversation, so the entry agent would often answer it alone from that. If it
+  answers without delegating, it is asked once to give the parts to its team, or to say why it did not (*asked to
+  delegate* in the progress lines and in the run).
 - The runs are listed with the system's other runs, named by the question; the run view says which discussion asked.
 - **Wiki discussions and folder chats**: the team works in the wiki, like the discussion's single agent — the wiki is
   each agent's working folder, so an agent whose AGENTS.md list is on **default** is given the wiki's own `AGENTS.md`
@@ -1884,6 +1902,11 @@ paragraph would.
   stay Markdown whatever the switch says. Later questions in the same conversation get the content of earlier
   pages as text, so you can go on with "make step 3 smaller" in either form.
 
+**HTML files of the wiki.** An `.html` file of a wiki folder (a distilled page, for one) opens **Rendered**: the
+page in the same closed-off frame as an HTML answer, with the app's stylesheet and helpers, scrolling in the
+reader. Its relative links open those files of the folder; web links are shown above it for you to open.
+**Source** shows its HTML, where you select passages to ask about (as in any text file) and **✎ Edit** it.
+
 **The instructions are a skill.** What the agent is told about pages is the skill
 `backend/app/agent_skills/html-answers/SKILL.md` in the app's folder, with the page's stylesheet and helper
 script (`base.css`, `base.js`) next to it. Edit it to change how pages are written; the next question in HTML mode
@@ -1977,9 +2000,18 @@ When no other key is usable, the turn fails and says so (no endless retries). Se
   environment it was started with).
 
 Account menu → **Default agent and model…** → **API keys** shows each key (its file's name, never its value), the
-one in use and the failed ones with their error; **Use** puts a key in use by hand (for key files: runs the switch
-command, and shows its error if it refuses), **Reset** forgets the failures and goes back to key 1. It works while
-no agent can run.
+one in use and the failed ones with their error (and *readable by others* for a key file that is not 0600); **Use**
+puts a key in use by hand (for key files: runs the switch command, and shows its error if it refuses), **Reset**
+forgets the failures and goes back to key 1. It works while no agent can run. With key files, also:
+
+- **Use file** — select any key file (type its path, or pick one of the files next to your key files, e.g. the other
+  `*.token` files of `~/.config/bedrock-keys/`): it joins the pool after the configured `key_files` (kept after a
+  restart, marked *added here*) and is put in use. If the switch command refuses it, it stays in the pool as failed
+  and the automatic switching tries it again later. **Remove** takes such a file out of the pool (the file stays).
+- **Find a working key** — checks the key in use with the switch command and, when it does not work (or the key in
+  use is not one of the files, e.g. one put in `bedrock.token` by hand), tries the other keys of the pool in turn —
+  those that did not fail recently first — until one is accepted, and puts that one in use. Every refused key is
+  marked failed with its error.
 
 ## Editing a file yourself
 

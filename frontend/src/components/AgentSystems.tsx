@@ -55,7 +55,7 @@ interface Run {
   /** what the run could not do but went on without (files on a machine it could not copy) */
   notices?: string[];
   /** a run answering a discussion: the question (title), where it was asked, the run it continues */
-  title?: string | null; discussion?: { thread_id: string; document_path: string } | null; resumed_from?: string | null;
+  title?: string | null; discussion?: { thread_id: string; document_path: string; side?: boolean } | null; resumed_from?: string | null;
 }
 type RunRow = Pick<Run, "id" | "task" | "title" | "status" | "created" | "finished" | "turns" | "error">;
 
@@ -1118,8 +1118,9 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
               <div className="agentsys-result" data-testid="agentsys-result"><h4>Result</h4><MarkdownView text={run.result} /></div>
             )}
             {run.discussion && (
-              <p className="muted small" data-testid="agentsys-run-discussion">Answers a question asked in a discussion of <code>{run.discussion.document_path}</code>
-                {run.resumed_from ? " — it goes on with the agents' sessions and folder of the discussion's earlier run" : ""}. Its result is the answer there.</p>
+              <p className="muted small" data-testid="agentsys-run-discussion">Answers a {run.discussion.side ? "side question" : "question"} asked in a discussion of <code>{run.discussion.document_path}</code>
+                {run.resumed_from ? " — it goes on with the agents' sessions and folder of the discussion's earlier run" : ""}. Its result is the answer there.
+                {run.discussion.side ? " The agent given a side question delegates before it answers." : ""}</p>
             )}
             <details open={!run.result && !run.discussion}><summary>{run.discussion ? "The task (the prompt the discussion built)" : "The task"}</summary><pre className="agentsys-task-text">{run.task}</pre></details>
             <ol className="agentsys-steps">

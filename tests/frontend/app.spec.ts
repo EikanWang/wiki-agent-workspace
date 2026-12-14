@@ -2497,11 +2497,29 @@ test("GitHub review hub: priority requests, hide a repository, watch a repositor
   await expect(page.getByTestId("priority-agent-on")).not.toBeChecked();
   await expect(level(201)).toHaveAttribute("data-level", "P2");
   await page.getByTestId("reviews-settings-repos").click(); // hidden / watched repositories
-  // search pull requests on GitHub: open ones by default, closed / merged on request
+  // search pull requests and issues on GitHub: open ones by default, closed / merged on request
   await page.getByTestId("reviews-search-open").click();
   await page.getByTestId("reviews-search").fill("gemm");
   await page.getByTestId("reviews-search").press("Enter");
-  await expect(page.getByTestId("reviews-results").locator('[data-number="201"]')).toHaveCount(1);
+  const found = page.getByTestId("reviews-results");
+  await expect(found.locator('[data-testid="review-pr"][data-number="201"]')).toHaveCount(1);
+  // an issue is found too (an XPU one, as in the Issues list); only issues / only pull requests on request
+  const foundIssue = found.locator('[data-testid="found-issue"][data-number="555"]');
+  await expect(foundIssue).toContainText("XPU OOM on large batch");
+  await expect(foundIssue.getByTestId("found-issue-kind")).toHaveText("issue");
+  await expect(foundIssue).toContainText("XPU");
+  await page.getByTestId("reviews-search-kind").selectOption("issue");
+  await expect(found.getByTestId("review-pr")).toHaveCount(0);
+  await expect(found).toContainText("is:issue gemm is:open");
+  // click it: the issue opens in a tab
+  await foundIssue.click();
+  await expect(page.getByTestId("issue-view")).toContainText("XPU OOM on large batch");
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').filter({ hasText: "#555" }).getByTestId("doc-tab-close").click();
+  await page.getByTestId("reviews-search-kind").selectOption("pr");
+  await expect(found.getByTestId("found-issue")).toHaveCount(0);
+  await expect(found.locator('[data-testid="review-pr"][data-number="201"]')).toHaveCount(1);
+  await page.getByTestId("reviews-search-kind").selectOption("all");
+  await expect(foundIssue).toHaveCount(1);
   await page.getByTestId("reviews-search-state").selectOption("closed");
   await expect(page.getByTestId("reviews-results")).toContainText("Nothing found");
   await page.getByTestId("reviews-search").press("Escape");
@@ -3708,6 +3726,140 @@ test("folder chat: talk with a project directly on the Chats page, then distill 
   }
 });
 
+test("folder chat: distill into an HTML page (the chat's form) in a folder picked by browsing, shown rendered in a sandbox", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const out = path.join(workspaceDir(), "docs", "html-distill-graph-pages.html");
+  const linked = path.join(workspaceDir(), "docs", "html-distill-links.html");
+  fs.writeFileSync(linked, '<!doctype html><html><head><title>Links</title></head><body><p><a id="guide" href="guide.md">The guide</a></p></body></html>\n');
+  try {
+    await page.getByTestId("view-chats").click();
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    await page.getByTestId("chat-new-page").getByTestId("answer-format-html").click();
+    await page.getByTestId("chat-first").fill("HTML distill: graph pages");
+    await page.keyboard.press("Enter");
+    const chat = page.getByTestId("chat-view");
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 20000 });
+    // the page's form starts as the chat's (HTML): the suggested page is an .html file; MD switches it back and forth
+    await page.getByTestId("chat-action-distill").check();
+    await expect(page.getByTestId("chat-distill-format")).toHaveAttribute("data-format", "html");
+    await expect(page.getByTestId("chat-target")).toHaveValue("html-distill-graph-pages.html");
+    await page.getByTestId("chat-distill-md").click();
+    await expect(page.getByTestId("chat-target")).toHaveValue("html-distill-graph-pages.md");
+    await page.getByTestId("chat-distill-html").click();
+    // browse to the folder of the page
+    await page.getByTestId("chat-target-browse").click();
+    const picker = page.getByTestId("wiki-folder-picker");
+    await picker.locator('[data-testid="wiki-folder-picker-entry"][data-name="docs"]').click();
+    await expect(picker.getByTestId("wiki-folder-picker-selected")).toContainText("/docs");
+    await picker.getByTestId("wiki-folder-picker-choose").click();
+    await expect(page.getByTestId("chat-target")).toHaveValue("docs/html-distill-graph-pages.html");
+    await page.getByTestId("chat-action-run").click();
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
+    await expect.poll(() => fs.existsSync(out)).toBe(true);
+    expect(fs.readFileSync(out, "utf-8")).toContain("<li>HTML distill: graph pages</li>");
+    // in the wiki the page is rendered in the sandbox of HTML answers; Source shows its HTML
+    if (!(await page.getByTestId("tree-root").first().isVisible())) await page.getByTestId("activity-files").click();
+    const dir = page.locator(".tree-row.dir", { hasText: "docs" }).first();
+    if ((await page.getByTestId("tree-file-docs/html-distill-graph-pages.html").count()) === 0) await dir.locator(".chev").click();
+    await page.getByTestId("tree-file-docs/html-distill-graph-pages.html").click();
+    const frame = page.getByTestId("html-file-frame");
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms");
+    await expect(page.frameLocator('[data-testid="html-file-frame"]').locator("li")).toHaveText("HTML distill: graph pages");
+    await expect(page.getByTestId("markdown-body")).toBeHidden();
+    await page.getByTestId("html-view-source").click();
+    await expect(frame).toHaveCount(0);
+    await expect(page.getByTestId("markdown-body")).toContainText("<li>HTML distill: graph pages</li>");
+    await page.getByTestId("html-view-rendered").click();
+    await expect(frame).toBeVisible();
+    // a relative link of a page opens that file of the folder
+    await page.getByTestId("tree-file-docs/html-distill-links.html").click();
+    await page.frameLocator('[data-testid="html-file-frame"]').locator("#guide").click();
+    await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+    await expect(frame).toHaveCount(0);
+    // archive the chat
+    await page.getByTestId("view-chats").click();
+    await page.getByTestId("chat-archive").click();
+    await page.getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    expect(errs).toEqual([]);
+  } finally {
+    fs.rmSync(out, { force: true });
+    fs.rmSync(linked, { force: true });
+  }
+});
+
+test("folder chat: distill into a page of another wiki folder open in the window; its changes are reviewed there", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const ws = workspaceDir();
+  const other = path.join(path.dirname(ws), "distill-wiki");
+  const cp = require("child_process") as typeof import("child_process");
+  fs.rmSync(other, { recursive: true, force: true });
+  fs.mkdirSync(path.join(other, "notes"), { recursive: true });
+  fs.writeFileSync(path.join(other, "notes", "index.md"), "# Notes\n");
+  cp.execSync("git init -q && git config user.email t@e && git config user.name T && git add -A && git commit -qm init", { cwd: other });
+  await page.getByTestId("tree-add-folder").click();
+  await page.getByTestId("add-folder-path").fill(other);
+  await page.getByTestId("add-folder-path").press("Enter");
+  await expect(page.getByTestId("add-folder-selected")).toContainText(other);
+  await page.getByTestId("add-folder-name").fill("Team notes");
+  await page.getByTestId("add-folder-submit").click();
+  await expect(page.getByTestId("tree-root")).toHaveCount(2);
+  const firstId = await page.getByTestId("tree-root").nth(0).getAttribute("data-ws");
+  const otherId = await page.getByTestId("tree-root").nth(1).getAttribute("data-ws");
+  try {
+    // a chat about the first wiki
+    await page.getByTestId("view-chats").click();
+    await page.getByTestId("chat-project").selectOption(firstId!);
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    await page.getByTestId("chat-first").fill("Across wikis: what is captured?");
+    await page.keyboard.press("Enter");
+    const chat = page.getByTestId("chat-view");
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 20000 });
+    // browse: the other wiki, its folder notes/
+    await page.getByTestId("chat-action-distill").check();
+    await page.getByTestId("chat-target").fill("across-wikis.md");
+    await page.getByTestId("chat-target-browse").click();
+    const picker = page.getByTestId("wiki-folder-picker");
+    await picker.getByTestId("wiki-folder-picker-wiki").selectOption(otherId!);
+    await picker.locator('[data-testid="wiki-folder-picker-entry"][data-name="notes"]').click();
+    await expect(picker.getByTestId("wiki-folder-picker-selected")).toContainText("Team notes/notes");
+    await picker.getByTestId("wiki-folder-picker-choose").click();
+    await expect(page.getByTestId("chat-target")).toHaveValue("notes/across-wikis.md");
+    await expect(page.getByTestId("chat-target-browse")).toContainText("Team notes");
+    await page.getByTestId("chat-action-run").click();
+    await expect(chat.locator('[data-testid="message-user"]').last()).toContainText('Distill this conversation into the wiki page `notes/across-wikis.md` of the folder "Team notes".');
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
+    await expect.poll(() => fs.existsSync(path.join(other, "notes", "across-wikis.md"))).toBe(true);
+    expect(fs.existsSync(path.join(ws, "notes", "across-wikis.md"))).toBe(false);
+    // the changes are reviewed in that folder's Diff view
+    await expect(page.getByTestId("chat-acted")).toContainText("The agent changed Team notes");
+    await page.getByTestId("chat-acted-review").click();
+    await expect(page.getByTestId("workspace-switch")).toHaveValue(otherId!);
+    await expect(page.locator('[data-testid="diff-file"][data-path="notes/across-wikis.md"]')).toBeVisible({ timeout: 10000 });
+    // the chat goes on in its own wiki
+    await page.getByTestId("view-chats").click();
+    await page.getByTestId("chat-project").selectOption(firstId!);
+    await page.getByTestId("chat-history").selectOption({ label: await page.getByTestId("chat-history").locator("option").filter({ hasText: "Across wikis" }).first().innerText() });
+    await page.getByTestId("chat-input").fill("And then?");
+    await page.getByTestId("chat-send").click();
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(3, { timeout: 20000 });
+    await page.getByTestId("chat-archive").click();
+    await page.getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("chat-new-page")).toBeVisible();
+    expect(errs).toEqual([]);
+  } finally {
+    await page.evaluate(async (id) => { // close the folder again (the other tests have one wiki)
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      await fetch(`/api/v1/workspaces/${id}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf } });
+    }, otherId).catch(() => undefined);
+    fs.rmSync(other, { recursive: true, force: true });
+  }
+});
+
 test("Chats: opt-in Control Center persists its scope and keeps Wiki actions separate", async ({ page }) => {
   await login(page);
   await page.getByTestId("view-chats").click();
@@ -4486,6 +4638,53 @@ test("PR Development: your pull requests of a repository; check one out in a fol
   await expect(page.getByTestId("dev-item")).toHaveCount(items - 1, { timeout: 15000 });
   await expect(page.getByTestId("dev-view")).toHaveCount(0);
   expect(fs.existsSync(path.join(proj, "app.py"))).toBe(true);
+  await page.getByTestId("activity-files").click();
+});
+
+test("PR Development: search pull requests and issues on GitHub; a PR sets up its workspace, an issue opens in a tab", async ({ page }) => {
+  // signed in with the access token GitHub is not yours here: no search
+  await login(page);
+  await page.getByTestId("activity-development").click();
+  await expect(page.getByTestId("dev-panel")).toBeVisible();
+  await expect(page.getByTestId("dev-search-open")).toHaveCount(0);
+  await page.getByTestId("activity-files").click();
+  await signOut(page);
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  await page.getByTestId("activity-development").click();
+  await page.getByTestId("dev-search-open").click();
+  await page.getByTestId("dev-search").fill("gemm");
+  await page.getByTestId("dev-search").press("Enter");
+  const found = page.getByTestId("dev-results");
+  const pr = found.locator('[data-testid="found-pr"][data-number="201"]');
+  const issue = found.locator('[data-testid="found-issue"][data-number="555"]');
+  await expect(pr).toHaveCount(1);
+  await page.getByTestId("dev-search-state").selectOption("all"); // (an earlier test may have closed the issue)
+  await expect(issue).toContainText("XPU OOM on large batch");
+  // only issues, only pull requests
+  await page.getByTestId("dev-search-kind").selectOption("issue");
+  await expect(found.getByTestId("found-pr")).toHaveCount(0);
+  await expect(issue).toHaveCount(1);
+  await page.getByTestId("dev-search-kind").selectOption("pr");
+  await expect(issue).toHaveCount(0);
+  await page.getByTestId("dev-search-kind").selectOption("all");
+  // an issue opens in a tab; the search stays in the sidebar
+  await issue.click();
+  await expect(page.getByTestId("issue-view")).toContainText("XPU OOM on large batch");
+  await expect(found).toBeVisible();
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').filter({ hasText: "#555" }).getByTestId("doc-tab-close").click();
+  // a pull request without a workspace: the setup of one for it
+  await pr.click();
+  await expect(page.getByTestId("dev-setup")).toBeVisible();
+  await expect(page.getByTestId("dev-pr")).toHaveValue("intel/torch-xpu-ops#201");
+  await page.getByTestId("dev-setup").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("dev-setup")).toHaveCount(0);
+  // Esc closes the search
+  await page.getByTestId("dev-search").press("Escape");
+  await expect(page.getByTestId("dev-search-open")).toBeVisible();
+  await expect(found).toHaveCount(0);
   await page.getByTestId("activity-files").click();
 });
 
@@ -6982,6 +7181,60 @@ test("Account menu: default agent and model for new sessions", async ({ page }) 
   await dlg.getByTestId("agent-defaults-provider").selectOption("");
   await dlg.getByTestId("agent-defaults-save").click();
   expect((await (await page.request.get("/api/v1/agent-defaults")).json()).provider).toBeNull();
+});
+
+test("Account menu: API key files — select a file for the pool, find a working key, remove an added one", async ({ page }) => {
+  const key = (index: number, name: string, extra: Record<string, unknown> = {}) => ({
+    index, label: `API key ${index} (${name})`, script: `/keys/${name}`, exists: true, active: false, chosen: false, failed: false,
+    added: index > 1, private: true, retry_in_seconds: null, error: null, ...extra,
+  });
+  const status = (keys: unknown[], active: string, candidates: string[], checked?: unknown) => ({
+    mode: "files", active, retry_minutes: 30, switch_command: "bedrock-token-refresh", target: "/home/u/.config/bedrock.token",
+    models: [], keys, candidates, ...(checked ? { checked } : {}),
+  });
+  let current = status([key(1, "key1.token", { failed: true, retry_in_seconds: 0, error: "quota" })],
+    "the key in bedrock.token (not one of the key files)", ["/keys/key2.token", "/keys/key3.token"]);
+  const posted: { path: string; body: unknown }[] = [];
+  await page.route("**/api/v1/agent-keys**", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      const p = new URL(req.url()).pathname.replace("/api/v1", "");
+      posted.push({ path: p, body: req.postDataJSON() });
+      if (p === "/agent-keys/add") {
+        current = status([key(1, "key1.token", { failed: true, retry_in_seconds: 60, error: "quota" }), key(2, "key2.token", { active: true, chosen: true, private: false })],
+          "API key 2 (key2.token)", ["/keys/key3.token"]);
+      } else if (p === "/agent-keys/check") {
+        current = status([key(1, "key1.token", { active: true }), key(2, "key2.token", { failed: true, retry_in_seconds: 1800, error: "HTTP 403" })],
+          "API key 1 (key1.token)", ["/keys/key3.token"], { in_use: "API key 1 (key1.token)", refused: ["API key 2 (key2.token): HTTP 403"] });
+      } else if (p === "/agent-keys/remove") {
+        current = status([key(1, "key1.token", { active: true })], "API key 1 (key1.token)", ["/keys/key2.token", "/keys/key3.token"]);
+      }
+    }
+    await route.fulfill({ json: current });
+  });
+  await login(page);
+  await page.getByTestId("account-menu").click();
+  await page.getByTestId("agent-defaults").click();
+  const box = page.getByTestId("agent-defaults-dialog").getByTestId("agent-keys");
+  await expect(box.getByTestId("agent-key-external")).toContainText("not one of the key files");
+  await expect(box.getByTestId("agent-key-1")).toContainText("failed · retried in 1 min");
+  await expect(box.getByTestId("agent-key-add")).toBeDisabled();
+  await box.getByTestId("agent-key-file").fill("/keys/key2.token");
+  await box.getByTestId("agent-key-add").click();
+  await expect(box.getByTestId("agent-key-2")).toContainText("in use (chosen)");
+  await expect(box.getByTestId("agent-key-2")).toContainText("added here");
+  await expect(box.getByTestId("agent-key-2")).toContainText("readable by others");
+  await expect(box.getByTestId("agent-key-file")).toHaveValue("");
+  await box.getByTestId("agent-key-check").click();
+  await expect(box.getByTestId("agent-key-note")).toContainText("API key 1 (key1.token) works and is in use. Refused: API key 2 (key2.token): HTTP 403");
+  await expect(box.getByTestId("agent-key-1")).toContainText("in use");
+  await box.getByTestId("agent-key-remove-2").click();
+  await expect(box.getByTestId("agent-key-2")).toHaveCount(0);
+  expect(posted).toEqual([
+    { path: "/agent-keys/add", body: { path: "/keys/key2.token" } },
+    { path: "/agent-keys/check", body: {} },
+    { path: "/agent-keys/remove", body: { index: 2 } },
+  ]);
 });
 
 test("Repo Insights: “(extends …)” opens the daily summary where the thing first appeared, at its line", async ({ page }) => {

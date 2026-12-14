@@ -8,6 +8,9 @@ patterns of the common orchestration frameworks:
   tools" pattern (OpenAI Agents SDK, LangGraph supervisor, CrewAI's hierarchical process). A may delegate to several
   agents at once: they work in parallel and A gets all their answers (fan-out / fan-in). An agent that must delegate
   (`must_delegate`) and answers without delegating is sent back once (NUDGE) to delegate, or to say why it did not.
+  The agent given a side question of a chat (the entry of its run, or the entry of the module that entry is)
+  delegates before it answers in the same way: the side question's prompt, written for one agent and carrying the
+  whole conversation, would otherwise have it answer alone.
 * **handoff** (A → B): A passes the work on and stops; B's final answer is A's (OpenAI Agents SDK handoffs, AutoGen
   Swarm). Chained handoffs make a pipeline (CrewAI's sequential process).
 * **review** (A → B): B reviews each final answer of A and approves it or sends it back with feedback, up to
@@ -84,6 +87,11 @@ DISCUSSION_TAIL = ("Instructions: this run answers the user's question in one of
 TEAM_TAIL = (" The user's request above was written for one agent answering alone (\"search and read …, answer …\"): in this "
              "team, do what your role and instructions say, and give the parts of the work that the agents you may delegate "
              "to are for to them, rather than doing all of it yourself.")
+# (the agent given a side question of a chat: it delegates before it answers, like an agent that must delegate)
+SIDE_TEAM_TAIL = (" The user's side question above was written for one agent answering alone: in this team, do what your role "
+                  "and instructions say, and give the parts of the work that the agents you may delegate to are for to them, "
+                  "rather than answering by yourself from the conversation above; then write the final answer as the request "
+                  "asks (an answer to the side question, not to the main conversation).")
 NUDGE = ("You gave your final answer without delegating, but you delegate before you answer. Give the parts of the task "
          "to the agents you may delegate to now, with everything they need (end your answer with the waw-route block); you "
          "will get their answers back, then check and combine them. Only if no part of this task is for any of them, give "
@@ -726,6 +734,24 @@ class Orchestrator:
                 "on this server). Put the files you produce there and name them by path in your answers; read the "
                 "files the others put there. " + tail)
 
+    def _side(self) -> bool:
+        """The run answers a side question about a part of an answer in a chat."""
+        return bool((self.run.get("discussion") or {}).get("side"))
+
+    def _asked(self) -> Ref:
+        """The agent that gets the run's task: the entry, or the entry of the module it is (and so on down)."""
+        sc = self.top
+        while sc.is_module(sc.entry):
+            sc = sc.child(sc.entry)
+        return sc, sc.entry
+
+    def _must_delegate(self, sc: Scope, aid: str) -> bool:
+        """Agent `aid` of level `sc` delegates before it answers: its option, or the agent that gets the task of a run
+        answering a side question (a team asked a side question works as the team, not as that agent alone)."""
+        if not self._links(sc, aid, "delegate"):
+            return False
+        return bool(sc.nodes[aid].get("must_delegate")) or (self._side() and (sc, aid) == self._asked())
+
     def _protocol(self, sc: Scope, aid: str) -> str:
         ways = []
         if self._links(sc, aid, "delegate"):
@@ -736,7 +762,7 @@ class Orchestrator:
                         '"message": "<what they must do, with what you did and found>"}}')
         out = []
         if ways:
-            must = sc.nodes[aid].get("must_delegate") and self._links(sc, aid, "delegate")
+            must = self._must_delegate(sc, aid)
             out.append("TO WORK WITH THE OTHERS, end your answer with ONE block like this, on lines of its own:\n```waw-route\n"
                        "<JSON>\n```\nwhere <JSON> is one of:\n" + "\n".join(ways) + "\nWithout such a block, your answer is final: "
                        "it goes back to whoever gave you the task."
@@ -882,7 +908,8 @@ class Orchestrator:
             prompt = machine_chat.build_prompt(drive=drive, question=body, prior=None, extra=self.brief(sc, aid))
         else:
             prompt = (self.brief(sc, aid) + "\n\nYou run on the user's server; run what you need there directly.\n\nUser message:\n"
-                      + body + "\n\n" + (DISCUSSION_TAIL + (TEAM_TAIL if kind == "task" and self._links(sc, aid, "delegate") else "")
+                      + body + "\n\n" + (DISCUSSION_TAIL + ((SIDE_TEAM_TAIL if self._side() else TEAM_TAIL)
+                                                            if kind == "task" and self._links(sc, aid, "delegate") else "")
                                          if self.run.get("discussion") else
                                          "Instructions: do your part of the work as your role and instructions say, then answer "
                                          "in Markdown (what you did, what you found, the paths of the files you produced)."))
@@ -963,8 +990,9 @@ class Orchestrator:
         me: Ref = (sc, aid)
         text, route = await self.turn(sc, aid, kind, src, message)
         fixes = 0
-        # (must_delegate: an answer given without delegating is sent back once, asking it to delegate)
-        nudge = bool(sc.nodes[aid].get("must_delegate") and self._links(sc, aid, "delegate"))
+        # (must_delegate, or the agent given a side question: an answer given without delegating is sent back once, asking
+        # it to delegate; the side question's rule is for the question itself, not for work that comes back to that agent)
+        nudge = self._must_delegate(sc, aid) and (kind == "task" or bool(sc.nodes[aid].get("must_delegate")))
         while True:
             problem = None
             if route and "_error" in route:
@@ -1160,7 +1188,7 @@ def _names(tree: dict[str, Any], key: str | None) -> str:
 
 
 _KIND_TEXT = {"task": "the question", "delegated": "delegated by {src}", "handoff": "handed off by {src}", "results": "its delegates' answers",
-              "review": "reviews {src}", "revise": "revises after {src}", "fix": "fixes its route"}
+              "review": "reviews {src}", "revise": "revises after {src}", "fix": "fixes its route", "nudge": "asked to delegate"}
 
 
 def progress(run: dict[str, Any], last: int = 12) -> str:
@@ -1182,9 +1210,10 @@ def progress(run: dict[str, Any], last: int = 12) -> str:
 
 def answer(ctx: Any, sid: str, prompt: str, *, title: str, session_id: str, thread_id: str, agent_message_id: str,
            document_path: str, attachments: list[str], context: dict[str, Any], resume: str | None = None,
-           workdir: dict[str, Any] | None = None) -> str:
+           workdir: dict[str, Any] | None = None, side: bool = False) -> str:
     """A discussion's question answered by a run of the system `sid`: the job (kind ANSWER_KIND) of the answer, which
-    shows the run's progress while it works and its result when it ends; stopping the job stops the run."""
+    shows the run's progress while it works and its result when it ends; stopping the job stops the run. `side`: the
+    discussion is a side question of a chat (the agent given it delegates before it answers)."""
     assert ctx.jobs is not None
     s = system(ctx, sid)
     state: dict[str, Any] = {"run": None, "stopped": False}
@@ -1194,7 +1223,8 @@ def answer(ctx: Any, sid: str, prompt: str, *, title: str, session_id: str, thre
             return "cancelled", "", "CANCELLED", "stopped before the run started"
         try:
             run = start_run(ctx, sid, prompt, title=title, attachments=attachments, resume=resume, workdir=workdir,
-                            discussion={"thread_id": thread_id, "message_id": agent_message_id, "document_path": document_path})
+                            discussion={"thread_id": thread_id, "message_id": agent_message_id, "document_path": document_path,
+                                        **({"side": True} if side else {})})
         except ApiError as exc:
             return "failed", "", exc.code, exc.message
         rid = run["id"]

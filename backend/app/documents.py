@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from . import anchors as anchoring
 from .db import Database, iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
-from .errors import ApiError, bad_request, conflict, not_found, DOCUMENT_VERSION_CONFLICT, INVALID_ANCHOR
+from .errors import ApiError, bad_request, conflict, forbidden, not_found, DOCUMENT_VERSION_CONFLICT, INVALID_ANCHOR
 from .gitinfo import GitInfo, git_info, git_show
 from .models import (
     AgentSession,
@@ -934,6 +934,30 @@ def raw_file(path: str = Query(...), ctx: AppContext = Depends(require_auth)):
         # shown as an image (<img> never runs its scripts); opened directly it is sandboxed, with no scripts either
         headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
     return RawResponse(content=p.read_bytes(), media_type=ctype, headers=headers)
+
+
+@router.get("/html-view")
+def html_view(request: Request, path: str = Query(...), ctx: AppContext = Depends(require_auth)):
+    """An HTML file of the folder, rendered for the reader's sandboxed frame like the pages of HTML answers
+    (html_answers.py): its own scripts and styles run, with no access to the app, its cookies or the network."""
+    from fastapi.responses import Response as RawResponse
+
+    from . import html_answers
+
+    # in a frame of the app only (as a tab of its own the page could navigate itself anywhere)
+    dest = request.headers.get("sec-fetch-dest")
+    if dest and dest != "iframe":
+        raise forbidden("an HTML file is shown in the reader only", "PAGE_NOT_FRAMED")
+    svc = _svc(ctx)
+    norm, p = svc.resolve(path)
+    if not p.is_file() or not norm.lower().endswith((".html", ".htm")):
+        raise not_found("file not found", "FILE_NOT_FOUND")
+    if p.stat().st_size > svc.max_bytes:
+        raise ApiError(413, "FILE_TOO_LARGE", "file exceeds the configured size limit")
+    html = p.read_bytes().decode("utf-8", errors="replace")
+    headers = {"Content-Security-Policy": html_answers.CSP, "X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff",
+               "Cache-Control": "private, no-cache", "Referrer-Policy": "no-referrer", "Content-Disposition": "inline"}
+    return RawResponse(content=html_answers.compose(html), media_type="text/html; charset=utf-8", headers=headers)
 
 
 def _office_file(ctx: AppContext, path: str) -> tuple[str, Path]:

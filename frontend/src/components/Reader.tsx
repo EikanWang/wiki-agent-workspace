@@ -8,7 +8,7 @@ import OfficeView from "./OfficeView";
 import PdfView, { PageAsk } from "./PdfView";
 import { AgentSession, AnswerFormat, ApiError, OpenDocument, ReviewMark, Thread, getWorkspace, put } from "../api";
 import { useConversationFormat } from "../answerFormat";
-import { renderMarkdown, sanitizeHtml, slugify } from "../markdown";
+import { renderMarkdown, resolveRelative, sanitizeHtml, slugify } from "../markdown";
 import { SelectionAnchor, TextModel, anchorFromSelection, buildTextModel, makeAnchor, offsetToDom, rangeFromOffsets, resolveAnchor, wholeDocument } from "../textmodel";
 import { flashRect, sectionOf } from "../linkHighlight";
 import { ViewPos, findPart, squash, squashMap } from "../viewSync";
@@ -16,7 +16,7 @@ import { PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import FindBar from "./FindBar";
 import { FindEngine, domFindEngine } from "../findText";
 import { FindRequest, parseFindFragment } from "../search";
-import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { AnswerFormatSwitch, HtmlFileView } from "./HtmlAnswer";
 
 export interface ReaderProps {
   doc: OpenDocument;
@@ -93,6 +93,12 @@ export default function Reader(props: ReaderProps) {
   const [localView, setLocalView] = useState(officeView);
   useEffect(() => setLocalView(officeView), [officeView]);
   const layout = isOffice && (!hasText || localView === "layout");
+  // an HTML file: Rendered (the page, in the sandbox of HTML answers) or Source (selectable, anchored discussions)
+  const htmlFile = doc.format === "text" && /\.html?$/i.test(doc.path);
+  const [htmlState, setHtmlState] = useState<{ doc: string; view: "rendered" | "source" }>({ doc: doc.document_id, view: "rendered" });
+  const htmlView = htmlState.doc === doc.document_id ? htmlState.view : "rendered"; // (each file opens Rendered)
+  const setHtmlView = useCallback((view: "rendered" | "source") => setHtmlState({ doc: doc.document_id, view }), [doc.document_id]);
+  const rendered = htmlFile && htmlView === "rendered" && !editing;
   // switching views keeps the place: the text at the top of one is looked up in the other
   const layoutPos = useRef<(() => ViewPos | null) | null>(null);
   const textPosPending = useRef<ViewPos | null>(null);
@@ -163,6 +169,7 @@ export default function Reader(props: ReaderProps) {
     const t = threads.find((x) => x.id === activeThreadId);
     // page / slide / area discussions live in the layout view; passages and text-view pictures in the text view
     const inLayout = t?.anchor_state === "page" && t.target?.label !== "text view";
+    if (activeThreadId && htmlFile && t && t.anchor_state !== "document") setHtmlView("source");
     if (activeThreadId && isOffice && hasText) {
       if (inLayout && localView !== "layout") setLocalView("layout");
       else if (!inLayout && t?.anchor_state !== "document" && localView === "layout") setLocalView("text");
@@ -461,7 +468,7 @@ export default function Reader(props: ReaderProps) {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "f") return;
       const sc = scrollRef.current;
-      if (!sc || !sc.offsetParent || editing || doc.format === "image") return;
+      if (!sc || !sc.offsetParent || editing || doc.format === "image" || rendered) return; // (a rendered HTML page: the browser's find)
       const t = e.target instanceof Element ? e.target : null;
       if (t?.closest("[data-testid='find-input']")) return; // a second Ctrl+F: the browser's own find
       if (t?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], .xterm, .monaco-editor")) return;
@@ -471,11 +478,15 @@ export default function Reader(props: ReaderProps) {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [editing, doc.format]);
+  }, [editing, doc.format, rendered]);
 
   useEffect(() => {
     if (!initialFragment) return;
     const fr = parseFindFragment(initialFragment);
+    if (rendered && (fr || !/^waw-top=/i.test(initialFragment))) {
+      setHtmlView("source"); // words searched for, lines: they are in the source of an HTML file; show it, then go there
+      return;
+    }
     if (fr) {
       setFindReq({ ...fr, at: Date.now() });
       setFindOpen(true);
@@ -491,7 +502,7 @@ export default function Reader(props: ReaderProps) {
     if (!ok) setFragmentMissing(initialFragment);
     onFragmentConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialFragment, html, layout]);
+  }, [initialFragment, html, layout, rendered]);
 
   // Clicks: thread marks open the discussion; internal links open documents.
   useEffect(() => {
@@ -680,6 +691,14 @@ export default function Reader(props: ReaderProps) {
   }, [activeThreadId, scrollToThread]);
 
   const headings = modelRef.current?.headings ?? [];
+  // a relative link of a rendered HTML file: that file of the folder
+  const openFromPage = useCallback((href: string) => {
+    const dir = doc.path.includes("/") ? doc.path.slice(0, doc.path.lastIndexOf("/") + 1) : "";
+    const at = href.indexOf("#");
+    const target = resolveRelative(dir, href);
+    // (a place in another HTML page is an id of that page, not a line of its source)
+    if (target) onOpenInternalLink(target, at >= 0 && !/\.html?$/i.test(target) ? href.slice(at + 1) || null : null);
+  }, [doc.path, onOpenInternalLink]);
 
   return (
     <div className="reader">
@@ -721,7 +740,13 @@ export default function Reader(props: ReaderProps) {
               ✎ Edit
             </button>
           )}
-          {onReaderModeChange && hasText && !layout && (
+          {htmlFile && !editing && (
+            <span className="mode-switch" role="tablist" aria-label="HTML view" title="Rendered: the page, in a sandbox (no network, no access to the app). Source: its HTML, for asking about a passage.">
+              <button role="tab" aria-selected={rendered} className={rendered ? "active" : ""} onClick={() => setHtmlView("rendered")} data-testid="html-view-rendered">Rendered</button>
+              <button role="tab" aria-selected={!rendered} className={!rendered ? "active" : ""} onClick={() => setHtmlView("source")} data-testid="html-view-source">Source</button>
+            </span>
+          )}
+          {onReaderModeChange && hasText && !layout && !rendered && (
             <span className="mode-switch" role="tablist" aria-label="Reader mode" title="Read: selecting text only copies. Discuss: selecting text opens the question box.">
               <button role="tab" aria-selected={readerMode === "read"} className={readerMode === "read" ? "active" : ""} onClick={() => onReaderModeChange("read")} data-testid="reader-mode-read">Read</button>
               <button role="tab" aria-selected={readerMode === "discuss"} className={readerMode === "discuss" ? "active" : ""} onClick={() => onReaderModeChange("discuss")} data-testid="reader-mode-discuss">Discuss</button>
@@ -740,6 +765,11 @@ export default function Reader(props: ReaderProps) {
             className="btn small"
             data-testid="ask-current-selection"
             onClick={() => {
+              if (rendered) {
+                setHtmlView("source");
+                setTextHint(true);
+                return;
+              }
               if (layout) {
                 // passages are selected in the text view
                 setView("text");
@@ -750,9 +780,9 @@ export default function Reader(props: ReaderProps) {
               if (a) setSheet(a);
               else alert("Select some text in the document first.");
             }}
-            title={layout ? "Switch to the text view and select the passage to ask about" : "On touch devices: select text first, then tap here to ask"}
+            title={layout || rendered ? "Switch to the text view and select the passage to ask about" : "On touch devices: select text first, then tap here to ask"}
           >
-            {layout ? "Ask about a passage…" : "Ask about selection"}
+            {layout || rendered ? "Ask about a passage…" : "Ask about selection"}
           </button>
           )}
         </div>
@@ -781,7 +811,7 @@ export default function Reader(props: ReaderProps) {
         <FindBar engine={findEngine} engineKey={findKey} request={findReq} focusKey={findFocus}
           onClose={() => { setFindOpen(false); setFindReq(null); }} />
       )}
-      <div className={`reader-body ${(layout || doc.format === "pdf") && !editing ? "fill" : ""}`} ref={scrollRef} onMouseOver={onBodyMouseOver} onMouseLeave={() => setHoverHit(null)}>
+      <div className={`reader-body ${(layout || rendered || doc.format === "pdf") && !editing ? "fill" : ""}`} ref={scrollRef} onMouseOver={onBodyMouseOver} onMouseLeave={() => setHoverHit(null)}>
         {hoverHit && (
           <button
             className="btn small hover-ask"
@@ -793,7 +823,7 @@ export default function Reader(props: ReaderProps) {
             {hoverHit.kind === "image" ? "Ask about this image" : `Ask about this slide`}
           </button>
         )}
-        {headings.length > 1 && !editing && !layout && (
+        {headings.length > 1 && !editing && !layout && !rendered && (
           <nav className={`toc ${tocOpen ? "" : "collapsed"}`} data-testid="toc" style={tocOpen ? { width: tocPane.size } : undefined}>
             <button className="toc-toggle" onClick={onToggleToc} title={tocOpen ? "Fold outline" : "Unfold outline"} data-testid="toc-toggle">
               {tocOpen ? "▾ Outline" : <><span>▸</span><span className="fold-strip-label">Outline</span></>}
@@ -806,7 +836,7 @@ export default function Reader(props: ReaderProps) {
               ))}
           </nav>
         )}
-        {headings.length > 1 && !editing && !layout && tocOpen && (
+        {headings.length > 1 && !editing && !layout && !rendered && tocOpen && (
           <Splitter dir="x" side="before" className="toc-splitter" label="outline" testId="toc-splitter"
             pane={{ ...tocPane, folded: false, setFolded: (f) => { if (f) onToggleToc?.(); } }} />
         )}
@@ -823,9 +853,9 @@ export default function Reader(props: ReaderProps) {
             onDirtyChange={(d) => onDirtyChange?.(d)}
           />
         )}
-        {textHint && !layout && (
+        {textHint && !layout && !rendered && (
           <div className="banner" role="status" data-testid="office-text-hint">
-            Select the passage you want to ask about. <b>Layout</b> brings the original view back.
+            Select the passage you want to ask about. <b>{htmlFile ? "Rendered" : "Layout"}</b> brings the {htmlFile ? "page" : "original view"} back.
             <button className="icon-btn" onClick={() => setTextHint(false)} aria-label="Dismiss">×</button>
           </div>
         )}
@@ -833,6 +863,11 @@ export default function Reader(props: ReaderProps) {
           <OfficeView path={doc.path} workspace={doc.workspace_id} sha256={doc.sha256} onShowText={hasText ? () => setView("text") : null}
             unit={slideDeck ? "slide" : "page"} threads={threads} activeThreadId={activeThreadId} onAsk={askPage} onOpenThread={onOpenThread} goToPage={goToPage}
             goToText={goToText} posRef={layoutPos} onFindEngine={setPdfEngine} />
+        )}
+        {rendered && (
+          <HtmlFileView key={`${doc.document_id}:${doc.sha256}`} title={doc.path}
+            src={`/api/v1/html-view?path=${encodeURIComponent(doc.path)}${(doc.workspace_id || getWorkspace()) ? `&workspace=${encodeURIComponent((doc.workspace_id || getWorkspace())!)}` : ""}&v=${doc.sha256.slice(0, 12)}`}
+            onOpen={openFromPage} />
         )}
         {doc.format === "image" ? (
           <div className={`image-view ${imgZoom ? "zoomed" : ""}`} data-testid="image-view">
@@ -858,7 +893,7 @@ export default function Reader(props: ReaderProps) {
             />
           </div>
         ) : (
-          <article className="markdown-body" ref={containerRef} data-testid="markdown-body" style={editing || layout ? { display: "none" } : undefined} />
+          <article className="markdown-body" ref={containerRef} data-testid="markdown-body" style={editing || layout || rendered ? { display: "none" } : undefined} />
         )}
         {copyChip && (
           <button

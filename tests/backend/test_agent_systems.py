@@ -499,6 +499,61 @@ async def test_a_folder_chat_with_a_system_its_side_questions_and_stopping_the_a
     assert t["messages"][-1]["status"] == "cancelled"
 
 
+async def test_a_side_question_answered_by_a_system_is_given_to_the_team(running_app):
+    from test_chats import start_chat
+
+    h = await running_app()
+    api = h.api
+    team = await design(api, {"name": "Side team", "entry": "lead", "agents": [agent("lead"), agent("helper")],
+                              "edges": [{"source": "lead", "target": "helper", "kind": "delegate"}]})
+    _, d = await start_chat(api, "Side chat")
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"whole_document": True, "version_sha256": d["sha256"],
+                       "question": "Hello team", "model_choice": {"agent_system": team["id"]}})
+    chat = r.json()
+    events = await api.wait_job(chat["job_id"])
+    main_run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert [x["kind"] for x in main_run["steps"]] == ["task"]  # (the chat itself: the lead's own choice, as designed)
+    assert "YOU DELEGATE BEFORE YOU ANSWER" not in prompts(h, main_run)["lead"][0]
+    # its side question: the lead that answers alone is sent back once to delegate
+    t = (await api.threads(d["document_id"]))["threads"][0]
+    side = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={"version_sha256": d["sha256"], "question": "Why?",
+                          "quote": "Hello", "side_of": chat["thread_id"], "side_message_id": t["messages"][1]["id"]})
+    assert side.status_code == 201, side.text
+    events = await api.wait_job(side.json()["job_id"])
+    run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert run["discussion"]["side"] is True
+    assert [(x["agent"], x["kind"]) for x in run["steps"]] == [("lead", "task"), ("lead", "nudge")]
+    p = prompts(h, run)["lead"]
+    assert "YOU DELEGATE BEFORE YOU ANSWER" in p[0] and "side question above was written for one agent" in p[0]
+    assert "written for one agent answering alone (\"search and read" not in p[0]
+    # it delegates: its answer after the helper's is final, and the helper is not asked to delegate
+    q = "And how?\n" + route({"delegate": [{"to": "helper", "task": "look it up"}]})
+    r = await api.post(f"/api/v1/threads/{side.json()['thread_id']}/messages", json={"text": q})
+    assert r.status_code in (200, 201), r.text
+    events = await api.wait_job(r.json()["job_id"])
+    run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert run["discussion"]["side"] is True
+    assert [(x["agent"], x["kind"]) for x in run["steps"]] == [("lead", "task"), ("helper", "delegated"), ("lead", "results")]
+    assert "YOU DELEGATE BEFORE YOU ANSWER" not in prompts(h, run)["helper"][0]
+    # a system whose entry is a module: the module's entry gets the side question, and is the one sent back
+    outer = await design(api, {"name": "Outer side team", "entry": "m", "agents": [module("m", team["id"])]})
+    _, d2 = await start_chat(api, "Module chat")
+    r = await api.post(f"/api/v1/documents/{d2['document_id']}/threads", json={"whole_document": True, "version_sha256": d2["sha256"],
+                       "question": "Hello module", "model_choice": {"agent_system": outer["id"]}})
+    chat2 = r.json()
+    await api.wait_job(chat2["job_id"])
+    t = next(x for x in (await api.threads(d2["document_id"]))["threads"] if x["id"] == chat2["thread_id"])
+    side = await api.post(f"/api/v1/documents/{d2['document_id']}/threads", json={"version_sha256": d2["sha256"], "question": "Why?",
+                          "quote": "Hello", "side_of": chat2["thread_id"], "side_message_id": t["messages"][1]["id"]})
+    assert side.status_code == 201, side.text
+    events = await api.wait_job(side.json()["job_id"])
+    run = (await api.get(f"/api/v1/agent-runs/{next(e['payload']['run_id'] for e in events if e['type'] == 'agent_system')}")).json()
+    assert [(x["key"], x["kind"]) for x in run["steps"]] == [("m/lead", "task"), ("m/lead", "nudge")]
+    from backend.app.agent_systems import progress
+
+    assert "asked to delegate" in progress(run)
+
+
 async def test_a_local_chat_answered_by_a_system_works_in_the_chats_folder(running_app, tmp_path: Path):
     from backend.app.models import Job
 

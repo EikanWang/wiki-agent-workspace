@@ -282,34 +282,83 @@ def archive_chat(path: str = Query(...), ctx: AppContext = Depends(require_auth_
 # ---------------------------------------------------------------------- the agent's prompt
 
 CHAT_ACTIONS = ("distill", "update")
+DISTILL_SUFFIXES = (".md", ".html")
 
 
-def check_action(ctx: AppContext, action: str | None, target: str | None) -> str | None:
-    """Validate a distill/update request; returns the normalized target page for distill."""
-    if action is None:
+def distill_format(target: str | None) -> str:
+    """The form of a distilled page, from its name: html for `.html`, else markdown."""
+    return "html" if (target or "").lower().endswith(".html") else "markdown"
+
+
+def distill_folder(ctx: AppContext, target_workspace: str | None) -> Any:
+    """The open wiki folder a distill writes into: None for the chat's own, else that folder's runtime (it must be
+    open in this window)."""
+    if not target_workspace or target_workspace == ctx.workspace_id:
         return None
+    if ctx.workspaces is None:
+        raise not_found("unknown workspace", "WORKSPACE_NOT_FOUND")
+    return ctx.workspaces.get(target_workspace)
+
+
+def folder_name(ctx: AppContext, rt: Any) -> str:
+    """The name the window shows for an open wiki folder."""
+    from .models import Workspace
+
+    with ctx.db.read() as s:
+        row = s.get(Workspace, rt.id)
+    return (row.name if row is not None and row.name else None) or rt.root.name
+
+
+def check_action(ctx: AppContext, action: str | None, target: str | None, target_workspace: str | None = None) -> tuple[str | None, Any]:
+    """Validate a distill/update request: (the normalized target page for distill, the runtime of the open wiki folder
+    it goes into when that is not the chat's own — None otherwise)."""
+    if action is None:
+        return None, None
     if action not in CHAT_ACTIONS:
         raise bad_request("chat_action must be distill or update", "INVALID_ACTION")
     if action == "update":
-        return None
-    docs = ctx.documents
+        return None, None
+    dest = distill_folder(ctx, target_workspace)
+    docs = dest.docs if dest is not None else ctx.documents
+    locks = dest.locks if dest is not None else ctx.locks
     assert docs is not None
     norm = docs.normalize_rel(target or "")
-    if not norm or not norm.lower().endswith(".md") or is_chat_path(norm) or norm.startswith(".waw-"):
-        raise bad_request("give the new page's path in this folder, ending in .md", "INVALID_PATH")
+    if not norm or not norm.lower().endswith(DISTILL_SUFFIXES) or is_chat_path(norm) or norm.startswith(".waw-"):
+        raise bad_request("give the new page's path in the wiki folder, ending in .md or .html", "INVALID_PATH")
     docs.resolve(norm, must_exist=False, for_write=True)
-    if ctx.locks is not None:
-        ctx.locks.assert_writable(norm, "distill a chat into")
-    return norm
+    if locks is not None:
+        locks.assert_writable(norm, "distill a chat into")
+    return norm, dest
+
+
+def _distill_html_rules() -> str:
+    """The page rules of the HTML answers skill, for a page that is a file of the wiki rather than part of an answer."""
+    from . import html_answers
+
+    body = html_answers.skill_body()
+    at = body.find("The page:")
+    # (not those about the answer around the page: where it goes, its links to absolute paths, waw.prompt replies)
+    drop = ("- The page goes in your answer", "- Links are <a href>", "- When the user has something to decide")
+    rules = [line for line in (body[at:] if at >= 0 else "").splitlines() if not line.startswith(drop)]
+    return "\n".join(rules).strip().replace("The page is shown in the conversation,", "The page is shown in the app's reader,") or _HTML_FALLBACK
+
+
+_HTML_FALLBACK = ("One complete page: <!doctype html><html>…</html> with a <title>. Inline <style> and <script> only; nothing "
+                  "from the network (draw diagrams as inline SVG, pictures only as data: URLs). Use the colours "
+                  "var(--bg) var(--fg) var(--muted) var(--line) var(--card) var(--accent), and never set a background "
+                  "without its text colour.")
 
 
 def build_chat_prompt(*, question: str, wiki_root: str, prior: list[dict[str, str]] | None, extra: str | None,
                       locked: list[str], action: str | None = None, target: str | None = None, brief: str | None = None,
                       about: dict[str, str] | None = None, links: str | None = None,
-                      side: list[dict[str, Any]] | None = None, control_context: dict[str, Any] | None = None) -> str:
+                      side: list[dict[str, Any]] | None = None, control_context: dict[str, Any] | None = None,
+                      dest_root: str | None = None) -> str:
+    """`dest_root`: a distill into another open wiki folder, the agent's working directory for this turn."""
     parts = [
-        f"You are chatting with the user about their wiki: the folder that is your working directory ({wiki_root}). "
-        + (f"This conversation is about the {about['kind']} `{about['path']}` (relative to the working directory): focus on "
+        (f"You are chatting with the user about their wiki: the folder that is your working directory ({wiki_root}). " if dest_root is None
+         else f"You are chatting with the user about their wiki: the folder {wiki_root} (read its pages there). ")
+        + (f"This conversation is about the {about['kind']} `{about['path']}` (relative to {'the working directory' if dest_root is None else 'that folder'}): focus on "
            f"it{' and what it contains' if about['kind'] == 'folder' else ''}, and look at the rest of the folder when it helps."
            if about else "This is an open conversation, not about one particular document."),
         "Answer from the wiki: search and read its pages as needed, cite the pages you rely on"
@@ -323,7 +372,7 @@ def build_chat_prompt(*, question: str, wiki_root: str, prior: list[dict[str, st
     if extra:
         parts.append(extra)
     if locked:
-        parts.append("These paths are LOCKED by the user and must NOT be modified: " + ", ".join(locked))
+        parts.append("These paths " + ("" if dest_root is None else f"of {dest_root} ") + "are LOCKED by the user and must NOT be modified: " + ", ".join(locked))
     if brief:
         parts.append(brief)
     if prior:
@@ -342,13 +391,27 @@ def build_chat_prompt(*, question: str, wiki_root: str, prior: list[dict[str, st
                      "Do not use tools, execute commands, access additional files or APIs, or perform any action. "
                      "If an action is needed, describe the next step for the user in the existing application view.")
     elif action == "distill":
+        html = distill_format(target) == "html"
+        where = "relative to the working directory" if dest_root is None else (
+            f"relative to the working directory, {dest_root}: another wiki folder than the one the conversation is about")
+        page = ("a standalone, well-structured article as one complete, self-contained HTML file (the rules below), in the "
+                "tone of the existing pages (look at a few first)" if html else
+                "a standalone, well-structured article in the style of the existing pages (look at a few first)")
+        sources = ("link the wiki pages the content came from with relative links" if dest_root is None else
+                   f"cite the wiki pages the content came from by their path in {wiki_root} (they are not in this folder: no "
+                   "relative links to them; pages of this folder get relative links)")
         parts.append(
-            f"Instructions: distill this whole conversation into a wiki page at `{target}` (relative to the working "
-            "directory; create it and any missing folders; if it exists, revise it rather than starting over). Write a "
-            "standalone, well-structured article in the style of the existing pages (look at a few first): keep what the "
-            "conversation established, drop the back-and-forth, keep the user's conclusions and corrections, and link the "
-            "wiki pages the content came from with relative links. Do not invent facts. Do not modify any other file. "
-            "Finish with a short summary of the page.")
+            f"Instructions: distill this whole conversation into a wiki page at `{target}` ({where}; create it and any "
+            f"missing folders; if it exists, revise it rather than starting over). Write {page}: keep what the "
+            f"conversation established, drop the back-and-forth, keep the user's conclusions and corrections, and {sources}. "
+            "Do not invent facts. Do not modify any other file. Finish with a short summary of the page.")
+        if html:
+            parts.append(
+                "The page is the file itself (write it with your tools; do not put it in your answer as a ```waw-html block). "
+                "It is opened in the app, in a sandboxed frame that adds the base stylesheet and helpers named below before "
+                "the page's own styles, and may be opened in a browser on its own: give it the styles it needs to read well "
+                "either way. Links to other wiki pages are relative links (<a href=\"../folder/page.md\">), which open the "
+                "page in the app. Otherwise follow these rules of the app's HTML pages:\n\n" + _distill_html_rules())
     elif action == "update":
         parts.append(
             "Instructions: the content of this conversation comes largely from existing wiki pages. Update those source "
@@ -403,8 +466,8 @@ def build_side_prompt(*, question: str, quote: str, wiki_root: str, main: list[d
     return "\n\n".join(parts)
 
 
-def action_message(action: str, target: str | None, note: str) -> str:
-    """What the discussion shows as the user's message for an action."""
-    head = f"Distill this conversation into the wiki page `{target}`." if action == "distill" else \
-        "Update the wiki pages this conversation's content came from."
+def action_message(action: str, target: str | None, note: str, folder: str | None = None) -> str:
+    """What the discussion shows as the user's message for an action (`folder`: the other wiki folder a distill goes into)."""
+    head = (f"Distill this conversation into the wiki page `{target}`" + (f" of the folder \"{folder}\"." if folder else ".")) \
+        if action == "distill" else "Update the wiki pages this conversation's content came from."
     return head + (f"\n\n{note.strip()}" if note.strip() else "")

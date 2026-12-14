@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -23,7 +24,7 @@ from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict, not_found, DOCUMENT_VERSION_CONFLICT, INVALID_ANCHOR
 from .models import AgentSession, AnchorHistory, Document, Job, JobEvent, Message, Thread
 from .sessions import ModelChoiceIn, SessionService
-from .chats import action_message, build_chat_prompt, build_side_prompt, check_action, is_chat_path
+from .chats import action_message, build_chat_prompt, build_side_prompt, check_action, folder_name, is_chat_path
 from .development import is_dev_path
 from .documents import is_issue_path, is_pr_path
 from .radar.reader import is_radar_path
@@ -632,7 +633,7 @@ class ThreadService:
         context |= self._skills_choice_ctx(doc, context)
         if sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id,
-                                         workdir=self._chat_workdir(doc, dev_extra))
+                                         workdir=self._chat_workdir(doc, dev_extra), side=target is not None and target["kind"] == "side")
         else:
             job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                             on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -682,6 +683,7 @@ class ThreadService:
         except ApiError:
             sha = t.cur_version_sha256
         target = None
+        dest = None  # the runtime of another open wiki folder a distill goes into
         shown = body.text
         anchor = json.loads(t.target_json) if t.target_json else None
         side = anchor if isinstance(anchor, dict) and anchor.get("kind") == "side" else None
@@ -694,8 +696,17 @@ class ThreadService:
 
             if chat_scope(self.ctx, self.docs.workspace_id, doc.path) != "wiki":
                 raise ApiError(400, "INVALID_ACTION", "Control Center chats are read-only; use a Wiki chat to edit pages")
-            target = check_action(self.ctx, body.chat_action, body.target_path)
-            shown = action_message(body.chat_action, target, body.text if body.text.strip() != "-" else "")
+            target, dest = check_action(self.ctx, body.chat_action, body.target_path, body.target_workspace)
+            shown = action_message(body.chat_action, target, body.text if body.text.strip() != "-" else "",
+                                   folder_name(self.ctx, dest) if dest is not None else None)
+        chat_sess = sess
+        if dest is not None:
+            # a distill into another open wiki folder: the agent works there, in a session of its own in that folder
+            # (same agent and model; the whole conversation is in the prompt) — the chat goes on in its own session
+            if sys_id:
+                raise bad_request("an agent system distills into this chat's own folder only; choose a single agent", "AGENT_SYSTEM_NOT_HERE")
+            dest_ctx = replace(self.ctx, documents=dest.docs, locks=dest.locks, watcher=dest.watcher, workspace_id=dest.id, workspace_root=dest.root)
+            sess = await SessionService(dest_ctx).create_for_provider(chat_sess.provider, f"Distill: {target}", inherit_from=chat_sess)
         asked, keep = html_answers.requested(self.ctx, body.answer_format, t.answer_format)
         user_msg_id = new_id()
         agent_msg_id = new_id()
@@ -704,7 +715,7 @@ class ThreadService:
             s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
             tt = s.get(Thread, thread_id)
             if tt:
-                tt.last_session_id = sess.id
+                tt.last_session_id = chat_sess.id
                 tt.updated_at = utcnow()
                 if keep:
                     tt.answer_format = keep
@@ -750,9 +761,9 @@ class ThreadService:
                                        extra=self._extra(doc.path), locked=self._locked(), links=self._links(None), control_context=await self._control_context(doc))
         elif is_chat_path(doc.path):
             prompt = build_chat_prompt(question=shown, wiki_root=str(self.docs.root), prior=prior, extra=self._extra(doc.path), about=self._chat_about(doc),
-                                       locked=self._locked(), action=body.chat_action, target=target, links=self._links(None),
-                                       side=self._side_questions(doc.id, thread_id) if body.chat_action else None,
-                                       control_context=await self._control_context(doc))
+                                       locked=self._locked(dest.locks if dest is not None else None), action=body.chat_action, target=target,
+                                       links=self._links(None), side=self._side_questions(doc.id, thread_id) if body.chat_action else None,
+                                       control_context=await self._control_context(doc), dest_root=str(dest.root) if dest is not None else None)
         elif is_issue_path(doc.path):
             text, cpath = _pr_copy(self.docs, doc.path)
             prompt = build_issue_prompt(question=body.text, quote=t.cur_quote, copy_text=text, copy_path=cpath, wiki_root=str(self.docs.root),
@@ -775,8 +786,11 @@ class ThreadService:
                    "attachments": image_attachments(self.docs, doc.path) + thread_attachments(self.docs.snapshots_dir, t),
                    **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
-        context |= self._instructions_ctx(doc, context)
-        context |= self._skills_choice_ctx(doc, context)
+        if dest is None:  # (in another wiki folder the agent gets that folder's own AGENTS.md and skills)
+            context |= self._instructions_ctx(doc, context)
+            context |= self._skills_choice_ctx(doc, context)
+        if body.chat_action is not None:  # (a retry asks for the same action again: retry())
+            context["_chat_action"] = {"action": body.chat_action, "target": target, "workspace": dest.id if dest is not None else None, "note": body.text}
         # (not for PR Development, whose turns carry the editor's current file / selection, nor for chats that add
         # fresh data every turn: Control Center and Repo Insights)
         fresh_data = bool(trend) or (is_chat_path(doc.path) and not local and self._chat_scope(doc) != "wiki")
@@ -790,7 +804,7 @@ class ThreadService:
         context["answer_format"] = fmt
         if sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=shown, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id, resume=resume,
-                                         workdir=self._chat_workdir(doc, dev_extra))
+                                         workdir=self._chat_workdir(doc, dev_extra), side=side is not None)
         else:
             job_id = self.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context, agent_message_id=agent_msg_id,
                                             on_complete=self._handoff_hook(dev_extra, agent_msg_id))
@@ -839,13 +853,13 @@ class ThreadService:
                 "remote": bool(dev_extra.get("_remote"))}
 
     def _system_answer(self, sys_id: str, prompt: str, context: dict[str, Any], *, title: str, sess: AgentSession, thread_id: str,
-                       agent_msg_id: str, resume: str | None = None, workdir: dict[str, Any] | None = None) -> str:
+                       agent_msg_id: str, resume: str | None = None, workdir: dict[str, Any] | None = None, side: bool = False) -> str:
         """The question answered by a run of the agent system (agent_systems.answer): its job."""
         keep = ("document_id", "document_path", "sha256", "quote", "answer_format")
         return agent_systems.answer(self.ctx, sys_id, prompt, title=title, session_id=sess.id, thread_id=thread_id,
                                     agent_message_id=agent_msg_id, document_path=str(context.get("document_path") or ""),
                                     attachments=list(context.get("attachments") or []), context={k: context.get(k) for k in keep}, resume=resume,
-                                    workdir=workdir)
+                                    workdir=workdir, side=side)
 
     def _chat_scope(self, doc: Document) -> str:
         from .chats import chat_scope
@@ -1101,8 +1115,8 @@ class ThreadService:
             return {}
         return {"_instructions": [p for p in chosen if Path(p).is_file()], "_isolate": "instructions"}
 
-    def _locked(self) -> list[str]:
-        locks = self.ctx.locks
+    def _locked(self, locks: Any = None) -> list[str]:
+        locks = locks if locks is not None else self.ctx.locks
         return sorted({x["path"] or "(the whole folder)" for x in locks.list()}) if locks is not None else []
 
     def _links(self, doc_path: str | None) -> str:
@@ -1170,7 +1184,24 @@ class ThreadService:
         user = next((m for m in reversed(msgs[:idx]) if m.role == "user"), None)
         if user is None:
             raise conflict("MESSAGE_NOT_RETRYABLE", "no user question found for this message")
+        again = self._chat_action_of(target.job_id)
+        if again:  # a distill / update: the action itself (its page, its folder, its checks), not its message as a question
+            return await self.add_message(thread_id, MessageIn(text=str(again.get("note") or "-"), chat_action=again.get("action"), target_path=again.get("target"),
+                                                               target_workspace=again.get("workspace"), session_id=session_id, answer_format=answer_format))
         return await self.add_message(thread_id, MessageIn(text=user.content, session_id=session_id, answer_format=answer_format))
+
+    def _chat_action_of(self, job_id: str | None) -> dict[str, Any] | None:
+        """The distill / update a turn was (what add_message kept in its context)."""
+        if not job_id:
+            return None
+        with self.ctx.db.read() as s:
+            job = s.get(Job, job_id)
+            ctx_json = job.context_json if job is not None else None
+        try:
+            found = json.loads(ctx_json or "{}").get("_chat_action")
+        except ValueError:
+            return None
+        return found if isinstance(found, dict) and found.get("action") else None
 
     # ------------------------------------------------------------------ reanchor
     def reanchor(self, thread_id: str, body: "AnchorUpdateIn") -> dict[str, Any]:
@@ -1276,6 +1307,8 @@ class MessageIn(BaseModel):
     # `text` is then an optional note for the agent ("-" for none)
     chat_action: str | None = None
     target_path: str | None = Field(None, max_length=1000)
+    # distill: the open wiki folder the page goes into (None: the chat's own); its locks apply, and its Diff shows it
+    target_workspace: str | None = Field(None, max_length=64)
     dev_kind: str | None = Field(None, max_length=20)  # PR Development (see ThreadCreateIn)
     dev_context: dict[str, Any] | None = None
     # pictures pasted into the composer (data:image/…;base64 URLs): they go with this message

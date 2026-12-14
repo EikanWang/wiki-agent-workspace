@@ -419,6 +419,13 @@ def add_fake_review_queue(app) -> None:
                     {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED", "detailsUrl": None,
                      "startedAt": "2026-11-08T00:00:00Z", "completedAt": "2026-11-08T00:00:42Z"},
                     {"__typename": "CheckRun", "name": "docs-build", "conclusion": "SKIPPED", "status": "COMPLETED", "detailsUrl": None}]}}}}]}}}}
+        if "query GithubSearch" in query:  # the search box of Reviews and PR Development: pull requests and issues
+            q = variables["q"]
+            found = ([] if "is:issue" in q else nodes) + ([] if "is:pr" in q else [
+                {"__typename": "Issue", **{k: issue[k] for k in ("number", "title", "url", "state", "createdAt", "updatedAt", "author", "assignees")},
+                 "repository": {"nameWithOwner": "pytorch/pytorch", "isPrivate": False},
+                 "labels": {"nodes": [{"name": "module: xpu", "color": "1d76db"}]}, "replies": {"totalCount": 1}}])
+            return {"rateLimit": {"remaining": 4999}, "search": {"issueCount": len(found), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": found}}
         if "repo:" in variables.get("q", ""):
             return {"search": {"issueCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": watched if "repo:pytorch/ao" in variables["q"] else []}}
         return {"rateLimit": {"remaining": 4999}, "search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes},

@@ -3617,36 +3617,78 @@ async def ci_failures(owner: str, repo: str, number: int, body: CiIn, auth: tupl
 
 # ---------------------------------------------------------------------- search, PR state, issues
 
+# the search box of Reviews and PR Development: pull requests as in the review list, issues as in the Issues list
+SEARCH_QUERY = """
+query GithubSearch($q: String!, $after: String, $n: Int!, $me: String!) {
+  rateLimit { remaining resetAt }
+  search(query: $q, type: ISSUE, first: $n, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      __typename
+      ... on PullRequest {""" + PR_FIELDS + """      }
+      ... on Issue {
+        number title url state createdAt updatedAt author { login } repository { nameWithOwner isPrivate }
+        labels(first: 6) { nodes { name color } } assignees(first: 10) { nodes { login } } replies: comments { totalCount }
+      }
+    }
+  }
+}
+"""
+
+
 @router.get("/github/search")
-async def search_prs(q: str = Query(..., min_length=1, max_length=300), state: str = Query("open"),
+async def search_prs(q: str = Query(..., min_length=1, max_length=300), state: str = Query("open"), kind: str = Query("all"),
                      auth: tuple[AppContext, str] = Depends(require_owner)):
-    """Search pull requests on GitHub (GitHub's search syntax: words, repo:owner/name, author:, label:, …).
-    `owner/repo#123` or a PR link finds that PR. state: open (default; merged and closed PRs are left out),
-    closed (closed or merged) or all."""
+    """Search pull requests and issues on GitHub (GitHub's search syntax: words, repo:owner/name, author:, label:, …).
+    `owner/repo#123` or a PR / issue link finds that one. kind: all (default), pr or issue (`is:pr` / `is:issue` in
+    the text decides instead). state: open (default; merged and closed ones are left out), closed (closed or merged)
+    or all. An item's `kind` is pr, issue or rfc (an issue as in the Issues list, without a level)."""
+    from . import issue_watch
+
     ctx, owner = auth
     if state not in ("open", "closed", "all"):
         raise ApiError(400, "INVALID_STATE", "state must be open, closed or all")
+    if kind not in ("all", "pr", "issue"):
+        raise ApiError(400, "INVALID_KIND", "kind must be all, pr or issue")
     text = q.strip()
-    m = re.fullmatch(r"(?:https://github\.com/)?([\w.-]+)/([\w.-]+)(?:#|/pull/)(\d+)/?", text)
-    query = f"is:pr repo:{m.group(1)}/{m.group(2)} {m.group(3)}" if m else ("" if re.search(r"\bis:(pr|issue)\b", text) else "is:pr ") + text
+    m = re.fullmatch(r"(?:https://github\.com/)?([\w.-]+)/([\w.-]+)(#|/pull/|/issues/)(\d+)/?", text)
+    if m:
+        only = {"/pull/": "pr", "/issues/": "issue"}.get(m.group(3), kind)
+        query = f"repo:{m.group(1)}/{m.group(2)} {m.group(4)}"
+    else:
+        only = "all" if re.search(r"\b(is|type):(pr|issue)\b", text) else kind
+        query = text
+    if only != "all":
+        query = f"is:{only} {query}"
     if not re.search(r"\b(is|state):(open|closed|merged|unmerged)\b", text):
         query += {"open": " is:open", "closed": " is:closed", "all": ""}[state]
-    d = await asyncio.to_thread(_hooks(ctx)[0], REVIEW_QUERY, {"q": query + " archived:false", "after": None, "n": 30, "me": owner})
+    d = await asyncio.to_thread(_hooks(ctx)[0], SEARCH_QUERY, {"q": query + " archived:false", "after": None, "n": 30, "me": owner})
     s = d.get("search") or {}
-    items = [normalize(n, owner) for n in s.get("nodes") or [] if n and n.get("number")]
+    prefs = load_prefs(ctx)
+    items: list[dict[str, Any]] = []
+    for n in s.get("nodes") or []:
+        if not n or not n.get("number"):
+            continue
+        if n.get("__typename") == "Issue":
+            it = issue_watch.classify({**n, "comments": n.get("replies") or n.get("comments")}, prefs["issue_watch"], owner, set(), any_issue=True)
+            items.append({**it, "private": bool((n.get("repository") or {}).get("isPrivate"))})
+        else:
+            items.append({**normalize(n, owner), "kind": "pr"})
     if m:
-        items = [x for x in items if x["number"] == int(m.group(3))] or items
-    if any(x.get("talk_since_mine") for x in items):
+        items = [x for x in items if x["number"] == int(m.group(4))] or items
+    prs = [x for x in items if x["kind"] == "pr"]
+    if any(x.get("talk_since_mine") for x in prs):
         known = kv_get(ctx, addressed_key(owner), {}) or {}
-        answers = await asyncio.to_thread(classify_addressed, _hooks(ctx)[0], owner, items, known)
+        answers = await asyncio.to_thread(classify_addressed, _hooks(ctx)[0], owner, prs, known)
         if any(known.get(k) != v for k, v in answers.items()):
             kv_put(ctx, addressed_key(owner), dict(list({**known, **answers}.items())[-2000:]))  # the next queue refresh trims it
-    prefs = load_prefs(ctx)
-    if state == "open":  # the search index lags behind merges: never show a merged / closed PR here
+    if state == "open":  # the search index lags behind merges: never show a merged / closed one here
         items = [x for x in items if x["state"] == "OPEN"]
     elif state == "closed":
         items = [x for x in items if x["state"] != "OPEN"]
-    return {"query": query, "total": s.get("issueCount", 0), "items": [with_level(x, prefs, _priority_results(ctx)) for x in items]}
+    return {"query": query, "total": s.get("issueCount", 0),
+            "items": [with_level(x, prefs, _priority_results(ctx)) if x["kind"] == "pr" else x for x in items]}
 
 
 M_READY = "mutation MarkReady($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"

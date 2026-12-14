@@ -824,6 +824,75 @@ async def test_key_files_switch_through_the_switch_command_and_a_refused_key_is_
     base.configure_key_files(None, None)
 
 
+async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_found(running_app, settings, tmp_path,
+                                                                                    fake_env, monkeypatch):
+    """The user selects any key file (it joins the pool, kept after a restart); "Find a working key" checks the key in
+    use and tries the others in turn until the switch command accepts one; failures expire after key_retry_minutes."""
+    from backend.app.agents import base
+    from conftest import FAKES
+
+    target = tmp_path / "bedrock.token"
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "key1.token").write_text("revoked-1\n")
+    (keys / "key2.token").write_text("revoked-2\n")
+    (keys / "key3.token").write_text("good-3\n")
+    (keys / "key4.token").write_text("")
+    for f in keys.iterdir():
+        f.chmod(0o600)
+    (keys / "key3.token").chmod(0o644)
+    target.write_text("quota-hand")
+    monkeypatch.setenv("FAKE_KEY_TARGET", str(target))
+    settings.agent_key_files = [str(keys / "key1.token")]
+    settings.agent_key_switch_command = str(FAKES / "fake-key-switch")
+    settings.agent_key_target = str(target)
+    h = await running_app(settings)
+    api = h.api
+    st = (await api.get("/api/v1/agent-keys")).json()
+    assert st["active"] == "the key in bedrock.token (not one of the key files)"
+    assert st["candidates"] == [str(keys / "key2.token"), str(keys / "key3.token")]  # not the empty one, nor key 1
+    r = await api.post("/api/v1/agent-keys/add", json={"path": "key2.token"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "KEY_FILE_INVALID"
+    r = await api.post("/api/v1/agent-keys/add", json={"path": str(keys / "key4.token")})
+    assert r.status_code == 400 and "is empty" in r.json()["error"]["message"]
+    # a refused file stays in the pool as failed; a good one is put in use
+    r = await api.post("/api/v1/agent-keys/add", json={"path": str(keys / "key2.token")})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "KEY_SWITCH_FAILED" and "revoked-2" not in r.text
+    st = (await api.post("/api/v1/agent-keys/add", json={"path": str(keys / "key3.token")})).json()
+    assert st["active"] == "API key 3 (key3.token)" and target.read_text() == "good-3"
+    assert [(k["added"], k["failed"], k["private"]) for k in st["keys"]] == [(False, False, True), (True, True, True), (True, False, False)]
+    assert st["candidates"] == []
+    # the in-use key stops working: key 3 is checked first, then 1 and 2 (refused), until none works
+    (keys / "key3.token").write_text("revoked-3\n")
+    target.write_text("revoked-3")
+    (fake_env / "key_switch.log").unlink()
+    r = await api.post("/api/v1/agent-keys/check")
+    assert r.status_code == 400 and "No API key of the pool works now" in r.json()["error"]["message"]
+    assert (fake_env / "key_switch.log").read_text().split() == ["revoked-3", "revoked-1", "revoked-2"]
+    assert "revoked" not in r.text
+    # key 2 renewed: found, though it failed a moment ago
+    (keys / "key2.token").write_text("good-2\n")
+    st = (await api.post("/api/v1/agent-keys/check")).json()
+    assert st["checked"]["in_use"] == "API key 2 (key2.token)" and target.read_text() == "good-2"
+    assert [k["failed"] for k in st["keys"]] == [True, False, True]
+    # a failure is forgotten once key_retry_minutes passed (the key is tried by the next switch again)
+    for k, (at, why) in list(base._key_failed.items()):
+        base._key_failed[k] = (at - base.KEY_RETRY_AFTER, why)
+    assert not any(k["failed"] for k in (await api.get("/api/v1/agent-keys")).json()["keys"])
+    # the added files are kept after a restart; only they can be removed
+    await h.stop()
+    h = await running_app(settings)
+    api = h.api
+    st = (await api.get("/api/v1/agent-keys")).json()
+    assert [k["label"] for k in st["keys"]] == ["API key 1 (key1.token)", "API key 2 (key2.token)", "API key 3 (key3.token)"]
+    assert st["active"] == "API key 2 (key2.token)"
+    assert (await api.post("/api/v1/agent-keys/remove", json={"index": 1})).status_code == 400
+    st = (await api.post("/api/v1/agent-keys/remove", json={"index": 3})).json()
+    assert [k["label"] for k in st["keys"]] == ["API key 1 (key1.token)", "API key 2 (key2.token)"]
+    assert st["candidates"] == [str(keys / "key3.token")]
+    base.configure_key_files(None, None)
+
+
 def test_key_failures_are_told_apart_from_other_errors():
     from backend.app.agents.base import is_key_failure
 

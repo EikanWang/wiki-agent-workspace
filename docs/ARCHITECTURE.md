@@ -38,7 +38,8 @@ backend/app/
 
   documents.py     DocumentService (one per root): safe paths, file tree + kinds + Git status, open (all formats),
                    version snapshots, direct editing (conditional save), reading state, review marks, diff,
-                   relink, recent, hide/delete history; routes under /files, /documents, /recent, /raw, /office
+                   relink, recent, hide/delete history; routes under /files, /documents, /recent, /raw,
+                   /html-view (an HTML file in the sandbox of HTML answers), /office
   textmodel.py     markdown-it-py rendering, text/source → code block, .docx → HTML (mammoth), .pptx → HTML
                    (python-pptx: slide sections, nested bullets, tables, inline images, notes), .vsdx → HTML
                    (pages and shape text in reading order), the deterministic text model (mirrors
@@ -121,8 +122,11 @@ backend/app/
                    snapshots/chats/<folder id>/, never in the wiki) reusing threads, sessions and streaming;
                    /chats list/create/archive/star/rename (documents.hidden; kv chat_about / chat_starred);
                    build_chat_prompt (the conversation so far, locks, reference folders) and the distill (target page
-                   checked against locks / the folder) and update actions (MessageIn.chat_action); edits are reviewed
-                   in the Diff view. A chat with scope control_center (kv chat_scope / chat_control) gets read-only
+                   .md or .html checked against locks / the folder) and update actions (MessageIn.chat_action); edits
+                   are reviewed in the Diff view. A distill into another open wiki folder (MessageIn.target_workspace)
+                   runs in a new session of that folder (same provider / model, the whole conversation in the prompt;
+                   its locks; the thread keeps the chat's session). The retry of a failed action is that action
+                   again (the job's context `_chat_action`), not its message as a question. A chat with scope control_center (kv chat_scope / chat_control) gets read-only
                    app evidence each turn (control_center.py; GET /chats/context)
   control_center.py  that evidence: the live Reviews queue (owner's GitHub sign-in only), recent Repo Insights
                    summaries / reports, the folder's recent agent jobs; framed as untrusted data in the prompt; the
@@ -169,7 +173,9 @@ backend/app/
                    plus per-module caps, parallel delegations stop their siblings when one fails, approval gates per
                    step (run.waitings), a `must_delegate` agent's final answer given without delegating sent back once
                    (NUDGE, step kind nudge); in a discussion's run an agent that may delegate gets TEAM_TAIL with the
-                   question (written for one agent answering alone); turns via JobManager (kind agentsys, `_cwd` the run's shared folder,
+                   question (written for one agent answering alone), and in the run of a chat's side question
+                   (run.discussion.side) the agent given the question gets SIDE_TEAM_TAIL and delegates before it
+                   answers like a `must_delegate` agent; turns via JobManager (kind agentsys, `_cwd` the run's shared folder,
                    `_skill_list` = only the agent's skills), routes read from a ```waw-route block and checked
                    against the links; an agent on an SSH machine works as a server-mode machine chat (on-<name>
                    helpers); runs alive at a restart show as interrupted — /agent-systems, /agent-runs.
@@ -272,6 +278,10 @@ backend/app/
                    (REST POST / DELETE pulls/{n}/requested_reviewers); /ci-failures: check-runs of the head commit,
                    failing GitHub Actions jobs' logs saved to snapshots/github/<o>/<r>/<n>.ci/ (excerpt = output
                    before the ##[error] marks); /definition (code_nav.py); /cache (github_cache.py)
+                   · GET /github/search (the search box of Reviews and PR Development): one GraphQL search of pull
+                   requests and issues (kind=all|pr|issue, state=open|closed|all; is:pr / is:issue in the text
+                   decides); a PR as in the queue (with its level), an issue as issue_watch.classify gives it
+                   (any_issue: also one that is not listed), without a level
                    · agent review: a thread created with pr_review=true gets numbered diffs and the ```waw-review
                    contract in its prompt (annotations.build_pr_prompt); the run is recorded in kv
                    agent_review:<repo>#<n> and, once its message completes, GET .../comments turns the block into
@@ -378,8 +388,9 @@ backend/app/
     base.py        adapter contract (AgentAdapter: capabilities / list_sessions / create_session / resume_turn /
                    list_models / variants / default_model / session_exists; TurnHandle: events / cancel /
                    respond_permission), event types, SubprocessTurn, agent env (env_script), API key pool (key_files
-                   + key_switch_command, or env_script as a list: is_key_failure / switch_key / key_status, used by
-                   jobs.py on a failed turn and by /agent-keys)
+                   + key_switch_command, plus the files added in the app (kv agent_key_files), or env_script as a list:
+                   is_key_failure / switch_key / find_working_key / key_status, used by jobs.py on a failed turn and by
+                   /agent-keys, /agent-keys/use|add|remove|check|reset)
     opencode.py    OpenCode CLI adapter (JSON lines; v1 / v2 argv by `opencode --version`; prompt on argv, stdin
                    when long) and server adapter (HTTP + SSE); --model provider/model#variant
     codex.py       Codex `exec --json` adapter (new + resume, prompt on stdin), session listing from $CODEX_HOME;
@@ -549,14 +560,17 @@ frontend/src/
                    MarkdownView, MermaidBlocks, FindBar, Editor (in-browser editing), PreviewDialog, Refs
     discussions    DiscussionPanel (Individual/Flat + useJobStream), MentionTextarea, Pictures, SelectionAsk,
                    HtmlAnswer (AgentAnswer: an answer as Markdown + its pages in sandboxed frames;
-                   AnswerFormatSwitch: a composer's conversation form); MessageView's per-answer MD | HTML toggle
+                   HtmlFileView: an .html file of the wiki in the same frame; AnswerFormatSwitch: a composer's
+                   conversation form); MessageView's per-answer MD | HTML toggle
                    (useAnswerForms: a rewrite streamed while it runs), SessionPicker, SessionOptions, ModelPicker, ModelChoice,
-                   AgentDefaultsDialog, ChatsPage, ChatView
+                   AgentDefaultsDialog, ChatsPage, ChatView, WikiFolderPicker (the
+                   folder of a distilled page, in any open wiki folder)
     diff / git     DiffReview (unified/split, ranges, inline threads, review tray), DiffView, CommitPanel
     PR Review      ReviewsPanel, PrView, PrConversation (the Overview as GitHub's Conversation tab: timeline,
                    merge box, comment box, side column; Octicons), PrDiff, DefinitionPeek, AgentFindings, DeferMenu,
                    MonitorsPanel, ReviewPriority, ReviewLearning, ReviewSkills, CommentStyles, LocalRepo, GhUser
-                   (+ GhAvatar), GithubRate
+                   (+ GhAvatar), GithubRate, GithubSearch (GET /github/search: pull requests and issues; the box
+                   of ReviewsPanel and of DevPanel, each giving its own row for a pull request)
     PR Development DevPanel, MyPrs, DevSetupDialog, DevView, DevTabs, DevAgentPanel, DevChanges, DevTerminal,
                    DevPrState, DevBench; webide/ (the web editor: WebIde workbench — explorer, search, problems,
                    tabs, quick open, status bar — around a trimmed Monaco build (monaco.ts), languages.ts, lsp.ts:
@@ -715,6 +729,10 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   this boundary (it carries the loading rules as a `<meta>` CSP). A page of an answer's rewrite in the other form
   (`?format=html`, renderings.py) is served by the same route under the same rules. Pinned by
   `tests/backend/test_html_answers.py`, `tests/backend/test_renderings.py` and `tests/frontend/html_answers.spec.ts`.
+  An `.html` / `.htm` file of a wiki folder (e.g. a chat distilled into an HTML page) is shown the same way in the
+  reader's Rendered view (`HtmlFileView`): `GET /html-view?path=` (documents.py) serves the file through
+  `compose()` with the same CSP and the same frame-only rule; `open` with a relative link opens that file of the
+  folder, `prompt` only copies the text. The Source view is the file as text (selection, discussions, editing).
 
 ## Development workflow
 
