@@ -1150,12 +1150,16 @@ class PublishIn(BaseModel):
 
 
 @router.post("/library/skills/publish", status_code=201)
-def publish_skill(body: PublishIn, ctx: AppContext = Depends(require_auth_mutating)):
-    """Publish the checked snapshot of a Skill package draft as the next revision of the Skill it was forked from."""
-    from ..skill_packages import PackageProblem
+def publish_skill(body: PublishIn, as_: str | None = Query(None, alias="as"),
+                  ctx: AppContext = Depends(require_auth_mutating)):
+    """Publish the checked snapshot of a Skill package draft as the next revision of the Skill it was forked from.
+    The draft is authorized first, as every draft operation is (403 `source_denied` while the `?as=` principal's
+    `source` privilege on the workflow it was forked from is revoked); a refusal writes nothing."""
+    from ..skill_packages import PackageProblem, authorize
     from ..skill_packages import store as drafts
 
     try:
+        authorize(ctx, body.draft, viewer_of(as_))
         origin, root, files, digest = drafts(ctx).checked_files(body.draft, body.snapshot)
     except PackageProblem as exc:
         raise ApiError(exc.status, exc.code, str(exc), exc.details) from None

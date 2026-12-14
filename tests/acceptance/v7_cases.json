@@ -284,7 +284,8 @@
    "tests/backend/test_workflows_acceptance7_priv.py::test_e15_source_execution_and_audit_are_revoked_independently_and_checked_on_every_operation",
    "tests/backend/test_workflows_acceptance7_priv.py::test_e15_an_execution_revoked_while_a_caller_waits_stops_it_at_the_next_hop",
    "tests/backend/test_workflows_acceptance7_priv.py::test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks_of_its_workflow",
-   "tests/backend/test_workflows_acceptance7_priv.py::test_run03_e15_an_execution_revoked_during_a_wait_is_checked_again_and_the_next_action_never_runs"
+   "tests/backend/test_workflows_acceptance7_priv.py::test_run03_e15_an_execution_revoked_during_a_wait_is_checked_again_and_the_next_action_never_runs",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_a_revoked_source_refuses_publishing_the_drafts_made_from_it_and_writes_nothing"
   ]
  },
  "E16": {

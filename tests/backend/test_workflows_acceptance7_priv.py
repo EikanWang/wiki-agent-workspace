@@ -435,6 +435,54 @@ async def test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks
     assert did not in [x["id"] for x in (await api.get(f"{SP}/drafts")).json()["drafts"]]
 
 
+async def test_e15_a_revoked_source_refuses_publishing_the_drafts_made_from_it_and_writes_nothing(running_app, monkeypatch):
+    from test_skill_verification import fingerprint
+
+    h = await running_app()
+    api = h.api
+    await optimize_run(api, monkeypatch)
+    b = (await api.get(f"{SP}/bound?host=local&workflow=candidate&revision=1&path=analyze")).json()
+    draft = (await api.post(f"{SP}/drafts", json={"kind": "bound", "host": "local", "workflow": "candidate", "revision": 1,
+                                                  "nodePath": ["analyze"], "digest": b["binding"]["digest"]})).json()
+    D = f"{SP}/drafts/{draft['id']}"
+    text = (await api.get(f"{D}/file?path=SKILL.md")).json()["text"]
+    edit = [{"op": "replace", "path": "SKILL.md", "content": text + "\nOne more line.\n"}]
+    snap = (await api.post(f"{D}/save", json={"token": draft["token"], "ops": edit})).json()["snapshot"]
+    fork = await api.post(f"{D}/fork", json={"ops": [{"op": "replace", "path": "SKILL.md", "content": text + "\nForked.\n"}]})
+    assert fork.status_code == 201, fork.text
+    fork = fork.json()
+    for d, sid in ((draft["id"], snap), (fork["id"], fork["snapshot"])):
+        assert (await api.post(f"{SP}/drafts/{d}/check", json={"snapshot": sid})).json()["ok"]
+    # a publication with a request id, made while the source was readable: replaying it later is refused too
+    first = await api.post(f"{L}/skills/publish", json={"draft": fork["id"], "snapshot": fork["snapshot"],
+                                                         "requestId": "pub-before-revoke"})
+    assert first.status_code == 201 and first.json()["created"], first.text
+    lib = (await api.get(f"{L}/skills/demo.analyst")).json()
+
+    r = await api.post(f"{L}/access", json={"workflow": "candidate", "principal": "author", "privilege": "source",
+                                            "granted": False})
+    assert r.status_code == 200
+    before = fingerprint(h)
+    for q in ("", "?as=author"):
+        for body in ({"draft": draft["id"], "snapshot": snap}, {"draft": draft["id"], "snapshot": snap, "requestId": f"publish{q[4:]}-1"},
+                     {"draft": fork["id"], "snapshot": fork["snapshot"]},
+                     {"draft": fork["id"], "snapshot": fork["snapshot"], "requestId": "pub-before-revoke"}):
+            r = await api.post(f"{L}/skills/publish{q}", json=body)
+            assert (r.status_code, r.json()["error"]["code"]) == (403, "source_denied"), (q, body, r.text)
+            assert not leaks(r.text)
+    # nothing written: no revision, no release, no publication record
+    assert fingerprint(h) == before
+    assert (await api.get(f"{L}/skills/demo.analyst")).json() == lib
+    for rid in ("publish-1", "publishauthor-1"):
+        assert (await api.get(f"{L}/skills/publications/{rid}")).status_code == 404
+    # another principal keeps its privilege, and granting it again lets the author publish
+    await api.post(f"{L}/access", json={"workflow": "candidate", "principal": "author", "privilege": "source",
+                                        "granted": True})
+    again = await api.post(f"{L}/skills/publish?as=author", json={"draft": draft["id"], "snapshot": snap})
+    assert again.status_code == 201 and again.json()["created"], again.text
+    assert again.json()["skill"] == "demo.analyst@3" and first.json()["skill"] == "demo.analyst@2"
+
+
 async def test_run03_e15_an_execution_revoked_during_a_wait_is_checked_again_and_the_next_action_never_runs(running_app):
     from test_workflows_composition import copy_child, held
 

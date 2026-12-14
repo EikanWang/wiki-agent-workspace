@@ -107,15 +107,15 @@ a performance result.
 
 ## Test report
 
-The run of 14 December 2026, on the Stage 4 review round 1 commit (parent `fdbb102`), Linux x86-64, Python 3.14, Node 22, no GPU.
+The run of 14 December 2026, on the Stage 4 review round 2 commit (parent `ea84e60`), Linux x86-64, Python 3.14, Node 22, no GPU.
 The per-case records are in [V7_QUALIFICATION.md](V7_QUALIFICATION.md). Each record has the case ID, the mode, the
 revision and environment, the command, the expected and observed results, the verdict, the first divergence and the
 evidence. That file was written by `qualify_v7.py --junit … --playwright-json …` from the runs below.
 
 | run | result |
 |---|---|
-| `scripts/test.sh` (the whole backend regression suite) | 910 passed, 2 failed: `test_github_hub.py::test_pr_file_content_for_expanding_the_diff` and `test_bench.py::test_runs_definitions_locks_compare_ab[local]`, known timing-flaky tests unrelated to V7. Both pass when run again. |
-| Playwright, the 10 V7 browser specs (composition, library, native, canvas, bound, countloop, skills, run01, review4, e13) | 55 passed |
+| `scripts/test.sh` (the whole backend regression suite) | 912 passed, 1 failed: `test_github_hub.py::test_pr_file_content_for_expanding_the_diff`, a known timing-flaky test unrelated to V7. It passes when run again. |
+| Playwright, the 10 V7 browser specs (composition, library, native, canvas, bound, countloop, skills, run01, review4, e13) | 55 passed (run on the round 1 commit; round 2 changed no frontend file) |
 | `run-fixtures --release all` | 67/67 fixtures as expected |
 | `author_demo_v7.py` | 9/9 steps OK |
 | `tools/check_bundle.py` (in the package) | Kit OK, 124 case IDs |

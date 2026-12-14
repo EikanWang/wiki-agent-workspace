@@ -696,8 +696,14 @@ it protects:
 
 - `source`: the bound Skills of the workflow's Agent nodes resolve with `sourceAccess: "denied"`. The binding and its
   digest are shown, but the package is not, and `bound/file` and creating a draft from it answer 403 `source_denied`.
+  A draft already made from one of these Skills, and every draft forked from that draft, is the Skill's source too.
+  Every operation on it but discarding it answers 403 `source_denied` without content: opening, reading a file,
+  working on it, saving, forking, checking, exporting, the archive, verification and publishing it
+  (`POST /library/skills/publish`, also when it replays a request id). A refused publication writes nothing: no
+  revision, no release, no publication record. The same holds for a fork of the workflow.
 - `execution`: starting the workflow answers 403 `EXECUTION_DENIED`. A caller that would reach it is refused before it
-  starts (409 `CHILD_NOT_ACCESSIBLE`). A run that is already active fails `access_denied` at its next hop into it.
+  starts (409 `CHILD_NOT_ACCESSIBLE`). A run that is already active is checked again before each of its actions and
+  fails `access_denied` before the next one, also when the revocation happened while it waited.
 - `audit`: its runs' raw traces answer 403 `AUDIT_DENIED`. The run itself stays readable.
 
 `GET /library/access` lists what is revoked. Granting a privilege again restores it.
@@ -915,7 +921,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `POST /workflows/{id}/types/adopt` | `{release, revision?}` → a new revision bound to that type revision's release (`source: type`); 409 `INCOMPATIBLE_RELEASE` with one problem per affected port when a type the graph uses changes incompatibly (nothing stored; earlier revisions stay pinned); 400 `NO_RELEASE`, `NOT_A_TYPE_REVISION` (the release differs in more than its types) |
 | `GET /library[?q=&kind=&release=&accepts=&produces=&status=&archived=&as=]` | the components the principal may see: `items[]` (`kind`, `id`, `title`, `description`, `status`, `types`, and per kind `revisions`, `callers`, `inputs`, `outputs`, `outcomes`, `role`, `skill`, `model`, `tools`, `roles`) |
 | `GET /library/skills/{name}[?as=]` | `revisions[]`: `ref`, `digest`, `package`, `files`, `permits` (release, handler, role), `source` (`release` or `published`), `origin`, `archived`, `available`, `status`, `callers`, `historical`, `diagnostics` |
-| `POST /library/skills/publish` | `{draft, snapshot}` → 201 `skill`, `revision`, `digest`, `created`, `release` (`release`, `digest`, `base`, `created`) |
+| `POST /library/skills/publish[?as=]` | `{draft, snapshot, requestId?}` → 201 `skill`, `revision`, `digest`, `created`, `release` (`release`, `digest`, `base`, `created`); 403 `source_denied` (nothing written) while the principal's `source` privilege on the workflow the draft was forked from is revoked |
 | `POST /library/skills/approve` | `{ref, release, handler}` → the release that is `release` with that handler's role bound to the published `ref` (registered once) |
 | `POST /library/skills/archive` | `{ref, archived}` |
 | `POST /library/workflows/{id}/fork[?as=]` | `{id, revision?}` → 201 `workflow`, `origin` (`workflow`, `revision`, `definition`, `forkedAt`), `draft`; 409 `ID_TAKEN`, 404 `NO_REVISION` |
