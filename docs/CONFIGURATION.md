@@ -359,6 +359,7 @@ It is read when the server starts.
 
 | key | default | meaning |
 |---|---|---|
+| `[workflows]` `live_models` | `false` | allow calls of live model profiles (adapter `agent-cli`, [WORKFLOWS.md](WORKFLOWS.md#live-model-profiles)): the isolated **Check** of a profile revision in the library and live runs of native workflows. Off, both are refused with `LIVE_OFF`; each call is a turn of the host's own agent CLI login and spends that account's credits. Fixture runs never call a live profile |
 | `[workflows.model]` `provider` | the app's default provider | the agent CLI each role runs on. Each invocation is a new session, read-only, in an empty folder under `<state dir>/workflow-sandbox/` |
 | `[workflows.model]` `model` | the provider's default | the model of those sessions |
 | `[workflows.sources]` *name* = folder | — | the source collections of the Wiki evidence review. Each is a Git checkout, relative to the workspace or absolute. A file's revision is the short hash of the last commit that changed it. The example's `kb` is such a name |

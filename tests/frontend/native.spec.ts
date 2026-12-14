@@ -496,3 +496,89 @@ test("Structure draft, simulation copy, correction, artifact, operation inspecto
   await page.unroute(`**/api/v1/workflows/${WF}/layout`);
   expect(errs).toEqual([]);
 });
+
+test("Live run: the Analyst adopted on a live model profile (the fake opencode CLI) answers a run labelled LIVE", async ({ page, request }) => {
+  const { call, errs } = await open(page);
+  // a live profile (agent-cli: the host's opencode login, here the fake CLI), approved for the Analyst and adopted at analyze
+  const made = (await call("POST", "/library/models", { name: "e2e-cli", adapter: "agent-cli", settings: { provider: "opencode", model: "fake/alpha" } })).body;
+  const rel = (await call("POST", "/library/models/approve", { ref: made.ref, release: "profile-demo@1", handler: "profile.analyze" })).body;
+  const body = { sites: [["analyze"]], model: made.ref };
+  const pv = (await call("POST", `/library/workflows/${WF}/adoptions/preview`, body)).body;
+  expect(pv.runnable).toBe(true);
+  expect((await call("POST", `/library/workflows/${WF}/adoptions`, { ...body, revision: 1, token: pv.token })).status).toBe(201);
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  const activity = page.getByTestId("activity-agentsys");
+  if ((await activity.getAttribute("aria-pressed")) !== "true") await activity.click();
+  await page.locator(`[data-testid="wf-item"][data-wf="${WF}"]`).click();
+  const view = page.locator('[data-testid="wf-view"][data-native="true"]');
+  await expect(view.getByTestId("wf-revision")).toHaveValue("2");
+  await viewAs(view, "reviewer");
+
+  // a live run takes typed or stored inputs, never a fixture world's
+  await view.getByTestId("wf-tab-runs").click();
+  await view.getByTestId("wf-live").check();
+  await expect(view.getByTestId("wf-fixture")).toBeDisabled();
+  await expect(view.getByTestId("wf-start")).toBeDisabled();
+  for (const input of ["profile", "goalUs"]) await view.locator(`[data-testid="dat-run-source"][data-input="${input}"]`).selectOption("typed");
+  await expect(view.getByTestId("wf-start")).toBeEnabled();
+  const want = supplied("expected-A.json");
+  await request.post("/e2e/agent-replies", { data: ["```json\n" + JSON.stringify({ outcome: "done", data: want.terminalOutput }) + "\n```"] });
+  const before = await runIds(call);
+  await view.getByTestId("wf-start").click();
+  let id = "";
+  await expect.poll(async () => { id = (await runIds(call)).find((x) => !before.includes(x)) ?? ""; return id; }, { timeout: 30000 }).not.toBe("");
+  await ended(view, call, id, "completed");
+  const d = (await call("GET", `/workflows/runs/${id}`)).body;
+  expect([d.mode, d.synthetic, d.label, d.release]).toEqual(["live", false, "live", rel.release]);
+  expect(d.invocations[0].loader.model.observed.model).toBe("fake/alpha");
+  await expect(view.locator(`[data-testid="wf-run-item"][data-run="${id}"]`)).toContainText(/^completedLIVE · r2/);
+  expect(errs).toEqual([]);
+});
+
+test("DAT-04: a map, a Markdown document and a trace reference survive save and reopen; the Analyst gets none; nothing is executed", async ({ page }) => {
+  const { view, call, errs } = await open(page);
+  await openData(view, "source", "values");
+  await importFixture(view, "profile-initial");
+  await viewAs(view, "reviewer");
+  await expect(view.locator('[data-testid="dat-values"][data-viewer="reviewer"][data-ready="true"]')).toBeVisible();
+  const ed = (p: string) => view.getByTestId(`dat-edit-source_${p}`);
+  const hostile = `# Notes\n<img src="x-dat04" onerror="window.__dat04 = 'img'"><script>window.__dat04 = 'script'</script>\n[link](javascript:window.__dat04='link')`;
+  await ed("extra_key").fill("kernel");
+  await ed("extra_add").click();
+  await ed("extra_kernel").fill(`<b onmouseover="window.__dat04='map'">gemm</b>`);
+  await ed("analysis").fill(hostile);
+  await ed("trace_ref").fill("fixture/trace-8");
+  await view.getByTestId("dat-value-save").click();
+  await saved(view);
+  const stored = await newest(call);
+  expect(stored.value.extra.kernel).toBe(`<b onmouseover="window.__dat04='map'">gemm</b>`);
+  expect(stored.value.analysis).toEqual({ mediaType: "text/markdown", text: hostile });
+  expect(stored.value.trace).toMatchObject({ ref: "fixture/trace-8", version: 1 });
+
+  // reopen: a new page load shows the three as they were saved, as text
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  const activity = page.getByTestId("activity-agentsys");
+  if ((await activity.getAttribute("aria-pressed")) !== "true") await activity.click();
+  await page.locator(`[data-testid="wf-item"][data-wf="${WF}"]`).click();
+  await viewAs(view, "reviewer");
+  await openData(view, "source", "values");
+  await expect(view.locator('[data-testid="dat-values"][data-viewer="reviewer"][data-ready="true"]')).toBeVisible();
+  await expect(ed("analysis")).toHaveValue(hostile);
+  await expect(ed("extra_kernel")).toHaveValue(`<b onmouseover="window.__dat04='map'">gemm</b>`);
+  await expect(ed("trace_ref")).toHaveValue("fixture/trace-8");
+  await ed("analysis").hover();
+  await ed("extra_kernel").hover();
+  expect(await page.evaluate(() => (window as unknown as { __dat04?: string }).__dat04)).toBeUndefined();
+  await expect(page.locator('img[src="x-dat04"]')).toHaveCount(0);
+  await expect(page.locator("b[onmouseover]")).toHaveCount(0);
+
+  // a run of that value: the projection gives the Analyst latency and the selected counter only
+  const run = (await call("POST", `/workflows/${WF}/runs?wait=true`, { fixture: "profile-initial", values: { profile: stored.id } })).body;
+  expect(run.status).toBe("completed");
+  const input = (await call("GET", `/workflows/runs/${run.id}?as=reviewer`)).body.invocations[0].input;
+  expect(input).toEqual(supplied("expected-A.json").agentInput);
+  expect(JSON.stringify(input)).not.toMatch(/dat04|gemm|trace-8|Notes/);
+  expect(errs).toEqual([]);
+});

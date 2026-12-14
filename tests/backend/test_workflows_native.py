@@ -583,9 +583,10 @@ async def test_native_requests_are_refused_with_their_own_codes(running_app):
         r = await api.get(url + ("&" if "?" in url else "?") + "as=root")
         assert await code(r) == (400, "BAD_VIEWER"), url
     assert await code(await api.post(f"{wf}/preview?as=root", json={"consumer": "analyze.profile"})) == (400, "BAD_VIEWER")
-    # schema 2 has no observer principals, data versions, mapping or stored values
+    # schema 2 has only the author's reduced run and trace views: no data versions, mapping or stored values
     lbase = f"{W}/runs/{legacy['id']}"
-    assert await code(await api.get(f"{lbase}/traces?as=reviewer")) == (400, "NOT_NATIVE")
+    assert (await api.get(f"{lbase}/traces?as=author")).json()["viewer"] == "author"
+    assert await code(await api.get(f"{lbase}/traces?as=root")) == (400, "BAD_VIEWER")
     assert (await api.get(f"{lbase}/traces")).status_code == 200
     for url in (f"{lbase}/data", f"{lbase}/replay", f"{base}/compare/{legacy['id']}", f"{W}/wiki-evidence-review/mapping",
                 f"{W}/wiki-evidence-review/values"):

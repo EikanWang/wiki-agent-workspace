@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -37,6 +38,30 @@ MODEL_ADAPTERS: dict[str, dict[str, Any]] = {
             "timeoutSeconds": {"type": "integer", "min": 1, "max": 600, "default": 60, "doc": "Time limit of one call."},
         },
     },
+    "agent-cli": {
+        "title": "Host agent CLI (live)", "live": True,
+        "doc": "Each call is a fresh read-only session of one of this host's agent CLIs, in an empty scratch folder. "
+               "The connection is the CLI's own login on this host: no secret is stored in the profile.",
+        "connection": "the provider CLI's own login on this host",
+        "settings": {
+            "provider": {"type": "choice", "of": ["opencode", "codex", "antigravity"], "default": "opencode",
+                         "doc": "The agent CLI that answers (it must be enabled and available on this host)."},
+            "model": {"type": "string", "default": "", "maxLength": 200, "pattern": r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*|",
+                      "patternDoc": "a provider model identifier such as anthropic/claude-sonnet-4, or empty",
+                      "doc": "The provider's model identifier; empty: the provider's configured default. The "
+                             "identifier the provider reports is recorded with every call."},
+            "structuredOutput": {"type": "boolean", "default": True, "capability": True,
+                                 "doc": "The reply is one JSON object checked against the leaf's outcomes and outputs."},
+            "toolCalls": {"type": "boolean", "default": False, "capability": True, "fixed": True,
+                          "doc": "Not offered: this adapter gives a native leaf no tool."},
+            "inputModalities": {"type": "list", "of": ["text"], "default": ["text"], "capability": True,
+                                "doc": "What the model accepts as input (text only through a CLI prompt)."},
+            "maxOutputChars": {"type": "integer", "min": 100, "max": 200000, "default": 20000,
+                               "doc": "Output limit: a longer answer is refused as invalid output."},
+            "timeoutSeconds": {"type": "integer", "min": 10, "max": 3600, "default": 300,
+                               "doc": "Time limit of one call."},
+        },
+    },
 }
 CAPABILITIES = tuple(k for k, v in MODEL_ADAPTERS["scripted"]["settings"].items() if v.get("capability"))
 
@@ -55,6 +80,9 @@ def profile_settings(adapter: str, settings: dict[str, Any] | None) -> tuple[dic
         if spec is None:
             problems.append({"path": path, "code": "unsupported_setting",
                              "message": f"the {adapter} adapter has no setting {k!r} (it has: {', '.join(contract['settings'])})"})
+        elif spec.get("fixed") and v != spec["default"]:
+            problems.append({"path": path, "code": "unsupported_setting",
+                             "message": f"the {adapter} adapter supports only {k} = {json.dumps(spec['default'])}"})
         elif spec["type"] == "boolean" and not isinstance(v, bool):
             problems.append({"path": path, "code": "bad_setting", "message": f"{k} is true or false"})
         elif spec["type"] == "integer" and (isinstance(v, bool) or not isinstance(v, int) or not spec["min"] <= v <= spec["max"]):
@@ -64,6 +92,11 @@ def profile_settings(adapter: str, settings: dict[str, Any] | None) -> tuple[dic
                                          or any(x not in spec["of"] for x in v)):
             problems.append({"path": path, "code": "bad_setting",
                              "message": f"{k} is a non-empty list of distinct values out of {', '.join(spec['of'])}"})
+        elif spec["type"] == "choice" and v not in spec["of"]:
+            problems.append({"path": path, "code": "bad_setting", "message": f"{k} is one of {', '.join(spec['of'])}"})
+        elif spec["type"] == "string" and (not isinstance(v, str) or len(v) > spec["maxLength"]
+                                           or not re.fullmatch(spec["pattern"], v)):
+            problems.append({"path": path, "code": "bad_setting", "message": f"{k}: {spec['patternDoc']}"})
         else:
             out[k] = copy.deepcopy(v)
     return out, problems

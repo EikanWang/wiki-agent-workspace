@@ -63,11 +63,13 @@ def blocked_sites(ctx: AppContext, as_: str | None, d: dict[str, Any], direct_to
     """Each call site of `d` through which it reaches a workflow `as_` may not see (the hidden one is not named).
     `direct_too=False`: content the principal supplied or moves, validated through `resolver(ctx, as_)`, where a site
     naming a hidden workflow is already `unknown_workflow` (reporting it here as well would tell hidden from absent)."""
-    if not library.store(ctx).index()["hidden"]:
+    idx = library.store(ctx).index()
+    if not idx["hidden"] and not idx["revoked"]:
         return []
     from .routes import engine
 
     base = engine(ctx).resolver
+    run = lambda w: library.allowed(ctx, w, as_, "execution")  # noqa: E731
     out = []
     for key, n in all_nodes(d).items():
         ref = n.get("workflow") if isinstance(n, dict) and n.get("kind") == "workflowAgent" else None
@@ -77,9 +79,9 @@ def blocked_sites(ctx: AppContext, as_: str | None, d: dict[str, Any], direct_to
         direct = not library.visible(ctx, ref["id"], as_)
         if direct and not direct_too:
             continue
+        direct = direct or not run(ref["id"])
         child = None if direct else base(ref["id"], ref.get("revision"))  # not stored: validation reports it
-        if direct or (isinstance(child, dict) and any(not library.visible(ctx, str(x.get("id")), as_)
-                                                      for x in deps.reachable(base, child))):
+        if direct or (isinstance(child, dict) and any(not run(str(x.get("id"))) for x in deps.reachable(base, child))):
             out.append({"path": prefix + "nodes." + ".nodes.".join(key.split("/")) + ".workflow", "site": key.split("/"),
                         "code": "child_not_accessible", "severity": "error",
                         "message": f"{key} calls {ident}, which is not a workflow you may call"
@@ -107,7 +109,7 @@ def record_principal(ctx: AppContext, rid: str, as_: str | None) -> None:
 
 def may_call(ctx: AppContext) -> Any:
     """The engine's hop check: whether the principal a run was started by may still call the workflow `wf_id`."""
-    return lambda who, wf_id: library.visible(ctx, wf_id, who or "author")
+    return lambda who, wf_id: library.allowed(ctx, wf_id, who or "author", "execution")
 
 
 # --------------------------------------------------------------------------- reduced views

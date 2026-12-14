@@ -26,8 +26,13 @@ interface Preview {
   affected: Site[]; otherSites: Site[]; diff: { path: string; from: string; to: string }[]; diagnostics: Diag[]; unchanged: boolean; runnable: boolean; token: string;
 }
 interface Receipt { id: string; requestId: string; workflow: string; fromRevision: number; toRevision: number; skill?: string; model?: string; replayed: boolean; committedAt: string }
-interface Setting { type: "boolean" | "integer" | "list"; default: unknown; doc: string; capability?: boolean; min?: number; max?: number; of?: string[] }
-interface Adapter { title: string; doc: string; scripted?: boolean; settings: Record<string, Setting> }
+interface Setting { type: "boolean" | "integer" | "list" | "choice" | "string"; default: unknown; doc: string; capability?: boolean; fixed?: boolean; min?: number; max?: number; of?: string[]; maxLength?: number }
+interface Adapter { title: string; doc: string; scripted?: boolean; live?: boolean; connection?: string; settings: Record<string, Setting> }
+/** The report of one isolated check of a model profile revision (`POST /library/models/{name}/check`). */
+interface Check {
+  id: string; profile: string; mode: "scripted" | "live"; at: string; requested: Record<string, unknown> | null; observed: Record<string, unknown> | null;
+  reproducible: boolean; limitation: string | null; durationMs?: number; validation: { ok: boolean; problems: string[] }; error: { code: string; message: string } | null;
+}
 interface ModelRev {
   ref: string; revision: number; adapter: string; settings: Record<string, unknown>; capabilities: Record<string, unknown>; scripted: boolean;
   source: string; createdAt: string | null; permits: { release: string; handler: string; role: string }[]; callers: Caller[]; historical: Caller[]; status: string;
@@ -35,7 +40,7 @@ interface ModelRev {
 interface Problem { path: string; code: string; message: string }
 interface DraftSummary { id: string; name: string; snapshot: string; savedAt: string; origin: { kind: string; skillRef?: string; workflow?: string; revision?: number; nodePath?: string[] } }
 interface DraftCheck { snapshot: string; check: { snapshot: string; ok: boolean } | null }
-interface Published { skill: string; revision: number; digest: string; created: boolean; release: { release: string; created: boolean } | null; message?: string }
+interface Published { skill: string; revision: number; digest: string; created: boolean; release: { release: string; created: boolean } | null; message?: string; replayed?: boolean }
 
 const KIND_TITLES: Record<string, string> = { skill: "Skills", agent: "Agents", workflow: "Workflows", type: "Data types", example: "Examples", model: "Models", tool: "Tools", stencil: "Stencils" };
 const VIEWERS = ["author", "reviewer"];
@@ -217,8 +222,10 @@ function SkillDetail({ name, viewer, version, onChanged }: { name: string; viewe
         setErr("Check the saved version of this draft first (open the draft, Save, then Check): only a checked snapshot without errors is published.");
         return;
       }
-      const r = await post<Published>("/library/skills/publish", { draft: d.id, snapshot: full.snapshot });
-      setMsg(r.created ? `Published ${r.skill} (${short(r.digest)})${r.release ? `; ${r.release.release} permits it` : ""}. No workflow changed: adopt it where you want it.`
+      // one request id per snapshot: publishing it again (e.g. after a lost reply) returns the same receipt
+      const r = await post<Published>("/library/skills/publish", { draft: d.id, snapshot: full.snapshot, requestId: `publish-${d.id.slice(0, 8)}-${full.snapshot.slice(0, 16)}` });
+      setMsg(r.replayed ? `Nothing new: this snapshot was already published as ${r.skill} (${short(r.digest)}).`
+        : r.created ? `Published ${r.skill} (${short(r.digest)})${r.release ? `; ${r.release.release} permits it` : ""}. No workflow changed: adopt it where you want it.`
         : `Nothing new: ${r.message ?? `these bytes are ${r.skill}`}.`);
       done();
     } catch (e) { setErr(errText(e)); }
@@ -267,6 +274,23 @@ function SkillDetail({ name, viewer, version, onChanged }: { name: string; viewe
   );
 }
 
+/** One isolated check: what was asked for and what answered, kept apart from every run. */
+function CheckReport({ c }: { c: Check }) {
+  const ident = (o: Record<string, unknown> | null) => (o ? [o.provider, o.model].filter((x) => x).join(" / ") || "—" : "—");
+  return (
+    <div className={`lib-check ${c.validation.ok ? "ok" : "bad"}`} data-testid="lib-check" data-mode={c.mode} data-ok={c.validation.ok}>
+      <strong>{c.validation.ok ? "Check passed" : "Check failed"}</strong>{" "}
+      <span className={`lib-badge ${c.mode === "live" ? "revision" : "unused"}`}>{c.mode === "live" ? "live call" : "scripted · synthetic"}</span>{" "}
+      <span className="muted">{c.at}{c.durationMs != null ? ` · ${c.durationMs} ms` : ""}</span>
+      <div>Requested: <code>{ident(c.requested)}</code> · observed: <code data-testid="lib-check-observed">{ident(c.observed)}</code>
+        {c.observed && c.observed.reported === false ? <span className="muted"> (not reported by the provider)</span> : null}</div>
+      {c.error ? <div className="lib-error" role="alert">{c.error.code}: {c.error.message}</div> : null}
+      {c.validation.problems.map((p) => <div key={p} className="lib-error">{p}</div>)}
+      {c.limitation ? <div className="muted">{c.reproducible ? "Reproducible" : "Not reproducible"}: {c.limitation}</div> : null}
+    </div>
+  );
+}
+
 /** One model profile: its revisions (adapter, pinned settings, capabilities, bindings, callers), a new revision
     rendered from the adapter's option contract, and adoption of a revision at a caller. */
 function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewer: string; version: number; onChanged: () => void }) {
@@ -277,24 +301,38 @@ function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewe
   const [problems, setProblems] = useState<Problem[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [formAdapter, setFormAdapter] = useState<string | null>(null);
+  const [formName, setFormName] = useState<string | null>(null);
+  const [checks, setChecks] = useState<Check[]>([]);
+  const [checking, setChecking] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
       const r = await get<{ revisions: ModelRev[]; adapters: Record<string, Adapter> }>(`/library/models/${encodeURIComponent(name)}?as=${viewer}`);
       setRevs(r.revisions); setAdapters(r.adapters); setErr(null);
+      setChecks((await get<{ checks: Check[] }>(`/library/models/${encodeURIComponent(name)}/checks`)).checks);
     } catch (e) { setErr(errText(e)); }
   }, [name, viewer]);
+  const check = async (ref: string) => {
+    setChecking(ref); setErr(null);
+    try {
+      const r = await post<Check>(`/library/models/${encodeURIComponent(name)}/check?as=${viewer}`, { ref });
+      setChecks((c) => [...c, r]);
+    } catch (e) { setErr(errText(e)); } finally { setChecking(null); }
+  };
   useEffect(() => { void load(); }, [load, version]);
   const done = () => { void load(); onChanged(); };
   if (!revs) return err ? <div className="lib-error" role="alert">{err}</div> : <div className="muted">Loading…</div>;
   const last = revs[revs.length - 1];
-  const adapter = adapters[last.adapter];
+  const adapterName = formAdapter ?? last.adapter;
+  const adapter = adapters[adapterName];
+  const defaults = (a: string) => Object.fromEntries(Object.entries(adapters[a]?.settings ?? {}).map(([k, v]) => [k, v.default]));
   const save = async () => {
     if (!form) return;
     setMsg(null); setErr(null); setProblems([]);
     try {
-      const r = await post<{ ref: string; created: boolean; message?: string }>("/library/models", { name, adapter: last.adapter, settings: form });
+      const r = await post<{ ref: string; created: boolean; message?: string }>("/library/models", { name: formName || name, adapter: adapterName, settings: form });
       setMsg(r.created ? `Created ${r.ref}. It binds nothing yet: adopt it at a caller.` : `Nothing new: ${r.message ?? `these settings are ${r.ref}`}.`);
-      setForm(null);
+      setForm(null); setFormAdapter(null); setFormName(null);
       done();
     } catch (e) {
       const list = ((e as ApiError).details?.problems as Problem[] | undefined) ?? [];
@@ -309,13 +347,14 @@ function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewe
       {msg ? <div className="lib-note" role="status" data-testid="lib-message">{msg}</div> : null}
       {revs.map((r) => (
         <section key={r.ref} className="lib-rev" data-testid="lib-revision" data-ref={r.ref} data-status={r.status}>
-          <h4>{r.ref} <span className={`lib-badge ${r.status}`}>{r.status}</span>{r.scripted ? <span className="lib-badge unused" title="Only the model reply is scripted">scripted · offline</span> : null}{" "}
+          <h4>{r.ref} <span className={`lib-badge ${r.status}`}>{r.status}</span>{r.scripted ? <span className="lib-badge unused" title="Only the model reply is scripted">scripted · offline</span>
+            : adapters[r.adapter]?.live ? <span className="lib-badge revision" title="A live run of a caller calls this profile; a fixture run still answers from its scripted model">live · {String(r.settings.provider ?? "")}{r.settings.model ? ` / ${String(r.settings.model)}` : ""}</span> : null}{" "}
             <span className="muted">{r.source === "created" ? "made on this host" : "shipped with its release"}</span></h4>
           <table className="lib-kv"><tbody>
             <tr><th>Adapter</th><td><code>{r.adapter}</code> · {adapters[r.adapter]?.title ?? "not registered on this host"}</td></tr>
             <tr><th>Capabilities</th><td data-testid="lib-model-capabilities">{Object.entries(r.capabilities).map(([k, v]) => `${k}: ${showValue(v)}`).join(" · ")}</td></tr>
             <tr><th>Pinned settings</th><td>{Object.entries(r.settings).filter(([k]) => !(k in r.capabilities)).map(([k, v]) => `${k}: ${showValue(v)}`).join(" · ")}</td></tr>
-            <tr><th>Connection</th><td className="muted">none: a scripted profile needs no credential</td></tr>
+            <tr><th>Connection</th><td className="muted">{adapters[r.adapter]?.live ? `${adapters[r.adapter]?.connection ?? "the host's own login"} (no secret is stored in the profile)` : "none: a scripted profile needs no credential"}</td></tr>
             <tr><th>Bound by</th><td>{r.permits.length ? r.permits.map((p) => `${p.release} (${p.handler} as ${p.role})`).join("; ") : <span className="muted">no release binds it to a role</span>}</td></tr>
             <tr><th>Callers</th><td><Callers list={r.callers} empty="No head revision you may see uses it." /></td></tr>
             <tr><th>Historical</th><td><Callers list={r.historical} empty="No older revision uses it." /></td></tr>
@@ -323,7 +362,11 @@ function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewe
           <div className="lib-row">
             <button className="btn small" onClick={() => setAdopt(adopt === r.ref ? null : r.ref)} aria-expanded={adopt === r.ref} data-testid="lib-adopt-open"
               title="Bind the role of selected Agent sites of one caller to this revision">Adopt at a caller…</button>
+            <button className="btn small" onClick={() => void check(r.ref)} disabled={checking !== null} data-testid="lib-model-check"
+              title={r.scripted ? "Answer a small fixed input offline, outside every workflow" : "Call this profile once with a small fixed input, outside every workflow (this spends the provider account's credits)"}>
+              {checking === r.ref ? "Checking…" : r.scripted ? "Check (offline)" : "Check (live call)"}</button>
           </div>
+          {checks.filter((c) => c.profile === r.ref).slice(-3).reverse().map((c) => <CheckReport key={c.id} c={c} />)}
           {adopt === r.ref ? <Adopt target={r} kind="model" viewer={viewer} onDone={done}
             sites={revs.filter((o) => o.ref !== r.ref).flatMap((o) => o.callers)} /> : null}
         </section>
@@ -332,10 +375,15 @@ function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewe
         <h4>New revision</h4>
         {!adapter ? <p className="muted">The adapter {last.adapter} is not registered on this host.</p> : !form ? (
           <div className="lib-row">
-            <button className="btn small" onClick={() => { setForm({ ...last.settings }); setProblems([]); setMsg(null); }} data-testid="lib-model-new-open">New revision from {last.ref}…</button>
+            <button className="btn small" onClick={() => { setForm({ ...last.settings }); setFormAdapter(null); setProblems([]); setMsg(null); }} data-testid="lib-model-new-open">New revision from {last.ref}…</button>
           </div>
         ) : (
           <form className="lib-model-form" onSubmit={(e) => { e.preventDefault(); void save(); }} data-testid="lib-model-form">
+            <label className="lib-setting" title="Another name makes revision 1 of a new profile">Profile <input type="text" value={formName ?? name} maxLength={64}
+              data-testid="lib-model-name" onChange={(e) => setFormName(e.target.value)} /></label>
+            <label className="lib-setting">Adapter <select value={adapterName} data-testid="lib-model-adapter" onChange={(e) => {
+              setFormAdapter(e.target.value); setForm(e.target.value === last.adapter ? { ...last.settings } : defaults(e.target.value)); setProblems([]);
+            }}>{Object.entries(adapters).map(([k, a]) => <option key={k} value={k}>{a.title}</option>)}</select></label>
             <p className="muted">{adapter.title}. {adapter.doc} A revision is immutable once it is made.</p>
             {Object.entries(adapter.settings).map(([k, s]) => {
               const p = problem(k);
@@ -343,23 +391,28 @@ function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewe
               return (
                 <div key={k} className="lib-setting" data-testid="lib-setting" data-setting={k} data-invalid={!!p}>
                   {s.type === "boolean" ? (
-                    <label><input type="checkbox" checked={v === true} onChange={(e) => setForm({ ...form, [k]: e.target.checked })} aria-invalid={!!p} /> {k}</label>
+                    <label><input type="checkbox" checked={v === true} disabled={s.fixed} onChange={(e) => setForm({ ...form, [k]: e.target.checked })} aria-invalid={!!p} /> {k}</label>
                   ) : s.type === "integer" ? (
                     <label>{k} <input type="number" value={typeof v === "number" ? v : ""} onChange={(e) => setForm({ ...form, [k]: e.target.value === "" ? null : Number(e.target.value) })} aria-invalid={!!p} /></label>
+                  ) : s.type === "choice" ? (
+                    <label>{k} <select value={String(v ?? "")} onChange={(e) => setForm({ ...form, [k]: e.target.value })} aria-invalid={!!p}>
+                      {(s.of ?? []).map((o) => <option key={o} value={o}>{o}</option>)}</select></label>
+                  ) : s.type === "string" ? (
+                    <label>{k} <input type="text" value={String(v ?? "")} maxLength={s.maxLength} placeholder="the provider's default" onChange={(e) => setForm({ ...form, [k]: e.target.value })} aria-invalid={!!p} /></label>
                   ) : (
                     <fieldset><legend>{k}</legend>{(s.of ?? []).map((o) => {
                       const list = Array.isArray(v) ? (v as string[]) : [];
                       return <label key={o}><input type="checkbox" checked={list.includes(o)} onChange={(e) => setForm({ ...form, [k]: e.target.checked ? [...list, o] : list.filter((x) => x !== o) })} /> {o}</label>;
                     })}</fieldset>
                   )}
-                  <span className="muted"> {s.doc}{s.capability ? " (a capability a leaf may require)" : ""}</span>
+                  <span className="muted"> {s.doc}{s.capability ? " (a capability a leaf may require)" : ""}{s.fixed ? " (fixed by this adapter)" : ""}</span>
                   {p ? <div className="lib-error" role="alert" data-testid="lib-setting-error">{p.message}</div> : null}
                 </div>
               );
             })}
             <div className="lib-row">
               <button className="btn small primary" type="submit" data-testid="lib-model-save">Create revision</button>
-              <button className="btn small" type="button" onClick={() => { setForm(null); setProblems([]); }}>Cancel</button>
+              <button className="btn small" type="button" onClick={() => { setForm(null); setFormAdapter(null); setFormName(null); setProblems([]); }}>Cancel</button>
             </div>
           </form>
         )}

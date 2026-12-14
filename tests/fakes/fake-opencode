@@ -9,7 +9,8 @@ Prompt directives:
 A WAW_TEST_TOKEN starting with "revoked" makes `run` fail like a provider rejecting the key; so does a key starting
 with "quota" in the file $FAKE_KEY_TARGET (the key a background service reads, see fake-key-switch).
 Scripted structured output: review_object.json (state dir) is an agent review's waw-review object (its "comments"
-come from the diff as usual unless it has its own); handoff.json is appended as a waw-handoff block to turns asked for a handoff.
+come from the diff as usual unless it has its own); handoff.json is appended as a waw-handoff block to turns asked for a handoff;
+opencode_replies.json (a JSON list of strings) gives the answers of the next turns, one each, in order.
 """
 import json
 import os
@@ -390,6 +391,12 @@ def main(argv):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("# Distilled\n\n" + "".join(f"- {q}\n" for q in asked))
         text = f"Wrote {rel} from {len(asked)} question(s)."
+    queued = STATE / "opencode_replies.json"
+    if queued.exists():  # scripted answers, one per turn in order (e.g. the JSON replies of a live workflow leaf)
+        replies = json.loads(queued.read_text())
+        if replies:
+            text = replies.pop(0)
+            queued.write_text(json.dumps(replies))
     part = {"id": "prt_1", "type": "text", "text": text}
     if (STATE / "assistant_message.json").exists():
         part["messageID"] = "msg_reported"

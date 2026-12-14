@@ -31,6 +31,8 @@
 .lib-site { display: block; margin: 3px 0; }
 .lib-adopt { border-top: 1px dashed var(--border); margin-top: 8px; padding-top: 6px; }
 .lib-preview, .lib-receipt, .lib-note { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+.lib-check { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+.lib-check.bad { border-color: var(--danger, #c0392b); }
 .lib-receipt, .lib-note { border-color: var(--primary); }
 .lib-site-result { margin: 4px 0; }
 .lib-diag { border-left: 3px solid var(--red); padding: 3px 8px; margin: 4px 0; }

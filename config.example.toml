@@ -107,6 +107,8 @@ extra_args = []
 # model = "openai.gpt-oss-20b"
 # api_key_env = "AWS_BEARER_TOKEN_BEDROCK"
 
+# [workflows]
+# live_models = false          # allow calls of live model profiles (agent-cli): profile checks and live native runs; they spend credits
 # [workflows.model]            # Workflows (docs/WORKFLOWS.md): live runs only; fixture runs need nothing here
 # provider = "opencode"        # each role runs as a fresh agent session of this provider / model (default: the app's)
 # model = "anthropic/claude-sonnet-4"

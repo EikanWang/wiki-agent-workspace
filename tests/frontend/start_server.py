@@ -1,4 +1,5 @@
 """Start a backend for browser tests: temp workspace, fake agents, fixed token, port 8799."""
+import json
 import logging
 import os
 import re
@@ -153,6 +154,13 @@ def add_ui_state_reset(app) -> None:
         return JSONResponse({"removed": n})
 
     app.router.routes.insert(0, Route("/e2e/reset-ui-state", reset, methods=["POST"]))
+
+    async def agent_replies(request):  # the answers of the fake opencode's next turns (a live workflow leaf's JSON)
+        replies = await request.json()
+        (Path(os.environ["FAKE_AGENT_STATE"]) / "opencode_replies.json").write_text(json.dumps(replies))
+        return JSONResponse({"queued": len(replies)})
+
+    app.router.routes.insert(0, Route("/e2e/agent-replies", agent_replies, methods=["POST"]))
 
 
 def add_test_release(app) -> None:
@@ -786,6 +794,8 @@ def main() -> None:
     if os.environ.get("WAW_REAL_AGENT"):  # the in-app real-agent run: the real opencode (its configured model), not the fake
         settings.providers["opencode"].bin = shutil.which("opencode") or str(Path.home() / ".opencode" / "bin" / "opencode")
     settings.port = int(os.environ.get("WAW_E2E_PORT", "8799"))
+    # live model profiles may be called: here they are the fake opencode (library.spec.ts, native.spec.ts)
+    settings.workflows = {**settings.workflows, "live_models": True}
     # Repo Insights: some history in the folder (as copied from the earlier jobs)
     ins = settings.state_dir / "insights"
     (ins / "summary" / "pytorch" / "pytorch").mkdir(parents=True, exist_ok=True)

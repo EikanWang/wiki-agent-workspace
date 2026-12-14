@@ -1,0 +1,735 @@
+{
+ "LIB-01": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it",
+   "tests/frontend/library.spec.ts::LIB-01: a published revision changes no binding; after an explicit adoption only the selected caller binds it"
+  ]
+ },
+ "LIB-02": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib02_two_previews_race_one_wins_and_its_retry_returns_the_receipt"
+  ]
+ },
+ "LIB-03": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib03_an_archived_pin_resolves_exactly_then_reports_missing_bytes"
+  ]
+ },
+ "LIB-04": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib04_a_hidden_caller_is_absent_from_every_view_of_the_viewer",
+   "tests/frontend/library.spec.ts::LIB-04: a caller the principal may not see is absent from the Skill's callers, its count and the lists",
+   "tests/backend/test_workflows_composition.py::test_h3_h6_use_as_agent_and_the_callers_of_a_shared_child"
+  ]
+ },
+ "ADP-01": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_adp01_one_model_adapter_serves_roles_with_their_own_tool_lists",
+   "tests/backend/test_workflows_hostmodel.py::test_the_agent_cli_contract_pins_provider_and_model_and_stores_no_secret",
+   "tests/backend/test_workflows_hostmodel.py::test_a_live_native_run_calls_the_pinned_live_profile_and_is_labelled_live",
+   "tests/frontend/library.spec.ts::ADP-01 (live adapter): a profile on the host's agent CLI is made from the form and checked in isolation; requested and observed identity are shown",
+   "tests/frontend/native.spec.ts::Live run: the Analyst adopted on a live model profile (the fake opencode CLI) answers a run labelled LIVE"
+  ],
+  "live": "agent-cli"
+ },
+ "ADP-02": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_adp02_a_model_revision_lacking_a_required_capability_is_marked_and_never_activated",
+   "tests/frontend/library.spec.ts::ADP-02: a model revision that lacks a required capability is marked in the preview and cannot be activated; a compatible one is adopted at one caller"
+  ]
+ },
+ "ADP-03": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_adp03_a_write_is_denied_without_the_grant_and_the_isolated_sink_records_a_duplicate_once",
+   "tests/backend/test_workflows_acceptance7.py::test_adp03_in_a_run_the_read_only_role_is_denied_the_write_and_a_duplicate_submission_is_one_receipt"
+  ]
+ },
+ "DAT-01": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_profile_demo_through_the_api",
+   "tests/frontend/native.spec.ts::Data editor: edit workflow A's mapping into workflow B, run both and compare",
+   "tests/backend/test_workflows_acceptance7.py::test_dat01_dat02_a_value_row_changes_no_type_or_graph_and_only_the_reviewed_binding_selects_it"
+  ]
+ },
+ "DAT-02": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_profile_demo_through_the_api",
+   "tests/backend/test_workflows_acceptance7.py::test_dat01_dat02_a_value_row_changes_no_type_or_graph_and_only_the_reviewed_binding_selects_it"
+  ]
+ },
+ "DAT-03": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_dat03_schema_draft_compatibility",
+   "tests/backend/test_workflows_acceptance7.py::test_dat03_a_unit_change_blocks_the_adoption_at_the_affected_ports_and_prior_callers_stay_pinned"
+  ]
+ },
+ "DAT-04": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_profile_demo_through_the_api",
+   "tests/frontend/native.spec.ts::Value editors: numbers as typed, zero, absent, null, maps, documents, artifacts and restricted paths",
+   "tests/frontend/native.spec.ts::DAT-04: a map, a Markdown document and a trace reference survive save and reopen; the Analyst gets none; nothing is executed"
+  ]
+ },
+ "DAT-05": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_profile_demo_through_the_api",
+   "tests/backend/test_workflows_native.py::test_native_requests_are_refused_with_their_own_codes"
+  ],
+  "gap": "the simulated copy is forked from an observed result with its own origin and value identity, the original bytes stay unchanged and a live run refuses it (SIMULATION_NOT_LIVE); but no profile value carries approved claims or live gate evidence (no live gate has run on this host and native values have no claim record), so their staying with the original is not shown"
+ },
+ "DAT-06": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_dat06_zero_false_null_absent_duplicate_are_distinct",
+   "tests/backend/test_workflows_native.py::test_the_projection_rejects_before_any_model_call",
+   "tests/backend/test_workflows_acceptance7.py::test_dat06_null_absence_and_duplicate_keys_are_refused_through_the_api_with_distinct_codes"
+  ]
+ },
+ "DAT-07": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_dat07_fold_pin_and_expose_one_of_100_counters",
+   "tests/backend/test_workflows_native.py::test_dat07_a_folded_collection_stays_one_value_and_one_port",
+   "tests/frontend/canvas.spec.ts::DAT-07: a collection stays one data node; a row is pinned in the layout and exposed through a projection task"
+  ]
+ },
+ "DAT-08": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_dat08_restricted_fields_cannot_be_selected",
+   "tests/backend/test_workflows_composition.py::test_dat08_a_restricted_field_returned_by_a_child_is_refused_at_its_consumer",
+   "tests/backend/test_workflows_native.py::test_restricted_values_are_reduced_for_the_author_in_every_view"
+  ]
+ },
+ "AGT-01": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_agt01_one_skill_reused_in_separate_child_invocations"
+  ]
+ },
+ "AGT-02": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_agt02_a_child_with_two_returns_needs_an_explicit_route_repair",
+   "tests/frontend/composition.spec.ts::a Task switches to round-cycle@1: route repair, keep as draft; a full repair commits a revision"
+  ]
+ },
+ "AGT-03": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_agt03_only_the_nested_leaf_offers_its_bound_skill"
+  ]
+ },
+ "AGT-04": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp10_agt04_a_run_keeps_its_pinned_child_and_only_the_adopting_site_changes",
+   "tests/backend/test_workflows_composition.py::test_agt04_adopting_a_new_child_revision_at_one_of_two_sibling_sites_through_the_api"
+  ]
+ },
+ "VIS-01": {
+  "tests": [
+   "tests/frontend/canvas.spec.ts::VIS-01: the three views are synchronized and never change the definition"
+  ]
+ },
+ "VIS-02": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_vis02_agt04_extract_a_subgraph_and_adopt_it_one_site_at_a_time",
+   "tests/frontend/composition.spec.ts::Extract as Agent refuses half a fork with the missing boundary, and extracts a whole step"
+  ]
+ },
+ "VIS-03": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_vis03_a_disconnected_draft_persists_cannot_run_and_runs_once_repaired",
+   "tests/frontend/canvas.spec.ts::VIS-03: a disconnected draft persists with its diagnostic, does not run, is completed by keyboard and published"
+  ]
+ },
+ "RUN-01": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_run01_three_workflows_one_scheduler",
+   "tests/backend/test_workflows_canvas.py::test_run01_the_automated_entry_point_runs_every_release",
+   "tests/frontend/run01.spec.ts::RUN-01: the profile sample, the latency canvas and the count loop started from the UI and from the API record the same transitions and results"
+  ]
+ },
+ "RUN-02": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf09_replaying_the_second_selection_keeps_two_reservations",
+   "tests/backend/test_workflows_composition.py::test_run02_an_effect_in_a_child_is_reconciled_by_its_intent_after_a_crash"
+  ]
+ },
+ "RUN-03": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_run03_a_role_revoked_during_a_wait_never_runs_and_a_duplicate_resume_is_ignored"
+  ]
+ },
+ "OBS-01": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_obs01_the_invocation_tree_explains_the_nested_run",
+   "tests/frontend/composition.spec.ts::a run shows its invocation tree; a child invocation opens its own data, then the root again"
+  ]
+ },
+ "OBS-02": {
+  "tests": [
+   "tests/backend/test_workflows_native.py::test_profile_demo_through_the_api",
+   "tests/frontend/native.spec.ts::Data editor: edit workflow A's mapping into workflow B, run both and compare"
+  ]
+ },
+ "OBS-03": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_obs03_replaying_a_finished_tree_repeats_no_call_or_publication",
+   "tests/backend/test_workflows_composition.py::test_obs03_a_hidden_child_stays_out_of_run_detail_data_replay_traces_and_export",
+   "tests/backend/test_workflows_acceptance7.py::test_obs03_replaying_a_finished_optimization_twice_opens_no_pr_and_writes_no_effect"
+  ]
+ },
+ "E01": {
+  "tests": [
+   "tests/backend/test_skill_packages.py::test_no_edit_round_trip_keeps_every_path_byte_and_mode",
+   "tests/backend/test_skill_packages.py::test_edit_one_byte_range_save_reopen_diff_and_export",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e01_yaml_and_markdown_comments_survive_the_round_trip_byte_for_byte"
+  ]
+ },
+ "E02": {
+  "tests": [
+   "tests/backend/test_skill_packages.py::test_broken_yaml_and_missing_link_are_saved_reopened_and_repaired_in_sequence",
+   "tests/backend/test_skill_packages.py::test_blocking_diagnostics"
+  ]
+ },
+ "E03": {
+  "tests": [
+   "tests/backend/test_skill_packages.py::test_two_saves_from_one_token_one_wins_and_the_other_keeps_its_buffer",
+   "tests/frontend/skills.spec.ts::Conflict: a competing save keeps the author's text; Save as separate draft and Reload both work"
+  ]
+ },
+ "E04": {
+  "tests": [
+   "tests/backend/test_skill_packages.py::test_unsafe_archives_are_rejected_before_anything_is_written",
+   "tests/backend/test_skill_packages.py::test_scripts_and_remote_resources_stay_inert",
+   "tests/frontend/skills.spec.ts::Preview is inert: no remote image is fetched, no script or event handler runs"
+  ]
+ },
+ "E05": {
+  "tests": [
+   "tests/backend/test_skill_packages.py::test_one_binary_byte_and_one_mode_each_invalidate_the_check"
+  ]
+ },
+ "E06": {
+  "tests": [],
+  "outOfScope": "optional capability not offered by this host (When offering host tests. modules/03-Skills.md §8.1): no candidate-binding host tests offered"
+ },
+ "E07": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it",
+   "tests/backend/test_workflows_acceptance7.py::test_e07_e21_identical_publication_requests_make_one_revision_and_a_reused_id_is_refused"
+  ]
+ },
+ "E08": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it",
+   "tests/backend/test_workflow_library.py::test_lib03_an_archived_pin_resolves_exactly_then_reports_missing_bytes"
+  ]
+ },
+ "E09": {
+  "tests": [],
+  "outOfScope": "optional capability not offered by this host (When comparing models. modules/03-Skills.md §8.1): model comparison with live adapters/evaluators not implemented"
+ },
+ "E10": {
+  "tests": [
+   "tests/backend/test_workflow_bindings.py::test_the_six_legacy_bindings_resolve_exactly",
+   "tests/backend/test_workflow_bindings.py::test_a_fork_needs_the_reviewed_digest_and_changes_nothing_in_the_host",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e10_save_refuses_a_wrong_role_handler_or_extra_skill_naming_the_node",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e10_resolution_rejects_a_wrong_role_handler_or_extra_skill_and_substitutes_nothing",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e10_an_unverifiable_run_pin_is_reported_and_never_opened"
+  ]
+ },
+ "E11": {
+  "tests": [
+   "tests/backend/test_workflows_engine4.py::test_schema1_is_upgraded_once_through_the_compatibility_manifest",
+   "tests/backend/test_workflows_api4.py::test_a_legacy_schema1_import_keeps_its_release_and_fixtures",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e11_an_ambiguous_schema1_binding_is_refused_and_a_resolvable_one_is_upgraded"
+  ]
+ },
+ "E12": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_cfg01_an_explicit_writer_map_may_omit_the_style_guide",
+   "tests/backend/test_workflows_perf4.py::test_cfg03_missing_carry_and_missing_grant_are_import_errors"
+  ]
+ },
+ "E13": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_iso02_review_markers_never_reach_the_writer_in_a_rework_loop",
+   "tests/backend/test_workflows_composition.py::test_cmp09_private_markers_never_leave_their_leaf",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e13_wiki_markers_stay_out_of_export_list_invocations_and_the_writer_projection",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e13_composition_markers_are_absent_from_every_run_view_and_export_but_reach_their_leaf",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e13_the_author_view_of_a_schema2_run_and_its_traces_holds_no_role_private_marker"
+  ]
+ },
+ "E14": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_an_adoption_is_refused_with_its_reason_and_stores_nothing"
+  ],
+  "outOfScope": "optional capability not offered by this host (When offering host tests. modules/03-Skills.md §8.1): candidate-release host tests not offered"
+ },
+ "E15": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_run03_a_role_revoked_during_a_wait_never_runs_and_a_duplicate_resume_is_ignored",
+   "tests/frontend/skills.spec.ts::Bound Skill, source denied (MOCKED host answer): the binding is shown, no file is asked for or shown, no draft can be made",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_execution_revocation_leaves_source_and_audit_readable",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_source_execution_and_audit_are_revoked_independently_and_checked_on_every_operation",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_e15_an_execution_revoked_while_a_caller_waits_stops_it_at_the_next_hop"
+  ]
+ },
+ "E16": {
+  "tests": [],
+  "outOfScope": "optional capability not offered by this host (When comparing models. modules/03-Skills.md §8.1): comparisons and trials not implemented"
+ },
+ "E17": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib02_two_previews_race_one_wins_and_its_retry_returns_the_receipt",
+   "tests/backend/test_workflow_library.py::test_an_adoption_is_refused_with_its_reason_and_stores_nothing"
+  ]
+ },
+ "E18": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_a_role_shared_by_two_sites_is_adopted_only_when_both_are_selected",
+   "tests/backend/test_workflows_native.py::test_commit_binding_binds_only_a_release_that_differs_in_that_selection",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e18_an_adoption_is_refused_when_the_release_also_changes_another_handlers_maps_or_access"
+  ]
+ },
+ "E19": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf09_replaying_the_second_selection_keeps_two_reservations",
+   "tests/backend/test_workflows_wiki4.py::test_rec03_crash_after_the_seal_renders_the_original_snapshot_once",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_e19_a_restart_at_a_staged_wiki_handoff_consumes_it_once_and_keeps_the_carry"
+  ]
+ },
+ "E20": {
+  "tests": [
+   "tests/backend/test_workflows_api4.py::test_eng01_import_run_export_reimport_both_templates",
+   "tests/backend/test_workflows_engine4.py::test_cfg02_routing_comes_from_the_canvas",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_e20_both_reference_graphs_and_cfg02_run_on_one_scheduler_and_deliver_their_results"
+  ]
+ },
+ "E21": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it",
+   "tests/backend/test_workflows_acceptance7.py::test_e07_e21_identical_publication_requests_make_one_revision_and_a_reused_id_is_refused"
+  ]
+ },
+ "E22": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it"
+  ],
+  "outOfScope": "optional capability not offered by this host (When offering host tests. modules/03-Skills.md §8.1): host tests not offered so test->publication order absent"
+ },
+ "E23": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it",
+   "tests/frontend/bound.spec.ts::Native positive: skill-editor-probe binds one Skill at tune/measure; its package is read as shipped, and a saved draft changes neither graph, registry nor a past run"
+  ]
+ },
+ "E24": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_a_role_shared_by_two_sites_is_adopted_only_when_both_are_selected"
+  ]
+ },
+ "E25": {
+  "tests": [
+   "tests/backend/test_skill_packages.py::test_the_vector_is_what_the_brief_says",
+   "tests/backend/test_skill_packages.py::test_edit_one_byte_range_save_reopen_diff_and_export",
+   "tests/backend/test_skill_packages.py::test_a_rejected_edit_changes_no_file"
+  ]
+ },
+ "E26": {
+  "tests": [],
+  "outOfScope": "optional capability not offered by this host (When comparing models. modules/03-Skills.md §8.1): trials not implemented"
+ },
+ "E27": {
+  "tests": [],
+  "outOfScope": "optional capability not offered by this host (When launching jobs. modules/03-Skills.md §8.1): trial job launching not implemented"
+ },
+ "E28": {
+  "tests": [
+   "tests/backend/test_workflows_acceptance7.py::test_e28_an_uncertain_publication_is_reconciled_from_its_stored_bytes"
+  ]
+ },
+ "E29": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib02_two_previews_race_one_wins_and_its_retry_returns_the_receipt",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e29_a_layout_change_after_preview_commits_and_keeps_the_new_layout",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e29_an_executable_change_or_revoked_evidence_after_preview_makes_it_stale"
+  ]
+ },
+ "E30": {
+  "tests": [
+   "tests/backend/test_workflow_library.py::test_lib01_a_new_revision_changes_no_binding_until_one_caller_adopts_it",
+   "tests/backend/test_workflows_acceptance7_lib.py::test_e30_rollback_after_an_unrelated_edit_keeps_it_and_refuses_revoked_or_incompatible_targets"
+  ]
+ },
+ "ENG-01": {
+  "tests": [
+   "tests/backend/test_workflows_api4.py::test_eng01_import_run_export_reimport_both_templates"
+  ]
+ },
+ "ENG-02": {
+  "tests": [
+   "tests/backend/test_workflows_api4.py::test_eng02_invalid_definitions_are_rejected_before_a_run"
+  ]
+ },
+ "ENG-03": {
+  "tests": [
+   "tests/backend/test_workflows_engine4.py::test_eng03_always_repeating_loop_stops_at_max_iterations"
+  ]
+ },
+ "ENG-04": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_eng04_crash_after_the_optimization_pr_write_is_reconciled"
+  ]
+ },
+ "ENG-05": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_eng05_unrelated_early_and_duplicate_merge_events"
+  ]
+ },
+ "ENG-06": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_eng06_post_merge_failure_and_merge_timeout_keep_the_baseline"
+  ]
+ },
+ "ENG-07": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_eng07_changed_head_merged_without_a_gate"
+  ]
+ },
+ "ISO-01": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_iso01_the_writer_cannot_reach_the_review_skill"
+  ]
+ },
+ "ISO-02": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_iso02_review_markers_never_reach_the_writer_in_a_rework_loop"
+  ]
+ },
+ "ISO-03": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_iso03_an_instruction_in_a_source_stays_evidence"
+  ]
+ },
+ "CFG-01": {
+  "tests": [
+   "tests/backend/test_workflows_api4.py::test_cfg01_bindings_layout_and_release_survive_export_reimport_and_restart",
+   "tests/backend/test_workflows_wiki4.py::test_cfg01_an_explicit_writer_map_may_omit_the_style_guide"
+  ]
+ },
+ "WIKI-01": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_wiki01_withheld_r2_log_returns_c7_alone_after_two_unchanged_passes",
+   "tests/backend/test_workflows_wiki4.py::test_variant_traces_match_their_hand_written_oracles"
+  ]
+ },
+ "WIKI-02": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_wiki02_source_change_after_favorable_review_reopens_both_claims"
+  ]
+ },
+ "WIKI-03": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_wiki03_stale_source_and_overreach_research_first_and_writing_finding_kept"
+  ]
+ },
+ "PERF-01": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf01_replaced_head_is_revalidated_on_the_same_pair"
+  ]
+ },
+ "PERF-02": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf02_gate_limits_are_inclusive_and_exact"
+  ]
+ },
+ "PERF-03": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf03_already_met_and_one_slot_budget"
+  ]
+ },
+ "REC-01": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_rec01_crash_after_the_root_cause_pr_recovers_by_intent_key",
+   "tests/backend/test_workflows_perf4.py::test_rec01_lost_response_and_ambiguous_provider_state"
+  ]
+ },
+ "REC-02": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_rec02_duplicate_merge_at_the_deadline_with_two_workers",
+   "tests/backend/test_workflows_perf4.py::test_rec02_a_delivery_after_the_timeout_cannot_reopen_the_run"
+  ]
+ },
+ "ISO-04": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_iso04_a_private_marker_in_one_of_two_concurrent_runs_stays_there",
+   "tests/backend/test_workflows_acceptance7.py::test_iso04_the_marker_of_one_concurrent_run_is_in_no_view_or_log_line_of_the_other"
+  ]
+ },
+ "CFG-02": {
+  "tests": [
+   "tests/backend/test_workflows_engine4.py::test_cfg02_routing_comes_from_the_canvas",
+   "tests/frontend/countloop.spec.ts::CFG-02: the count loop is authored from an empty graph, kept as a draft while incomplete, saved, run, and re-routed by one edit",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_cfg02_each_iteration_reads_and_commits_the_carried_count"
+  ]
+ },
+ "CFG-03": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_cfg03_missing_carry_and_missing_grant_are_import_errors",
+   "tests/backend/test_workflows_perf4.py::test_cfg03_direct_pr_creation_without_an_accepted_gate_fails"
+  ]
+ },
+ "WIKI-04": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_wiki04_one_supported_claim_blocks_full_release"
+  ]
+ },
+ "WIKI-05": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_wiki05_generated_ids_still_count_as_unchanged",
+   "tests/backend/test_workflows_wiki4.py::test_wiki05_an_omitted_source_decision_fails_before_the_writer"
+  ]
+ },
+ "PERF-04": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf04_minimum_improvement_is_relative_to_the_current_baseline"
+  ]
+ },
+ "PERF-05": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf05_merge_during_revalidation_is_reconciled_and_blocks"
+  ]
+ },
+ "PERF-06": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf06_head_changes_again_during_revalidation"
+  ]
+ },
+ "PERF-07": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf07_higher_is_better_throughput"
+  ]
+ },
+ "PERF-08": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf08_rejected_replacement_then_branch_drift"
+  ]
+ },
+ "ISO-05": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_iso05_two_skills_of_one_role_do_not_share_private_artifacts"
+  ]
+ },
+ "REC-03": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_rec03_crash_after_the_seal_renders_the_original_snapshot_once"
+  ]
+ },
+ "PERF-09": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf09_rejected_candidate_then_the_retained_sync_plan",
+   "tests/backend/test_workflows_perf4.py::test_perf09_replaying_the_second_selection_keeps_two_reservations"
+  ]
+ },
+ "PERF-10": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf10_a_renamed_copy_of_a_rejected_plan_is_skipped"
+  ]
+ },
+ "PERF-11": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf11_retargeted_pr_matches_the_same_wait"
+  ]
+ },
+ "PERF-12": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf12_throughput_target_with_a_latency_guard"
+  ]
+ },
+ "PERF-13": {
+  "tests": [
+   "tests/backend/test_workflows_perf4.py::test_perf13_replayed_candidate_measurement_blocks_promotion"
+  ]
+ },
+ "WIKI-06": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_wiki06_records_must_be_the_source_reviewers_own_and_current"
+  ]
+ },
+ "ISO-06": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_iso06_private_rationale_stays_out_of_the_writer_and_markers_are_not_scope"
+  ]
+ },
+ "WIKI-07": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_wiki07_invalidated_prerequisite_reopens_dependants_and_releases_only_c20",
+   "tests/backend/test_workflows_wiki4.py::test_wiki07_a_dependency_cycle_fails_with_invalid_output"
+  ]
+ },
+ "ENG-08": {
+  "tests": [
+   "tests/backend/test_workflows_wiki4.py::test_eng08_unresolved_cannot_be_remapped_to_the_approved_exit"
+  ]
+ },
+ "CAN-01": {
+  "tests": [
+   "tests/frontend/canvas.spec.ts::CAN-01: the latency graph is built from a blank draft with the palette, wiring, Group into Loop and the inspector"
+  ]
+ },
+ "CAN-02": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can02_the_default_run_matches_part_e",
+   "tests/backend/test_workflows_canvas.py::test_can02_replay_shows_each_round_with_its_own_values",
+   "tests/frontend/canvas.spec.ts::replay: each iteration shows its own values, routes and pending inputs"
+  ]
+ },
+ "CAN-03": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can03_equality_exits_in_round_one_and_the_denied_repeat_is_kept"
+  ]
+ },
+ "CAN-04": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can04_input_order_duplicates_and_restart",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_can04_two_inputs_arriving_separately_in_either_order_start_no_work_early"
+  ]
+ },
+ "CAN-05": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can05_an_input_from_the_other_exclusive_arm_is_refused_before_dispatch"
+  ]
+ },
+ "CAN-06": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can06_one_task_and_one_merge_per_run"
+  ]
+ },
+ "CAN-07": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can07_no_early_join_one_join_after_both_in_arm_order",
+   "tests/backend/test_workflows_canvas.py::test_can07_a_failed_arm_has_no_success_path",
+   "tests/backend/test_workflows_canvas.py::test_can07_a_join_needs_every_arm",
+   "tests/backend/test_workflows_canvas.py::test_can07_an_early_join_halts_at_dispatch_too"
+  ]
+ },
+ "CAN-08": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can08_shared_identity_layout_only_and_a_disconnected_input",
+   "tests/frontend/canvas.spec.ts::CAN-08: consumers of a shared data node are added and removed; folding is layout only; a disconnected input blocks"
+  ]
+ },
+ "CAN-09": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can09_each_broken_graph_names_its_path_and_a_repair",
+   "tests/backend/test_workflows_canvas.py::test_can09_broken_imports_are_refused_with_path_and_repair"
+  ]
+ },
+ "CAN-10": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can10_a_delayed_round_and_a_crash_after_the_feedback_commit"
+  ]
+ },
+ "CAN-11": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can11_private_data_cannot_reach_the_writer_or_route_a_lower_viewer",
+   "tests/backend/test_workflows_canvas.py::test_can11_the_same_transfers_are_denied_at_dispatch",
+   "tests/backend/test_workflows_canvas.py::test_can11_values_case_and_lineage_stay_out_of_unauthorized_views",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_can11_editor_validation_and_import_refuse_both_transfers",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_can11_run_views_keep_value_case_and_lineage_digest_from_the_author",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_can11_mapping_and_value_previews_keep_a_reviewer_field_from_the_author"
+  ]
+ },
+ "CAN-12": {
+  "tests": [
+   "tests/frontend/countloop.spec.ts::CAN-12: moving the nodes of the two shipped schema-2 workflows and exporting them keeps their definition",
+   "tests/backend/test_workflows_acceptance7.py::test_can12_moving_and_exporting_the_v4_definitions_keeps_runs_traces_results_and_active_identities"
+  ],
+  "gap": "the schema-2 canvas draws no derived data nodes for the V4 definitions (contracts/Native.md: 'Display data nodes and existing outcomes as a derived view'), so there is nothing to fold; moving, exporting, the pinned registry, the six Agent bindings, traces, fixture results and an active run's identity are preserved"
+ },
+ "CAN-13": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can13_an_input_change_keeps_the_revision_a_route_edit_creates_one",
+   "tests/frontend/canvas.spec.ts::CAN-13: another run input leaves in round 1 on the same revision; a changed route is a new revision and old runs replay"
+  ]
+ },
+ "CAN-14": {
+  "tests": [
+   "tests/backend/test_workflows_canvas.py::test_can14_a_true_value_alone_has_no_effect_authority"
+  ]
+ },
+ "CMP-01": {
+  "tests": [
+   "tests/frontend/composition.spec.ts::CMP-01: candidate, round-cycle and optimize are built on the canvas, match part K, and export / reopen with the call layout",
+   "tests/backend/test_workflows_composition.py::test_cmp01_expanded_calls_and_the_open_child_are_layout_and_survive_export",
+   "tests/backend/test_workflows_composition.py::test_cmp01_the_template_export_and_import_carry_the_exact_dependency_closure",
+   "tests/backend/test_workflows_composition.py::test_cmp01_a_missing_dependency_is_reported_at_the_caller"
+  ]
+ },
+ "CMP-02": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp02_the_three_level_project_matches_part_k",
+   "tests/backend/test_workflows_composition.py::test_obs01_the_invocation_tree_explains_the_nested_run"
+  ]
+ },
+ "CMP-03": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp03_a_partial_round_exits_round_exhausted"
+  ]
+ },
+ "CMP-04": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp04_other_goals"
+  ]
+ },
+ "CMP-05": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp05_cycles_are_rejected_with_their_path_and_siblings_get_separate_invocations"
+  ]
+ },
+ "CMP-06": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp06_each_boundary_error_is_reported_at_the_call",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_cmp06_each_boundary_error_fails_the_import_at_the_call_and_stores_nothing"
+  ]
+ },
+ "CMP-07": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp07_a_crash_after_child_creation_reuses_the_recorded_invocation",
+   "tests/backend/test_workflows_composition.py::test_cmp07_a_crash_after_a_child_seal_delivers_the_sealed_result_once"
+  ]
+ },
+ "CMP-08": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp08_a_wait_in_one_arm_does_not_block_the_other",
+   "tests/backend/test_workflows_composition.py::test_cmp08_a_child_return_never_restarts_an_arm_that_waits_at_its_own_wait",
+   "tests/backend/test_workflows_composition.py::test_cmp08_two_parked_calls_return_in_either_order"
+  ]
+ },
+ "CMP-09": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp09_private_markers_never_leave_their_leaf",
+   "tests/backend/test_workflows_composition.py::test_obs03_a_hidden_child_stays_out_of_run_detail_data_replay_traces_and_export",
+   "tests/backend/test_workflows_acceptance7_priv.py::test_cmp09_author_previews_and_the_bound_skill_view_carry_no_marker"
+  ]
+ },
+ "CMP-10": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp10_agt04_a_run_keeps_its_pinned_child_and_only_the_adopting_site_changes",
+   "tests/backend/test_workflows_composition.py::test_agt04_adopting_a_new_child_revision_at_one_of_two_sibling_sites_through_the_api",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_cmp10_the_old_run_and_its_replay_resolve_the_original_child_bytes_after_adoption",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_cmp10_the_callers_replay_shows_its_pinned_call_and_the_child_revision_it_returned_from"
+  ]
+ },
+ "CMP-11": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp11_excess_depth_is_rejected_before_launch",
+   "tests/backend/test_workflows_composition.py::test_cmp11_the_root_work_budget_blocks_and_fences_pending_descendants",
+   "tests/backend/test_workflows_composition.py::test_cmp11_an_uncertain_write_in_a_child_propagates_effect_unknown"
+  ]
+ },
+ "CMP-12": {
+  "tests": [
+   "tests/backend/test_workflows_composition.py::test_cmp12_schema_2_and_3_projects_reopen_and_run_as_before",
+   "tests/frontend/composition.spec.ts::a call node shows its child's interface and hierarchy, opens the child read-only and leads back up",
+   "tests/backend/test_workflows_acceptance7_eng.py::test_cmp12_schema_2_and_3_projects_execute_as_before_after_reopen_and_restart"
+  ]
+ }
+}

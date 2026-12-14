@@ -23,6 +23,10 @@ run with no credentials, no network and no GPU.
   profile demonstration
 - [The component library](#the-component-library): find, publish a Skill revision, adopt it at one caller, archive
 - [Composition](#composition): child workflows, their invocations, dependencies, extraction and recovery
+- [Live model profiles](#live-model-profiles): the host's agent CLIs as a model adapter, the isolated check, live
+  native runs
+- [V7 qualification](ACCEPTANCE.md): every case of the requirements package with its verdict, the integration
+  matrix and the author demonstration
 - [HTTP API](#http-api)
 - [Where the code is](#where-the-code-is)
 
@@ -446,7 +450,8 @@ Fixture coverage gaps (fixtures, not live):
   - A failed freshness lookup.
   - The Review gate turning an approval with an ineligible citation into `CITATION_ERROR`.
   - Temporary source failures inside the gates.
-- **ISO-04** is checked on the stored transitions and decisions, not through the UI.
+- **ISO-04** is checked on the stored transitions and decisions, and on the run views and the server log of the
+  other run (`test_workflows_acceptance7.py`), not in the browser.
 - **ISO-01** tries the Review Skill directly and through another role, but does not try reading the Skill file.
 - **`perf4-closed`** has an end-state check but no hand-written trace.
 
@@ -538,6 +543,11 @@ Every data version is a `wf_data` row. The checkpoint names the current version 
 
 Commit binding does not create new releases. It binds the registered release of the same family whose manifest
 equals the current one except that projection's `requiredIds`, and refuses any other selection (`NO_RELEASE`).
+When the release that projects the selection also changes a record type the graph's ports carry incompatibly (a unit,
+a type, a new required field), it is refused with 409 `INCOMPATIBLE_RELEASE`. `details.problems[]` names each affected
+port (`path`, e.g. `nodes.analyze.in.profile`, `code: incompatible_type`, the type and its `changes[]`). Saving or
+importing a revision whose `registry` switches to such a release is refused the same way (400 `INVALID_DEFINITION`).
+Earlier revisions and their runs stay on the release they name.
 
 | row | revision | input | result |
 |---|---|---|---|
@@ -591,6 +601,21 @@ release is immutable and binds one Skill per role, so publishing also registers 
 nothing else. It is recorded in `skill-library/index.json` and registered again at every start. Publishing changes
 no workflow, no existing release and no run. The same bytes are not published twice (`created: false`).
 
+A publish may carry a `requestId` (8–64 characters; the UI sends one per draft snapshot). The request is recorded
+in the index *before* any byte of the revision is written, then completed with its receipt (`id`, `skill`,
+`revision`, `digest`, `release`, `receivedAt`):
+
+- the same id with the same content returns that receipt with `replayed: true` and writes nothing, also when two
+  identical requests race (one write is effective, both get its receipt);
+- the same id with other content is `REQUEST_CONFLICT` (409) and stores nothing;
+- a request interrupted between the write and the receipt is `uncertain`. Publishing again with the same id finds
+  its own bytes, checks their identity against the request, records them and returns the actual receipt; bytes that
+  do not match are removed and written again. No second revision is made.
+
+`GET /library/skills/publications/{requestId}?as=` returns the receipt (`state: published`) or `state: uncertain`,
+authorized when it is read: a principal that may no longer see the workflow the Skill was forked from gets 404
+`NO_PUBLICATION`, as for an unknown id.
+
 **Adopt.** Adoption is a separate, explicit step on one caller:
 
 1. `POST /library/workflows/{id}/adoptions/preview {sites, skill}` works on the current head. It finds the release of
@@ -624,9 +649,14 @@ has no way to publish into that list, so every other revision is `no_release`.
 **Model profiles** (module 02). A model profile is one registered model adapter with every option pinned
 (`scripted@1`). The option contract of an adapter is in `native/registry.py` (`MODEL_ADAPTERS`) and is returned by
 `GET /library/models/{name}` next to every revision, so the editor is rendered from it. This host registers one
-adapter, `scripted`: it replies from the fixture world of the run, works offline and needs no credential, so a
-profile holds no connection and no secret. Its options are three capabilities (`structuredOutput`, `toolCalls`,
-`inputModalities`) and two limits (`maxOutputTokens`, `timeoutSeconds`).
+adapters:
+
+- `scripted` replies from the fixture world of the run, works offline and needs no credential. Its options are
+  three capabilities (`structuredOutput`, `toolCalls`, `inputModalities`) and two limits (`maxOutputTokens`,
+  `timeoutSeconds`).
+- `agent-cli` (live) calls one of the host's agent CLIs; see [Live model profiles](#live-model-profiles).
+
+No profile holds a connection secret.
 
 - `POST /library/models {name, adapter, settings}` makes the next revision. A setting the adapter does not have
   (`unsupported_setting`), a value outside its range (`bad_setting`) and an unknown adapter are refused with
@@ -643,9 +673,8 @@ profile holds no connection and no secret. Its options are three capabilities (`
   the two per change; both or neither is `BAD_TARGET`). The only difference stored is `/registry`.
 
 A run pins each Agent node's `model` and `modelSettings` with its other identities (`resolved._nodes`), so an
-earlier run and a caller that did not adopt keep their own settings. Not implemented: a provider-backed adapter,
-the isolated check of a profile with a small input, and a Tool definition editor. The native releases register no
-tool adapter. Tool permissions are enforced by the tool gateway of the schema-2 engine (`isolation.py`): a role
+earlier run and a caller that did not adopt keep their own settings. Not implemented: a Tool definition editor. The
+native releases register no tool adapter. Tool permissions are enforced by the tool gateway of the schema-2 engine (`isolation.py`): a role
 reaches only the tools of its manifest and the resources it is granted, every decision is recorded, and the
 fixture sink of `perf.submit_patch` records the same submission once (ADP-03, ISO-01).
 
@@ -661,8 +690,86 @@ library, from the callers and counts of a Skill, from `GET /workflows` and the r
 it, one of its runs or a Skill draft forked from it answers 404 as for an unknown id. The principal is the `?as=`
 query (default `author`).
 
+**Revoking one privilege.** `POST /library/access {workflow, principal, privilege, granted}` is the host policy for one
+privilege of one principal on one workflow. The others stay as they are. Each privilege is checked on every operation
+it protects:
+
+- `source`: the bound Skills of the workflow's Agent nodes resolve with `sourceAccess: "denied"`. The binding and its
+  digest are shown, but the package is not, and `bound/file` and creating a draft from it answer 403 `source_denied`.
+- `execution`: starting the workflow answers 403 `EXECUTION_DENIED`. A caller that would reach it is refused before it
+  starts (409 `CHILD_NOT_ACCESSIBLE`). A run that is already active fails `access_denied` at its next hop into it.
+- `audit`: its runs' raw traces answer 403 `AUDIT_DENIED`. The run itself stays readable.
+
+`GET /library/access` lists what is revoked. Granting a privilege again restores it.
+
+**A schema-2 run for the author.** `GET /workflows/runs/{rid}?as=author` and `…/traces?as=author` reduce a schema-2
+run the way the gates reduce what they hand on. A state field only trusted steps read keeps its records but loses
+their reasons, queries, logs and memory. A tool call keeps its tool and decision but loses its arguments. Traces keep
+each invocation's identity and request and reply counts, but not their content. Without `?as=`, or with
+`?as=reviewer`, the run is shown whole.
+
 **Simulated in this host:** the principals (`?as=`), and the approval of the release a publish registers (the host
 approves its own derived release; there is no separate reviewer or release service).
+
+## Live model profiles
+
+The `agent-cli` model adapter (`backend/app/workflows/native/hostmodel.py`) answers a native Agent leaf with one of
+the host's agent CLIs instead of the scripted fixture. It is the only live adapter of this host.
+
+| setting | value |
+|---|---|
+| `provider` | `opencode`, `codex` or `antigravity`: a provider enabled in `[providers]` of `config.toml` |
+| `model` | the provider's model identifier (up to 200 characters); empty means the provider's default |
+| `structuredOutput` | `true`: the reply is the last JSON object of the answer, checked like a scripted reply |
+| `toolCalls` | fixed `false`: the CLI session is read-only and is offered no tool |
+| `inputModalities` | `["text"]` |
+| `maxOutputChars` | at most 20000 |
+| `timeoutSeconds` | at most 300 |
+
+The connection is the CLI's own login on this host (`opencode auth login`, `codex login`, …). Nothing is stored
+with the profile, and no credential appears in a request, a report or a run.
+
+Each call is a fresh session in an empty scratch folder under `<state dir>/workflow-sandbox/`, so no call shares
+messages or memory with another.
+
+**Turning it on.** Live calls cost the provider account's credits, so they are off by default. Set
+`live_models = true` in `[workflows]` of `config.toml` (see [CONFIGURATION.md](CONFIGURATION.md)). Without it a
+check or a live run is refused with 400 `LIVE_OFF`.
+
+**The isolated check.** `POST /library/models/{name}/check {ref}` calls one profile revision once with a small
+input and a nonce, outside every workflow. A `scripted` profile is checked offline and reproducibly. The report has:
+
+- `requested`: the provider and model asked for;
+- `observed`: the model identity the provider reported, or the requested one marked as not observed;
+- `validation`: whether the reply was JSON and echoed the nonce;
+- the `limitation`: a provider names no immutable model build, so a later call to the same identifier may answer
+  differently.
+
+The last 50 reports of a profile are kept in `<state dir>/skill-library/model-checks/<name>.json`, apart from any
+run. `GET /library/models/{name}/checks` lists them. In the UI: **Component library** → a model profile → **Check**.
+
+**Live runs.** `POST /workflows/{id}/runs {mode: "live", inputs | values}` (in the UI: **Runs** → **live model
+calls**) runs a native workflow whose Agent leaves
+are bound (by adoption) to a live profile. The run pins the profile with its settings (`modelAdapter`), each
+invocation records the requested and the observed model (`loader.model`), and the run list labels it **LIVE**.
+Fixture runs are labelled **SYNTHETIC**. A live profile in a fixture run still answers from the scripted fixture.
+A simulation copy of a value never runs live (`SIMULATION_NOT_LIVE`). A live run is refused with 400 `FIXTURE_ONLY`
+when the graph cannot run live:
+
+| problem | when |
+|---|---|
+| `fixture_world` | the release's other handlers need a fixture world (only `profile-demo` releases run live) |
+| `scripted_model` | an Agent leaf is bound to a scripted profile |
+| `provider_unavailable` | the profile's provider is not enabled on this host |
+| `nothing_live` | the graph has no Agent leaf |
+
+The Wiki review and kernel optimization workflows (schema 2) keep their own live adapters ([Live
+adapters](#live-adapters)).
+
+**Tests.** `tests/backend/test_workflows_hostmodel.py` and the browser tests `ADP-01 (live adapter)` and `Live run`.
+They use the fake agent CLI `tests/fakes/fake-opencode`, which returns queued replies, so they show the adapter's
+contract, not a real model's answers. To check a real model, enable `live_models` and click **Check** on a profile
+of that provider.
 
 ## Composition
 
@@ -729,7 +836,7 @@ and stores the caller's next revision with a receipt (`wf_adoptions`, `source` `
 incompatible change is kept as the caller's draft with its errors. Saved revisions and other callers are unchanged.
 
 `GET /library/workflows/{id}/callers` lists every stored call site that names a revision of `id` (`{workflow,
-revision, site, child}`; the sites in workflows the principal may not see are only counted, `{restricted, count}`).
+revision, site, child}`; the sites in workflows the principal may not see are absent, not even counted).
 `GET /library/workflows/{id}/interface?revision=` says whether a revision can be used as an Agent (`eligible`,
 `reason`) and gives its `inputs`, `outputs` and `returns`.
 
@@ -788,7 +895,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `PUT /workflows/{id}/layout` · `GET /workflows/{id}/export` | layout; the portable project |
 | `GET /workflows/{id}/draft` · `PUT /workflows/{id}/draft` · `DELETE /workflows/{id}/draft` | the unpublished working copy of a graph, complete or not: `{definition, layout?, baseRevision?, token?}` → `definition`, `layout`, `baseRevision`, `token`, `valid`, `errors`, `warnings`. It is validated on every read (a missing `revision` is not an error: publishing assigns it) and never runs (`DRAFT_ONLY`). A save names the token it replaces: `DRAFT_CONFLICT` (409) when the draft was saved, published or discarded elsewhere. `PUT /workflows/{id}` with `baseRevision` publishes (`STALE_REVISION`, 409, when the head moved on) and removes the draft, keeping its layout |
 | `POST /workflows/{id}/runs[?wait=true]` | `{mode: "fixture", fixture?, autopilot?, inputs?, revision?}` or `{mode: "live", inputs}`. A native workflow takes `{mode: "fixture", revision?, fixture?, inputs?, values?}`: `inputs` are typed run inputs by name, `values` names a stored version (`{input: valueId}`) per run input, and what neither gives comes from the fixture (without `fixture`: the release's default world) |
-| `GET /workflows/runs/list?workflow=` · `GET /workflows/runs/{rid}` · `GET /workflows/runs/{rid}/traces` | runs; a run in full (release, seal, ledger, intents, inbox, world, actions); the roles' private traces |
+| `GET /workflows/runs/list?workflow=` · `GET /workflows/runs/{rid}[?as=]` · `GET /workflows/runs/{rid}/traces[?as=]` | runs; a run in full (release, seal, ledger, intents, inbox, world, actions); the roles' private traces (403 `AUDIT_DENIED` when revoked). A schema-2 run `?as=author` is the reduced author view |
 | `POST /workflows/events` · `POST /workflows/runs/{rid}/poll` | an authenticated delivery `{type, payload, account?, deliveryId?}`; check the merge now |
 | `POST /workflows/runs/{rid}/fixture` | `{action}`: one of the run's `actions` |
 | `POST /workflows/tick` · `POST /workflows/recover` | time out waits; resume runs |
@@ -799,7 +906,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `GET /workflows/runs/{a}/compare/{b}[?as=]` | changed pins and bindings, each data node, the first differing value, the Agent inputs |
 | `GET /workflows/{id}/mapping[?revision=N]` | `consumers[]`, one per port a projection serves: `consumer` (`node.port`), `data`, `type`, `projection`, `handler`, `source`, `sourceType`, `fields[]` (`id`, `type`, `visibility`, `required`, `included`), the selection `requiredIds`, and what the selection chooses from: `collection` (the path of the keyed collection in the source), `key` (its row key) and `candidates` (the row ids the release can select, known without a stored value) |
 | `POST /workflows/{id}/preview[?as=]` | `{consumer, requiredIds?, include?, valueId? \| value?, revision?, definition?}` → the projected value or its diagnostics (`ok`, `value`, `diagnostics`, `fieldCount`, `itemCount`, `units`). `revision` is the saved revision to project with, `definition` an unsaved draft instead; a `value` sent as a principal without the restricted visibility has its restricted paths filled in by the server |
-| `POST /workflows/{id}/bindings` | Commit binding `{consumer, requiredIds, revision?}` → a new revision, made from `revision`, on the release that projects exactly that (`created: false` when that revision exists; `NO_RELEASE`, `UNCHANGED`) |
+| `POST /workflows/{id}/bindings` | Commit binding `{consumer, requiredIds, revision?}` → a new revision, made from `revision`, on the release that projects exactly that (`created: false` when that revision exists; `NO_RELEASE`, `UNCHANGED`, 409 `INCOMPATIBLE_RELEASE` with the affected ports) |
 | `GET /workflows/{id}/values[?as=][&revision=N]` | `inputs[]` (`name`, `data`, `type`, `restricted`: the restricted paths of the type) of that revision and the stored `values[]` as the principal may see them |
 | `POST /workflows/{id}/values[?as=]` | a new immutable version: `{name, value \| fixture, origin, base?, reason?, sourceRun?, sourceData?, revision?}`. A `simulation` or `correction` names the observed data version (`sourceRun`, `sourceData`), and a `correction` its `reason`; errors `INVALID_VALUE` (with `problems[]`), `NO_SOURCE`, `NO_REASON`, `BAD_SOURCE`, `ACCESS_DENIED` |
 | `POST /workflows/{id}/types/preview[?as=]` | `{type, draft, revision?}` → the schema draft's `changes[]`, `compatible`, the `affected[]` ports of that revision, the saved `examples[]` and `adoption` |
@@ -815,6 +922,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `POST /library/workflows/{id}/adoptions/preview` | `{sites: [[node path]], skill \| model, revision?}` → `head`, `diff`, `affected`, `otherSites`, `from`, `to`, `diagnostics`, `unchanged`, `runnable`, `token` |
 | `POST /library/workflows/{id}/adoptions` · `GET /library/workflows/{id}/adoptions` | `{sites, skill \| model, revision, token, requestId?}` → 201 the receipt (`fromRevision`, `toRevision`, `sites`, `from`, `to`, `diff`, `replayed`); the receipts of a workflow |
 | `GET /library/visibility[?as=]` · `POST /library/visibility` | the restricted workflows the principal may see; `{workflow, visibility}` |
+| `GET /library/access[?as=]` · `POST /library/access` | the revoked privileges per workflow; `{workflow, principal, privilege: source \| execution \| audit, granted}` → `revoked` |
 | `GET /workflows/runs/{rid}/invocations[?as=]` | `root`, `selected` and the invocation `tree` of the run's root (see [Composition](#composition)); `GET /workflows/runs/list?children=true` lists child invocations too |
 | `POST /library/workflows/{id}/implementation/preview` | `{site: [node path], workflow: {id, revision}, repair?: {in, out, next, data}, revision?}` → `before`, `after`, `node`, `kept`, `orphaned`, `hierarchy`, `versions`, `grants`, `otherSites`, `diagnostics`, `unchanged`, `runnable`, `token` |
 | `POST /library/workflows/{id}/implementation` | `{site, workflow, repair?, revision, token, requestId?, asDraft?}` → 201 the receipt (`fromRevision`, `toRevision`, `replayed`), or with `asDraft` the caller's `draft` and `diagnostics`; 409 `NOT_ADOPTABLE`, `STALE_PREVIEW`, `DRAFT_CONFLICT`, `REQUEST_CONFLICT` |
@@ -836,7 +944,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `fixtures4.py`, `fixtures_wiki4.py`, `fixtures_perf4.py`, `fixtures.py` | the synthetic worlds |
 | `oracle.py`, `traces/` | the trace oracle and the hand-written traces |
 | `live.py` | the live adapters |
-| `routes.py` | the API |
+| `routes.py`, `views2.py` | the API; the author's reduced view of a schema-2 run |
 | `__main__.py` | the CLI |
 | `templates/`, `templates/legacy/`, `skills/` | the templates (revision 4; the `reference@1` ones) and the roles' Skills |
 | `native/` | schema 3 / 4: `grammar.py`, `runtime.py`, `types.py`, `packages.py`, `registry.py`, `profile.py` (the profile releases, handlers, scripted model and fixtures; the copied fixture files in `profile/`), `service.py` (the Data editor's server side), `calls.py`, `nesting.py`, `dependencies.py`, `composition.py` and `composition/` (composition: the runtime, nested paths, the dependency graph, the fixture project) |

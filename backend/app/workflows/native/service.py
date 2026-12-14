@@ -246,7 +246,7 @@ def replay(eng: Any, rid: str, viewer: str, iteration: int | None = None, loop: 
         inside = bool(lid) and path.startswith(f"{lid}/")
         local = path.rsplit("/", 1)[-1]
         pool = mine if inside else [t for t in trs if t.loop_node is None]
-        done = [t for t in pool if t.node == local and t.kind in ("node", "end")]
+        done = [t for t in pool if t.node == local and t.kind in ("node", "end", "return")]
         failed = [t for t in pool if t.node == local and t.kind == "fail"]
         e: dict[str, Any] = {"kind": n.get("kind"), "outcome": None, "opId": None, "decision": None}
         if path == lid:
@@ -256,7 +256,13 @@ def replay(eng: Any, rid: str, viewer: str, iteration: int | None = None, loop: 
                 e["outcome"] = ending.outcome
         elif done and (inside or done[-1].seq <= cut):
             t = done[-1]
-            e |= {"state": "ran", "outcome": t.outcome, "opId": t.op_id, "decision": _loads(t.decision_json) or {}}
+            dec = _loads(t.decision_json) or {}
+            if t.kind == "return":  # a call: its inputs were bound when it started, its outputs when it returned
+                call = next((c for c in pool if c.kind == "call" and c.op_id == t.op_id), None)
+                cd = _loads(call.decision_json) or {} if call is not None else {}
+                dec = {**dec, "inputs": cd.get("inputs") or {},
+                       "call": {"run": dec.get("child"), "workflow": cd.get("workflow"), "sha256": cd.get("sha256")}}
+            e |= {"state": "ran", "outcome": t.outcome, "opId": t.op_id, "decision": dec}
         elif failed and (inside or failed[-1].seq <= cut):
             e |= {"state": "failed", "opId": failed[-1].op_id}
         elif done or failed:
@@ -305,7 +311,8 @@ def replay(eng: Any, rid: str, viewer: str, iteration: int | None = None, loop: 
         outs = {port: shown(by_id[b["version"]]) for port, b in (dec.get("outputs") or {}).items()
                 if isinstance(b, dict) and b.get("version") in by_id}
         out_nodes[path] = {**e, "inputs": ins, "outputs": outs,
-                           **({"case": dec["case"]} if "case" in dec else {}), **({"arm": dec["arm"]} if "arm" in dec else {})}
+                           **({"case": dec["case"]} if "case" in dec else {}), **({"arm": dec["arm"]} if "arm" in dec else {}),
+                           **({"call": dec["call"]} if "call" in dec else {})}
     routes = []
     for t in trs:
         other_round = bool(it) and t.loop_node == lid and t.iteration != it and t is not ending
@@ -577,19 +584,26 @@ def commit_binding(eng: Any, d: dict[str, Any], consumer: str, selection: list[s
         cur = {"release": reg.release, "digest": reg.digest, "requiredIds": list(selection)}
         return d, {"consumer": consumer, "from": cur, "to": cur, "unchanged": True}
     want = _strip(reg.manifest(), h.name)
+    blocked: list[dict[str, Any]] = []
     for name, other in sorted(eng.releases.items()):
         if not getattr(other, "native", False) or other.family != reg.family or name == reg.release:
             continue
         oh = other.handlers.get(h.name)
         if oh is None or list(oh.config.get("requiredIds") or []) != list(selection):
             continue
-        if _strip(other.manifest(), h.name) == want:
-            nd = copy.deepcopy(d)
-            nd["registry"] = name
-            change = {"consumer": consumer, "from": {"release": reg.release, "digest": reg.digest,
-                                                     "requiredIds": list(h.config["requiredIds"])},
-                      "to": {"release": name, "digest": other.digest, "requiredIds": list(selection)}}
-            return nd, change
+        if _strip(other.manifest(), h.name) != want:
+            blocked += release_type_problems(reg, other, d)
+            continue
+        nd = copy.deepcopy(d)
+        nd["registry"] = name
+        change = {"consumer": consumer, "from": {"release": reg.release, "digest": reg.digest,
+                                                 "requiredIds": list(h.config["requiredIds"])},
+                  "to": {"release": name, "digest": other.digest, "requiredIds": list(selection)}}
+        return nd, change
+    if blocked:
+        raise ServiceError("INCOMPATIBLE_RELEASE", f"the release that projects {consumer} with requiredIds {selection} "
+                                                   f"changes a type this graph uses incompatibly: {blocked[0]['message']}",
+                           blocked, status=409)
     raise ServiceError("NO_RELEASE", f"no registered {reg.family} release projects {consumer} with requiredIds "
                                      f"{selection}: this host binds reviewed releases only",
                        [{"path": f"bindings.{consumer}", "code": "no_release",
@@ -893,18 +907,8 @@ def _draft_field_type(t: Any, reg: NativeRegistry, p: str, bad: Any, depth: int 
         raise bad(f"{p}.kind", "one of scalar, enum, record, collection, list, map, document, artifact")
 
 
-def type_draft(eng: Any, d: dict[str, Any], type_name: str, draft: Any, viewer: str = "author") -> dict[str, Any]:
-    """The changes of a draft record type against the release's, each classified, and the ports a breaking change
-    affects. A compatible draft still needs a new reviewed release to be adopted; an incompatible one blocks
-    adoption for every consumer it names (prior callers stay pinned to their release). The saved examples are checked
-    as `viewer` sees them: what is hidden from them is neither checked nor reported."""
-    reg: NativeRegistry = eng.reg(d)
-    if type_name not in reg.types:
-        raise ServiceError("UNKNOWN_TYPE", f"{type_name!r} is not a type of {reg.release}")
-    old = resolve({"ref": type_name}, reg.types)
-    if old.get("kind") != "record":
-        raise ServiceError("NOT_RECORD", "the schema-draft preview compares record types")
-    new = _draft_type(draft, reg)
+def record_changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
+    """The field changes from record type `old` to `new`, each classified as compatible or breaking."""
     changes: list[dict[str, Any]] = []
     of = {f["id"]: f for f in old["fields"]}
     nf = {f["id"]: f for f in new["fields"]}
@@ -934,19 +938,66 @@ def type_draft(eng: Any, d: dict[str, Any], type_name: str, draft: Any, viewer: 
         if ua != ub:
             changes.append({"field": fid, "change": "unit", "compatible": False, "from": ua, "to": ub,
                             "message": f"the unit of {fid} changes from {ua} to {ub}: values are not comparable"})
-    breaking = [c for c in changes if not c["compatible"]]
+    return changes
+
+
+def affected_ports(reg: NativeRegistry, d: dict[str, Any], type_name: str, old: dict[str, Any],
+                   breaking: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ports of `d` that carry `type_name`, or a record sharing a breaking field of it."""
+    if not breaking:
+        return []
+    of = {f["id"]: f for f in old["fields"]}
+    names = {type_name} | {n for n, t in reg.types.items() if t.get("kind") == "record" and n != type_name
+                           and any(field_of(t, c["field"]) == of.get(c["field"]) for c in breaking if c["field"] in of)}
+    recs = all_data(d)
     affected: list[dict[str, Any]] = []
-    if breaking:
-        names = {type_name} | {n for n, t in reg.types.items() if t.get("kind") == "record" and n != type_name
-                               and any(field_of(t, c["field"]) == of.get(c["field"]) for c in breaking if c["field"] in of)}
-        recs = all_data(d)
-        for path, n, _ in walk(d):
-            for side in ("in", "out"):
-                for port, did in (n.get(side) or {}).items():
-                    if recs.get(did, {}).get("type") in names:
-                        dp = "nodes." + path.replace("/", ".nodes.")
-                        affected.append({"node": path, "port": port, "side": side, "data": did, "type": recs[did]["type"],
-                                         "path": f"{dp}.{side}.{port}"})
+    for path, n, _ in walk(d):
+        for side in ("in", "out"):
+            for port, did in (n.get(side) or {}).items():
+                if recs.get(did, {}).get("type") in names:
+                    dp = "nodes." + path.replace("/", ".nodes.")
+                    affected.append({"node": path, "port": port, "side": side, "data": did, "type": recs[did]["type"],
+                                     "path": f"{dp}.{side}.{port}"})
+    return affected
+
+
+def release_type_problems(old: NativeRegistry, new: NativeRegistry, d: dict[str, Any]) -> list[dict[str, Any]]:
+    """Adopting release `new` for graph `d` (bound to `old`): one problem per port whose record type changes
+    incompatibly between the two releases (a changed unit, type, a new required field …); empty when compatible."""
+    out: list[dict[str, Any]] = []
+    for name in sorted(old.types):
+        a, b = old.types.get(name), new.types.get(name)
+        if not isinstance(a, dict) or a.get("kind") != "record" or b == a:
+            continue
+        if not isinstance(b, dict) or b.get("kind") != "record":
+            breaking = [{"field": "", "change": "removed", "compatible": False,
+                         "message": f"{new.release} has no record type {name}"}]
+        else:
+            breaking = [c for c in record_changes(resolve({"ref": name}, old.types), resolve({"ref": name}, new.types))
+                        if not c["compatible"]]
+        why = "; ".join(c["message"] for c in breaking)
+        for port in affected_ports(old, d, name, resolve({"ref": name}, old.types), breaking):
+            out.append({"path": port["path"], "code": "incompatible_type",
+                        "message": f"{name} in {new.release}: {why} ({old.release} stays pinned by prior callers)",
+                        "type": name, "changes": breaking})
+    return out
+
+
+def type_draft(eng: Any, d: dict[str, Any], type_name: str, draft: Any, viewer: str = "author") -> dict[str, Any]:
+    """The changes of a draft record type against the release's, each classified, and the ports a breaking change
+    affects. A compatible draft still needs a new reviewed release to be adopted; an incompatible one blocks
+    adoption for every consumer it names (prior callers stay pinned to their release). The saved examples are checked
+    as `viewer` sees them: what is hidden from them is neither checked nor reported."""
+    reg: NativeRegistry = eng.reg(d)
+    if type_name not in reg.types:
+        raise ServiceError("UNKNOWN_TYPE", f"{type_name!r} is not a type of {reg.release}")
+    old = resolve({"ref": type_name}, reg.types)
+    if old.get("kind") != "record":
+        raise ServiceError("NOT_RECORD", "the schema-draft preview compares record types")
+    new = _draft_type(draft, reg)
+    changes = record_changes(old, new)
+    breaking = [c for c in changes if not c["compatible"]]
+    affected = affected_ports(reg, d, type_name, old, breaking)
     examples = []
     hidden = restricted_paths({"ref": type_name}, reg.types)
     with eng.db.read() as s:

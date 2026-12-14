@@ -1421,7 +1421,8 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
 
 The template **Profile analysis (native, schema 4)** is a small data-flow workflow: a trusted task projects a
 kernel profile, an Analyst agent compares the projected latency with a goal, and an end node returns the result.
-It runs on fixtures only (a scripted model and synthetic data). See
+It runs on fixtures (a scripted model and synthetic data), or live once its Analyst is adopted onto a live model
+profile (see **Runs** below). See
 [WORKFLOWS.md](WORKFLOWS.md#native-workflows-schema-3--4-and-the-data-editor) for the format and the API.
 
 - **The canvas** shows the operations on top, in the order of their routes from the entry, and the **data nodes**
@@ -1497,7 +1498,9 @@ It runs on fixtures only (a scripted model and synthetic data). See
     a run before any model call. A preview is removed as soon as the selection, the sample, the revision or the
     observer changes. **Commit binding** saves a new workflow revision bound to the reviewed registry release that
     projects exactly that selection. Earlier revisions and their runs keep their own binding. A selection no
-    reviewed release serves is refused. A consumer that reads the data node directly says *no registered
+    reviewed release serves is refused. A release that also changes a type the graph uses incompatibly (for
+    example a latency unit) is refused too, and the message names the change and the ports it affects. A
+    consumer that reads the data node directly says *no registered
     projection serves this consumer*.
   - **History** lists the 20 newest runs, each with the first characters of the SHA-256 of the version of this
     data node it holds. Click a row to select that run. **Compare** another run with the selected one to see the
@@ -1512,7 +1515,11 @@ It runs on fixtures only (a scripted model and synthetic data). See
   observer can see. For each run the tab shows the pinned identities (product, schema, workflow revision, registry
   release), the bindings, every data version, and each agent invocation with the captured input, its SHA-256 and
   the Skill loader receipt. A run whose projection rejects its input fails with `invalid_input` and makes no model
-  call.
+  call. Fixture runs are labelled **SYNTHETIC**.
+  - **live model calls** (when the Agent leaves are adopted onto a live model profile, below) runs the revision
+    with real model answers. It needs typed or stored inputs, never a fixture's, and the run is labelled **LIVE**.
+    It is off unless `live_models = true` is set in `[workflows]` of `config.toml`, because each call spends the
+    provider account's credits.
 - **Unsaved work.** An edited value, a schema draft, a correction and typed run inputs are unsaved until you save or
   submit them. Changing the observer, the revision, the node, the view or the tab then asks first: **Save** (for
   an edited value), **Discard** or **Cancel**. Commit binding keeps the inspector open on the new revision.
@@ -1548,7 +1555,8 @@ Skills, Agents, workflows, data types, examples, models, tools and stencils. See
   change, and the library shows what the fork was made from.
 - **Revise a Skill.** Open a bound Skill from a caller, **Create draft**, edit, **Save** and **Check**. The draft is
   then listed under **Drafts forked from this Skill**. **Publish revision** stores the checked snapshot as the next
-  revision (`name@2`). Publishing changes no workflow: every caller still binds what it did.
+  revision (`name@2`). Publishing changes no workflow: every caller still binds what it did. Clicking it again for
+  the same snapshot (for example after a lost reply) returns the same revision; nothing is published twice.
 - **Adopt it at a caller.** On the new revision click **Adopt at a caller…**, choose the workflow and tick the Agent
   sites yourself (none is ticked for you). **Preview adoption** shows the exact change on the head revision: the
   JSON paths, the Skill and digest before and after at each site, whether the contract (ports, outcomes, model,
@@ -1568,6 +1576,12 @@ Skills, Agents, workflows, data types, examples, models, tools and stencils. See
   - A compatible revision that no release binds to the role yet shows **Approve … for …**. Approving registers
     that release and previews again; the workflow changes only when you commit.
   - Earlier runs, and callers that did not adopt, keep their own model settings.
+  - **A live profile.** Choose the adapter **agent-cli**, a provider (opencode, codex or antigravity) and a model
+    (empty: the provider's default), then create the revision. It is marked **live · provider / model**. It uses the
+    CLI's own login on this host and stores no secret. Tool calls are always off for it.
+  - **Check** calls the revision once with a small test input, outside every workflow, and shows the requested and
+    the observed model, whether the reply was valid, and the limitation that the provider names no fixed model
+    build. A scripted profile is checked offline. A live check needs `live_models = true`.
 - **Visible to** (on a workflow) restricts it to principals that read reviewer material. For everyone else it is
   absent everywhere, including a Skill's callers and their count. **View as** switches the simulated principal.
 

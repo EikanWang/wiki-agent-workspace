@@ -779,10 +779,9 @@ def _commit_working(ctx: AppContext, wf_id: str, body: ExtractCommitIn, as_: str
 
 # --------------------------------------------------------------------------- callers and interfaces
 def callers_of(ctx: AppContext, wf_id: str, as_: str | None) -> list[dict[str, Any]]:
-    """Every call site of a stored revision that calls `wf_id`, among the workflows `as_` may see (the others are
-    counted, not named)."""
+    """Every call site of a stored revision that calls `wf_id`, among the workflows `as_` may see. The others are
+    absent: neither their names nor their number is shown (LIB-04)."""
     out: list[dict[str, Any]] = []
-    hidden = 0
     with ctx.db.read() as s:
         rows = list(s.scalars(select(WfDefinition).where(WfDefinition.wf_id != wf_id,
                                                          WfDefinition.definition_json.contains(f'"{wf_id}"'))
@@ -795,11 +794,10 @@ def callers_of(ctx: AppContext, wf_id: str, as_: str | None) -> list[dict[str, A
         if not found:
             continue
         if not library.visible(ctx, r.wf_id, as_):
-            hidden += len(found)
             continue
         out += [{"workflow": r.wf_id, "revision": r.revision, "site": k.split("/"), "child": {"id": wf_id, "revision": rev}}
                 for k, rev in found]
-    return out + ([{"restricted": True, "count": hidden}] if hidden else [])
+    return out
 
 
 @router.get("/library/workflows/{wf_id}/callers", dependencies=[Depends(library.scope)])

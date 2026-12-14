@@ -1194,7 +1194,7 @@ async def test_h3_h6_use_as_agent_and_the_callers_of_a_shared_child(running_app)
     assert cs == [{"workflow": "round-cycle", "revision": 1, "site": ["attempts", "build"],
                    "child": {"id": "candidate", "revision": 1}}]
     await _hide(api, "round-cycle")
-    assert (await api.get(f"{L}/workflows/candidate/callers")).json()["callers"] == [{"restricted": True, "count": 1}]
+    assert (await api.get(f"{L}/workflows/candidate/callers")).json()["callers"] == []  # LIB-04: not even counted
 
 
 async def test_vis02_extract_a_region_of_a_loop_body_without_cutting_its_feedback_edge(running_app):

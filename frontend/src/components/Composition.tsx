@@ -453,7 +453,7 @@ interface Preview {
   grants: { from: string[]; to: string[] }; otherSites: string[]; diagnostics: Diag[]; unchanged: boolean; runnable: boolean; token: string;
 }
 interface Hier { workflow: string; revision: number; site?: string; calls: Hier[]; available?: boolean }
-type Caller = { workflow: string; revision: number; site: string[]; child: WfRef } | { restricted: true; count: number };
+type Caller = { workflow: string; revision: number; site: string[]; child: WfRef };
 /** The call tree the server resolved for a preview (`hierarchy`). */
 function HierView({ h, test = "cmp-preview-hierarchy" }: { h: Hier; test?: string }) {
   const row = (x: Hier, d: number): React.ReactNode => (
@@ -464,14 +464,12 @@ function HierView({ h, test = "cmp-preview-hierarchy" }: { h: Hier; test?: strin
   );
   return <div className="small" data-testid={test}><b>hierarchy</b><ul className="cmp-tree root">{row(h, 1)}</ul></div>;
 }
-/** The stored revisions that call a workflow (`callers`), the ones the viewer may not see only counted. */
+/** The stored revisions that call a workflow (`callers`); the ones the viewer may not see are absent. */
 function CallersList({ list, test = "cmp-callers", onOpen }: { list: Caller[]; test?: string; onOpen?: (c: { workflow: string; revision: number; site: string[] }) => void }) {
   if (!list.length) return <div className="small muted" data-testid={test} data-count={0}>No stored workflow calls it.</div>;
   return (
     <ul className="small cmp-callers" data-testid={test} data-count={list.length}>
-      {list.map((c, i) => "restricted" in c
-        ? <li key={i} className="muted" data-testid={`${test}-restricted`} data-count={c.count}>{c.count} call{c.count > 1 ? "s" : ""} in workflows you may not see</li>
-        : <li key={i} data-testid={`${test}-item`} data-workflow={c.workflow} data-revision={c.revision} data-site={c.site.join("/")} data-child={refText(c.child)}>
+      {list.map((c, i) => <li key={i} data-testid={`${test}-item`} data-workflow={c.workflow} data-revision={c.revision} data-site={c.site.join("/")} data-child={refText(c.child)}>
           <code>{c.workflow}@{c.revision}</code> · {c.site.join("/")} → {refText(c.child)}
           {onOpen && <> <button className="link-btn" onClick={() => onOpen(c)} data-testid={`${test}-open`}>adopt another revision here…</button></>}
         </li>)}

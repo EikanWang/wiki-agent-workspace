@@ -1,0 +1,310 @@
+"""Live model profiles of native releases: the host's agent CLIs as the `agent-cli` model adapter (module 02).
+
+- `HostAgentModel` answers the Agent leaves of a live native run. Each call is a fresh read-only session of the
+  profile's provider and model in an empty scratch folder under `<state dir>/workflow-sandbox/`, so no call shares
+  messages or memory with another. The reply is the last JSON object of the answer; the runtime checks it like a
+  scripted reply. Every call reports the requested and the observed model identity, recorded with the invocation.
+- `check` is the isolated check of one profile revision with a small input: one call, outside every workflow, whose
+  report (requested and observed identity, settings, validation, error) is kept apart from any run.
+- `live_problems` says why a native workflow cannot run live on this host: a leaf bound to a scripted profile, a
+  release whose tasks need a fixture world, or a provider the host does not offer.
+
+Nothing here stores a secret: the connection of a profile is the provider CLI's own login on this host.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from ...db import new_id
+from ...deps import AppContext, require_auth, require_auth_mutating
+from ...errors import ApiError, bad_request, not_found
+from ..adapters import Adapters, SystemClock, TransientError
+from .grammar import walk
+from .registry import MODEL_ADAPTERS, NativeRegistry
+
+ADAPTER = "agent-cli"
+# the release families whose handlers other than the Agent leaves need no fixture world: only their model calls
+# leave the host, so a live run of them is the same graph with real answers
+LIVE_FAMILIES = ("profile-demo",)
+LIMITATION = ("the provider names no immutable model build: the identifier it reported is recorded, and a later call "
+              "to the same identifier may answer differently (replay a run from its recorded replies, not by calling "
+              "again)")
+NO_REPORT = ("the provider did not report which model answered: the requested identifier is recorded as asked for, "
+             "not as observed")
+
+
+def live_enabled(ctx: AppContext) -> bool:
+    """`[workflows] live_models`: whether a live profile may be called (a check or a live native run). Off by default:
+    each call spends the provider account's credits."""
+    return bool((getattr(ctx.settings, "workflows", None) or {}).get("live_models", False))
+
+
+def is_live(adapter: str | None) -> bool:
+    return bool(MODEL_ADAPTERS.get(adapter or "", {}).get("live"))
+
+
+def _json_in(text: str) -> Any:
+    from ..live import _json_in as parse
+
+    return parse(text)
+
+
+class HostAgentModel:
+    """The model adapter of a live native run (and of an isolated check)."""
+
+    live = True
+
+    def __init__(self, ctx: AppContext, sandbox: Path):
+        self.ctx, self.sandbox = ctx, sandbox
+
+    async def _turn(self, sid: str, prompt: str, cwd: Path, timeout: float) -> tuple[str, str]:
+        from ...models import Job, JobEvent
+
+        if self.ctx.jobs is None:
+            raise TransientError("this host runs no agent jobs")
+        done: asyncio.Future = asyncio.get_running_loop().create_future()
+
+        async def on_complete(job_id: str) -> None:
+            with self.ctx.db.read() as s:
+                job = s.get(Job, job_id)
+                ev = s.query(JobEvent).filter_by(job_id=job_id, type="completed").order_by(JobEvent.seq.desc()).first()
+                text = (json.loads(ev.payload_json).get("text") or "") if ev else ""
+                res = (job.status, job.error_message, text) if job else ("failed", "the job is gone", "")
+            if not done.done():
+                done.set_result(res)
+
+        jid = self.ctx.jobs.enqueue_turn(session_id=sid, thread_id=None, prompt=prompt, agent_message_id=None,
+                                         kind="agentsys", context={"_cwd": str(cwd), "_read_only": True, "_skill_list": []},
+                                         on_complete=on_complete)
+        try:
+            status, msg, text = await asyncio.wait_for(done, timeout)
+        except TimeoutError:
+            await self.ctx.jobs.cancel(jid)
+            raise TransientError(f"the model call took longer than {int(timeout)} s")
+        if status != "completed":
+            raise TransientError(f"the agent turn {status}" + (f": {msg}" if msg else ""))
+        return jid, text
+
+    def _observed(self, jid: str) -> dict[str, Any]:
+        from ...models import JobEvent
+
+        with self.ctx.db.read() as s:
+            evs = s.query(JobEvent).filter(JobEvent.job_id == jid, JobEvent.type.in_(("running", "turn_model"))) \
+                .order_by(JobEvent.seq).all()
+            got = [(e.type, json.loads(e.payload_json or "{}")) for e in evs]
+        ran = next((p for t, p in got if t == "running"), {})
+        rep = next((p for t, p in reversed(got) if t == "turn_model" and p.get("model")), None)
+        return {"provider": ran.get("provider"), "model": (rep or {}).get("model") or ran.get("model"),
+                "variant": (rep or {}).get("variant") or ran.get("variant"), "reported": rep is not None}
+
+    async def invoke(self, request: dict[str, Any], tools: Any, *, profile: dict[str, Any] | None = None,
+                     observe: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        from ...models import AgentSession
+        from ...sessions import ModelChoiceIn, SessionService
+        from ..engine import Fail
+
+        profile = profile or {}
+        if not is_live(profile.get("adapter")):
+            raise Fail("model_unavailable", f"{request.get('model')} is a {profile.get('adapter') or 'scripted'} "
+                                            f"profile: a live run calls only live profiles")
+        st = dict(profile.get("settings") or {})
+        provider, model = str(st.get("provider") or ""), str(st.get("model") or "") or None
+        requested = {"provider": provider, "model": model, "settings": st}
+        t0 = time.monotonic()
+        obs: dict[str, Any] = {"mode": "live", "adapter": profile.get("adapter"), "profile": profile.get("ref"),
+                               "requested": requested}
+        try:
+            try:
+                sess = await SessionService(self.ctx).session_for_model(
+                    None, ModelChoiceIn(provider=provider, model=model), f"Workflow · {request['role']['title']}")
+            except ApiError as exc:
+                raise TransientError(f"{provider}: {exc.message}") from exc
+            with self.ctx.db.write() as s:
+                row = s.get(AgentSession, sess.id)
+                if row is not None:
+                    row.origin = "agentsys"
+            cwd = self.sandbox / uuid.uuid4().hex[:12]
+            cwd.mkdir(parents=True, exist_ok=True)
+            sysmsg, user = (m["content"] for m in request["messages"])
+            jid, text = await self._turn(sess.id, sysmsg + "\n\n" + user, cwd, float(st.get("timeoutSeconds") or 300))
+            seen = self._observed(jid)
+            obs |= {"observed": {**seen, "session": sess.id, "job": jid}, "reproducible": False,
+                    "limitation": LIMITATION if seen["reported"] else NO_REPORT}
+            limit = int(st.get("maxOutputChars") or 20000)
+            if len(text) > limit:
+                obs["refused"] = f"the answer has {len(text)} characters, more than maxOutputChars {limit}"
+                return {"_refused": obs["refused"]}
+            got = _json_in(text)
+            return got if isinstance(got, dict) else {"_unparsable": text[:2000]}
+        except TransientError as exc:
+            obs["error"] = str(exc)
+            raise
+        finally:
+            obs["durationMs"] = int((time.monotonic() - t0) * 1000)
+            if observe is not None:
+                observe(obs)
+
+
+# --------------------------------------------------------------------------- live native runs
+def live_problems(ctx: AppContext, eng: Any, d: dict[str, Any]) -> list[dict[str, Any]]:
+    """Why `d` cannot run live on this host (empty: it can). Checked before anything is stored."""
+    reg: NativeRegistry = eng.reg(d)
+    out: list[dict[str, Any]] = []
+    if reg.family not in LIVE_FAMILIES:
+        out.append({"path": "registry", "code": "fixture_world",
+                    "message": f"{reg.release} runs in fixture mode only: its tasks act on a fixture world (live "
+                               f"releases on this host: {', '.join(LIVE_FAMILIES)})"})
+    providers = set((getattr(ctx.providers, "adapters", None) or {}).keys())
+    agents = 0
+    for path, n, _ in walk(d):
+        if n.get("kind") == "workflowAgent":
+            out.append({"path": f"nodes.{path}", "code": "fixture_world",
+                        "message": "a call of another workflow runs in fixture mode only on this host"})
+            continue
+        h = reg.handlers.get(n.get("handler", ""))
+        if h is None or h.role is None:
+            continue
+        agents += 1
+        p = reg.model_profile(h.role.model)
+        if not is_live(p["adapter"]):
+            out.append({"path": f"nodes.{path}", "code": "scripted_model",
+                        "message": f"{h.role.id} binds {h.role.model}, a {p['adapter']} profile: adopt a live profile "
+                                   f"({ADAPTER}) at this site first"})
+        elif p["settings"].get("provider") not in providers:
+            out.append({"path": f"nodes.{path}", "code": "provider_unavailable",
+                        "message": f"{h.role.model} answers through {p['settings'].get('provider')}, which this host "
+                                   f"does not enable"})
+    if not agents:
+        out.append({"path": "nodes", "code": "nothing_live", "message": "no Agent leaf: a live run would call nothing"})
+    return out
+
+
+def live_adapters(ctx: AppContext) -> Adapters:
+    return Adapters("live", HostAgentModel(ctx, Path(ctx.settings.state_dir) / "workflow-sandbox"), clock=SystemClock(),
+                    label="live")
+
+
+# --------------------------------------------------------------------------- the isolated check
+SCRIPTED_OBSERVATION = {"provider": None, "model": "scripted", "reported": True}
+
+
+def _probe(nonce: str) -> dict[str, Any]:
+    return {"role": {"id": "profile-check", "title": "Model profile check"}, "handler": "profile.check",
+            "model": None, "outcomes": ["done"], "output": {"echo": "string"}, "tools": [], "memory": [],
+            "data": {"nonce": nonce}, "feedback": [],
+            "messages": [{"role": "system", "content": "You are checking that a model profile answers. Do not use any "
+                                                        "tool, file or command."},
+                         {"role": "user", "content": "Answer with exactly this JSON object and nothing else: "
+                                                     + json.dumps({"outcome": "done", "data": {"echo": nonce}})}]}
+
+
+def _validate(reply: Any, nonce: str) -> list[str]:
+    if not isinstance(reply, dict) or reply.get("outcome") != "done" or not isinstance(reply.get("data"), dict):
+        return ["the reply is not one JSON object with outcome done and data"]
+    if reply["data"].get("echo") != nonce:
+        return [f"data.echo is {reply['data'].get('echo')!r}, not the probe's {nonce!r}"]
+    return []
+
+
+async def check(ctx: AppContext, profile: dict[str, Any]) -> dict[str, Any]:
+    """One call of `profile` with a small fixed input, outside every workflow. A scripted profile answers offline."""
+    nonce = uuid.uuid4().hex[:10]
+    req = _probe(nonce)
+    out: dict[str, Any] = {"id": new_id(), "profile": profile["ref"], "adapter": profile["adapter"],
+                           "settings": profile["settings"], "input": req["messages"][1]["content"],
+                           "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "error": None}
+    if not is_live(profile["adapter"]):
+        reply = {"outcome": "done", "data": {"echo": nonce}}
+        out |= {"mode": "scripted", "requested": {"model": "scripted", "settings": profile["settings"]},
+                "observed": dict(SCRIPTED_OBSERVATION), "reproducible": True,
+                "limitation": "a scripted profile answers from the fixture: it says nothing about a real model",
+                "reply": reply, "validation": {"ok": True, "problems": []}}
+        return out
+    seen: list[dict[str, Any]] = []
+    model = HostAgentModel(ctx, Path(ctx.settings.state_dir) / "workflow-sandbox")
+    reply: Any = None
+    try:
+        reply = await model.invoke(req, None, profile=profile, observe=seen.append)
+    except Exception as exc:  # noqa: BLE001 - every failure is the check's own result
+        out["error"] = {"code": getattr(exc, "code", None) or type(exc).__name__, "message": str(exc)[:2000]}
+    o = seen[-1] if seen else {"requested": {"provider": profile["settings"].get("provider"),
+                                             "model": profile["settings"].get("model") or None}}
+    problems = _validate(reply, nonce) if out["error"] is None else []
+    out |= {"mode": "live", "requested": o.get("requested"), "observed": o.get("observed"),
+            "reproducible": False, "limitation": o.get("limitation"), "durationMs": o.get("durationMs"),
+            "reply": reply, "validation": {"ok": out["error"] is None and not problems, "problems": problems}}
+    return out
+
+
+class _Checks:
+    """The reports of isolated checks, kept apart from runs: `<state dir>/skill-library/model-checks/<name>.json`."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def _file(self, name: str) -> Path:
+        return self.root / f"{name}.json"
+
+    def list(self, name: str) -> list[dict[str, Any]]:
+        f = self._file(name)
+        return json.loads(f.read_text("utf-8")) if f.is_file() else []
+
+    def add(self, name: str, report: dict[str, Any]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        rows = (self.list(name) + [report])[-50:]
+        tmp = self._file(name).with_suffix(".tmp")
+        tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), "utf-8")
+        tmp.replace(self._file(name))
+
+
+def checks(ctx: AppContext) -> _Checks:
+    return _Checks(Path(ctx.settings.state_dir) / "skill-library" / "model-checks")
+
+
+router = APIRouter()
+
+
+class CheckIn(BaseModel):
+    ref: str = Field(..., max_length=200)
+
+
+@router.post("/library/models/{name}/check")
+async def check_model(name: str, body: CheckIn, as_: str | None = Query(None, alias="as"),
+                      ctx: AppContext = Depends(require_auth_mutating)):
+    """The isolated check of one revision of a model profile with a small input (one call, in no workflow)."""
+    from ..library import MODEL_NAME, split_ref, store, viewer_of
+    from ..routes import engine
+
+    viewer_of(as_)
+    split_ref(body.ref)
+    if not re.fullmatch(MODEL_NAME, name) or body.ref.rpartition("@")[0] != name:
+        raise bad_request(f"{body.ref} is not a revision of {name}", "BAD_REF")
+    prof = store(ctx).profile(engine(ctx), body.ref)
+    if prof is None:
+        raise not_found(f"no model profile {body.ref!r}", "NO_MODEL")
+    if is_live(prof["adapter"]) and not live_enabled(ctx):
+        raise bad_request("live model calls are off on this host ([workflows] live_models = false): a scripted "
+                          "profile can still be checked", "LIVE_OFF")
+    report = await check(ctx, prof)
+    checks(ctx).add(name, report)
+    return report
+
+
+@router.get("/library/models/{name}/checks")
+def list_checks(name: str, ctx: AppContext = Depends(require_auth)):
+    """The reports of earlier isolated checks of this profile, oldest first (the last 50)."""
+    from ..library import MODEL_NAME
+
+    if not re.fullmatch(MODEL_NAME, name):
+        raise not_found(f"no model profile {name!r}", "NO_MODEL")
+    return {"model": name, "checks": checks(ctx).list(name)}

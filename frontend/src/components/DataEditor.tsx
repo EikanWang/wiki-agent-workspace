@@ -1479,6 +1479,7 @@ function NativeRuns({ wf, d, reg, fixtures, runs, run, setRun, start, viewer, ve
   const [busy, setBusy] = useState(false);
   const [errs, report] = useErrors();
   const [epoch, setEpoch] = useState(0);
+  const [live, setLive] = useState(false);
   const vals = useLoad<ValuesData>(`${wf}|${d.revision}|${viewer}`, version, () => get(`/workflows/${encodeURIComponent(wf)}/values${query({ as: viewer, revision: d.revision })}`),
     (e) => onMsg({ text: `The stored values could not be loaded — ${errText(e)}`, error: true }));
   // a child invocation picked in the invocation tree shows its own run data
@@ -1510,13 +1511,14 @@ function NativeRuns({ wf, d, reg, fixtures, runs, run, setRun, start, viewer, ve
     if (src === "typed") typed[name] = value; else delete typed[name];
     setDraft({ ...draft, viewer, fixture, src: { ...draft.src, [name]: src }, typed });
   };
-  const missing = rows.filter((r) => r.src === "typed" && r.value === undefined);
+  // a live run calls the model profiles its Agent leaves pin; no fixture world seeds its inputs
+  const missing = rows.filter((r) => (r.src === "typed" && r.value === undefined) || (live && r.src === "fixture"));
   const go = async () => {
     const typed = Object.fromEntries(rows.filter((r) => r.src === "typed").map((r) => [r.name, without(r.value, r.t, types, r.hidden)]));
     const stored = Object.fromEntries(rows.filter((r) => r.src !== "typed" && r.src !== "fixture").map((r) => [r.name, r.src]));
     setBusy(true);
     try {
-      await start({ ...(fixture ? { fixture } : {}), ...(Object.keys(typed).length ? { inputs: typed } : {}), ...(Object.keys(stored).length ? { values: stored } : {}) });
+      await start({ ...(live ? { mode: "live" } : fixture ? { fixture } : {}), ...(Object.keys(typed).length ? { inputs: typed } : {}), ...(Object.keys(stored).length ? { values: stored } : {}) });
     } finally {
       setBusy(false);
     }
@@ -1527,13 +1529,15 @@ function NativeRuns({ wf, d, reg, fixtures, runs, run, setRun, start, viewer, ve
         <div className="agentsys-row-buttons small">
           <b>Start run</b><span className="muted">revision {d.revision} · {d.registry}</span>
           <label>world{" "}
-            <select value={fixture} onChange={(e) => setDraft({ ...draft, viewer, fixture: e.target.value })} data-testid="wf-fixture" title="The scripted model and the seeded inputs of the run">
+            <select value={fixture} disabled={live} onChange={(e) => setDraft({ ...draft, viewer, fixture: e.target.value })} data-testid="wf-fixture" title="The scripted model and the seeded inputs of the run">
               {offered.map((f) => <option key={f.name} value={f.name} title={f.title}>{f.name}</option>)}
               <option value="">no fixture: the release's default world</option>
             </select>
           </label>
+          <label className="small" title="Call the model profiles the Agent leaves of this revision pin (a live profile, e.g. a host agent CLI); the inputs are typed or stored, never a fixture's. This spends the provider account's credits.">
+            <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} data-testid="wf-live" /> live model calls</label>
           <button className="btn primary small" disabled={busy || errs.size > 0 || missing.length > 0} onClick={() => void go()} data-testid="wf-start"
-            title={errs.size > 0 ? "An input holds text that is not a value yet" : missing.length ? `Nothing is typed for ${missing.map((r) => r.name).join(", ")}` : "Start a run with these inputs and wait for it"}>▶ Start run</button>
+            title={errs.size > 0 ? "An input holds text that is not a value yet" : missing.length ? `${live ? "A live run takes typed or stored inputs only: choose one for" : "Nothing is typed for"} ${missing.map((r) => r.name).join(", ")}` : "Start a run with these inputs and wait for it"}>▶ Start run</button>
           {busy && <span className="muted" role="status">running…</span>}
         </div>
         {note && <div className="small" role="status" data-testid="ncv-run-note">{note}</div>}
@@ -1567,7 +1571,7 @@ function NativeRuns({ wf, d, reg, fixtures, runs, run, setRun, start, viewer, ve
             <div key={r.id} className={`list-item wf-run-item ${r.id === run ? "selected" : ""}`} role="button" tabIndex={0} aria-pressed={r.id === run} onClick={() => setRun(r.id)} onKeyDown={onKey(() => setRun(r.id))}
               data-testid="wf-run-item" data-run={r.id}>
               <span className={`wf-status s-${r.status}`}>{r.status}</span>
-              <span className={`small wf-mode ${r.synthetic ? "fixture" : ""}`}>{[r.synthetic ? "SYNTHETIC" : "", r.fixture ? `fixture ${r.fixture}` : "", `r${r.revision}`, r.release ?? ""].filter(Boolean).join(" · ")}</span>
+              <span className={`small wf-mode ${r.synthetic ? "fixture" : "live"}`}>{[r.synthetic ? "SYNTHETIC" : "LIVE", r.fixture ? `fixture ${r.fixture}` : "", `r${r.revision}`, r.release ?? ""].filter(Boolean).join(" · ")}</span>
               <span className="muted small">{new Date(r.created).toLocaleString()}</span>
             </div>
           ))}

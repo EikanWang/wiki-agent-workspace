@@ -83,8 +83,31 @@ def _target(route: Any) -> str | None:
 
 
 def resolve_binding(ctx: AppContext, host: str | None, workflow: str | None, revision: int | None, node_path: list[str],
-                    run: str | None = None) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, str]]]:
-    """(binding, verified package tree with its bytes or None, diagnostics) of the Agent node at `node_path`."""
+                    run: str | None = None, viewer: str | None = None,
+                    ) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, str]]]:
+    """(binding, verified package tree with its bytes or None, diagnostics) of the Agent node at `node_path`. When host
+    policy revoked `viewer`'s source privilege on the workflow (or on the child that holds the leaf), the permitted
+    binding is returned without its package: `sourceAccess` is `denied`."""
+    from . import library
+
+    binding, pkg, diags = _resolve(ctx, host, workflow, revision, node_path, run)
+    owners = {workflow or "", binding["workflow"]} - {""}
+    if any(not library.allowed(ctx, w, viewer, "source") for w in owners):
+        binding["sourceAccess"] = "denied"
+        diags = [x for x in diags if x["severity"] != "info"] + [_diag(
+            "error", "source_denied", "host policy does not permit reading the source of this Skill: the binding is "
+                                      "shown, the package is not opened and no draft can be made from it")]
+        return binding, None, diags
+    return binding, pkg, diags
+
+
+def _denied(diags: list[dict[str, str]]) -> PackageProblem | None:
+    d = next((x for x in diags if x["code"] == "source_denied"), None)
+    return PackageProblem("source_denied", d["message"], 403) if d else None
+
+
+def _resolve(ctx: AppContext, host: str | None, workflow: str | None, revision: int | None, node_path: list[str],
+             run: str | None = None) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, str]]]:
     from .routes import engine
 
     if host != HOST_ID:
@@ -214,9 +237,9 @@ def _native(reg: Any, d: dict[str, Any], n: dict[str, Any], h: Any, pins: dict[s
 
 
 def open_bound(ctx: AppContext, host: str | None, workflow: str | None, revision: int | None, node_path: list[str],
-               run: str | None = None) -> dict[str, Any]:
+               run: str | None = None, viewer: str | None = None) -> dict[str, Any]:
     """The binding and, when its source is readable, the verified read-only package (file list and identity)."""
-    binding, pkg, diags = resolve_binding(ctx, host, workflow, revision, node_path, run)
+    binding, pkg, diags = resolve_binding(ctx, host, workflow, revision, node_path, run, viewer)
     view = None
     if pkg is not None:
         view = {**tree_view(pkg["tree"]), "readOnly": True}
@@ -226,9 +249,11 @@ def open_bound(ctx: AppContext, host: str | None, workflow: str | None, revision
 
 
 def bound_file(ctx: AppContext, host: str | None, workflow: str | None, revision: int | None, node_path: list[str],
-               file: str, run: str | None = None) -> dict[str, Any]:
+               file: str, run: str | None = None, viewer: str | None = None) -> dict[str, Any]:
     """One file of the verified bound package (resolved and verified again on every read)."""
-    _, pkg, diags = resolve_binding(ctx, host, workflow, revision, node_path, run)
+    _, pkg, diags = resolve_binding(ctx, host, workflow, revision, node_path, run, viewer)
+    if _denied(diags):
+        raise _denied(diags)  # type: ignore[misc]
     if pkg is None:
         raise PackageProblem("source_unavailable", next((d["message"] for d in diags if d["severity"] == "error"),
                                                         "the source of the bound Skill is not readable"), 409)
@@ -236,10 +261,12 @@ def bound_file(ctx: AppContext, host: str | None, workflow: str | None, revision
 
 
 def fork_bound(ctx: AppContext, store: Any, host: str | None, workflow: str | None, revision: int | None,
-               node_path: list[str], digest: str | None, run: str | None = None) -> dict[str, Any]:
+               node_path: list[str], digest: str | None, run: str | None = None, viewer: str | None = None) -> dict[str, Any]:
     """Create draft: a separate draft whose origin is the verified bound package. `digest` is the binding the author
     reviewed: when the host now resolves another one (or cannot verify the bytes), nothing is forked."""
-    binding, pkg, diags = resolve_binding(ctx, host, workflow, revision, node_path, run)
+    binding, pkg, diags = resolve_binding(ctx, host, workflow, revision, node_path, run, viewer)
+    if _denied(diags):
+        raise _denied(diags)  # type: ignore[misc]
     if not digest or digest != binding["digest"]:
         raise PackageProblem("digest_mismatch", f"the binding resolves to {binding['digest']}, not the {digest} that was "
                                                 f"opened: open the bound Skill again", 409,

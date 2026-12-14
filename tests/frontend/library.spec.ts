@@ -321,3 +321,46 @@ test("Fork: a saved workflow is copied into a draft under a new id that keeps it
   await expect(page.getByTestId("lib-fork")).toHaveCount(0); // only a saved revision is forked
   expect(errs).toEqual([]);
 });
+
+test("ADP-01 (live adapter): a profile on the host's agent CLI is made from the form and checked in isolation; requested and observed identity are shown", async ({ page }) => {
+  const { call, errs } = await open(page);
+  await page.getByTestId("lib-kind").selectOption("model");
+  await item(page, "model", "scripted").click();
+  const model = page.getByTestId("lib-model");
+  // the scripted profile's check is offline and labelled synthetic
+  const r1 = revision(page, "scripted@1");
+  await r1.getByTestId("lib-model-check").click();
+  await expect(r1.getByTestId("lib-check").first()).toHaveAttribute("data-mode", "scripted");
+  await expect(r1.getByTestId("lib-check").first()).toContainText("scripted · synthetic");
+  await expect(r1.getByTestId("lib-check").first()).toContainText("Reproducible");
+
+  // a new profile on the agent-cli adapter: its own option contract; toolCalls is fixed by the adapter
+  await model.getByTestId("lib-model-new-open").click();
+  await model.getByTestId("lib-model-name").fill("e2e-host");
+  await model.getByTestId("lib-model-adapter").selectOption("agent-cli");
+  const setting = (k: string) => model.locator(`[data-testid="lib-setting"][data-setting="${k}"]`);
+  await expect(setting("toolCalls").locator("input")).toBeDisabled();
+  await setting("provider").locator("select").selectOption("opencode");
+  await setting("model").locator("input").fill("bad model");
+  await model.getByTestId("lib-model-save").click();
+  await expect(setting("model").getByTestId("lib-setting-error")).toBeVisible();
+  await setting("model").locator("input").fill("fake/alpha");
+  await model.getByTestId("lib-model-save").click();
+  await expect(model.getByTestId("lib-message")).toHaveText(/(Created|already) e2e-host@\d+/);
+  const ref = ((await model.getByTestId("lib-message").textContent()) ?? "").match(/e2e-host@\d+/)![0];
+
+  await item(page, "model", "e2e-host").click();
+  const rh = revision(page, ref);
+  await expect(rh).toContainText("live · opencode / fake/alpha");
+  await expect(rh).toContainText("no secret is stored in the profile");
+  await rh.getByTestId("lib-model-check").click();
+  const report = rh.getByTestId("lib-check").first();
+  await expect(report).toHaveAttribute("data-mode", "live");
+  await expect(report).toHaveAttribute("data-ok", "true");
+  await expect(report.getByTestId("lib-check-observed")).toHaveText("opencode / fake/alpha");
+  await expect(report).toContainText("Not reproducible");
+  // the check is kept apart from every run
+  const checks = (await call("GET", "/library/models/e2e-host/checks")).body.checks;
+  expect(checks[checks.length - 1].mode).toBe("live");
+  expect(errs).toEqual([]);
+});

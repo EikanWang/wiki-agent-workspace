@@ -1170,7 +1170,7 @@ def create_draft(body: NewIn, as_: str | None = Query(None, alias="as"), ctx: Ap
         from .workflows import bindings
 
         return bindings.fork_bound(ctx, s, body.host, body.workflow, body.revision, body.nodePath or [], body.digest,
-                                   body.run)
+                                   body.run, as_)
     except PackageProblem as exc:
         raise _api(exc) from None
 
@@ -1260,13 +1260,14 @@ def _segments(path: str) -> list[str]:
 @router.get("/skill-packages/bound")
 def get_bound(host: str = Query(..., max_length=100), workflow: str | None = Query(None, max_length=200),
               revision: int | None = Query(None), path: str = Query(..., max_length=1000),
-              run: str | None = Query(None, max_length=36), ctx: AppContext = Depends(require_auth)):
+              run: str | None = Query(None, max_length=36), as_: str | None = Query(None, alias="as"),
+              ctx: AppContext = Depends(require_auth)):
     """Resolve the Skill an Agent node binds (host, workflow id, immutable revision, full node path; or a run, whose
     pinned definition is used) and, when its source is readable, the verified read-only package."""
     from .workflows import bindings
 
     try:
-        return bindings.open_bound(ctx, host, workflow, revision, _segments(path), run)
+        return bindings.open_bound(ctx, host, workflow, revision, _segments(path), run, as_)
     except PackageProblem as exc:
         raise _api(exc) from None
 
@@ -1275,11 +1276,11 @@ def get_bound(host: str = Query(..., max_length=100), workflow: str | None = Que
 def get_bound_file(host: str = Query(..., max_length=100), workflow: str | None = Query(None, max_length=200),
                    revision: int | None = Query(None), path: str = Query(..., max_length=1000),
                    file: str = Query(..., max_length=1000), run: str | None = Query(None, max_length=36),
-                   ctx: AppContext = Depends(require_auth)):
+                   as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
     """One file of the bound package, read-only (the binding is resolved and its bytes verified again)."""
     from .workflows import bindings
 
     try:
-        return bindings.bound_file(ctx, host, workflow, revision, _segments(path), file, run)
+        return bindings.bound_file(ctx, host, workflow, revision, _segments(path), file, run, as_)
     except PackageProblem as exc:
         raise _api(exc) from None

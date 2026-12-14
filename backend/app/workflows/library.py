@@ -71,7 +71,11 @@ STENCILS = (
 )
 
 
-_EMPTY: dict[str, Any] = {"skills": {}, "models": {}, "releases": {}, "archived": {}, "hidden": {}, "origins": {}}
+_EMPTY: dict[str, Any] = {"skills": {}, "models": {}, "releases": {}, "archived": {}, "hidden": {}, "origins": {},
+                          "publications": {}, "revoked": {}}
+# the privileges host policy revokes per workflow and principal, each on its own (modules/03-Skills.md §4.3): reading
+# the source of the Skills its Agent leaves bind, running it (directly, or as a child), reading its runs' raw traces
+PRIVILEGES = ("source", "execution", "audit")
 MODEL_NAME = r"^[a-z][a-z0-9_.-]{0,62}$"
 
 
@@ -285,9 +289,38 @@ class SkillLibrary:
 
     # ----- publishing
     def publish(self, eng: Any, origin: dict[str, Any], root: str, files: list[tuple[str, bytes, bool]], digest: str,
-                draft: dict[str, Any]) -> dict[str, Any]:
+                draft: dict[str, Any], request_id: str | None = None) -> dict[str, Any]:
         """Store the checked snapshot as the next revision of the Skill its draft was forked from and mint the release
-        that binds the origin's role to it. Nothing that exists is rewritten; no workflow changes."""
+        that binds the origin's role to it. Nothing that exists is rewritten; no workflow changes.
+
+        With a request id the publication is recorded before its bytes are written: the same id again returns the
+        actual receipt (also after a crash between the write and the reply, which it reconciles from the stored
+        bytes), and the same id with other content is refused."""
+        target = {k: origin.get(k) for k in ("workflow", "revision", "nodePath", "registry", "handler", "skillRef")}
+        payload = _sha({"digest": digest, "target": target})
+        if request_id is None:
+            return self._publish(eng, origin, root, files, digest, draft, None, payload)
+        with self._lock:  # one request at a time: a concurrent identical request waits for the first one's receipt
+            prior = self.index()["publications"].get(request_id)
+            if prior is not None:
+                if prior["payload"] != payload:
+                    raise conflict("REQUEST_CONFLICT", f"the request id {request_id} was used to publish other content; "
+                                                       f"nothing was published")
+                if prior.get("receipt"):
+                    return {**prior["receipt"], "replayed": True}
+            out = self._publish(eng, origin, root, files, digest, draft, request_id, payload)
+            idx = self.index()
+            receipt = {**out, "id": new_id(), "requestId": request_id, "workflow": origin.get("workflow"), "receivedAt": _now()}
+            idx["publications"][request_id] = {"payload": payload, "workflow": origin.get("workflow"),
+                                               "revision": out["revision"], "receipt": receipt}
+            self._write(idx)
+            return {**receipt, "replayed": False}
+
+    def publication(self, request_id: str) -> dict[str, Any] | None:
+        return self.index()["publications"].get(request_id)
+
+    def _publish(self, eng: Any, origin: dict[str, Any], root: str, files: list[tuple[str, bytes, bool]], digest: str,
+                 draft: dict[str, Any], request_id: str | None, payload: str) -> dict[str, Any]:
         if origin.get("kind") != "bound" or origin.get("graphSchema") not in NATIVE_SCHEMAS:
             raise conflict("NO_TARGET", "Only a draft forked from the bound Skill of a native (schema 3 / 4) Agent node "
                                         "can be published here: its binding names the Skill, the role and the release "
@@ -304,14 +337,30 @@ class SkillLibrary:
             known = {r: p.digest for rel in eng.releases.values() if getattr(rel, "native", False)
                      for r, p in rel.packages.packages.items() if r.rpartition("@")[0] == name}
             same = next((r for r, d in known.items() if d == digest), None)
+            pending = idx["publications"].get(request_id or "")
+            if same is not None and pending is not None and pending.get("revision") == int(same.rpartition("@")[2]):
+                # this request's own revision, recorded before an interruption: its receipt says it was created here
+                return {"skill": same, "revision": pending["revision"], "digest": digest, "created": True,
+                        "release": self.approve(eng, same, reg.release, h.name), "origin": revs[str(pending["revision"])]["origin"]}
             if same is not None:
                 e = revs.get(same.rpartition("@")[2])
                 rel = self.approve(eng, same, reg.release, h.name) if e is not None and same != h.role.skill else None
                 return {"skill": same, "revision": int(same.rpartition("@")[2]), "digest": digest, "created": False,
                         "release": rel, "message": f"these bytes are already {same}"}
-            rev = max([int(r.rpartition("@")[2]) for r in known] + [int(r) for r in revs], default=0) + 1
+            if pending is not None and pending.get("revision") is not None and str(pending["revision"]) not in revs:
+                rev = int(pending["revision"])  # an uncertain earlier attempt of this request: reconcile it
+            else:
+                rev = max([int(r.rpartition("@")[2]) for r in known] + [int(r) for r in revs], default=0) + 1
             ref = f"{name}@{rev}"
             dest = self.package_dir(name, rev, root)
+            if request_id is not None:  # write-ahead: the intent is on disk before any byte of the revision
+                idx["publications"][request_id] = {"payload": payload, "workflow": origin.get("workflow"),
+                                                   "revision": rev, "receipt": None}
+                self._write(idx)
+            if dest.parent.exists():  # bytes no index entry names: an interrupted publication of this revision
+                if dest.is_dir() and npk.identity(dest)["digest"] == digest:
+                    return self._record(eng, idx, revs, name, rev, ref, npk.identity(dest), draft, origin, reg, h)
+                shutil.rmtree(dest.parent)
             tmp = dest.parent.parent / f".{rev}.tmp"
             shutil.rmtree(tmp, ignore_errors=True)
             try:
@@ -327,12 +376,16 @@ class SkillLibrary:
                 os.rename(tmp, dest.parent)
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
-            revs[str(rev)] = {"ref": ref, "identity": ident, "publishedAt": _now(), "draft": draft,
-                              "origin": {k: origin.get(k) for k in ("workflow", "revision", "nodePath", "registry", "handler",
-                                                                    "role", "skillRef", "digest")}}
-            self._write(idx)
-            rel = self.approve(eng, ref, reg.release, h.name)
-        return {"skill": ref, "revision": rev, "digest": digest, "created": True, "release": rel,
+            return self._record(eng, idx, revs, name, rev, ref, ident, draft, origin, reg, h)
+
+    def _record(self, eng: Any, idx: dict[str, Any], revs: dict[str, Any], name: str, rev: int, ref: str,
+                ident: dict[str, Any], draft: dict[str, Any], origin: dict[str, Any], reg: Any, h: Any) -> dict[str, Any]:
+        revs[str(rev)] = {"ref": ref, "identity": ident, "publishedAt": _now(), "draft": draft,
+                          "origin": {k: origin.get(k) for k in ("workflow", "revision", "nodePath", "registry", "handler",
+                                                                "role", "skillRef", "digest")}}
+        self._write(idx)
+        rel = self.approve(eng, ref, reg.release, h.name)
+        return {"skill": ref, "revision": rev, "digest": ident["digest"], "created": True, "release": rel,
                 "origin": revs[str(rev)]["origin"]}
 
     # ----- archive and visibility
@@ -369,10 +422,30 @@ class SkillLibrary:
                 idx["origins"][wf_id] = origin
             self._write(idx)
 
+    def set_grant(self, wf_id: str, principal: str, privilege: str, granted: bool) -> dict[str, list[str]]:
+        """Revoke (or grant again) one privilege of one principal on one workflow; the others are unchanged."""
+        with self._lock:
+            idx = self.index()
+            cur = idx["revoked"].setdefault(wf_id, {})
+            who = set(cur.get(privilege) or [])
+            who = who - {principal} if granted else who | {principal}
+            if who:
+                cur[privilege] = sorted(who)
+            else:
+                cur.pop(privilege, None)
+            if not cur:
+                idx["revoked"].pop(wf_id)
+            self._write(idx)
+            return copy.deepcopy(idx["revoked"].get(wf_id) or {})
+
     def forget(self, wf_id: str) -> None:
-        """A deleted workflow: a later one of the same id is neither restricted nor a fork."""
+        """A deleted workflow: a later one of the same id is neither restricted nor revoked nor a fork."""
         self.set_visibility(wf_id, "public")
         self.set_origin(wf_id, None)
+        with self._lock:
+            idx = self.index()
+            if idx["revoked"].pop(wf_id, None) is not None:
+                self._write(idx)
 
 
 def store(ctx: AppContext) -> SkillLibrary:
@@ -393,6 +466,26 @@ def visible(ctx: AppContext, wf_id: str | None, viewer: str | None) -> bool:
     """Whether `viewer` may see the workflow at all (its name, its graph, its runs, that it calls anything)."""
     need = store(ctx).index()["hidden"].get(wf_id or "")
     return need is None or need in PRINCIPALS.get(viewer or "author", ())
+
+
+def allowed(ctx: AppContext, wf_id: str | None, viewer: str | None, privilege: str) -> bool:
+    """Whether `viewer` may see the workflow and holds `privilege` (source, execution, audit) on it now."""
+    if not visible(ctx, wf_id, viewer):
+        return False
+    revoked = (store(ctx).index()["revoked"].get(wf_id or "") or {}).get(privilege) or []
+    return (viewer or "author") not in revoked
+
+
+DENIED = {"source": ("SOURCE_DENIED", "reading the source of its Skills"),
+          "execution": ("EXECUTION_DENIED", "running it"), "audit": ("AUDIT_DENIED", "reading the raw traces of its runs")}
+
+
+def require(ctx: AppContext, viewer: str | None, wf_id: str, privilege: str) -> None:
+    """Refuse (403) an operation whose privilege host policy revoked; nothing of what it protects is in the message."""
+    if not allowed(ctx, wf_id, viewer, privilege):
+        code, what = DENIED[privilege]
+        raise ApiError(403, code, f"host policy does not permit {viewer or 'author'} {what} for {wf_id}",
+                       {"privilege": privilege})
 
 
 def guard(ctx: AppContext, viewer: str | None, workflow: str | None = None, runs: tuple[str | None, ...] = ()) -> None:
@@ -552,8 +645,11 @@ def components(ctx: AppContext, eng: Any, viewer: str) -> list[dict[str, Any]]:
                     "roles": sorted(roles), "status": "revision", "types": []})
     for name, revs in sorted(_models(ctx, eng, viewer).items()):
         last = max(revs.values(), key=lambda e: e["revision"])
-        out.append({"kind": "model", "id": name, "title": name, "scripted": True, "adapter": last["adapter"],
-                    "description": "a scripted profile: it works offline, only the model reply is scripted",
+        scripted = bool(MODEL_ADAPTERS.get(last["adapter"], {}).get("scripted"))
+        out.append({"kind": "model", "id": name, "title": name, "scripted": scripted, "adapter": last["adapter"],
+                    "description": "a scripted profile: it works offline, only the model reply is scripted" if scripted
+                    else f"a live profile ({MODEL_ADAPTERS.get(last['adapter'], {}).get('title', last['adapter'])}): "
+                         f"a fixture run still answers from its script",
                     "revisions": [e["ref"] for e in sorted(revs.values(), key=lambda e: e["revision"])],
                     "roles": sorted({f"{p['release']}/{p['role']}" for e in revs.values() for p in e["permits"]}),
                     "status": "revision" if any(e["permits"] for e in revs.values()) else "unused", "types": []})
@@ -972,9 +1068,38 @@ def get_visibility(as_: str | None = Query(None, alias="as"), ctx: AppContext = 
     return {"viewer": viewer, "restricted": {k: v for k, v in hidden.items() if visible(ctx, k, viewer)}}
 
 
+class AccessIn(BaseModel):
+    workflow: str = Field(..., max_length=64)
+    principal: str = Field(..., max_length=32)
+    privilege: str = Field(..., pattern="^(source|execution|audit)$")
+    granted: bool
+
+
+@router.post("/library/access")
+def set_access(body: AccessIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Host policy: revoke or grant again one privilege (source, execution or audit) of one principal on one
+    workflow. Each is checked on every operation it protects, also on a run that is already active."""
+    viewer_of(body.principal)
+    with ctx.db.read() as s:
+        known = s.scalar(select(WfDefinition.wf_id).where(WfDefinition.wf_id == body.workflow)) or s.get(WfDraft, body.workflow)
+    if not known:
+        raise not_found(f"no workflow {body.workflow!r}", "NO_WORKFLOW")
+    revoked = store(ctx).set_grant(body.workflow, body.principal, body.privilege, body.granted)
+    return {"workflow": body.workflow, "revoked": revoked}
+
+
+@router.get("/library/access")
+def get_access(as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """The privileges host policy revoked, per workflow the principal may see."""
+    viewer = viewer_of(as_)
+    return {"viewer": viewer, "privileges": list(PRIVILEGES),
+            "revoked": {k: v for k, v in store(ctx).index()["revoked"].items() if visible(ctx, k, viewer)}}
+
+
 class PublishIn(BaseModel):
     draft: str = Field(..., max_length=64)
     snapshot: str = Field(..., max_length=64)
+    requestId: str | None = Field(None, min_length=8, max_length=64, pattern="^[A-Za-z0-9._:-]+$")
 
 
 @router.post("/library/skills/publish", status_code=201)
@@ -987,7 +1112,21 @@ def publish_skill(body: PublishIn, ctx: AppContext = Depends(require_auth_mutati
         origin, root, files, digest = drafts(ctx).checked_files(body.draft, body.snapshot)
     except PackageProblem as exc:
         raise ApiError(exc.status, exc.code, str(exc), exc.details) from None
-    return store(ctx).publish(_engine(ctx), origin, root, files, digest, {"id": body.draft, "snapshot": body.snapshot})
+    return store(ctx).publish(_engine(ctx), origin, root, files, digest, {"id": body.draft, "snapshot": body.snapshot},
+                              body.requestId)
+
+
+@router.get("/library/skills/publications/{request_id}")
+def get_publication(request_id: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """The receipt of a publication request, authorized now: a viewer who may no longer see the workflow the Skill
+    was forked from gets the same answer as for an unknown request."""
+    p = store(ctx).publication(request_id)
+    if p is None or not visible(ctx, p.get("workflow"), viewer_of(as_)):
+        raise not_found(f"no publication request {request_id!r}", "NO_PUBLICATION")
+    if not p.get("receipt"):
+        return {"requestId": request_id, "state": "uncertain",
+                "message": "this request was interrupted before its receipt; publish again with the same request id"}
+    return {**p["receipt"], "state": "published"}
 
 
 class ApproveIn(BaseModel):

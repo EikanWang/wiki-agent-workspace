@@ -166,8 +166,9 @@ def resolve_pins(engine: Any, d: dict[str, Any], definitions: dict[str, Any] | N
         e: dict[str, Any] = {"handler": h.name, "kind": h.kind, "identity": h.identity}
         if h.role:
             pkg = reg.packages.get(h.role.skill)
+            prof = reg.model_profile(h.role.model)
             e |= {"role": h.role.id, "skill": h.role.skill, "package": pkg.name, "packageDigest": pkg.digest,
-                  "model": h.role.model, "modelSettings": reg.model_profile(h.role.model)["settings"],
+                  "model": h.role.model, "modelAdapter": prof["adapter"], "modelSettings": prof["settings"],
                   "grants": list(h.role.grants)}
             packages[h.role.skill] = {"root": pkg.name, "digest": pkg.digest}
         if h.config:
@@ -877,12 +878,17 @@ class _NoTools:
 class _Boundary:
     """The model adapter boundary: what is handed to the adapter is captured here, byte for byte."""
 
-    def __init__(self, inner: Any):
+    def __init__(self, inner: Any, profile: dict[str, Any] | None = None):
         self.inner = inner
         self.captured: list[str] = []
+        # a live adapter answers with the run's pinned profile and reports the model identity it observed
+        self.profile = profile
+        self.observed: list[dict[str, Any]] = []
 
     async def invoke(self, request: dict[str, Any], tools: Any) -> Any:
         self.captured.append(json.dumps(request["data"], ensure_ascii=False, separators=(",", ":")))
+        if getattr(self.inner, "live", False):
+            return await self.inner.invoke(request, tools, profile=self.profile, observe=self.observed.append)
         return await self.inner.invoke(request, tools)
 
 
@@ -934,7 +940,8 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
         res = h.run(hc, values, kept["data"])
         return await res if inspect.isawaitable(res) else res
     data = {p: values[p] for p in h.inputs if p in values}
-    boundary = _Boundary(hc.adapters.model)
+    boundary = _Boundary(hc.adapters.model, {"ref": pin.get("model"), "adapter": pin.get("modelAdapter", "scripted"),
+                                             "settings": pin.get("modelSettings") or {}})
     tools = _NoTools(int(policy["maxToolCalls"]))
     feedback: list[str] = []
     requests: list[dict[str, Any]] = []
@@ -960,7 +967,7 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
                                skill_sha256=hashlib.sha256(text.encode()).hexdigest(), tools_json="[]",
                                artifacts_json="[]", authz_json=_dumps(tools.decisions), outcome=outcome,
                                input_json=captured, input_sha256=hashlib.sha256(captured.encode()).hexdigest() if captured else None,
-                               loader_json=_dumps(receipt)))
+                               loader_json=_dumps({**receipt, "model": boundary.observed[-1]} if boundary.observed else receipt)))
             s.add(WfTrace(invocation_id=iid, run_id=hc.run.id, request_json=_dumps([_traced(r) for r in requests]),
                           replies_json=_dumps(replies)))
             o = s.get(WfOperation, hc.op_id)

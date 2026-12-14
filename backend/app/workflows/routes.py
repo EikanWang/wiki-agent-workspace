@@ -22,13 +22,15 @@ from . import fixtures as fx
 from . import fixtures4 as fx4
 from . import delegation, library
 from . import schema as schemas
+from . import views2
 from .adapters import Adapters
 from .definition import WF_ID_RE, parse, prepare, validate
-from .engine import DefinitionError, Engine
+from .engine import DefinitionError, Engine, Fail
 from .registry import CURRENT_RELEASE, LEGACY_RELEASE
 from .live import live_adapters, live_status
 from .native import catalogue as ncat
 from .native import calls
+from .native import hostmodel
 from .native import dependencies as deps
 from .native import service as native
 from .native.grammar import all_data, all_nodes, inputs_of
@@ -95,7 +97,10 @@ def adapters_for_row(ctx: AppContext, row: WfRun) -> Adapters:
         cat = catalogue(row.fixture or "")
         world = cat.make_world(row.fixture or "", json.loads(row.world_json) if row.world_json else None)
         return cat.adapters_for(row.fixture or "", world)
-    return live_adapters(ctx, json.loads(row.adapter_json or "{}"))
+    spec = json.loads(row.adapter_json or "{}")
+    if spec.get("native") == hostmodel.ADAPTER:
+        return hostmodel.live_adapters(ctx)
+    return live_adapters(ctx, spec)
 
 
 def engine(ctx: AppContext) -> Engine:
@@ -198,6 +203,14 @@ def save_definition(ctx: AppContext, d: Any, layout: dict[str, Any] | None, sour
         d, p = prepare(d, engine(ctx).releases, delegation.resolver(ctx, as_))  # schema 1 is resolved once here; what is stored is schema 2
         if p.errors:
             raise _problems_error(p.errors)
+        if last is not None and is_native(d):
+            prev, rels = json.loads(last.definition_json), engine(ctx).releases
+            a, b = rels.get(prev.get("registry")), rels.get(d.get("registry"))
+            if (is_native(prev) and a is not None and b is not None and a is not b
+                    and getattr(a, "family", None) == getattr(b, "family", None)):
+                bad = native.release_type_problems(a, b, d)
+                if bad:  # adopting the release would change a type this graph's ports carry incompatibly
+                    raise _problems_error(bad)
         created = True
         if last is not None and _canon(json.loads(last.definition_json)) == _canon(d):
             d, created = json.loads(last.definition_json), False
@@ -656,6 +669,7 @@ class StartIn(BaseModel):
 async def start_run(wf_id: str, body: StartIn, wait: bool = False, as_: str | None = Query(None, alias="as"),
                     ctx: AppContext = Depends(require_auth_mutating)):
     library.guard(ctx, as_, wf_id)
+    library.require(ctx, as_, wf_id, "execution")
     try:
         d = load_definition(ctx, wf_id, body.revision)
     except ApiError:
@@ -705,7 +719,8 @@ async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: St
                         as_: str | None = None) -> dict[str, Any]:
     """A native run. Its world is a fixture's: the one named, else the first shipped fixture of this workflow, else the
     release's generic world (an authored graph: the inputs are then the request's own, nothing is seeded). The
-    release's handlers and scripted model run either way; this host has no live model binding for a native release."""
+    release's handlers and scripted model run either way. A live run (`mode: live`) is a release whose tasks need no
+    world and whose every Agent leaf binds a live profile (`native/hostmodel.py`); its inputs are the request's own."""
     eng = engine(ctx)
     try:
         inputs = dict(body.inputs or {})
@@ -719,7 +734,21 @@ async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: St
                 raise bad_request("a simulation copy never runs live: it stays evidence of what was simulated",
                                   "SIMULATION_NOT_LIVE", problems=[{"path": "values", "code": "simulation_not_live",
                                                                     "message": "a selected input version is a simulation copy"}])
-            raise bad_request(f"{d['registry']} runs in fixture mode only (a scripted model)", "FIXTURE_ONLY")
+            problems = hostmodel.live_problems(ctx, eng, d)
+            if problems:
+                raise bad_request(f"{wf_id} cannot run live on this host: {problems[0]['message']}", "FIXTURE_ONLY",
+                                  problems=problems)
+            if not hostmodel.live_enabled(ctx):
+                raise bad_request("live native runs are off on this host ([workflows] live_models = false)",
+                                  "LIVE_OFF")
+            rid = eng.start(d, inputs, mode="live", adapters=hostmodel.live_adapters(ctx),
+                            adapter_spec={"native": hostmodel.ADAPTER}, values=values or None)
+            delegation.record_principal(ctx, rid, as_)
+            if wait:
+                await _drive(ctx, rid)
+            else:
+                _spawn(ctx, _drive(ctx, rid))
+            return run_summary(ctx, rid)
         # a release this host derived for a published Skill revision runs in the worlds of the release it started from
         shipped = getattr(eng.releases.get(d["registry"]), "base", None) or d["registry"]
         name = body.fixture or next(iter(ncat.for_workflow(wf_id)), None) or ncat.generic(shipped)
@@ -833,8 +862,12 @@ def get_run(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppContext
             return delegation.reduce_run(ctx, rid, as_, native.redact_run(eng, out, native.viewer_of(as_, eng.reg(out["definition"]))))
         except native.ServiceError as exc:
             raise _svc(exc)
-    if as_ is not None:
-        raise bad_request("observer principals (`as`) apply to native (schema 3 / 4) runs", "NOT_NATIVE")
+    if views2.viewer(as_):
+        try:
+            reg = engine(ctx).reg(out["definition"])
+        except Fail:
+            reg = None
+        return views2.run_view(reg, out)
     return out
 
 
@@ -1077,6 +1110,7 @@ def get_traces(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppCont
         if run is None:
             raise not_found("no such run", "NO_RUN")
         d = json.loads(run.definition_json)
+        library.require(ctx, as_, run.wf_id, "audit")
         rows = s.execute(select(WfTrace, WfInvocation).join(WfInvocation, WfInvocation.id == WfTrace.invocation_id)
                          .where(WfTrace.run_id == rid).order_by(WfInvocation.created_at)).all()
         traces = [{"invocation": i.id, "role": i.role, "node": i.node, "iteration": i.iteration,
@@ -1088,8 +1122,8 @@ def get_traces(rid: str, as_: str | None = Query(None, alias="as"), ctx: AppCont
             return delegation.reduce(ctx, rid, as_, {"traces": native.redact_traces(eng, d, traces, viewer), "viewer": viewer})
         except native.ServiceError as exc:
             raise _svc(exc)
-    if as_ is not None:
-        raise bad_request("observer principals (`as`) apply to native (schema 3 / 4) runs", "NOT_NATIVE")
+    if views2.viewer(as_):
+        return views2.traces_view(traces)
     return {"traces": traces}
 
 
