@@ -385,9 +385,10 @@ export default function App() {
           setActiveThread(wanted);
         }
         localStorage.setItem(`waw.lastPath.${ws}`, path);
-        await refreshThreads(d.document_id);
+        // shown with the document, not after its discussions load: a view chosen meanwhile (Diff, Chats…) stays
         setView("document");
         setMobilePane("doc");
+        await refreshThreads(d.document_id);
         return true;
       } catch (e) {
         const ae = e as ApiError;
