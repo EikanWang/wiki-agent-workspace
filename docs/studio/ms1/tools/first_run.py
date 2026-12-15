@@ -6,8 +6,9 @@ In the candidate's separate diagnostic store (never author-wiki / author-perf, w
 U02) it creates two fresh blank projects and draws in them, step by step (components, a workflow draft, each node,
 then each wire), the two technical systems from the catalog's typed capabilities: the evidence review with a
 reviewer sign-off of each draft, and the performance optimizer. It freezes both, runs them on the synthetic fixtures
-(`tests/fixtures/studio/`), answers every Wait as the reviewer principal (the operator records the outside world's
-changes: the corrected source, the provider's merged pull requests), waits for the end and compares the result with
+(`tests/fixtures/studio/`), answers every approval Wait as the reviewer principal (the operator records the outside
+world's changes: the corrected source, and each merged pull request with the provider's notification through the
+project's delivery inbox, which alone resolves Observe), waits for the end and compares the result with
 the specification's oracle: citations C7@E12@2 / C9@E14@1, and 100 → 76 → 69 µs with two promotions.
 
 Standard library only (it runs outside the venv, with the system python3). Inputs: STUDIO_CANDIDATE (the sandbox
@@ -174,6 +175,24 @@ class Studio:
         expect(res["state"] == "won", f"the reviewer's reply to {wait['node']} (Round {wait['round']}) was "
                                       f"{res['state']}, not won")
         return res
+
+    def refused_reply(self, rid: str, wait: dict[str, Any]) -> str:
+        """The reviewer's reply to a Wait only its provider resolves: refused, nothing admitted."""
+        self.calls += 1
+        status, data = self.http.request("POST", f"/studio/stores/{self.store}/runs/{rid}/replies",
+                                         {"wait": wait["wait"], "value": True, "requestId": self.key("reply")},
+                                         {"x-studio-token": self.reviewer})
+        code = ((data or {}).get("error") or {}).get("code") if isinstance(data, dict) else None
+        expect((status, code) == (422, "external_event"),
+               f"the reviewer's reply to {wait['node']} was answered {status} {code}, not refused 422 external_event")
+        return f"{status} {code}"
+
+    def deliver(self, project: str, rid: str, event: str, payload: dict[str, str], delivery: str,
+                rows: list[dict[str, Any]]) -> dict[str, Any]:
+        """The operator's fake-provider inbox: the provider's reported rows and its notification, delivered once."""
+        return self.call("POST", f"/projects/{project}/deliveries",
+                         {"run": rid, "event": event, "payload": payload, "deliveryId": delivery,
+                          "observations": rows, "requestId": self.key("delivery")})
 
 
 def canon(v: Any) -> str:
@@ -376,6 +395,7 @@ SETUP = {"providerAccount": SRC["providerAccount"], "repositoryId": SRC["reposit
          "minPredicted": 3, "minMeasured": 3, "maxGuard": 2, "slots": 4, "deadlineSeconds": 86400}
 HEADS = {"b0/spill": "h1", "m1/sync": "h2", "b0/sync": "h1s"}
 PROVIDER = {p["pr"]: p for p in PERF["providerObservations"]}
+OBSERVED = "pull_request.state_changed"  # the provider's notification the Observe Wait declares
 EXITS = ("target_met", "no_candidate", "experiment_budget_exhausted", "budget_exhausted")
 
 
@@ -599,11 +619,18 @@ def perf(s: Studio, log: Callable[[str], None], build: dict[str, Any]) -> None:
         s.reply(rid, w, True)
         log(f"Round {rnd}: reviewer approves {w['prompt']!r} at Review (won)")
         w = s.wait_at(rid, "Observe", rnd)
-        s.observe(p, [merged_row(pr)])
-        s.reply(rid, w, True)
+        expect(w.get("event") == OBSERVED, f"Observe waits for {w.get('event')}, not {OBSERVED}")
+        if rnd == 1:
+            log(f"Round {rnd}: the reviewer's reply at Observe is refused ({s.refused_reply(rid, w)}): only the "
+                f"provider's delivery resolves it")
         q = PROVIDER[pr]
-        log(f"Round {rnd}: operator records {pr} merged ({q['base']} + {q['head']} -> {q['mergeCommit']}); "
-            f"reviewer confirms at Observe (won)")
+        res = s.deliver(p, rid, OBSERVED, {"providerAccount": SRC["providerAccount"],
+                                           "repositoryId": SRC["repositoryId"], "optimizationPrId": pr},
+                        f"{pr}-merged-{s.tag}", [merged_row(pr)])
+        expect(res["resumed"] == [rid], f"the delivery of {pr} merged resumed {res['resumed']}, not {rid}")
+        log(f"Round {rnd}: operator delivers {OBSERVED} {pr} (delivery {res['deliveryId']}, inbox "
+            f"{res['inbox']}) with its row {', '.join(res['observations'])} ({q['base']} + {q['head']} -> "
+            f"{q['mergeCommit']}); Observe resumed")
     r = s.settle(rid)
     rep = outputs(r).get("report") or {}
     promos = rep.get("promotions") or []
