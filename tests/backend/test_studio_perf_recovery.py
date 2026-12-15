@@ -32,9 +32,9 @@ class Clock:
 
 def restart(d):
     """A new worker process on the same store: a fresh host, its launches and runs recovered from the file."""
-    clock = d.st.host.clock
+    clock, faults = d.st.host.clock, d.st.host.test_faults
     host = d.st.restart()
-    host.clock = clock
+    host.clock, host.test_faults = clock, faults
     runs.recover(host)
     asyncio.run(host.engine.recover())
     return host

@@ -1,4 +1,4 @@
--- 007 domains: the installed capability packs, versioned synthetic sources and raw observations per project, local artifacts and simulated merge receipts.
+-- 007 domains: the installed capability packs, versioned synthetic sources and raw observations per project, local artifacts and their simulated delivery receipts.
 CREATE TABLE domain_pack(pack TEXT PRIMARY KEY, catalog_digest TEXT NOT NULL, installed_seq INTEGER NOT NULL) STRICT;
 CREATE TABLE source_doc(project_id TEXT NOT NULL REFERENCES project, doc_id TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0), body TEXT NOT NULL CHECK(json_valid(body)), digest TEXT NOT NULL, current INTEGER NOT NULL CHECK(current IN (0,1)), installed_seq INTEGER NOT NULL, PRIMARY KEY(project_id,doc_id,version)) STRICT;
 CREATE TABLE observation(project_id TEXT NOT NULL REFERENCES project, obs_id TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), digest TEXT NOT NULL, installed_seq INTEGER NOT NULL, PRIMARY KEY(project_id,obs_id)) STRICT;

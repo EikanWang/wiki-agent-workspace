@@ -186,6 +186,8 @@ class Diag:
         self.parent = st.freeze(st.draft("workflow", "Tune", parent_graph(self.child, outer)))
 
     def observe(self, rows):
+        if any(r["kind"] == "fault" for r in rows):
+            self.st.host.test_faults = True  # recorded test faults act only on a store with the test-only flag
         return self.st.w(observations.add_observations, self.st.actor, self.st.project,
                          {"rows": rows, "requestId": self.st.key("obs")})
 

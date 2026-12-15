@@ -24,7 +24,7 @@ def enqueue(key,value,path=None,*,expected_store=None):
 
 def tick(path=None, fault=None,*,expected_store=None):
     path=path or default_db()
-    # Only pure, local arithmetic runs under the lock. Future slow adapters must claim, release and finalize.
+    # Only pure, local arithmetic runs under the lock. Future slow adapters must lease, release and finalize.
     with connection(path) as db:
         if not db.execute("SELECT 1 FROM probe_job WHERE state='ready' LIMIT 1").fetchone():
             return False
