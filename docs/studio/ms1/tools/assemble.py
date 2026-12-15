@@ -97,7 +97,8 @@ def m0_check(head: str, body: str) -> bool:
         return (b["result"] == "13" and b["events"] == ["queued", "completed"] and not b["errors"]
                 and f'"id": "{b["id"]}", "value": 12' in body and '"result": 13' in body)
     if "Candidate (separate)" in head:
-        return body.count('"schema": 7') == 3 and '"externalEffects": false' in body
+        return (body.count('"schema": 7') == 3 and '"externalEffects": false' in body
+                and all(f'{s} projects: {{"projects": []}}' in body for s in ("author-wiki", "author-perf")))
     return "[exit 0]" in body
 
 

@@ -55,6 +55,8 @@ step "Candidate (separate): stores at migration 007, read only"
 cd "$REPO"
 for s in author-wiki author-perf diagnostic; do
   WAW_CONFIG="$CAND/config.toml" WAW_STATE_DIR="$CAND/state" .venv/bin/python -m backend.app.studio --store "$s" status
+  printf '%s projects: ' "$s"
+  WAW_CONFIG="$CAND/config.toml" WAW_STATE_DIR="$CAND/state" .venv/bin/python -m backend.app.studio --store "$s" projects
 done
 WAW_CONFIG="$CAND/config.toml" WAW_STATE_DIR="$CAND/state" .venv/bin/python -m backend.app.studio --store diagnostic doctor
 echo
