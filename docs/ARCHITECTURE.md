@@ -169,7 +169,8 @@ backend/app/
                    release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
                    `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
-                   Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
+                   Toolbox an Agent's provider calls its granted tools through, narrowed by call-site limits, with
+                   secret references resolved only at use, IsolatedSink, Artifacts), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
                    boundaries and historical fork), compose.py + compose_routes.py (Agent leaf → child workflow,
                    extraction, per-site binding preview / adoption / rollback, call-cycle and depth checks also at

@@ -31,7 +31,7 @@ action:
 
 | Pack | Provides |
 |---|---|
-| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends, Approval and Clarification Waits, an isolated local write, the expression test provider `provider.expr@1`. |
+| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`). |
 
 A pack holds no graph: authors draw every workflow by hand from an empty project.
@@ -70,6 +70,31 @@ An Agent may list the provider capabilities it needs (`"needs": ["text"]`); a mo
 provider's capabilities (`"capabilities": ["structured"]`). An Agent whose model does not offer what it needs has
 `missing_capability` at `model`.
 
+Presence, null and projections:
+
+- A run input with `"required": false` is optional: a run without it leaves it absent (no version), and only an
+  optional Agent port (`{"type": T, "required": false}`) may read it (`optional_input` otherwise).
+- A type with `"nullable": true` accepts `null` as a value, so an explicit null is present and distinct from absent.
+- The End `core.project@1` has no fixed ports. Each output port returns the input port of the same name unchanged,
+  with the type of the data it reads (units and custom types included). A destination of another type is a
+  diagnostic at the End (`unit_mismatch`, `type_mismatch`); nothing converts implicitly.
+
+Secrets and tool limits:
+
+- An Agent may name secret references, `"secrets": ["NAME"]` (`A-Z`, `0-9`, `_`), never a value
+  (`invalid_secrets`). The host resolves a reference only while a tool call that names it runs. The value is the
+  file `<store>.sqlite3.secrets/<NAME>` beside the store (written by the operator; never by a run); no body, preview, run record, event or export holds it, and a
+  tool result that echoes it is redacted. A call naming a reference its Agent does not hold is refused
+  (`access_denied`, recorded, the tool is not called). An unconfigured reference fails the call.
+- An Agent node, or a `workflowAgent` call node, may carry a call-site limit,
+  `"limits": {"tools": [actions], "maxToolCalls": n}`. It narrows the Agent's tools at that site (and, on a call, at
+  every leaf below it): the host intersects every limit on the call path, and the calls past the smallest
+  `maxToolCalls` are refused. A refused call is recorded with its reason and never reaches the tool. An Agent leaf's
+  limit may name only the Agent's own tools; anything else is `grant_escalation` at `nodes.<path>.limits.tools`.
+- `provider.tools@1` is the expression provider plus tool calls. The Skill front matter lists them under `tools`,
+  in order, as `{action, args: {name: expression}, credential?, as?, optional?}`. `as` binds the result for later
+  calls and the outputs. A refused or failed `optional` call binds `null` and the Agent goes on.
+
 ## Composition
 
 `backend/app/studio/compose.py` (routes in `compose_routes.py`) reuses the composition previews of
@@ -79,11 +104,11 @@ transaction (a failure stores nothing).
 
 | Request | What it does |
 |---|---|
-| `POST drafts/{draft}/convert` `{generation, site, body?, layout?, name?}` | The Agent leaf `site` becomes a `workflowAgent` call of a new child workflow (frozen r1, plus an open draft of it). The child's entry is the same node id with the same Agent revision; bound inputs become child inputs, literal inputs stay literals in the child, an absent optional input stays absent; the End passes the outputs through. The leaf's one outcome is routed as `completed`. Refused (nothing stored): more than one outcome (`outcome_translation`), an outcome that writes only some outputs (`partial_outputs`), an unrouted outcome (`route_repair`), no pass-through End for the port types (`no_return_handler`). `body` / `layout` are the editor's unsaved state, saved with the conversion. The reply has `before` (the exact prior node), `outcomes`, `ports`, `presence`, `child`. |
+| `POST drafts/{draft}/convert` `{generation, site, body?, layout?, name?}` | The Agent leaf `site` becomes a `workflowAgent` call of a new child workflow (frozen r1, plus an open draft of it). The child's entry is the same node id with the same Agent revision; bound inputs become child inputs, literal inputs stay literals in the child, an absent optional input stays absent and a bound optional one stays optional (`required: false`) in the child; the End passes the outputs through (a fixed End of the same port names, else one whose port types fit, else `core.project@1`). A call-site limit stays on the caller's call node and the child's leaf inherits it; the child holds no Skill, model, tools, policy or secrets of its own. The leaf's one outcome is routed as `completed`. Refused (nothing stored): more than one outcome (`outcome_translation`), an outcome that writes only some outputs (`partial_outputs`), an unrouted outcome (`route_repair`), no pass-through End for the port types (`no_return_handler`). `body` / `layout` are the editor's unsaved state, saved with the conversion. The reply has `before` (the exact prior node), `outcomes`, `ports`, `presence`, `child`. |
 | `POST drafts/{draft}/extract` `{nodes, preview?, generation, name?}` | The selected nodes become a child workflow called in their place. The preview gives the boundary, the interface and the authority (`before`); a cut Fork-Join or Branch-Merge is `incomplete_boundary` with `missing`, and its commit is `422 not_extractable`. |
 | `POST revisions/{rev}/binding/preview` `{site, target, repair?}` | `site` is `nodes.<path>.workflow`, `nodes.<path>.handler` or an Agent's `model`, `skill`, `policy`, `tools[i]`. Returns `from`, `to`, `head`, `token`, `diagnostics`, `runnable`, and for node sites `node` (before/after), `kept`, `choices` (visible data of each input's type), `otherSites`, `dependencies`, `authority`. `repair` is `{next, in, out, data}` for the new node. Stores nothing. |
 | `POST revisions/{rev}/binding` `{site, target, token, repair?, asDraft?, requestId}` | A new revision of the caller that changes only `site`. `409 stale_head` if the caller has a newer revision, `409 stale_preview` if the token does not match, `422 binding_invalid` if the preview has errors; with `asDraft` an invalid result is saved as a draft instead (`activated: false`). Content identical to an earlier revision is that revision (`created: false`, `activated: false`). |
-| `POST revisions/{rev}/binding/rollback` `{site, requestId}` | The binding the site had before, as a new revision; every other change is kept. |
+| `POST revisions/{rev}/binding/rollback` `{site, requestId}` | The binding the site had before, as a new revision; every other change is kept. When nothing else changed since, that content is the earlier revision itself: the reply is that revision with `created: false`. |
 | `GET revisions/{rev}/binding/history?site=` | Each revision up to `rev` with what the site was bound to. |
 | `GET projects/{project}/library?q=&kind=&revision=&site=` | The project's definitions; with `revision` and `site`, each revision has `compatible` and `problems`. |
 | `POST projects/{project}/authority` `{body}` | Each Agent a body reaches, with its policy `allow`, tools and sites. |

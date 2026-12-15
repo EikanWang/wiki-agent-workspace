@@ -24,7 +24,7 @@ from ..models import WfCharge, WfData, WfOperation, WfRun, WfTransition, WfWait
 from ..workflows.engine import DefinitionError
 from ..workflows.native import calls
 from ..workflows.native import service as nsvc
-from ..workflows.native.grammar import all_nodes, inputs_of
+from ..workflows.native.grammar import all_nodes, inputs_of, optional_inputs
 from ..workflows.native.types import check as check_value
 from . import compose, release, service
 from .host import Host
@@ -70,8 +70,11 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
             for name in given:
                 if name not in ports:
                     raise rejected(f"{name} is not an input of this workflow", "unknown_input", location=f"inputs.{name}")
+            optional = optional_inputs(d)
             for name, did in ports.items():
                 vid = given.get(name)
+                if vid is None and name in optional:
+                    continue  # an optional run input left out is absent
                 if vid is None:
                     raise rejected(f"the run input {name} is required (freeze it first)", "missing_input",
                                    location=f"inputs.{name}")

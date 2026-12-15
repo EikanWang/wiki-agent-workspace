@@ -43,7 +43,8 @@ from ...db import new_id, utcnow
 from ...models import WfData, WfInvocation, WfOperation, WfRun, WfTrace, WfTransition, WfValue
 from ..adapters import Adapters, InvalidOutput, TransientError
 from ..isolation import Denied, ToolLimit
-from .grammar import BUDGET, HANDLED, REASON, all_data, data_home, inputs_of, node_at, producers_of, visibility, walk
+from .grammar import (BUDGET, HANDLED, REASON, all_data, data_home, inputs_of, node_at, optional_inputs, producers_of,
+                      visibility, walk)
 from .packages import PackageError
 from .registry import NativeHandler, NativeRegistry, NativeResult, Rejected
 from .types import RESTRICTED, check, resolve
@@ -237,9 +238,12 @@ def check_inputs(reg: NativeRegistry, d: dict[str, Any], inputs: dict[str, Any])
         if k not in ports:
             problems.append({"path": f"inputs.{k}", "code": "unknown_input",
                              "message": f"{k!r} is not an input of {d['id']} (inputs: {', '.join(ports)})"})
+    optional = optional_inputs(d)
     for name, did in ports.items():
         if name not in inputs:
-            problems.append({"path": f"inputs.{name}", "code": "missing_input", "message": f"the run input {name!r} is required"})
+            if name not in optional:  # an optional input left out is absent: no version, no default
+                problems.append({"path": f"inputs.{name}", "code": "missing_input",
+                                 "message": f"the run input {name!r} is required"})
             continue
         t = {"ref": d["data"][did]["type"]}
         bad = check(inputs[name], t, reg.types, f"inputs.{name}")
@@ -293,7 +297,7 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
     rows: list[WfData] = []
     state: dict[str, str] = {}
     for did, rec in d["data"].items():
-        if "input" in rec:
+        if "input" in rec and rec["input"] in clean:
             v, src = clean[rec["input"]], "input"
         elif "literal" in rec:
             v, src = literals[did], "literal"

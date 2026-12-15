@@ -1725,10 +1725,20 @@ network or a real model: Agents answer through deterministic local test provider
   packs plus the project's own Agents and workflows). Wire ports by dragging or with the keyboard.
 - **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy:
   any other call stops the run `failed` / `access_denied`, and every call is recorded.
+  - An Agent names the secrets it may use by reference (`"secrets": ["NAME"]`), never by value. The host keeps
+    each value in the file `NAME` of the folder `<store>.sqlite3.secrets` beside the store, and gives it only to the tool call
+    that names it. A value never shows in a body, a preview, a run record or an export.
+  - An Agent node (or a call of a child workflow) can narrow the Agent's tools at that place:
+    `"limits": {"tools": [...], "maxToolCalls": n}`. A refused call is recorded and never runs. A limit cannot add
+    a tool the Agent does not have.
+- **Optional inputs and null.** A run input marked `"required": false` may be left out; it is then absent, which is
+  not the same as `null`. `null` is a value only for a type marked `"nullable": true`. The End
+  `core.project@1` returns any values unchanged, with their own types and units.
 - **Composition** (Studio API in this build; the view does not show these panels yet, see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#composition)):
   - **Convert an Agent to a child workflow.** The Agent node becomes a call of a new workflow that starts with the
-    same Agent (same revision, model, Skill, tools and policy) and ends by passing its outputs through. Your unsaved
+    same Agent (same revision, model, Skill, tools, policy and secret references) and ends by passing its outputs
+    through. An optional input stays optional, and a tool limit stays at your call. Your unsaved
     edits are saved with it, and the reply carries the node as it was, so you can undo. An Agent with several
     outcomes is not converted: nothing is mapped to success for you.
   - **Extract** selected nodes as a child workflow. A selection that cuts a Fork / Join or Branch / Merge is refused,
