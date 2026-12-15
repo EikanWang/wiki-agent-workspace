@@ -3,6 +3,7 @@ S4P graphs, and the whole record runs green through the public routes of an in-p
 import asyncio
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 from backend.app.studio import store
@@ -68,9 +69,17 @@ async def test_the_first_run_record_passes_against_an_in_process_server(api, set
     code = await asyncio.to_thread(fr.first_run, bridge, tokens["local-reviewer"], manifests, out)
     text = out.read_text()
     assert code == 0, text
-    sections = text.split("\n# end")[0].split("\n## ")[1:]
-    assert [s.splitlines()[0] for s in sections] == [t for t, _ in fr.SECTIONS]
-    assert all(s.rstrip().endswith("[exit 0]") for s in sections), text
+    sys.path.insert(0, str(TOOL.parent))
+    try:
+        import assemble
+        import trace_map
+    finally:
+        sys.path.remove(str(TOOL.parent))
+    sections = assemble.m0_sections(text)  # as the assembler reads the record
+    assert list(sections) == [f"## {t}" for t, _ in fr.SECTIONS]
+    assert all(body.rstrip().endswith("[exit 0]") for body in sections.values()), text
+    cited = [r[1] for r in trace_map.ROWS["NATIVE/FREEZE"][1] if isinstance(r, tuple) and r[0] == "firstrun"]
+    assert cited == list(sections)
     assert "observed oracle: completed / approved, C7@E12@2 / C9@E14@1" in text
     assert "observed oracle: completed / target_met, 100→76→69 µs, 2 promotions" in text
     assert tokens["local-reviewer"] not in text

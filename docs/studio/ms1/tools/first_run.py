@@ -650,7 +650,9 @@ def first_run(http: Any, reviewer_token: str, manifests: Path | None, out: Path,
         log = lines.append
         try:
             if fn is None:
+                log(f"buildSha256: {build.get('buildSha256')}")
                 author_stores(s, log)
+                log(f"API calls of this record: {s.calls}")
             else:
                 fn(s, log, build)
             if title == "Candidate build and stores":
@@ -661,7 +663,6 @@ def first_run(http: Any, reviewer_token: str, manifests: Path | None, out: Path,
             code = 1
         failed |= bool(code)
         log(f"[exit {code}]")
-    lines += ["", f"# end ({s.calls} API calls)"]
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 1 if failed else 0

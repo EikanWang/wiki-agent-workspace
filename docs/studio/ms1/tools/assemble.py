@@ -4,7 +4,8 @@ known gaps) and the planned status of every row in trace_map.py; write ../TraceE
 ../receipts/index.json, then run the handoff's checker and record its output.
 
 A row is `pass` only when it is planned as pass, every test it cites is present in the JUnit results and passed,
-and every M0 transcript section it cites shows the expected observation. Otherwise a planned pass becomes `fail`
+and every M0 transcript section it cites shows the expected observation (every first-run record section it cites,
+from ../receipts/first-run.txt, ends `[exit 0]`). Otherwise a planned pass becomes `fail`
 with the failing test or section named. Human rows are copied unchanged.
 
 Usage: python3 -B assemble.py HANDOFF_ROOT"""
