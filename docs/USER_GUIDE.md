@@ -1863,8 +1863,18 @@ network or a real model: Agents answer through deterministic local test provider
   changing anything. If the workflow interprets the message and something is missing or ambiguous, it asks a
   question; answer it once (`…/runs/{run}/waits/{wait}/answers`) and the same run continues. A question left
   unanswered past its deadline ends the run `partial` with the open fields listed; so does running out of replies.
-  Text in a message or an answer is only data: it never approves anything or grants access. The on-screen
-  Interaction Panel for this is built but not yet shown in the Studio view.
+  Text in a message or an answer is only data: it never approves anything or grants access. In a workflow's
+  Designer, the **Messages** tab of the bottom dock does all of this: pick the frozen revision (the newest is
+  preselected; an older one you pick stays picked), write the message and **Send**. The run's transcript, its
+  questions (each with its own **Answer** box) and its result appear there; **operation …** on the result opens the
+  run on its last step. Approvals the run waits for are listed separately and are given in the run view, never from
+  the Messages tab. Unsent text stays with its workflow while you look at other projects. If your access is removed,
+  the tab clears what it showed. **Design Time** is shown but not available yet.
+- **Performance requests.** With the `intake`, `perf` and `perftask` packs a performance optimizer can start from a
+  sentence ("Optimize the kernel in the local test profile."). The workflow asks for what is missing (the metric,
+  bound and goal with its unit) before any profiling. A run may be pinned to one of the workflow's authorized
+  profiles (the optional `profile` input); a pin outside them fails the run with `access_denied`. A request for a
+  device no authorized profile covers ends `partial` with `profile_unavailable`; no other device is used instead.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

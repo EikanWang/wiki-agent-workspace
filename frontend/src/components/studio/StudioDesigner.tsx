@@ -16,9 +16,10 @@ import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
 import { ComposeSite } from "./StudioComposition";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
+import { StudioInteractionPanel } from "../StudioInteractionPanel";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
-type DockTab = "diagnostics" | "runs" | "component";
+type DockTab = "diagnostics" | "runs" | "messages" | "component";
 /** What the author was looking at, per workflow, while the Designer was closed (a return restores it). */
 const memo = new Map<string, { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null }>();
 /** The step modes the server's debugger accepts on `/commands` (`{command: "step", mode}`); none: Into / Over / Out
@@ -258,6 +259,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Dock">
           <button role="tab" aria-selected={dock === "diagnostics"} className={dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics">Diagnostics ({errors.length})</button>
           <button role="tab" aria-selected={dock === "runs"} className={dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs</button>
+          <button role="tab" aria-selected={dock === "messages"} className={dock === "messages" ? "active" : ""} onClick={() => openDock("messages")} data-testid="as-tab-messages" title="Send a message to a frozen revision of this workflow (Run Time)">Messages</button>
           {openItem && <button role="tab" aria-selected={dock === "component"} className={dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
           <button className="btn small" onClick={() => setDockOpen(!dockOpen)} aria-expanded={dockOpen} data-testid="as-dock-toggle">{dockOpen ? "▾ Hide" : "▴ Show"}</button>
         </div>
@@ -278,6 +280,9 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           {/* the runs stay mounted while another tab shows: a followed run keeps its event log */}
           <div hidden={dock !== "runs"}>
             <RunsPanel store={store} project={project} view={st.view} runs={rows} run={run} setRun={pickRun} mode={runMode} onView={setRunView} follow={follow} />
+          </div>
+          <div hidden={dock !== "messages"}>
+            <StudioInteractionPanel store={store} project={project} scope={item.definition} revisions={[...st.view.revisions].sort((a, b) => b.number - a.number).map((r) => ({ revision: r.revision, label: `r${r.number}` }))} onOpenRun={(r, _op, _cursor, node) => { pickRun(r); if (node) setSel(node); openDock("runs"); }} />
           </div>
           {dock === "component" && openItem && (openItem.kind === "workflow"
             ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={onOpen} />

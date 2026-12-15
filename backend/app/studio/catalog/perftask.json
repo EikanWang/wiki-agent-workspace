@@ -1,0 +1,365 @@
+{
+ "pack": "perftask",
+ "note": "Glue between the intake pack and the perf pack: the authorized profile record, its key projection for the validator, the trusted TaskSpec to PerfState adapter, a status-projecting Finish and the response formatter. Install after perf and intake.",
+ "types": {
+  "PerfEnvironment": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "providerAccount",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "repositoryId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "name",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "branch",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "device",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "configuration",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "build",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "driver",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "runtime",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "original",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "verified",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "workloads",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "PerfWorkload"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "target",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "guard",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "minPredicted",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "minMeasured",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "maxGuard",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "slots",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "deadlineSeconds",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfProfile": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "label",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "taskType",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "fields",
+     "type": {
+      "kind": "map",
+      "value": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "goalField",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "metricField",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "boundField",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "environment",
+     "type": {
+      "ref": "PerfEnvironment"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfProfiles": {
+   "kind": "list",
+   "item": {
+    "ref": "PerfProfile"
+   }
+  }
+ },
+ "descriptors": [
+  {
+   "ref": "perftask.profiles@1",
+   "kind": "task",
+   "impl": "perftask.profiles",
+   "effect": "none",
+   "label": "Profile keys",
+   "description": "Projects the bound authorized profiles to the keys the intake validator matches (id and fields only; the environments stay with the root). An explicit Run Time pin narrows them to that one profile; a pin that names no authorized profile fails the access check (access_denied) before any interpretation.",
+   "inputs": {
+    "profiles": "PerfProfiles",
+    "pin": {
+     "type": "Text",
+     "required": false
+    }
+   },
+   "outputs": {
+    "keys": "TaskProfiles"
+   },
+   "outcomes": {
+    "done": [
+     "keys"
+    ]
+   }
+  },
+  {
+   "ref": "perftask.state@1",
+   "kind": "task",
+   "impl": "perftask.state",
+   "effect": "none",
+   "label": "Optimization state",
+   "description": "The trusted adapter: unwraps a ready intake result's sealed TaskSpec and builds the optimizer's initial PerfState from the one bound profile the validator selected (its environment, never a substitute) and the validated goal, whose metric, bound and unit must match the profile's target workload (an inclusive upper bound of a lower-is-better metric). An incomplete result, another task type, an unselected or unbound profile, another metric, bound or unit, or a goal that is not a whole number is refused.",
+   "inputs": {
+    "result": "IntakeResult",
+    "profiles": "PerfProfiles"
+   },
+   "outputs": {
+    "state": "PerfState"
+   },
+   "outcomes": {
+    "done": [
+     "state"
+    ]
+   }
+  },
+  {
+   "ref": "perftask.finish@1",
+   "kind": "end",
+   "impl": "perftask.finish",
+   "effect": "none",
+   "label": "Finish with status",
+   "description": "perf.finish, also projecting the public status and exit reason of the report.",
+   "inputs": {
+    "state": "PerfState",
+    "reason": "ExitReason"
+   },
+   "outputs": {
+    "report": "PerfReport",
+    "status": "RunStatus",
+    "reason": "ExitReason"
+   },
+   "outcomes": {
+    "end": [
+     "report",
+     "status",
+     "reason"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  },
+  {
+   "ref": "perftask.respond@1",
+   "kind": "task",
+   "impl": "perftask.respond",
+   "effect": "none",
+   "label": "Optimization response",
+   "description": "Binds the optimizer child's declared status and report to one response, preserving partial and its reason; the sources are the report's measurement ids.",
+   "inputs": {
+    "report": "PerfReport",
+    "status": "RunStatus",
+    "reason": "ExitReason"
+   },
+   "outputs": {
+    "response": "UserResponse"
+   },
+   "outcomes": {
+    "done": [
+     "response"
+    ]
+   }
+  }
+ ]
+}
