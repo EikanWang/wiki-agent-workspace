@@ -256,8 +256,10 @@ async def test_a_status_read_during_init_waits_for_the_whole_store(api, monkeypa
 
 async def test_requests_check_a_large_store_once_until_its_file_changes(api, settings, monkeypatch):
     """Regression: every request re-ran the whole store check (quick_check, foreign_key_check, the probe join) under
-    the process-wide creation lock, so each status read of a large store scanned it. The check runs once per open and
-    again only after the file changed; a tampered or replaced store is still refused on the next request."""
+    the process-wide creation lock, so each status read of a large store scanned it, and later every commit of a run
+    did. The scan runs once per open (and for another or a shrunk file); a commit since the last request reruns only
+    the fixed-cost part, so status reads during a run never scan, and a tampered or replaced store is still refused
+    on the next request."""
     import shutil
     import sqlite3
 
@@ -268,18 +270,41 @@ async def test_requests_check_a_large_store_once_until_its_file_changes(api, set
     with sqlite3.connect(path) as db:  # about 16 MB of rows a full check reads
         db.executemany("INSERT INTO blob(digest,size,bytes) VALUES(?,?,?)",
                        [(f"{i:064x}", 4096, bytes([i % 251]) * 4096) for i in range(4000)])
-    checks = []
-    real = store.check_store
-    monkeypatch.setattr(store, "check_store", lambda db, *a, **k: checks.append(1) or real(db, *a, **k))
+    fixed, scans = [], []
+    real_fixed, real_scan = store.check_fixed, store.check_scan
+    monkeypatch.setattr(store, "check_fixed", lambda db, *a, **k: fixed.append(1) or real_fixed(db, *a, **k))
+    monkeypatch.setattr(store, "check_scan", lambda db, *a, **k: scans.append(1) or real_scan(db, *a, **k))
     h = Http(api)
     first = await h.ok("get", "")
-    assert first["ready"] and checks == [1] and "path" not in first  # the external write is checked once
+    # init scanned the store it made; rows written since then are a commit, so the fixed-cost part alone runs
+    assert first["ready"] and scans == [] and fixed == [1] and "path" not in first
     for _ in range(20):
         assert (await h.ok("get", ""))["ready"]
         await h.ok("get", "/projects")
     listed = {s["name"]: s for s in (await api.get(f"{S}/stores")).json()["stores"]}
-    assert checks == [1] and listed["author-a"]["ready"] and not any("path" in s for s in listed.values())
-    # another store's file put in its place is refused on the next request
+    assert fixed == [1] and listed["author-a"]["ready"] and not any("path" in s for s in listed.values())
+    store.forget_validated(path)  # as after a restart: the first open reads the whole file, once
+    for _ in range(3):
+        assert (await h.ok("get", ""))["ready"]
+    assert scans == [1] and fixed == [1, 1]
+    scans.clear()
+    # during a run (commits between requests, the run's own and another process's) no request scans the store
+    p = (await h.ok("post", "/projects", {"name": "Loop", "requestId": "p1"}))["project"]
+    a = await h.take_agent(p)
+    w = await h.component(p, "workflow", "Loop", loop_graph(leaf(a["revision"])))
+    ins = {"count": await h.input(p, "count", "Integer", 11), "small": await h.input(p, "small", "Integer", 2)}
+    before = len(fixed)
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
+    for i in range(200):
+        with sqlite3.connect(path) as db:
+            db.execute("INSERT INTO blob(digest,size,bytes) VALUES(?,0,x'')", (f"{10**6 + i:064x}",))
+        assert (await h.ok("get", ""))["ready"]
+        if (await h.ok("get", f"/runs/{run['run']}"))["status"] == "completed":
+            break
+        await asyncio.sleep(0.02)
+    assert (await h.ok("get", f"/runs/{run['run']}"))["status"] == "completed"
+    assert scans == [] and len(fixed) > before + 1  # every commit was seen, by the fixed-cost check only
+    # another store's file put in its place is refused on the next request (another inode: a full check)
     for name in ("author-a", "author-b"):
         with sqlite3.connect(folder / f"{name}.sqlite3") as db:
             db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -287,15 +312,16 @@ async def test_requests_check_a_large_store_once_until_its_file_changes(api, set
     (folder / "copy.tmp").replace(path)
     r = await api.get(f"{S}/stores/author-a/projects")
     assert r.status_code == 409 and "store changed" in r.json()["error"]["message"]
-    # and so is a change made behind the server's back
+    # and so is a change made behind the server's back, by the fixed-cost check alone
     b = Http(api, "author-b")
     assert (await b.ok("get", ""))["store"] == other["store"]
-    n = len(checks)
+    n, s = len(fixed), len(scans)
     with sqlite3.connect(folder / "author-b.sqlite3") as db:
         db.execute("UPDATE component_pin SET digest='tampered'")
     r = await api.get(f"{S}/stores/author-b/projects")
-    assert r.status_code == 409 and r.json()["error"]["code"] == "store_unusable" and len(checks) == n + 1
-    assert (await b.ok("get", ""))["ready"] is False
+    assert r.status_code == 409 and r.json()["error"]["code"] == "store_unusable"
+    assert len(fixed) == n + 1 and len(scans) == s
+    assert (await b.ok("get", ""))["ready"] is False and len(fixed) == n + 1  # a failed file is not checked again
 
 
 async def test_the_token_file_is_created_0600_once_its_principals_commit(settings, monkeypatch):

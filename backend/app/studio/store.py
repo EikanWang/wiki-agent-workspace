@@ -300,6 +300,13 @@ def pin(db):
     return data
 
 def check_store(db,expected_store=None,*,steps=None):
+    meta,data,digest=check_fixed(db,expected_store,steps=steps)
+    check_scan(db,digest)
+    return meta,data,digest
+
+def check_fixed(db,expected_store=None,*,steps=None):
+    """The part of `check_store` whose cost does not grow with the data: the file kind, the migration ledger and
+    schema, the journal mode, the seed pin, the installation id and the local project."""
     if steps is None:
         steps=plan()
     require(db.execute("PRAGMA application_id").fetchone()[0]==APP_ID,"not a Studio store")
@@ -312,6 +319,11 @@ def check_store(db,expected_store=None,*,steps=None):
     require(expected_store is None or ident[0]==expected_store,"store changed, restart the service")
     require(db.execute("SELECT 1 FROM project WHERE project_id='local' AND name='Local workspace'").fetchone(),
             "invalid local project")
+    meta={"ready":True,"schema":len(steps),"store":ident[0],"pin":"probe.increment@1"}
+    return meta,data,digest
+
+def check_scan(db,digest):
+    """The part of `check_store` that reads whole tables: the probe history, quick_check and foreign_key_check."""
     # Foreign keys alone cannot enforce the reverse one-to-one job and
     # ordered event requirements or the increment postcondition.
     broken=db.execute("""
@@ -333,8 +345,6 @@ def check_store(db,expected_store=None,*,steps=None):
     require(broken is None,"inconsistent probe history")
     require(db.execute("PRAGMA quick_check").fetchone()[0]=="ok","integrity failure")
     require(not db.execute("PRAGMA foreign_key_check").fetchall(),"foreign key violation")
-    meta={"ready":True,"schema":len(steps),"store":ident[0],"pin":"probe.increment@1"}
-    return meta,data,digest
 
 def has_seed_data(db):
     tables=("installation","project","component_pin","probe_run","probe_event","probe_job")
@@ -426,6 +436,8 @@ class _Checked:
         self.meta = None
         self.store = None  # the installation id it passed with (kept across a failed check)
         self.gone = False  # forgotten while a check was using it: that check closes its connection
+        self.full = True  # the next check reads the whole file (first open, another file, a shrunk file)
+        self.failed = None  # (file state, problem) of the last failed check
 
 
 _CHECKED = {}
@@ -439,11 +451,13 @@ def _file_state(path):
 
 
 def validated(path):
-    """`status(path)` for a long-running server: the full `check_store` runs once per open and again only when the
-    file changed (another inode or device, a new size or mtime of the main file, or a commit since the last check:
-    PRAGMA data_version), so a request to an unchanged store reads two PRAGMAs and one stat, never the whole file.
-    A tampered, replaced or half-made file fails here on the next request. Once a store passed, it must keep its
-    installation id (`reset` / `initialize` forget it first)."""
+    """`status(path)` for a long-running server, without reading the whole store on every request. The full
+    `check_store` (with `check_scan`: the probe history, quick_check, foreign_key_check) runs when the store is first
+    opened here and whenever the file is another one (device or inode) or shrank; `initialize` and `reset` forget the
+    store, so they count as a first open. Any other change (a commit since the last check: PRAGMA data_version, or a
+    new size or mtime) runs only `check_fixed`, whose cost does not grow with the data, and an unchanged store costs
+    one stat and one PRAGMA. A replaced, tampered (ledger, schema, pin, installation, local project) or half-made
+    file fails here on the next request. Once a store passed, it must keep its installation id."""
     path = Path(path)
     with _CHECKED_LOCK:
         c = _CHECKED.setdefault(str(path), _Checked())
@@ -470,17 +484,26 @@ def _validate(c, path):
         c.db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5, isolation_level=None,
                                check_same_thread=False)
         c.db.execute("PRAGMA busy_timeout=5000")
-        c.ident, c.state = ident, None
+        c.ident, c.state, c.full = ident, None, True
     version = c.db.execute("PRAGMA data_version").fetchone()[0]
     if c.meta is not None and c.state == (state, version):
         return dict(c.meta)
-    c.meta = None
+    if c.failed is not None and c.failed[0] == (state, version):
+        raise Invalid(c.failed[1])  # the same file failed already: not checked again until it changes
+    if c.state is not None and state[0] < c.state[0][0]:
+        c.full = True  # a store only grows: a shorter file was rewritten behind SQLite's back
+    c.meta, c.failed = None, None
     c.db.execute("BEGIN")
     try:
-        meta = check_store(c.db, c.store)[0]
+        meta, _, digest = check_fixed(c.db, c.store)
+        if c.full:
+            check_scan(c.db, digest)
+    except Invalid as exc:
+        c.failed = ((state, version), str(exc))
+        raise
     finally:
         c.db.execute("ROLLBACK")
-    c.meta, c.state, c.store = meta, (state, version), meta["store"]
+    c.meta, c.state, c.store, c.full = meta, (state, version), meta["store"], False
     return dict(meta)
 
 

@@ -19,11 +19,14 @@ Names match `[a-z0-9][a-z0-9_-]{0,47}`.
 A store is created only on request (the UI's **Initialize** button or `init`), and **Reset…** deletes and
 re-creates it (it refuses a file that is not a Studio store). Reset is the only delete.
 
-The server checks a store fully (schema, pins, `PRAGMA quick_check`, foreign keys) when it first opens it and again
-only after the file changed: another file at the path, a new size or modification time, or a commit since the last
-check (`PRAGMA data_version`). A request to an unchanged store costs one `stat` and one PRAGMA, so a large store does
-not slow every request; a tampered, replaced or half-made file is still refused (409 `store_unusable`) on the next
-request. The status routes (`GET /api/v1/studio/stores`, `GET /api/v1/studio/stores/{store}`) name a store but no
+The server checks a store fully (schema, pins, the probe history, `PRAGMA quick_check`, foreign keys) when it first
+opens it, after init or reset, and when another file is at the path or the file shrank. After any other change (a
+commit since the last check, `PRAGMA data_version`, or a new size or modification time) it reruns only the checks
+whose cost does not depend on the data: the file kind, the migration ledger and schema, the journal mode, the seed
+pin, the installation id the store first passed with and the local project. A request to an unchanged store costs
+one `stat` and one PRAGMA, and no request scans a store's tables, also while runs commit; a replaced, tampered
+(ledger, schema, pin, installation) or half-made file is still refused (409 `store_unusable`) on the next request.
+The full scan's corruption checks run again at the next open or restart. The status routes (`GET /api/v1/studio/stores`, `GET /api/v1/studio/stores/{store}`) name a store but no
 longer return its file path.
 
 Each store has two built-in principals: `local-owner` (every capability; the signed-in WAW user) and
