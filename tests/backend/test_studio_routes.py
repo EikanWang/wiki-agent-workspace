@@ -254,6 +254,50 @@ async def test_a_status_read_during_init_waits_for_the_whole_store(api, monkeypa
     assert listed["fresh"]["ready"] is True and "problem" not in listed["fresh"]
 
 
+async def test_requests_check_a_large_store_once_until_its_file_changes(api, settings, monkeypatch):
+    """Regression: every request re-ran the whole store check (quick_check, foreign_key_check, the probe join) under
+    the process-wide creation lock, so each status read of a large store scanned it. The check runs once per open and
+    again only after the file changed; a tampered or replaced store is still refused on the next request."""
+    import shutil
+    import sqlite3
+
+    await init(api)
+    other = await init(api, "author-b")
+    folder = settings.state_dir / "agent-studio"
+    path = folder / "author-a.sqlite3"
+    with sqlite3.connect(path) as db:  # about 16 MB of rows a full check reads
+        db.executemany("INSERT INTO blob(digest,size,bytes) VALUES(?,?,?)",
+                       [(f"{i:064x}", 4096, bytes([i % 251]) * 4096) for i in range(4000)])
+    checks = []
+    real = store.check_store
+    monkeypatch.setattr(store, "check_store", lambda db, *a, **k: checks.append(1) or real(db, *a, **k))
+    h = Http(api)
+    first = await h.ok("get", "")
+    assert first["ready"] and checks == [1] and "path" not in first  # the external write is checked once
+    for _ in range(20):
+        assert (await h.ok("get", ""))["ready"]
+        await h.ok("get", "/projects")
+    listed = {s["name"]: s for s in (await api.get(f"{S}/stores")).json()["stores"]}
+    assert checks == [1] and listed["author-a"]["ready"] and not any("path" in s for s in listed.values())
+    # another store's file put in its place is refused on the next request
+    for name in ("author-a", "author-b"):
+        with sqlite3.connect(folder / f"{name}.sqlite3") as db:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    shutil.copyfile(folder / "author-b.sqlite3", folder / "copy.tmp")
+    (folder / "copy.tmp").replace(path)
+    r = await api.get(f"{S}/stores/author-a/projects")
+    assert r.status_code == 409 and "store changed" in r.json()["error"]["message"]
+    # and so is a change made behind the server's back
+    b = Http(api, "author-b")
+    assert (await b.ok("get", ""))["store"] == other["store"]
+    n = len(checks)
+    with sqlite3.connect(folder / "author-b.sqlite3") as db:
+        db.execute("UPDATE component_pin SET digest='tampered'")
+    r = await api.get(f"{S}/stores/author-b/projects")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "store_unusable" and len(checks) == n + 1
+    assert (await b.ok("get", ""))["ready"] is False
+
+
 async def test_the_token_file_is_created_0600_once_its_principals_commit(settings, monkeypatch):
     """Regression: the principals' token file was written inside the store transaction that created them, with the
     process umask and a later chmod: readable by others for a moment, and kept by an init that then rolled back."""

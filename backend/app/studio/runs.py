@@ -439,7 +439,30 @@ def _grant(h: Any) -> str:
 
 async def reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
     """Answer a clarification or decide an approval. Each admitted reply is recorded once (by requestId); the first
-    one delivered wins the wait, a later one is rejected without effect."""
+    one delivered wins the wait, a later one is rejected without effect. The store reads and writes run in a worker
+    thread; only the engine's delivery and drive run on its event loop."""
+    adm = await asyncio.to_thread(_admit_reply, host, actor, rid, body)
+    if "replayed" in adm:
+        return adm
+    res = await host.engine.deliver_event(REPLY_EVENT, {**adm["corr"], "value": adm["value"],
+                                                        "replyId": adm["admission"], "actor": actor}, adm["channel"])
+    won = bool(res.get("resumed"))
+    await asyncio.to_thread(_settle_reply, host, rid, adm, won)
+    await drive(host, rid)
+    return {"admission": adm["admission"], "state": "won" if won else "fenced",
+            "status": await asyncio.to_thread(status_of, host, rid)}
+
+
+def _settle_reply(host: Host, rid: str, adm: dict[str, Any], won: bool) -> None:
+    host.session.write(lambda db: db.execute("UPDATE wait_admission SET state=?, reason=? WHERE adm_id=?",
+                                             ("won" if won else "fenced", None if won else "no open wait matched",
+                                              adm["admission"])))
+    host.session.write(_turn, rid, "answer" if adm["grant"] == "answer" else "reply", None,
+                       {"wait": adm["wait"], "value": adm["value"]})
+
+
+def _admit_reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Check and admit one reply (`reply`): the replayed answer, or the admission with what its delivery needs."""
     meta = meta_row(host, actor, rid)
     wid = body.get("wait")
     found = next((w for w in waits(host, actor, rid) if w["wait"] == wid), None)
@@ -485,15 +508,8 @@ async def reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[
         host.session.write(lambda db: db.execute("UPDATE wait_admission SET state='rejected', reason=? WHERE adm_id=?",
                                                  (problems[0]["message"], adm["admission"])))
         raise rejected(problems[0]["message"], problems[0]["code"], problems, location="value")
-    res = await host.engine.deliver_event(REPLY_EVENT, {**corr, "value": value, "replyId": adm["admission"],
-                                                        "actor": actor}, channel)
-    won = bool(res.get("resumed"))
-    host.session.write(lambda db: db.execute("UPDATE wait_admission SET state=?, reason=? WHERE adm_id=?",
-                                             ("won" if won else "fenced", None if won else "no open wait matched",
-                                              adm["admission"])))
-    host.session.write(_turn, rid, "answer" if found["grant"] == "answer" else "reply", None, {"wait": wid, "value": value})
-    await drive(host, rid)
-    return {"admission": adm["admission"], "state": "won" if won else "fenced", "status": status_of(host, rid)}
+    return {"admission": adm["admission"], "corr": corr, "channel": channel, "value": value, "wait": wid,
+            "grant": found["grant"]}
 
 
 PROVIDER = "external-provider"  # request_receipt.actor of the delivery records: a delivery id is the provider's own
@@ -567,15 +583,17 @@ async def deliver(host: Host, actor: str, project: str, body: dict[str, Any]) ->
                    (PROVIDER, scope, did, dg, canonical(pending), service.tick(db)))
         return dict(pending, fresh=True)
 
-    adm = host.session.write(admit)
+    adm = await asyncio.to_thread(host.session.write, admit)  # store work in a worker thread, the engine's on its loop
     if not adm.get("pending"):
         return dict(adm, replayed=True)
-    res = await host.engine.deliver_event(event, {**payload, "deliveryId": did}, host.engine.load(rid).channel,
+    channel = await asyncio.to_thread(lambda: host.engine.load(rid).channel)
+    res = await host.engine.deliver_event(event, {**payload, "deliveryId": did}, channel,
                                           account=payload.get("providerAccount"), delivery_id=did)
     await drive(host, rid)
+    status = await asyncio.to_thread(status_of, host, rid)
     out = {"run": rid, "deliveryId": did, "event": event, "inboxEvent": res["event"], "resumed": res["resumed"],
            "inbox": res["status"], "observations": adm["observations"], "deliveredBy": adm["deliveredBy"],
-           "status": status_of(host, rid)}
+           "status": status}
 
     def record(db):
         seq = service.tick(db)
@@ -587,7 +605,7 @@ async def deliver(host: Host, actor: str, project: str, body: dict[str, Any]) ->
         db.execute("INSERT OR IGNORE INTO request_receipt(actor,scope,request_key,digest,response,seq) "
                    "VALUES(?,?,?,?,?,?)", (actor, "delivery", key, request, first, seq))
         return json.loads(first)
-    done = host.session.write(record)
+    done = await asyncio.to_thread(host.session.write, record)
     return done if adm.get("fresh") else dict(done, replayed=True)
 
 

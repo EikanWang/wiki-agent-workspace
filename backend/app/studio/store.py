@@ -6,6 +6,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 import uuid
 from contextlib import contextmanager
 from functools import lru_cache
@@ -413,8 +414,91 @@ def status(path=None,*,expected_store=None):
         db.execute("BEGIN")
         return check_store(db,expected_store)[0]
 
+class _Checked:
+    """One store file's last full check: its own read connection (it never writes, so PRAGMA data_version moves on
+    every commit made through any other connection or process), the file state it saw, and the result."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.db = None
+        self.ident = None
+        self.state = None
+        self.meta = None
+        self.store = None  # the installation id it passed with (kept across a failed check)
+        self.gone = False  # forgotten while a check was using it: that check closes its connection
+
+
+_CHECKED = {}
+_CHECKED_LOCK = threading.Lock()  # guards the dict only; a check holds its own store's lock
+_CHECKED_MAX = 32  # stores whose check (and read connection) is kept; the oldest beyond are checked again
+
+
+def _file_state(path):
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino), (st.st_size, st.st_mtime_ns)
+
+
+def validated(path):
+    """`status(path)` for a long-running server: the full `check_store` runs once per open and again only when the
+    file changed (another inode or device, a new size or mtime of the main file, or a commit since the last check:
+    PRAGMA data_version), so a request to an unchanged store reads two PRAGMAs and one stat, never the whole file.
+    A tampered, replaced or half-made file fails here on the next request. Once a store passed, it must keep its
+    installation id (`reset` / `initialize` forget it first)."""
+    path = Path(path)
+    with _CHECKED_LOCK:
+        c = _CHECKED.setdefault(str(path), _Checked())
+        old = [k for k in list(_CHECKED)[:-_CHECKED_MAX] if k != str(path)]
+    for k in old:
+        forget_validated(k)
+    with c.lock:
+        try:
+            return _validate(c, path)
+        finally:
+            if c.gone and c.db is not None:
+                c.db.close()
+                c.db = None
+
+
+def _validate(c, path):
+    try:
+        ident, state = _file_state(path)
+    except FileNotFoundError:
+        raise Invalid("not initialized, run python -m backend.app.studio init") from None
+    if c.db is None or c.ident != ident:
+        if c.db is not None:
+            c.db.close()
+        c.db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5, isolation_level=None,
+                               check_same_thread=False)
+        c.db.execute("PRAGMA busy_timeout=5000")
+        c.ident, c.state = ident, None
+    version = c.db.execute("PRAGMA data_version").fetchone()[0]
+    if c.meta is not None and c.state == (state, version):
+        return dict(c.meta)
+    c.meta = None
+    c.db.execute("BEGIN")
+    try:
+        meta = check_store(c.db, c.store)[0]
+    finally:
+        c.db.execute("ROLLBACK")
+    c.meta, c.state, c.store = meta, (state, version), meta["store"]
+    return dict(meta)
+
+
+def forget_validated(path):
+    """Drop a store's cached check (before it is reset or created again)."""
+    with _CHECKED_LOCK:
+        c = _CHECKED.pop(str(Path(path)), None)
+    if c is not None:
+        c.gone = True
+        with c.lock:
+            if c.db is not None:
+                c.db.close()
+                c.db = None
+
+
 def initialize(path=None):
     path=path or default_db()
+    forget_validated(path)
     migrate(path)
     return seed(path)
 
@@ -426,6 +510,7 @@ def reset(path=None):
     Only a recognized Studio store or a missing file is removed; any other SQLite file is left untouched.
     """
     path = Path(path or default_db())
+    forget_validated(path)
     if path.exists():
         with connection(path) as db:
             require(db.execute("PRAGMA application_id").fetchone()[0]==APP_ID

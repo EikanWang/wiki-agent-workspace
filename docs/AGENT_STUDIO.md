@@ -19,6 +19,13 @@ Names match `[a-z0-9][a-z0-9_-]{0,47}`.
 A store is created only on request (the UI's **Initialize** button or `init`), and **Reset…** deletes and
 re-creates it (it refuses a file that is not a Studio store). Reset is the only delete.
 
+The server checks a store fully (schema, pins, `PRAGMA quick_check`, foreign keys) when it first opens it and again
+only after the file changed: another file at the path, a new size or modification time, or a commit since the last
+check (`PRAGMA data_version`). A request to an unchanged store costs one `stat` and one PRAGMA, so a large store does
+not slow every request; a tampered, replaced or half-made file is still refused (409 `store_unusable`) on the next
+request. The status routes (`GET /api/v1/studio/stores`, `GET /api/v1/studio/stores/{store}`) name a store but no
+longer return its file path.
+
 Each store has two built-in principals: `local-owner` (every capability; the signed-in WAW user) and
 `local-reviewer` (read, approve, answer). Their tokens are in `<store>.sqlite3.principals.json` (created mode 0600,
 written once the store transaction that holds their digests has committed); send one as `X-Studio-Token` (the UI's

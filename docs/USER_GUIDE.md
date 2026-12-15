@@ -1714,8 +1714,9 @@ network or a real model: Agents answer through deterministic local test provider
 
 - **Stores.** The side panel shows the selected store (`ready · schema 7` once initialized). A store is a separate
   file with its own projects, components, runs and people. **Initialize** creates it. **Reset…** deletes and
-  re-creates it after you confirm. **Add store** selects a new name; nothing is created until you
-  initialize it.
+  re-creates it after you confirm (the dialog names its file, `agent-studio/<store>.sqlite3` in the state
+  directory; the status no longer shows the full path). **Add store** selects a new name; nothing is created until
+  you initialize it.
 - **Projects.** **New project** starts empty. The project's components are listed by kind.
 - **Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role), name it and **Create**.
   Edit the draft, **Validate** (every problem points at its field), **Save draft**, then **Freeze revision**. A
