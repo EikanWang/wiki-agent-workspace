@@ -609,3 +609,9 @@ router.include_router(_interaction)
 from . import editors  # noqa: E402  (its routes use this module's store and principal helpers)
 
 router.include_router(editors.router)
+from . import data as _data  # noqa: E402  (its routes use this module's store and principal helpers)
+
+router.include_router(_data.router)
+from . import catalogview as _catalogview  # noqa: E402  (its routes use this module's store and principal helpers)
+
+router.include_router(_catalogview.router)

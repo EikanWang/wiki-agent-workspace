@@ -814,6 +814,8 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                                 f"{h} is not an installed {n['kind']} capability", "pick one from the catalog"))
             if "limits" in n:
                 out += _limit_problems(db, project, path, n, descs)
+        from .data import site_problems  # the projection sites: a view narrows its source, units never convert
+        out += [dict(d, severity="error") for d in site_problems(db, project, body, types) if d not in out]
     elif kind == "type":
         out += [dict(d, severity="error") for d in release.type_problems(body.get("type"), types)]
         if "sample" in body and not out:
@@ -1060,29 +1062,32 @@ def palette(db, actor: str, project: str) -> dict[str, Any]:
     """What a project's workflow graph may use, as the canvas reads a registry release (`NativeRegistry.describe`):
     every installed task, wait and End capability, the latest revision of each of the project's Agents (`agent.<rev>`)
     and every type (the catalog's and the project's latest revisions). Realised like a run's release, so the ports
-    shown are the ports that run."""
+    shown are the ports that run. An Agent hidden from the actor is not offered; one whose Skill's bytes are gone is
+    not offered either (`unavailable` names the Skill revisions; the canvas still opens and no run reaches them)."""
     require_cap(db, actor, project, "read")
+    from . import access
+    hidden = access.hidden(db, actor, project)
     nodes: dict[str, Any] = {}
     for ref, desc in release.descriptors(db).items():
         if desc["kind"] in ("task", "end", "wait"):
             nodes[f"c{len(nodes)}"] = {"kind": desc["kind"], "handler": ref}
-    for row in db.execute("SELECT r.rev_id FROM revision r JOIN definition d USING(def_id) WHERE d.project_id=? AND "
-                          "d.kind='agent' AND d.archived=0 AND r.number=(SELECT max(number) FROM revision WHERE "
+    for row in db.execute("SELECT r.rev_id, d.def_id FROM revision r JOIN definition d USING(def_id) WHERE d.project_id=? "
+                          "AND d.kind='agent' AND d.archived=0 AND r.number=(SELECT max(number) FROM revision WHERE "
                           "def_id=d.def_id) ORDER BY d.created_seq", (project,)):
-        nodes[f"a{len(nodes)}"] = {"kind": "agent", "handler": release.agent_handler_name(row[0])}
+        if row[1] not in hidden:
+            nodes[f"a{len(nodes)}"] = {"kind": "agent", "handler": release.agent_handler_name(row[0])}
     body = {"nodes": nodes, "data": {}}
     ps, _ = pins(db, project, "workflow", body)
     cl = release.collect(db, "workflow", body, ps, "palette")
-    reg = release.build(cl, packages_root(store_file(db)), reader(db))
+    reg = release.build(cl, packages_root(store_file(db)), reader(db), history=True)
     out = reg.describe()
+    out["unavailable"] = list(reg.metadata.get("unavailable") or [])
     for row in db.execute("SELECT d.name, r.body FROM revision r JOIN definition d USING(def_id) WHERE d.project_id=? AND "
                           "d.kind='type' AND r.number=(SELECT max(number) FROM revision WHERE def_id=d.def_id)",
                           (project,)):
         out["types"].setdefault(row[0], json.loads(row[1])["type"])
     out["release"] = "studio@1"
     calls = []
-    from . import access
-    hidden = access.hidden(db, actor, project)
     for row in db.execute("SELECT d.def_id, d.name, r.number, r.body FROM revision r JOIN definition d USING(def_id) WHERE "
                           "d.project_id=? AND d.kind='workflow' AND d.archived=0 AND r.number=(SELECT max(number) FROM "
                           "revision WHERE def_id=d.def_id) ORDER BY d.created_seq", (project,)):

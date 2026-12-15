@@ -1,29 +1,47 @@
 import { useEffect, useState } from "react";
 import { AgentSession, ApiError, ModelList, get, put, variantsFor } from "../api";
 
+/** Another product's own model list and saved choice (default off: an agent session's provider models). Only listed
+ * ids can be chosen (no typed id); a saved id the list lacks is shown as such; `defaultLabel` names the empty choice. */
+export interface ModelPickerSource {
+  models: ModelList;
+  model: string;
+  variant?: string;
+  save: (model: string, variant: string) => void | Promise<void>;
+  /** test id and accessible label of the model menu */
+  test?: string;
+  label?: string;
+  defaultLabel?: string;
+  missing?: string;
+}
+type Props = { compact?: boolean } & ({ session: AgentSession; onChanged: (s: AgentSession) => void; source?: undefined } | { source: ModelPickerSource; session?: undefined; onChanged?: undefined });
+
 /** Choose the model (and reasoning variant) used for future app-driven turns of one agent session. */
-export default function ModelPicker({ session, onChanged, compact = false }: { session: AgentSession; onChanged: (s: AgentSession) => void; compact?: boolean }) {
-  const [list, setList] = useState<ModelList | null>(null);
-  const [model, setModel] = useState<string>(session.model ?? "");
-  const [variant, setVariant] = useState<string>(session.variant ?? "");
+export default function ModelPicker({ session, onChanged, compact = false, source }: Props) {
+  const [fetched, setList] = useState<ModelList | null>(null);
+  const list = source ? source.models : fetched;
+  const [model, setModel] = useState<string>((source ? source.model : session?.model) ?? "");
+  const [variant, setVariant] = useState<string>((source ? source.variant : session?.variant) ?? "");
   const [custom, setCustom] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (!session) return;
     get<ModelList>(`/providers/${session.provider}/models`).then(setList).catch((e) => setError((e as ApiError).message));
-  }, [session.provider]);
+  }, [session?.provider]);
+  const cur = source ? [source.model, source.variant] : [session?.model, session?.variant];
   useEffect(() => {
-    setModel(session.model ?? "");
-    setVariant(session.variant ?? "");
-  }, [session.id, session.model, session.variant]);
+    setModel(cur[0] ?? "");
+    setVariant(cur[1] ?? "");
+  }, [session?.id, cur[0], cur[1]]);
 
   const save = async (m: string, v: string) => {
     setBusy(true);
     setError(null);
     try {
-      const s = await put<AgentSession>(`/agent-sessions/${session.id}/model`, { model: m || null, variant: v || null });
-      onChanged(s);
+      if (source) await source.save(m, v);
+      else onChanged?.(await put<AgentSession>(`/agent-sessions/${session?.id}/model`, { model: m || null, variant: v || null }));
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
@@ -38,7 +56,14 @@ export default function ModelPicker({ session, onChanged, compact = false }: { s
     <div className={`model-picker ${compact ? "compact" : ""}`} data-testid="model-picker">
       <label className="small">
         Model{" "}
-        {!custom && inList ? (
+        {source ? (
+          <select value={model} disabled={busy} aria-label={source.label} data-testid={source.test ?? "model-select"}
+            onChange={(e) => { setModel(e.target.value); void save(e.target.value, list && variant && !variantsFor(list, e.target.value).includes(variant) ? "" : variant); }}>
+            <option value="">{source.defaultLabel ?? "none"}</option>
+            {!inList && <option value={model}>{source.missing ?? `${model} (not in the list)`}</option>}
+            {known.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+        ) : !custom && inList ? (
           <select
             value={model}
             disabled={busy}
@@ -63,7 +88,7 @@ export default function ModelPicker({ session, onChanged, compact = false }: { s
           </select>
         ) : (
           <span className="stepper">
-            <input value={model} disabled={busy} placeholder={session.provider === "codex" ? "e.g. gpt-5" : session.provider === "antigravity" ? "e.g. gemini-3.8-flash-medium" : "e.g. provider/model"} onChange={(e) => setModel(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(model.trim(), variant); }} data-testid="model-input" />
+            <input value={model} disabled={busy} placeholder={session?.provider === "codex" ? "e.g. gpt-5" : session?.provider === "antigravity" ? "e.g. gemini-3.8-flash-medium" : "e.g. provider/model"} onChange={(e) => setModel(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(model.trim(), variant); }} data-testid="model-input" />
             <button className="btn small" disabled={busy} onClick={() => void save(model.trim(), variant)}>Use</button>
             <button className="btn small" disabled={busy} onClick={() => { setCustom(false); setModel(""); void save("", variant); }} title="Back to the provider default">Default</button>
           </span>

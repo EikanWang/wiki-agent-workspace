@@ -24,7 +24,11 @@ export interface CanvasApi {
   registry: (release: string) => Promise<NRegistry>;
   runData: (run: string, viewer: string) => Promise<{ versions: { id: string; value?: unknown }[] }>;
   invocations: (run: string, viewer: string) => Promise<{ root: string; tree: unknown }>;
+  /** A source without the library's routes may still expose one keyed row of a collection to another consumer (a
+      new revision of `id` with a visible projection task); absent: the library's `/workflows/{id}/expose`. */
+  expose?: (id: string, body: { source: string; field: string; row: string; consumer: string; revision: number; dryRun: boolean }) => Promise<{ definition: { revision: number }; added: ExposeAdded }>;
 }
+export interface ExposeAdded { node: string; handler: string; literal: string; data: string; consumer: string; row: string }
 
 const cap = encodeURIComponent;
 const qs = (q: Record<string, string | number | null | undefined>) => {

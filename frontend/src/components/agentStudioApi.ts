@@ -2,7 +2,7 @@
    (canvasApi.ts): the native canvas edits a Studio workflow draft, validates it against the project's palette, freezes
    it as an immutable revision and replays the Rounds of its runs through the same component as the Workflows view. */
 import { api, ApiError } from "../api";
-import type { CanvasApi } from "./canvasApi";
+import type { CanvasApi, ExposeAdded } from "./canvasApi";
 import type { NativeDef, NLayout, NRegistry, Problem } from "./DataEditor";
 import type { DraftInfo, Replay, WDef } from "./NativeCanvas";
 
@@ -139,5 +139,11 @@ export function studioCanvasApi(store: string, project: string): CanvasApi {
     registry: () => sget<NRegistry>(`${base}/projects/${cap(project)}/palette`),
     runData: (run) => sget(`${base}/runs/${cap(run)}/data`),
     invocations: (run) => sget(`${base}/runs/${cap(run)}/invocations`),
+    expose: async (id, b) => {
+      const v = await view(id);
+      const revision = v.revisions.find((r) => r.number === b.revision)?.revision;
+      const r = await spost<{ added: ExposeAdded; number?: number }>(`${base}/projects/${cap(project)}/data/expose`, { ...b, revision, ...(b.dryRun ? {} : { requestId: requestId("expose") }) });
+      return { definition: { revision: r.number ?? b.revision }, added: r.added };
+    },
   };
 }

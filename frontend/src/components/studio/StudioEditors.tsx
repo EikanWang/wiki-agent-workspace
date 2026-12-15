@@ -9,6 +9,8 @@
    Skill: SkillEditor.tsx (WAW's Skill package editor on the store's package drafts). */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { T } from "../DataEditor";
+import ModelChoice from "../ModelChoice";
+import ModelPicker from "../ModelPicker";
 import {
   type Capability, type DefView, type Diag, type Draft, type Item, requestId, sdel, sget, spost, sput, storePath,
 } from "../agentStudioApi";
@@ -183,11 +185,8 @@ function ModelForm({ c }: { c: EditorCtx }) {
       <fieldset className="wf-fieldset">
         <legend>Adapter</legend>
         <label className="small">adapter{" "}
-          <select value={provider} onChange={(e) => c.set({ ...c.body, provider: e.target.value })} data-testid="as-model-provider" aria-label="Model adapter">
-            <option value="">select an installed adapter…</option>
-            {provider && !pd && <option value={provider}>{provider} (not installed)</option>}
-            {providers.map((p) => <option key={p.ref} value={p.ref}>{String(p.descriptor.label ?? p.ref)} · {p.ref}</option>)}
-          </select>
+          <ModelChoice value={provider ? { provider } : null} onChange={(v) => c.set({ ...c.body, provider: v?.provider ?? "" })}
+            source={{ providers: providers.map((p) => ({ name: p.ref, label: `${String(p.descriptor.label ?? p.ref)} · ${p.ref}` })), placeholder: "select an installed adapter…", test: "as-model-provider", label: "Model adapter" }} />
         </label>
         <FieldDiags list={c.diags} path="provider" />
         {pd && <div className="small muted" data-testid="as-model-id">model id <code>{provider}</code> · pack {providers.find((x) => x.ref === provider)?.pack} · {pd.description}</div>}
@@ -523,7 +522,11 @@ function AgentForm({ c }: { c: EditorCtx }) {
       </fieldset>
       <fieldset className="wf-fieldset" data-testid="as-agent-bindings"><legend>Bindings (exact revisions)</legend>
         <div className="small" data-testid="as-agent-handler">handler {handler ? <code>{handler}</code> : <span className="muted">agent.&lt;revision&gt; once frozen</span>}</div>
-        <label className="small as-input">Model <RevSelect items={c.items} kind="model" value={c.body.model} onChange={pin("model")} test="as-agent-model" /></label><FieldDiags list={c.diags} path="model" />
+        <ModelPicker compact source={{
+          models: { provider: "studio", models: revisions(c.items, "model").map((r) => ({ id: r.revision, label: r.label })), variants: [], can_select_model: true, default_model: null, default_variant: null, note: null },
+          model: typeof c.body.model === "string" ? c.body.model : "", save: (m) => pin("model")(m || null), test: "as-agent-model", label: "as-agent-model", defaultLabel: "none",
+          missing: `${String(c.body.model)} (not in this project)` }} />
+        <FieldDiags list={c.diags} path="model" />
         <label className="small as-input">Skill <RevSelect items={c.items} kind="skill" value={c.body.skill} onChange={pin("skill")} test="as-agent-skill" /></label><FieldDiags list={c.diags} path="skill" />
         <label className="small as-input">Role <RevSelect items={c.items} kind="role" value={c.body.role} onChange={pin("role")} test="as-agent-role" /></label><FieldDiags list={c.diags} path="role" />
         <label className="small as-input">Policy <RevSelect items={c.items} kind="policy" value={c.body.policy} onChange={pin("policy")} test="as-agent-policy" /></label><FieldDiags list={c.diags} path="policy" />

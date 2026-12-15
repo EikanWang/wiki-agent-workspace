@@ -7,7 +7,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, post } from "../api";
-import { CanvasApiContext } from "./canvasApi";
+import { CanvasApiContext, type ExposeAdded as Added } from "./canvasApi";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
@@ -1332,7 +1332,6 @@ const resolveT = (reg: NRegistry, t: T | undefined): T => {
   for (let i = 0; i < 10 && r.ref; i++) r = has(reg.types, r.ref) ? reg.types[r.ref] : {};
   return r;
 };
-interface Added { node: string; handler: string; literal: string; data: string; consumer: string; row: string }
 /** The rows of a folded collection: it stays ONE data node on one port. A row is pinned on the canvas (layout only) or
     exposed to another consumer through a visible projection task (a new revision; access is checked by the server). */
 function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRegistry; d: DataEnt; fixtures: Fixture[]; onCommitted: (revision: number, text: string) => Promise<void> }) {
@@ -1361,7 +1360,8 @@ function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRe
     if (!saved) return;
     setBusy(true);
     try {
-      const r = await post<{ definition: NativeDef; created: boolean; added: Added }>(`/workflows/${encodeURIComponent(ed.id)}/expose`, { source: d.id, field: field.id, row: theRow, consumer, revision: saved.revision, dryRun });
+      const body = { source: d.id, field: field.id, row: theRow, consumer, revision: saved.revision, dryRun };
+      const r = capi.expose ? await capi.expose(ed.id, body) : await post<{ definition: NativeDef; created: boolean; added: Added }>(`/workflows/${encodeURIComponent(ed.id)}/expose`, body);
       setRes({ key: reqKey, added: r.added });
       if (!dryRun) await onCommitted(r.definition.revision, `Revision ${r.definition.revision}: the row ${theRow} of ${d.id}.${field.id} is exposed to ${consumer} through the projection task ${r.added.node}.`);
     } catch (e) {
@@ -1388,7 +1388,7 @@ function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRe
         {match.length > 8 && <li className="muted small">… {match.length - 8} more: narrow the filter</li>}
       </ul>
       <div className="small" data-testid="ncv-pinned">Pinned (layout only, no new revision): {pinned.length ? pinned.map((x) => <code key={x}>{x} </code>) : "none"}</div>
-      {capi.library && <fieldset className="wf-fieldset" data-testid="ncv-expose">
+      {(capi.library || capi.expose) && <fieldset className="wf-fieldset" data-testid="ncv-expose">
         <legend>Expose a pinned row to another consumer</legend>
         {!saved ? <div className="small muted">Exposing a row saves a new revision: publish (or discard) the unpublished graph first.</div> : <>
           <Pick label="Pinned row" test="ncv-expose-row" value={theRow} none={false} options={pinned.map((x) => ({ value: x }))} onChange={setRow} />

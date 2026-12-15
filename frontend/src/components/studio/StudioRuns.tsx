@@ -7,6 +7,8 @@ import {
   type Boundary, type DefView, type Event, type ForkPreview, requestId, type Rule, type RunView, sget, spost, storePath, studioToken, type Verdict,
 } from "../agentStudioApi";
 import { type Base, baseOf, cap, errText, j, type Msg, short, Status, ValueInput } from "./common";
+import { RunPins } from "./StudioCatalog";
+import type { ValueVersion } from "./StudioData";
 
 export const TERMINAL = new Set(["completed", "failed", "cancelled", "partial"]);
 interface InputPort { name: string; type: string }
@@ -23,14 +25,15 @@ function sitesOf(body: Record<string, unknown> | null): string[] {
 }
 const parseOther = (t: string): unknown => { try { return JSON.parse(t); } catch { return t; } };
 
-export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0 = "normal", onView, follow = true }: {
+export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0 = "normal", onView, follow = true, values = [] }: {
   store: string; project: string; view: DefView; runs: RunRow[]; run: string | null; setRun: (r: string | null) => void;
-  mode?: "normal" | "debug"; onView?: (v: RunView | null) => void; follow?: boolean;
+  mode?: "normal" | "debug"; onView?: (v: RunView | null) => void; follow?: boolean; values?: ValueVersion[];
 }) {
   const base = storePath(store);
   const [number, setNumber] = useState<number | null>(view.revisions.length ? view.revisions[view.revisions.length - 1].number : null);
   const [rev, setRev] = useState<{ revision: string; body: Record<string, unknown> } | null>(null);
   const [vals, setVals] = useState<Record<string, unknown>>({});
+  const [frozen, setFrozen] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<"normal" | "debug">(mode0);
   const [rules, setRules] = useState<Rule[]>([]);
   const [rule, setRule] = useState<{ kind: "break" | "assert"; site: string; expr: string; round: string }>({ kind: "break", site: "", expr: "", round: "" });
@@ -54,6 +57,7 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
     try {
       const inputs: Record<string, string> = {};
       for (const p of ports) {
+        if (frozen[p.name] && values.some((x) => x.inputVersion === frozen[p.name])) { inputs[p.name] = frozen[p.name]; continue; }
         const b = baseOf(p.type, types), v = vals[p.name];
         const r = await spost<{ inputVersion: string }>(`${base}/inputs`, { project, port: p.name, type: p.type, value: b === "other" && typeof v === "string" ? parseOther(v) : v, requestId: requestId("input") });
         inputs[p.name] = r.inputVersion;
@@ -86,7 +90,11 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
             const b: Base = baseOf(p.type, types);
             return (
               <label key={p.name} className="small as-input">{p.name} <span className="muted">{p.type}</span>
-                <ValueInput base={b === "other" ? "string" : b} value={vals[p.name]} onChange={(v) => setVals((x) => ({ ...x, [p.name]: v }))} test="as-run-input" port={p.name} />
+                {values.some((x) => x.port === p.name) && <select value={frozen[p.name] ?? ""} onChange={(e) => setFrozen((x) => ({ ...x, [p.name]: e.target.value }))} data-testid="as-run-version" data-port={p.name} aria-label={`${p.name}: a frozen value version`}>
+                  <option value="">a new value…</option>
+                  {values.filter((x) => x.port === p.name).map((x) => <option key={x.inputVersion} value={x.inputVersion}>v{x.number}</option>)}
+                </select>}
+                {!frozen[p.name] && <ValueInput base={b === "other" ? "string" : b} value={vals[p.name]} onChange={(v) => setVals((x) => ({ ...x, [p.name]: v }))} test="as-run-input" port={p.name} />}
               </label>
             );
           })}
@@ -190,6 +198,7 @@ export function RunDetail({ store, run, onFork, onView, follow = true }: { store
         <Status msg={msg} />
       </div>
       {v.outputs && <pre className="as-pre" data-testid="as-run-outputs">{j(v.outputs)}</pre>}
+      <RunPins store={store} run={run} version={v.status} />
       {v.gate && (
         <fieldset className="wf-fieldset" data-testid="as-gate" data-site={v.gate.site}>
           <legend>Held at {v.gate.site} ({v.gate.phase}{v.gate.round ? `, Round ${v.gate.round}` : ""}) by rule {v.gate.rule}</legend>

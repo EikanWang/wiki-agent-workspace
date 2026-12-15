@@ -498,7 +498,7 @@ class Host:
         self._lock = threading.RLock()
         for rel, root in self.session.read(lambda db: [(r[0], r[1]) for r in db.execute(
                 "SELECT release, root_rev FROM release_build ORDER BY created_seq")]):
-            self.ensure_release(root)
+            self.ensure_release(root, history=True)  # a Skill whose bytes are gone: its runs stay readable
 
     def secret(self, name: str) -> str | None:
         """The value of a secret reference on this host (its file under `secrets_root`), else None. Only a tool call
@@ -519,10 +519,10 @@ class Host:
     def _resolve(self, wf_id: str, revision: int) -> dict[str, Any] | None:
         return self.definitions.get(wf_id) if revision == 1 else None
 
-    def ensure_release(self, rev_id: str) -> tuple[str, str]:
+    def ensure_release(self, rev_id: str, history: bool = False) -> tuple[str, str]:
         """Realise the workflow revision `rev_id` (registering its release once); (release, realised root id)."""
         with self._lock:
-            cl, reg = self.session.read(_closure_and_build, rev_id, self.path)
+            cl, reg = self.session.read(_closure_and_build, rev_id, self.path, history)
             if reg.release not in self.engine.releases:
                 for rid in cl.workflows:
                     d = release.realised_definition(cl, rid, reg.release)
@@ -530,6 +530,8 @@ class Host:
                     w = cl.workflows[rid]
                     self.origins[d["id"]] = {"id": w["def_id"], "revision": w["number"], "rev": rid}
                 self.engine.releases[reg.release] = reg
+            elif self.engine.releases[reg.release].metadata.get("unavailable") and not reg.metadata.get("unavailable"):
+                self.engine.releases[reg.release] = reg  # the bytes are back: the full release replaces the history one
             elif self.engine.releases[reg.release].digest != reg.digest:
                 raise RuntimeError(f"{reg.release} was realised with other content on this host")
             root = release.realised_id(rev_id, reg.release)
@@ -543,13 +545,13 @@ class Host:
         self.db.engine.dispose()
 
 
-def _closure_and_build(db, rev_id: str, path: Path):
+def _closure_and_build(db, rev_id: str, path: Path, history: bool = False):
     row = release._rev(db, rev_id)
     cl = release.collect(db, row["kind"], json.loads(row["body"]), release._pins(db, rev_id), rev_id)
     cl.workflows[rev_id].update(def_id=row["def_id"], number=row["number"])
     if cl.problems:
         raise release.RealiseError(cl.problems)
-    reg = release.build(cl, packages_root(path), service.reader(db))
+    reg = release.build(cl, packages_root(path), service.reader(db), history)
     return cl, reg
 
 

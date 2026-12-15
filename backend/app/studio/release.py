@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..errors import ApiError
 from ..skill_packages import identity as tree_identity
 from ..workflows.native import grammar
 from ..workflows.native.registry import NativeHandler, NativeRegistry, NativeResult, NativeRole, Port
@@ -351,10 +352,15 @@ def site_ports(cl: Closure) -> dict[str, dict[str, tuple[str, str, dict[str, str
     descriptor ref, {port: type})}}. A descriptor with `"ports": "site"` (a projection End) has no fixed ports: each
     node gets the ports it binds, typed by the data it reads (any type of the release, its unit included), and an
     output port of the same name and type per input. The realised name carries the digest of that typing, so two sites
-    with the same ports share one handler."""
+    with the same ports share one handler. A descriptor with `"siteOutputs": true` (a typed projection) types its
+    outputs by the data the node writes instead: {port: type} then holds the inputs and `out:<port>` the outputs."""
     out: dict[str, dict[str, tuple[str, str, dict[str, str]]]] = {}
     for rid, w in cl.workflows.items():
         sites: dict[str, tuple[str, str, dict[str, str]]] = {}
+
+        def typed(binds: Any, data: dict[str, Any]) -> dict[str, Any]:
+            return {p: rec.get("type") if isinstance(rec := data.get(did) if isinstance(did, str) else None, dict)
+                    else None for p, did in binds.items()}
 
         def walk(nodes: Any, data: dict[str, Any], prefix: str) -> None:
             for nid, n in (nodes or {}).items() if isinstance(nodes, dict) else ():
@@ -363,8 +369,10 @@ def site_ports(cl: Closure) -> dict[str, dict[str, tuple[str, str, dict[str, str
                 h, ins = n.get("handler"), n.get("in")
                 desc = cl.caps.get(h) if isinstance(h, str) else None
                 if desc is not None and desc.get("ports") == "site" and isinstance(ins, dict) and ins:
-                    ports = {p: rec.get("type") if isinstance(rec := data.get(did) if isinstance(did, str) else None,
-                                                              dict) else None for p, did in ins.items()}
+                    ports = typed(ins, data)
+                    if desc.get("siteOutputs"):
+                        outs = n.get("out") if isinstance(n.get("out"), dict) else {}
+                        ports |= {f"out:{p}": t for p, t in typed(outs, data).items()} if outs else {"out:": None}
                     if all(isinstance(t, str) for t in ports.values()):
                         sites[f"{prefix}{nid}"] = (f"{h}#{digest_of(ports)[:12]}", h, ports)
                 if n.get("kind") == "loop":
@@ -378,9 +386,12 @@ def site_ports(cl: Closure) -> dict[str, dict[str, tuple[str, str, dict[str, str
 
 
 def site_handler(desc: dict[str, Any], name: str, ports: dict[str, str]) -> NativeHandler:
-    """The handler of one site typing of a site-typed descriptor: each output is the input of the same name."""
-    return capability_handler(dict(desc, ref=name, inputs=dict(ports), outputs=dict(ports),
-                                   outcomes={k: list(ports) for k in desc.get("outcomes") or {}}))
+    """The handler of one site typing of a site-typed descriptor: each output is the input of the same name, or (a
+    typed projection, `siteOutputs`) the outputs the site's `out:<port>` entries type."""
+    ins = {p: t for p, t in ports.items() if not p.startswith("out:")}
+    outs = {p[4:]: t for p, t in ports.items() if p.startswith("out:")} if desc.get("siteOutputs") else dict(ins)
+    return capability_handler(dict(desc, ref=name, inputs=ins, outputs=outs,
+                                   outcomes={k: list(outs) for k in desc.get("outcomes") or {}}))
 
 
 def site_name(name: str) -> str:
@@ -507,9 +518,11 @@ class LocalArtifacts:
         return {"ref": ref, "version": 1, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
 
 
-def build(cl: Closure, packages: Path, read: Any) -> NativeRegistry:
+def build(cl: Closure, packages: Path, read: Any, history: bool = False) -> NativeRegistry:
     """The registry release of a closure; `packages` is the store's package root, where each Skill revision is
-    materialised once (revisions are immutable, so validation and every run load the same bytes)."""
+    materialised once (revisions are immutable, so validation and every run load the same bytes). `history`: the
+    release only reads the runs it already made, so a Skill whose bytes are gone is left out (no new run reaches it:
+    `catalogview.check_launch`)."""
     release = cl.release
     types = {**copy.deepcopy(BUILTIN), **copy.deepcopy(cl.core_types),
              **{n: copy.deepcopy(t) for n, (_, t) in cl.types.items()}}
@@ -525,8 +538,15 @@ def build(cl: Closure, packages: Path, read: Any) -> NativeRegistry:
                     "providers": {ref: copy.deepcopy(d) for ref, d in sorted(cl.caps.items()) if d["kind"] == "provider"},
                     "agents": {agent_handler_name(rid): agent_grants(cl, a["body"]) for rid, a in sorted(cl.agents.items())},
                     "limits": site_limits(cl, release)}
+    gone: set[str] = set()
     for rid, s in sorted(cl.skills.items()):
-        reg.packages.register(skill_ref(rid), materialise(packages, rid, s["body"], read))
+        try:
+            reg.packages.register(skill_ref(rid), materialise(packages, rid, s["body"], read))
+        except ApiError:
+            if not history:
+                raise
+            gone.add(rid)
+            reg.metadata["unavailable"] = sorted(gone)
     for ref, desc in sorted(cl.caps.items()):
         if desc["kind"] == "wait":
             reg.events.setdefault(desc["event"], EventSpec(desc["event"], tuple(desc.get("eventCorrelation") or ()),
@@ -539,7 +559,7 @@ def build(cl: Closure, packages: Path, read: Any) -> NativeRegistry:
         if all(t in types for t in ports.values()):
             reg.add(site_handler(cl.caps[ref], name, ports))
     for rid, a in sorted(cl.agents.items()):
-        if a["body"].get("skill") in cl.skills and a["body"].get("model") in cl.models:
+        if a["body"].get("skill") in cl.skills and a["body"].get("skill") not in gone and a["body"].get("model") in cl.models:
             reg.add(agent_handler(rid, a.get("name") or rid, a["body"], types))
     return reg
 

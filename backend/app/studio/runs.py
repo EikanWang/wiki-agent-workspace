@@ -25,7 +25,7 @@ from ..workflows.native import calls
 from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import all_nodes, inputs_of, optional_inputs
 from ..workflows.native.types import check as check_value
-from . import access, checks, compose, release, service
+from . import access, catalogview, checks, compose, release, service
 from . import usage as usage_mod
 from .host import Host
 from .impls import expr
@@ -56,6 +56,7 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         if mode not in ("normal", "debug"):
             raise bad("mode is normal or debug", location="mode")
         compose.check_launch(db, rev_id)  # a call cycle or depth stored by an older build dispatches nothing
+        catalogview.check_launch(db, rev_id)  # a pinned Skill whose bytes are gone: refused, nothing substituted
     host.session.read(check)
     rel, wf_id = _release(host, rev_id)
     d = host.definition(wf_id)

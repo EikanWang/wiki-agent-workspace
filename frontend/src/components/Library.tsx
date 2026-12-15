@@ -2,8 +2,8 @@
    inspect what this host can put into a workflow, publish a checked Skill package draft as the next revision of its
    Skill, make a model profile revision from its adapter's option contract, and adopt a Skill or model revision at
    explicitly selected Agent sites of one caller (preview on the head, then commit). */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, get, post } from "../api";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { api, ApiError } from "../api";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import "./Library.css";
 
@@ -11,7 +11,7 @@ interface Item {
   kind: string; id: string; title: string; description?: string; status: string; types: string[]; release?: string;
   revisions?: (string | number)[]; callers?: number; draft?: boolean; [key: string]: unknown;
 }
-interface Caller { workflow: string; revision: number; head: boolean; nodePath: string[]; registry: string; handler: string; role: string; skill: string; digest: string | null; model?: string }
+export interface Caller { workflow: string; revision: number; head: boolean; nodePath: string[]; registry: string; handler: string; role: string; skill: string; digest: string | null; model?: string; [key: string]: unknown }
 interface Diag { severity: string; code: string; path?: string; message: string; repair?: string }
 interface Revision {
   ref: string; revision: number; digest: string | null; package: string | null; files?: { path: string; bytes: number; executable: boolean }[];
@@ -52,6 +52,20 @@ const requestId = () => `adopt-${Date.now().toString(36)}-${Math.random().toStri
 
 export const LIBRARY_ID = "lib:";
 
+/** What this library offers besides finding and inspecting (default: everything this host's library has). */
+export interface LibraryFeatures { viewer?: boolean; drafts?: boolean; fork?: boolean; visibility?: boolean }
+/** Where the library reads (default: this host's `/library` routes). Another product serving the same routes (Agent
+    Studio, on one project of a store) names its prefix, the headers each request carries and what it offers. */
+interface LibConn { get: <T>(path: string) => Promise<T>; post: <T>(path: string, body?: unknown) => Promise<T>; features: Required<LibraryFeatures>; onOpenCaller?: (c: Caller) => void }
+const ALL: Required<LibraryFeatures> = { viewer: true, drafts: true, fork: true, visibility: true };
+const connect = (base: string, headers?: () => Record<string, string>, features?: LibraryFeatures, onOpenCaller?: (c: Caller) => void): LibConn => ({
+  get: <T,>(path: string) => api<T>("GET", base + path, undefined, { headers: headers?.() }),
+  post: <T,>(path: string, body?: unknown) => api<T>("POST", base + path, body ?? {}, { headers: headers?.() }),
+  features: { ...ALL, ...features }, onOpenCaller,
+});
+const LibCtx = createContext<LibConn>(connect(""));
+const useLib = () => useContext(LibCtx);
+
 /** The entry of the Agent systems sidebar that opens the library. */
 export function LibraryEntry({ active, onOpen }: { active: string | null; onOpen: () => void }) {
   return (
@@ -78,14 +92,15 @@ function Diags({ list }: { list: Diag[] }) {
 }
 
 function Callers({ list, empty }: { list: Caller[]; empty: string }) {
+  const { onOpenCaller } = useLib();
   if (!list.length) return <span className="muted">{empty}</span>;
   return (
     <ul className="lib-callers">
       {list.map((c) => (
         <li key={`${c.workflow}@${c.revision}/${c.nodePath.join("/")}`} data-testid="lib-caller" data-workflow={c.workflow}>
           <code>{c.workflow}</code> revision {c.revision} · <code>{c.nodePath.join("/")}</code> <span className="muted">({c.registry})</span>{" "}
-          <button className="btn small" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: c.workflow, revision: c.revision, nodePath: c.nodePath, returnTo: `wf:${c.workflow}` }))}
-            title="Open the Skill this Agent node binds, read-only">Open bound Skill</button>
+          {onOpenCaller ? <button className="btn small" onClick={() => onOpenCaller(c)} data-testid="lib-open-caller" title="Open this caller">Open caller</button> : <button className="btn small" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: c.workflow, revision: c.revision, nodePath: c.nodePath, returnTo: `wf:${c.workflow}` }))}
+            title="Open the Skill this Agent node binds, read-only">Open bound Skill</button>}
         </li>
       ))}
     </ul>
@@ -94,6 +109,7 @@ function Callers({ list, empty }: { list: Caller[]; empty: string }) {
 
 /** Adopt one Skill or model profile revision at selected Agent sites of one caller: preview on the head, then commit. */
 function Adopt({ target, kind = "skill", sites, viewer, onDone }: { target: { ref: string }; kind?: "skill" | "model"; sites: Caller[]; viewer: string; onDone: () => void }) {
+  const { post } = useLib();
   const workflows = useMemo(() => [...new Set(sites.map((s) => s.workflow))].sort(), [sites]);
   const [wf, setWf] = useState(workflows[0] ?? "");
   const [picked, setPicked] = useState<Record<string, boolean>>({});
@@ -196,6 +212,7 @@ function Adopt({ target, kind = "skill", sites, viewer, onDone }: { target: { re
 }
 
 function SkillDetail({ name, viewer, version, onChanged }: { name: string; viewer: string; version: number; onChanged: () => void }) {
+  const { get, post, features } = useLib();
   const [revs, setRevs] = useState<Revision[] | null>(null);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [adopt, setAdopt] = useState<string | null>(null);
@@ -205,13 +222,13 @@ function SkillDetail({ name, viewer, version, onChanged }: { name: string; viewe
     try {
       const [r, d] = await Promise.all([
         get<{ revisions: Revision[] }>(`/library/skills/${encodeURIComponent(name)}?as=${viewer}`),
-        get<{ drafts: DraftSummary[] }>(`/skill-packages/drafts?as=${viewer}`),
+        features.drafts ? get<{ drafts: DraftSummary[] }>(`/skill-packages/drafts?as=${viewer}`) : Promise.resolve({ drafts: [] as DraftSummary[] }),
       ]);
       setRevs(r.revisions);
       setDrafts(d.drafts.filter((x) => x.origin?.kind === "bound" && skillName(x.origin.skillRef) === name));
       setErr(null);
     } catch (e) { setErr(errText(e)); }
-  }, [name, viewer]);
+  }, [name, viewer, get, features.drafts]);
   useEffect(() => { void load(); }, [load, version]);
   const done = () => { void load(); onChanged(); };
   const publish = async (d: DraftSummary) => {
@@ -259,7 +276,7 @@ function SkillDetail({ name, viewer, version, onChanged }: { name: string; viewe
             sites={revs.filter((o) => o.ref !== r.ref).flatMap((o) => o.callers)} /> : null}
         </section>
       ))}
-      <section className="lib-rev" data-testid="lib-drafts">
+      {features.drafts && <section className="lib-rev" data-testid="lib-drafts">
         <h4>Drafts forked from this Skill</h4>
         {drafts.length ? drafts.map((d) => (
           <div key={d.id} className="lib-row" data-testid="lib-draft" data-draft={d.id}>
@@ -269,7 +286,7 @@ function SkillDetail({ name, viewer, version, onChanged }: { name: string; viewe
               title="Store the checked snapshot as the next revision of this Skill. No workflow changes.">Publish revision</button>
           </div>
         )) : <p className="muted">None. Open a bound Skill from a caller above and choose Create draft to revise it.</p>}
-      </section>
+      </section>}
     </div>
   );
 }
@@ -294,6 +311,7 @@ function CheckReport({ c }: { c: Check }) {
 /** One model profile: its revisions (adapter, pinned settings, capabilities, bindings, callers), a new revision
     rendered from the adapter's option contract, and adoption of a revision at a caller. */
 function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewer: string; version: number; onChanged: () => void }) {
+  const { get, post } = useLib();
   const [revs, setRevs] = useState<ModelRev[] | null>(null);
   const [adapters, setAdapters] = useState<Record<string, Adapter>>({});
   const [adopt, setAdopt] = useState<string | null>(null);
@@ -311,7 +329,7 @@ function ModelDetail({ name, viewer, version, onChanged }: { name: string; viewe
       setRevs(r.revisions); setAdapters(r.adapters); setErr(null);
       setChecks((await get<{ checks: Check[] }>(`/library/models/${encodeURIComponent(name)}/checks`)).checks);
     } catch (e) { setErr(errText(e)); }
-  }, [name, viewer]);
+  }, [name, viewer, get]);
   const check = async (ref: string) => {
     setChecking(ref); setErr(null);
     try {
@@ -435,13 +453,14 @@ function Fields({ item }: { item: Item }) {
 }
 
 function WorkflowAccess({ id, onChanged }: { id: string; onChanged: () => void }) {
+  const { get, post } = useLib();
   const [vis, setVis] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     let on = true;
     get<{ restricted: Record<string, string> }>("/library/visibility?as=reviewer").then((r) => { if (on) setVis(r.restricted[id] ?? "public"); }).catch((e) => { if (on) setErr(errText(e)); });
     return () => { on = false; };
-  }, [id]);
+  }, [id, get]);
   const change = async (v: string) => {
     try { await post("/library/visibility", { workflow: id, visibility: v }); setVis(v); setErr(null); onChanged(); } catch (e) { setErr(errText(e)); }
   };
@@ -458,6 +477,7 @@ function WorkflowAccess({ id, onChanged }: { id: string; onChanged: () => void }
 
 /** Fork a saved workflow into a draft under a new definition id (its origin is kept). */
 function ForkWorkflow({ id, viewer, onForked }: { id: string; viewer: string; onForked: (id: string) => void }) {
+  const { post } = useLib();
   const [name, setName] = useState(`${id}-fork`.slice(0, 64));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -478,7 +498,14 @@ function ForkWorkflow({ id, viewer, onForked }: { id: string; viewer: string; on
   );
 }
 
-export default function LibraryView({ onOpenWorkflow, onChanged }: { onOpenWorkflow: (id: string) => void; onChanged: () => void }) {
+/** `apiBase` / `headers` / `features` / `onOpenCaller` (default: this host's library): another product's library
+    routes, the headers its requests carry, what it offers and what opening a caller does. */
+export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", headers, features, onOpenCaller }: {
+  onOpenWorkflow: (id: string) => void; onChanged: () => void; apiBase?: string; headers?: () => Record<string, string>; features?: LibraryFeatures; onOpenCaller?: (c: Caller) => void;
+}) {
+  const { viewer: fv, drafts: fd, fork: ff, visibility: fvis } = features ?? {};
+  const conn = useMemo(() => connect(apiBase, headers, { viewer: fv, drafts: fd, fork: ff, visibility: fvis }, onOpenCaller), [apiBase, headers, fv, fd, ff, fvis, onOpenCaller]);
+  const { get } = conn;
   const [viewer, setViewer] = useState("author");
   const [q, setQ] = useState("");
   const [kind, setKind] = useState("");
@@ -499,7 +526,7 @@ export default function LibraryView({ onOpenWorkflow, onChanged }: { onOpenWorkf
       const r = await get<{ kinds: string[]; items: Item[] }>(`/library?${p}`);
       setItems(r.items); setKinds(r.kinds); setErr(null);
     } catch (e) { setErr(errText(e)); }
-  }, [viewer, q, kind, status, archived]);
+  }, [viewer, q, kind, status, archived, get]);
   useEffect(() => { const t = window.setTimeout(() => void load(), 150); return () => window.clearTimeout(t); }, [load, version]);
   const changed = () => { setVersion((v) => v + 1); onChanged(); };
   const current = items?.find((i) => sel && i.kind === sel.kind && i.id === sel.id) ?? null;
@@ -509,6 +536,7 @@ export default function LibraryView({ onOpenWorkflow, onChanged }: { onOpenWorkf
     return by;
   }, [items]);
   return (
+    <LibCtx.Provider value={conn}>
     <div className="lib" data-testid="lib">
       <div className="lib-head">
         <h3>Component library</h3>
@@ -522,9 +550,9 @@ export default function LibraryView({ onOpenWorkflow, onChanged }: { onOpenWorkf
           {["draft", "revision", "historical", "unused", "archived"].map((s) => <option key={s} value={s}>{s}</option>)}
         </select></label>
         <label><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} data-testid="lib-archived" /> archived</label>
-        <label title="A simulated observer principal: what it may not see is absent">View as <select value={viewer} onChange={(e) => { setViewer(e.target.value); setSel(null); }} data-testid="lib-viewer">
+        {conn.features.viewer && <label title="A simulated observer principal: what it may not see is absent">View as <select value={viewer} onChange={(e) => { setViewer(e.target.value); setSel(null); }} data-testid="lib-viewer">
           {VIEWERS.map((v) => <option key={v} value={v}>{v}</option>)}
-        </select></label>
+        </select></label>}
       </div>
       {err ? <div className="lib-error" role="alert" data-testid="lib-load-error">{err}</div> : null}
       <div className="lib-body">
@@ -560,8 +588,8 @@ export default function LibraryView({ onOpenWorkflow, onChanged }: { onOpenWorkf
                     return <p data-testid="lib-origin">Forked from <code>{o.workflow}</code> revision {o.revision} <span className="muted">(content <code title={o.definition}>{short(o.definition)}</code>)</span></p>;
                   })() : null}
                   <div className="lib-row"><button className="btn small" onClick={() => onOpenWorkflow(current.id)} data-testid="lib-open-workflow">Open workflow</button></div>
-                  {current.revisions?.length ? <ForkWorkflow key={`fork/${current.id}`} id={current.id} viewer={viewer} onForked={(id) => { changed(); onOpenWorkflow(id); }} /> : null}
-                  <WorkflowAccess key={current.id} id={current.id} onChanged={changed} />
+                  {conn.features.fork && current.revisions?.length ? <ForkWorkflow key={`fork/${current.id}`} id={current.id} viewer={viewer} onForked={(id) => { changed(); onOpenWorkflow(id); }} /> : null}
+                  {conn.features.visibility && <WorkflowAccess key={current.id} id={current.id} onChanged={changed} />}
                 </>
               ) : null}
             </>
@@ -569,5 +597,6 @@ export default function LibraryView({ onOpenWorkflow, onChanged }: { onOpenWorkf
         </div>
       </div>
     </div>
+    </LibCtx.Provider>
   );
 }

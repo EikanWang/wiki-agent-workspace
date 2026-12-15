@@ -15,9 +15,11 @@ import {
 import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
+import { StudioLibrary } from "./StudioCatalog";
+import StudioData, { useStudioValues } from "./StudioData";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
-type DockTab = "diagnostics" | "runs" | "component";
+type DockTab = "diagnostics" | "runs" | "component" | "library";
 /** What the author was looking at, per workflow, while the Designer was closed (a return restores it). */
 const memo = new Map<string, { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null }>();
 /** The step modes the server's debugger accepts on `/commands` (`{command: "step", mode}`); none: Into / Over / Out
@@ -75,6 +77,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   // a save keeps the working copy: only the draft's generation shown in the bar is read again
   const refreshView = useCallback(() => { sget<DefView>(`${base}/definitions/${cap(item.definition)}`).then(setView).catch(() => undefined); }, [base, item.definition]);
   const changed = useCallback(() => { refreshView(); onChanged(); }, [refreshView, onChanged]);
+  const vals = useStudioValues(store, project, item.definition);
   const ed = useCanvasEditor(st?.src ?? null, { select: setSel, onMsg: setMsg, reload: (r) => void load(r), onChanged: changed, onDeleted: onChanged });
   // what the author looks at is kept for the return (the viewport is the layout's own)
   useEffect(() => { memo.set(key, { sel, dock, height, open: dockOpen, focus: focus.current }); }, [key, sel, dock, height, dockOpen]);
@@ -232,10 +235,11 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           )}
         </aside>
         <div className="as-d-canvas" data-testid="as-d-canvas">
-          <NativeCanvas ed={ed} reg={st.reg} sel={sel} onSel={setSel} viewer={viewer} fixtures={[]} runs={rows} run={run} setRun={(r) => setRun(r)}
+          <NativeCanvas ed={ed} reg={st.reg} sel={sel} onSel={setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={(r) => setRun(r)}
             replay={running} onReplay={(on) => setReplay(on)}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
-            dataEditor={() => null}
+            dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
+              onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
             opDetails={(path) => {
               const h = nodeAt(ed.def, path)?.handler;
               if (typeof h !== "string" || !h.startsWith("agent.")) return null;
@@ -253,6 +257,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Dock">
           <button role="tab" aria-selected={dock === "diagnostics"} className={dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics">Diagnostics ({errors.length})</button>
           <button role="tab" aria-selected={dock === "runs"} className={dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs</button>
+          <button role="tab" aria-selected={dock === "library"} className={dock === "library" ? "active" : ""} onClick={() => openDock("library")} data-testid="as-tab-library">Library</button>
           {openItem && <button role="tab" aria-selected={dock === "component"} className={dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
           <button className="btn small" onClick={() => setDockOpen(!dockOpen)} aria-expanded={dockOpen} data-testid="as-dock-toggle">{dockOpen ? "▾ Hide" : "▴ Show"}</button>
         </div>
@@ -272,8 +277,9 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           )}
           {/* the runs stay mounted while another tab shows: a followed run keeps its event log */}
           <div hidden={dock !== "runs"}>
-            <RunsPanel store={store} project={project} view={st.view} runs={rows} run={run} setRun={pickRun} mode={runMode} onView={setRunView} follow={follow} />
+            <RunsPanel store={store} project={project} view={st.view} runs={rows} run={run} setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} onView={setRunView} follow={follow} values={vals.values} />
           </div>
+          {dock === "library" && <StudioLibrary store={store} project={project} onChanged={onChanged} onOpen={(d, k) => { if (k === "workflow") { if (d !== item.definition) onOpen(d); } else { setOpened(d); openDock("component"); } }} />}
           {dock === "component" && openItem && <ComponentEditor key={`${store}|${openItem.definition}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged} />}
         </div>}
       </div>
