@@ -183,10 +183,13 @@ ROWS = {
                    "Over and Into each posted exactly {command: step, gate, mode}, Sum ran once (value 11) and the "
                    "run waited at the approval. Follow live (a + b -> Sum -> End drawn from blank, a=2 b=9, break at "
                    "Sum): held, Sum carried the pointer (held before) and its inspector showed left <- a: 2 and "
-                   "right <- b: 9 committed not read, Missing inputs none, no [object Object] or iteration 0; after "
+                   "right <- b: 9 committed not read, Missing inputs none, no [object Object] or iteration 0, State held "
+                   "before (not pending), Control predecessor the workflow entry; after "
                    "Continue, without a reload, the replay option and banner said completed, Sum and End ran, both "
-                   "output data nodes = 11, the inspector showed value -> value: 11 and the launch line said "
-                   "completed. The run stream sent a status event for each hold (Loop/A rounds 2 and 3, status "
+                   "output data nodes = 11, the inspector showed value -> value: 11 (State ran, predecessor the "
+                   "workflow entry) and the launch line said completed; Into/Over/Out/Continue/Stop were disabled "
+                   "and a hovered Stop kept the disabled border; on Sum and End the subtitle box ended left of the "
+                   "state badge (End's cut with an ellipsis, whole in the node title). The run stream sent a status event for each hold (Loop/A rounds 2 and 3, status "
                    "running throughout) and completed with none held."),
     "NATIVE/RECOVER": ("pass", [RECOVER, TXN02, C4, BRK04] + RECOVER_NEW,
                        "Duplicates: a stale worker view raised Conflict with nothing added; six redelivered child "

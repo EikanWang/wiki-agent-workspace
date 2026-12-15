@@ -769,6 +769,8 @@ function whereOf(p: Problem): Where {
 type WireFrom = { data: string } | { node: string; outcome: string };
 interface WireTo { node: string; port?: string; dir?: string }
 type Act = { type: "move"; key: string; x0: number; y0: number; dx: number; dy: number } | { type: "wire"; from: WireFrom; x1: number; y1: number; x: number; y: number };
+/** Upper bounds of a character's width (px) in a node's 11px subtitle and its run-state badge (✓, → are wide). */
+const META_CH = 5.6, BADGE_CH = 6.2;
 const STATE: Record<string, string> = { ran: "✓ ran", failed: "✗ failed", later: "◌ later", skipped: "⊘ skipped", pending: "◌ pending", unreached: "· not reached" };
 const curve = (x1: number, y1: number, s1: number, x2: number, y2: number, s2: number) => {
   const k = Math.max(26, Math.min(90, Math.abs(x2 - x1) / 2));
@@ -919,6 +921,10 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
         const meta = [kind === "workflowAgent" ? callLabel(n) : kind, n.handler, n.role, loop ? `at most ${n.maxIterations ?? "?"} iterations` : "", n.op ? OPS[n.op] ?? n.op : "", e.loop ? `in ${e.loop}` : ""].filter(Boolean).join(" · ");
         const bad = badNode(e.path), st = overlay?.nodes[e.path], mine = [...folded.entries()].filter(([, r]) => r.node === e.path);
         const here = pointer?.node === e.path ? pointer : null;
+        // the subtitle shares its line with the run state: cut to the room the state leaves (the node's title has it whole)
+        const badge = here ? `▶ ${cut(here.label, 18)}` : st ? `${STATE[st.state] ?? st.state}${st.outcome ? ` → ${st.outcome}` : ""}` : "";
+        const sub = kind === "workflowAgent" ? callLabel(n) : meta, room = kind === "workflowAgent" ? 34 : loop ? 70 : 30;
+        const subtitle = cut(sub, badge ? Math.max(4, Math.min(room, Math.floor((b.w - 26 - badge.length * BADGE_CH) / META_CH))) : room);
         const rows = Math.max(p.ins.length, p.outs.length + p.outcomes.length, 1), lw = loop ? PADL - 12 : NW / 2 - 12, rw = loop ? PADR - 12 : NW / 2 - 12;
         return (
           <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}${here ? " pointer" : ""}`} transform={`translate(${b.x},${b.y})`}
@@ -929,11 +935,11 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
             <title>{`${e.path} — ${meta}`}</title>
             <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
             <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, loop ? 40 : 18)}</text>
-            <text x={10} y={31} className="meta" data-testid="ncv-node-meta">{kind === "workflowAgent" ? cut(callLabel(n), 34) : cut(meta, loop ? 70 : 30)}</text>
+            <text x={10} y={31} className="meta" data-testid="ncv-node-meta" data-cut={subtitle !== sub ? "true" : undefined}>{subtitle}</text>
             {bad > 0 && <text x={b.w - 8} y={17} textAnchor="end" className="ncv-warn" data-testid="ncv-node-bad">⚠ {bad}</text>}
             {marks.includes(e.path) && <text x={b.w - (bad ? 34 : 8)} y={17} textAnchor="end" className="meta">☑ marked</text>}
-            {here ? <text x={b.w - 8} y={31} textAnchor="end" className="meta ncv-pointer" data-testid="ncv-pointer" data-node={e.path} data-phase={here.phase}>▶ {cut(here.label, 18)}</text>
-              : st && <text x={b.w - 8} y={31} textAnchor="end" className={`meta ncv-state s-${st.state}`} data-testid="ncv-node-state">{STATE[st.state] ?? st.state}{st.outcome ? ` → ${st.outcome}` : ""}</text>}
+            {here ? <text x={b.w - 8} y={31} textAnchor="end" className="meta ncv-pointer" data-testid="ncv-pointer" data-node={e.path} data-phase={here.phase}>{badge}</text>
+              : st && <text x={b.w - 8} y={31} textAnchor="end" className={`meta ncv-state s-${st.state}`} data-testid="ncv-node-state">{badge}</text>}
             {p.ins.map((x, i) => (
               <text key={`i-${x.name}`} x={10} y={HEAD + ROW * i + 10} className={`meta dat-port${badPort(e.path, x.name) ? " bad" : ""}`} data-testid="dat-port" data-dir="in">
                 {cut(slotOf(x.name) != null ? `${slotOf(x.name)} (slot)` : x.name, Math.floor(lw / 6))}{badPort(e.path, x.name) ? " ⚠" : ""}
@@ -1482,7 +1488,7 @@ function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted }: {
 /** Who produces a value: a node's port, a run input or a literal. */
 const producerOf = (p: RIn["producer"]) => (typeof p === "string" ? p : !p ? "" : p.input != null ? `the run input ${p.input}` : p.literal ? "a literal" : `${p.node ?? "?"}.${p.port ?? "?"}`);
 /** What one iteration did at the selected node or data node (never a value of another iteration). */
-function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | null }) {
+function ReplayPanel({ rp, def, sel, pointer }: { rp: Replay; def: WDef; sel: string | null; pointer?: Pointer | null }) {
   const round = rp.round;
   const inIter = rp.loop ? " in this iteration" : "";
   const iterTag = rp.loop ? <span className="muted small">iteration {rp.iteration}</span> : null;
@@ -1506,6 +1512,7 @@ function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | nu
     );
   }
   const st = rp.nodes[sel], n = nodeAt(def, sel), id = leaf(sel), loop = parentOf(sel);
+  const here = pointer?.node === sel ? pointer : null;
   if (!st || !n) return <div className="agentsys-form" data-testid="ncv-replay-inspector">{head}<div className="small muted">The run's revision has no node {sel}.</div></div>;
   const pred = rp.routes.filter((r) => (r.route?.node === id || r.route?.repeat === id) && (r.kind === "node" ? parentOf(r.from) === loop && !r.route?.repeat : r.kind === "exit" ? !loop : r.from === loop)).pop();
   const ins = Object.entries(st.inputs), missing = ins.filter(([, v]) => v.state !== "read" && v.state !== "available").map(([k]) => k);
@@ -1514,8 +1521,9 @@ function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | nu
   return (
     <div className="agentsys-form" data-testid="ncv-replay-inspector" data-node={sel} data-state={st.state}>
       <h4>{ICON[n.kind] ?? "◻"} {sel} {iterTag}</h4>{head}
-      <div className="small" data-testid="ncv-rp-state">State: <b>{STATE[st.state] ?? st.state}</b>{st.state === "later" ? " — it runs in a later iteration, not in this one" : st.state === "skipped" ? " — this path was not taken" : ""}</div>
-      <div className="small" data-testid="ncv-rp-pred">Control predecessor: {pred ? <><code>{pred.from}</code>{pred.outcome ? ` — ${pred.outcome}` : ` (${pred.kind})`}</> : st.state === "ran" && !loop ? "the workflow entry" : `— none${inIter}`}</div>
+      <div className="small" data-testid="ncv-rp-state" data-pointer={here?.phase}>State: {here ? <><b>▶ {here.label}</b> — the run is held at a breakpoint {here.phase} this node{here.phase === "before" ? "; it has not run yet" : ""}</>
+        : <><b>{STATE[st.state] ?? st.state}</b>{st.state === "later" ? " — it runs in a later iteration, not in this one" : st.state === "skipped" ? " — this path was not taken" : ""}</>}</div>
+      <div className="small" data-testid="ncv-rp-pred">Control predecessor: {pred ? <><code>{pred.from}</code>{pred.outcome ? ` — ${pred.outcome}` : ` (${pred.kind})`}</> : !loop && (st.state === "ran" || def.entry === id) ? "the workflow entry" : `— none${inIter}`}</div>
       {n.kind === "decision" && st.state === "ran" && <div className="small" data-testid="ncv-rp-decision">Decision: left <code>{val("left")}</code> {OPS[n.op ?? ""] ?? n.op} right <code>{val("right")}</code> → <b>{show(st.outputs.value?.value)}</b></div>}
       {n.kind === "branch" && st.state === "ran" && <div className="small" data-testid="ncv-rp-branch">Branch: selected case <b>{st.case ?? st.outcome}</b>; skipped: {skipped.length ? skipped.map((c) => <code key={c}>{c} </code>) : "none"}</div>}
       <div className="small">Inputs ({ins.length}):</div>
@@ -1615,6 +1623,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const replaying = replayOn && !!run;
   const def = replaying ? rp?.def ?? null : ed.def;
   const overlay = replaying && rp?.def ? rp.replay : null;
+  const held = overlay && (!pointer?.round || !overlay.loop || overlay.iteration === pointer.round) ? pointer ?? null : null;
   const ro = !!ed.readOnly || replaying;
   const layout = ed.layout, view = layout.view ?? {}, mode = modeOf(layout), zoom = clamp(typeof view.zoom === "number" ? view.zoom : 1);
   const calls = useCallInterfaces(def);
@@ -1846,7 +1855,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
         {ed.notice && !replaying && <div className={`small ncv-notice${ed.notice.error ? " error-text" : ""}`} role={ed.notice.error ? "alert" : "status"} data-testid="ncv-notice" data-error={ed.notice.error ? "true" : "false"}>{ed.notice.text}</div>}
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
         <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
-          {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={overlay && (!pointer?.round || !overlay.loop || overlay.iteration === pointer.round) ? pointer : null} readOnly={ro}
+          {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro}
             onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
           {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}
@@ -1893,7 +1902,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
           </div>
         )}
         {replaying ? <>
-          {rp?.replay && rp.def && <ReplayPanel rp={rp.replay} def={rp.def} sel={sel} />}
+          {rp?.replay && rp.def && <ReplayPanel rp={rp.replay} def={rp.def} sel={sel} pointer={held} />}
           {sel && !selData && opDetails(sel)}
         </> : selData != null ? <>
           <DataProps key={`props:${selData}`} ed={ed} reg={reg} dkey={selData} ro={ro} fixtures={fixtures} askDelete={setPending} onCommitted={onCommitted} />
