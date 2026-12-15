@@ -169,7 +169,10 @@ backend/app/
                    release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
                    `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
-                   Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
+                   Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), access.py
+                   (current-permission checks: host grants and viewers, private Skill markers and their owner,
+                   restricted values, hidden definitions and runs, binding preview / adoption, tool denials at
+                   dispatch and per call, the assembled-input record, export filtering), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
                    boundaries and historical fork), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
                    and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py

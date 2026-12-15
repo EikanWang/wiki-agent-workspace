@@ -1723,8 +1723,17 @@ network or a real model: Agents answer through deterministic local test provider
   **Archive** hides a component from pickers without breaking anything that pins it.
 - **Workflows** use the same canvas as Workflows: the palette lists the project's catalog (the store's capability
   packs plus the project's own Agents and workflows). Wire ports by dragging or with the keyboard.
-- **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy:
-  any other call stops the run `failed` / `access_denied`, and every call is recorded.
+- **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy
+  and what the host currently grants: any other call stops the run `failed` / `access_denied`, and every call is
+  recorded. Tools an Agent cannot work without go in its required tools; if they are not granted, validation says
+  `missing_grant`.
+- **Private Skills.** Text listed under `private:` in a Skill's front matter, and its `private/` files, belong to the
+  first Agent that uses the Skill. Another Agent using it, or a copy of it, is refused. That text never reaches
+  another Agent and is hidden in run views unless you hold the **review** right. Values of a reviewer-only type are
+  shown as `restricted` in the same way.
+- **Changing a policy at one call.** Preview a Policy at one Agent node to see which tools it keeps and drops, then
+  adopt it: only that node changes. If grants changed in between, preview again.
+- **Hiding.** An owner can hide a component from another person: it disappears from their lists, exports and runs.
 - **Run Time / Design Time.** Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.

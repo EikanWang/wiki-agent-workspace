@@ -95,6 +95,7 @@ ledger.** Concretely:
 | `release.py` | **new** | `NativeRegistry` family, `native/grammar`, `skill_packages.identity` | Closure of a frozen revision (`collect`: workflows, agents, skills, models, tools, policies, types, descriptors) → release `studio-<sha12>@1`; agent leaves `agent.<rev>`, `agent_grants` (tool descriptors + policy allow), `capability_handler`, `LocalArtifacts` (the release's artifact resolver over `local_artifact`). | done |
 | `host.py` | **new (wiring)** | `Engine(db, releases=…, adapters_factory=…)`, `Adapters`, `TransientError`, `isolation.Denied`, `Rejected` | One engine per store with explicit releases (never `default_releases()`). `LocalModel` (contextual model adapter: dispatch and usage records, transient/permanent faults), `Toolbox` (an Agent's granted tools; every call audited as `local_artifact` kind `tool_call`; refusal → `Denied` → `access_denied`; `stamp` overwrites a reply's `receipt` with the attempt's real records), `IsolatedSink`, `Artifacts` (sealed `la_…` records), `World`, `host.origins`. | done |
 | `runs.py` | **new (delegating)** | `Engine.start/drive/recover/deliver_event`, `native/service` (`run_data`), `native/calls`, `grammar.all_nodes`, `wf_*` models | Launch with reserved run id and receipts, status/outputs, events, values, Rounds, Waits and replies (005 `wait_admission`), debug plans and gates via `Engine.hold`, assertions, boundaries, fork preview/launch, usage. | done |
+| `access.py` | **new (generic)** | `workflows/isolation.Denied`, `native/types` (`redact`, `placeholder`, `RESTRICTED`), `native/grammar.visibility` and the restricted-transfer checks, `native/service.seen`, the principal / `X-Studio-Token` machinery of `service.py` | Current-permission checks in one module: host grants (`project_grant` rows of `local-host`) and the `review` viewer right, private Skill markers and their owning Agent, tool denials per call (`Toolbox.call`) and at dispatch, the assembled-input record (`local_artifact` kind `assembled`), hidden definitions and invocations across every read, binding preview / adoption, the bound-Skill resolver, run and revision exports and `filter_export` for other exporters. No new table. | done |
 | `routes.py` | **new (routes)** | `deps.require_auth` / `require_auth_mutating`, `errors.ApiError`, the engine-ticker pattern of `workflows/routes` | `/api/v1/studio/...`; SSE `runs/{id}/stream`; `_CREATING` lock serialises init/reset with status reads. | done |
 | `manifest.py` | **new** | — | Frozen build / catalog manifests (`buildSha256`, `catalogSha256`). | done |
 | `probe.py`, `probe_server.py`, `probe_web/` | **kept** | — | The M0 diagnostic protocol (F01/F02), reproducible apart from the candidate. | done |
@@ -133,6 +134,8 @@ ledger.** Concretely:
 | debug_plan, breakpoint_hit, assertion_result, pause_gate, branch_origin | 006 `debug_plan`, `gate`, `check_result`, `fork_preview`, `branch_origin` | New: WAW has no debugger. |
 | source_revision, observation, local artifact, merge receipt, domain pack | 007 `source_doc`, `observation`, `local_artifact`, `merge_receipt`, `domain_pack` | New. `observation` and `merge_receipt` are unused in this candidate (performance gap). |
 | tool audit record | 007 `local_artifact` kind `tool_call` | New (no migration 008). |
+| assembled input, binding memory | 007 `local_artifact` kinds `assembled`, `memory` | New (no migration 008). |
+| host grants, review right, hidden definitions | 003 `project_grant` (`local-host` rows, `review`, `hide:<definition>`) | Reused table; no new column. |
 
 ## 5. Extensions to shared WAW modules
 
@@ -176,6 +179,7 @@ No grammar change is needed for MS1:
 | C04 | native schema-4 export/import, `grammar` | staged import to a draft | done |
 | N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
 | D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
+| D03 (role isolation) | `isolation.Denied`, `native/types.redact`, `grammar.visibility` | `access.py`: private markers, restricted values, grants, revocation, hidden content | done |
 | H01 | `Engine.start` | boundaries, fork preview/launch, `branch_origin` | done |
 | N04 | `engine.recover` | — | done for the generic restart cases; NL cases are a gap |
 | B01 | `NativeRegistry` from descriptors | 007, capability packs, source collections | done |

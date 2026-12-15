@@ -316,7 +316,7 @@ def materialise(packages: Path, rev_id: str, tree: dict[str, Any], read: Any) ->
 
 
 def _ports(spec: dict[str, Any]) -> dict[str, Port]:
-    return {p: Port(t) if isinstance(t, str) else Port(t["type"], bool(t.get("required", True)))
+    return {p: Port(t) if isinstance(t, str) else Port(t["type"], bool(t.get("required", True)), t.get("grant"))
             for p, t in (spec or {}).items()}
 
 
@@ -328,7 +328,7 @@ def capability_handler(desc: dict[str, Any]) -> NativeHandler:
                       inputs=_ports(desc.get("inputs")), outputs=_ports(desc.get("outputs")),
                       outcomes={k: tuple(v) for k, v in (desc.get("outcomes") or {}).items()},
                       run=lambda *a: None, identity=f"capability:{desc['ref']}",
-                      statuses=tuple(desc.get("statuses") or ()))
+                      statuses=tuple(desc.get("statuses") or ()), trusted=bool(desc.get("trusted")))
     made = factory(desc)
     if kind == "wait":
         h.resolve = made
@@ -385,9 +385,11 @@ def agent_grants(cl: Closure, body: dict[str, Any]) -> dict[str, Any]:
         desc = cl.caps.get(t["body"].get("capability") or "")
         if desc is not None:
             tools.append({"tool": rid, "name": t["name"], "scope": t["body"].get("scope", "read"),
-                          "descriptor": copy.deepcopy(desc)})
+                          "permit": copy.deepcopy(t["body"].get("permit") or {}), "descriptor": copy.deepcopy(desc)})
     pol = cl.policies.get(body.get("policy") or "")
-    return {"tools": tools, "allow": None if pol is None else list(pol["body"].get("allow") or [])}
+    allow = None if pol is None or pol["body"].get("allow") is None else list(pol["body"]["allow"])
+    return {"tools": tools, "allow": allow,
+            "required": list(body.get("requiredTools") or [])}
 
 
 def realised_definition(cl: Closure, rev_id: str, release: str) -> dict[str, Any]:

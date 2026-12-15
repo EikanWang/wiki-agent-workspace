@@ -63,8 +63,41 @@ revision and **Archive** hides a definition from pickers without breaking pins.
 - **Agent**: interface (typed inputs, outputs, outcomes), instructions, and pins of a model, a Skill, tools and a
   policy. A tool call the policy's `allow` does not grant fails the run with `access_denied` (recorded).
 - **Skill**: a package (`SKILL.md` with front matter plus files) edited as files of the draft.
-- **Model**: a provider descriptor and its typed settings. **Tool**: a tool capability and a scope. **Policy**:
-  allowed scopes and a budget.
+- **Model**: a provider descriptor and its typed settings. **Tool**: a tool capability, a scope (`read` or
+  `write`; a write-effect capability under `read` is refused) and optionally `permit` (`{argument: [allowed
+  values]}`). **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing) and a budget; any
+  other key is `unknown_selector`, a scope outside the host profile `grant_escalation`.
+
+### Access, isolation and private markers
+
+All of it lives in `backend/app/studio/access.py` and is checked against the grants as they are *now*, at
+validation, launch, dispatch, every tool call and every later read (a revoked right is never restored from a frozen
+Policy, a preview token or an old receipt).
+
+- **Grants.** Principals hold project capabilities (`read edit run debug approve answer admin`, plus `review`: read
+  restricted values and private markers). The host ceiling of a project (`read write approve local_write sink_write
+  answer`) is revocable per project: `GET/POST /studio/stores/{s}/projects/{p}/host-grants`
+  (`POST …/grants` with principal `local-host`). An Agent's effective tools are its pinned tools ∩ its Policy ∩ the
+  ceiling; `requiredTools` that are not effective give `missing_grant` (validation) or deny the dispatch.
+- **Binding changes.** `POST …/bindings/preview` `{revision, site, policy}` shows a site's manifest before / after,
+  what is dropped and what blocks it, with a token; `POST …/bindings/adopt` (admin) with that token writes a new
+  Agent revision and a new workflow revision rebinding only that site. A changed grant or head makes the token
+  stale (409 `stale_preview`); a blocked change is `missing_grant`.
+- **Private markers.** A Skill's front matter `private:` list and the lines (≥ 6 characters) of its `private/`
+  files are its markers; they belong to the first Agent that binds the Skill (copies included). Another Agent
+  binding such a Skill is `unauthorized_binding` and is refused again at dispatch. Markers never reach another
+  binding's assembled input; they are removed from every run read for principals without `review`.
+- **Restricted values** (type `visibility: reviewer`, and values derived from them) cannot flow into another Agent,
+  a Branch selector or a child return (`restricted_transfer` / `restricted_disclosure`); reads show
+  `{"restricted": "reviewer"}` without a digest to principals without `review`. A privileged action input that
+  needs a grant (e.g. `core.promote@1`'s `approval`) accepts only a value carrying it (`core.grant-approval@1`).
+- **Hiding.** `POST …/projects/{p}/visibility` `{principal, definition, visible}` hides a definition from one
+  principal: it leaves catalog, palette, drafts, dependents, exports and runs (also as a called child: invocations,
+  events, data, usage, tool log), with no name, id or count; its ids answer 404.
+- **Reads.** `GET …/revisions/{rev}/skill?path=C1.A&digest=` resolves the Skill a leaf site binds through the
+  pinned child revisions (`digest_mismatch`, `not_a_leaf`); `GET …/runs/{rid}/tools` is the tool audit;
+  `GET …/runs/{rid}/export` and `GET …/revisions/{rev}/export` export as the actor may see them now (no prompts,
+  memory, credentials or markers). Other exporters filter their documents through `access.filter_export`.
 
 ## Running and debugging
 

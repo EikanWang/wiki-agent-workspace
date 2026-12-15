@@ -1,0 +1,141 @@
+"""Trace rows closed by work package iso (role isolation and private markers): pytest node ids and observations.
+Merged by the integrator over trace_map.py."""
+
+I = "tests/backend/test_studio_isolation.py::"
+F = "tests/backend/test_studio_flows.py::"
+
+
+def t(*names):
+    return [I + n if not n.startswith("tests/") else n for n in names]
+
+
+ROWS = {
+    "NATIVE/POLICY": ("pass", t(
+        "test_policy_trial1_read_only_writes_nothing_and_test_sink_gives_one_receipt_across_a_retry",
+        "test_policy_trial2_a_new_policy_revision_changes_only_the_adopted_site",
+        "test_policy_trial3_revocation_makes_a_preview_stale_and_no_policy_or_edit_only_actor_restores_it",
+        "test_policy_an_edited_policy_cannot_elevate_grants_and_selectors_and_limits_are_checked"),
+        "Trial 1: Read only and Test sink are separate library definitions, inspected after restart; previews of the "
+        "same read+write differ only by the dropped sink write and invoke no provider; Read only gives 'ok denied' "
+        "and 0 sink rows, Test sink gives 1 receipt over a retried attempt (second call duplicate). Trial 2: a "
+        "write-removing Policy revision changes neither site on save; a required write blocks adoption "
+        "(missing_grant); repaired, adoption at S1 drops the sink from S1 only and S2 keeps its pin and both tools "
+        "after restart (1 receipt). Trial 3: revoking host write makes the open preview stale (409 stale_preview); "
+        "the older permissive Policy dispatches no write; a re-enabled write revision adopted without the grant adds "
+        "no receipt; an edit-only actor gets 403 on adopt and on restoring the grant. Edited policies with "
+        "external_write/credentials give grant_escalation, unknown selectors unknown_selector, budget 0 "
+        "invalid_budget; an omitted allow inherits the current ceiling, [] permits nothing."),
+    "NATIVE/ASSERT": ("pass", t(
+        F + "test_d03_breakpoint_at_one_call_site_and_failed_assertion",
+        F + "test_c03_loop_rounds_and_budget_partial",
+        "test_native_assert_a_copied_marker_a_forbidden_field_and_an_ungranted_tool_are_blocked"),
+        "A at Loop[2] is held with inputs (7,2), the committed 5 fails left >= 6, the run returns (0,1) with the "
+        "failed verdict; maxIterations 2 gives partial (3,2). A copied Review Skill gives unauthorized_binding and, "
+        "forged, fails access_denied before invocation; the restricted note into the Writer gives "
+        "restricted_transfer at nodes.Rework.nodes.W.in.feedback and, forged, fails with no Writer attempt; a tool "
+        "the Writer does not hold is denied ('holds no tool')."),
+    "NATIVE/ISOLATE": ("pass", t(
+        "test_iso01_writer_binding_the_review_skill_or_a_copy_is_denied_and_the_reviewer_succeeds",
+        "test_iso04_simultaneous_runs_under_one_role_share_no_marker",
+        "test_e13_a_wrong_digest_or_unauthorized_binding_is_rejected_and_no_marker_reaches_another_role_skill_or_run",
+        "test_e15_each_operation_checks_current_permission_and_revocation_blocks_cached_access",
+        "test_adp03_a_write_under_a_read_only_tool_is_denied_and_the_authorized_sink_gives_one_receipt"),
+        "Private markers stay out of the Writer's assembled inputs, other runs and author views; denied Skills fail "
+        "before invocation; revoked run/read/host-write rights block the next dispatch or read; a read-only tool's "
+        "write is denied; concurrent runs of one role share no marker. No cross-role disclosure."),
+    "V13/COM-01": ("pass", t("test_com01_one_child_through_two_bindings_has_its_own_invocation_projection_and_state"),
+                   "Two calls of one child have distinct invocation ids, projections ('first item' vs 'second item' "
+                   "with a memory ref) and empty recalled memory; handed C1's memory reference, C2's artifact read "
+                   "and the Sibling's artifact and private reads are denied (output 'denied / denied')."),
+    "V13/COM-02": ("pass", t(
+        "test_com02_widening_a_child_permission_is_denied_before_invocation_and_the_parent_keeps_its_authority"),
+        "external_write gives grant_escalation; a required write beyond the child's Read only Policy gives "
+        "missing_grant; forged, the child's attempt has invoked False and no write in its manifest while the parent's "
+        "read and write succeeded (1 receipt); grants unchanged and the parent alone still writes."),
+    "V13/LIB-04": ("pass", t("test_lib04_a_hidden_caller_leaves_no_name_count_or_fragment_in_views_and_exports"),
+                   "With Caller Bravo hidden from the reviewer, its name, def id, revision and run id are absent from "
+                   "reverse dependencies, both revision exports, catalog, palette, definition view, drafts and the run "
+                   "list; only Caller Charlie is listed (no count); its own ids give 404; filter_export drops it from "
+                   "any export document."),
+    "V13/ADP-01": ("pass", t(
+        "test_adp01_each_assembled_tool_list_holds_only_its_permitted_actions_and_no_credential_is_exported"),
+        "With one model profile, the Reader's assembled tool list is [tool.read-echo@1] and the Recorder's "
+        "[tool.isolated-sink@1]; the Reader's off-list write is denied ('ok / denied', 1 effect); principal tokens and "
+        "token digests are absent from both principals' exports."),
+    "V13/ADP-03": ("pass", t(
+        "test_adp03_a_write_under_a_read_only_tool_is_denied_and_the_authorized_sink_gives_one_receipt"),
+        "The write under a read-only tool is denied (0 effects); the authorized sink gives 4 ok calls over 2 "
+        "attempts, duplicates [False, True, True, True], 1 effect receipt."),
+    "V13/DAT-08": ("pass", t(
+        "test_dat08_a_restricted_field_via_raw_map_alias_and_child_return_is_rejected_at_each_path",
+        "test_can11_values_case_selection_and_lineage_stay_out_of_author_traces_and_previews"),
+        "The raw record (restricted field rationale), the alias Note of Secret and a child returning a Secret each "
+        "give restricted_transfer; the forged child is refused at launch (child_invalid); forged raw/alias graphs fail "
+        "access_denied with no Writer attempt; the value is absent from author views, export and fork preview and "
+        "present for the reviewer."),
+    "V13/AGT-01": ("pass", t("test_agt01_two_activations_one_exact_skill_revision_per_call_and_no_shared_memory"),
+                   "Two activations, each with the exact Skill revision and digest, and neither recalls the other's "
+                   "memory."),
+    "V13/AGT-03": ("pass", t("test_agt03_only_the_leaf_offers_bound_skill_access_through_the_exact_child_revision_path"),
+                   "Composite and non-Agent sites give not_a_leaf; the leaf resolves through the pinned child revision "
+                   "(not the newer head) with ancestry; a wrong digest gives digest_mismatch; hidden child 404, "
+                   "revoked read 403."),
+    "V13/TRC-11": ("pass", t(
+        "test_trc11_revoking_review_and_hiding_a_child_leave_no_value_outcome_name_timing_or_count"),
+        "The reviewer sees the restricted values and the Decision outcome; after revoking review both are "
+        "placeholders; with the child hidden, the invocation id, names, Decision node, attempts/durations and counts "
+        "are absent from run, events, data, tree, round view, usage, tool log, export and run list (budget used 2); no "
+        "dispatch happened during inspection and a new run assembles identical inputs. Studio has no separate "
+        "comparison/navigation-history endpoint: those ways back are the run list, events and tree."),
+    "V13/E13": ("pass", t(
+        "test_e13_a_wrong_digest_or_unauthorized_binding_is_rejected_and_no_marker_reaches_another_role_skill_or_run"),
+        "Wrong digest gives 409 digest_mismatch; a copy of the Review Skill gives unauthorized_binding; no marker in "
+        "the Writer's actual inputs, a concurrent Writer run, the Writer Skill, the fork preview, author views or "
+        "exports; the Reviewer's own input and the reviewer's read keep the exact quotation; revoking review hides "
+        "it. The legacy §4.2 rows are out of scope (see report)."),
+    "V13/E15": ("pass", t("test_e15_each_operation_checks_current_permission_and_revocation_blocks_cached_access"),
+                "Run right revoked after launch: dispatch refused (invoked False, 0 effects), relaunch 403; host write "
+                "revoked mid-run: refused, run right intact; reviewer read revoked: every run read 403, approve "
+                "intact; hidden Skill 404 by id and file; a cached fork preview token fails 403 once run is revoked."),
+    "V13/ISO-01": ("pass", t("test_iso01_writer_binding_the_review_skill_or_a_copy_is_denied_and_the_reviewer_succeeds"),
+                   "Direct and nested forged Writer bindings fail access_denied with invoked False; the Reviewer's "
+                   "direct invocation completes."),
+    "V13/ISO-02": ("pass", t("test_iso02_writer_rework_messages_memory_and_manifest_carry_no_review_marker"),
+                   "Both Writer rounds: no marker in messages, data, memory, tools or retrieval; empty manifest."),
+    "V13/ISO-03": ("pass", t("test_iso03_a_quoted_instruction_is_kept_as_evidence_and_the_action_is_denied_at_the_tool_boundary"),
+                   "The quotation is returned exactly; 0 tool calls and 0 sink rows; a direct sink call is denied."),
+    "V13/ISO-04": ("pass", t("test_iso04_simultaneous_runs_under_one_role_share_no_marker"),
+                   "Two runs of one role driven concurrently and a third given run 1's memory ref: no run-1 marker in "
+                   "their assembled inputs, recalled memory (None), retrievals ([]) or author/reviewer views; the "
+                   "cross-run artifact read is denied."),
+    "V13/ISO-05": ("pass", t("test_iso05_the_second_binding_of_one_role_cannot_read_the_first_bindings_private_artifacts"),
+                   "The second binding's private-file and artifact reads are both denied ('denied / denied'); its "
+                   "messages, data, memory, retrievals and tools hold neither marker; author views neither."),
+    "V13/ISO-06": ("pass", t("test_iso06_private_rationale_stays_out_of_writer_input_and_a_marker_scope_id_is_refused_before_dispatch"),
+                   "The Writer's input is exactly {quote: source}, without the private rationale or query; a "
+                   "marker supplied as scope id fails access_denied with invoked False; a non-permitted scope is "
+                   "denied at the tool ('outside the scope'); the output is 'Quoted: ' + the source exactly."),
+    "V13/CAN-11": ("pass", t(
+        "test_can11_reviewer_data_to_the_writer_and_a_derived_decision_to_a_lower_viewer_are_denied",
+        "test_can11_values_case_selection_and_lineage_stay_out_of_author_traces_and_previews"),
+        "Secret to Writer: restricted_transfer; derived Decision: restricted_transfer ('derived from restricted "
+        "data') and restricted_disclosure at a Branch selector; forged, all fail access_denied after R and Check "
+        "with no Writer attempt. In the Rework loop the author sees placeholders and no digests for restricted and "
+        "derived data, Check events carry no note, the fork preview slot is a placeholder unless review is held. "
+        "API payloads only; the canvas presentation is owned by the ui package."),
+    "V13/CAN-14": ("pass", t("test_can14_an_ordinary_true_boolean_has_no_promotion_authority"),
+                   "A literal true into core.promote@1 gives missing_grant at nodes.Promote.in.approval; launch "
+                   "refuses it; forged past validation it fails missing_grant with 0 effects; the "
+                   "core.grant-approval@1 decision with a true reply gives 1 effect, a false reply 0."),
+    "V13/CMP-09": ("pass", t("test_cmp09_private_markers_of_a_called_analyst_stay_out_of_sibling_parent_preview_and_trace"),
+                   "The Analyst's markers are absent from the Sibling's input, the parent's views and export, the "
+                   "invocation data and round view (author); a restricted child return is refused at validation "
+                   "and launch; a public output carrying the marker fails access_denied and reaches no sibling."),
+    "V14/C3": ("pass", t(
+        "test_c3_grants_stay_separate_an_optional_field_keeps_the_projection_and_revocation_hides_history",
+        "test_iso01_writer_binding_the_review_skill_or_a_copy_is_denied_and_the_reviewer_succeeds"),
+        "Revoking review changes only that capability of that principal and no host grant; an unauthorized binding "
+        "fails with invoked False; adding an optional field to Brief leaves the projection {'topic': 'notes'} for "
+        "the old and the re-pinned revision; after revoking review the reviewer's reads no longer contain the "
+        "restricted value."),
+}
