@@ -456,8 +456,13 @@ async def reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[
         host.session.write(lambda db: db.execute("UPDATE wait_admission SET state='rejected', reason=? WHERE adm_id=?",
                                                  (problems[0]["message"], adm["admission"])))
         raise rejected(problems[0]["message"], problems[0]["code"], problems, location="value")
-    res = await host.engine.deliver_event(REPLY_EVENT, {**corr, "value": value, "replyId": adm["admission"],
-                                                        "actor": actor}, channel)
+    # the reply is delivered as the event the Wait declares (a notification Wait reconciles the observed state itself),
+    # once per admission
+    event = h.config.get("event") or REPLY_EVENT
+    own = {} if event == REPLY_EVENT else {"deliveryId": adm["admission"]}
+    res = await host.engine.deliver_event(event, {**corr, "value": value, "replyId": adm["admission"],
+                                                  "actor": actor, **own}, channel,
+                                          delivery_id=own.get("deliveryId"))
     won = bool(res.get("resumed"))
     host.session.write(lambda db: db.execute("UPDATE wait_admission SET state=?, reason=? WHERE adm_id=?",
                                              ("won" if won else "fenced", None if won else "no open wait matched",
