@@ -97,9 +97,13 @@ catalogSha256.
 That manifest lists every tracked backend, frontend-source, lock, script, harness and fixture file, plus the UI
 build, each with its path, size and SHA-256. `catalogSha256` is the same for
 `receipts/catalog-manifest.json`, which lists the packs, implementations,
-providers, tools and grant ceilings. Documentation is not part of the build, so this evidence was committed after
-the candidate commit without changing either digest. To recompute them, check out the candidate commit, build
-the UI (`scripts/install.sh` or `scripts/setup.sh`) and run `scripts/studio-candidate.sh manifest`.
+providers, tools and grant ceilings. Documentation is not part of the build: this evidence was committed after
+the candidate commit and changes no listed file. The build manifest also records the commit it was made at
+(`sourceRevision`), so the frozen buildSha256 is reproduced at the candidate commit. To recompute both digests,
+check out the candidate commit, build the UI (`scripts/install.sh` or `scripts/setup.sh`) and run
+`scripts/studio-candidate.sh manifest`. At a later commit that changes only documentation, the manifest differs
+from `receipts/build-manifest.json` in `sourceRevision` alone (compare the two with `diff`), and
+`git diff --stat <candidate commit> HEAD` lists only files under `docs/`. catalogSha256 is unchanged.
 
 ## Launch, reset and trial
 
@@ -123,9 +127,10 @@ No other WAW data is read or changed. While the service runs, every store change
 (`python -m backend.app.studio --server auto …`), so the server never keeps a deleted store open.
 
 All three stores get the same catalog: `core` plus every capability pack of the build. The store names only
-separate the trials; the author chooses which capabilities to use. The manifest of the installed checkout must
-match the frozen digests above: the UI build is reproducible, so `frontend/dist` from `scripts/install.sh` gives
-the same buildSha256.
+separate the trials; the author chooses which capabilities to use. The installed checkout must be the build frozen above: the UI build is
+reproducible, so `frontend/dist` from `scripts/install.sh` gives the same file list, and its manifest matches
+`receipts/build-manifest.json` in every file (at the candidate commit, the same buildSha256; at a later docs-only
+commit, everything but `sourceRevision`).
 
 Open the service URL, sign in with the access token (`scripts/setup.sh --show-token`) and choose **Agent Studio**
 in the activity bar.
