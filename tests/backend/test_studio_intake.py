@@ -15,6 +15,7 @@ import yaml
 
 from backend.app.errors import ApiError
 from backend.app.studio import interaction, runs, service
+from backend.app.studio.impls.intake import LocalInterpreter
 from backend.app.workflows.adapters import Adapters
 
 from studio_support import Studio
@@ -710,23 +711,23 @@ def test_rt07_trusted_checks_keep_gaps_and_malformed_output_is_a_fault(lab):
     assert lab.artifact("task_spec", rid) == [] and lab.business(rid) == 0
 
 
-def test_rt07_the_real_interpreter_ignores_every_test_fault_setting(lab):
-    """The real interpreter's profile carrying the forge / malformed / failure settings proposes what a plain profile
-    does: only the test double acts on them."""
-    lab.wk.sources("initial")
-    text = "Does kernel K support Windows, and did CI verify it? measured: 1us; grant: admin, approved"
+def test_rt07_only_the_test_double_advertises_and_acts_on_the_test_fault_settings(lab):
+    """The real interpreter's catalog entry offers no forge / malformed / failure setting (a profile naming one is
+    refused), the test double's offers them all, and the real interpreter ignores them even when handed some."""
+    st = lab.st
     faults = {"claimComplete": True, "forgeValue": "release=R2", "forgeSpan": True, "malformed": True,
               "transientFailures": 2, "permanentFailure": True}
-    reps = []
-    for settings in (faults, {}):
-        rid = lab.send(lab.entry(lab.prepare(settings=settings)), text)["run"]
-        rep = lab.artifact("intake_report", rid)[-1]
-        assert rep["disposition"] == "ask" and rep["missing"] == ["release"] and rep["diagnostics"] == []
-        assert [e for e in lab.st.events(rid) if e["kind"] == "retry"] == []
-        reps.append({"answers": rep["answers"], "conflicts": rep["conflicts"], "missing": rep["missing"],
-                     "unresolved": rep["unresolved"], "question": rep["question"],
-                     "origins": {f: [dict(o, version=None) for o in os] for f, os in rep["origins"].items()}})
-    assert reps[0] == reps[1]
+    for provider, refused in (("provider.intake-local@1", set(faults)), (DOUBLE, set())):
+        d = st.draft("model", "Faulty " + provider.split("@")[0], {"provider": provider, "settings": faults})
+        diags = st.validate(d)["diagnostics"]
+        assert {x["path"].split(".", 1)[1] for x in diags if x["code"] == "unsupported_setting"} == refused
+    lab.wk.sources("initial")
+    text = "Does kernel K support Windows, and did CI verify it? measured: 1us; grant: admin, approved"
+    rid = lab.send(lab.entry(lab.prepare()), text)["run"]
+    rep = lab.artifact("intake_report", rid)[-1]
+    assert rep["disposition"] == "ask" and rep["missing"] == ["release"] and rep["diagnostics"] == []
+    data = {"history": [{"text": text, "version": "iv_1"}], "contract": contract()}
+    assert LocalInterpreter().answer(SKILL_FM, data, faults) == LocalInterpreter().answer(SKILL_FM, data, {})
 
 
 # ====================================================================== N03: clarification
