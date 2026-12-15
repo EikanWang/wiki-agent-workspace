@@ -11,6 +11,7 @@ import {
 import { cap, errText, type Msg, short, Status } from "./studio/common";
 import StudioDesigner from "./studio/StudioDesigner";
 import ComponentEditor from "./studio/StudioEditors";
+import { ProjectPanel } from "./studio/StudioComposition";
 import "./AgentStudio.css";
 
 export interface StudioNav { store: string | null; project: string | null; item: string | null }
@@ -136,7 +137,8 @@ export default function AgentStudioView({ nav, onNav, onChanged }: { nav: Studio
       </div>
       {!store || !project ? <div className="agentsys-empty muted" data-testid="as-empty">Pick a store and a project in the list (or create one). A new project starts empty: draw its workflows from blank.</div> : (
         <div className="as-body">
-          <Components store={store} project={project} items={items} sel={item} onSel={(id) => onNav({ ...nav, item: id })} onChanged={changed} onMsg={setMsg} />
+          <Components store={store} project={project} items={items} sel={item} onSel={(id) => onNav({ ...nav, item: id })} onChanged={changed} onMsg={setMsg}
+            onImported={(p) => { changed(); onNav({ store, project: p, item: null }); }} />
           <div className="as-main">
             {!sel && <div className="agentsys-empty muted">Select a component, or create one on the left.</div>}
             {flowItem && items && (
@@ -152,7 +154,7 @@ export default function AgentStudioView({ nav, onNav, onChanged }: { nav: Studio
   );
 }
 
-function Components({ store, project, items, sel, onSel, onChanged, onMsg }: { store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string) => void; onChanged: () => void; onMsg: (m: Msg) => void }) {
+function Components({ store, project, items, sel, onSel, onChanged, onMsg, onImported }: { store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string) => void; onChanged: () => void; onMsg: (m: Msg) => void; onImported: (project: string) => void }) {
   const [kind, setKind] = useState<Kind>("workflow");
   const [name, setName] = useState("");
   const create = async () => {
@@ -185,6 +187,7 @@ function Components({ store, project, items, sel, onSel, onChanged, onMsg }: { s
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "type" ? "TypeName" : "name"} aria-label="Component name" data-testid="as-new-name" />
         <button className="btn small" disabled={!name.trim()} data-testid="as-new-go">Create</button>
       </form>
+      <ProjectPanel store={store} project={project} onImported={onImported} />
     </div>
   );
 }

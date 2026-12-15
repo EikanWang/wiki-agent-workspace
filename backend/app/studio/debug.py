@@ -33,6 +33,7 @@ from sqlalchemy import func, select
 from ..errors import ApiError
 from ..models import WfData, WfOperation, WfRun, WfTransition, WfWait
 from ..workflows.native import service as nsvc
+from ..workflows.native import types as ntypes
 from ..workflows.native.grammar import visibility
 from ..workflows.native.runtime import fork_state
 from . import access, checks, runs, service
@@ -779,10 +780,13 @@ def align_rounds(host: Host, actor: str, sides: tuple[tuple[str, str], tuple[str
     """Two runs aligned by root Round and node (`sides`: (name, run) twice; a branch's inherited Rounds resolved from
     their owner, `forks._steps`): the Rounds only one side reached (`missing`), per Round the nodes only one side ran
     (`only<Name>`), the selected outcome of each shared step with its changed input operands, the first node whose
-    input operands differ (with both values) and each side's requested and effective Loop exit."""
+    input operands differ (with both values) and each side's requested and effective Loop exit. Both runs need only
+    `read`; operands are shown as the actor may see them now (`forks._inputs_view`): a restricted value, or one
+    derived from it, is a placeholder and is neither compared nor reported as a change."""
     from . import forks
 
     (na, ra), (nb, rb) = sides
+    metas = {na: runs.meta_row(host, actor, ra), nb: runs.meta_row(host, actor, rb)}
     steps = {na: forks._steps(host, actor, ra), nb: forks._steps(host, actor, rb)}
     sa, sb = steps[na], steps[nb]
     only_a, only_b = "only" + na[:1].upper() + na[1:], "only" + nb[:1].upper() + nb[1:]
@@ -798,8 +802,10 @@ def align_rounds(host: Host, actor: str, sides: tuple[tuple[str, str], tuple[str
             eb = next((e for e in xb if e["node"] == ea["node"]), None)
             if eb is None:
                 continue
-            i_a, i_b = forks._inputs(host, ea["run"], ea["op"]), forks._inputs(host, eb["run"], eb["op"])
-            changed = sorted(p for p in set(i_a) | set(i_b) if i_a.get(p) != i_b.get(p))
+            i_a = forks._inputs_view(host, actor, metas[na], ea["run"], ea["op"])
+            i_b = forks._inputs_view(host, actor, metas[nb], eb["run"], eb["op"])
+            changed = sorted(p for p in set(i_a) | set(i_b) if i_a.get(p) != i_b.get(p)
+                             and not ntypes.is_placeholder(i_a.get(p)) and not ntypes.is_placeholder(i_b.get(p)))
             row["steps"].append({"node": ea["node"], "outcome": [ea["outcome"], eb["outcome"]],
                                  "inherited": bool(eb.get("inherited")),
                                  "changed": {p: [i_a.get(p), i_b.get(p)] for p in changed}})
@@ -816,7 +822,8 @@ def align_rounds(host: Host, actor: str, sides: tuple[tuple[str, str], tuple[str
         ends[k] = {"status": r["status"], "exitReason": r["exitReason"], "rounds": last,
                    "requested": "repeat" if branch else (r["exitReason"] or None),
                    "forced": bool(branch) and r["exitReason"] == "budget_exhausted", "outputs": r["outputs"]}
-    return {"rounds": rounds, "firstChange": first, "ends": ends}
+    out = {"rounds": rounds, "firstChange": first, "ends": ends}
+    return access.shown(host, actor, metas[nb], access.shown(host, actor, metas[na], out))
 
 
 def history(host: Host, actor: str, rid: str, at: Any, direction: str) -> dict[str, Any]:

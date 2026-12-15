@@ -1778,7 +1778,9 @@ network or a real model: Agents answer through deterministic local test provider
 - **Private Skills.** Text listed under `private:` in a Skill's front matter, and its `private/` files, belong to the
   first Agent that uses the Skill. Another Agent using it, or a copy of it, is refused. That text never reaches
   another Agent and is hidden in run views unless you hold the **review** right. Values of a reviewer-only type are
-  shown as `restricted` in the same way.
+  shown as `restricted` in the same way. A value you type into the graph itself (a literal) is part of the
+  workflow's source and is not hidden: everyone who can read that revision sees it. Pass restricted data in as a
+  run input or let a step produce it.
 - **Hiding.** An owner can hide a component from another person: it disappears from their lists, exports and runs.
 - **Changing a binding.** A binding preview also lists the tools the site will have before and after the change,
   and what blocks it. Saving the change as a draft needs the edit right; activating it needs the admin right. If a
@@ -1787,25 +1789,30 @@ network or a real model: Agents answer through deterministic local test provider
 - **Optional inputs and null.** A run input marked `"required": false` may be left out; it is then absent, which is
   not the same as `null`. `null` is a value only for a type marked `"nullable": true`. The End
   `core.project@1` returns any values unchanged, with their own types and units.
-- **Composition** (Studio API in this build; the view does not show these panels yet, see
+- **Composition** (the **Compose** section of the Designer's inspector, see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#composition)):
-  - **Convert an Agent to a child workflow.** The Agent node becomes a call of a new workflow that starts with the
-    same Agent (same revision, model, Skill, tools, policy and secret references) and ends by passing its outputs
-    through. An optional input stays optional, and a tool limit stays at your call. Your unsaved
-    edits are saved with it, and the reply carries the node as it was, so you can undo. An Agent with several
-    outcomes is not converted: nothing is mapped to success for you.
-  - **Extract** selected nodes as a child workflow. A selection that cuts a Fork / Join or Branch / Merge is refused,
-    and the missing nodes are named.
-  - **Adopt another revision at one place.** Pick a revision from the library (each is marked compatible or not for
-    that place), preview what changes (what is kept, which other places keep their revision, the authority before
+  - **Convert an Agent to a child workflow.** Select an Agent node and press **Convert**
+    (optionally name the child). The node becomes a call of a new workflow that starts with the same Agent (same
+    revision, model, Skill, tools, policy and secret references) and ends by passing its outputs through. An optional
+    input stays optional, and a tool limit stays at your call. Your unsaved edits are saved with it; the node keeps
+    its id, wires, position and selection, and the zoom stays. The child opens at once in the dock below, with its
+    first Agent selected, so you can add nodes to it. **Undo** puts the Agent node back exactly as it was (save to
+    keep that), **Redo** the call again. A conversion that fails changes nothing. An Agent with several outcomes is
+    not converted: nothing is mapped to success for you.
+  - **Extract** nodes as a child workflow: mark them with Shift+click, then **Extract** in the inspector (save the
+    draft first if the inspector asks). A selection that cuts a Fork / Join or Branch / Merge is refused, and the
+    missing nodes are named.
+  - **Adopt another revision at one place.** Select a call (or Agent) node of a frozen revision with no unsaved
+    edits. Pick a revision from the library (each is marked compatible or not for that place), preview what changes (what is kept, which other places keep their revision, the authority before
     and after), then **Adopt**: a new revision of the caller changes only that place. Runs already going keep what
     they started with. A result that needs repair (for example a return with no route) can be kept as a draft; it
     cannot be frozen until it is repaired. If someone changed the caller since your preview, preview again.
   - **Roll back** a place to what it was bound to before, as a new caller revision that keeps your other edits.
   - A workflow cannot call itself, directly or through others (also through another revision of itself), and calls
     nest at most 8 deep. This is checked when you insert, validate, freeze, import and launch.
-  - **Export / import** a project as one document. An import creates a new project; if any part is invalid, nothing
-    is imported and every problem names its place in the document and a repair.
+  - **Export / import** a project as one document (**Export / import project** under the component list). An import
+    creates a new project and opens it; if any part is invalid, nothing is imported and every problem names its
+    place in the document and a repair.
 - **Run Time / Design Time.** Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
@@ -1815,7 +1822,9 @@ network or a real model: Agents answer through deterministic local test provider
   after a Round, change a Loop value, a run input from that Round on (for example the goal) or a simulated reading
   that only the new run sees. Selecting a step inside a nested workflow offers the start of its outer Round instead.
   The new run inherits the earlier Rounds without running them again; its lineage shows what it inherited and what
-  it did itself, and its diff shows Round by Round what changed against the run it came from. A fork can also move one
+  it did itself, and its diff shows Round by Round what changed against the run it came from. Without the review
+  right, restricted values (and values computed from them) appear as placeholders in the diff, the lineage and the
+  export, and a change you may not see is not shown as a change. A fork can also move one
   call site to another compatible revision of its Agent; every other call keeps its pin. A position that is not safe
   to fork from (a pending approval, an open parallel step, an unfinished write) is shown disabled with the reasons,
   beside the Round start you may pick instead. A run whose Loop sits in a workflow it calls (for example after an
@@ -1845,6 +1854,12 @@ network or a real model: Agents answer through deterministic local test provider
 - **Performance pack.** With the `perf` pack installed you can draw a profile / validate / review / merge optimizer
   from an empty project. Its measurements, profiles and pull-request states come from the project's observations
   (added by the operator); a merge is promoted only after the merged head was reviewed and verified, once per merge.
+  The reviewer approves at **Review**; **Observe** waits for the provider's pull-request notification and shows no
+  Approve button: a reply there is refused. The operator (or a test harness) delivers the notification, together
+  with the merged state it reports, through the project's delivery inbox
+  (`POST /api/v1/studio/stores/{store}/projects/{project}/deliveries`, an admin action; see
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#running-and-debugging)). Each delivery id counts once; sending it again returns
+  the first answer.
 - **Debugging.** The Studio API also has these debugger features (the panes for them are not in the Studio
   window yet; [AGENT_STUDIO.md](AGENT_STUDIO.md#running-and-debugging) lists the routes):
   - **Step Into / Over / Out** from a held gate, and a **hold** of the whole run.
@@ -1862,8 +1877,18 @@ network or a real model: Agents answer through deterministic local test provider
   changing anything. If the workflow interprets the message and something is missing or ambiguous, it asks a
   question; answer it once (`…/runs/{run}/waits/{wait}/answers`) and the same run continues. A question left
   unanswered past its deadline ends the run `partial` with the open fields listed; so does running out of replies.
-  Text in a message or an answer is only data: it never approves anything or grants access. The on-screen
-  Interaction Panel for this is built but not yet shown in the Studio view.
+  Text in a message or an answer is only data: it never approves anything or grants access. In a workflow's
+  Designer, the **Messages** tab of the bottom dock does all of this: pick the frozen revision (the newest is
+  preselected; an older one you pick stays picked), write the message and **Send**. The run's transcript, its
+  questions (each with its own **Answer** box) and its result appear there; **operation …** on the result opens the
+  run on its last step. Approvals the run waits for are listed separately and are given in the run view, never from
+  the Messages tab. Unsent text stays with its workflow while you look at other projects. If your access is removed,
+  the tab clears what it showed. **Design Time** is shown but not available yet.
+- **Performance requests.** With the `intake`, `perf` and `perftask` packs a performance optimizer can start from a
+  sentence ("Optimize the kernel in the local test profile."). The workflow asks for what is missing (the metric,
+  bound and goal with its unit) before any profiling. A run may be pinned to one of the workflow's authorized
+  profiles (the optional `profile` input); a pin outside them fails the run with `access_denied`. A request for a
+  device no authorized profile covers ends `partial` with `profile_unavailable`; no other device is used instead.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

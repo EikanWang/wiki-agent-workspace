@@ -3,13 +3,14 @@
    library's compatibility for that site, route repair, keep-as-draft and a stale-preview retry), roll the site back,
    and export or import a project. The panels hold no graph logic: every preview and check is the server's.
 
-   Mounting (the Studio view owns its layout): render <ConvertLeaf> / <ExtractNodes> next to the canvas of a workflow
-   draft (pass the editor's unsaved body and layout so they are saved with the conversion; `onConverted` receives the
-   exact prior node for the editor's undo stack), <SiteBinding> beside a frozen revision, and <ProjectTransfer> in the
-   project panel. */
+   Mounted by the Designer (StudioDesigner.tsx) through <ComposeSite>: in the inspector of a selected node (Convert
+   for an Agent leaf, the binding of a call or Agent site of the frozen revision shown) and, for the nodes marked with
+   Shift+click, Extract. A conversion is one step of the canvas history (`Editor.absorb`: the server saved it, Undo
+   restores the exact prior node). <ProjectTransfer> is in the project's component list (AgentStudio.tsx). */
 import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api";
-import type { Diag } from "../agentStudioApi";
+import { asBody, type DefView, type Diag } from "../agentStudioApi";
+import { type Editor, nodeAt } from "../NativeCanvas";
 import {
   type BindingPreview, type CommitResult, compositionApi, type ConvertResult, type ExtractResult, type HistoryRow,
   type LibraryItem, newKey,
@@ -40,11 +41,12 @@ function useRun() {
   return { msg, diags, setDiags, busy, run };
 }
 
+/** What a conversion saves: the draft and the generation the editor read, and the editor's working copy. */
+export interface Unsaved { draft: string; generation: number; body: Record<string, unknown>; layout: unknown }
+
 /** Convert the Agent leaf `site` of a draft into a call of a new child workflow whose entry is the same Agent. */
-export function ConvertLeaf({ store, draft, generation, site, unsaved, onConverted }: {
-  store: string; draft: string; generation: number; site: string;
-  unsaved?: { body: Record<string, unknown>; layout: unknown };
-  onConverted: (r: ConvertResult) => void;
+export function ConvertLeaf({ store, site, prepare, onConverted }: {
+  store: string; site: string; prepare: () => Promise<Unsaved>; onConverted: (r: ConvertResult) => void;
 }) {
   const api = compositionApi(store);
   const { msg, diags, busy, run } = useRun();
@@ -55,7 +57,7 @@ export function ConvertLeaf({ store, draft, generation, site, unsaved, onConvert
       <div className="as-row">
         <input className="input small" placeholder={`${site} workflow`} value={name} onChange={(e) => setName(e.target.value)} aria-label="Child workflow name" data-testid="cmp-convert-name" />
         <button className="btn small primary" disabled={busy} data-testid="cmp-convert-go"
-          onClick={() => void run(() => api.convert(draft, generation, site, unsaved, name.trim() || undefined),
+          onClick={() => void run(async () => { const u = await prepare(); return api.convert(u.draft, u.generation, site, { body: u.body, layout: u.layout }, name.trim() || undefined); },
             (r) => `${r.child.name} r${r.child.number} created; ${Object.entries(r.outcomes).map(([a, b]) => `${a} → ${b}`).join(", ")}`).then((r) => r && onConverted(r))}>Convert</button>
       </div>
       <Status msg={msg} test="cmp-convert-msg" />
@@ -65,8 +67,10 @@ export function ConvertLeaf({ store, draft, generation, site, unsaved, onConvert
 }
 
 /** Extract the selected nodes of a draft as a child workflow: the preview names the boundary or what is missing. */
-export function ExtractNodes({ store, draft, generation, nodes, onExtracted }: {
-  store: string; draft: string; generation: number; nodes: string[]; onExtracted: (r: ExtractResult) => void;
+export function ExtractNodes({ store, draft, prepare, nodes, onExtracted }: {
+  store: string; draft: string; nodes: string[]; onExtracted: (r: ExtractResult) => void;
+  /** The draft and its generation when Extract is pressed (after the editor's pending saves). */
+  prepare: () => Promise<{ draft: string; generation: number }>;
 }) {
   const api = compositionApi(store);
   const { msg, diags, busy, run } = useRun();
@@ -84,7 +88,7 @@ export function ExtractNodes({ store, draft, generation, nodes, onExtracted }: {
       {pv && <div className="small muted" data-testid="cmp-extract-boundary">enters at {pv.boundary.entry.join(", ") || "—"} · inputs {Object.entries(pv.interface.inputs).map(([p, t]) => `${p}: ${t}`).join(", ") || "none"} · outputs {Object.entries(pv.interface.outputs).map(([p, t]) => `${p}: ${t}`).join(", ") || "none"} · returns {pv.interface.returns.join(", ")}</div>}
       {pv && <Diags list={pv.diagnostics} test="cmp-extract-diags" />}
       <button className="btn small primary" disabled={busy || blocked} data-testid="cmp-extract-go"
-        onClick={() => void run(() => api.extract(draft, generation, nodes), (r) => `extracted as ${r.callNode}`).then((r) => r && onExtracted(r))}>Extract</button>
+        onClick={() => void run(async () => { const u = await prepare(); return api.extract(u.draft, u.generation, nodes); }, (r) => `extracted as ${r.callNode}`).then((r) => r && onExtracted(r))}>Extract</button>
       <Status msg={msg} test="cmp-extract-msg" />
       <Diags list={diags} test="cmp-extract-errors" />
     </div>
@@ -94,8 +98,10 @@ export function ExtractNodes({ store, draft, generation, nodes, onExtracted }: {
 /** One dependency site of a revision: pick a compatible revision from the library, preview the change (what is kept,
     which other sites keep their pin, the authority before and after), adopt it as a new revision of the caller, keep
     an incompatible result as a draft to repair, or roll the site back. */
-export function SiteBinding({ store, project, revision, site, kind, onRevision }: {
-  store: string; project: string; revision: string; site: string; kind?: string; onRevision: (r: CommitResult) => void;
+export function SiteBinding({ store, project, revision, site, kind, refresh, onRevision }: {
+  store: string; project: string; revision: string; site: string; kind?: string; onRevision: (r: CommitResult, text: string) => void;
+  /** Changes when the project's catalog does (a revision frozen elsewhere): the library is read again. */
+  refresh?: unknown;
 }) {
   const api = compositionApi(store);
   const { msg, diags, busy, run } = useRun();
@@ -110,13 +116,14 @@ export function SiteBinding({ store, project, revision, site, kind, onRevision }
     void api.library(project, { q, kind, revision, site }).then(setItems).catch(() => setItems([]));
     void api.history(revision, site).then(setHistory).catch(() => setHistory([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, project, revision, site, kind, q]);
+  }, [store, project, revision, site, kind, q, refresh]);
   useEffect(load, [load]);
   const parsedRepair = (): Record<string, unknown> | undefined => (repair.trim() ? JSON.parse(repair) : undefined);
   const preview = (t = target) => run(() => api.preview(revision, site, t, parsedRepair())).then((r) => { if (r) { setPv(r); setKey(newKey()); } });
-  const commit = (asDraft: boolean) => pv && run(() => api.commit(pv, key, { repair: parsedRepair(), asDraft }),
-    (r) => r.activated ? `${r.to?.name ?? "binding"} adopted at ${site}: revision ${r.number}` : r.draft ? "kept as a draft: repair it before it can be frozen" : `the result is revision ${r.number}`)
-    .then((r) => { if (r) { setPv(null); onRevision(r); load(); } });
+  const adopted = (r: CommitResult) => r.activated ? `${r.to?.name ?? "binding"} adopted at ${site}: revision ${r.number}` : r.draft ? "kept as a draft: repair it before it can be frozen" : `the result is revision ${r.number}`;
+  const rolled = (r: CommitResult) => r.created ? `${site} rolled back to ${r.to ? `${r.to.name} r${r.to.number}` : "its earlier binding"}: revision ${r.number}` : `that content is revision ${r.number}`;
+  const commit = (asDraft: boolean) => pv && run(() => api.commit(pv, key, { repair: parsedRepair(), asDraft }), adopted)
+    .then((r) => { if (r) { setPv(null); onRevision(r, adopted(r)); load(); } });
   const blocked = !pv || !pv.runnable || pv.diagnostics.some(isError);
   return (
     <div className="as-block" data-testid="cmp-binding" data-site={site}>
@@ -151,7 +158,7 @@ export function SiteBinding({ store, project, revision, site, kind, onRevision }
       )}
       <div className="as-row">
         <button className="btn small" disabled={busy || history.length < 2} data-testid="cmp-rollback"
-          onClick={() => void run(() => api.rollback(revision, site), (r) => r.created ? `rolled back: revision ${r.number}` : `that content is revision ${r.number}`).then((r) => { if (r) { onRevision(r); load(); } })}>Roll back this site</button>
+          onClick={() => void run(() => api.rollback(revision, site), rolled).then((r) => { if (r) { onRevision(r, rolled(r)); load(); } })}>Roll back this site</button>
       </div>
       <Status msg={msg} test="cmp-binding-msg" />
       <Diags list={diags} test="cmp-binding-errors" />
@@ -181,5 +188,61 @@ export function ProjectTransfer({ store, project, onImported }: { store: string;
       <Status msg={msg} test="cmp-transfer-msg" />
       <Diags list={diags} test="cmp-transfer-diags" />
     </div>
+  );
+}
+
+/** The composition actions of the Designer for the node `path` of the canvas (null: the graph itself) and for the
+    nodes marked on it. `view` is what the Designer loaded: its revision is the one shown. */
+export function ComposeSite({ store, project, ed, view, path, ro, catalog, onConverted, onRevision, onExtracted }: {
+  store: string; project: string; ed: Editor; view: DefView; path: string | null; ro: boolean; catalog: unknown;
+  onConverted: (r: ConvertResult) => void; onRevision: (r: CommitResult, text: string) => void; onExtracted: (r: ExtractResult) => void;
+}) {
+  const n = path ? nodeAt(ed.def, path) : undefined;
+  const leaf = n?.kind === "agent" && typeof n.handler === "string" && n.handler.startsWith("agent.");
+  // a binding is a change of a frozen revision: the site exists, as it is, in the revision shown
+  const frozen = path && ed.saved && view.revision && !ed.edited ? nodeAt(ed.saved, path) : undefined;
+  const site = frozen?.kind === "workflowAgent" ? `nodes.${path}.workflow` : frozen?.kind === "agent" && typeof frozen.handler === "string" && frozen.handler.startsWith("agent.") ? `nodes.${path}.handler` : null;
+  const marked = ed.marks.filter((m) => !m.startsWith("data:"));
+  const prepare = async (): Promise<Unsaved> => {
+    // after the editor's own saves (a layout save moves the generation); no stored draft yet: save one first
+    let token = await ed.settle();
+    if (!token) {
+      if (!(await ed.saveDraft())) throw new Error("the draft could not be saved");
+      token = await ed.settle();
+      if (!token) throw new Error("the draft could not be saved");
+    }
+    const [draft, generation] = token.split(":");
+    return { draft, generation: Number(generation), body: asBody(ed.def), layout: ed.layout };
+  };
+  const converted = (r: ConvertResult) => {
+    // the caller's draft now holds the call: it is one step of the history (Undo restores the exact prior node)
+    const def = structuredClone(ed.def);
+    const at = nodeAt(def, r.site);
+    if (at) { for (const k of Object.keys(at)) delete (at as unknown as Record<string, unknown>)[k]; Object.assign(at, structuredClone(r.node)); }
+    ed.absorb(def, `${r.draft}:${r.generation}`);
+    onConverted(r);
+  };
+  if (ro || (!leaf && !site && !marked.length)) return null;
+  return (
+    <div className="agentsys-form" data-testid="cmp-site" data-node={path ?? ""}>
+      <h4>Compose</h4>
+      {leaf && path && <ConvertLeaf key={`${ed.stamp}|${path}`} store={store} site={path} prepare={prepare} onConverted={converted} />}
+      {site && view.revision && <SiteBinding key={`${view.revision}|${site}`} store={store} project={project} revision={view.revision} site={site} refresh={catalog} onRevision={onRevision} />}
+      {marked.length > 0 && ed.token && !ed.dirty && <ExtractNodes store={store} draft={ed.token.split(":")[0]} prepare={prepare} nodes={marked} onExtracted={onExtracted} />}
+      {marked.length > 0 && (!ed.token || ed.dirty) && <div className="as-row small">
+        <span className="muted">An extraction changes the stored draft.</span>
+        <button className="btn small" disabled={ed.busy} onClick={() => void ed.saveDraft()} data-testid="cmp-extract-save">Save the draft to extract {marked.join(", ")}</button>
+      </div>}
+    </div>
+  );
+}
+
+/** The project's transfer, folded under the component list. */
+export function ProjectPanel({ store, project, onImported }: { store: string; project: string; onImported: (project: string) => void }) {
+  return (
+    <details className="as-transfer" data-testid="cmp-project">
+      <summary className="small muted">Export / import project</summary>
+      <ProjectTransfer key={`${store}|${project}`} store={store} project={project} onImported={onImported} />
+    </details>
   );
 }

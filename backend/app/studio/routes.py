@@ -216,6 +216,15 @@ def add_observations(name: str, project: str, request: Request, body: dict[str, 
     return h.session.write(observations.add_observations, _actor(request, h), project, body)
 
 
+@router.post("/stores/{name}/projects/{project}/deliveries")
+async def deliver(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                  ctx: AppContext = Depends(require_auth_mutating)):
+    """The fake-provider inbox (an operator action): one external event into a run's synthetic world, optionally
+    with the observation rows it reports."""
+    h = _host(ctx, name)
+    return await runs.deliver(h, _actor(request, h), project, body)
+
+
 @router.get("/stores/{name}/projects/{project}/catalog")
 def project_catalog(name: str, project: str, request: Request, kind: str | None = None, q: str | None = None,
                     archived: bool = False, ctx: AppContext = Depends(require_auth)):

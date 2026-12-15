@@ -1,7 +1,7 @@
 /* The Interaction Panel (Run Time): one composer per store tab, an explicit target (Run Time; Design Time is shown and
    disabled), the selected frozen workflow revision, the transcript of the current run projected from its event log,
    the open clarification questions with their own answer box, and the run's other pending actions listed separately
-   (an approval is never given from the composer). Not mounted by AgentStudio.tsx yet: see docs/AGENT_STUDIO.md. */
+   (an approval is never given from the composer). Mounted as the Messages tab of the Designer's dock. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api";
 import { requestId } from "./agentStudioApi";
@@ -16,22 +16,29 @@ interface Props {
   project: string;
   /** Frozen workflow revisions of this project; the newest is never substituted for the selected one. */
   revisions: RevisionChoice[];
+  /** What the composer's unsent text belongs to inside the project (the workflow definition): a buffer is never
+   offered to another project or workflow. */
+  scope?: string;
   designTimeReason?: string;
-  /** Open the run (and its operation at an event cursor) in the run view. */
-  onOpenRun?: (run: string, op?: string, cursor?: number) => void;
+  /** Open the run (and its operation at an event cursor, on its node) in the run view. */
+  onOpenRun?: (run: string, op?: string, cursor?: number, node?: string | null) => void;
   pollMs?: number;
 }
 
 const TERMINAL = new Set(["completed", "partial", "blocked", "failed"]);
-const bufferKey = (store: string) => `waw.studio.composer.${store}`;
-const loadBuffer = (store: string) => sessionStorage.getItem(bufferKey(store)) ?? "";
+const bufferKey = (store: string, project: string, scope: string) => `waw.studio.composer.${store}.${project}.${scope}`;
+const loadBuffer = (key: string) => sessionStorage.getItem(key) ?? "";
 const describe = (e: unknown) => (e instanceof ApiError ? `${e.code}: ${e.message}` : String(e));
 const denied = (e: unknown) => e instanceof ApiError && (e.status === 403 || e.status === 404);
 
-export function StudioInteractionPanel({ store, project, revisions, designTimeReason, onOpenRun, pollMs = 1500 }: Props) {
+export function StudioInteractionPanel({ store, project, revisions, scope = "", designTimeReason, onOpenRun, pollMs = 1500 }: Props) {
   const target: Target = "runtime";
   const [revision, setRevision] = useState<string>(revisions[0]?.revision ?? "");
-  const [text, setText] = useState(() => loadBuffer(store));
+  const bkey = bufferKey(store, project, scope);
+  const [buf, setBuf] = useState(() => ({ key: bkey, text: loadBuffer(bkey) }));
+  if (buf.key !== bkey) setBuf({ key: bkey, text: loadBuffer(bkey) }); // another scope: its own buffer, never this one
+  const text = buf.key === bkey ? buf.text : loadBuffer(bkey);
+  const setText = (t: string) => { setBuf({ key: bkey, text: t }); sessionStorage.setItem(bkey, t); };
   const [run, setRun] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [tr, setTr] = useState<Transcript | null>(null);
@@ -41,8 +48,6 @@ export function StudioInteractionPanel({ store, project, revisions, designTimeRe
   // a lost response is retried with the same request id; any edit of the text makes a new, deliberate submission
   const sendKey = useRef<string | null>(null);
 
-  useEffect(() => { setText(loadBuffer(store)); }, [store]);
-  useEffect(() => { sessionStorage.setItem(bufferKey(store), text); }, [store, text]);
   useEffect(() => {
     if (!revisions.some((r) => r.revision === revision)) setRevision(revisions[0]?.revision ?? "");
   }, [revisions, revision]);
@@ -84,12 +89,15 @@ export function StudioInteractionPanel({ store, project, revisions, designTimeRe
     sendKey.current = sendKey.current ?? requestId("msg");
     setPending(body);
     setError(null);
+    setRun(null);
+    clear(); // the previous run's transcript is not shown under a new message
     try {
       const res = await sendMessage(store, { target, project, revision, requestId: sendKey.current,
                                              message: { text: body, attachmentRefs: [], contextRefs: [] } });
       sendKey.current = null;
       setPending(null);
-      setText("");
+      setBuf({ key: bkey, text: "" });
+      sessionStorage.setItem(bkey, "");
       setRun(res.run);
     } catch (e) {
       // the buffer stays for a deliberate retry; no fictitious run is shown
@@ -114,7 +122,7 @@ export function StudioInteractionPanel({ store, project, revisions, designTimeRe
       </div>
       <div className="as-list" data-testid="as-ip-transcript">
         {tr?.items.map((i) => (
-          <div key={`${i.kind}-${i.cursor}-${"turn" in i ? i.turn : i.op}`} className={`as-ip-item as-ip-${i.kind}`} data-testid={`as-ip-${i.kind}`}>
+          <div key={`${i.kind}-${i.cursor}-${"turn" in i ? i.turn : i.op}`} className={`as-ip-item as-ip-${i.kind}`} data-testid={`as-ip-t-${i.kind}`}>
             {i.kind === "message" && <><b className="small">You</b> <span className="as-pre">{i.text}</span> <span className="small muted">version {i.version}</span></>}
             {i.kind === "question" && <><b className="small">Question {i.questionId}</b> <span className="as-pre">{i.prompt}</span> <span className="small muted">fields {i.fields.join(", ")}</span></>}
             {i.kind === "answer" && <><b className="small">Answer to {i.questionId}</b> <span className="as-pre">{i.text}</span></>}
@@ -124,7 +132,7 @@ export function StudioInteractionPanel({ store, project, revisions, designTimeRe
         {tr?.result && (
           <div className="as-ip-item as-ip-result" data-testid="as-ip-result">
             <b className="small">Result</b> {tr.result.status}{tr.result.exitReason ? ` (${tr.result.exitReason})` : ""}{" "}
-            <button className="btn small" onClick={() => onOpenRun?.(tr.run, tr.result!.op, tr.result!.cursor)} data-testid="as-ip-result-op">operation {tr.result.op}</button>
+            <button className="btn small" onClick={() => onOpenRun?.(tr.run, tr.result!.op, tr.result!.cursor, tr.result!.node)} data-testid="as-ip-result-op" data-op={tr.result.op} data-cursor={tr.result.cursor} data-node={tr.result.node ?? ""}>operation {tr.result.op}</button>
             <pre className="as-pre">{JSON.stringify(tr.result.outputs, null, 2)}</pre>
           </div>
         )}
@@ -134,9 +142,9 @@ export function StudioInteractionPanel({ store, project, revisions, designTimeRe
         <div className="as-block" data-testid="as-ip-other-actions">
           <div className="small muted">Other pending actions of this run (separately scoped; not answered from here)</div>
           {others.map((w) => (
-            <div key={w.wait} className="as-row small">
-              <span>{w.label ?? w.node} · needs <code>{w.grant}</code></span>
-              {onOpenRun && <button className="btn small" onClick={() => onOpenRun(w.run)}>open run</button>}
+            <div key={w.wait} className="as-row small" data-testid="as-ip-other" data-node={w.node} data-grant={w.grant ?? ""}>
+              <span>{w.node}{w.label && w.label !== w.node ? ` (${w.label})` : ""} · needs <code>{w.grant}</code></span>
+              {onOpenRun && <button className="btn small" onClick={() => onOpenRun(run ?? w.run)} data-testid="as-ip-other-open">open run</button>}
             </div>
           ))}
         </div>

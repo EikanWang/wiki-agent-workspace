@@ -353,11 +353,13 @@ def _fresh(base: str, taken: set[str]) -> str:
 
 def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: str, node_id: str | None = None,
                     title: str | None = None, known: frozenset[tuple[str, str]] = frozenset(),
-                    base: Any = None) -> dict[str, Any]:
+                    base: Any = None, end_for: Any = None) -> dict[str, Any]:
     """What extracting the nodes `selected` of the head `d` (top-level ids, or `loop/node` paths of one Loop body) as
     the child `child_id`@1 would produce. `known`: the problems (code, path) the caller already has (a working copy
     still being built), which the extraction neither causes nor has to fix. `base`: the stored revisions the principal
-    may call (`delegation.resolver`): a workflow it may not see is validated as one that does not exist."""
+    may call (`delegation.resolver`): a workflow it may not see is validated as one that does not exist. `end_for`:
+    when no registered End passes the exported values through, `end_for({data id: type})` may supply one (a handler
+    of the release and the order of the values it takes), or None."""
     if d.get("schemaVersion") != 4:
         raise bad_request("extraction produces a schema 4 call: migrate the graph first", "NOT_SCHEMA_4")
     if not WF_ID_RE.fullmatch(child_id or ""):
@@ -436,6 +438,8 @@ def preview_extract(eng: Any, d: dict[str, Any], selected: list[str], child_id: 
     exported = [x for k in sel for x in sorted(_writes(nodes[k])) if x in reads_out and x in data]
     reg = eng.releases.get(d.get("registry") or "")
     end = _end_handler(reg, [data[x]["type"] for x in exported]) if reg is not None and exported else None
+    if end is None and exported and end_for is not None:
+        end = end_for({x: data[x]["type"] for x in exported})
     if not exported:
         diags.append(_diag("no_outputs", "nothing the selection writes is read after it: an Agent returns at least one "
                                          "value", "nodes"))

@@ -177,7 +177,10 @@ backend/app/
                    restricted values, hidden definitions and runs, the access side of a binding preview, tool
                    denials at dispatch and per call, the assembled-input record, export filtering), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans, boundaries and historical
-                   fork; tick() drives runs whose Waits expired), debug.py (the debugger: gates via Engine.hold,
+                   fork; tick() drives runs whose Waits expired; deliver(): the project's admin-only fake-provider
+                   inbox, one declared external event per deliveryId through Engine.deliver_event, with the rows it
+                   reports added by observations.add_observations in the admitting transaction; a reply never
+                   resolves an external-event Wait), debug.py (the debugger: gates via Engine.hold,
                    after-phase rules and crash faults via Engine.on_commit, step into / over / out intents, the
                    run-wide hold, gate commands with receipts and expiry, commit cuts, pins, history, watches,
                    producer chains, selection navigation with a back stack, back to a draft, run comparison over
@@ -197,7 +200,7 @@ backend/app/
                    the not_a_fork check of the branch diff), checks.py (assertion semantics: severity, threshold /
                    evidence / recurrence checks, typed units, skipped sites, operand refs, problems, the summary),
                    observations.py (a project's append-only external observations; a branch's
-                   simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask — typed descriptors and
+                   simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask, perftask — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
                    (frozen build / catalog manifests), routes.py
                    (/studio API), editors.py (isolated component checks: Model prompt test, Tool preview / execute
@@ -629,9 +632,12 @@ frontend/src/
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
                    mounted, inspector, resizable dock with the StudioDebugPanes Debugger tab), StudioEditors (one
                    form per component kind), TypeEditor,
-                   SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common
+                   SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common,
+                   StudioComposition + compositionApi (convert, extract, per-site binding and project transfer,
+                   mounted by StudioDesigner's inspector and AgentStudio's component list)
                    StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
-                   clarification answers over /studio/.../messages, questions, answers, transcript; not mounted yet)
+                   clarification answers over /studio/.../messages, questions, answers, transcript; the Messages tab
+                   of StudioDesigner's dock)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
                    InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)
 tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fakes/: fake-opencode, fake-codex,

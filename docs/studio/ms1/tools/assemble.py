@@ -4,7 +4,8 @@ known gaps) and the planned status of every row in trace_map.py; write ../TraceE
 ../receipts/index.json, then run the handoff's checker and record its output.
 
 A row is `pass` only when it is planned as pass, every test it cites is present in the JUnit results and passed,
-and every M0 transcript section it cites shows the expected observation. Otherwise a planned pass becomes `fail`
+and every M0 transcript section it cites shows the expected observation (every first-run record section it cites,
+from ../receipts/first-run.txt, ends `[exit 0]`). Otherwise a planned pass becomes `fail`
 with the failing test or section named. Human rows are copied unchanged.
 
 Usage: python3 -B assemble.py HANDOFF_ROOT"""
@@ -28,6 +29,7 @@ INDEX = REC / "index.json"
 CHECKER_OUT = REC / "checker-output.txt"
 REVIEWER = "integrator-agent (self-check by the implementing agent; independent review pending)"
 GAPS = "known-gaps.md"
+FREEZE = "NATIVE/FREEZE"
 
 
 def sha(path: Path) -> str:
@@ -115,6 +117,8 @@ def main(handoff: Path) -> int:
     tests = {**junit(REC / "studio-pytest.xml", False), **junit(REC / "studio-e2e.xml", True)}
     m0_text = (REC / "m0-transcript.txt").read_text()
     m0 = m0_sections(m0_text)
+    first = REC / "first-run.txt"
+    firstrun = m0_sections(first.read_text()) if first.exists() else {}
     gaps = gap_sections((REC / GAPS).read_text())
     if not CHECKER_OUT.exists():
         CHECKER_OUT.write_text("pending\n")
@@ -141,6 +145,13 @@ def main(handoff: Path) -> int:
                 cited.append({"m0": ref[1], "outcome": "observed" if ok else "not observed"})
                 if not ok:
                     problems.append(f"M0 transcript section {ref[1]!r} does not show the expected observation")
+            elif isinstance(ref, tuple) and ref[0] == "firstrun":
+                ok = ref[1] in firstrun and firstrun[ref[1]].rstrip().endswith("[exit 0]")
+                if first.exists():
+                    artifacts.append(art("first-run.txt", f"section {ref[1]!r}"))
+                cited.append({"firstrun": ref[1], "outcome": "observed" if ok else "not observed"})
+                if not ok:
+                    problems.append(f"first-run record section {ref[1]!r} is missing or does not end [exit 0]")
             elif isinstance(ref, tuple) and ref[0] == "manifests":
                 artifacts.append(art("build-manifest.json", f"whole file (buildSha256 {build})"))
                 artifacts.append(art("catalog-manifest.json", f"whole file (catalogSha256 {catalog})"))
@@ -173,7 +184,8 @@ def main(handoff: Path) -> int:
         elif status == "fail" and planned != "pass":
             text = "Fail: " + text
         observed = utc(max((REC / n).stat().st_mtime for n in ("m0-transcript.txt", "studio-pytest.xml",
-                                                                  "studio-e2e.xml")))
+                                                                  "studio-e2e.xml", "first-run.txt")
+                           if (REC / n).exists()))
         counts[status] = counts.get(status, 0) + 1
         filled = dict(row, status=status, actual=text, buildSha256=build, catalogSha256=catalog,
                       evidenceRef="receipts/index.json", reviewer=REVIEWER, observedAtUtc=observed, exclusionRef="")
@@ -184,6 +196,21 @@ def main(handoff: Path) -> int:
                 uniq.append(a)
         index_rows[row["id"]] = {"status": status, "actual": text, "reviewer": REVIEWER, "observedAtUtc": observed,
                                  "exclusionRef": "", "planned": planned, "cited": cited, "artifacts": uniq}
+    freeze = index_rows.get(FREEZE)
+    if freeze is not None and freeze["planned"] == "pass":
+        # the frozen build is accepted only when every other technical row passes and no test of either suite failed
+        open_rows = sorted(i for i, r in index_rows.items() if i != FREEZE and r["status"] != "pass")
+        failed = sorted(k for k, (outcome, _) in tests.items() if outcome == "failed")
+        why = ([f"technical rows not pass: {', '.join(open_rows)}"] if open_rows else []) + (
+            [f"failed tests: {', '.join(failed)}"] if failed else [])
+        if why and freeze["status"] == "pass":
+            text = freeze["actual"] + " Observed problems on this build: " + "; ".join(why) + "."
+            freeze.update(status="fail", actual=text)
+            counts["pass"] -= 1
+            counts["fail"] = counts.get("fail", 0) + 1
+            for r in out_rows:
+                if r["id"] == FREEZE:
+                    r.update(status="fail", actual=text)
     index = {"milestone": "MS1", "buildSha256": build, "catalogSha256": catalog,
              "sourceRevision": source["sourceRevision"], "dirty": source["dirty"],
              "counts": dict(sorted(counts.items())), "rows": index_rows}
@@ -221,7 +248,8 @@ def tests_of(ids: list[str], index: dict) -> list[str]:
     out = []
     for i in ids:
         for c in index["rows"][i]["cited"]:
-            ref = c.get("test") or ("m0 " + c["m0"] if "m0" in c else None)
+            ref = c.get("test") or ("m0 " + c["m0"] if "m0" in c else
+                                    "first-run " + c["firstrun"] if "firstrun" in c else None)
             if ref and ref not in out:
                 out.append(ref)
     return out
