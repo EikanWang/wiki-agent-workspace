@@ -191,8 +191,10 @@ backend/app/
                    launch, library compatibility, export of a project or one revision with its pins, import as a new
                    project or as a draft of a same-store project, import preview; over workflows/agents.py previews),
                    forks.py (historical fork: before / after / inner selection, typed slot / input /
-                   simulated observation overrides, snapshot checks, one branch per request id, lineage, the
-                   branch-vs-source diff), observations.py (a project's append-only external observations; a branch's
+                   simulated observation / one call-site revision overrides, snapshot checks, per-entry blockers,
+                   restored flat caller frames, declared dependency versions, one branch per request id, lineage,
+                   the branch-vs-source diff), checks.py (assertion severity, problems and the verdict summary),
+                   observations.py (a project's append-only external observations; a branch's
                    simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
                    (frozen build / catalog manifests), routes.py

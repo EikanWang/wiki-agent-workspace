@@ -31,15 +31,34 @@ K98 = K + "test_k_two_rejected_local_rounds_return_partial_100_0_and_the_parent_
 KGOAL = K + "test_k_goal_76_stops_after_one_round_and_goal_68_exhausts_the_outer_loop_at_69"
 KMAP = K + "test_k_a_missing_feedback_mapping_fails_validation"
 
+R = "tests/backend/test_studio_perf_recovery.py::"
+G = "tests/backend/test_studio_perf_debug.py::"
+CRASH_IN = R + "test_a_crash_inside_the_r7_entry_leaves_r6_open_and_no_boundary_and_recovery_commits_exactly_one"
+CRASH_AFTER = R + "test_a_crash_after_the_r7_entry_commits_leaves_one_entry_one_slot_set_and_an_idempotent_replay"
+THREE = R + "test_three_attempts_of_one_check_a_crash_after_the_child_sealed_and_a_duplicate_return_change_nothing"
+DELAYED = R + "test_a_delayed_round_one_return_after_the_feedback_commit_and_a_crash_never_replaces_the_round_two_input"
+LATE = R + "test_a_timed_out_check_attempt_is_retried_and_its_late_result_is_discarded"
+HELD = G + "test_a_required_70_check_holds_after_the_accepted_76_and_completion_keeps_the_failure"
+UNKNOWN = G + "test_missing_evidence_is_unknown_and_never_passes_and_a_warning_alone_never_blocks"
+SITE = G + "test_a_fork_moves_one_call_site_to_a_compatible_revision_from_the_boundary_and_the_other_site_runs_anew"
+SITE_BAD = G + "test_an_incompatible_or_unchanged_site_revision_is_refused_before_anything_is_written"
+DEPS = G + "test_an_undeclared_dependency_version_is_unknown_to_a_permitted_viewer_and_the_suffix_is_dispatched_again"
+UNSAFE = G + "test_an_unresolved_wait_join_or_write_disables_the_entry_with_its_blockers_and_nothing_starts_earlier"
+DAT2 = G + "test_a_simulated_copy_has_its_own_identity_and_the_approval_and_gate_evidence_stay_with_the_original"
+FLAT = G + "test_a_fork_beneath_a_flat_caller_restores_its_frame_without_intake_or_approval_and_reuses_the_sealed_binding"
+
 ROWS = {
     # ------------------------------------------------------------------ native rows
-    "NATIVE/FORK": ("unverified", [D02, D03, D04, DAT, D07], (
+    "NATIVE/FORK": ("pass", [D02, D03, D04, DAT, DAT2, D07, FLAT], (
         "observed on the seven-Round fixture: before R6 unchanged records no work in R1-5 and produces 76 then 69 with "
         "fresh operations; a simulated R6.5 sample 68 ends at R6 (target_met 68, no R7); after R6 with goal 68 only R7 "
         "runs and ends partial 69 budget_exhausted; one branch per launch request; the parent's events, data and "
-        "verdicts are unchanged; a simulated copy has its own observation and version identities. Not covered: the "
-        "U01 case of a business Loop beneath a flat Run Time caller after a clarification (boundaries are recorded only "
-        "for the root's own Loop, so no restored caller frame or sealed-binding reuse exists).")),
+        "verdicts are unchanged; a simulated copy has its own observation and version identities (DAT-05). U01: a flat "
+        "caller asks a clarification and calls the reviewed business Loop; selecting R2 of that invocation previews its "
+        "boundary with the sealed caller frame; the branch root waits on a fresh call operation with the imported "
+        "answer, never asks again (no Intake operation, wait or charge), runs a fresh invocation with the source "
+        "invocation's pinned bytes, pins and release from R2 only, waits for its own R2 approval, returns 69 / 31 once; "
+        "the parent tree is unchanged.")),
     "NATIVE/LEDGER": ("pass", [SCRUB, D03], (
         "observed: scrubbing Rounds 1-5 twice leaves events, data, verdicts and every table count unchanged with zero "
         "dispatch records; an unchanged before-R6 fork records only R6 and R7 as its own operations; the lineage keeps "
@@ -68,14 +87,13 @@ ROWS = {
         "whose local Loops all start at Round 1; the straight-line candidate child records only Round 0 (no synthetic "
         "Round).")),
     "V13/NLP-02": ("unverified", [SEVEN], (
-        "observed: the R6.5 Check operation, its two attempts and its input versions are recorded and readable. Not "
-        "covered: the navigation commands (producer and back, Previous Round selecting local R4, the parent command "
-        "returning to outer R6) are debugger UI features of the dbg package.")),
-    "V13/NLP-03": ("unverified", [SEVEN], (
-        "observed: the first R6.5 Check attempt fails transiently, attempt 2 of the same operation accepts 76; one "
-        "operation, one output set (verified 76, saved 4) and one charge, no extra Round. Not covered: delivering the "
-        "first attempt's result late (a synchronous task attempt that failed has no result to deliver), and the fault "
-        "is a transient failure rather than an elapsed timeout.")),
+        "observed: the R6.5 Check operation, its two attempts and its input versions are recorded and readable. Open: "
+        "the navigation commands (producer and back, Previous Round selecting local R4, the parent command returning "
+        "to outer R6) belong to the dbg package.")),
+    "V13/NLP-03": ("pass", [SEVEN, LATE], (
+        "observed: the R6.5 Check attempt 1 times out on the store clock (AttemptTimeout), attempt 2 of the same "
+        "operation on the same input versions accepts 76; one operation, one output set, one charge, no extra Round; "
+        "the late result of attempt 1 is recorded once as discarded (a `late` step) and overwrites nothing.")),
     "V13/NLP-04": ("pass", [SEAL], (
         "observed: the R6 child seals (end) after the parent's call and before its return with no parent step in "
         "between (the parent still waits); the return writes e_verified and e_saved once each; the R7 slot version is "
@@ -84,13 +102,14 @@ ROWS = {
         "observed: removing the slot's feedback mapping fails validation and freezing; goal 68 requests a repeat at "
         "the two-Round limit and exits budget_exhausted with no Round 3 entry; goal 70 reaches the goal at the limit "
         "and exits target_met.")),
-    "V13/TXN-03": ("unverified", [], (
-        "not exercised: no crash injection between closing R6 and inserting R7, or between commit and acknowledgement, "
-        "on the nested fixture.")),
-    "V13/BRK-02": ("unverified", [SEVEN], (
-        "observed: the 5 % acceptance at R6.5 and the failed required `verified <= 70` assertion are separate; the run "
-        "completes at 69 and retains the failure. Not covered: the output visible while a successor is held, a "
-        "missing-evidence (unknown) verdict that cannot pass and a warning that cannot block.")),
+    "V13/TXN-03": ("pass", [CRASH_IN, CRASH_AFTER], (
+        "observed: a crash inside the R7 entry transaction leaves R6 open with no R7 entry, slot version or boundary; a "
+        "crash after the entry committed (before acknowledgement) leaves one R7 entry, one fresh slot set and the "
+        "body's work durable; driving again replays idempotently (one entry, one boundary, 69).")),
+    "V13/BRK-02": ("pass", [SEVEN, HELD, UNKNOWN], (
+        "observed: the 5 % acceptance at R6.5 and the failed required `verified <= 70` check are separate verdicts; "
+        "while the successor is held at the gate the accepted 76 output is readable; completion at 69 retains the "
+        "failure; a check over missing evidence is unknown and never passes; a warning alone never holds the run.")),
     "V13/BRK-06": ("pass", [D07, SCRUB], (
         "observed: selecting local Round 2 of the R6 invocation returns no token and offers the outer R6 entry with "
         "the work it repeats; the explicit preview confirmed twice under one request id yields one branch (another "
@@ -123,40 +142,47 @@ ROWS = {
     "V13/DBG-09": ("pass", [D09], (
         "observed: goal 85 from R6: the parent's seven comparisons keep 70, the branch's first comparison (R6) reads "
         "85 and ends target_met 76; the preview offers the whole-run option from Round 1.")),
-    "V13/DBG-10": ("blocked", [D19], (
-        "a fork cannot change a Skill at one call site: the preview refuses `skill` as unsupported_override. Per-site "
-        "Skill revision overrides belong to the dbg package.")),
-    "V13/DBG-11": ("unverified", [D03], (
-        "observed: every reached operation of the suffix executes anew (no suffix reuse exists). Not covered: the "
-        "fixture has no independent sibling with identical inputs, and no cache-read audit was taken.")),
+    "V13/DBG-10": ("pass", [SITE, SITE_BAD], (
+        "observed: a preview with `sites` moves only Second's call site to a new compatible Agent revision (checked "
+        "with compose.preview_binding; incompatible, unchanged and unknown sites are refused with nothing written); the "
+        "branch runs from R2 only, First keeps its pin and Skill, Second runs the new Skill, every suffix call executes "
+        "anew; the branch root is its own archived revision, so no project head moves; the parent is unchanged.")),
+    "V13/DBG-11": ("pass", [SITE, D03], (
+        "observed: the sibling First at R2 has exactly the parent's input digest and is dispatched again in the branch "
+        "(a fresh succeeded provider attempt with run-scoped ids); the branch's usage audit holds only its own "
+        "input/output reports, and no cached-input metric or parent attempt is read.")),
     "V13/DBG-14": ("pass", [D14, D07], (
         "observed: a retried confirmation with the same request id and body returns the same branch and writes no row, "
         "also after the token expired; a changed body under that id conflicts (409) with no row written; one branch "
         "run with one start.")),
-    "V13/DBG-15": ("unverified", [], (
-        "not covered: the boundary row is written by runs._boundary in its own transaction after the engine commits "
-        "the Round entry, not inside the entry transaction; a crash between the two leaves no boundary for that "
-        "Round (no partial snapshot) but recovery does not create it.")),
+    "V13/DBG-15": ("pass", [CRASH_IN, CRASH_AFTER], (
+        "observed: the boundary is written by Engine.on_round inside the Round-entry transaction; a crash inside it "
+        "leaves no boundary (no partial snapshot) and recovery commits exactly one; a crash after it leaves exactly "
+        "one, and a replay adds none.")),
     "V13/DBG-16": ("pass", [D16], (
         "observed: a corrupted version of the R6 boundary blocks both a new preview and the launch of an existing one "
         "with missing_snapshot, writes nothing and runs nothing; R2 stays readable and forkable.")),
-    "V13/DBG-17": ("unverified", [], (
-        "not covered: boundaries are recorded only at the root Loop's entry node, and no blocker is computed for an "
-        "unresolved write, Wait or Join; the fixture has none.")),
+    "V13/DBG-17": ("pass", [UNSAFE], (
+        "observed: at a pending Approval Wait inside an open Fork/Join, `after R1` is offered disabled "
+        "(unsafe_boundary) with its wait and join blockers, no token and no row written; the entries list shows it "
+        "disabled beside the available R1 start; after a crash inside the protected write the blocker is the intended "
+        "write; a launch without a token starts nothing; once reconciled and R2 is entered the entry is safe.")),
     "V13/DBG-18": ("unverified", [D18], (
         "observed: after revoking `run` the launch of an earlier preview is denied (403) with no row written; after "
-        "revoking `read` the fork diff and lineage are refused outright. Not covered: suppression of restricted derived "
-        "values in a partly visible comparison and in exports.")),
+        "revoking `read` the fork diff and lineage are refused outright. Open: suppressing restricted derived values in "
+        "a partly visible comparison and in exports belongs to the iso package (access.export_run / filter_export).")),
     "V13/DBG-19": ("pass", [D19], (
         "observed: a wrong slot type, an unknown slot, a wrong input type, an unknown input, a budget override, a "
         "Skill override and a malformed observation row are each refused before scheduling, with no row written.")),
     "V13/DBG-25": ("unverified", [D02, SEAL], (
         "observed: imported versions record their origin (owner run, version, cut, digest) and a slot version names "
-        "its producer. Not covered: a navigation that resolves producer, mapping, child, predicate and selected path "
-        "across the cutoff.")),
-    "V13/DBG-26": ("blocked", [], (
-        "no external dependency versions are recorded for a fork; an unknown dependency cannot be shown. Belongs to "
-        "the dbg package.")),
+        "its producer. Open: navigation resolving producer, mapping, child, predicate and selected path across the "
+        "cutoff belongs to the dbg package (find-producer, step).")),
+    "V13/DBG-26": ("pass", [DEPS], (
+        "observed: the preview and lineage list the release's external dependencies with their declared versions "
+        "(`unknown` for a model and provider that declare none, the declared version of a rebound site's model); "
+        "`reuse: none`; every reached suffix call dispatches again with its parent's inputs; the reviewer reads the "
+        "unknowns in the lineage, is refused a preview, and loses the lineage when read is revoked.")),
     "V13/DBG-29": ("pass", [D29], (
         "observed: while the parent is held at R4, an event page and the R1-3 Round views are taken; after it "
         "advances to completion the same page and views are identical, and only an explicit follow (after the cursor) "
@@ -166,17 +192,18 @@ ROWS = {
         "first changed operand (R6 Target left 76 / 68) and both exits; with equal latencies (69) it names the fork's "
         "requested repeat and forced budget_exhausted against the source's target_met. Comparing arbitrary runs "
         "belongs to the dbg package.")),
-    "V13/DAT-05": ("unverified", [DAT], (
-        "observed: the simulated R6.5 reading has its own observation id and digest and is labelled simulated; every "
-        "data version of the branch is new; the project's observation rows and the parent's failed verdict stay with "
-        "the original, the branch has no verdict. Not covered: the fixture has no approved claims and no live gate "
-        "evidence, so their association with the original is not shown.")),
+    "V13/DAT-05": ("pass", [DAT, DAT2], (
+        "observed with an Approval Wait, a protected Record write per Round and an assert gate held at R1: the simulated "
+        "R2 reading has its own observation id and digest; every data version of the copy is new and each import names "
+        "its parent version; the copy waits for and records its own approval and write; the project's observation "
+        "rows, the original's two approvals, writes, gate rows and failed verdict stay with the original; the copy has "
+        "no gate or verdict.")),
     "V13/OBS-01": ("pass", [KRUN], (
         "observed: two outer Rounds, three local Rounds, two parent comparisons (76/70 false, 69/70 true) and the exact "
         "99, 76 and 69 us observations.")),
     "V13/OBS-03": ("blocked", [], (
-        "no reduced run export exists in this candidate; the 'no repeated PR or publication' clause is covered by the "
-        "merge receipts of P02 but the export clause is not.")),
+        "open: the reduced run export belongs to the iso package (access.export_run / filter_export); the 'no repeated "
+        "PR or publication' clause is covered by the merge receipts of P02.")),
     # ------------------------------------------------------------------ inspection
     "V13/TRC-01": ("pass", [KRUN, KRST], (
         "observed: two outer Rounds, local Rounds 1-2 under R1 and 1 under R2, three distinct candidate invocations; "
@@ -186,11 +213,11 @@ ROWS = {
         "reads base 100, and no root version holds 99.")),
     "V13/TRC-03": ("unverified", [KRUN], (
         "observed: the R2 slot version's producer is R1's e_verified version (from the child return, source call); 76 "
-        "and 24 are inspectable. Not covered: the link to the accepted check and 'Back restores the original scope' "
-        "(UI navigation).")),
+        "and 24 are inspectable. Open: the link to the accepted check and 'Back restores the original scope' belong to "
+        "the dbg package's navigation (find-producer).")),
     "V13/TRC-04": ("unverified", [KRUN], (
-        "observed: operands 76 / 70 give false and 69 / 70 true, one repeat then target_met. Not covered: the "
-        "selection and timeline cursor across focus changes (UI).")),
+        "observed: operands 76 / 70 give false and 69 / 70 true, one repeat then target_met. Open: the selection and "
+        "timeline cursor across focus changes belong to the dbg package's navigation and step.")),
     "V13/TRC-05": ("pass", [KGOAL], (
         "observed: goal 68 ends partial budget_exhausted at 69 after both child Rounds completed, no third Round; as a "
         "fork of the goal-70 run before Round 1, the fork diff names the goal (R1 Target right 70 / 68), the R2 route "
@@ -199,9 +226,11 @@ ROWS = {
     "V13/TRC-06": ("pass", [K98], (
         "observed: 99 and 98 rejected, the second local repeat denied (iteration 3 of at most 2), the child returns "
         "partial 100 / 0, the parent exits round_exhausted with no Target or Met step, no `met` value and no R2.")),
-    "V13/TRC-07": ("unverified", [], (
-        "not covered on the nested fixture: two transient failures before a successful candidate, a restart after the "
-        "child seal and a duplicate child return.")),
+    "V13/TRC-07": ("pass", [THREE], (
+        "observed on the nested fixture: two transient failures then success are three attempts of one logical Check "
+        "on identical inputs with one output set; a crash after the child sealed and a duplicate return consume one "
+        "return (the duplicate is recorded, applies nothing) with no extra Loop entry; a pre-consumption event cursor "
+        "still shows the parent waiting.")),
     # ------------------------------------------------------------------ performance pack
     "V13/PERF-01": ("pass", [P + "test_perf01_a_replaced_head_is_revalidated_approved_and_promoted_with_the_original_deadline"],
                     "observed: wait -> validate -> wait -> promote, one pair, one slot, two iterations, one promotion, "
@@ -233,14 +262,14 @@ ROWS = {
     "V13/PERF-13": ("pass", [P + "test_perf13_replayed_candidate_samples_as_the_merge_measurement_block_promotion"],
                     "observed: blocked post_merge_verification_failed, the prior baseline kept."),
     # ------------------------------------------------------------------ canvas / composition
-    "V13/CAN-10": ("unverified", [], (
-        "not covered: replaying a delayed first-Round value after entering Round 2 and a crash after the feedback "
-        "commit.")),
-    "V13/CMP-02": ("unverified", [KRUN], (
-        "observed on a three-level fixture: parent -> Round Agent (local Loop) -> straight-line candidate; input "
-        "versions across both boundaries, six invocations, 69 us target_met, the second outer call starts at local "
-        "Round 1. Deviation: K3's two leaf Agents (analyst / engineer with scripted model responses) are replaced by "
-        "one trusted sample task, so 'exact nesting' of K is not shown.")),
+    "V13/CAN-10": ("pass", [DELAYED], (
+        "observed: a delayed Round 1 return after the feedback commit and a crash is discarded; the second Measure "
+        "sees 76 and Round 2 once (69 us at R2.1 for sync@2.1); no earlier value replaces an input.")),
+    "V13/CMP-02": ("pass", [KRUN], (
+        "observed: K exactly: parent -> Round Agent (local Loop) -> Candidate workflow calling the leaf Agents K "
+        "Analyst and K Engineer (provider.expr Skills) and measuring the returned patch; nesting depths "
+        "[1,2,2,3,3,3] with their parents, one Analyst and one Engineer dispatch per candidate, plans layout / spill / "
+        "sync with leaf inputs 76, 2, 1; 69 us target_met; the second outer call starts at local Round 1.")),
     "V13/CMP-03": ("pass", [K98], (
         "observed: second observation 98: two rejected local Rounds, partial 100 us / 0, parent round_exhausted with no "
         "comparison and no second outer call.")),

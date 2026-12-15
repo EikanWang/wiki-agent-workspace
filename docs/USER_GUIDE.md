@@ -1811,7 +1811,15 @@ network or a real model: Agents answer through deterministic local test provider
   after a Round, change a Loop value, a run input from that Round on (for example the goal) or a simulated reading
   that only the new run sees. Selecting a step inside a nested workflow offers the start of its outer Round instead.
   The new run inherits the earlier Rounds without running them again; its lineage shows what it inherited and what
-  it did itself, and its diff shows Round by Round what changed against the run it came from.
+  it did itself, and its diff shows Round by Round what changed against the run it came from. A fork can also move one
+  call site to another compatible revision of its Agent; every other call keeps its pin. A position that is not safe
+  to fork from (a pending approval, an open parallel step, an unfinished write) is shown disabled with the reasons,
+  beside the Round start you may pick instead. A run whose Loop sits in a workflow it calls (for example after an
+  intake question) is forked by picking a Round of that workflow; the intake is not asked again, but approvals in the
+  new Rounds are. The fork lists the model, provider and tool versions it depends on (unknown when not declared) and
+  runs every call again.
+- **Checks.** A debug assertion is required or a warning. It passes, fails or is unknown when its evidence is
+  missing (never a pass); a warning never holds the run. A finished run keeps its failed checks in the summary.
 - **Waits expire.** An Approval or Clarification not answered within a day takes its *timeout* route on its own;
   an answer sent later is refused. **continue** on a held run never approves anything.
 - **Usage** shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many

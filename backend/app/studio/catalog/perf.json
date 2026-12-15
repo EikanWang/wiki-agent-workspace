@@ -1338,6 +1338,54 @@
    }
   },
   {
+   "ref": "perf.patch-sample@1",
+   "kind": "task",
+   "impl": "perf.patch-sample",
+   "effect": "none",
+   "label": "Candidate latency",
+   "description": "Reads the scripted latency (us) of one candidate patch from the project's `sample` observations {outer, round, us, plan?} (the newest row wins; a branch run's simulated rows come after the project's). The patch must be the one bound to its plan and to that pair of Rounds (`<plan>@<outer>.<round>`) and a row naming a plan must name this one, else the read fails `unbound_patch`; the plan and the patch are recorded with the read.",
+   "inputs": {
+    "base": "Integer",
+    "outer": "Iteration",
+    "round": "Iteration",
+    "plan": "Text",
+    "patch": "Text"
+   },
+   "outputs": {
+    "sample": "Integer"
+   },
+   "outcomes": {
+    "done": [
+     "sample"
+    ]
+   }
+  },
+  {
+   "ref": "perf.candidate-end@1",
+   "kind": "end",
+   "impl": "core.select",
+   "effect": "none",
+   "label": "Candidate End",
+   "description": "Returns the plan and the patch bound to it with status completed.",
+   "inputs": {
+    "plan": "Text",
+    "patch": "Text"
+   },
+   "outputs": {
+    "plan": "Text",
+    "patch": "Text"
+   },
+   "outcomes": {
+    "end": [
+     "plan",
+     "patch"
+    ]
+   },
+   "statuses": [
+    "completed"
+   ]
+  },
+  {
    "ref": "perf.gain@1",
    "kind": "task",
    "impl": "perf.gain",

@@ -13,6 +13,7 @@ notion of, through the engine's own extension points:
   `usage_observation`) next to the engine's own `wf_invocations` / `wf_traces`;
 - `Engine.hold` and `Engine.on_commit`: debug gates, step intents and after-phase rules (`debug.py`); the commit
   observer also carries the test-only crash faults (`Host.faults`, `Crash`).
+- `Engine.on_round`: the Round boundary, written in the Round-entry transaction (`runs.record_boundary`).
 """
 
 from __future__ import annotations
@@ -493,6 +494,7 @@ class Host:
         self.clock: Any = SystemClock()  # the clock of every run of this store (wait deadlines); a test may replace it
         self.engine.hold = lambda run: bool(self.hold_fn and self.hold_fn(self, run))
         self.engine.on_commit = lambda *a: debug.on_commit(self, *a)
+        self.engine.on_round = runs.record_boundary
         self._lock = threading.RLock()
         for rel, root in self.session.read(lambda db: [(r[0], r[1]) for r in db.execute(
                 "SELECT release, root_rev FROM release_build ORDER BY created_seq")]):

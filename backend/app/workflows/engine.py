@@ -286,6 +286,10 @@ class Engine:
         # rows, last transition seq): what it writes commits or rolls back with the checkpoint; it may return a callable
         # run once the checkpoint committed. None by default.
         self.on_commit: Callable[..., Callable[[], None] | None] | None = None
+        # A host callback run inside the transaction that enters a native Loop Round (iteration 1 or a repeat):
+        # `on_round(session, run, entry)` with entry {loop, iteration, node, state, seq}; what it writes commits or
+        # rolls back with the entry. None by default.
+        self.on_round: Callable[[Any, RunView, dict[str, Any]], None] | None = None
 
     def reg(self, run: RunView | dict[str, Any]) -> Registry:
         rel = run.registry if isinstance(run, RunView) else release_of(run)

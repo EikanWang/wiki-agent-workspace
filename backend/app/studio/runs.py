@@ -16,7 +16,7 @@ import json
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..errors import ApiError
 from ..models import WfCharge, WfData, WfOperation, WfRun, WfTransition, WfWait
@@ -25,7 +25,7 @@ from ..workflows.native import calls
 from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import all_nodes, inputs_of, optional_inputs
 from ..workflows.native.types import check as check_value
-from . import access, compose, release, service
+from . import access, checks, compose, release, service
 from . import usage as usage_mod
 from .host import Host
 from .impls import expr
@@ -490,7 +490,8 @@ def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     """A debug plan: typed breakpoint and assertion rules at node sites ({id, kind: break | assert, site: node path
     ("Loop/A"), call?: the call path of one call site, round?: n, expr?: Boolean expression over the node's inputs
     (before) or committed outputs (after), phase?: before | after (a breakpoint holds before by default, an assertion
-    checks after), perAttempt?: also hold every retry attempt of the operation})."""
+    checks after), perAttempt?: also hold every retry attempt of the operation, severity?: required |
+    warning, pause?: a required assertion that does not pass holds the run (`checks`)})."""
     project = body.get("project")
     rules = body.get("rules")
 
@@ -518,6 +519,8 @@ def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                     expr.Parser(str(r.get("expr") or "")).parse()
                 except expr.ExprError as exc:
                     raise rejected(str(exc), "invalid_expression", location=f"rules[{i}].expr") from None
+            for msg, loc in checks.problems(r, f"rules[{i}]"):
+                raise bad(msg, location=loc)
         dg = digest_of(rules)
         row = db.execute("SELECT plan_id FROM debug_plan WHERE project_id=? AND digest=?", (project, dg)).fetchone()
         if row:
@@ -594,17 +597,14 @@ def _phase(r: dict[str, Any]) -> str:
 
 
 def hold(host: Host, run: Any) -> bool:
-    """`Engine.hold` for Studio runs, called before every activation: records a Round boundary when a Loop Round
-    begins, then (debug runs) the debugger's gates, rules and step intents (`debug.hold`). A rule names its site in
+    """`Engine.hold` for Studio runs, called before every activation: the debugger's gates, rules and step intents
+    (`debug.hold`; the Round boundary is written by `Engine.on_round`, `record_boundary`). A rule names its site in
     its own workflow (`Loop/A`), optionally the call path of one call site (`Loop[2]/A`, so another site calling the
     same workflow never triggers it), a Round and the workflow revision. A failed assertion is a verdict, never a
-    stop."""
+    route change; only a required one with `pause` holds the run (`checks.pauses`)."""
     from . import debug
 
-    root = run.root or run.id
-    if run.attempt <= 1:
-        _boundary(host, run, root)
-    return debug.hold(host, run, root)
+    return debug.hold(host, run, run.root or run.id)
 
 
 def settle_checks(host: Host, rid: str) -> None:
@@ -626,6 +626,11 @@ async def command(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dic
     return await debug.command(host, actor, rid, body)
 
 
+def check_summary(host: Host, actor: str, rid: str) -> dict[str, Any]:
+    """The run's check verdict over its plan's rules (`checks.summary`)."""
+    return checks.summary(_plan(host, rid) or [], verdicts(host, actor, rid))
+
+
 def verdicts(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
     meta = meta_row(host, actor, rid)
     tree = _tree(host, rid)
@@ -639,23 +644,24 @@ def verdicts(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
 
 
 # ====================================================================== Rounds and historical forks
-def _boundary(host: Host, run: Any, root: str) -> None:
-    """A Loop Round's safe restart boundary: the checkpoint before the first activation of the Round."""
-    if not run.loop or run.iteration < 1:
-        return
-    entry = run.definition["nodes"][run.loop].get("entry")
-    if run.node != entry:
-        return
-    st = {"node": run.node, "loop": run.loop, "iteration": run.iteration, "state": run.state}
+def record_boundary(s: Any, run: Any, entry: dict[str, Any]) -> None:
+    """`Engine.on_round`: a Loop Round's safe restart boundary (the run's checkpoint right after the Round entry, the
+    Round's slot versions and the root's charged activations), written inside the engine's Round-entry transaction,
+    so a Round entry and its boundary commit or roll back together (in every invocation of a tree). Beneath flat
+    callers the boundary also seals their frames (`forks.frames`)."""
+    from .forks import frames
 
-    def put(db):
-        if db.execute("SELECT 1 FROM boundary WHERE run_id=? AND loop=? AND round=?",
-                      (run.id, run.loop, run.iteration)).fetchone():
-            return
-        db.execute("INSERT INTO boundary(boundary_id,run_id,loop,round,transition_seq,state,digest,charged) "
-                   "VALUES(?,?,?,?,?,?,?,?)", ("bd_" + service.new_id()[:16], run.id, run.loop, run.iteration, run.seq,
-                                               canonical(st), digest_of(st), _charged(host, root)))
-    host.session.write(put)
+    st = {"node": entry["node"], "loop": entry["loop"], "iteration": entry["iteration"], "state": entry["state"]}
+    if run.parent:
+        fr = frames(s, run.id)
+        if fr:
+            st["frames"] = fr
+    charged = s.scalar(select(func.count()).select_from(WfCharge).where(WfCharge.root_id == (run.root or run.id))) or 0
+    s.connection().exec_driver_sql(
+        "INSERT INTO boundary(boundary_id,run_id,loop,round,transition_seq,state,digest,charged) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(run_id,loop,round) DO NOTHING",
+        ("bd_" + service.new_id()[:16], run.id, entry["loop"], entry["iteration"], entry["seq"], canonical(st),
+         digest_of(st), charged))
 
 
 def boundaries(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:

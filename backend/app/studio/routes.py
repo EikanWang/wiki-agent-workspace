@@ -471,7 +471,8 @@ def cancel(name: str, rid: str, request: Request, ctx: AppContext = Depends(requ
 @router.get("/stores/{name}/runs/{rid}/verdicts")
 def verdicts(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
-    return {"verdicts": runs.verdicts(h, _actor(request, h), rid)}
+    actor = _actor(request, h)
+    return {"verdicts": runs.verdicts(h, actor, rid), "summary": runs.check_summary(h, actor, rid)}
 
 
 @router.get("/stores/{name}/runs/{rid}/usage")
@@ -490,6 +491,12 @@ def boundaries(name: str, rid: str, request: Request, ctx: AppContext = Depends(
 def fork_lineage(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
     return forks.lineage(h, _actor(request, h), rid)
+
+
+@router.get("/stores/{name}/runs/{rid}/fork/entries")
+def fork_entries(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return forks.entries(h, _actor(request, h), rid)
 
 
 @router.get("/stores/{name}/runs/{rid}/fork/diff")

@@ -34,7 +34,7 @@ from ..models import WfData, WfOperation, WfRun, WfTransition, WfWait
 from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import visibility
 from ..workflows.native.runtime import fork_state
-from . import runs, service
+from . import checks, runs, service
 from .host import Crash, Host, crash_due
 from .release import canonical
 from .service import bad, conflict, missing
@@ -98,10 +98,15 @@ def _after(host: Host, db: _Raw, run: Any, root: str, rules: list[dict[str, Any]
         op = t.get("op_id")
         outs = {r.port: json.loads(r.value_json) for r in rows if isinstance(r, WfData) and r.op_id == op and r.port}
         site = runs._site(t.get("loop_node"), t.get("node"))
+        brk = []
         for r in hits:
             if r["kind"] == "assert":
-                runs._verdict(db, run.id, r["id"], site, first + i, _verdict_of(r, outs), outs)
-        brk = [r["id"] for r in hits if r["kind"] == "break" and (not r.get("expr") or _verdict_of(r, outs) == "pass")]
+                v = _verdict_of(r, outs)
+                runs._verdict(db, run.id, r["id"], site, first + i, v, outs)
+                if checks.pauses(r, v):
+                    brk.append(r["id"])
+            elif not r.get("expr") or _verdict_of(r, outs) == "pass":
+                brk.append(r["id"])
         if brk and not held and t.get("kind") != "end" and status not in runs.TERMINAL:
             held = _put_gate(db, host, run, root, brk[0], site, "after", t.get("iteration") or 0, first + i,
                              {"reasons": brk}) is not None
@@ -142,7 +147,7 @@ def _put_gate(db: Any, host: Host, run: Any, root: str, rule: str, site: str, ph
 
 
 def hold(host: Host, run: Any, root: str) -> bool:
-    """`Engine.hold` for a debug run (after `runs.hold` recorded the Round boundary): held while the run holds a gate
+    """`Engine.hold` for a debug run: held while the run holds a gate
     or the run-wide hold is on; otherwise the plan's before-phase rules at this site (a breakpoint holds, an assertion
     records its verdict over the bound inputs) and the step intent. A retry attempt (`attempt` > 1) is held only by a
     rule that asks for it (`perAttempt: true`), never by a step. A conditional breakpoint (`expr`) holds only when its
@@ -165,7 +170,10 @@ def hold(host: Host, run: Any, root: str) -> bool:
         hits = []
         for r in before:
             if r["kind"] == "assert":
-                runs._verdict(db, run.id, r["id"], site, run.seq, _verdict_of(r, inputs), inputs)
+                v = _verdict_of(r, inputs)
+                runs._verdict(db, run.id, r["id"], site, run.seq, v, inputs)
+                if checks.pauses(r, v):  # a required observational assertion that did not pass
+                    hits.append(r["id"])
             elif not r.get("expr") or _verdict_of(r, inputs) == "pass":  # an unknown operand never triggers
                 hits.append(r["id"])
         if not hits and not reached:
