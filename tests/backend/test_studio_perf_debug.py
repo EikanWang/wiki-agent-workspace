@@ -703,7 +703,7 @@ def test_replaying_a_merged_optimization_twice_repeats_no_pull_request_merge_or_
             st.drive(rid)
             for pr in ("opt-1", "opt-2"):
                 again = pf.deliver(rid, pr, f"d-{pr}")
-                assert not again["resumed"]
+                assert again["replayed"]  # the first answer again; nothing below moves
         assert views[0] == views[1]
         assert prs(st, rid) == opened and receipts(st) == merges
         assert counts(st) == before and published() == ends == (1, ends[1])
