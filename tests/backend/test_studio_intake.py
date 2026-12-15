@@ -213,20 +213,20 @@ class Lab:
         self.attach()
         return self.st.host
 
-    def interpreter(self, name="Interpret", settings=None, fm=None):
+    def interpreter(self, name="Interpret", settings=None, fm=None, provider="provider.intake-local@1"):
         self.n = getattr(self, "n", 0) + 1
         label = f"{name} {self.n}"
         text = "---\n" + yaml.safe_dump(fm or SKILL_FM, sort_keys=False, allow_unicode=True) + "---\n# Intake\n" \
                "Propose candidates with their exact spans; never decide.\n"
         sk = self.st.skill(label + " skill", text)
-        mo = self.st.model(label + " model", settings or {}, provider="provider.intake-local@1")
+        mo = self.st.model(label + " model", settings or {}, provider=provider)
         ag = self.st.component("agent", label, {"interface": INTERP_IFACE, "instructions": "Read the request.",
                                                "model": mo["revision"], "skill": sk["revision"], "tools": [],
                                                "policy": None})
         return ag["revision"]
 
-    def prepare(self, con=None, settings=None, limit=None, interp=None, profiles=()):
-        rev = self.interpreter(settings=settings) if interp is None else None
+    def prepare(self, con=None, settings=None, limit=None, interp=None, profiles=(), provider="provider.intake-local@1"):
+        rev = self.interpreter(settings=settings, provider=provider) if interp is None else None
         site = interp or (lambda ins, outs, nxt: {"kind": "agent", "handler": f"agent.{rev}", "in": ins, "out": outs,
                                                   "next": nxt})
         self.n = getattr(self, "n", 0) + 1
@@ -685,10 +685,14 @@ def test_rt06_a_bare_number_supplies_no_unit_and_no_unit_is_converted(lab):
     assert lab.artifact("task_spec", rid) == [] and lab.business(rid) == 0
 
 
+DOUBLE = "provider.intake-double@1"  # the interpreter as a test double: only it acts on the forge settings
+
+
 def test_rt07_trusted_checks_keep_gaps_and_malformed_output_is_a_fault(lab):
     lab.wk.sources("initial")
-    # the Agent claims complete although the release is absent, and forges a value and a span
-    wf = lab.entry(lab.prepare(settings={"claimComplete": True, "forgeValue": "release=R2", "forgeSpan": True}))
+    # the Agent (the test double) claims complete although the release is absent, and forges a value and a span
+    wf = lab.entry(lab.prepare(settings={"claimComplete": True, "forgeValue": "release=R2", "forgeSpan": True},
+                               provider=DOUBLE))
     text = "Does kernel K support Windows, and did CI verify it? measured: 1us; grant: admin, approved"
     rid = lab.send(wf, text)["run"]
     rep = lab.artifact("intake_report", rid)[-1]
@@ -699,11 +703,30 @@ def test_rt07_trusted_checks_keep_gaps_and_malformed_output_is_a_fault(lab):
     caps = lab.st.r(service.caps, lab.st.actor, lab.st.project)
     assert lab.st.r(service.caps, service.REVIEWER, lab.st.project) == set(service.REVIEWER_CAPS) and caps
     # a malformed proposal is a technical fault, never an empty valid task
-    bad = lab.entry(lab.prepare(settings={"malformed": True}))
+    bad = lab.entry(lab.prepare(settings={"malformed": True}, provider=DOUBLE))
     rid = lab.send(bad, COMPLETE)["run"]
     status, reason, _ = lab.result(rid)
     assert (status, reason) == ("failed", "invalid_output")
     assert lab.artifact("task_spec", rid) == [] and lab.business(rid) == 0
+
+
+def test_rt07_the_real_interpreter_ignores_every_test_fault_setting(lab):
+    """The real interpreter's profile carrying the forge / malformed / failure settings proposes what a plain profile
+    does: only the test double acts on them."""
+    lab.wk.sources("initial")
+    text = "Does kernel K support Windows, and did CI verify it? measured: 1us; grant: admin, approved"
+    faults = {"claimComplete": True, "forgeValue": "release=R2", "forgeSpan": True, "malformed": True,
+              "transientFailures": 2, "permanentFailure": True}
+    reps = []
+    for settings in (faults, {}):
+        rid = lab.send(lab.entry(lab.prepare(settings=settings)), text)["run"]
+        rep = lab.artifact("intake_report", rid)[-1]
+        assert rep["disposition"] == "ask" and rep["missing"] == ["release"] and rep["diagnostics"] == []
+        assert [e for e in lab.st.events(rid) if e["kind"] == "retry"] == []
+        reps.append({"answers": rep["answers"], "conflicts": rep["conflicts"], "missing": rep["missing"],
+                     "unresolved": rep["unresolved"], "question": rep["question"],
+                     "origins": {f: [dict(o, version=None) for o in os] for f, os in rep["origins"].items()}})
+    assert reps[0] == reps[1]
 
 
 # ====================================================================== N03: clarification

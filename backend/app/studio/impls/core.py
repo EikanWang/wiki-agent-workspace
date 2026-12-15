@@ -118,6 +118,7 @@ class ExpressionProvider:
 
     reports = ("input_tokens", "output_tokens")
     uses_tools = True
+    double = True  # a deterministic test double (`impls.is_double`)
 
     def _steps(self, steps: Any, bound: dict[str, Any], toolbox: Any) -> None:
         from ...workflows.isolation import Denied

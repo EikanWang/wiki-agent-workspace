@@ -46,7 +46,8 @@ class LocalModel:
     """The model adapter of every Studio profile (`studio-local`): the provider implementation the profile's
     descriptor names, called with the pinned Skill's front matter, the leaf's input data and the profile settings.
     Deterministic test faults come from the settings (`transientFailures`: the first N calls of an operation fail
-    transiently; `permanentFailure`: every call fails and is never retried)."""
+    transiently; `permanentFailure`: every call fails and is never retried) and from `Host.faults`; they act only when
+    the provider is a deterministic test double (`impls.is_double`), never for a real provider."""
 
     contextual = True
 
@@ -76,13 +77,14 @@ class LocalModel:
             text, _ = reg.packages.load(request["skill"]["ref"], request["skill"]["digest"])
             meta = service.meta_of_text(text)
             transient = self.host.session.read(_transient_count, hc.op_id)
-            if settings.get("permanentFailure"):
+            double = impls.is_double(inst)
+            if double and settings.get("permanentFailure"):
                 state = "permanent"
                 raise Rejected("provider_failed", "the provider failed permanently (permanentFailure)",
                                [{"path": "model.settings.permanentFailure", "code": "provider_failed"}])
             injected = max([int(settings.get("transientFailures") or 0)] +
                            [int(f.get("transient") or 0) for f in self.host.faults if _fault_at(f, hc.run)
-                            and not f.get("after")])
+                            and not f.get("after")]) if double else 0
             if transient < injected:
                 state = "transient"
                 raise TransientError(f"the provider failed transiently (call {transient + 1} of {injected} injected)")
@@ -105,7 +107,8 @@ class LocalModel:
                 raise
             access.check_reply(self.host, hc, box, values)
             # a test fault after the provider answered (its tool calls done): the operation is retried
-            late = max([0] + [int(f.get("transient") or 0) for f in self.host.faults if f.get("after") and _fault_at(f, hc.run)])
+            late = max([0] + [int(f.get("transient") or 0) for f in self.host.faults if f.get("after") and _fault_at(f, hc.run)]
+                       ) if double else 0
             if self.host.session.read(_transient_count, hc.op_id) < late:
                 state = "transient"
                 raise TransientError("the provider failed transiently after answering (injected)")
@@ -489,6 +492,8 @@ class Host:
         self.hold_fn: Any = runs.hold
         # test-only fault hook: {site?, call?, transient: n} or {site?, call?, kind?, crash: before_commit | after_commit}
         self.faults: list[dict[str, Any]] = []
+        # test-only store flag (no route, setting or row sets it): while False a pack's recorded test faults are inert
+        self.test_faults = False
         self.gate_ttl: float | None = None  # seconds a debug gate stays valid (None: no expiry)
         # the assembled content of recent provider attempts (messages, data, recalled memory), in memory only:
         # isolation checks read it (`access.assembled`); the store keeps no prompt content

@@ -110,7 +110,7 @@ def model_test(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, 
     out["ran"] = True
     values: dict[str, Any] | None = None
     try:
-        if settings.get("permanentFailure"):
+        if impls.is_double(inst) and settings.get("permanentFailure"):
             raise Rejected("provider_failed", "the provider failed permanently (permanentFailure)",
                            [{"path": "settings.permanentFailure", "code": "provider_failed"}])
         if getattr(inst, "uses_tools", False):

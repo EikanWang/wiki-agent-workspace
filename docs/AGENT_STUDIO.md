@@ -36,9 +36,16 @@ action:
 | `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, delivered through the project's delivery inbox and reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
 `perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
 candidate End `perf.candidate-end@1`. Nothing reaches a real repository, device or PR. |
-| `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
+| `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`) and its test double `provider.intake-double@1` (the only one that acts on the test faults `malformed`, `forgeSpan`, `forgeValue`, `claimComplete`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
 | `wikitask` | The glue between a ready intake result and the `wiki` review: the trusted adapter to a typed `WikiQuestion`, the response formatters and the User Output End. |
 | `perftask` | The glue between a request and the `perf` optimizer: the `PerfProfile` / `PerfProfiles` types (an authorized measurement profile: its match fields, the goal / metric / bound fields and the environment), Keys `perftask.profiles@1` (the profiles' match keys for the validator; an optional Run Time pin narrows them to one, and a pin outside the list fails the run `access_denied` before any interpretation), the trusted adapter `perftask.state@1` (a ready TaskSpec of the profile the validator selected → the initial `PerfState`: metric, bound and unit must match the workload, else `invalid_goal`), the Finish `perftask.finish@1` (perf Finish plus its status and reason) and the formatter `perftask.respond@1`. No device is ever substituted: a request no authorized profile matches ends `partial` `profile_unavailable` with the optimizer undispatched. |
+
+Test faults act only on a deterministic test double (a provider implementation that declares `double = True`, such
+as `provider.expr@1`, `provider.tools@1` and the packs' `*-double` providers): a real provider's profile that carries
+`transientFailures`, `permanentFailure` or a pack's fault settings runs as if it did not, and the host's test-only
+fault hooks never reach it. A pack's recorded `fault` observations act only on a store whose host has the test-only
+flag `test_faults` set (no route or setting sets it), and a slow fault advances the run's virtual clock: nothing waits
+on the wall clock.
 
 A pack holds no graph: authors draw every workflow by hand from an empty project. A pack is only typed descriptors
 and the names of their implementations: installing one that names an implementation this build does not register,
@@ -56,7 +63,7 @@ questions and, when the final review judged some not covered, says so ("Final re
 Q2").
 
 A project's **observations** are what the outside world reports to a pack (`measurement`, `profile`, `branch`,
-`pull_request`, `fault`, `sample` rows `{id, kind, body}`). An admin appends them with
+`pull_request`, `fault` (test stores only), `sample` rows `{id, kind, body}`). An admin appends them with
 `POST /api/v1/studio/stores/{store}/projects/{project}/observations` (`GET` lists them); a row is immutable and the
 newest row of a kind is the current state. Runs never write them. A provider's notification and the rows it reports
 are delivered together through the delivery inbox (see [Running and debugging](#running-and-debugging)).

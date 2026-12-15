@@ -172,9 +172,10 @@ backend/app/
                    across Rounds), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, narrowed by call-site limits, with
-                   secret references resolved only at use, IsolatedSink, Artifacts), ledger.py (`World.ledger`: the
-                   typed read view of the core ledger — launcher, launch inputs, input versions, Wait admissions, an
-                   artifact's operation — so a pack never queries core tables), access.py
+                   secret references resolved only at use, IsolatedSink, Artifacts; test faults act only on a provider
+                   that is a test double, `impls.is_double`), ledger.py (`World.ledger`: the typed read view of the
+                   core ledger — launcher, launch inputs, input versions, Wait admissions, an artifact's operation —
+                   so a pack never queries core tables), access.py
                    (current-permission checks: host grants and viewers, private Skill markers and their owner,
                    restricted values, hidden definitions and runs, the access side of a binding preview, tool
                    denials at dispatch and per call, the assembled-input record, export filtering), runs.py

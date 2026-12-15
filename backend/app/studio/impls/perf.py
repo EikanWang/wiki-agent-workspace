@@ -5,7 +5,8 @@ provider for the proposal and implementation roles.
 
 The pack holds no graph, wiring, sample or answer. The author draws the graph; every measurement, profile, branch
 head and pull request state is an operator-recorded observation (`observations.py`, kinds `measurement`, `profile`,
-`branch`, `pull_request`, `fault`) read as the outside world's current report. `PerfState` is {setup, ref}: the
+`branch`, `pull_request`; `fault` only on a store with the test-only flag `Host.test_faults`) read as the outside
+world's current report. `PerfState` is {setup, ref}: the
 typed form the author entered and a sealed history record (`local_artifact` kind `perf_state`, one per operation, so
 a replayed operation finds its own record). Gate arithmetic is exact (fractions of integer samples).
 """
@@ -13,7 +14,6 @@ a replayed operation finds its own record). Gate arithmetic is exact (fractions 
 from __future__ import annotations
 
 import hashlib
-import time
 from fractions import Fraction
 from typing import Any
 
@@ -119,7 +119,10 @@ def _faulted(ctx: Any, target: str, **match: Any) -> None:
     """A test fault recorded as an observation {target, transient: n, slow: n, seconds: s, round?, ...match}: the
     first `slow` attempts of the matching operation take `seconds` on the run's clock (an attempt past its deadline
     is timed out by the engine and its result discarded), the first `transient` attempts fail transiently (the
-    engine retries the same operation)."""
+    engine retries the same operation). Inert unless the store's test-only flag is set (`Host.test_faults`); nothing
+    waits on the wall clock: a slow attempt advances the run's virtual clock."""
+    if not _world(ctx).host.test_faults:
+        return
     where = {"round": ctx.run.iteration, **match}
     n = int(ctx.op_attempt or 1)
     for f in _obs(ctx, "fault"):
@@ -127,11 +130,11 @@ def _faulted(ctx: Any, target: str, **match: Any) -> None:
         if b.get("target") != target or not all(where.get(k) == v for k, v in b.items() if k not in FAULT_KEYS):
             continue
         if n <= int(b.get("slow") or 0):
-            seconds, clock = float(b.get("seconds") or 0), ctx.adapters.clock
-            if hasattr(clock, "advance"):
-                clock.advance(seconds)  # a virtual clock
-            else:
-                time.sleep(seconds)
+            clock = ctx.adapters.clock
+            if not hasattr(clock, "advance"):
+                raise Fail("invalid_fault", f"the slow fault {f['id']} needs a virtual run clock (nothing waits on "
+                                            "the wall clock)")
+            clock.advance(float(b.get("seconds") or 0))
         if n <= int(b.get("transient") or 0):
             raise TransientError(f"{target} read failed transiently (attempt {ctx.op_attempt})")
 
@@ -195,6 +198,7 @@ class PerfDouble:
     {"<base>/<plan id>": head} names for the reservation. Neither validates, approves or promotes anything."""
 
     reports = ("input_tokens", "output_tokens")
+    double = True  # a deterministic test double (`impls.is_double`)
 
     def usage(self, request: dict[str, Any], reply: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"metric": "input_tokens", "report": "final", "value": tokens(request.get("data")), "unit": "token"},
