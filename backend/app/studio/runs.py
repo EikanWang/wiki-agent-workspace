@@ -26,7 +26,7 @@ from ..workflows.native import calls
 from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import all_nodes, inputs_of
 from ..workflows.native.types import check as check_value
-from . import release, service
+from . import compose, release, service
 from . import usage as usage_mod
 from .host import Host
 from .impls import expr
@@ -53,6 +53,7 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
             raise rejected("select a workflow revision of this project", "invalid_revision", location="revision")
         if mode not in ("normal", "debug"):
             raise bad("mode is normal or debug", location="mode")
+        compose.check_launch(db, rev_id)  # a call cycle or depth stored by an older build dispatches nothing
     host.session.read(check)
     rel, wf_id = _release(host, rev_id)
     d = host.definition(wf_id)

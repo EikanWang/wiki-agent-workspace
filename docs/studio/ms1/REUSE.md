@@ -96,6 +96,7 @@ ledger.** Concretely:
 | `host.py` | **new (wiring)** | `Engine(db, releases=…, adapters_factory=…)`, `Adapters`, `TransientError`, `isolation.Denied`, `Rejected` | One engine per store with explicit releases (never `default_releases()`). `LocalModel` (contextual model adapter: dispatch and usage records, transient/permanent faults), `Toolbox` (an Agent's granted tools; every call audited as `local_artifact` kind `tool_call`; refusal → `Denied` → `access_denied`; `stamp` overwrites a reply's `receipt` with the attempt's real records), `IsolatedSink`, `Artifacts` (sealed `la_…` records), `World`, `host.origins`. | done |
 | `runs.py` | **new (delegating)** | `Engine.start/drive/recover/deliver_event`, `native/service` (`run_data`), `native/calls`, `grammar.all_nodes`, `wf_*` models | Launch with reserved run id and receipts, status/outputs, events, values, Rounds, Waits and replies (005 `wait_admission`), debug plans and gates via `Engine.hold`, assertions, boundaries, fork preview/launch, usage. | done |
 | `routes.py` | **new (routes)** | `deps.require_auth` / `require_auth_mutating`, `errors.ApiError`, the engine-ticker pattern of `workflows/routes` | `/api/v1/studio/...`; SSE `runs/{id}/stream`; `_CREATING` lock serialises init/reset with status reads. | done |
+| `compose.py`, `compose_routes.py` | **new (delegating)** | `workflows/agents.preview_call`, `preview_extract`, `_end_handler`, `native/grammar` (`all_nodes`, `interface_of`, `MAX_DEPTH`), `release.collect/build`, `service` (drafts, `validate_component`, `publish_revision`, `receipt`) | Agent leaf → child workflow, extraction, per-site binding preview / commit / rollback with route repair, call-path checks (`call_cycle`, `depth_exceeded`, also at launch), library compatibility, project export / import. `Realm` hands a Studio body to the reused previews as an engine-shaped view and maps realised ids back to Studio references. No table: receipts, drafts and revisions are the 003 ledger. | done |
 | `manifest.py` | **new** | — | Frozen build / catalog manifests (`buildSha256`, `catalogSha256`). | done |
 | `probe.py`, `probe_server.py`, `probe_web/` | **kept** | — | The M0 diagnostic protocol (F01/F02), reproducible apart from the candidate. | done |
 | `__main__.py` | **kept, extended** | — | M0 CLI `doctor\|init\|status\|enqueue\|read\|serve-probe` plus `stores`, `packs`, `install-pack`, `projects`, `sources`, `manifest`. | done |
@@ -106,6 +107,7 @@ ledger.** Concretely:
 | `migrations/001–002`, `fixtures/seed.json` | **kept** | — | Pinned M0 catalog, probe and seed. | done |
 | `migrations/003–007` | **rewritten** | `wf_*` tables (§4) | Only the records WAW lacks. | done |
 | `frontend/src/components/AgentStudio.tsx`, `agentStudioApi.ts`, `AgentStudio.css` | **new (shell)** | `NativeCanvas` (via `CanvasApi`), `DataEditor`, `Confirm`, `api.ts` | Store/project/component shell, body editors, runs, debugger, fork. | done |
+| `frontend/src/components/studio/StudioComposition.tsx`, `studio/compositionApi.ts` | **new (panels)** | `agentStudioApi` (`sget`/`spost`, `requestId`), `api.ts`, the `as-*` styles | Convert, extract, site binding (library, preview, adopt, keep as draft, rollback) and project transfer panels. Not mounted in `AgentStudio.tsx` yet, so their editor-only clauses (undo/redo of selection and wiring, "opens the child with Add Node") are open. | gap (not mounted) |
 
 ## 4. V15.4 persistent records → where they live
 
@@ -172,7 +174,7 @@ No grammar change is needed for MS1:
 | T01 | `wf_operations`, `wf_charges` | `dispatch_record`, `usage_observation`, `usage.py` (per-metric projection, visible estimates, refusal of unenforceable token limits at launch) | done |
 | A04 | everything above | — | done |
 | N01 | data input nodes, End projection | Interaction Panel (sentence → typed input) | gap (inputs are JSON values) |
-| C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent | — | done |
+| C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent, `agents.preview_call` / `preview_extract` / `_end_handler` | `compose.py`: conversion, extraction, per-site adoption with route repair and rollback, call-path checks at insertion / freeze / import / launch, library compatibility, export / import | done (editor undo/redo of a conversion: gap, panels not mounted) |
 | C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets, `Engine.tick` (wait expiry) | `runs.tick` (the store ticker drives runs whose Waits expired) | done |
 | C04 | native schema-4 graphs, `grammar` (call cycles, depth), `native/calls.py` | `transfer.py`: same-store export with pins, preview and import to a draft, refused whole; the call-cycle diagnostic names its path | done |
 | N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |

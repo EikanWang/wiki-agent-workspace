@@ -1725,6 +1725,24 @@ network or a real model: Agents answer through deterministic local test provider
   packs plus the project's own Agents and workflows). Wire ports by dragging or with the keyboard.
 - **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy:
   any other call stops the run `failed` / `access_denied`, and every call is recorded.
+- **Composition** (Studio API in this build; the view does not show these panels yet, see
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#composition)):
+  - **Convert an Agent to a child workflow.** The Agent node becomes a call of a new workflow that starts with the
+    same Agent (same revision, model, Skill, tools and policy) and ends by passing its outputs through. Your unsaved
+    edits are saved with it, and the reply carries the node as it was, so you can undo. An Agent with several
+    outcomes is not converted: nothing is mapped to success for you.
+  - **Extract** selected nodes as a child workflow. A selection that cuts a Fork / Join or Branch / Merge is refused,
+    and the missing nodes are named.
+  - **Adopt another revision at one place.** Pick a revision from the library (each is marked compatible or not for
+    that place), preview what changes (what is kept, which other places keep their revision, the authority before
+    and after), then **Adopt**: a new revision of the caller changes only that place. Runs already going keep what
+    they started with. A result that needs repair (for example a return with no route) can be kept as a draft; it
+    cannot be frozen until it is repaired. If someone changed the caller since your preview, preview again.
+  - **Roll back** a place to what it was bound to before, as a new caller revision that keeps your other edits.
+  - A workflow cannot call itself, directly or through others (also through another revision of itself), and calls
+    nest at most 8 deep. This is checked when you insert, validate, freeze, import and launch.
+  - **Export / import** a project as one document. An import creates a new project; if any part is invalid, nothing
+    is imported and every problem names its place in the document and a repair.
 - **Run Time / Design Time.** Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
