@@ -60,6 +60,9 @@ class Realm:
         cl = release.collect(db, "workflow", aug, ps, "draft")
         cl.workflows["draft"]["body"] = body
         self.cl = cl
+        # Studio-only node keys a realised node does not carry (call-site limits), by node id and handler
+        self.extras = {path.rsplit("/", 1)[-1]: (n.get("handler"), n.get("workflow"), {"limits": n["limits"]})
+                       for path, n in release.handler_refs(body) if "limits" in n}
         self.reg = release.build(cl, service.packages_root(service.store_file(db)), service.reader(db))
         rel = self.reg.release
         self.releases = {rel: self.reg}
@@ -87,23 +90,29 @@ class Realm:
         b = self.back.get(wid) if isinstance(wid, str) else None
         return {"id": b["id"], "revision": b["revision"]} if b and b["id"] else None
 
-    def node(self, n: dict[str, Any]) -> dict[str, Any]:
-        """A realised node as Studio stores it."""
+    def node(self, n: dict[str, Any], nid: str | None = None) -> dict[str, Any]:
+        """A realised node as Studio stores it (a site-typed handler by its descriptor ref, and the Studio-only keys
+        of the body's node of the same id and target)."""
         n = copy.deepcopy(n)
+        if isinstance(n.get("handler"), str):
+            n["handler"] = release.site_name(n["handler"])
         if n.get("kind") == "agent":
             n.pop("role", None)
             n.pop("skill", None)
         if n.get("kind") == "workflowAgent" and isinstance(n.get("workflow"), dict):
             n["workflow"] = self.ref(n["workflow"].get("id")) or n["workflow"]
         if n.get("kind") == "loop" and isinstance(n.get("nodes"), dict):
-            n["nodes"] = {k: self.node(m) for k, m in n["nodes"].items()}
+            n["nodes"] = {k: self.node(m, k) for k, m in n["nodes"].items()}
+        extra = self.extras.get(nid or "")
+        if extra is not None and (n.get("handler"), n.get("workflow")) == extra[:2]:
+            n.update(copy.deepcopy(extra[2]))
         return n
 
     def body(self, d: dict[str, Any]) -> dict[str, Any]:
         """A realised definition as a Studio workflow body."""
         out = {k: copy.deepcopy(v) for k, v in d.items() if k not in ("id", "revision", "title", "registry")}
         out = {"schemaVersion": 4, "registry": "studio@1", **out}
-        out["nodes"] = {k: self.node(n) for k, n in (d.get("nodes") or {}).items()}
+        out["nodes"] = {k: self.node(n, k) for k, n in (d.get("nodes") or {}).items()}
         return out
 
     def name(self, ident: str) -> str:
@@ -199,21 +208,26 @@ def _new_child(db, actor: str, project: str, name: str, body: dict[str, Any], la
 
 
 # ====================================================================== convert an Agent leaf
-def _end_for(db, project: str, outs: dict[str, str]):
+def _end_for(db, project: str, outs: dict[str, str]) -> tuple[str, dict[str, str], dict[str, str]] | None:
     """An installed End that passes the Agent's outputs through: one with the same port names first (the child's public
-    outputs keep the Agent's port ids), else any whose port types fit (`agents._end_handler`). Returns the handler and
-    {End input port: Agent output port}."""
+    outputs keep the Agent's port ids), else any whose port types fit (`agents._end_handler`), else a site-typed
+    projection End (`"ports": "site"`, `release.site_ports`), which returns any typed value, its unit included,
+    unchanged on a port of the same name. Returns the End's ref, {End input port: Agent output port} and {End output
+    port: type}."""
     reg = Realm(db, project, service.empty_body("workflow"), ends=True).reg
     names = list(outs)
     for h in sorted(reg.handlers.values(), key=lambda x: x.name):
         if h.kind == "end" and not h.trusted and "completed" in h.statuses and set(h.inputs) == set(h.outputs) == \
                 set(names) and all(h.inputs[p].type == h.outputs[p].type == outs[p] for p in names):
-            return h, {p: p for p in h.inputs}
-    found = agents._end_handler(reg, [outs[p] for p in names])
-    if found is None:
-        return None
-    h, order = found
-    return h, {port: names[i] for port, i in zip(h.inputs, order)}
+            return h.name, {p: p for p in h.inputs}, {p: q.type for p, q in h.outputs.items()}
+    found = agents._end_handler(reg, [outs[p] for p in names]) if names else None
+    if found is not None:
+        h, order = found
+        return h.name, {port: names[i] for port, i in zip(h.inputs, order)}, {p: q.type for p, q in h.outputs.items()}
+    for ref, d in sorted(release.descriptors(db).items()):
+        if d["kind"] == "end" and d.get("ports") == "site" and "completed" in (d.get("statuses") or ()):
+            return ref, {p: p for p in names}, dict(outs)
+    return None
 
 
 def convert_plan(db, project: str, body: dict[str, Any], path: str, layout: dict[str, Any]) -> dict[str, Any]:
@@ -257,7 +271,7 @@ def convert_plan(db, project: str, body: dict[str, Any], path: str, layout: dict
                           "install an End capability that passes these outputs through"))
     if diags:
         return {"diagnostics": diags}
-    eh, take = end
+    eh, take, end_ports = end
     recs = _data_at(body, path)
     cdata: dict[str, Any] = {}
     call_in: dict[str, str] = {}
@@ -275,6 +289,8 @@ def convert_plan(db, project: str, body: dict[str, Any], path: str, layout: dict
             presence[p] = "literal"
         else:
             cdata[p] = {"type": rec.get("type", typ), "input": p}
+            if isinstance(t, dict) and t.get("required") is False:
+                cdata[p]["required"] = False  # an optional port stays optional at the call: absent stays absent
             call_in[p] = src
             presence[p] = "bound"
         leaf_in[p] = p
@@ -286,24 +302,28 @@ def convert_plan(db, project: str, body: dict[str, Any], path: str, layout: dict
         cdata[leaf_out[p]] = {"type": types[p]}
     ret = agents._fresh("End", taken)
     end_out: dict[str, str] = {}
-    for port in eh.outputs:
+    for port, t in end_ports.items():
         end_out[port] = agents._fresh(port, taken | set(cdata))
-        cdata[end_out[port]] = {"type": eh.outputs[port].type}
+        cdata[end_out[port]] = {"type": t}
     child = {"schemaVersion": 4, "registry": "studio@1", "entry": nid, "returns": ["completed"], "data": cdata,
              "nodes": {nid: {"kind": "agent", "handler": h, "in": leaf_in, "out": leaf_out,
                              "next": {outcome: {"node": ret}}},
-                       ret: {"kind": "end", "handler": eh.name, "in": {port: leaf_out[a] for port, a in take.items()},
+                       ret: {"kind": "end", "handler": eh, "in": {port: leaf_out[a] for port, a in take.items()},
                              "out": end_out}}}
     # the End's output port i is the pass-through of its input port i, so public port i carries Agent output take[i]
-    public = {a: out for (port, a), out in zip(take.items(), eh.outputs)}
-    call = {"kind": "workflowAgent", "workflow": None, "in": call_in,
+    public = {a: out for (port, a), out in zip(take.items(), end_ports)}
+    if "limits" in n:  # a call-specific tool limit stays at the caller's site; the child inherits it on dispatch
+        call_extra = {"limits": copy.deepcopy(n["limits"])}
+    else:
+        call_extra = {}
+    call = {"kind": "workflowAgent", "workflow": None, "in": call_in, **call_extra,
             "out": {public[p]: d for p, d in (n.get("out") or {}).items() if p in public},
             "next": {"completed": copy.deepcopy(nxt[outcome])}}
     pos = ((layout or {}).get("nodes") or {}).get(path) or {"x": 0, "y": 0}
     clayout = {"nodes": {nid: {"x": 0, "y": 0}, ret: {"x": 280, "y": 0}}, "origin": {"node": path, "position": pos}}
     return {"diagnostics": [], "child": child, "layout": clayout, "call": call, "entry": nid,
             "outcomes": {outcome: "completed"}, "ports": public, "presence": presence, "agent": h[6:],
-            "agentName": arow["name"], "end": eh.name}
+            "agentName": arow["name"], "end": eh}
 
 
 def convert(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:

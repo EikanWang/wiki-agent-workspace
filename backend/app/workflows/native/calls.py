@@ -109,7 +109,8 @@ def launch(a: Any) -> None:
     h = call_contract(child, a.reg)
     if h is None:
         raise rt._Halt("child_invalid", f"{here}: {ident} has no single End with typed outputs", path=here)
-    refs = {port: a.need(did, port) for port, did in n["in"].items()}
+    refs = {port: r for port, did in n["in"].items()
+            if (r := a.ref(did, port, required=port not in h.inputs or h.inputs[port].required)) is not None}
     rt._authorize(a, h, refs)  # a child receives only mapped, authorized inputs
     clean, problems = rt.check_inputs(a.reg, child, {port: r.value for port, r in refs.items()})
     literals: dict[str, Any] = {}
@@ -136,7 +137,7 @@ def launch(a: Any) -> None:
     rows: list[WfData] = []
     state: dict[str, str] = {}
     for did, rec in child["data"].items():
-        if "input" in rec:
+        if "input" in rec and rec["input"] in clean:
             v, src = clean[rec["input"]], "input"
         elif "literal" in rec:
             v, src = literals[did], "literal"

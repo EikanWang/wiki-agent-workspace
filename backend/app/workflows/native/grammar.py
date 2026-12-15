@@ -2,12 +2,14 @@
 
     {"schemaVersion": 3 | 4, "id", "revision", "registry": "<native release>", "entry": "<node>",
      "returns": ["completed", "partial"…],                       (schema 4 only: a non-empty unique subset)
-     "data": {"<id>": {"type": "<release type>", "input"?: "<run input name>" | "literal"?: <value>}},
+     "data": {"<id>": {"type": "<release type>", "input"?: "<run input name>", "required"?: false | "literal"?: <value>}},
      "nodes": {"<id>": node}}
 
 Every object is closed. Nodes bind data with `in` {port: data id} and `out` {port: data id}; schema-2 path maps
 (`inputs` / `outputs`) cannot be used. A data record has exactly one producer: its `input`, its `literal`, one output
-port, a Loop's iteration binding, a Loop slot's `current` or a Loop result (`out`).
+port, a Loop's iteration binding, a Loop slot's `current` or a Loop result (`out`). A run input is required unless its
+record says `"required": false`: an optional input may be omitted (it is then absent, never a default or a null), only
+optional ports may read it, and a call of the workflow keeps it optional (`call_contract`).
 
     task      {kind, handler, in, out, next}
     agent     {kind, handler, role, skill, in, out, next}
@@ -62,7 +64,7 @@ ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 RETURNS = ("completed", "partial")
 TOP_KEYS = {3: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes"},
             4: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes", "returns"}}
-DATA_KEYS = {"type", "input", "literal"}
+DATA_KEYS = {"type", "input", "literal", "required"}
 NODE_KEYS = {
     "task": {"kind", "handler", "in", "out", "next"},
     "agent": {"kind", "handler", "role", "skill", "in", "out", "next"},
@@ -203,18 +205,27 @@ def interface_of(d: dict[str, Any]) -> tuple[dict[str, str], dict[str, str], lis
     return ins, outs, [x for x in d.get("returns") or [] if isinstance(x, str)]
 
 
+def optional_inputs(d: dict[str, Any]) -> set[str]:
+    """The run inputs of `d` that may be omitted (their record says `"required": false`)."""
+    return {r["input"] for r in _map(d.get("data")).values()
+            if isinstance(r, dict) and isinstance(r.get("input"), str) and r.get("required") is False}
+
+
 def call_contract(d: dict[str, Any], reg: NativeRegistry) -> NativeHandler | None:
-    """The typed contract of a call of `d`: its public inputs (all required), its public outputs (written together for
-    every declared return) and one outcome per return. A composite node loads no Skill and has no handler of its own."""
+    """The typed contract of a call of `d`: its public inputs (required unless the child's input record says
+    `"required": false`), its public outputs (written together for every declared return) and one outcome per return.
+    A composite node loads no Skill and has no handler of its own."""
     face = interface_of(d)
     if face is None:
         return None
     ins, outs, returns = face
     if any(not isinstance(t, str) or t not in reg.types for t in (*ins.values(), *outs.values())):
         return None
+    optional = optional_inputs(d)
     ident = f"{d.get('id')}@{d.get('revision')}"
     return NativeHandler(f"workflow:{ident}", "workflowAgent", f"Workflow {ident}", "a child workflow invocation",
-                         inputs={k: Port(t) for k, t in ins.items()}, outputs={k: Port(t) for k, t in outs.items()},
+                         inputs={k: Port(t, k not in optional) for k, t in ins.items()},
+                         outputs={k: Port(t) for k, t in outs.items()},
                          outcomes={r: tuple(outs) for r in returns}, run=lambda *a: None, identity=f"workflow:{ident}")
 
 
@@ -279,8 +290,9 @@ class _V:
         self.authority()
 
     def constants(self) -> set[str]:
-        """The outer data every activation may read: run inputs and literals."""
-        return {did for did, r in self.recs.items() if self.home[did] == "" and ("input" in r or "literal" in r)}
+        """The outer data every activation may read: run inputs and literals (an optional run input may be absent)."""
+        return {did for did, r in self.recs.items() if self.home[did] == "" and ("input" in r or "literal" in r)
+                and r.get("required") is not False}
 
     # ---------------------------------------------------------------- data records
     def declare(self, data: dict[str, Any], home: str, path: str, inputs: dict[str, str]) -> None:
@@ -316,6 +328,9 @@ class _V:
                 p.e(dp, "scope_violation", f"{did} is body data of the Loop {home}: run inputs and literals are declared on "
                                            f"the outer data map (a body reads them directly)",
                     repair="move the record to the outer data map")
+            if "required" in rec and not ("input" in rec and isinstance(rec["required"], bool)):
+                p.e(f"{dp}.required", "bad_data", "required (true or false) applies to a run input only",
+                    repair="remove required, or give the record an input name")
             if "input" in rec:
                 name = rec["input"]
                 if not _is_id(name):
@@ -1151,6 +1166,11 @@ class _V:
     def unsatisfied(self, pp: str, nid: str, port: str, did: str, ctx: Any, when: str = "") -> None:
         sigs, entry, edges, prefix = ctx
         me, who = f"{prefix}{nid}", self.source.get(did, "nothing")
+        if self.recs.get(did, {}).get("required") is False and "input" in self.recs[did]:
+            self.p.e(pp, "optional_input", f"{me}.{port} needs {did}, but {who} is optional and may be absent", me, port,
+                     data=did, producer=who,
+                     repair="bind it to an optional port, or make the run input required")
+            return
         prod = self.prod.get(did)
         own = prod is not None and prod[0] == prefix and prod[1] in sigs
         if own and not when and (prod[1] == nid or nid in _reach(prod[1], self._needs(sigs, prefix))):

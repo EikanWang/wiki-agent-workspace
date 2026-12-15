@@ -32,6 +32,9 @@ TYPE_NAME = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
 KINDS = ("scalar", "enum", "record", "collection", "list", "map", "document", "artifact")
 
 
+SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")  # an opaque credential reference the host resolves at use
+
+
 def canonical(v: Any) -> str:
     return json.dumps(v, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
@@ -87,6 +90,8 @@ def type_problems(t: Any, known: dict[str, Any], path: str = "type") -> list[dic
             return
         if x.get("visibility", "public") not in ("public", "reviewer"):
             e(f"{p}.visibility", "invalid_type", "visibility is public or reviewer")
+        if not isinstance(x.get("nullable", False), bool):
+            e(f"{p}.nullable", "invalid_type", "nullable is true (an explicit null is a value) or false")
         if k == "scalar":
             if x.get("base") not in BASES:
                 e(f"{p}.base", "invalid_type", f"base is one of {', '.join(BASES)}")
@@ -341,6 +346,48 @@ def capability_handler(desc: dict[str, Any]) -> NativeHandler:
     return h
 
 
+def site_ports(cl: Closure) -> dict[str, dict[str, tuple[str, str, dict[str, str]]]]:
+    """The site-typed capability nodes of every workflow of a closure: {rev_id: {node path: (realised handler name,
+    descriptor ref, {port: type})}}. A descriptor with `"ports": "site"` (a projection End) has no fixed ports: each
+    node gets the ports it binds, typed by the data it reads (any type of the release, its unit included), and an
+    output port of the same name and type per input. The realised name carries the digest of that typing, so two sites
+    with the same ports share one handler."""
+    out: dict[str, dict[str, tuple[str, str, dict[str, str]]]] = {}
+    for rid, w in cl.workflows.items():
+        sites: dict[str, tuple[str, str, dict[str, str]]] = {}
+
+        def walk(nodes: Any, data: dict[str, Any], prefix: str) -> None:
+            for nid, n in (nodes or {}).items() if isinstance(nodes, dict) else ():
+                if not isinstance(n, dict):
+                    continue
+                h, ins = n.get("handler"), n.get("in")
+                desc = cl.caps.get(h) if isinstance(h, str) else None
+                if desc is not None and desc.get("ports") == "site" and isinstance(ins, dict) and ins:
+                    ports = {p: rec.get("type") if isinstance(rec := data.get(did) if isinstance(did, str) else None,
+                                                              dict) else None for p, did in ins.items()}
+                    if all(isinstance(t, str) for t in ports.values()):
+                        sites[f"{prefix}{nid}"] = (f"{h}#{digest_of(ports)[:12]}", h, ports)
+                if n.get("kind") == "loop":
+                    inner = n.get("data") if isinstance(n.get("data"), dict) else {}
+                    walk(n.get("nodes"), {**data, **inner}, f"{prefix}{nid}/")
+        top = w["body"].get("data")
+        walk(w["body"].get("nodes"), dict(top) if isinstance(top, dict) else {}, "")
+        if sites:
+            out[rid] = sites
+    return out
+
+
+def site_handler(desc: dict[str, Any], name: str, ports: dict[str, str]) -> NativeHandler:
+    """The handler of one site typing of a site-typed descriptor: each output is the input of the same name."""
+    return capability_handler(dict(desc, ref=name, inputs=dict(ports), outputs=dict(ports),
+                                   outcomes={k: list(ports) for k in desc.get("outcomes") or {}}))
+
+
+def site_name(name: str) -> str:
+    """The descriptor ref of a realised handler name (a site-typed handler drops its typing digest)."""
+    return re.sub(r"#[0-9a-f]{12}\b", "", name)
+
+
 def _agent_check(types: dict[str, Any], outputs: dict[str, Port], outcomes: dict[str, tuple[str, ...]]):
     def check(ctx: Any, values: dict[str, Any], data: Any) -> list[str]:
         if not isinstance(data, dict):
@@ -388,7 +435,22 @@ def agent_grants(cl: Closure, body: dict[str, Any]) -> dict[str, Any]:
             tools.append({"tool": rid, "name": t["name"], "scope": t["body"].get("scope", "read"),
                           "descriptor": copy.deepcopy(desc)})
     pol = cl.policies.get(body.get("policy") or "")
-    return {"tools": tools, "allow": None if pol is None else list(pol["body"].get("allow") or [])}
+    secrets = sorted({x for x in body.get("secrets") or [] if isinstance(x, str) and SECRET_NAME.fullmatch(x)})
+    return {"tools": tools, "allow": None if pol is None else list(pol["body"].get("allow") or []),
+            **({"secrets": secrets} if secrets else {})}
+
+
+def site_limits(cl: Closure, release: str) -> dict[str, dict[str, dict[str, Any]]]:
+    """The call-site tool limits of every workflow of a closure, by realised id and node path: a node's `limits`
+    {tools?: [tool actions], maxToolCalls?: n} (an Agent leaf, or a call whose descendants inherit it). The host
+    intersects every limit on the call path at dispatch (`host.Toolbox`): a limit narrows, never widens."""
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for rid, w in cl.workflows.items():
+        sites = {path: copy.deepcopy(n["limits"]) for path, n in handler_refs(w["body"])
+                 if n.get("kind") in ("agent", "workflowAgent") and isinstance(n.get("limits"), dict)}
+        if sites:
+            out[realised_id(rid, release)] = sites
+    return out
 
 
 def realised_definition(cl: Closure, rev_id: str, release: str) -> dict[str, Any]:
@@ -397,7 +459,11 @@ def realised_definition(cl: Closure, rev_id: str, release: str) -> dict[str, Any
     w = cl.workflows[rev_id]
     by_ref = {(v["def_id"], v["number"]): k for k, v in cl.workflows.items()}
     d = copy.deepcopy(w["body"])
-    for _, n in handler_refs(d):
+    sites = site_ports(cl).get(rev_id, {})
+    for path, n in handler_refs(d):
+        if path in sites:
+            n["handler"] = sites[path][0]
+        n.pop("limits", None)  # call-site limits are release metadata (`site_limits`), not graph keys
         h = n.get("handler")
         if n.get("kind") == "agent" and isinstance(h, str) and h.startswith("agent."):
             a = cl.agents.get(h[6:])
@@ -455,7 +521,8 @@ def build(cl: Closure, packages: Path, read: Any) -> NativeRegistry:
     reg.artifacts = LocalArtifacts(packages.with_name(packages.name.removesuffix(".packages")))
     reg.metadata = {"closure": digest_of(cl.identity()),
                     "providers": {ref: copy.deepcopy(d) for ref, d in sorted(cl.caps.items()) if d["kind"] == "provider"},
-                    "agents": {agent_handler_name(rid): agent_grants(cl, a["body"]) for rid, a in sorted(cl.agents.items())}}
+                    "agents": {agent_handler_name(rid): agent_grants(cl, a["body"]) for rid, a in sorted(cl.agents.items())},
+                    "limits": site_limits(cl, release)}
     for rid, s in sorted(cl.skills.items()):
         reg.packages.register(skill_ref(rid), materialise(packages, rid, s["body"], read))
     for ref, desc in sorted(cl.caps.items()):
@@ -465,6 +532,10 @@ def build(cl: Closure, packages: Path, read: Any) -> NativeRegistry:
     for ref, desc in sorted(cl.caps.items()):
         if desc["kind"] in ("task", "end", "wait"):
             reg.add(capability_handler(desc))
+    typed = {name: (ref, ports) for sites in site_ports(cl).values() for name, ref, ports in sites.values()}
+    for name, (ref, ports) in sorted(typed.items()):
+        if all(t in types for t in ports.values()):
+            reg.add(site_handler(cl.caps[ref], name, ports))
     for rid, a in sorted(cl.agents.items()):
         if a["body"].get("skill") in cl.skills and a["body"].get("model") in cl.models:
             reg.add(agent_handler(rid, a.get("name") or rid, a["body"], types))

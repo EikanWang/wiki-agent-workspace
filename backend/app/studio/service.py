@@ -191,6 +191,9 @@ def descriptor_problems(d: Any, types: dict[str, Any]) -> list[str]:
         out.append(f"{d['ref']}: no registered implementation {d.get('impl')!r}")
     if d.get("effect") not in ("none", "read", "write"):
         out.append(f"{d['ref']}: effect is none, read or write")
+    if "ports" in d and not (d["ports"] == "site" and kind in ("task", "end") and not d.get("inputs")
+                             and not d.get("outputs")):
+        out.append(f"{d['ref']}: ports is site (a task or End whose ports each node binds), with no fixed ports")
     if d.get("effect") == "write" and d.get("sink") != "isolated":
         out.append(f"{d['ref']}: a write capability writes only to the isolated sink")
     if kind in ("task", "end", "wait"):
@@ -670,6 +673,43 @@ def call_cycle(db, def_id: str, cl: Any, ps: list[tuple[str, str]] = ()) -> dict
     return None
 
 
+def agent_actions(db, project: str, agent_rev: str, descs: dict[str, Any]) -> set[str]:
+    """The tool actions an Agent revision holds (its Tool revisions' capability `action`, else the ref)."""
+    row = _project_rev(db, project, agent_rev, "agent")
+    out: set[str] = set()
+    for t in (json.loads(row["body"]).get("tools") or []) if row is not None else []:
+        trow = _project_rev(db, project, t, "tool")
+        d = descs.get(json.loads(trow["body"]).get("capability")) if trow is not None else None
+        if d is not None:
+            out.add(d.get("action") or d["ref"])
+    return out
+
+
+def _limit_problems(db, project: str, path: str, n: dict[str, Any], descs: dict[str, Any]) -> list[dict[str, Any]]:
+    """A node's call-site tool limit {tools?: [actions], maxToolCalls?: n}: on an Agent leaf or a call (its
+    descendants inherit it). A limit only narrows: an Agent leaf's may name only actions the Agent holds."""
+    lim, p = n["limits"], f"nodes.{path}.limits"
+    if n.get("kind") not in ("agent", "workflowAgent"):
+        return [diag(p, "invalid_limits", "a tool limit applies to an Agent or a call", "remove limits")]
+    if not isinstance(lim, dict) or set(lim) - {"tools", "maxToolCalls"}:
+        return [diag(p, "invalid_limits", "limits is {tools?: [tool actions], maxToolCalls?: n}")]
+    out = []
+    tools = lim.get("tools")
+    if tools is not None and not (isinstance(tools, list) and all(isinstance(x, str) for x in tools)):
+        out.append(diag(f"{p}.tools", "invalid_limits", "tools lists the tool actions this site allows"))
+    elif tools is not None and n.get("kind") == "agent" and isinstance(n.get("handler"), str) \
+            and n["handler"].startswith("agent."):
+        held = agent_actions(db, project, n["handler"][6:], descs)
+        for x in sorted(set(tools) - held):
+            out.append(diag(f"{p}.tools", "grant_escalation", f"{x} is not a tool of this Agent: a call-site limit "
+                            f"narrows the Agent's tools ({', '.join(sorted(held)) or 'none'}) and never adds one",
+                            "remove it, or give the Agent the tool in a new Agent revision"))
+    cap = lim.get("maxToolCalls")
+    if cap is not None and not (type(cap) is int and cap >= 0):
+        out.append(diag(f"{p}.maxToolCalls", "invalid_limits", "maxToolCalls is a whole number of tool calls"))
+    return out
+
+
 def validate_component(db, project: str, kind: str, body: Any, actor: str | None = None,
                        def_id: str | None = None) -> list[dict[str, Any]]:
     """Every diagnostic of one component body ({path, code, message, severity[, repair, line]}); `def_id` is the
@@ -697,7 +737,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                      for rid, w in cl.workflows.items() if w.get("def_id")}
 
             def readable(e: dict[str, Any], severity: str) -> dict[str, Any]:
-                msg = e.get("message", "")
+                msg = release.site_name(e.get("message", ""))
                 for wid, name in names.items():
                     msg = msg.replace(f"workflow:{wid}@1", name).replace(wid, name)
                 return dict(e, message=msg, severity=severity)
@@ -709,6 +749,8 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
             if n.get("kind") in ("task", "end", "wait") and isinstance(h, str) and h not in descs:
                 out.append(diag(f"nodes.{path}.handler", "unknown_capability",
                                 f"{h} is not an installed {n['kind']} capability", "pick one from the catalog"))
+            if "limits" in n:
+                out += _limit_problems(db, project, path, n, descs)
     elif kind == "type":
         out += [dict(d, severity="error") for d in release.type_problems(body.get("type"), types)]
     elif kind == "skill":
@@ -752,6 +794,11 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
         model = _project_rev(db, project, body.get("model"), "model")
         if model is not None and json.loads(model["body"]).get("provider") not in descs:
             out.append(diag("model", "unknown_provider", "the model's provider is not installed"))
+        sec = body.get("secrets")  # opaque credential references the host resolves at use (optional)
+        if sec is not None and not (isinstance(sec, list) and all(isinstance(x, str) and release.SECRET_NAME.fullmatch(x)
+                                                                  for x in sec)):
+            out.append(diag("secrets", "invalid_secrets", "secrets lists secret references (NAME: A-Z, 0-9 and _)",
+                            "name the host's secret, never its value"))
         needs = body.get("needs")  # provider capabilities the Agent requires (optional)
         if needs is not None and not (isinstance(needs, list) and all(isinstance(x, str) for x in needs)):
             out.append(diag("needs", "invalid_needs", "needs lists provider capabilities"))

@@ -619,7 +619,7 @@ def test_wfa02_unsaved_edits_survive_the_conversion_and_the_prior_node_is_return
     assert pair(st, rid) == (5, 4)
 
 
-def test_wfa03_ids_presence_and_consumers_are_kept_and_every_transform_runs_once(st):
+def test_convert_keeps_the_consumers_and_an_unbound_optional_input(st):
     sk = st.skill("Opt skill", TAKE_SKILL)
     mo = st.model("Opt model")
     iface = {"inputs": {"remaining": "Integer", "width": "Integer", "hint": {"type": "Text", "required": False}},
@@ -659,7 +659,7 @@ def test_wfa03_ids_presence_and_consumers_are_kept_and_every_transform_runs_once
     assert ev.count(("node", "A")) == 1 and ev.count(("end", "End")) == 1
 
 
-def test_wfa04_the_wrapper_holds_no_skill_or_credentials_and_authority_does_not_expand(st):
+def test_convert_the_wrapper_holds_no_skill_and_wider_grants_are_refused(st):
     ag, tool, pol, graph = validator(st)
     d = st.draft("workflow", "Gate", graph)
     _, auth = effective(st, graph)
@@ -677,6 +677,388 @@ def test_wfa04_the_wrapper_holds_no_skill_or_credentials_and_authority_does_not_
     assert "grant_escalation" in [x["code"] for x in st.validate(wider)["diagnostics"]]
     pol2 = st.draft("policy", "Wider policy", {"allow": ["read", "network"]})
     assert [(x["path"], x["code"]) for x in st.validate(pol2)["diagnostics"]] == [("allow", "grant_escalation")]
+
+
+# ====================================================================== conversion: units, presence, projections
+MEASURE_SKILL = """---
+name: measure
+description: Split a time budget into the spent part and the rest.
+parameters: [elapsed, budget]
+outputs:
+  spent: "min(elapsed, budget)"
+  rest: "budget - min(elapsed, budget)"
+---
+# Measure
+
+Return the spent part of the budget and what is left.
+"""
+REPORT_SKILL = """---
+name: report
+description: The total of two durations.
+parameters: [spent, rest]
+outputs:
+  total: "spent + rest"
+---
+# Report
+
+Return `total = spent + rest`.
+"""
+
+
+def unit_types(st):
+    st.component("type", "Micros", {"type": {"kind": "scalar", "base": "integer", "unit": "µs"}})
+    st.component("type", "Note", {"type": {"kind": "scalar", "base": "string", "nullable": True}})
+
+
+def measure_graph(st):
+    """M (two named inputs and an optional nullable note) → R → a projection End; both outputs of M have two
+    consumers (R and the End), and every value carries the µs unit (no installed End returns it)."""
+    unit_types(st)
+    m = st.agent("Measure", {"inputs": {"elapsed": "Micros", "budget": "Micros",
+                                        "note": {"type": "Note", "required": False}},
+                             "outputs": {"spent": "Micros", "rest": "Micros"}, "outcomes": {"done": ["spent", "rest"]}},
+                 MEASURE_SKILL)
+    r = st.agent("Report", {"inputs": {"spent": "Micros", "rest": "Micros"}, "outputs": {"total": "Micros"},
+                            "outcomes": {"done": ["total"]}}, REPORT_SKILL)
+    mi = {"type": "Micros"}
+    graph = {"schemaVersion": 4, "registry": "studio@1", "entry": "M", "returns": ["completed"],
+             "data": {"elapsed": {"type": "Micros", "input": "elapsed"}, "budget": {"type": "Micros", "input": "budget"},
+                      "note": {"type": "Note", "input": "note", "required": False},
+                      "m_spent": mi, "m_rest": mi, "total": mi, "o_spent": mi, "o_rest": mi, "o_total": mi},
+             "nodes": {"M": agent_node(m["agent"]["revision"], {"elapsed": "elapsed", "budget": "budget", "note": "note"},
+                                       {"spent": "m_spent", "rest": "m_rest"}, {"done": {"node": "R"}}),
+                       "R": agent_node(r["agent"]["revision"], {"spent": "m_spent", "rest": "m_rest"},
+                                       {"total": "total"}, {"done": {"node": "End"}}),
+                       "End": {"kind": "end", "handler": "core.project@1",
+                               "in": {"spent": "m_spent", "rest": "m_rest", "total": "total"},
+                               "out": {"spent": "o_spent", "rest": "o_rest", "total": "o_total"}}}}
+    return m, graph
+
+
+def dispatch_digests(st, rid):
+    return st.r(lambda db: [r[0] for r in db.execute("SELECT inputs_digest FROM dispatch_record WHERE run_id=? "
+                                                     "ORDER BY recorded_seq", (rid,))])
+
+
+def versions(st, rid, data, invocation=None):
+    return [v for v in runs.data(st.host, st.actor, rid, invocation)["versions"] if v["data"] == data]
+
+
+def test_wfa03_ids_presence_units_projections_and_consumers_are_kept_and_every_transform_runs_once(st):
+    m, graph = measure_graph(st)
+    d = st.draft("workflow", "Measure flow", graph)
+    assert st.validate(d)["diagnostics"] == []
+    base = {"elapsed": st.input("elapsed", "Micros", 30), "budget": st.input("budget", "Micros", 50)}
+    cases = {"absent": base, "null": {**base, "note": st.input("note", "Note", None)}}
+    before = {k: st.launch(st.freeze(d)["revision"], ins) for k, ins in cases.items()}
+    res, _ = convert(st, d, site="M")
+    # stable external ids: the node id, the public port ids, the caller's data ids and its consumer set
+    assert res["firstNode"] == "M" and res["ports"] == {"spent": "spent", "rest": "rest"}
+    body = st.r(service.get_draft, st.actor, d["draft"])["body"]
+    assert body["nodes"]["M"]["in"] == {"elapsed": "elapsed", "budget": "budget", "note": "note"}
+    assert body["nodes"]["M"]["out"] == {"spent": "m_spent", "rest": "m_rest"}
+    assert body["nodes"]["R"]["in"] == {"spent": "m_spent", "rest": "m_rest"}
+    assert body["nodes"]["End"]["in"] == {"spent": "m_spent", "rest": "m_rest", "total": "total"}
+    # presence: the optional input stays optional in the child (absent stays absent), the others are bound
+    child = st.r(service.get_revision, st.actor, res["child"]["revision"])["body"]
+    assert res["presence"] == {"elapsed": "bound", "budget": "bound", "note": "bound"}
+    assert child["data"]["note"] == {"type": "Note", "input": "note", "required": False}
+    # units and projections: every port keeps its µs type; the child returns through the pass-through projection
+    assert res["end"] == "core.project@1" and child["nodes"]["End"]["handler"] == "core.project@1"
+    assert {child["data"][x]["type"] for x in ("elapsed", "budget", *child["nodes"]["End"]["out"].values())} == {"Micros"}
+    after = {k: st.launch(st.freeze(d)["revision"], ins) for k, ins in cases.items()}
+    for k in cases:
+        b, a = before[k], after[k]
+        # the same public outcome and data
+        assert st.run(a)["status"] == st.run(b)["status"] == "completed"
+        assert st.outputs(a) == st.outputs(b) == {"spent": 30, "rest": 20, "total": 50}
+        for did in ("m_spent", "m_rest", "total"):
+            assert [v["sha256"] for v in versions(st, a, did)] == [v["sha256"] for v in versions(st, b, did)]
+            assert len(versions(st, a, did)) == 1
+        # every transform runs once: the Agent requests are the same (same inputs, same presence) and as many
+        assert dispatch_digests(st, a) == dispatch_digests(st, b) and len(dispatch_digests(st, a)) == 2
+        inner = depth2(st, a)
+        assert len(inner) == 1
+        ev = [(e["kind"], e["node"]) for e in st.events(a)]
+        assert ev.count(("node", "M")) == 1 and ev.count(("node", "R")) == 1
+        assert [(e["kind"], e["node"]) for e in st.events(a) if e["run"] == inner[0]["run"]].count(("end", "End")) == 1
+    # an absent optional input has no version at the child's boundary; an explicit null is a present version
+    absent_inner, null_inner = depth2(st, after["absent"])[0]["run"], depth2(st, after["null"])[0]["run"]
+    assert versions(st, after["absent"], "note", absent_inner) == []
+    nulls = versions(st, after["null"], "note", null_inner)
+    assert [(v["source"], v["value"]) for v in nulls] == [("input", None)]
+    assert dispatch_digests(st, after["absent"])[0] != dispatch_digests(st, after["null"])[0]
+
+
+def test_an_optional_input_reaches_only_optional_ports_and_null_needs_a_nullable_type(st):
+    m, graph = measure_graph(st)
+    # a required port may not read an optional run input: it may be absent
+    g = copy.deepcopy(graph)
+    g["data"]["elapsed"]["required"] = False
+    diags = st.validate(st.draft("workflow", "Optional elapsed", g))["diagnostics"]
+    assert [(x["code"], x["path"]) for x in diags] == [("optional_input", "nodes.M.in.elapsed")] and diags[0]["repair"]
+    # required applies to a run input only
+    g = copy.deepcopy(graph)
+    g["data"]["total"]["required"] = False
+    assert "bad_data" in [x["code"] for x in st.validate(st.draft("workflow", "Bad flag", g))["diagnostics"]]
+    # leaving out a required input is still refused (a run without the optional one: test_wfa03)
+    rev = st.freeze(st.draft("workflow", "Flow", graph))["revision"]
+    e = refused(st.launch, rev, {"elapsed": st.input("elapsed", "Micros", 1)})
+    assert e.code == "missing_input"
+    # null is a value of a nullable type only; false stays distinct from it
+    assert refused(st.input, "elapsed", "Micros", None).code == "type_mismatch"
+    assert st.input("note", "Note", None)
+    assert refused(st.input, "note", "Note", False).code == "type_mismatch"
+
+
+def test_a_projection_end_returns_each_value_with_its_type_and_refuses_a_conversion(st):
+    m, graph = measure_graph(st)
+    # the projection's output port has the type of its input: an Integer destination is a unit mismatch
+    g = copy.deepcopy(graph)
+    g["data"]["o_total"] = {"type": "Integer"}
+    diags = st.validate(st.draft("workflow", "Lossy", g))["diagnostics"]
+    assert [(x["code"], x["path"]) for x in diags] == [("unit_mismatch", "nodes.End.out.total")]
+    assert diags[0]["message"].startswith("core.project@1.total is Micros")  # no realised typing digest is shown
+    # an output port the projection is not given is not one of its ports
+    g = copy.deepcopy(graph)
+    g["nodes"]["End"]["out"]["extra"] = "o_total"
+    assert st.validate(st.draft("workflow", "Extra", g))["diagnostics"]
+    # sites with different typings get different handlers in one release; the same typing shares one
+    g = copy.deepcopy(graph)
+    g["data"] |= {"txt": {"type": "Text", "literal": "x"}, "o_txt": {"type": "Text"}}
+    g["nodes"]["End"]["in"]["txt"], g["nodes"]["End"]["out"]["txt"] = "txt", "o_txt"
+    d = st.draft("workflow", "Mixed", g)
+    assert st.validate(d)["diagnostics"] == []
+    rid = st.launch(st.freeze(d)["revision"], {"elapsed": st.input("elapsed", "Micros", 70),
+                                               "budget": st.input("budget", "Micros", 50)})
+    assert st.outputs(rid) == {"spent": 50, "rest": 0, "total": 50, "txt": "x"}
+
+
+# ====================================================================== conversion: secrets, private data, tool limits
+SECRET = "tok-9f3c2e71-local-only"
+FETCH_SKILL = """---
+name: fetch-signed
+description: Read a path with a signed request, then an unsigned one if the site allows it.
+parameters: [path]
+tools:
+  - action: tool.signed-echo@1
+    args: {path: "path"}
+    credential: STUDIO_TEST_TOKEN
+    as: signed
+  - action: tool.read-echo@1
+    args: {path: "path"}
+    as: plain
+    optional: true
+outputs:
+  signature: "signed.signature"
+---
+# Fetch signed
+
+Sign the read with the host credential; never print it.
+"""
+
+
+def signature(args):
+    import hashlib
+    import hmac
+
+    body = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+
+
+def fetcher(st, secret=True):
+    from backend.app.studio.host import secrets_root
+
+    if secret:
+        root = secrets_root(st.host.path)
+        root.mkdir(exist_ok=True)
+        (root / "STUDIO_TEST_TOKEN").write_text(SECRET + "\n")
+    st.component("type", "PrivateTrace", {"type": {"kind": "scalar", "base": "string", "visibility": "reviewer"}})
+    echo = st.component("tool", "Echo", {"capability": "tool.read-echo@1", "scope": "read"})
+    signed = st.component("tool", "Signed", {"capability": "tool.signed-echo@1", "scope": "read"})
+    pol = st.component("policy", "Read only", {"allow": ["read"], "budget": 50})
+    sk = st.skill("Fetch skill", FETCH_SKILL)
+    mo = st.model("Tool model", provider="provider.tools@1")
+    ag = st.component("agent", "Fetcher", {
+        "interface": {"inputs": {"path": "Text"}, "outputs": {"signature": "Text"}, "outcomes": {"done": ["signature"]}},
+        "instructions": "Fetch the path.", "model": mo["revision"], "skill": sk["revision"],
+        "tools": [echo["revision"], signed["revision"]], "policy": pol["revision"], "secrets": ["STUDIO_TEST_TOKEN"]})
+    graph = {"schemaVersion": 4, "registry": "studio@1", "entry": "F", "returns": ["completed"],
+             "data": {"path": {"type": "Text", "input": "path"}, "trace": {"type": "PrivateTrace", "input": "trace"},
+                      "sig": {"type": "Text"}, "result": {"type": "Text"}},
+             "nodes": {"F": dict(agent_node(ag["revision"], {"path": "path"}, {"signature": "sig"},
+                                            {"done": {"node": "End"}}),
+                                 limits={"tools": ["tool.signed-echo@1"], "maxToolCalls": 2}),
+                       "End": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "sig"},
+                               "out": {"text": "result"}}}}
+    return ag, graph
+
+
+def audit(st, rid):
+    rows = st.r(lambda db: [json.loads(r[0]) for r in db.execute(
+        "SELECT body FROM local_artifact WHERE run_id=? AND kind='tool_call' ORDER BY seq", (rid,))])
+    return [(r["capability"], r["status"]) for r in rows], rows
+
+
+@pytest.fixture
+def tool_calls(monkeypatch):
+    """How many times each tool implementation actually ran."""
+    from backend.app.studio import impls
+
+    impls.load()
+    seen = {}
+    for name, fn in list(impls.TOOLS.items()):
+        def wrapped(ctx, args, config, _fn=fn, _name=name):
+            seen[_name] = seen.get(_name, 0) + 1
+            return _fn(ctx, args, config)
+        monkeypatch.setitem(impls.TOOLS, name, wrapped)
+    return seen
+
+
+def fetch_inputs(st):
+    return {"path": st.input("path", "Text", "docs/a.md"), "trace": st.input("trace", "PrivateTrace", "trace-7")}
+
+
+def store_text(st):
+    return st.r(lambda db: "\n".join(db.iterdump()))
+
+
+def test_wfa04_the_reference_stays_the_wrapper_holds_nothing_and_a_denied_tool_is_never_called(st, tool_calls):
+    ag, graph = fetcher(st)
+    d = st.draft("workflow", "Fetch", graph)
+    # the private trace is the caller's context: no step reads it (an unread input is a warning only)
+    assert [(x["code"], x["severity"]) for x in st.validate(d)["diagnostics"]] == [("unused_data", "warning")]
+    before = st.launch(st.freeze(d)["revision"], fetch_inputs(st))
+    assert st.run(before)["status"] == "completed"
+    assert st.outputs(before) == {"text": signature({"path": "docs/a.md"})}
+    # the call-site limit leaves the unsigned read out: refused, recorded, never called
+    pattern, rows = audit(st, before)
+    assert pattern == [("tool.signed-echo@1", "ok"), ("tool.read-echo@1", "denied")]
+    assert rows[0]["credential"] == "STUDIO_TEST_TOKEN" and rows[1]["result"] is None
+    assert "call-site limit at F" in rows[1]["reason"]
+    assert tool_calls == {"tool.signedRead": 1}
+
+    res, _ = convert(st, d, site="F")
+    child_rev = st.r(service.get_revision, st.actor, res["child"]["revision"])
+    child = child_rev["body"]
+    # the first step keeps the reference: the same Agent revision (its tools, policy and secret reference)
+    assert child["nodes"]["F"]["handler"] == f"agent.{ag['revision']}"
+    assert pins(st, child_rev["revision"]) == {"nodes.F.handler": ag["revision"]}
+    assert st.r(service.get_revision, st.actor, ag["revision"])["body"]["secrets"] == ["STUDIO_TEST_TOKEN"]
+    # the wrapper holds no Skill, model, tools, policy, credentials or private context
+    assert {"skill", "model", "tools", "policy", "instructions", "secrets"}.isdisjoint(child)
+    assert "trace" not in child["data"] and "limits" not in child["nodes"]["F"]
+    call_node = st.r(service.get_draft, st.actor, d["draft"])["body"]["nodes"]["F"]
+    assert call_node["in"] == {"path": "path"} and "secrets" not in call_node
+    # the call-specific limit stays at the caller's site
+    assert call_node["limits"] == {"tools": ["tool.signed-echo@1"], "maxToolCalls": 2}
+    caller = st.freeze(d)
+    after = st.launch(caller["revision"], fetch_inputs(st))
+    assert st.outputs(after) == st.outputs(before) and st.run(after)["status"] == "completed"
+    assert audit(st, after)[0] == pattern and tool_calls == {"tool.signedRead": 2}
+
+    # the child asks for wider access: a tool its Agent does not hold is refused as an escalation
+    cd = st.draft_from(child_rev["revision"])
+    wide = copy.deepcopy(cd["body"])
+    wide["nodes"]["F"]["limits"] = {"tools": ["tool.signed-echo@1", "tool.read-echo@1", "tool.isolated-sink@1"]}
+    st.save(cd, wide)
+    diags = st.validate(cd)["diagnostics"]
+    assert [(x["code"], x["path"]) for x in diags] == [("grant_escalation", "nodes.F.limits.tools")]
+    assert "tool.isolated-sink@1" in diags[0]["message"]
+    # ... and the unsigned read it may name is still cut by the caller's call-site limit (an intersection)
+    wide["nodes"]["F"]["limits"] = {"tools": ["tool.signed-echo@1", "tool.read-echo@1"], "maxToolCalls": 5}
+    st.save(cd, wide)
+    child2 = st.freeze(cd)
+    caller2 = st.edit(caller["revision"], lambda b: b["nodes"]["F"]["workflow"].update(revision=child2["number"]))
+    wider = st.launch(caller2["revision"], fetch_inputs(st))
+    assert st.run(wider)["status"] == "completed" and audit(st, wider)[0] == pattern
+    assert tool_calls == {"tool.signedRead": 3}
+    # a child stored unchecked with the escalating limit still cannot reach a tool its Agent does not hold
+    wide["nodes"]["F"]["limits"] = {"tools": ["tool.signed-echo@1", "tool.read-echo@1", "tool.isolated-sink@1"]}
+    raw = publish_unchecked(st, res["child"]["definition"], wide)
+    caller3 = st.edit(caller2["revision"], lambda b: b["nodes"]["F"]["workflow"].update(revision=raw["number"]))
+    unchecked = st.launch(caller3["revision"], fetch_inputs(st))
+    assert st.run(unchecked)["status"] == "completed" and audit(st, unchecked)[0] == pattern
+    assert tool_calls == {"tool.signedRead": 4}
+    # the child cannot reach the caller's private trace: a child that declares it as an input is not given it
+    child3 = st.edit(child2["revision"], lambda b: b["data"].update(trace={"type": "PrivateTrace", "input": "trace"}))
+    g = copy.deepcopy(st.r(service.get_revision, st.actor, caller2["revision"])["body"])
+    g["nodes"]["F"]["workflow"]["revision"] = child3["number"]
+    g["nodes"]["F"]["in"]["trace"] = "trace"
+    assert [(x["code"], x["path"]) for x in st.validate(st.draft("workflow", "Leak", g))["diagnostics"]] == \
+        [("restricted_transfer", "nodes.F.in.trace")]
+    # wider grants are refused where they are made: a write scope of a read tool, a grant beyond the host
+    more = st.draft("tool", "Wider", {"capability": "tool.read-echo@1", "scope": "write"})
+    assert "grant_escalation" in [x["code"] for x in st.validate(more)["diagnostics"]]
+    pol2 = st.draft("policy", "Wider policy", {"allow": ["read", "network"]})
+    assert [(x["path"], x["code"]) for x in st.validate(pol2)["diagnostics"]] == [("allow", "grant_escalation")]
+    # the secret value is in no body, preview, record, trace or export: only its reference is
+    exported = json.dumps(st.r(compose.export_project, st.actor, st.project))
+    assert "STUDIO_TEST_TOKEN" in exported and SECRET not in exported
+    assert SECRET not in json.dumps(res) and SECRET not in json.dumps([st.events(r) for r in (before, after, wider)])
+    assert SECRET not in store_text(st) and "STUDIO_TEST_TOKEN" in store_text(st)
+
+
+def test_call_site_limits_narrow_and_a_secret_resolves_only_for_its_agent(st, tool_calls):
+    ag, graph = fetcher(st)
+    # a cap of one tool call: the second call is refused without running
+    g = copy.deepcopy(graph)
+    g["nodes"]["F"]["limits"] = {"maxToolCalls": 1}
+    rid = st.launch(st.freeze(st.draft("workflow", "Capped", g))["revision"], fetch_inputs(st))
+    pattern, rows = audit(st, rid)
+    assert st.run(rid)["status"] == "completed"
+    assert pattern == [("tool.signed-echo@1", "ok"), ("tool.read-echo@1", "denied")]
+    assert "allows 1 tool call" in rows[1]["reason"] and tool_calls == {"tool.signedRead": 1}
+    # without a limit both reads run; a malformed limit is a diagnostic
+    g["nodes"]["F"].pop("limits")
+    rid = st.launch(st.freeze(st.draft("workflow", "Open", g))["revision"], fetch_inputs(st))
+    assert audit(st, rid)[0] == [("tool.signed-echo@1", "ok"), ("tool.read-echo@1", "ok")]
+    assert tool_calls == {"tool.signedRead": 2, "tool.read": 1}
+    g["nodes"]["F"]["limits"] = {"maxToolCalls": -1, "other": 1}
+    assert [x["code"] for x in st.validate(st.draft("workflow", "Bad", g))["diagnostics"]
+            if x["severity"] == "error"] == ["invalid_limits"]
+    # an Agent without the secret reference is refused the credential: the signed read never runs
+    a2 = st.edit(ag["revision"], lambda b: b.pop("secrets"))
+    g = copy.deepcopy(graph)
+    g["nodes"]["F"]["handler"] = f"agent.{a2['revision']}"
+    rid = st.launch(st.freeze(st.draft("workflow", "No secret", g))["revision"], fetch_inputs(st))
+    assert st.run(rid)["status"] == "failed" and st.run(rid)["exitReason"] == "access_denied"
+    pattern, rows = audit(st, rid)
+    assert pattern == [("tool.signed-echo@1", "denied")] and "holds no secret reference" in rows[0]["reason"]
+    assert tool_calls == {"tool.signedRead": 2, "tool.read": 1}
+    # a secret reference names a secret, never a value
+    bad = st.draft("agent", "Bad", dict(st.r(service.get_revision, st.actor, ag["revision"])["body"],
+                                        secrets=["tok-raw-value"]))
+    assert "invalid_secrets" in [x["code"] for x in st.validate(bad)["diagnostics"]]
+
+
+def test_an_extraction_keeps_call_site_limits_and_site_typed_handlers(st, tool_calls):
+    ag, graph = fetcher(st)
+    d = st.draft("workflow", "Fetch", graph)
+    cur = st.r(service.get_draft, st.actor, d["draft"])
+    res = st.w(compose.extract, st.actor, {"requestId": "x-l", "draft": d["draft"], "nodes": ["F"],
+                                           "generation": cur["generation"]})
+    child = st.r(service.get_revision, st.actor, res["child"]["revision"])["body"]
+    assert child["nodes"]["F"]["limits"] == {"tools": ["tool.signed-echo@1"], "maxToolCalls": 2}
+    rid = st.launch(st.freeze(d)["revision"], fetch_inputs(st))
+    assert audit(st, rid)[0] == [("tool.signed-echo@1", "ok"), ("tool.read-echo@1", "denied")]
+    assert tool_calls == {"tool.signedRead": 1}
+    # a site-typed End is realised under a typing digest and read back as its descriptor ref
+    m, mg = measure_graph(st)
+
+    def back(db):
+        realm = compose.Realm(db, st.project, mg)
+        return realm.root["nodes"]["End"]["handler"], realm.body(realm.root)["nodes"]["End"]["handler"]
+    realised, studio = st.r(back)
+    assert realised.startswith("core.project@1#") and studio == "core.project@1"
+
+
+def test_an_unconfigured_secret_fails_the_tool_call_without_a_value(st, tool_calls):
+    ag, graph = fetcher(st, secret=False)
+    rid = st.launch(st.freeze(st.draft("workflow", "Fetch", graph))["revision"], fetch_inputs(st))
+    assert st.run(rid)["status"] == "failed"
+    pattern, rows = audit(st, rid)
+    assert pattern == [("tool.signed-echo@1", "failed")] and "not configured on this host" in rows[0]["reason"]
 
 
 # ====================================================================== call paths: cycles and depth
