@@ -187,10 +187,11 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   draft (its origin is the draft's base revision), new, or imported (folder or archive, refused before any draft is
   made when unsafe). **Adopt** writes exactly the checked snapshot into the Studio draft. A changed snapshot needs a
   new check, and the verification run is `409 VERIFICATION_UNAVAILABLE`.
-- **Model**: a provider descriptor (WAW's `ModelChoice` with a `source` over the host's providers, its model menu
-  over the identifiers the adapter declares) and the settings it declares, plus the pinned fields beside the
-  adapter (all optional; one the body omits resolves to what the adapter declares, `studio/modelspec.py`): `model`
-  (the model identifier, one the adapter declares), `modalities` `{input, output}` (of `text image audio file`),
+- **Model**: a provider descriptor (the adapter: WAW's `ModelChoice` with a `source` over the host's providers),
+  then, as a separate field, the model identifier among those the adapter declares, and the settings it declares.
+  A new Model shows every pinned field from the start, disabled until an adapter is chosen. The pinned fields
+  (all optional; one the body omits resolves to what the adapter declares, `studio/modelspec.py`): `model` (the
+  model identifier, one the adapter declares), `modalities` `{input, output}` (of `text image audio file`),
   `structuredOutput`, `toolSupport`, `limits` `{outputTokens, timeMs}` (at most the adapter's) and `connection` (a
   reference the host authorizes; the local profile authorizes none, and the local doubles use none). Each value
   the adapter does not allow is refused at its field: `unsupported_setting` at `settings.<name>`,

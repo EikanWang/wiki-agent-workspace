@@ -39,13 +39,35 @@ test("Agent Studio editors: a Model pins the adapter's settings, an unsupported 
   await skill(view, "Take skill", "take-width", SKILL_TEXT);
 
   const ed = await create(view, "model", "Local");
+  // straight after Create, before any adapter: every pinned field is there, disabled, saying why
+  const hint = "choose an adapter: its declared capabilities set what is allowed";
+  await expect(ed.getByTestId("as-model-caps-hint")).toHaveText(hint);
+  const adapter = ed.getByLabel("Adapter", { exact: true }), modelId = ed.getByLabel("Model identifier", { exact: true });
+  await expect(adapter).toHaveAttribute("data-testid", "as-model-provider");
+  await expect(adapter).toBeEnabled();
+  await expect(modelId).toHaveAttribute("data-testid", "as-model-identifier-select");
+  await expect(ed.getByTestId("as-model-adapter-field")).toContainText("adapter");
+  await expect(ed.getByTestId("as-model-adapter-field").getByRole("combobox")).toHaveCount(1);
+  await expect(ed.getByTestId("as-model-identifier-field")).toContainText("model identifier");
+  await expect(ed.getByTestId("as-model-identifier-field").getByRole("combobox")).toHaveCount(1);
+  await expect(ed.getByTestId("model-choice-model")).toHaveCount(0);
+  const blankFields = [modelId, ...["input", "output"].flatMap((side) => ["text", "image", "audio", "file"].map((m) => ed.getByLabel(`${side} ${m}`, { exact: true }))),
+    ed.getByLabel("Structured output"), ed.getByLabel("Tool support"), ed.getByLabel("output limit (tokens)"), ed.getByLabel("time limit (ms)"), ed.getByLabel("Connection reference")];
+  for (const f of blankFields) {
+    await expect(f).toBeVisible();
+    await expect(f).toBeDisabled();
+    await expect(f).toHaveAccessibleDescription(hint);
+  }
   await ed.getByTestId("as-model-provider").selectOption("provider.expr@1");
+  // chosen, the fields take the adapter's declaration and are enabled; the hint is gone
+  await expect(ed.getByTestId("as-model-caps-hint")).toHaveCount(0);
+  for (const f of blankFields) await expect(f).toBeEnabled();
   await expect(ed.getByTestId("as-model-id")).toContainText("provider.expr@1");
   await expect(ed.getByTestId("as-model-declared")).toHaveAttribute("data-capabilities", "structured,text,tools");
   // the pinned fields start from what the adapter declares, each filled through the form
   const mod = (side: string, m: string) => ed.locator(`[data-testid="as-model-modalities"][data-side="${side}"] [data-modality="${m}"]`);
   const limit = (k: string) => ed.locator(`[data-testid="as-model-limit"][data-name="${k}"]`);
-  await ed.getByTestId("model-choice-model").selectOption("expr-local");
+  await modelId.selectOption("expr-local");
   await expect(ed.getByTestId("as-model-identifier")).toHaveText("expr-local");
   for (const side of ["input", "output"]) await expect(mod(side, "text")).toBeChecked();
   await expect(ed.getByTestId("as-model-structured")).toBeChecked();
@@ -109,7 +131,7 @@ test("Agent Studio editors: a Model pins the adapter's settings, an unsupported 
   await view.locator('[data-testid="as-item"][data-kind="model"][data-name="Local"]').click();
   await expect(ed.getByTestId("as-title")).toHaveText("Local");
   await expect(ed.getByTestId("as-model-identifier")).toHaveText("expr-local");
-  await expect(ed.getByTestId("model-choice-model")).toHaveValue("expr-local");
+  await expect(ed.getByTestId("as-model-identifier-select")).toHaveValue("expr-local");
   await expect(mod("output", "text")).toBeChecked();
   await expect(mod("output", "image")).not.toBeChecked();
   await expect(ed.getByTestId("as-model-structured")).toBeChecked();

@@ -1727,7 +1727,8 @@ network or a real model: Agents answer through deterministic local test provider
   revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
   **Archive** hides a component from pickers without breaking anything that pins it.
 - **Each kind has its own form.** You never write a component as JSON.
-  - **Model**: pick the adapter, then its model, and fill in the settings it declares. Choosing an adapter fills
+  - **Model**: pick the adapter, then its model identifier (a separate field), and fill in the settings it
+    declares. A new Model shows all its fields at once, greyed out until you choose an adapter. Choosing one fills
     the other fields with what it declares: input and output modalities, structured output, tool support, an
     output limit (tokens) and a time limit (ms), and a connection (only one this host authorizes; the local
     adapters need none). You may narrow them. If you ask for something the adapter does not support (a setting, a

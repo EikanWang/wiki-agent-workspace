@@ -7,8 +7,7 @@
    each requested rule beside its effective result and a permit / deny preview that calls no provider. Role and
    Agent: the public ports and outcomes and the Model, Skill, Tool, Policy and Role pins. Type: TypeEditor.tsx;
    Skill: SkillEditor.tsx (WAW's Skill package editor on the store's package drafts). */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ModelList } from "../../api";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { T } from "../DataEditor";
 import ModelChoice from "../ModelChoice";
 import ModelPicker from "../ModelPicker";
@@ -184,8 +183,14 @@ function ModelForm({ c }: { c: EditorCtx }) {
   const entry = providers.find((x) => x.ref === provider);
   const pd = entry?.descriptor as { label?: string; description?: string; settings?: Record<string, string> } | undefined;
   const dc = entry?.declared;
-  const vocab = entry?.options?.modalities ?? [];
-  const hostConnections = entry?.options?.connections ?? [];
+  // the vocabulary and the host's connections are the same for every adapter: shown before one is chosen
+  const options = entry?.options ?? providers.find((p) => p.options)?.options;
+  const vocab = options?.modalities ?? [];
+  const hostConnections = options?.connections ?? [];
+  const hintId = useId();
+  // until an adapter is chosen every pinned field is shown, disabled, with why
+  const off = dc ? {} : { disabled: true, "aria-describedby": hintId };
+  const modelId = typeof c.body.model === "string" ? c.body.model : "";
   const settings = obj(c.body.settings);
   const declared = pd?.settings ?? {};
   const extra = Object.keys(settings).filter((k) => !(k in declared));
@@ -197,12 +202,7 @@ function ModelForm({ c }: { c: EditorCtx }) {
   const [inputs, setInputs] = useState<[string, unknown][]>([]);
   const [test, setTest] = useState<ModelTest | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
-  // the model identifiers the chosen adapter declares, offered through WAW's model menu
   const declaredOf = useMemo(() => new Map(providers.map((p) => [p.ref, p.declared])), [c.caps]);
-  const modelList = useCallback(async (ref: string): Promise<ModelList> => {
-    const d = declaredOf.get(ref);
-    return { provider: ref, models: (d?.models ?? []).map((m) => ({ id: m, label: m })), variants: [], can_select_model: !!d?.models.length, default_model: d?.models[0] ?? null, default_variant: null, note: null };
-  }, [declaredOf]);
   const setField = (k: string, v: unknown) => {
     const b = { ...c.body };
     if (v === undefined) delete b[k]; else b[k] = v;
@@ -220,7 +220,7 @@ function ModelForm({ c }: { c: EditorCtx }) {
       const b: Body = { ...c.body, provider: ref };
       for (const k of ["model", "modalities", "structuredOutput", "toolSupport", "limits", "connection"]) delete b[k];
       c.set({ ...b, ...fromAdapter(declaredOf.get(ref)) });
-    } else setField("model", v?.model ?? dc?.models[0]);
+    }
   };
   // a field the body omits resolves to what the adapter declares (shown so; a change pins it)
   const modsOf = (side: "input" | "output") => (Array.isArray(modalities[side]) ? strs(modalities[side]) : dc?.modalities[side] ?? []);
@@ -244,47 +244,60 @@ function ModelForm({ c }: { c: EditorCtx }) {
     <div className="as-form" data-testid="as-model-form">
       <fieldset className="wf-fieldset">
         <legend>Adapter and model</legend>
-        <label className="small">adapter and model{" "}
-          <ModelChoice value={provider ? { provider, model: typeof c.body.model === "string" ? c.body.model : undefined } : null} onChange={pick}
-            source={{ providers: providers.map((p) => ({ name: p.ref, label: `${String(p.descriptor.label ?? p.ref)} · ${p.ref}` })), models: modelList, placeholder: "select an installed adapter…", test: "as-model-provider", label: "Model adapter" }} />
-        </label>
-        <FieldDiags list={c.diags} path="provider" />
-        <FieldDiags list={c.diags} path="model" />
-        {pd && <div className="small muted" data-testid="as-model-id">adapter <code>{provider}</code> · model <code data-testid="as-model-identifier">{typeof c.body.model === "string" ? c.body.model : dc?.models[0] ?? "—"}</code> · pack {entry?.pack} · {pd.description}</div>}
+        <div className="as-row small" data-testid="as-model-adapter-field">
+          <label className="as-input">adapter{" "}
+            <ModelChoice value={provider ? { provider } : null} onChange={pick}
+              source={{ providers: providers.map((p) => ({ name: p.ref, label: `${String(p.descriptor.label ?? p.ref)} · ${p.ref}` })), placeholder: "select an installed adapter…", test: "as-model-provider", label: "Adapter" }} />
+          </label>
+          <FieldDiags list={c.diags} path="provider" />
+        </div>
+        <div className="as-row small" data-testid="as-model-identifier-field">
+          <label className="as-input">model identifier{" "}
+            <select value={modelId} onChange={(e) => setField("model", e.target.value || undefined)} data-testid="as-model-identifier-select" aria-label="Model identifier" {...(dc && !dc.models.length ? { disabled: true } : off)}>
+              {(!dc || !modelId) && <option value="">{dc ? (dc.models.length ? `default (${dc.models[0]})` : "none declared by this adapter") : "—"}</option>}
+              {(dc?.models ?? []).map((m) => <option key={m} value={m}>{m}</option>)}
+              {modelId && !(dc?.models ?? []).includes(modelId) && <option value={modelId}>{modelId} (not declared)</option>}
+            </select>
+          </label>
+          <FieldDiags list={c.diags} path="model" />
+        </div>
+        {!dc && <div className="small muted" id={hintId} data-testid="as-model-caps-hint">choose an adapter: its declared capabilities set what is allowed</div>}
+        {pd && <div className="small muted" data-testid="as-model-id">adapter <code>{provider}</code> · model <code data-testid="as-model-identifier">{modelId || (dc?.models[0] ?? "—")}</code> · pack {entry?.pack} · {pd.description}</div>}
         {dc && <div className="small" data-testid="as-model-declared" data-capabilities={[...(dc.structuredOutput ? ["structured"] : []), ...vocab.filter((m) => dc.modalities.output.includes(m)), ...(dc.toolSupport ? ["tools"] : [])].join(",")}>
           declared: models {shown(dc.models)} · input {shown(dc.modalities.input)} · output {shown(dc.modalities.output)} · structured output {shown(dc.structuredOutput)} · tool support {shown(dc.toolSupport)} · output limit {shown(dc.limits.outputTokens)} tokens · time limit {shown(dc.limits.timeMs)} ms · connection {dc.connection}{dc.legacy ? " · (an older declaration: no model identifier or limits of its own)" : ""}
         </div>}
       </fieldset>
-      {dc && <fieldset className="wf-fieldset" data-testid="as-model-caps">
+      <fieldset className="wf-fieldset" data-testid="as-model-caps" data-enabled={dc ? "true" : "false"}>
         <legend>Capabilities (allowed by the adapter)</legend>
+        {!dc && <div className="small muted" aria-hidden="true">choose an adapter: its declared capabilities set what is allowed</div>}
         {(["input", "output"] as const).map((side) => (
           <div key={side} className="as-row small" data-testid="as-model-modalities" data-side={side}>
             {side} modalities
             {[...vocab, ...modsOf(side).filter((m) => !vocab.includes(m))].map((m) => (
-              <label key={m} className="as-input"><input type="checkbox" checked={modsOf(side).includes(m)} onChange={() => toggle(side, m)} data-testid="as-model-modality" data-modality={m} aria-label={`${side} ${m}`} />{m}{not(dc.modalities[side].includes(m))}</label>
+              <label key={m} className="as-input"><input type="checkbox" checked={modsOf(side).includes(m)} onChange={() => toggle(side, m)} data-testid="as-model-modality" data-modality={m} aria-label={`${side} ${m}`} {...off} />{m}{dc && not(dc.modalities[side].includes(m))}</label>
             ))}
             <FieldDiags list={c.diags} path={`modalities.${side}`} />
           </div>
         ))}
         <FieldDiags list={c.diags} path="modalities" />
         <div className="as-row small">
-          <label className="as-input"><input type="checkbox" checked={flag("structuredOutput")} onChange={(e) => setField("structuredOutput", e.target.checked)} data-testid="as-model-structured" aria-label="Structured output" />structured output{not(dc.structuredOutput)}</label>
+          <label className="as-input"><input type="checkbox" checked={flag("structuredOutput")} onChange={(e) => setField("structuredOutput", e.target.checked)} data-testid="as-model-structured" aria-label="Structured output" {...off} />structured output{dc && not(dc.structuredOutput)}</label>
           <FieldDiags list={c.diags} path="structuredOutput" />
         </div>
         <div className="as-row small">
-          <label className="as-input"><input type="checkbox" checked={flag("toolSupport")} onChange={(e) => setField("toolSupport", e.target.checked)} data-testid="as-model-tools" aria-label="Tool support" />tool support{not(dc.toolSupport)}</label>
+          <label className="as-input"><input type="checkbox" checked={flag("toolSupport")} onChange={(e) => setField("toolSupport", e.target.checked)} data-testid="as-model-tools" aria-label="Tool support" {...off} />tool support{dc && not(dc.toolSupport)}</label>
           <FieldDiags list={c.diags} path="toolSupport" />
         </div>
         {([["outputTokens", "output limit", "tokens"], ["timeMs", "time limit", "ms"]] as const).map(([k, label, unit]) => (
           <div key={k} className="as-row small" data-testid="as-model-limit" data-name={k}>
-            <label className="as-input">{label} <input value={limits[k] == null ? "" : String(limits[k])} onChange={(e) => setLimit(k, e.target.value)} inputMode="numeric" size={9} placeholder={shown(dc.limits[k])} data-testid="as-model-limit-value" aria-label={`${label} (${unit})`} /> {unit} <span className="muted">(at most {shown(dc.limits[k])})</span></label>
+            <label className="as-input">{label} <input value={limits[k] == null ? "" : String(limits[k])} onChange={(e) => setLimit(k, e.target.value)} inputMode="numeric" size={9} placeholder={shown(dc?.limits[k])} data-testid="as-model-limit-value" aria-label={`${label} (${unit})`} {...off} /> {unit}{dc && <span className="muted"> (at most {shown(dc.limits[k])})</span>}</label>
             <FieldDiags list={c.diags} path={`limits.${k}`} />
           </div>
         ))}
         <div className="as-row small">
           <label className="as-input">connection{" "}
-            <select value={connection} onChange={(e) => setField("connection", e.target.value || undefined)} data-testid="as-model-connection" aria-label="Connection reference">
-              <option value="">{dc.connection === "none" ? "none (this adapter needs none)" : "none"}</option>
+            <select value={connection} onChange={(e) => setField("connection", e.target.value || undefined)} data-testid="as-model-connection" aria-label="Connection reference" {...off}>
+              <option value="">{dc?.connection === "none" ? "none (this adapter needs none)" : "none"}</option>
               {hostConnections.map((x) => <option key={x} value={x}>{x}</option>)}
               {connection && !hostConnections.includes(connection) && <option value={connection}>{connection} (not authorized on this host)</option>}
             </select>
@@ -292,7 +305,7 @@ function ModelForm({ c }: { c: EditorCtx }) {
           <span className="muted">{hostConnections.length ? `authorized here: ${hostConnections.join(", ")}` : "this host authorizes no connection reference"}</span>
           <FieldDiags list={c.diags} path="connection" />
         </div>
-      </fieldset>}
+      </fieldset>
       <fieldset className="wf-fieldset" data-testid="as-model-settings">
         <legend>Settings (from the adapter)</legend>
         {!pd && <div className="small muted">Select an adapter: its settings appear here.</div>}
