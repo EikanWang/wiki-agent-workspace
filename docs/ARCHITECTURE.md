@@ -177,7 +177,10 @@ backend/app/
                    restricted values, hidden definitions and runs, the access side of a binding preview, tool
                    denials at dispatch and per call, the assembled-input record, export filtering), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans, boundaries and historical
-                   fork; tick() drives runs whose Waits expired), debug.py (the debugger: gates via Engine.hold,
+                   fork; tick() drives runs whose Waits expired; deliver(): the project's admin-only fake-provider
+                   inbox, one declared external event per deliveryId through Engine.deliver_event, with the rows it
+                   reports added by observations.add_observations in the admitting transaction; a reply never
+                   resolves an external-event Wait), debug.py (the debugger: gates via Engine.hold,
                    after-phase rules and crash faults via Engine.on_commit, step into / over / out intents, the
                    run-wide hold, gate commands with receipts and expiry, commit cuts, pins, history, watches,
                    producer chains, back to a draft, run comparison over native/service.compare_runs),
