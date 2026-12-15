@@ -30,7 +30,7 @@ from typing import Any
 
 from ..db import Database
 from ..workflows.adapters import Adapters, SystemClock, TransientError
-from ..workflows.engine import Engine
+from ..workflows.engine import Engine, Fail
 from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
@@ -128,6 +128,9 @@ class LocalModel:
             raise
         except Denied:
             state, error = "permanent", "access_denied"
+            raise
+        except Fail as exc:  # a stop decided before dispatch (a Policy's budget used up)
+            state, error = "permanent", exc.code
             raise
         except Exception as exc:  # anything else fails the attempt, recorded with its error class
             state, error = "permanent", f"unexpected_error: {type(exc).__name__}"

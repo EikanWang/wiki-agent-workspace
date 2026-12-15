@@ -542,7 +542,7 @@ function PolicyForm({ c }: { c: EditorCtx }) {
         ))}
         <FieldDiags list={c.diags} path="allow" />
         <label className="small">budget ({budget?.unit ?? "activations"}){" "}
-          <input type="number" min={budget?.min ?? 1} max={budget?.max} value={typeof c.body.budget === "number" ? c.body.budget : ""} placeholder={budget ? `${budget.default} (default)` : "default"} size={6} data-testid="as-policy-budget" aria-label="Budget"
+          <input type="number" min={budget?.min ?? 1} max={budget?.max} value={typeof c.body.budget === "number" ? c.body.budget : ""} placeholder={budget ? `launch (${budget.default})` : "launch"} size={8} data-testid="as-policy-budget" aria-label="Budget"
             onChange={(e) => c.set({ ...c.body, budget: e.target.value === "" ? null : Number(e.target.value) })} />
         </label>
         <FieldDiags list={c.diags} path="budget" />

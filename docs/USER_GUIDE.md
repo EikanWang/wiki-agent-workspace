@@ -1732,7 +1732,10 @@ network or a real model: Agents answer through deterministic local test provider
     sends a write to the store's isolated sink only. A write the Policy does not grant is denied and dispatches
     nothing.
   - **Policy**: pick the host grants it allows (the list comes from the host; tick **inherit the host ceiling** to
-    allow whatever the host grants now) and a budget. **Add rule** restricts tool calls: choose a Role (or any
+    allow whatever the host grants now) and a budget: how many times each Agent bound to the Policy may be
+    activated in one run (a retry counts once). The activation past it stops the run **blocked** with
+    `policy_budget_exhausted` before its provider is called; the run's own budget still applies, and the tighter of
+    the two is the one shown as effective. Leave it empty to use only the run's budget. **Add rule** restricts tool calls: choose a Role (or any
     role), a Tool, its operations, the input values it may be called with (`wiki/*` matches every value starting
     with `wiki/`), an effect ceiling (≤ read or ≤ write), the result fields it returns and how many calls it may
     make. Anything you leave out inherits the host's limit; an empty choice permits nothing. Once a Policy has

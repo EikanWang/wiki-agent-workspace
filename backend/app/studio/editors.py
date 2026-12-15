@@ -338,7 +338,7 @@ def policy_vocabulary(db, actor: str, project: str) -> dict[str, Any]:
             "roles": _labels(db, actor, project, "role"), "tools": tools,
             "operations": [ops[k] for k in sorted(ops)], "records": records,
             "limits": [{"name": "budget", "scope": "policy", "min": 1, "max": service.MAX_BUDGET,
-                        "default": service.DEFAULT_BUDGET, "unit": "activations"},
+                        "default": service.DEFAULT_BUDGET, "unit": "activations of each bound Agent per run"},
                        *({"name": k, "scope": "rule", "default": access.MAX_CALLS, **v}
                          for k, v in access.RULE_LIMITS.items())],
             "selector": {"prefix": "*"}, "ruleKeys": list(access.RULE_KEYS),
@@ -427,12 +427,18 @@ def policy_preview(db, actor: str, project: str, body: dict[str, Any]) -> dict[s
             else:
                 r = {"effective": g, "denied": False, "reason": None}
             rules.append({"rule": f"allow {g}", "requested": g, **r})
+    # the budget bounds each bound Agent's activations in one run (`access.check_budget`); the run's launch budget
+    # (`launch`, default DEFAULT_BUDGET) bounds the whole run, so the tighter one is what stops the Agent
     b = policy.get("budget")
+    launch = body.get("launch")
+    launch = launch if type(launch) is int and 0 < launch <= service.MAX_BUDGET else service.DEFAULT_BUDGET
     if b is None:
-        rules.append({"rule": "budget", "requested": None, "effective": service.DEFAULT_BUDGET,
-                      "reason": f"no budget: the default of {service.DEFAULT_BUDGET} activations applies"})
+        rules.append({"rule": "budget", "requested": None, "effective": launch,
+                      "reason": f"no budget: only the run's launch budget bounds the Agent ({launch} activations)"})
     elif type(b) is int and 0 < b <= service.MAX_BUDGET:
-        rules.append({"rule": "budget", "requested": b, "effective": b, "denied": False, "reason": None})
+        rules.append({"rule": "budget", "requested": b, "effective": min(b, launch), "denied": False,
+                      "reason": f"the run's launch budget of {launch} activations is tighter" if launch < b else
+                      f"at most {b} activations of each bound Agent per run"})
     else:
         rules.append({"rule": "budget", "requested": b, "effective": None, "denied": True,
                       "reason": f"the budget is 1..{service.MAX_BUDGET} activations"})

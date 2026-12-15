@@ -764,7 +764,9 @@ maps the child's public outputs and routes on its return, so a result is consume
 
 One row per executable node activation, charged against the root before the activation is dispatched (a retry of the
 same operation is not charged again). The root's `maxActivations` bounds the rows of one tree; the activation that
-would exceed it blocks with `root_budget_exhausted` instead.
+would exceed it blocks with `root_budget_exhausted` instead. A Studio Policy's `budget` bounds the rows of one
+tree whose operation (`wf_operations.handler`) is an Agent bound to that Policy; checked at dispatch, the activation
+past it blocks with `policy_budget_exhausted`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

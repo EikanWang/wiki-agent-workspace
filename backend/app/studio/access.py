@@ -26,7 +26,10 @@ import json
 import re
 from typing import Any
 
-from ..workflows.engine import DEFAULT_POLICY
+from sqlalchemy import func, select
+
+from ..models import WfCharge, WfOperation
+from ..workflows.engine import DEFAULT_POLICY, Fail
 from ..workflows.isolation import Denied
 from ..workflows.native import types as ntypes
 from . import release, service
@@ -368,7 +371,8 @@ def _agent_def(db, role_id: str) -> str | None:
 
 def check_dispatch(host: Any, hc: Any, request: dict[str, Any], box: Any) -> None:
     """Before the provider is invoked: the launching principal still may run, the Agent owns its Skill's markers, the
-    assembled request carries no other binding's marker and every required tool is effective."""
+    assembled request carries no other binding's marker, its Policy's budget is not used up and every required tool
+    is effective."""
     role = hc.handler.role
     meta = host.session.read(lambda db: db.execute("SELECT * FROM run_meta WHERE run_id=?", (box.root,)).fetchone())
 
@@ -385,9 +389,40 @@ def check_dispatch(host: Any, hc: Any, request: dict[str, Any], box: Any) -> Non
         if carries(request, foreign):
             raise Denied(f"the assembled request of {role.title} carries a private marker of another binding")
     host.session.read(check)
+    check_budget(host, hc, box.root, meta["budget_limit"])
     missing = [t for t in box.dropped if t["tool"] in (box.required or [])]
     if missing:
         raise Denied(f"{role.title} requires {missing[0]['name']}: {missing[0]['reason']}")
+
+
+POLICY_BUDGET_CODE = "policy_budget_exhausted"
+
+
+def policy_budget(db: Any, role_id: str) -> int | None:
+    """The `budget` of the Policy an Agent revision pins (both immutable, so as pinned as the release), or None."""
+    agent = release._rev(db, role_id.removeprefix("agent."))
+    pid = json.loads(agent["body"]).get("policy") if agent is not None else None
+    pol = release._rev(db, pid) if isinstance(pid, str) else None
+    b = json.loads(pol["body"]).get("budget") if pol is not None else None
+    return b if type(b) is int else None
+
+
+def check_budget(host: Any, hc: Any, root: str, launch: int) -> None:
+    """A Policy's `budget` bounds the activations of each Agent bound to it in one run (its root invocation tree):
+    the Agent's charged activations (`wf_charges`, once per operation however often it is retried) up to and
+    including this one. The run's launch budget bounds every activation of the tree on its own (`calls.charge`), so
+    the tighter of the two stops the Agent. Past the Policy's bound the run is `blocked` with
+    `policy_budget_exhausted` before the provider is called."""
+    limit = host.session.read(policy_budget, hc.handler.role.id)
+    if limit is None:
+        return
+    with host.db.read() as s:
+        used = s.scalar(select(func.count(func.distinct(WfCharge.op_id))).select_from(WfCharge).join(
+            WfOperation, WfOperation.op_id == WfCharge.op_id).where(
+            WfCharge.root_id == root, WfOperation.handler == hc.handler.name)) or 0
+    if used > limit:
+        raise Fail(POLICY_BUDGET_CODE, f"{hc.handler.role.title} used all {limit} activations its Policy's budget "
+                   f"allows in this run (the launch budget is {launch})", status="blocked")
 
 
 def check_reply(host: Any, hc: Any, box: Any, values: dict[str, Any]) -> None:

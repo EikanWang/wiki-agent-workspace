@@ -20,6 +20,7 @@ ROWS = {
         "test_policy_preview_shows_each_rule_beside_its_effective_result_and_denial_reason",
         "test_policy_rules_at_dispatch_deny_an_out_of_rules_call_and_land_a_permitted_one_once_across_a_retry",
         "test_policy_rules_a_required_rule_blocks_a_binding_without_its_tool_and_leaves_out_an_optional_one",
+        "test_policy_budget_bounds_each_bound_agents_activations_in_a_run_and_the_preview_shows_that_bound",
         "tests/backend/test_studio_editors.py::test_policy_vocabulary_comes_from_the_host_grant_registry_and_the_"
         "project_and_the_preview_applies_rules",
         "e2e:Agent Studio editors: a Policy rule is built from the server's vocabulary (role, operation, resource "
@@ -53,7 +54,12 @@ ROWS = {
         "retried attempt (second call duplicate); the read result is projected to {ok}. A required rule's Tool not "
         "pinned is missing_grant; an optional Tool no rule permits is left out of the manifest. The e2e builds the "
         "rule in the form from a blank project, sees the effective text and 'denied: the rule's effect ceiling is "
-        "read: the Tool writes' beside the rules, freezes, reopens and previews a permit and two denials."),
+        "read: the Tool writes' beside the rules, freezes, reopens and previews a permit and two denials. "
+        "Budget (tightest bound, enforced again at dispatch): a Policy budget bounds each bound Agent's charged "
+        "activations in one run; the preview's effective budget is min(budget, launch budget) (1 for budget 1; 1 "
+        "for budget 2 previewed against launch 1); a rework Writer under budget 1 is blocked "
+        "policy_budget_exhausted at W round 2 before its provider (attempts invoked [True, False], 2 dispatches), "
+        "under budget 2 the run completes."),
     "NATIVE/ASSERT": ("pass", t(
         F + "test_d03_breakpoint_at_one_call_site_and_failed_assertion",
         F + "test_c03_loop_rounds_and_budget_partial",

@@ -1617,6 +1617,32 @@ def test_policy_rules_a_required_rule_blocks_a_binding_without_its_tool_and_leav
     assert effects(st) == []
 
 
+def test_policy_budget_bounds_each_bound_agents_activations_in_a_run_and_the_preview_shows_that_bound(st):
+    # the rework loop activates the Writer once per round, two rounds: a Policy budget of 1 stops its second activation
+    p = Pair(st)
+    capped = st.component("policy", "One activation", {"allow": ["read"], "budget": 1})["revision"]
+    roomy = st.component("policy", "Two activations", {"allow": ["read"], "budget": 2})["revision"]
+    pv = lambda pol, **kw: {r["rule"]: r for r in st.r(editors.policy_preview, st.actor, st.project,
+                                                        {"policy": pol, **kw})["rules"]}["budget"]
+    assert (pv(capped)["effective"], pv(roomy)["effective"]) == (1, 2)
+    assert pv(roomy, launch=1)["effective"] == 1 and "launch budget" in pv(roomy, launch=1)["reason"]
+    body = p.lab.agent_body({"topic": "Text", "feedback": "Text"}, {"draft": "Text", "recalled": "Text"},
+                            p.writer_skill, policy=capped)
+    writer = st.component("agent", "Writer capped", body)["revision"]
+    before = dispatches(st)
+    rid = launch(st, p.lab.workflow("Capped rework", p.rework(writer=writer)), topic="release notes")
+    r = st.run(rid)
+    assert (r["status"], r["exitReason"]) == ("blocked", "policy_budget_exhausted")
+    assert (r["node"], r["round"]) == ("W", 2)
+    assert [a["invoked"] for a in attempts(st, rid, "Writer capped")] == [True, False]
+    assert dispatches(st) - before == 2  # round 1's Writer and Reviewer; the second Writer never reaches its provider
+    # the bound is exactly the budget: 2 lets both rounds run
+    body["policy"] = roomy
+    writer = st.component("agent", "Writer two", body)["revision"]
+    rid = launch(st, p.lab.workflow("Roomy rework", p.rework(writer=writer)), topic="release notes")
+    assert status(st, rid)[0] == "completed"
+
+
 # ====================================================================== host binding and isolation (E13, NATIVE/*)
 MARKS = (REVIEW_MARK, REVIEW_FILE_MARK, MEMORY_MARK)
 

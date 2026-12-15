@@ -175,8 +175,13 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   optionally `permit` (`{argument: [allowed values]}`), typed ports, timeout and default arguments. `tools/preview` checks the
   arguments and shows the Policy decision. `tools/execute` runs a read, or a write that lands only in the isolated
   sink. A denied write calls nothing and leaves one audit record.
-- **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing), a budget and optional tool
-  `rules`; any other key is `unknown_selector` (a Policy cannot edit host grants, approve or pick an identity), a
+- **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing), a `budget` and optional tool
+  `rules`. The budget (1..512) bounds the activations of each Agent bound to the Policy in one run (its invocation
+  tree, counted from `wf_charges`, so a retried operation counts once); the run's launch budget bounds the whole
+  tree, so the tighter one stops the Agent. The activation past the Policy's bound is checked at dispatch, before
+  the provider is called, and stops the run `blocked` / `policy_budget_exhausted`; without a budget only the launch
+  budget applies. The preview's `budget` row shows that bound (`launch` in the preview body: the launch budget to
+  preview against, default 100). Any other key is `unknown_selector` (a Policy cannot edit host grants, approve or pick an identity), a
   scope outside the host profile `grant_escalation`. A rule is `{role?, tool?, operations?, resources?, fields?,
   effect?, limits?, required?}`: `role` / `tool` select the calls (a Role / Tool revision of the project, pinned;
   omitted = every role / every pinned Tool), `operations` lists Tool operations, `resources` maps a Tool input to its
