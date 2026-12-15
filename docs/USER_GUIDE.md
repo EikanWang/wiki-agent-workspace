@@ -1727,15 +1727,25 @@ network or a real model: Agents answer through deterministic local test provider
   and what the host currently grants: any other call stops the run `failed` / `access_denied`, and every call is
   recorded. Tools an Agent cannot work without go in its required tools; if they are not granted, validation says
   `missing_grant`.
+  - An Agent names the secrets it may use by reference (`"secrets": ["NAME"]`), never by value. The host keeps
+    each value in the file `NAME` of the folder `<store>.sqlite3.secrets` beside the store, and gives it only to the tool call
+    that names it. A value never shows in a body, a preview, a run record or an export.
+  - An Agent node (or a call of a child workflow) can narrow the Agent's tools at that place:
+    `"limits": {"tools": [...], "maxToolCalls": n}`. A refused call is recorded and never runs. A limit cannot add
+    a tool the Agent does not have.
 - **Private Skills.** Text listed under `private:` in a Skill's front matter, and its `private/` files, belong to the
   first Agent that uses the Skill. Another Agent using it, or a copy of it, is refused. That text never reaches
   another Agent and is hidden in run views unless you hold the **review** right. Values of a reviewer-only type are
   shown as `restricted` in the same way.
 - **Hiding.** An owner can hide a component from another person: it disappears from their lists, exports and runs.
+- **Optional inputs and null.** A run input marked `"required": false` may be left out; it is then absent, which is
+  not the same as `null`. `null` is a value only for a type marked `"nullable": true`. The End
+  `core.project@1` returns any values unchanged, with their own types and units.
 - **Composition** (Studio API in this build; the view does not show these panels yet, see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#composition)):
   - **Convert an Agent to a child workflow.** The Agent node becomes a call of a new workflow that starts with the
-    same Agent (same revision, model, Skill, tools and policy) and ends by passing its outputs through. Your unsaved
+    same Agent (same revision, model, Skill, tools, policy and secret references) and ends by passing its outputs
+    through. An optional input stays optional, and a tool limit stays at your call. Your unsaved
     edits are saved with it, and the reply carries the node as it was, so you can undo. An Agent with several
     outcomes is not converted: nothing is mapped to success for you.
   - **Extract** selected nodes as a child workflow. A selection that cuts a Fork / Join or Branch / Merge is refused,
@@ -1755,7 +1765,11 @@ network or a real model: Agents answer through deterministic local test provider
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
-  Rounds; pick one to fork the run from that Round with changed values (preview first).
+  Rounds; pick one to fork the run from that Round with changed values (preview first). A fork can start before or
+  after a Round, change a Loop value, a run input from that Round on (for example the goal) or a simulated reading
+  that only the new run sees. Selecting a step inside a nested workflow offers the start of its outer Round instead.
+  The new run inherits the earlier Rounds without running them again; its lineage shows what it inherited and what
+  it did itself, and its diff shows Round by Round what changed against the run it came from.
 - **Waits expire.** An Approval or Clarification not answered within a day takes its *timeout* route on its own;
   an answer sent later is refused. **continue** on a held run never approves anything.
 - **Usage** shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many
@@ -1763,14 +1777,18 @@ network or a real model: Agents answer through deterministic local test provider
   listed; a provider that hides its requests shows everything as unknown. An *estimate* (counted from the visible
   inputs and answers) is shown apart, with what it leaves out.
 - **Limits.** A launch that asks for a hard token limit is refused before anything runs, because no local provider
-  can enforce one; use the activation budget instead.
+  can enforce one; the refusal offers the bounds that are enforced instead: the activation budget and the retry
+  limit per step. No time limit is offered.
 - **Evidence review answers.** When the sources a draft cites change before the answer is sealed, those claims and
   every claim that depends on them are reopened and researched again; a partial answer lists the open questions and
   which of them the final review judged not covered.
 - **Copy a workflow.** A workflow revision can be exported with the exact components it uses and imported into a
-  project of the same store as a draft (an API call for now: see
+  project of the same store as a draft, previewed first (an API call for now: see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#export-and-import)). A copy with a missing, changed, foreign or unreadable
   component, a taken name or a call back into itself is refused whole.
+- **Performance pack.** With the `perf` pack installed you can draw a profile / validate / review / merge optimizer
+  from an empty project. Its measurements, profiles and pull-request states come from the project's observations
+  (added by the operator); a merge is promoted only after the merged head was reviewed and verified, once per merge.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

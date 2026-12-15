@@ -12,7 +12,6 @@ boundaries a fork may restart from (`boundary`, `branch_origin`) and provider di
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import time
 from typing import Any
@@ -24,7 +23,7 @@ from ..models import WfCharge, WfData, WfOperation, WfRun, WfTransition, WfWait
 from ..workflows.engine import DefinitionError
 from ..workflows.native import calls
 from ..workflows.native import service as nsvc
-from ..workflows.native.grammar import all_nodes, inputs_of
+from ..workflows.native.grammar import all_nodes, inputs_of, optional_inputs
 from ..workflows.native.types import check as check_value
 from . import access, compose, release, service
 from . import usage as usage_mod
@@ -39,6 +38,9 @@ FORK_TTL = 600.0
 
 
 # ====================================================================== launch
+RETRIES = "$retries"  # run_meta.inputs: the retry limit a launch selected (no port name starts with $)
+
+
 def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     """Start a run of one workflow revision with frozen inputs (`inputs`: port → input version). Idempotent by
     `requestId`: a replay returns the same run, and an interrupted launch is completed under the reserved id."""
@@ -60,8 +62,12 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     budget = body.get("budget", service.DEFAULT_BUDGET)
     if not (type(budget) is int and 0 < budget <= service.MAX_BUDGET):
         raise bad(f"budget is 1..{service.MAX_BUDGET} activations", location="budget")
+    retries = body.get("retries")
+    if retries is not None and not (type(retries) is int and 0 <= retries <= service.MAX_RETRIES):
+        raise bad(f"retries is 0..{service.MAX_RETRIES} per activation", location="retries")
     probs = usage_mod.limit_problems(body.get("limits"), host.engine.releases[rel].metadata.get("providers") or {},
-                                     service.MAX_BUDGET)
+                                     usage_mod.attempt_bounds(service.MAX_BUDGET, service.DEFAULT_RETRIES,
+                                                              service.MAX_RETRIES))
     if probs:
         raise rejected(probs[0]["message"], probs[0]["code"], probs, location=probs[0]["path"])
 
@@ -75,8 +81,11 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
             for name in given:
                 if name not in ports:
                     raise rejected(f"{name} is not an input of this workflow", "unknown_input", location=f"inputs.{name}")
+            optional = optional_inputs(d)
             for name, did in ports.items():
                 vid = given.get(name)
+                if vid is None and name in optional:
+                    continue  # an optional run input left out is absent
                 if vid is None:
                     raise rejected(f"the run input {name} is required (freeze it first)", "missing_input",
                                    location=f"inputs.{name}")
@@ -88,6 +97,8 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                     raise rejected(f"{name} takes {d['data'][did]['type']}, the input version is {iv['type']}",
                                    "incompatible_type", location=f"inputs.{name}")
                 values[name] = vid
+            if retries is not None:
+                values[RETRIES] = retries
             plan = body.get("plan")
             if plan is not None and not db.execute("SELECT 1 FROM debug_plan WHERE plan_id=? AND project_id=?",
                                                    (plan, project)).fetchone():
@@ -124,11 +135,14 @@ def start_reserved(host: Host, rid: str) -> None:
         rel, wf_id = host.ensure_release(meta["root_rev"])
         d = host.definition(wf_id)
         vals = json.loads(meta["inputs"])
+        pinned = {"maxActivations": meta["budget_limit"]}
+        if RETRIES in vals:
+            pinned["retries"] = vals.pop(RETRIES)
         inputs = host.session.read(lambda db: {n: json.loads(db.execute("SELECT value FROM input_version WHERE ver_id=?",
                                                                        (v,)).fetchone()[0]) for n, v in vals.items()})
         try:
             host.engine.start(d, inputs, mode="fixture", adapters=host.adapters(), run_id=rid,
-                              policy={"maxActivations": meta["budget_limit"]})
+                              policy=pinned)
         except DefinitionError as exc:
             raise rejected("the run inputs do not fit the workflow", "invalid_inputs", exc.problems) from None
     host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (rid,)))
@@ -159,8 +173,12 @@ async def tick(host: Host) -> list[str]:
 def recover(host: Host) -> list[str]:
     """After a restart: complete interrupted launches. (The engine's own `recover` resumes the runs.)"""
     rids = host.session.read(lambda db: [r[0] for r in db.execute("SELECT run_id FROM run_meta WHERE state='launching'")])
+    from . import forks
+
+    branches = set(forks.recover(host))
     for rid in rids:
-        start_reserved(host, rid)
+        if rid not in branches:
+            start_reserved(host, rid)
     return rids
 
 
@@ -202,7 +220,9 @@ def get_run(host: Host, actor: str, rid: str) -> dict[str, Any]:
     out: dict[str, Any] = {"run": rid, "project": meta["project_id"], "revision": meta["root_rev"],
                            "release": meta["release"], "mode": meta["mode"], "origin": meta["origin"],
                            "budget": {"limit": meta["budget_limit"], "used": _charged(host, rid)},
-                           "inputs": json.loads(meta["inputs"]), "state": meta["state"]}
+                           "inputs": {k: v for k, v in json.loads(meta["inputs"]).items() if k != RETRIES},
+                           "retries": json.loads(meta["inputs"]).get(RETRIES, service.DEFAULT_RETRIES),
+                           "state": meta["state"]}
     if root is None:
         return dict(out, status="launching")
     gone = access.hidden_runs(host, actor, meta, tree)
@@ -728,149 +748,15 @@ def _slot_values(host: Host, st: dict[str, Any], d: dict[str, Any]) -> dict[str,
 
 
 def fork_preview(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
-    """The exact restart boundary of a recorded Round and a validated override of its slot values (`overrides`:
-    slot → value). The preview token is what a launch must present (it expires; one launch consumes it)."""
-    meta = meta_row(host, actor, rid, "run")
-    b = _boundary_row(host, rid, body.get("loop"), body.get("round"))
-    st = json.loads(b["state"])
-    d = host.engine.load(rid).definition
-    loop = d["nodes"][st["loop"]]
-    slots = _slot_values(host, st, d)
-    overrides = body.get("overrides") or {}
-    if not isinstance(overrides, dict):
-        raise bad("overrides maps slot names to values", location="overrides")
-    reg = host.engine.reg(d)
-    for name, v in overrides.items():
-        if name not in loop["slots"]:
-            raise rejected(f"{name} is not a slot of {st['loop']}", "unknown_slot", location=f"overrides.{name}")
-        t = d["nodes"][st["loop"]]["data"][loop["slots"][name]["current"]]["type"] \
-            if loop["slots"][name]["current"] in (loop.get("data") or {}) else d["data"].get(loop["slots"][name]["current"], {}).get("type")
-        probs = check_value(v, {"ref": t}, reg.types, f"overrides.{name}") if t else []
-        if probs:
-            raise rejected(probs[0]["message"], probs[0]["code"], probs, location=probs[0]["path"])
-    preview = {"run": rid, "boundary": b["boundary_id"], "loop": st["loop"], "round": st["iteration"],
-               "slots": slots, "overrides": overrides, "parentDigest": b["digest"],
-               "reused": {"rounds": list(range(1, st["iteration"])), "activations": b["charged"]},
-               "budget": {"limit": meta["budget_limit"], "inherited": b["charged"]}}
-
-    def put(db):
-        tok = "fp_" + service.new_id()
-        db.execute("INSERT INTO fork_preview(token,run_id,actor,body,digest,expires_at,created_seq) VALUES(?,?,?,?,?,?,?)",
-                   (tok, rid, actor, canonical(preview), digest_of(preview), time.time() + FORK_TTL, service.tick(db)))
-        return tok
-    shown = dict(preview, slots=access.slot_view(host, actor, meta, reg, d, st["loop"], slots))
-    return access.shown(host, actor, meta, dict(shown, token=host.session.write(put)))
-
-
-def _boundary_row(host: Host, rid: str, loop: Any, round_: Any):
-    row = host.session.read(lambda db: db.execute(
-        "SELECT * FROM boundary WHERE run_id=? AND round=? AND (? IS NULL OR loop=?)", (rid, round_, loop, loop)).fetchone())
-    if row is None:
-        raise missing("no recorded boundary for that Round")
-    return row
+    """Preview a fork of a recorded Round (`forks.preview`)."""
+    from . import forks
+    return forks.preview(host, actor, rid, body)
 
 
 def fork_launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Launch an isolated branch run from a previewed boundary: the same release and inputs, the parent's outer data
-    and the Round's slots (with the overrides) copied as they were; nothing of the parent changes. Its Rounds before
-    the boundary are not run again (no work is charged for them); the branch then runs on the ordinary scheduler."""
-    meta = meta_row(host, actor, rid, "run")
-    tok, key = body.get("token"), body.get("requestId")
-
-    def claim(db):
-        def make():
-            p = db.execute("SELECT * FROM fork_preview WHERE token=? AND run_id=?", (tok, rid)).fetchone()
-            if p is None or p["actor"] != actor:
-                raise missing("fork preview not found")
-            if p["consumed_by"] is not None:
-                raise conflict("the preview was used by another launch", "preview_consumed")
-            if p["expires_at"] < time.time():
-                raise conflict("the preview expired", "preview_expired")
-            pv = json.loads(p["body"])
-            b = db.execute("SELECT * FROM boundary WHERE boundary_id=?", (pv["boundary"],)).fetchone()
-            if b is None or b["digest"] != pv["parentDigest"]:
-                raise conflict("the boundary changed since the preview", "stale_preview")
-            child = "run-" + service.new_id()
-            db.execute("INSERT INTO run_meta(run_id,project_id,root_rev,release,mode,actor,budget_limit,inputs,plan_id,"
-                       "origin,session_id,state,created_seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (child, meta["project_id"], meta["root_rev"], meta["release"], "normal", actor,
-                        meta["budget_limit"], meta["inputs"], None, "fork", None, "launching", service.tick(db), time.time()))
-            db.execute("INSERT INTO branch_origin(child_run,parent_run,boundary_id,parent_digest,overrides,override_digest,"
-                       "launch_key,created_seq) VALUES(?,?,?,?,?,?,?,?)",
-                       (child, rid, b["boundary_id"], b["digest"], canonical(pv["overrides"]), digest_of(pv["overrides"]),
-                        key or tok, service.tick(db)))
-            db.execute("UPDATE fork_preview SET consumed_by=? WHERE token=?", (child, tok))
-            return {"run": child, "parent": rid, "boundary": b["boundary_id"], "round": b["round"]}
-        return service.receipt(db, actor, "fork:" + rid, key, service.strip_key(body), make)
-    res = host.session.write(claim)
-    _start_branch(host, res["run"])
-    return dict(res, status=status_of(host, res["run"]))
-
-
-def _start_branch(host: Host, child: str) -> None:
-    """The branch run: started like any run (same release, same frozen inputs), then moved in the same engine
-    transaction discipline to the boundary checkpoint: the parent's data versions visible there are copied (new
-    ids, the same values and digests), the overridden slots get new versions, and the cursor is the Round's entry."""
-    o = host.session.read(lambda db: db.execute("SELECT * FROM branch_origin WHERE child_run=?", (child,)).fetchone())
-    with host.db.read() as s:
-        exists = s.get(WfRun, child) is not None
-    if not exists:
-        start_reserved(host, child)
-        b = host.session.read(lambda db: db.execute("SELECT * FROM boundary WHERE boundary_id=?",
-                                                    (o["boundary_id"],)).fetchone())
-        st = json.loads(b["state"])
-        overrides = json.loads(o["overrides"])
-        _move_to_boundary(host, child, o["parent_run"], st, overrides, b["charged"])
-    else:
-        host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (child,)))
-
-
-def _move_to_boundary(host: Host, child: str, parent: str, st: dict[str, Any], overrides: dict[str, Any],
-                      charged: int) -> None:
-    from ..db import new_id
-    from ..workflows.native.runtime import _dumps, sha
-
-    eng = host.engine
-    run = eng.load(child)
-    d = run.definition
-    loop = d["nodes"][st["loop"]]
-    slot_of = {s["current"]: name for name, s in loop["slots"].items()}
-    data = st["state"].get("data") or {}
-    with host.db.write() as s:
-        prow = {r.id: r for r in s.scalars(select(WfData).where(WfData.id.in_(list(data.values()))))}
-        mine = {r.data_id: r for r in s.scalars(select(WfData).where(WfData.run_id == child))}
-        seq = max([r.seq for r in mine.values()] or [0])
-        new_data: dict[str, str] = {}
-        for did, pid in data.items():
-            pr = prow.get(pid)
-            if pr is None:
-                continue
-            if pr.source == "input" and did in mine:
-                new_data[did] = mine[did].id
-                continue
-            v = json.loads(pr.value_json)
-            if did in slot_of and slot_of[did] in overrides:
-                v = overrides[slot_of[did]]
-            seq += 1
-            nid = new_id()
-            s.add(WfData(id=nid, run_id=child, seq=seq, data_id=did, scope=pr.scope, iteration=pr.iteration,
-                         type_name=pr.type_name, sha256=sha(v), value_json=_dumps(v),
-                         source="fork" if did in slot_of and slot_of[did] in overrides else pr.source,
-                         node=pr.node, port=pr.port, op_id=pr.op_id, origin=pr.origin, value_ref=pr.value_ref))
-            new_data[did] = nid
-        state = copy.deepcopy(st["state"])
-        state["data"] = new_data
-        row = s.get(WfRun, child)
-        row.state_json = _dumps(state)
-        row.loop_node, row.node, row.iteration, row.attempt = st["loop"], st["node"], st["iteration"], 1
-        row.version = row.version + 1
-        n = len(list(s.scalars(select(WfTransition.seq).where(WfTransition.run_id == child))))
-        s.add(WfTransition(run_id=child, seq=n + 1, kind="enter", loop_node=st["loop"], iteration=st["iteration"],
-                           node=st["node"], note=f"branch of {parent} at round {st['iteration']}",
-                           route_json=_dumps({"node": st["node"]}),
-                           decision_json=_dumps({"fork": {"parent": parent, "round": st["iteration"],
-                                                          "overrides": sorted(overrides)}})))
-    host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (child,)))
+    """Confirm a previewed fork: one isolated branch run (`forks.launch`)."""
+    from . import forks
+    return forks.launch(host, actor, rid, body)
 
 
 # ====================================================================== usage

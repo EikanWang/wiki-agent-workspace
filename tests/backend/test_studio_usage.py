@@ -242,20 +242,35 @@ def test_usg09_an_unenforceable_token_ceiling_is_refused_before_dispatch(st):
     assert (e.value.status, e.value.code, e.value.location) == (422, "unenforceable_limit", "limits.tokens")
     [diag] = e.value.details["diagnostics"]
     assert diag["providers"] == ["provider.metered@1"]
-    assert [(a["field"], a["unit"], a["min"], a["max"]) for a in diag["alternatives"]] == [
-        ("budget", "activation", 1, service.MAX_BUDGET)]
+    # the selectable alternatives are exactly the engine's attempt bounds; no time bound is offered
+    assert [(a["field"], a["unit"], a["min"], a["max"], a.get("default"), a["enforcedBy"])
+            for a in diag["alternatives"]] == [("budget", "activation", 1, service.MAX_BUDGET, None, "engine"),
+                                               ("retries", "retry", 0, service.MAX_RETRIES, 2, "engine")]
+    assert diag["timeBound"] is None
     assert count() == before  # zero dispatches, no run reserved
-    # the offered attempt bound, selected explicitly, is enforced
+    with pytest.raises(ApiError) as e:
+        st.launch(wf["revision"], ins, retries=service.MAX_RETRIES + 1)
+    assert (e.value.status, e.value.location) == (400, "retries") and count() == before  # like an invalid budget
+    # each offered bound, selected explicitly, is enforced: the activation budget ...
     rid = st.launch(wf["revision"], ins, budget=1)
     assert (st.run(rid)["status"], st.run(rid)["exitReason"]) == ("blocked", "root_budget_exhausted")
     assert runs.usage(st.host, st.actor, rid)["budget"]["activations"] == {"limit": 1, "used": 1}
+    # ... and the retry limit: two transient failures exhaust retries=1 after two attempts; retries=2 succeeds
+    flaky = st.freeze(st.draft("workflow", "Flaky chain", chain([agent(st, "Flaky", [final(5)],
+                                                                       settings={"transientFailures": 2})])))
+    for n, status, reason, attempts in ((1, "failed", "retry_exhausted", ["transient", "transient"]),
+                                        (2, "completed", None, ["transient", "transient", "succeeded"])):
+        rid = st.launch(flaky["revision"], ins, retries=n)
+        r = st.run(rid)
+        assert (r["status"], r["exitReason"], r["retries"]) == (status, reason, n)
+        assert [a["state"] for a in runs.usage(st.host, st.actor, rid)["attempts"]] == attempts
 
 
 # ---------------------------------------------------------------- providers and packs (NATIVE/PROVIDERS, task B01)
 def test_native_providers_descriptors_only_unimplemented_cannot_run_no_seeded_roles_and_writes_isolated(
         st, tmp_path, monkeypatch):
     shipped = sorted(Path(service.__file__).parent.joinpath("catalog").glob("*.json"))
-    assert [p.stem for p in shipped] == ["core", "wiki"]
+    assert [p.stem for p in shipped] == ["core", "perf", "wiki"]
     for p in shipped:  # a pack is typed interfaces and their implementations' names: no graph, role or wiring
         data = json.loads(p.read_text())
         assert set(data) <= {"pack", "note", "types", "descriptors"}

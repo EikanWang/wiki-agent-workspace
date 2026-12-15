@@ -477,6 +477,11 @@ invocation records with the schema-2 workflows. `Engine.start` and `Engine._step
 - Schema 3 has closed objects, a `data` record per data node (`type`, plus `input` or `literal`), `in` / `out` port
   maps, at least one typed output per node, and `{"node": id}` routes.
 - Schema 4 is schema 3 plus a required `returns`: a non-empty, unique subset of `completed` / `partial`.
+- A run input may be optional (`"required": false` on its `input` record). A run without it leaves it absent: no
+  version is written, and only optional ports may read it (a required port that does is `optional_input`). A call's
+  matching input is optional too, so a caller may leave it out. `required` without `input` is `bad_data`.
+- A type may be `"nullable": true`: then `null` is one of its values, a present value distinct from absence. Every
+  other type still refuses `null` (`type_mismatch`).
 - The grammar (`native/grammar.py`) reports each problem with a code at its path: `unknown_field`,
   `missing_field`, `bad_returns`, `unproducible_return`, `dangling_data`, `two_producers`, `no_producer`,
   `type_mismatch`, `mixed_maps`, `bad_binding`, `restricted_transfer`, `cycle` and `unsatisfied_dependency` (a

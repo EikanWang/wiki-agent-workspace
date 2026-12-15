@@ -31,8 +31,9 @@ action:
 
 | Pack | Provides |
 |---|---|
-| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends, Approval and Clarification Waits, an isolated local write, the expression test provider `provider.expr@1`. |
+| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`, optionally `depends` {claim: [claims it depends on]} and `overstate` {claim, revision} to aim the `overstate` fault). |
+| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1` and the End `perf.gain-end@1`. Nothing reaches a real repository, device or PR. |
 
 A pack holds no graph: authors draw every workflow by hand from an empty project. A pack is only typed descriptors
 and the names of their implementations: installing one that names an implementation this build does not register,
@@ -42,10 +43,17 @@ installed descriptor never changes. A run whose provider's implementation is no 
 
 In the wiki review, the Decide gate re-checks every cited source revision: a claim whose source changed reopens
 together with every claim that depends on it (a dependency cycle in a draft fails the run `invalid_output`), and a
-favourable review that finished before the change cannot release it. Source findings go to research before writing
+favourable review that finished before the change cannot release it, nor can a person's approval of the earlier
+draft at a sign-off Wait, before or after the gate (a replayed approval returns its first answer, a new one to the
+closed Wait is refused with 409 `wait_closed`, a reply naming the stale subject reaches no Wait). Source findings go to research before writing
 findings, and a writing finding is kept until a current review clears it. A partial result lists its unresolved
 questions and, when the final review judged some not covered, says so ("Final review (round N) judged not covered:
 Q2").
+
+A project's **observations** are what the outside world reports to a pack (`measurement`, `profile`, `branch`,
+`pull_request`, `fault`, `sample` rows `{id, kind, body}`). An admin appends them with
+`POST /api/v1/studio/stores/{store}/projects/{project}/observations` (`GET` lists them); a row is immutable and the
+newest row of a kind is the current state. Runs never write them.
 
 A project can have a read-only **source collection** (versioned documents the source tools read). The operator
 appends revisions; runs never write it. A new revision of a path becomes its current revision; a `(path, revision)`
@@ -114,6 +122,31 @@ An Agent may list the provider capabilities it needs (`"needs": ["text"]`); a mo
 provider's capabilities (`"capabilities": ["structured"]`). An Agent whose model does not offer what it needs has
 `missing_capability` at `model`.
 
+Presence, null and projections:
+
+- A run input with `"required": false` is optional: a run without it leaves it absent (no version), and only an
+  optional Agent port (`{"type": T, "required": false}`) may read it (`optional_input` otherwise).
+- A type with `"nullable": true` accepts `null` as a value, so an explicit null is present and distinct from absent.
+- The End `core.project@1` has no fixed ports. Each output port returns the input port of the same name unchanged,
+  with the type of the data it reads (units and custom types included). A destination of another type is a
+  diagnostic at the End (`unit_mismatch`, `type_mismatch`); nothing converts implicitly.
+
+Secrets and tool limits:
+
+- An Agent may name secret references, `"secrets": ["NAME"]` (`A-Z`, `0-9`, `_`), never a value
+  (`invalid_secrets`). The host resolves a reference only while a tool call that names it runs. The value is the
+  file `<store>.sqlite3.secrets/<NAME>` beside the store (written by the operator; never by a run); no body, preview, run record, event or export holds it, and a
+  tool result that echoes it is redacted. A call naming a reference its Agent does not hold is refused
+  (`access_denied`, recorded, the tool is not called). An unconfigured reference fails the call.
+- An Agent node, or a `workflowAgent` call node, may carry a call-site limit,
+  `"limits": {"tools": [actions], "maxToolCalls": n}`. It narrows the Agent's tools at that site (and, on a call, at
+  every leaf below it): the host intersects every limit on the call path, and the calls past the smallest
+  `maxToolCalls` are refused. A refused call is recorded with its reason and never reaches the tool. An Agent leaf's
+  limit may name only the Agent's own tools; anything else is `grant_escalation` at `nodes.<path>.limits.tools`.
+- `provider.tools@1` is the expression provider plus tool calls. The Skill front matter lists them under `tools`,
+  in order, as `{action, args: {name: expression}, credential?, as?, optional?}`. `as` binds the result for later
+  calls and the outputs. A refused or failed `optional` call binds `null` and the Agent goes on.
+
 ## Composition
 
 `backend/app/studio/compose.py` (routes in `compose_routes.py`) reuses the composition previews of
@@ -123,16 +156,18 @@ transaction (a failure stores nothing).
 
 | Request | What it does |
 |---|---|
-| `POST drafts/{draft}/convert` `{generation, site, body?, layout?, name?}` | The Agent leaf `site` becomes a `workflowAgent` call of a new child workflow (frozen r1, plus an open draft of it). The child's entry is the same node id with the same Agent revision; bound inputs become child inputs, literal inputs stay literals in the child, an absent optional input stays absent; the End passes the outputs through. The leaf's one outcome is routed as `completed`. Refused (nothing stored): more than one outcome (`outcome_translation`), an outcome that writes only some outputs (`partial_outputs`), an unrouted outcome (`route_repair`), no pass-through End for the port types (`no_return_handler`). `body` / `layout` are the editor's unsaved state, saved with the conversion. The reply has `before` (the exact prior node), `outcomes`, `ports`, `presence`, `child`. |
+| `POST drafts/{draft}/convert` `{generation, site, body?, layout?, name?}` | The Agent leaf `site` becomes a `workflowAgent` call of a new child workflow (frozen r1, plus an open draft of it). The child's entry is the same node id with the same Agent revision; bound inputs become child inputs, literal inputs stay literals in the child, an absent optional input stays absent and a bound optional one stays optional (`required: false`) in the child; the End passes the outputs through (a fixed End of the same port names, else one whose port types fit, else `core.project@1`). A call-site limit stays on the caller's call node and the child's leaf inherits it; the child holds no Skill, model, tools, policy or secrets of its own. The leaf's one outcome is routed as `completed`. Refused (nothing stored): more than one outcome (`outcome_translation`), an outcome that writes only some outputs (`partial_outputs`), an unrouted outcome (`route_repair`), no pass-through End for the port types (`no_return_handler`). `body` / `layout` are the editor's unsaved state, saved with the conversion. The reply has `before` (the exact prior node), `outcomes`, `ports`, `presence`, `child`. |
 | `POST drafts/{draft}/extract` `{nodes, preview?, generation, name?}` | The selected nodes become a child workflow called in their place. The preview gives the boundary, the interface and the authority (`before`); a cut Fork-Join or Branch-Merge is `incomplete_boundary` with `missing`, and its commit is `422 not_extractable`. |
 | `POST revisions/{rev}/binding/preview` `{site, target, repair?}` | `site` is `nodes.<path>.workflow`, `nodes.<path>.handler` or an Agent's `model`, `skill`, `policy`, `tools[i]`. Returns `from`, `to`, `head`, `token`, `diagnostics`, `runnable`, and for node sites `node` (before/after), `kept`, `choices` (visible data of each input's type), `otherSites`, `dependencies`, `authority`. `repair` is `{next, in, out, data}` for the new node. Stores nothing. |
 | `POST revisions/{rev}/binding` `{site, target, token, repair?, asDraft?, requestId}` | A new revision of the caller that changes only `site`. `409 stale_head` if the caller has a newer revision, `409 stale_preview` if the token does not match, `422 binding_invalid` if the preview has errors; with `asDraft` an invalid result is saved as a draft instead (`activated: false`). Content identical to an earlier revision is that revision (`created: false`, `activated: false`). |
-| `POST revisions/{rev}/binding/rollback` `{site, requestId}` | The binding the site had before, as a new revision; every other change is kept. |
+| `POST revisions/{rev}/binding/rollback` `{site, requestId}` | The binding the site had before, as a new revision; every other change is kept. When nothing else changed since, that content is the earlier revision itself: the reply is that revision with `created: false`. |
 | `GET revisions/{rev}/binding/history?site=` | Each revision up to `rev` with what the site was bound to. |
 | `GET projects/{project}/library?q=&kind=&revision=&site=` | The project's definitions; with `revision` and `site`, each revision has `compatible` and `problems`. |
 | `POST projects/{project}/authority` `{body}` | Each Agent a body reaches, with its policy `allow`, tools and sites. |
 | `GET projects/{project}/export` | `agent-studio-project@1`: every definition, all revisions (body, layout, note), the Skill blobs and a digest. |
-| `POST imports` `{document, name, requestId}` | A new project from an export (object or exported text). Revisions are validated in dependency order; the first invalid one refuses the whole import with paths `definitions[<name>].revisions[<n>].body.<path>` and repairs. A call cycle is `call_cycle` with its path; a key written twice in the text is `duplicate_key`. |
+| `GET revisions/{rev}/export` | The same format for one revision: `root` and the definitions it reaches, up to the revisions reached ([Export and import](#export-and-import)). |
+| `POST imports/preview` | The import below, undone: `{valid, code, diagnostics, plan}`. |
+| `POST imports` `{document, name, requestId}` or `{project, document, name \| into, requestId}` | Without `project`: a new project from an export (object or exported text); with `project`: the document's root revision as a draft of that project ([Export and import](#export-and-import)). For a new project: Revisions are validated in dependency order; the first invalid one refuses the whole import with paths `definitions[<name>].revisions[<n>].body.<path>` and repairs. A call cycle is `call_cycle` with its path; a key written twice in the text is `duplicate_key`. |
 
 Call paths: `call_cycle` is reported at the call site whose path returns to the draft's own definition (any
 revision, any route, also one never taken), with the path in the message; more than `grammar.MAX_DEPTH` (8) nested
@@ -166,21 +201,46 @@ reasoning output are subsets, shown on their own.
 
 A launch may ask for hard `limits`, e.g. `{"tokens": {"max": 1000, "strict": true}}`. No provider of this build can
 bound tokens before a request is sent, so such a launch is refused before anything runs (422
-`unenforceable_limit` at `limits.tokens`, naming the providers) and the diagnostic offers the activation `budget`
-(the bound the engine enforces: node activations of the run, each with a bounded number of attempts). There is no
-time bound.
+`unenforceable_limit` at `limits.tokens`, naming the providers). The diagnostic's `alternatives` list the attempt
+bounds the engine enforces, each a launch field: `budget` (node activations of the run's invocation tree, 1..512)
+and `retries` (transient retries of one activation, 0..5, default 2: at most `retries + 1` attempts each).
+`timeBound` is null: no time bound is offered.
 
 ## Export and import
 
-A workflow revision can be copied within its store: `GET /stores/{s}/revisions/{rev}/export` gives a signed
-bundle (`studio.workflow-export@1`: name, graph, layout and the exact revisions it pins, with their digests);
-`POST /stores/{s}/imports/preview` checks it against a project without writing anything; `POST /stores/{s}/imports`
-(`{project, bundle, name | into, requestId}`) creates a draft of a new definition (`name`) or a new draft of an
-existing one (`into`). The import is checked as a whole and refused (422 `import_rejected`, every diagnostic listed,
-nothing written) when the bundle was altered (`bundle_changed`), a pinned revision is missing or changed
-(`missing_pin`, `dependency_changed`), belongs to another project (`foreign_dependency`) or is not readable by the
-importer (`unauthorized_dependency`), the name is taken (`name_taken`) or the graph would call itself (`call_cycle`,
-with the path, e.g. `B (draft) → A r1 → C r1 → B r1`).
+There is one document format, `agent-studio-project@1`, and one set of routes (`compose.py`, table above).
+`GET /stores/{s}/projects/{p}/export` exports a whole project; `GET /stores/{s}/revisions/{rev}/export` exports one
+revision: the same document with a `root` ({definition, revision}) and only the definitions it reaches through its
+pins (also through their earlier revisions), each with its revisions up to the last one reached. Both are signed by
+`digest`; a document changed after export is refused (`digest_mismatch`).
+
+`POST /stores/{s}/imports` without `project` recreates the document as a new project (table above). With
+`{project, document, name | into, requestId}` it imports the document's root workflow revision into that project of
+the same store: as a draft of a new definition (`name`, else the root's name) or a new draft of the existing
+definition `into`. The copy keeps the exact revisions the root pins, so the import is checked as a whole and refused
+(422 `import_invalid`, every diagnostic listed at its call site, nothing written) when the document is unsigned or
+changed (`digest_mismatch`), a pinned revision is not in this store (`missing_pin`) or has other content than the
+exported one (`dependency_changed`), belongs to another project (`foreign_dependency`) or is not readable by the
+importer (`unauthorized_dependency`), the name is taken (`name_taken`) or the draft would call itself (`call_cycle`
+at the call site, with `cycle`: the steps {definition, name, revision, site}). `POST /stores/{s}/imports/preview`
+(same body, either mode) runs the import and undoes it: `{valid, code, diagnostics, plan}` (the plan lists the
+root's dependencies by site); nothing stays written.
+
+A **fork preview** (`POST runs/{id}/fork/preview`) names `round` and `side` (`before` restarts at that Round's entry;
+`after` needs the committed repeat into the next Round, so a terminal Round only offers its own start) or `select`
+(`{run}` of a nested invocation: the preview offers the enclosing outer Round and how much work it repeats, and
+returns no token). Overrides are typed and bounded: `overrides` (Loop slot values at the boundary), `inputs` (run
+inputs from the boundary forward; earlier decisions keep their values) and `observations` (simulated rows only the
+branch reads, labelled `simulated`). Anything else (a budget, a Skill) is refused before anything is written, and so
+is a boundary whose recorded versions are missing or corrupted (`missing_snapshot`). Confirming (`POST runs/{id}/fork`
+with the token and a request id) creates one branch per request id, also when retried after the token expired; a
+consumed token conflicts. `GET runs/{id}/fork/lineage` shows a branch's parent, boundary, overrides, the imported
+versions with their origin and the inherited prefix apart from its own work; `GET runs/{id}/fork/diff` aligns a
+branch with the run it was forked from by Round (inherited Rounds resolved from their owner) and names the missing
+steps, the first changed operand and each side's requested and effective exit.
+
+A Wait descriptor may name `deadlineBy`, a Number input carrying an absolute deadline: a Wait reached again (another
+Round, another operation) then keeps that original deadline instead of starting a new one.
 
 ## Command line
 

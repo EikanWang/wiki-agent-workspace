@@ -1,0 +1,1420 @@
+{
+ "pack": "perf",
+ "note": "Kernel performance optimization: typed records, a synthetic measurement and pull request adapter over the project's observations, trusted gate tasks and waits, and a deterministic test provider. No graph, wiring or answers.",
+ "types": {
+  "PerfMode": {
+   "kind": "enum",
+   "values": [
+    "profile",
+    "validate"
+   ]
+  },
+  "PerfRoute": {
+   "kind": "enum",
+   "values": [
+    "repeat",
+    "target_met",
+    "no_candidate",
+    "experiment_budget_exhausted"
+   ]
+  },
+  "PerfRef": {
+   "kind": "artifact"
+  },
+  "PerfNames": {
+   "kind": "list",
+   "item": {
+    "ref": "Text"
+   }
+  },
+  "PerfWorkload": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "kind",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "metric",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "unit",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "direction",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "aggregation",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfSetup": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "providerAccount",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "repositoryId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "name",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "branch",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "device",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "configuration",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "build",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "driver",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "runtime",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "original",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "verified",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "workloads",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "PerfWorkload"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "target",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "guard",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "goal",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "minPredicted",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "minMeasured",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "maxGuard",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "slots",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "deadlineSeconds",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfState": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "setup",
+     "type": {
+      "ref": "PerfSetup"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "ref",
+     "type": {
+      "ref": "PerfRef"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "Hotspot": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "key",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "recoverableUs",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "predictedPercent",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "feasible",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ProfileRef": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "available",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reason",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "commit",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "pass",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "signal",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "measurement",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "baselineUs",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "hotspots",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Hotspot"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PlanProposal": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "transformation",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "locations",
+     "type": {
+      "ref": "PerfNames"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "parameters",
+     "type": {
+      "ref": "PerfNames"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "recoverableUs",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "predictedPercent",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "feasible",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "estimateMinutes",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "rationale",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PlanBatch": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "coverage",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "plans",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "PlanProposal"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ReservationRef": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "available",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reason",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "reservation",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "base",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "plan",
+     "type": {
+      "ref": "PlanProposal"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "CandidateRef": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "reservation",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "base",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "head",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "patch",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfPromotion": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "round",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "from",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "to",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "us",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "pr",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "head",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "checkSequence",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "mergeSequence",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "measurement",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfPair": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "rootCause",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "optimization",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "base",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "head",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "disposition",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfRejection": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "plan",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "base",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reason",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "us",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfMeasurement": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "commit",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "phase",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "target",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "guard",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "PerfReport": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "synthetic",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reason",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "original",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "verified",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "originalUs",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "verifiedUs",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reductionPercent",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reservations",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "exhausted",
+     "type": {
+      "ref": "PerfNames"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "promotions",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "PerfPromotion"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "pairs",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "PerfPair"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "rejected",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "PerfRejection"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "measurements",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "PerfMeasurement"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  }
+ },
+ "descriptors": [
+  {
+   "ref": "provider.perf-double@1",
+   "kind": "provider",
+   "impl": "provider.perfDouble",
+   "effect": "none",
+   "label": "Performance test double",
+   "description": "A deterministic local stand-in for the proposal and implementation roles. Its behaviour comes only from the pinned Skill's front matter (role propose: optional per-pass `passes` overrides; role implement: `heads` {base/plan: head}) and the data it is given. Test faults: transientFailures, permanentFailure.",
+   "capabilities": [
+    "structured"
+   ],
+   "settings": {
+    "seed": "Integer",
+    "transientFailures": "Integer",
+    "permanentFailure": "Boolean"
+   }
+  },
+  {
+   "ref": "perf.start@1",
+   "kind": "task",
+   "impl": "perf.start",
+   "effect": "none",
+   "label": "Start",
+   "description": "Selects the Round's mode: validate for a confirmed replacement head awaiting a new gate, else profile.",
+   "inputs": {
+    "state": "PerfState",
+    "round": "Iteration"
+   },
+   "outputs": {
+    "mode": "PerfMode"
+   },
+   "outcomes": {
+    "done": [
+     "mode"
+    ]
+   }
+  },
+  {
+   "ref": "perf.profile@1",
+   "kind": "task",
+   "impl": "perf.profile",
+   "effect": "none",
+   "label": "Profile",
+   "description": "Checks branch drift, the verified target and the experiment slots in that order, then collects fresh baseline-phase evidence of the verified commit through the measurement adapter.",
+   "inputs": {
+    "state": "PerfState"
+   },
+   "outputs": {
+    "state": "PerfState",
+    "ready": "Boolean",
+    "evidence": "ProfileRef"
+   },
+   "outcomes": {
+    "done": [
+     "state",
+     "ready",
+     "evidence"
+    ]
+   }
+  },
+  {
+   "ref": "perf.select@1",
+   "kind": "task",
+   "impl": "perf.select",
+   "effect": "none",
+   "label": "Select",
+   "description": "Merges the retained inventory of the same verified commit, workload set and configuration with the new proposals, deduplicates by canonical transformation, locations and parameters, filters feasible untried plans meeting every predicted threshold, ranks by descending recoverable time then ascending id and reserves one experiment slot for the winner.",
+   "inputs": {
+    "state": "PerfState",
+    "proposals": "PlanBatch"
+   },
+   "outputs": {
+    "state": "PerfState",
+    "selected": "Boolean",
+    "reservation": "ReservationRef"
+   },
+   "outcomes": {
+    "done": [
+     "state",
+     "selected",
+     "reservation"
+    ]
+   }
+  },
+  {
+   "ref": "perf.attach@1",
+   "kind": "task",
+   "impl": "perf.attach",
+   "effect": "none",
+   "label": "Attach",
+   "description": "Checks the candidate's reservation and base and stores it as the pending candidate.",
+   "inputs": {
+    "state": "PerfState",
+    "candidate": "CandidateRef"
+   },
+   "outputs": {
+    "state": "PerfState"
+   },
+   "outcomes": {
+    "done": [
+     "state"
+    ]
+   }
+  },
+  {
+   "ref": "perf.check@1",
+   "kind": "task",
+   "impl": "perf.check",
+   "effect": "none",
+   "label": "Check",
+   "description": "Ready when a candidate is attached or a replacement head is pinned to the active reservation and pair; false for the ordinary stops. Carries no proof of performance.",
+   "inputs": {
+    "state": "PerfState"
+   },
+   "outputs": {
+    "ready": "Boolean"
+   },
+   "outcomes": {
+    "done": [
+     "ready"
+    ]
+   }
+  },
+  {
+   "ref": "perf.validate@1",
+   "kind": "task",
+   "impl": "perf.validate",
+   "effect": "none",
+   "label": "Validate",
+   "description": "Verifies the candidate against the provider, measures its candidate phase and applies the exact gate against the pre-promotion baseline: accepted (create a pair), accepted_existing (replacement head of the active pair), reconcile (the provider moved) or rejected.",
+   "inputs": {
+    "state": "PerfState"
+   },
+   "outputs": {
+    "state": "PerfState",
+    "proceed": "Boolean",
+    "create": "Boolean"
+   },
+   "outcomes": {
+    "done": [
+     "state",
+     "proceed",
+     "create"
+    ]
+   }
+  },
+  {
+   "ref": "perf.link@1",
+   "kind": "task",
+   "impl": "perf.link",
+   "effect": "write",
+   "label": "Link",
+   "description": "Creates the root-cause pull request and then its optimization pull request on the local provider (isolated sink, one durable intent each) and opens the pair and its deadline.",
+   "inputs": {
+    "state": "PerfState"
+   },
+   "outputs": {
+    "state": "PerfState"
+   },
+   "outcomes": {
+    "done": [
+     "state"
+    ]
+   },
+   "sink": "isolated"
+  },
+  {
+   "ref": "perf.inspect@1",
+   "kind": "task",
+   "impl": "perf.inspect",
+   "effect": "none",
+   "label": "Inspect pair",
+   "description": "Requires approval for a newly accepted head (reconcile goes straight to the provider check) and projects the pair's correlation keys for the two Waits.",
+   "inputs": {
+    "state": "PerfState"
+   },
+   "outputs": {
+    "review": "Boolean",
+    "ticket": "Text",
+    "account": "Text",
+    "repository": "Text",
+    "pr": "Text",
+    "deadline": "Number"
+   },
+   "outcomes": {
+    "done": [
+     "review",
+     "ticket",
+     "account",
+     "repository",
+     "pr",
+     "deadline"
+    ]
+   }
+  },
+  {
+   "ref": "perf.review@1",
+   "kind": "wait",
+   "impl": "perf.review",
+   "effect": "none",
+   "label": "Review",
+   "description": "Waits for an independent reviewer's decision on the exact accepted head. A self-approval or a stale ticket is ignored; a refusal stops the run blocked / review_rejected.",
+   "inputs": {
+    "state": "PerfState",
+    "ticket": "Text",
+    "deadline": "Number"
+   },
+   "outputs": {
+    "state": "PerfState",
+    "proceed": "Boolean"
+   },
+   "outcomes": {
+    "approved": [
+     "state",
+     "proceed"
+    ],
+    "timeout": []
+   },
+   "deadlineBy": "deadline",
+   "event": "studio.reply",
+   "eventCorrelation": [
+    "waitKey"
+   ],
+   "dedupe": [
+    "replyId"
+   ],
+   "correlateBy": {
+    "waitKey": "ticket"
+   },
+   "timeoutSeconds": 86400,
+   "reply": "Boolean",
+   "grant": "approve"
+  },
+  {
+   "ref": "perf.observe@1",
+   "kind": "wait",
+   "impl": "perf.observe",
+   "effect": "none",
+   "label": "Observe",
+   "description": "Waits for the provider's pull request notification and reconciles the provider's actual state: a confirmed authorized merge of the accepted tuple, a replacement head, or a policy stop (base_changed, pr_closed, unvalidated_merge, merge_timeout).",
+   "inputs": {
+    "state": "PerfState",
+    "account": "Text",
+    "repository": "Text",
+    "pr": "Text",
+    "deadline": "Number"
+   },
+   "outputs": {
+    "state": "PerfState",
+    "merged": "Boolean"
+   },
+   "outcomes": {
+    "observed": [
+     "state",
+     "merged"
+    ],
+    "timeout": []
+   },
+   "deadlineBy": "deadline",
+   "event": "pull_request.state_changed",
+   "eventCorrelation": [
+    "providerAccount",
+    "repositoryId",
+    "optimizationPrId"
+   ],
+   "dedupe": [
+    "deliveryId"
+   ],
+   "correlateBy": {
+    "providerAccount": "account",
+    "repositoryId": "repository",
+    "optimizationPrId": "pr"
+   },
+   "timeoutSeconds": 86400,
+   "reply": "Boolean",
+   "grant": "approve"
+  },
+  {
+   "ref": "perf.verify@1",
+   "kind": "task",
+   "impl": "perf.verify",
+   "effect": "none",
+   "label": "Verify",
+   "description": "Remeasures the actual merged commit with fresh merge-phase samples and promotes it to the verified baseline only when the gate passes; otherwise blocked / post_merge_verification_failed.",
+   "inputs": {
+    "state": "PerfState"
+   },
+   "outputs": {
+    "state": "PerfState"
+   },
+   "outcomes": {
+    "done": [
+     "state"
+    ]
+   }
+  },
+  {
+   "ref": "perf.resolve@1",
+   "kind": "task",
+   "impl": "perf.resolve",
+   "effect": "none",
+   "label": "Resolve",
+   "description": "Emits one repeat (profile or validate mode) or the exact terminal reason. Never changes the verified baseline.",
+   "inputs": {
+    "state": "PerfState"
+   },
+   "outputs": {
+    "state": "PerfState",
+    "route": "PerfRoute"
+   },
+   "outcomes": {
+    "done": [
+     "state",
+     "route"
+    ]
+   }
+  },
+  {
+   "ref": "perf.stop@1",
+   "kind": "task",
+   "impl": "perf.stop",
+   "effect": "none",
+   "label": "Stop",
+   "description": "A policy stop on a wait's timeout route: persists the reason with the gate evidence and the last verified baseline and stops the run blocked. It has no ordinary outcome.",
+   "inputs": {
+    "state": "PerfState",
+    "reason": "Text"
+   },
+   "outputs": {
+    "reason": "Text"
+   },
+   "outcomes": {}
+  },
+  {
+   "ref": "perf.sample@1",
+   "kind": "task",
+   "impl": "perf.sample",
+   "effect": "none",
+   "label": "Latency sample",
+   "description": "Reads the scripted latency sample (us) of one occurrence, the outer and the local Round, from the project's `sample` observations {outer, round, us} (the newest row wins; a branch run's simulated rows come after the project's). The base is recorded with the read, never altered.",
+   "inputs": {
+    "base": "Integer",
+    "outer": "Iteration",
+    "round": "Iteration"
+   },
+   "outputs": {
+    "sample": "Integer"
+   },
+   "outcomes": {
+    "done": [
+     "sample"
+    ]
+   }
+  },
+  {
+   "ref": "perf.gain@1",
+   "kind": "task",
+   "impl": "perf.gain",
+   "effect": "none",
+   "label": "Gain check",
+   "description": "Accepts the sample iff 100*(base - sample) >= minPercent*base, in exact integers: verified is the sample on acceptance and the unchanged base on rejection; saved = base - verified. A `fault` observation {target: check, outer, round, transient: n} fails its first n attempts.",
+   "inputs": {
+    "base": "Integer",
+    "sample": "Integer",
+    "minPercent": "Integer",
+    "outer": "Iteration",
+    "round": "Iteration"
+   },
+   "outputs": {
+    "verified": "Integer",
+    "saved": "Integer",
+    "accepted": "Boolean"
+   },
+   "outcomes": {
+    "done": [
+     "verified",
+     "saved",
+     "accepted"
+    ]
+   }
+  },
+  {
+   "ref": "perf.gain-end@1",
+   "kind": "end",
+   "impl": "core.statusByReason",
+   "effect": "none",
+   "label": "Gain End",
+   "description": "Returns the verified latency and the saving. Its statusByReason input maps the Loop's exit reason to the run status.",
+   "inputs": {
+    "verified": "Integer",
+    "saved": "Integer",
+    "reason": "ExitReason",
+    "statusByReason": "StatusMap"
+   },
+   "outputs": {
+    "verified": "Integer",
+    "saved": "Integer"
+   },
+   "outcomes": {
+    "end": [
+     "verified",
+     "saved"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  },
+  {
+   "ref": "perf.finish@1",
+   "kind": "end",
+   "impl": "perf.finish",
+   "effect": "none",
+   "label": "Finish",
+   "description": "Renders the report: both baselines, per-phase evidence, deltas, exhausted budgets, rejected plans and pair dispositions. target_met is completed, every other exit partial.",
+   "inputs": {
+    "state": "PerfState",
+    "reason": "ExitReason"
+   },
+   "outputs": {
+    "report": "PerfReport"
+   },
+   "outcomes": {
+    "end": [
+     "report"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  }
+ ]
+}

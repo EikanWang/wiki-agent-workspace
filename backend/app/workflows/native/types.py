@@ -18,6 +18,9 @@ Any type may carry `"visibility": "reviewer"`: the whole value is then restricte
 restricted path is dotted, with `[]` for the items of a collection or list and `{}` for the values of a map
 (`counters[].secret`).
 
+Any type may also carry `"nullable": true`: an explicit null is then a value of it (a present value, distinct from an
+absent one); without it a null is refused, as before.
+
 Absence, null, false and zero are distinct: a required field may not be absent, null needs `nullable`, and there is no
 implicit conversion between strings, Booleans and numbers (an integer type refuses 70.0). Diagnostics name the path and
 the kind of the offending value, never the value itself (it may be restricted).
@@ -118,6 +121,8 @@ def _check(v: Any, t: Any, types: dict[str, Any], path: str, out: list[dict[str,
         r = resolve(t, types)
     except KeyError as exc:
         out.append(diag(path, "unknown_type", f"the type {exc.args[0]!r} is not in the release"))
+        return
+    if v is None and r.get("nullable") is True:
         return
     k = r.get("kind")
     where = path or "value"

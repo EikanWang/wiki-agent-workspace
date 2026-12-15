@@ -43,7 +43,8 @@ from ...db import new_id, utcnow
 from ...models import WfData, WfInvocation, WfOperation, WfRun, WfTrace, WfTransition, WfValue
 from ..adapters import Adapters, InvalidOutput, TransientError
 from ..isolation import Denied, ToolLimit
-from .grammar import BUDGET, HANDLED, REASON, all_data, data_home, inputs_of, node_at, producers_of, visibility, walk
+from .grammar import (BUDGET, HANDLED, REASON, all_data, data_home, inputs_of, node_at, optional_inputs, producers_of,
+                      visibility, walk)
 from .packages import PackageError
 from .registry import NativeHandler, NativeRegistry, NativeResult, Rejected
 from .types import RESTRICTED, check, resolve
@@ -237,9 +238,12 @@ def check_inputs(reg: NativeRegistry, d: dict[str, Any], inputs: dict[str, Any])
         if k not in ports:
             problems.append({"path": f"inputs.{k}", "code": "unknown_input",
                              "message": f"{k!r} is not an input of {d['id']} (inputs: {', '.join(ports)})"})
+    optional = optional_inputs(d)
     for name, did in ports.items():
         if name not in inputs:
-            problems.append({"path": f"inputs.{name}", "code": "missing_input", "message": f"the run input {name!r} is required"})
+            if name not in optional:  # an optional input left out is absent: no version, no default
+                problems.append({"path": f"inputs.{name}", "code": "missing_input",
+                                 "message": f"the run input {name!r} is required"})
             continue
         t = {"ref": d["data"][did]["type"]}
         bad = check(inputs[name], t, reg.types, f"inputs.{name}")
@@ -293,7 +297,7 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
     rows: list[WfData] = []
     state: dict[str, str] = {}
     for did, rec in d["data"].items():
-        if "input" in rec:
+        if "input" in rec and rec["input"] in clean:
             v, src = clean[rec["input"]], "input"
         elif "literal" in rec:
             v, src = literals[did], "literal"
@@ -764,6 +768,10 @@ def register_wait(a: _Activation) -> None:
         raise _Halt("invalid_output", f"{a.path}: nothing to correlate the wait by ({sorted(corr)})")
     deadline = (run.ledger.get("deadlines") or {}).get(a.op_id)
     kept = deadline is not None
+    by = cfg.get("deadlineBy")  # optional: an input port carrying an absolute deadline (epoch seconds) to keep
+    given = refs[by].value if by in refs else None
+    if deadline is None and isinstance(given, (int, float)) and not isinstance(given, bool):
+        deadline, kept = float(given), True
     if deadline is None:
         deadline = engine.adapters(run.id).clock.now().timestamp() + cfg["timeoutSeconds"]
     engine._op_started(run, a.path, h, a.op_id)
@@ -776,7 +784,7 @@ def register_wait(a: _Activation) -> None:
              wait=dict(id=new_id(), run_id=run.id, op_id=a.op_id, node=run.node, iteration=run.iteration,
                        event_type=cfg["event"], channel=run.channel, correlation_json=_dumps(corr), deadline=deadline,
                        status="active"),
-             ledger={"deadlines": {a.op_id: deadline}} if not kept else None)
+             ledger={"deadlines": {a.op_id: deadline}} if a.op_id not in (run.ledger.get("deadlines") or {}) else None)
 
 
 async def resume_wait(engine: Any, run: Any, wait_id: str, event_id: str, op_id: str, payload: dict[str, Any]) -> bool:
@@ -808,6 +816,12 @@ async def resume_wait(engine: Any, run: Any, wait_id: str, event_id: str, op_id:
         return False
     except Fail as exc:
         engine._fail(run, exc.code, f"{a.path}: {exc}", op_id, status=exc.status)
+        with engine.db.write() as s:  # the event decided the stop: it is consumed by this run, not left pending
+            from ...models import WfEvent
+
+            ev = s.get(WfEvent, event_id)
+            if ev is not None and ev.status == "pending":
+                ev.status, ev.note, ev.handled_at, ev.run_id, ev.wait_id = "consumed", exc.code, utcnow(), run.id, wait_id
         return False
     except EffectUnknown as exc:
         engine._terminal(run, "blocked", EFFECT_UNKNOWN, f"{a.path}: {exc}", op_id, extra={"effectKey": exc.key})

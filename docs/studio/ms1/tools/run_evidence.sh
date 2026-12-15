@@ -3,17 +3,21 @@
 # and run the handoff's checker on it. Usage (from the repository root, on a clean tree at the candidate commit):
 #   docs/studio/ms1/tools/run_evidence.sh [HANDOFF_ROOT]
 # HANDOFF_ROOT defaults to /tmp/opencode/pkg/Agent_Studio_V15_4 (an unpacked copy of the handoff); the candidate
-# directory is $STUDIO_CANDIDATE (default /tmp/opencode/agent-studio-ms1, built by scripts/studio-candidate.sh).
+# directory is the sandbox $STUDIO_CANDIDATE (default /tmp/opencode/agent-studio-ms1), built from the same clean commit
+# with `STUDIO_CANDIDATE=DIR scripts/studio-candidate.sh build`, which writes its manifests to
+# DIR/state/agent-studio/manifests. The installed service is never used here.
 set -uo pipefail
 cd "$(dirname "$0")/../../../.."
 HANDOFF=${1:-/tmp/opencode/pkg/Agent_Studio_V15_4}
 CAND=${STUDIO_CANDIDATE:-/tmp/opencode/agent-studio-ms1}
+export STUDIO_CANDIDATE="$CAND"
+MANIFESTS="$CAND/state/agent-studio/manifests"
 OUT=docs/studio/ms1/receipts
 TOOLS=docs/studio/ms1/tools
 mkdir -p "$OUT"
 
 echo "manifests"
-cp "$CAND/manifests/build-manifest.json" "$CAND/manifests/catalog-manifest.json" "$OUT/"
+cp "$MANIFESTS/build-manifest.json" "$MANIFESTS/catalog-manifest.json" "$OUT/"
 if python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["dirty"] else 1)' "$OUT/build-manifest.json"; then
   echo "the candidate was built from a dirty tree; rebuild it from a clean commit first" >&2
   exit 1

@@ -166,6 +166,13 @@ class ExpressionProvider:
 
     def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any],
                toolbox: Any = None) -> tuple[str, dict[str, Any]]:
+        # (spelled on the class: a test double may borrow this method without inheriting the rest)
+        bound = ExpressionProvider.bind(self, meta, data)
+        ExpressionProvider._steps(self, meta.get("steps") or [], bound, toolbox)
+        return ExpressionProvider.evaluate(self, meta, bound)
+
+    def bind(self, meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+        """The declared parameters, after every `requires` rule holds."""
         outputs = meta.get("outputs") or {}
         if not isinstance(outputs, dict) or not outputs:
             raise Rejected("invalid_skill", "the Skill declares no outputs", [{"path": "SKILL.md", "code": "invalid_skill",
@@ -185,7 +192,11 @@ class ExpressionProvider:
             if ok is not True:
                 raise Rejected("precondition_failed", f"{name}: {rule}",
                                [{"path": f"requires.{name}", "code": "precondition_failed", "message": str(rule)}])
-        ExpressionProvider._steps(self, meta.get("steps") or [], bound, toolbox)
+        return bound
+
+    def evaluate(self, meta: dict[str, Any], bound: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """The outcome and the declared output expressions over `bound`."""
+        outputs = meta.get("outputs") or {}
         values: dict[str, Any] = {}
         def value(source: Any) -> Any:  # a mapping of expressions is a record of their values
             return {k: value(v) for k, v in source.items()} if isinstance(source, dict) else expr.run(str(source), bound)
@@ -207,6 +218,59 @@ class ExpressionProvider:
                 {"metric": "output_tokens", "report": "final", "value": tokens(reply.get("data")), "unit": "token"}]
 
 
+def _skill_error(path: str, message: str) -> Rejected:
+    return Rejected("invalid_skill", message, [{"path": path, "code": "invalid_skill", "message": message}])
+
+
+@provider("provider.tools")
+class ToolProvider(ExpressionProvider):
+    """The deterministic local provider that calls tools: the expression provider, with the tool calls the Skill
+    declares made through the host's Toolbox (exactly the Agent's granted tools, narrowed by the call site) between
+    the `requires` check and the outputs.
+
+    Skill front matter, besides the expression provider's: `tools`, a list of calls in order, each {action, args
+    {name: expression over the parameters}, credential? (a secret reference of the Agent: the host resolves it for
+    the tool at use; the value never reaches the Skill), as? (the name the call's result is bound to for the later
+    calls and the outputs), optional? (a refused or failed optional call binds null and the Agent goes on; otherwise
+    a refusal fails the run with access_denied and a failure is a rejected reply)}."""
+
+    uses_tools = True
+
+    def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any],
+               toolbox: Any = None) -> tuple[str, dict[str, Any]]:
+        from ...workflows.isolation import Denied
+
+        bound = self.bind(meta, data)
+        calls = meta.get("tools") or []
+        if not isinstance(calls, list):
+            raise _skill_error("tools", "tools is a list of tool calls")
+        for i, c in enumerate(calls):
+            where = f"tools[{i}]"
+            if not isinstance(c, dict) or not isinstance(c.get("action"), str):
+                raise _skill_error(where, "a tool call names its action")
+            if toolbox is None:
+                raise Rejected("tools_unavailable", "no toolbox", [{"path": where, "code": "tools_unavailable"}])
+            args: dict[str, Any] = {}
+            for name, source in (c.get("args") or {}).items():
+                try:
+                    args[str(name)] = expr.run(str(source), bound)
+                except expr.ExprError as e:
+                    raise Rejected("expression_error", f"{where}.args.{name}: {e}",
+                                   [{"path": f"{where}.args.{name}", "code": "expression_error", "message": str(e)}])
+            try:
+                r = toolbox.call(c["action"], args, credential=c.get("credential"))
+            except Denied:
+                if not c.get("optional"):
+                    raise
+                r = {"status": "denied", "result": None}
+            if r["status"] != "ok" and not c.get("optional"):
+                raise Rejected("tool_failed", f"{c['action']}: {r.get('reason')}",
+                               [{"path": where, "code": "tool_failed", "message": str(r.get("reason"))}])
+            if isinstance(c.get("as"), str):
+                bound[c["as"]] = r["result"] if r["status"] == "ok" else None
+        return self.evaluate(meta, bound)
+
+
 @tool("tool.read")
 def tool_read(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "echo": args}
@@ -215,3 +279,15 @@ def tool_read(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[st
 @tool("tool.isolatedSink")
 def isolated_sink(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
     return ctx.sink_write(args, config.get("ref") or "tool")
+
+
+@tool("tool.signedRead")
+def signed_read(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """Its arguments and their HMAC-SHA256 under the call's credential (as an authenticated read would send it); the
+    credential value itself is never returned."""
+    import hashlib
+    import hmac
+
+    key = ctx.credential()
+    body = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return {"ok": True, "echo": args, "signature": hmac.new(key.encode(), body, hashlib.sha256).hexdigest()}

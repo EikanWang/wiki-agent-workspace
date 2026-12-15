@@ -378,7 +378,9 @@ Answers of live Wiki evidence reviews are written to `<state dir>/workflow-answe
 
 Agent Studio ([AGENT_STUDIO.md](AGENT_STUDIO.md)) keeps each store in its own SQLite file,
 `<state dir>/agent-studio/<store>.sqlite3`, beside its package folder (`<store>.sqlite3.packages/`) and its synthetic
-principal tokens (`<store>.sqlite3.principals.json`). The app lists every store of that folder; this key only says which
+principal tokens (`<store>.sqlite3.principals.json`). Local secrets an Agent names by reference are
+files `<store>.sqlite3.secrets/<NAME>` the operator writes (one value per file; only a tool call that names the
+reference reads it). The app lists every store of that folder; this key only says which
 one the activity opens first. Read when the server starts.
 
 | key | default | meaning |

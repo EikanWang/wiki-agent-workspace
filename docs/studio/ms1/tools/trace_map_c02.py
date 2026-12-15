@@ -99,6 +99,33 @@ ROWS = {
                    "Imports of a caller were refused at the call: missing_input at nodes.C.in (width), unit_mismatch at "
                    "nodes.C.in.width, an internal value at nodes.C.out.p_left, missing_route at nodes.C.next "
                    "(completed)."),
+    "V13/WFA-03": ("pass", [T + "test_wfa03_ids_presence_units_projections_and_consumers_are_kept_and_every_transform_runs_once",
+                            T + "test_an_optional_input_reaches_only_optional_ports_and_null_needs_a_nullable_type",
+                            T + "test_a_projection_end_returns_each_value_with_its_type_and_refuses_a_conversion"],
+                   "Agent M (two named Micros inputs elapsed and budget, an optional nullable note) feeds spent and rest "
+                   "to both R and a core.project@1 End. Converting M kept node M, its in/out data ids and the consumers "
+                   "R and End; the child's note is {required: false}, every child port is Micros and it returns through "
+                   "core.project@1. Before and after, with note absent and with an explicit null: completed with "
+                   "spent=30, rest=20, total=50, the same sha256 for m_spent, m_rest and total (one version each), the "
+                   "same two Agent request digests, M, R and the child End each ran once. The absent note has no "
+                   "version at the child boundary; the null one is one input version with value null, and the two "
+                   "requests differ. A required port reading an optional input is optional_input; null for a "
+                   "non-nullable type and false for a nullable one are type_mismatch; a projection into Integer is "
+                   "unit_mismatch at nodes.End.out.total."),
+    "V13/WFA-04": ("pass", [T + "test_wfa04_the_reference_stays_the_wrapper_holds_nothing_and_a_denied_tool_is_never_called",
+                            T + "test_call_site_limits_narrow_and_a_secret_resolves_only_for_its_agent"],
+                   "Leaf F (Agent with tools signed-echo and read-echo, a read-only policy, secret reference "
+                   "STUDIO_TEST_TOKEN, provider.tools@1) with the call-site limit {tools: [signed-echo], maxToolCalls: "
+                   "2} and a caller-only PrivateTrace input (visibility reviewer). Converted, the child's first step is "
+                   "the same Agent revision (pin nodes.F.handler), the Agent still names the reference, and the child "
+                   "has no skill, model, tools, policy, instructions, secrets, trace or limits; the limit stays on the "
+                   "caller's call node. Before and after: the signed read returned the HMAC the test computed, the "
+                   "audit was [signed-echo ok, read-echo denied], and the read implementation ran 0 times (counter on "
+                   "impls.TOOLS). A child limit naming isolated-sink is grant_escalation at nodes.F.limits.tools; a "
+                   "valid wider child limit and an unchecked escalating one both still ran with read-echo denied; "
+                   "passing the trace to a child that declares it is restricted_transfer; a write tool scope and a "
+                   "network policy are grant_escalation. The secret value is in no export, conversion reply, event or "
+                   "store dump (the reference is)."),
 }
 
 OPEN = {
@@ -110,10 +137,4 @@ OPEN = {
     "V13/WFA-02": "Restoring the selection and wires on undo is editor state; the reply carries the exact prior node "
                   "(test_wfa02_*) and a failed save leaves nothing (test_native_convert_a_failed_conversion_*), but "
                   "the undo itself is not exercised.",
-    "V13/WFA-03": "Conversion has no generic pass-through End for unit-carrying or custom-typed ports (it refuses with "
-                  "no_return_handler), there is no explicit-null value, and a call contract makes every public input "
-                  "required; ids, absent optional, consumers and once-only transforms pass in test_wfa03_*.",
-    "V13/WFA-04": "There are no secret references or call-specific tool limits in a Studio Agent, and the expression "
-                  "provider makes no tool calls, so \"a denied tool produces zero calls\" cannot be observed honestly; "
-                  "the reference, empty wrapper and non-expanding authority pass in test_wfa04_*.",
 }

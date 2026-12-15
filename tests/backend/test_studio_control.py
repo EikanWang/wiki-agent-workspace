@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from backend.app.errors import ApiError
 from backend.app.models import WfCharge, WfReturn, WfTransition, WfWait
-from backend.app.studio import host as hostmod, runs, service, transfer
+from backend.app.studio import compose, host as hostmod, runs, service
 from backend.app.workflows.adapters import AmbiguousEffect
 from backend.app.workflows.native import calls as ncalls
 from studio_support import (Studio, TAKE_IFACE, TAKE_SKILL, agent_node, approval_graph, call, enclosing_graph, leaf,
@@ -449,8 +449,13 @@ def test_cmp05_a_cycle_through_another_definition_is_refused_with_its_path_and_s
     st.save(cyc, relay(A, a))
     v = st.validate(cyc)
     [d] = [x for x in v["diagnostics"] if x["code"] == "call_cycle"]
-    assert d["cycle"] == ["B (draft)", "A r1", "C r1", "B r1"]
-    assert d["message"] == "B would call itself through revision 1 of its own definition: B (draft) → A r1 → C r1 → B r1"
+    # located at the draft's call site; every step names the definition, its revision and the site that calls it
+    assert d["path"] == "nodes.A.workflow"
+    assert d["cycle"] == [{"definition": A["definition"], "name": "A", "revision": 1, "site": "nodes.A.workflow"},
+                          {"definition": C["definition"], "name": "C", "revision": 1, "site": "nodes.A.workflow"},
+                          {"definition": B["definition"], "name": "B", "revision": 1, "site": "nodes.A.workflow"}]
+    assert d["message"] == ("B would call itself through revision 1 of its own definition: B (this draft) → "
+                            "A r1 (at nodes.A.workflow) → C r1 (at nodes.A.workflow) → B r1 (at nodes.A.workflow)")
     with pytest.raises(ApiError):
         st.freeze(cyc)
     # one child reused at two sibling sites: two invocations, each with its own inputs, state and result
@@ -602,51 +607,71 @@ def test_native_nest_an_authorized_round_trip_preserves_outcomes_and_bad_depende
     W = st.freeze(st.draft("workflow", "W", w_graph(a)))
     E = st.freeze(st.draft("workflow", "Enclosing", enclosing_graph(W)))
     wf = st.freeze(st.draft("workflow", "Outer", loop_graph(call(E, ("completed", "partial")))))
-    bundle = st.r(transfer.export_workflow, st.actor, wf["revision"])
-    assert bundle["body"]["schemaVersion"] == 4 and [d["site"] for d in bundle["dependencies"]] == [
-        "nodes.Loop/A.workflow", "nodes.Loop/B.workflow"]
+    doc = st.r(compose.export_revision, st.actor, wf["revision"])
+    # one document format: the revision is the root, its definition and every one it reaches up to the pinned revision
+    assert doc["format"] == compose.FORMAT and doc["root"] == {"definition": wf["definition"], "revision": wf["revision"]}
+    assert [(d["name"], [r["number"] for r in d["revisions"]]) for d in doc["definitions"]] == [
+        ("Take skill", [1]), ("Take model", [1]), ("Take", [1]), ("W", [1]), ("Enclosing", [1]), ("Outer", [1])]
     before = counts(st)
-    p = st.r(transfer.preview_import, st.actor, {"project": st.project, "bundle": bundle, "name": "Outer copy"})
-    assert p["valid"] and p["diagnostics"] == [] and counts(st) == before  # a preview writes nothing
-    got = st.w(transfer.import_workflow, st.actor, {"project": st.project, "bundle": bundle, "name": "Outer copy",
-                                                    "requestId": "imp-1"})
-    copy = st.freeze(got["draft"])
+    p = st.w(compose.preview_import, st.actor, {"project": st.project, "document": doc, "name": "Outer copy"})
+    assert (p["valid"], p["diagnostics"]) == (True, []) and counts(st) == before  # a preview writes nothing
+    assert [(x["site"], x["name"], x["number"]) for x in p["plan"]["dependencies"]] == [
+        ("nodes.Loop/A.workflow", "Enclosing", 1), ("nodes.Loop/B.workflow", "Enclosing", 1)]
+    got = st.w(compose.import_project, st.actor, {"project": st.project, "document": doc, "name": "Outer copy",
+                                                   "requestId": "imp-1"})
+    copy = st.freeze({"draft": got["draft"]})
     one, two = (st.launch(x["revision"], ints(st, count=11, small=2)) for x in (wf, copy))
     assert st.outputs(one) == st.outputs(two) == {"left": 0, "taken": 0}
     shape = lambda r: [(runs.author_path(i["callPath"]), i["status"], i["exitReason"])  # noqa: E731
                        for i in st.run(r)["invocations"]]
     assert shape(one) == shape(two)
 
-    def refused(body, code, path):
+    def refused(body, code, path, actor=None):
         before = counts(st)
+        req = {"project": st.project, "requestId": st.key("imp"), **body}
         with pytest.raises(ApiError) as e:
-            st.w(transfer.import_workflow, st.actor, {"project": st.project, "requestId": st.key("imp"), **body})
-        assert (e.value.status, e.value.code) == (422, "import_rejected")
+            st.w(compose.import_project, actor or st.actor, req)
+        assert (e.value.status, e.value.code) == (422, "import_invalid")
         assert (code, path) in [(x["code"], x["path"]) for x in e.value.details["diagnostics"]]
         assert counts(st) == before  # nothing of the import was written
+        pv = st.w(compose.preview_import, actor or st.actor, req)  # the preview says the same and writes nothing
+        assert (pv["valid"], pv["code"], pv["diagnostics"]) == (False, "import_invalid", e.value.details["diagnostics"])
+        assert counts(st) == before
         return e.value.details["diagnostics"]
 
-    # a missing pin
-    gone = json.loads(json.dumps(bundle))
-    gone["dependencies"][0]["revision"] = "rv_missing"
-    refused({"bundle": gone, "name": "Gone"}, "bundle_changed", "bundle.digest")
-    gone["digest"] = transfer.digest_of({k: gone[k] for k in transfer.SIGNED})
-    refused({"bundle": gone, "name": "Gone"}, "missing_pin", "bundle.dependencies[0]")
-    # a cycle: imported as a new draft of W, the graph would call W through Enclosing
-    ds = refused({"bundle": bundle, "into": W["definition"]}, "call_cycle", "nodes")
-    assert [x["cycle"] for x in ds if x["code"] == "call_cycle"] == [["W (draft)", "Enclosing r1", "W r1"]]
+    def changed(fn):
+        d = json.loads(json.dumps(doc))
+        fn(d)
+        d.pop("digest")
+        return dict(d, digest=compose.digest_of(d))
+    outer = lambda d: next(x for x in d["definitions"] if x["name"] == "Outer")["revisions"][0]["body"]  # noqa: E731
+    # the document is signed: any change after export refuses it; an unsigned one is not imported into a project
+    gone = changed(lambda d: outer(d)["nodes"]["Loop"]["nodes"]["A"]["workflow"].update(revision=7))
+    refused({"document": dict(gone, digest=doc["digest"]), "name": "Gone"}, "digest_mismatch", "digest")
+    refused({"document": {k: v for k, v in gone.items() if k != "digest"}, "name": "Gone"}, "digest_mismatch", "digest")
+    # a missing pin: the re-signed document calls a revision this store does not have
+    refused({"document": gone, "name": "Gone"}, "missing_pin", "nodes.Loop/A.workflow")
+    # a pinned revision whose exported content was changed
+    edited = changed(lambda d: next(x for x in d["definitions"] if x["name"] == "Enclosing")["revisions"][0][
+        "body"]["nodes"]["Local"].update(maxIterations=2))
+    refused({"document": edited, "name": "Edited"}, "dependency_changed", "nodes.Loop/A.workflow")
+    refused({"document": doc, "name": "Outer"}, "name_taken", "name")
+    # a cycle: imported as a new draft of W, the graph would call W through Enclosing (path and steps exact)
+    ds = refused({"document": doc, "into": W["definition"]}, "call_cycle", "nodes.Loop/A.workflow")
+    [cyc] = [x for x in ds if x["code"] == "call_cycle"]
+    assert cyc["cycle"] == [
+        {"definition": E["definition"], "name": "Enclosing", "revision": 1, "site": "nodes.Loop/A.workflow"},
+        {"definition": W["definition"], "name": "W", "revision": 1, "site": "nodes.Local/W.workflow"}]
     # unauthorized: a principal who may edit the target project but not read the pinned revisions' project
     other = st.w(service.create_project, st.actor, "Other", "p-other")["project"]
     st.w(service.set_grant, st.actor, other, service.REVIEWER, "edit", True)
     st.w(service.set_grant, st.actor, st.project, service.REVIEWER, "read", False)
-    before = counts(st)
-    with pytest.raises(ApiError) as e:
-        st.w(transfer.import_workflow, service.REVIEWER, {"project": other, "bundle": bundle, "requestId": "imp-x"})
-    assert {(x["code"], x["path"]) for x in e.value.details["diagnostics"]} == {
-        ("unauthorized_dependency", "bundle.dependencies[0]"), ("unauthorized_dependency", "bundle.dependencies[1]")}
-    assert counts(st) == before
+    ds = refused({"document": doc, "project": other}, "unauthorized_dependency", "nodes.Loop/A.workflow",
+                 actor=service.REVIEWER)
+    assert {(x["code"], x["path"]) for x in ds} == {("unauthorized_dependency", "nodes.Loop/A.workflow"),
+                                                   ("unauthorized_dependency", "nodes.Loop/B.workflow")}
     # into another project the owner may read: pins never cross projects
-    refused({"bundle": bundle, "project": other, "name": "Outer"}, "foreign_dependency", "bundle.dependencies[0]")
+    refused({"document": doc, "project": other, "name": "Outer"}, "foreign_dependency", "nodes.Loop/A.workflow")
 
 
 def test_v14_c1_nested_reuse_b_left_three_then_zero_and_a_predecessor_reopens_with_its_shape(st):

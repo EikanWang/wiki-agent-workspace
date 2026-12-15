@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -144,9 +145,14 @@ class Toolbox:
         self.tools: list[dict[str, Any]] = grants.get("tools") or []
         self.allow = grants.get("allow")
         self.required = grants.get("required") or []
+        self.secrets: set[str] = set(grants.get("secrets") or [])
+        self.limits = call_limits(hc.registry, hc.run, hc.node)
         self.records: list[str] = []
         self.recalled: list[dict[str, Any]] = []
         self.retrieved: list[dict[str, Any]] = []
+        self.ran = 0  # the calls that reached a tool (a refused call is not one)
+        self._credential: str | None = None
+        self._resolved: set[str] = set()
         self.project = host.session.read(lambda db: (db.execute("SELECT project_id FROM run_meta WHERE run_id=?",
                                                                 (root,)).fetchone() or [""])[0])
         # the effective tools are decided now, from the current host grants (`access.effective`)
@@ -159,26 +165,45 @@ class Toolbox:
         """The tool manifest of this provider call: only the actions it may use."""
         return [dict(t) for t in self.effective]
 
-    def call(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+    def call(self, action: str, args: dict[str, Any], credential: str | None = None) -> dict[str, Any]:
         """Run the granted tool that carries out `action` (its descriptor's `action`, else its ref). An action the Agent
-        holds no tool for, or whose scope its policy does not grant, is refused (`Denied`: the run fails with
-        `access_denied`) and the refusal is recorded."""
+        holds no tool for, whose scope its policy does not grant, that a call-site limit on the call path leaves out
+        or beyond such a limit's `maxToolCalls`, or that names a secret reference the Agent does not hold, is refused
+        (`Denied`: the run fails with `access_denied`; the tool is not called) and the refusal is recorded.
+        `credential` is a secret reference: the tool resolves it at use (`credential()`); the record names the
+        reference, and a resolved value is never part of a record or a result."""
         impls.load()
         t = next((t for t in self.tools if (t["descriptor"].get("action") or t["descriptor"]["ref"]) == action), None)
         status, result, reason = "ok", None, None
+        narrow = next((f"the call-site limit at {site} does not allow {action}" for site, lim in self.limits
+                       if isinstance(lim.get("tools"), list) and action not in lim["tools"]), None)
+        cap = min([int(lim["maxToolCalls"]) for _, lim in self.limits if type(lim.get("maxToolCalls")) is int],
+                  default=None)
         reason = access.tool_denial(self, t, action, args)
         if reason is not None:
             status = "denied"
+        elif narrow is not None:
+            status, reason = "denied", narrow
+        elif cap is not None and self.ran >= cap:
+            status, reason = "denied", f"the call-site limit allows {cap} tool call{'s' if cap != 1 else ''}"
+        elif credential is not None and credential not in self.secrets:
+            status, reason = "denied", f"{self.title} holds no secret reference {credential}"
         else:
+            self.ran += 1
+            self._credential = credential
             try:
                 result = impls.TOOLS[t["descriptor"]["impl"]](self, dict(args), dict(t["descriptor"]))
             except LookupError as exc:
                 status, reason = "failed", str(exc)
+            finally:
+                self._credential = None
+            result, reason = self._redact(result), self._redact(reason)
         rec = self.host.session.write(_record_tool_call, {
             "run": self.root, "op": self.hc.op_id, "attempt": self.attempt, "n": len(self.records) + 1,
             "role": self.role, "title": self.title, "node": self.hc.node, "iteration": self.hc.run.iteration,
             "tool": t["tool"] if t else None, "capability": t["descriptor"]["ref"] if t else None, "action": action,
-            "args": args, "status": status, "reason": reason, "result": result})
+            "args": args, **({"credential": credential} if credential is not None else {}),
+            "status": status, "reason": reason, "result": result})
         self.records.append(rec)
         if status == "denied":
             raise Denied(reason)
@@ -220,6 +245,27 @@ class Toolbox:
             raise LookupError(reason)
         return result
 
+    def credential(self) -> str:
+        """The value of the running call's secret reference, resolved by the host now (`Host.secret`)."""
+        if self._credential is None:
+            raise LookupError("this tool needs a credential: name a secret reference of the Agent")
+        v = self.host.secret(self._credential)
+        if not v:
+            raise LookupError(f"the secret reference {self._credential} is not configured on this host")
+        self._resolved.add(v)
+        return v
+
+    def _redact(self, v: Any) -> Any:
+        if isinstance(v, str):
+            for s in self._resolved:
+                v = v.replace(s, "[secret]")
+            return v
+        if isinstance(v, dict):
+            return {k: self._redact(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [self._redact(x) for x in v]
+        return v
+
     def stamp(self, values: dict[str, Any]) -> dict[str, Any]:
         """Each output record with a `receipt` field gets the host's receipt of this attempt (a provider cannot write
         its own)."""
@@ -229,6 +275,26 @@ class Toolbox:
                 out[port] = {**v, "receipt": {"op": self.hc.op_id, "role": self.role, "attempt": self.attempt,
                                               "records": list(self.records)}}
         return out
+
+
+def call_limits(reg: NativeRegistry, run: Any, node: str | None) -> list[tuple[str, dict[str, Any]]]:
+    """The call-site limits on the path to a leaf (`release.site_limits`): each caller's call node, then the leaf
+    node itself, as (author site, limit)."""
+    table = reg.metadata.get("limits") or {}
+    here = f"{run.definition.get('id')}/{run.loop + '/' if run.loop else ''}{node}"
+    out = []
+    for seg in [s for s in (run.call_path or "").split(" → ") if s] + [here]:
+        wf, *rest = seg.split("/")
+        site = "/".join(re.sub(r"\[\d+\]$", "", x) for x in rest)
+        lim = (table.get(wf) or {}).get(site)
+        if isinstance(lim, dict):
+            out.append((site, lim))
+    return out
+
+
+def secrets_root(path: Path) -> Path:
+    """Where a store's host keeps its local secrets: one file per secret reference (`<store>.secrets/<NAME>`)."""
+    return Path(str(path) + ".secrets")
 
 
 def tool_records(host: "Host", ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -406,6 +472,16 @@ class Host:
         for rel, root in self.session.read(lambda db: [(r[0], r[1]) for r in db.execute(
                 "SELECT release, root_rev FROM release_build ORDER BY created_seq")]):
             self.ensure_release(root)
+
+    def secret(self, name: str) -> str | None:
+        """The value of a secret reference on this host (its file under `secrets_root`), else None. Only a tool call
+        resolves it, at use; no body, preview, record or export holds a value."""
+        if not release.SECRET_NAME.fullmatch(name or ""):
+            return None
+        try:
+            return (secrets_root(self.path) / name).read_text(encoding="utf-8").rstrip("\n") or None
+        except OSError:
+            return None
 
     def _adapters(self, row: Any) -> Adapters:
         return self.adapters()
