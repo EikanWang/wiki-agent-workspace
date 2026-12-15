@@ -37,42 +37,59 @@ That manifest lists every tracked backend, frontend-source, lock, script, harnes
 build, each with its path, size and SHA-256. `catalogSha256` is the same for
 `receipts/catalog-manifest.json`, which lists the packs, implementations,
 providers, tools and grant ceilings. Documentation is not part of the build, so this evidence was committed after
-the candidate commit without changing either digest. To recompute them, check out the candidate commit and run
-`scripts/studio-candidate.sh build`.
+the candidate commit without changing either digest. To recompute them, check out the candidate commit, build
+the UI (`scripts/install.sh` or `scripts/setup.sh`) and run `scripts/studio-candidate.sh manifest`.
 
 ## Launch, reset and trial
 
-Run these from the repository root. Python 3.12+ `.venv` and `frontend/node_modules` must be installed. The
-candidate never uses the live `frontend/dist`, the WAW state directory or port 8765.
+The candidate is the installed WAW service. The owner deploys it with `scripts/install.sh` and
+`scripts/service.sh` (see [../../AGENT_DEPLOYMENT.md](../../AGENT_DEPLOYMENT.md)); the install builds the UI into
+`frontend/dist`. The service must bind `127.0.0.1` (port 8765 by default), and `status` warns when it does not.
+Run these from the repository root of the installed checkout:
 
 ```bash
-scripts/studio-candidate.sh build          # UI into /tmp/opencode/agent-studio-ms1/dist, config.toml, manifests
-scripts/studio-candidate.sh stores         # author-wiki (core + wiki), author-perf (core), diagnostic (core + wiki)
-scripts/studio-candidate.sh start          # http://127.0.0.1:8790 (foreground; Ctrl-C stops it)
-scripts/studio-candidate.sh reset author-wiki   # delete and re-create one store with fresh ids
+scripts/service.sh status                        # the service is running
+scripts/studio-candidate.sh stores               # create author-wiki, author-perf and diagnostic if missing
+scripts/studio-candidate.sh status               # the server, and each store's schema, packs and projects
+scripts/studio-candidate.sh reset author-wiki    # delete and re-create one store with fresh ids
+scripts/studio-candidate.sh manifest             # buildSha256 / catalogSha256 of this checkout and its UI build
 ```
 
-`STUDIO_CANDIDATE=DIR` and `STUDIO_PORT=PORT` move the candidate. The access token is in `DIR/config.toml`
-(`[auth] access_token`); open the URL, sign in with it and choose **Agent Studio** in the activity bar.
+The script uses the service's own configuration (`WAW_CONFIG`, or `~/.config/wiki-agent-workspace/config.toml`).
+It writes only under `<state_dir>/agent-studio/`: the stores
+(`~/.local/share/wiki-agent-workspace/agent-studio/<store>.sqlite3` by default) and the manifests (`manifests/`).
+No other WAW data is read or changed. While the service runs, every store change goes through its routes
+(`python -m backend.app.studio --server auto …`), so the server never keeps a deleted store open.
+
+All three stores get the same catalog: `core` plus every capability pack of the build. The store names only
+separate the trials; the author chooses which capabilities to use. The manifest of the installed checkout must
+match the frozen digests above: the UI build is reproducible, so `frontend/dist` from `scripts/install.sh` gives
+the same buildSha256.
+
+Open the service URL, sign in with the access token (`scripts/setup.sh --show-token`) and choose **Agent Studio**
+in the activity bar.
 
 For each author trial:
 
-1. The operator runs `scripts/studio-candidate.sh reset STORE` for a fresh store, then captures the blank state.
-   The project list must be empty.
+1. The operator runs `scripts/studio-candidate.sh reset STORE` for a fresh store, then
+   `scripts/studio-candidate.sh status` to capture the blank state. The project list must be empty.
 2. The author selects the store in the Agent Studio store picker and creates a project.
 3. For the Wiki trial only, the operator loads the initial sources into that project. The source collection is an
    operator action, not authoring:
 
    ```bash
-   export WAW_CONFIG=/tmp/opencode/agent-studio-ms1/config.toml WAW_STATE_DIR=/tmp/opencode/agent-studio-ms1/state
-   .venv/bin/python -m backend.app.studio --store author-wiki projects
-   .venv/bin/python -m backend.app.studio --store author-wiki sources --project <id> --add tests/fixtures/studio/wiki-sources-initial.json
+   .venv/bin/python -m backend.app.studio --server auto --store author-wiki projects
+   .venv/bin/python -m backend.app.studio --server auto --store author-wiki sources --project <id> --add tests/fixtures/studio/wiki-sources-initial.json
    ```
 
 4. At the first final-review stop of the correction scenario, the observer appends
    `tests/fixtures/studio/wiki-sources-correction.json` the same way.
 
 The `diagnostic` store is for the integrator's technical runs only. Never use it for an author trial.
+
+**Sandbox for tests.** `STUDIO_CANDIDATE=DIR` (port `STUDIO_PORT`, default 8790) runs the same commands against a
+separate config, UI build, state directory and port, plus `build` and `start`. The integrator's evidence runs use
+it; it is not the documented candidate.
 
 ## Regenerating the evidence
 

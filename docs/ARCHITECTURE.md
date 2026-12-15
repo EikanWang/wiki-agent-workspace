@@ -174,9 +174,13 @@ backend/app/
                    boundaries and historical fork; tick() drives runs whose Waits expired), usage.py (the per-metric
                    usage projection, visible-text estimates, the launch check of hard limits), transfer.py (same-store
                    export / preview / import of a workflow revision with its pins, refused whole on any problem),
+                   compose.py + compose_routes.py (Agent leaf → child workflow,
+                   extraction, per-site binding preview / adoption / rollback, call-cycle and depth checks also at
+                   launch, library compatibility, project export / import; over workflows/agents.py previews),
                    impls/ + catalog/ (capability packs: core, wiki — typed descriptors
                    and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
-                   (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest)
+                   (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest), remote.py (the CLI's
+                   --server mode: store administration through the running server's routes)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one

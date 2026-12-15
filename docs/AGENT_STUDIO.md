@@ -79,6 +79,37 @@ revision and **Archive** hides a definition from pickers without breaking pins.
 - **Model**: a provider descriptor and its typed settings. **Tool**: a tool capability and a scope. **Policy**:
   allowed scopes and a budget.
 
+An Agent may list the provider capabilities it needs (`"needs": ["text"]`); a model may offer a subset of its
+provider's capabilities (`"capabilities": ["structured"]`). An Agent whose model does not offer what it needs has
+`missing_capability` at `model`.
+
+## Composition
+
+`backend/app/studio/compose.py` (routes in `compose_routes.py`) reuses the composition previews of
+`workflows/agents.py` on a Studio body. All paths are under `/api/v1/studio/stores/{store}`; every write takes a
+`requestId` (a retry is answered once, another body under the same id is `409 request_conflict`) and runs in one
+transaction (a failure stores nothing).
+
+| Request | What it does |
+|---|---|
+| `POST drafts/{draft}/convert` `{generation, site, body?, layout?, name?}` | The Agent leaf `site` becomes a `workflowAgent` call of a new child workflow (frozen r1, plus an open draft of it). The child's entry is the same node id with the same Agent revision; bound inputs become child inputs, literal inputs stay literals in the child, an absent optional input stays absent; the End passes the outputs through. The leaf's one outcome is routed as `completed`. Refused (nothing stored): more than one outcome (`outcome_translation`), an outcome that writes only some outputs (`partial_outputs`), an unrouted outcome (`route_repair`), no pass-through End for the port types (`no_return_handler`). `body` / `layout` are the editor's unsaved state, saved with the conversion. The reply has `before` (the exact prior node), `outcomes`, `ports`, `presence`, `child`. |
+| `POST drafts/{draft}/extract` `{nodes, preview?, generation, name?}` | The selected nodes become a child workflow called in their place. The preview gives the boundary, the interface and the authority (`before`); a cut Fork-Join or Branch-Merge is `incomplete_boundary` with `missing`, and its commit is `422 not_extractable`. |
+| `POST revisions/{rev}/binding/preview` `{site, target, repair?}` | `site` is `nodes.<path>.workflow`, `nodes.<path>.handler` or an Agent's `model`, `skill`, `policy`, `tools[i]`. Returns `from`, `to`, `head`, `token`, `diagnostics`, `runnable`, and for node sites `node` (before/after), `kept`, `choices` (visible data of each input's type), `otherSites`, `dependencies`, `authority`. `repair` is `{next, in, out, data}` for the new node. Stores nothing. |
+| `POST revisions/{rev}/binding` `{site, target, token, repair?, asDraft?, requestId}` | A new revision of the caller that changes only `site`. `409 stale_head` if the caller has a newer revision, `409 stale_preview` if the token does not match, `422 binding_invalid` if the preview has errors; with `asDraft` an invalid result is saved as a draft instead (`activated: false`). Content identical to an earlier revision is that revision (`created: false`, `activated: false`). |
+| `POST revisions/{rev}/binding/rollback` `{site, requestId}` | The binding the site had before, as a new revision; every other change is kept. |
+| `GET revisions/{rev}/binding/history?site=` | Each revision up to `rev` with what the site was bound to. |
+| `GET projects/{project}/library?q=&kind=&revision=&site=` | The project's definitions; with `revision` and `site`, each revision has `compatible` and `problems`. |
+| `POST projects/{project}/authority` `{body}` | Each Agent a body reaches, with its policy `allow`, tools and sites. |
+| `GET projects/{project}/export` | `agent-studio-project@1`: every definition, all revisions (body, layout, note), the Skill blobs and a digest. |
+| `POST imports` `{document, name, requestId}` | A new project from an export (object or exported text). Revisions are validated in dependency order; the first invalid one refuses the whole import with paths `definitions[<name>].revisions[<n>].body.<path>` and repairs. A call cycle is `call_cycle` with its path; a key written twice in the text is `duplicate_key`. |
+
+Call paths: `call_cycle` is reported at the call site whose path returns to the draft's own definition (any
+revision, any route, also one never taken), with the path in the message; more than `grammar.MAX_DEPTH` (8) nested
+calls is `depth_exceeded`. Launch checks both again, so a stored revision that breaks them dispatches nothing.
+
+The UI panels are in `frontend/src/components/studio/StudioComposition.tsx` (`ConvertLeaf`, `ExtractNodes`,
+`SiteBinding`, `ProjectTransfer`) over `studio/compositionApi.ts`; the Studio view does not mount them yet.
+
 ## Running and debugging
 
 **Launch** a frozen workflow revision with JSON values for its run inputs, in `normal` or `debug` mode, optionally
@@ -124,7 +155,7 @@ with the path, e.g. `B (draft) → A r1 → C r1 → B r1`).
 ## Command line
 
 ```text
-python -m backend.app.studio [--store NAME | --db FILE] COMMAND
+python -m backend.app.studio [--store NAME | --db FILE] [--server URL|auto] COMMAND
   doctor | migrate | seed | init | status | path | reset        store administration (M0)
   enqueue --key K --value N | read ID | serve-probe [--port P]  the M0 diagnostic probe
   stores                                                        every store and its status
@@ -133,12 +164,22 @@ python -m backend.app.studio [--store NAME | --db FILE] COMMAND
   manifest --out DIR [--dist DIR]                               frozen build and catalog manifests
 ```
 
+With `--server`, `stores`, `status`, `init`, `reset`, `packs`, `install-pack`, `projects` and `sources` are sent to
+that running WAW server (`auto`: the configured one), signed in with the configured access token, which is never
+printed. Use it whenever the server is running: the server keeps each store's engine open, so a store must not be
+reset from a second process.
+
 `manifest` writes `build-manifest.json` (every source, migration, lock, harness and fixture file and, with `--dist`,
 the UI build: path, size, SHA-256) and `catalog-manifest.json` (packs, implementations, providers, tools, grant
 ceilings), and prints `buildSha256` / `catalogSha256`: the SHA-256 of each manifest's exact bytes.
 
 ## MS1 candidate
 
-`scripts/studio-candidate.sh` builds the UI into a candidate directory (never the live `frontend/dist`), creates
-the stores for the trial, writes the manifests and starts the server on `127.0.0.1` with a separate state
-directory. See [studio/ms1/README.md](studio/ms1/README.md) for the exact launch, reset and trial steps.
+`scripts/studio-candidate.sh` prepares the installed WAW service for the trials: `stores` creates the stores
+`author-wiki`, `author-perf` and `diagnostic`, each with `core` plus every capability pack of the build; `reset STORE`
+re-creates one; `status` shows the server and each store's packs and projects; `manifest` writes the frozen
+manifests to `<state_dir>/agent-studio/manifests/`. It writes nothing outside `<state_dir>/agent-studio/`, and while
+the server runs every store change goes through the server (`python -m backend.app.studio --server auto …`).
+`STUDIO_CANDIDATE=DIR` runs the same commands against a sandbox (own config, UI build, state and port, plus
+`build` and `start`) for tests. See [studio/ms1/README.md](studio/ms1/README.md) for the exact launch, reset and
+trial steps.
