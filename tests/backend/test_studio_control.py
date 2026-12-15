@@ -519,6 +519,8 @@ def test_cmp10_old_runs_keep_the_original_child_and_only_the_new_caller_uses_the
             "inputs": ints(st, count=11, small=2)}
     old = runs.launch(st.host, st.actor, body)["run"]
     st.drive(old)
+    looped = st.freeze(st.draft("workflow", "Old loop", loop_graph(call(W1))))
+    old_loop = st.launch(looped["revision"], ints(st, count=11, small=2))
     start = lambda r: json.loads(transitions(st, r, kind="start")[0].decision_json)  # noqa: E731
     W2 = st.edit(W1["revision"], lambda b: b["nodes"]["Pass"].update(handler="core.pair-pass@1",
                                                                       next={"done": {"node": "End"}}) or
@@ -534,6 +536,12 @@ def test_cmp10_old_runs_keep_the_original_child_and_only_the_new_caller_uses_the
     assert runs.launch(st.host, st.actor, body)["run"] == old
     assert st.r(service.get_revision, st.actor, W1["revision"])["digest"] == W1["digest"]
     assert st.outputs(old) == st.outputs(new) == {"left": 7, "taken": 2}
+    # a replay of the old run from its Round 2 boundary resolves the original child bytes too
+    p = runs.fork_preview(st.host, st.actor, old_loop, {"round": 2})
+    branch = runs.fork_launch(st.host, st.actor, old_loop, {"token": p["token"], "requestId": "replay-1"})["run"]
+    st.drive(branch)
+    assert st.outputs(branch) == st.outputs(old_loop)
+    assert set(child(branch)) == set(child(old_loop)) == {W1["revision"]} and len(child(branch)) >= 1
 
 
 def test_cmp11_depth_nine_is_refused_before_launch_excess_work_blocks_and_unknown_writes_propagate(st, monkeypatch):
@@ -660,6 +668,16 @@ def test_v14_c1_nested_reuse_b_left_three_then_zero_and_a_predecessor_reopens_wi
     for c in calls:
         local = [(e["kind"], e["round"]) for e in st.events(rid) if e["run"] == c["run"] and e["kind"] in ("enter", "exit")]
         assert local == [("enter", 1), ("exit", 2)] and (c["status"], c["exitReason"]) == ("completed", "done")
+    # each selected inner result is the mapped output of exactly one outer Round and site
+    mapped = {(v["iteration"], v["producer"]["node"]): v for v in versions(st, rid)
+              if v["data"] in ("a_left", "b_left") and v["producer"].get("source") == "call"}
+    assert sorted(mapped) == [(1, "Loop/A"), (1, "Loop/B"), (2, "Loop/A"), (2, "Loop/B")]
+    for c in calls:
+        rnd, site = runs.author_path(c["callPath"]).split("[")[1].split("]/")
+        [sel] = [v for v in versions(st, rid, c["run"]) if (v["producer"] or {}).get("node") == "End"
+                 and v["producer"].get("port") == "left"]
+        out = mapped[(int(rnd), f"Loop/{site}")]
+        assert (out["sha256"], out["producer"]["opId"]) == (sel["sha256"], f"{rid}:Loop:{rnd}:{site}")
     inner = [i for i in r["invocations"] if i["depth"] == 3]
     assert len(inner) == 8 and len({i["run"] for i in inner}) == 8
     assert sorted(runs.author_path(i["callPath"]) for i in inner) == sorted(
@@ -680,6 +698,27 @@ def test_v14_c1_nested_reuse_b_left_three_then_zero_and_a_predecessor_reopens_wi
 def test_native_exec_incompatible_units_unknown_pins_and_missing_sources_are_refused_with_a_location(st):
     a = st.take_agent()["agent"]["revision"]
     wf = st.freeze(st.draft("workflow", "Two", pair_graph(leaf(a), leaf(a))))
+    # both inputs are frozen input versions before any work; a raw value or a missing input is refused
+    ins = ints(st, count=11, small=2)
+    body = {"project": st.project, "revision": wf["revision"], "mode": "normal", "inputs": ins, "requestId": "x-1"}
+    for bad, where in (({**ins, "count": 11}, "inputs.count"), ({"count": ins["count"]}, "inputs.small")):
+        before = counts(st)
+        with pytest.raises(ApiError) as e:
+            runs.launch(st.host, st.actor, dict(body, inputs=bad, requestId=st.key("bad")))
+        assert (e.value.status, e.value.location) == (422, where) and counts(st) == before
+    # one launch command replayed is one run, one operation per site
+    rid = runs.launch(st.host, st.actor, body)["run"]
+    st.drive(rid)
+    assert runs.launch(st.host, st.actor, body)["run"] == rid
+    st.drive(rid)
+    assert st.r(lambda db: [tuple(r) for r in db.execute(
+        "SELECT o.node, count(*) FROM dispatch_record d JOIN wf_operations o ON o.op_id=d.op_id WHERE d.run_id=? "
+        "GROUP BY o.node ORDER BY o.node", (rid,))]) == [("A", 1), ("B", 1)]
+    start = json.loads(transitions(st, rid, kind="start")[0].decision_json)
+    assert set(start["inputs"]) == {"count", "small"}  # both committed as data versions at the start, before A
+    assert transitions(st, rid, kind="start")[0].seq < transitions(st, rid, node="A", kind="node")[0].seq
+    frozen = {k: st.r(service.input_version, st.actor, v)["value"] for k, v in ins.items()}
+    assert {v["data"]: v["value"] for v in versions(st, rid) if v["data"] in ("count", "small")} == frozen
     before = counts(st)
     with pytest.raises(ApiError) as e:
         st.launch(wf["revision"], {"count": st.input("count", "Text", "eleven"), "small": st.input("small", "Integer", 2)})
