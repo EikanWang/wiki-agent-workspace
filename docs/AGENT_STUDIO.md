@@ -20,8 +20,10 @@ A store is created only on request (the UI's **Initialize** button or `init`), a
 re-creates it (it refuses a file that is not a Studio store). Reset is the only delete.
 
 Each store has two built-in principals: `local-owner` (every capability; the signed-in WAW user) and
-`local-reviewer` (read, approve, answer). Their tokens are in `<store>.sqlite3.principals.json` (mode 0600); send
-one as `X-Studio-Token` (the UI's **token** field) to act as that principal. A wrong token is refused (401).
+`local-reviewer` (read, approve, answer). Their tokens are in `<store>.sqlite3.principals.json` (created mode 0600,
+written once the store transaction that holds their digests has committed); send one as `X-Studio-Token` (the UI's
+**token** field) to act as that principal. A wrong token is refused (401). If the file is lost, `init` issues new
+tokens (the store keeps only their digests).
 
 ## Capability packs and source collections
 

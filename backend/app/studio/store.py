@@ -380,6 +380,7 @@ def _exercise_writes(db,steps,seeded):
     db.execute("RELEASE m0_contract")
 
 def seed(path=DB):
+    tokens=None
     with connection(path) as db, atomic(db):
         steps=plan()
         require(current(db,steps)==len(steps),"migration required")
@@ -389,10 +390,13 @@ def seed(path=DB):
             _seed_rows(db)
         if len(steps) >= 7:
             from . import service
-            service.seed_principals(db, path)
+            tokens=service.seed_principals(db, service.read_tokens(path))
             if not db.execute("SELECT 1 FROM capability LIMIT 1").fetchone():
                 service.install_catalog(db, ("core",))
-        return check_store(db)[0]
+        meta=check_store(db)[0]
+    if tokens:  # only once the principals' digests are committed
+        service.write_tokens(path, tokens)
+    return meta
 
 def status(path=DB,*,expected_store=None):
     with connection(path) as db:

@@ -254,6 +254,57 @@ async def test_a_status_read_during_init_waits_for_the_whole_store(api, monkeypa
     assert listed["fresh"]["ready"] is True and "problem" not in listed["fresh"]
 
 
+async def test_the_token_file_is_created_0600_once_its_principals_commit(settings, monkeypatch):
+    """Regression: the principals' token file was written inside the store transaction that created them, with the
+    process umask and a later chmod: readable by others for a moment, and kept by an init that then rolled back."""
+    import os
+    import sqlite3
+
+    from backend.app.studio import service
+
+    modes, real_open, real_write = [], os.open, service.write_tokens
+
+    def spy(p, flags, mode=0o777, *a, **k):
+        if ".principals.json" in str(p):
+            modes.append(mode)
+        return real_open(p, flags, mode, *a, **k)
+
+    def write(p, tokens):
+        with sqlite3.connect(p) as db:  # another connection already sees the committed digests
+            got = dict(db.execute("SELECT principal_id, token_digest FROM principal").fetchall())
+        assert got == {pid: service.token_digest(tok) for pid, tok in tokens.items()}
+        return real_write(p, tokens)
+
+    monkeypatch.setattr(os, "open", spy)
+    monkeypatch.setattr(service, "write_tokens", write)
+    folder = settings.state_dir / "agent-studio"
+    old = os.umask(0)
+    try:
+        path = folder / "tokens.sqlite3"
+        store.initialize(path)
+        f = service.tokens_file(path)
+        assert modes == [0o600] and f.stat().st_mode & 0o777 == 0o600
+        kept = json.loads(f.read_text())
+        store.initialize(path)  # an initialized store keeps its tokens
+        assert json.loads(f.read_text()) == kept
+        f.unlink()  # a lost token file: init issues new tokens (only their digests are stored)
+        store.initialize(path)
+        fresh = json.loads(f.read_text())
+        assert set(fresh) == set(kept) and fresh != kept and f.stat().st_mode & 0o777 == 0o600
+        with service.Session(path).reading() as db:
+            assert service.principal_for_token(db, fresh[service.REVIEWER]) == service.REVIEWER
+        # an init that fails after creating the principals leaves no token file
+        monkeypatch.setattr(service, "install_catalog", lambda *a: (_ for _ in ()).throw(RuntimeError("stop")))
+        broken = folder / "broken.sqlite3"
+        try:
+            store.initialize(broken)
+        except RuntimeError:
+            pass
+        assert not service.tokens_file(broken).exists()
+    finally:
+        os.umask(old)
+
+
 async def test_check_diagnoses_a_skill_file_set_without_storing_it(api, settings):
     """Regression: the editor's Validate refused a Skill written as a file set ({root, files}), the form a draft
     accepts; it is now diagnosed as the tree it makes, and nothing is stored."""
