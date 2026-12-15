@@ -224,9 +224,9 @@ class _TestBox:
         self.host, self.project, self.root, self.tool = host, project, run, tool
         self.writes: list[str] = []
 
-    def sink_write(self, args: dict[str, Any]) -> dict[str, Any]:
+    def sink_write(self, args: dict[str, Any], tool: str | None = None) -> dict[str, Any]:
         key = f"{self.root}#{len(self.writes) + 1}"
-        eid = self.host.session.write(_sink_put, self.root, key, self.tool, args)
+        eid = self.host.session.write(_sink_put, self.root, key, tool or self.tool, args)
         self.writes.append(eid)
         return {"effect": eid, "intentKey": key}
 
