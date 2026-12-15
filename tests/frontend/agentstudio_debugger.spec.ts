@@ -217,6 +217,11 @@ test("Agent Studio debugger: with Follow live the canvas holds its pointer at th
   await expect(left).toContainText("left ← a: 2");
   await expect(right).toContainText("right ← b: 9");
   await expect(insp.getByTestId("ncv-rp-missing")).toHaveText("Missing inputs: none");
+  // the inspector says what the pointer says, and Sum is reached from the workflow entry as it will be once it ran
+  await expect(insp.getByTestId("ncv-rp-state")).toHaveAttribute("data-pointer", "before");
+  await expect(insp.getByTestId("ncv-rp-state")).toContainText("▶ held before");
+  await expect(insp.getByTestId("ncv-rp-state")).not.toContainText("pending");
+  await expect(insp.getByTestId("ncv-rp-pred")).toHaveText("Control predecessor: the workflow entry");
   await expect(insp).not.toContainText("[object Object]");
   await expect(insp).not.toContainText("iteration 0");
 
@@ -239,6 +244,23 @@ test("Agent Studio debugger: with Follow live the canvas holds its pointer at th
   await expect(insp).not.toContainText("none in this iteration");
   await expect(insp).not.toContainText("[object Object]");
   await expect(insp).not.toContainText("iteration 0");
+  await expect(insp.getByTestId("ncv-rp-state")).toHaveText("State: ✓ ran");
+  await expect(insp.getByTestId("ncv-rp-pred")).toHaveText("Control predecessor: the workflow entry");
+  // a terminal run has no live control, and none looks live under the pointer
+  for (const c of ["into", "over", "out", "continue", "stop"]) await expect(bar.getByTestId(`as-r-${c}`)).toBeDisabled();
+  await bar.getByTestId("as-r-stop").hover({ force: true });
+  const border = (l: Locator) => l.evaluate((el) => getComputedStyle(el).borderColor);
+  expect(await border(bar.getByTestId("as-r-stop"))).toBe(await border(bar.getByTestId("as-r-into")));
+  // End's run state and its subtitle share a line without overlapping; the node's title keeps the cut subtitle whole
+  for (const n of ["Sum", "End"]) {
+    const badge = await op(wf, n).getByTestId("ncv-node-state").boundingBox(), meta = await op(wf, n).getByTestId("ncv-node-meta").boundingBox();
+    expect(badge && meta).toBeTruthy();
+    expect(meta!.x + meta!.width, `${n}: the subtitle runs into "${await op(wf, n).getByTestId("ncv-node-state").textContent()}"`).toBeLessThanOrEqual(badge!.x);
+  }
+  await expect(op(wf, "End").getByTestId("ncv-node-state")).toHaveText("✓ ran → completed");
+  await expect(op(wf, "End").getByTestId("ncv-node-meta")).toHaveAttribute("data-cut", "true");
+  await expect(op(wf, "End").getByTestId("ncv-node-meta")).toContainText("…");
+  await expect(op(wf, "End").locator(":scope > title")).toContainText("end · core.value-end@1");
   const launched = wf.getByTestId("as-launch").getByTestId("as-msg");
   await expect(launched).toContainText("completed");
   await expect(launched).not.toContainText("running");

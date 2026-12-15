@@ -1510,7 +1510,8 @@ profile (see **Runs** below). See
 - **Replay run** (in the toolbar) draws a finished or running run on the revision it pinned, read-only. Choose the
   **Iteration** (and the **Loop**, when the graph has several). Each node shows whether it ran, was skipped or is
   pending, the route it took, and the exact value each port read in that iteration; a later value is never shown
-  in its place. Choose **off (edit)** to return to the editor.
+  in its place. Next to a node's run state, its subtitle is shortened (…) to fit; the node's tooltip shows it whole.
+  Choose **off (edit)** to return to the editor.
 - **Rows of a collection.** Select a collection's data node to list its rows, filter them and pin some to the
   canvas (layout only). **Preview** then **Commit as a new revision** exposes the pinned rows to a consumer through
   a projection task; a selection the release does not serve is refused with the reason.
@@ -1824,10 +1825,11 @@ network or a real model: Agents answer through deterministic local test provider
   without the edit tools (Undo, Redo, Group into Loop, Extract, Delete), and a left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
   and the held step allows them (Out is off at the top-level workflow). **Design** returns to the draft.
   - With **Follow live** ticked, the canvas keeps up with the run without a reload. When the run stops at a
-    breakpoint, the node it waits at gets a **▶ held before** pointer, and its inspector shows the input values that
-    are already committed but not read yet. After **Continue**, the nodes that ran, the values they committed, the
+    breakpoint, the node it waits at gets a **▶ held before** pointer. Its inspector says the same and names the
+    node's control predecessor (for the first node, the workflow entry), and it shows the input values that are
+    already committed but not read yet. After **Continue**, the nodes that ran, the values they committed, the
     inspector's outputs, the replay list and the launch line in the Runs tab show the run's new state. Untick it to
-    keep the canvas as it is.
+    keep the canvas as it is. Once the run has ended, every run control in the run bar is off.
   - The run inspector names each value's producer (a node's port, a run input or a literal). It lists as missing
     only the inputs that have no value yet, and mentions the iteration only for a run with a Loop.
 - **Debugger tab.** With a run selected, the dock's **Debugger** tab shows the data, computation, control and check

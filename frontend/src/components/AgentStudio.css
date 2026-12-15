@@ -20,6 +20,8 @@
 .as-diags { margin: 0; padding-left: 18px; font-size: 12px; }
 .as-run { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border, #8884); padding-top: 6px; }
 .as-topbar { flex-wrap: wrap; gap: 6px; }
+/* a disabled control under the pointer must not look live (the global .btn:hover highlights it) */
+.as-topbar .btn:not(.primary):disabled:hover { border-color: var(--border); }
 .as-d-body { display: flex; flex: 1; min-height: 240px; }
 .as-d-left { width: 200px; flex: none; overflow: auto; border-right: 1px solid var(--border, #8884); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
 .as-designer .agentsys-inspector { width: 320px; }
