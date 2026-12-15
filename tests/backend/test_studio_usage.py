@@ -251,7 +251,7 @@ def test_usg09_an_unenforceable_token_ceiling_is_refused_before_dispatch(st):
 def test_native_providers_descriptors_only_unimplemented_cannot_run_no_seeded_roles_and_writes_isolated(
         st, tmp_path, monkeypatch):
     shipped = sorted(Path(service.__file__).parent.joinpath("catalog").glob("*.json"))
-    assert [p.stem for p in shipped] == ["core", "wiki"]
+    assert [p.stem for p in shipped] == ["core", "perf", "wiki"]
     for p in shipped:  # a pack is typed interfaces and their implementations' names: no graph, role or wiring
         data = json.loads(p.read_text())
         assert set(data) <= {"pack", "note", "types", "descriptors"}
