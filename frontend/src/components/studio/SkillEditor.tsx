@@ -10,7 +10,9 @@ import { cap, errText, type Msg, Status } from "./common";
 
 interface PackageView { id: string; name: string; token: string; snapshot: string; files: number; changed: boolean; origin: { kind: string; studioDraft?: string; label?: string }; check: { snapshot: string; ok: boolean } | null }
 
-export function SkillEditor({ store, project, item, view, onAdopted }: { store: string; project: string; item: Item; view: DefView; onAdopted: (text: string) => Promise<void> }) {
+/** `pinned`: `view` is a revision opened as a placed Agent's pin. While an open draft of the Skill starts from another
+    revision, the package shown is that revision's own (no Studio draft is made or changed, Adopt is off). */
+export function SkillEditor({ store, project, item, view, onAdopted, pinned = false }: { store: string; project: string; item: Item; view: DefView; onAdopted: (text: string) => Promise<void>; pinned?: boolean }) {
   const path = `${storePath(store)}/projects/${cap(project)}/skill-packages`;
   const apiBase = `/studio${path}`;
   const [draft, setDraft] = useState<Draft | null>(view.draft);
@@ -18,17 +20,23 @@ export function SkillEditor({ store, project, item, view, onAdopted }: { store: 
   const [pv, setPv] = useState<PackageView | null>(null);
   const [tick, setTick] = useState(0);
   const [msg, setMsg] = useState<Msg>(null);
+  const asRevision = pinned && !!view.revision && !!view.draft && view.draft.baseRevision !== view.revision;
   useEffect(() => {
     let live = true;
     (async () => {
+      if (asRevision) {
+        const p = await spost<{ id: string }>(`${path}/drafts`, { kind: "revision", revision: view.revision });
+        if (live) { setDraft(null); setPkg(p.id); }
+        return;
+      }
       // the Studio draft the package edits (a frozen Skill gets one from its revision, as any editor would)
       const d = view.draft ?? await spost<Draft>(`${storePath(store)}/drafts`, { project, definition: item.definition, body: view.body ?? {}, baseRevision: view.revision ?? undefined, requestId: requestId("draft") });
       const p = await spost<{ id: string }>(`${path}/drafts`, { kind: "studio", draft: d.draft });
       if (live) { setDraft(d); setPkg(p.id); }
     })().catch((e) => live && setMsg({ text: `The package could not be opened — ${errText(e)}`, error: true }));
     return () => { live = false; };
-  }, [store, project, item.definition, view.draft?.draft, view.revision]);
-  useEffect(() => { if (view.draft) setDraft(view.draft); }, [view.draft]);
+  }, [store, project, item.definition, view.draft?.draft, view.revision, asRevision]);
+  useEffect(() => { if (view.draft && !asRevision) setDraft(view.draft); }, [view.draft, asRevision]);
   useEffect(() => {
     if (!pkg) { setPv(null); return; }
     let live = true;
@@ -50,7 +58,7 @@ export function SkillEditor({ store, project, item, view, onAdopted }: { store: 
     } catch (e) { setMsg({ text: errText(e), error: true }); }
   };
   return (
-    <div className="as-form as-skill" data-testid="as-skill" data-package={pkg ?? ""}>
+    <div className="as-form as-skill" data-testid="as-skill" data-package={pkg ?? ""} data-origin={asRevision ? "revision" : "draft"}>
       <div className="as-row small" data-testid="as-skill-adopt-bar" data-checked={checked ? "true" : "false"} data-ok={checked && pv?.check?.ok ? "true" : "false"}>
         <span>Studio draft {draft ? `generation ${draft.generation}` : "—"} · package {pv ? `${pv.name}, ${pv.files} files, snapshot ${pv.snapshot.slice(0, 12)}` : "…"}{pv && !mine ? " (another package draft)" : ""}</span>
         <button type="button" className="btn small primary" disabled={!checked || !pv?.check?.ok || !draft} onClick={() => void adopt()} data-testid="as-skill-adopt"

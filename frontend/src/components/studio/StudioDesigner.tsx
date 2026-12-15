@@ -6,7 +6,7 @@
    its inspector on the right, and the bottom dock (resizable) holds the diagnostics, the runs, the debugger panes of
    a selected run (StudioDebugPanes) and the editor of a definition opened from the left, so the canvas, its selection and its viewport stay where they were. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type CanvasApi, CanvasApiContext } from "../canvasApi";
+import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import type { NRegistry, RunRow } from "../DataEditor";
 import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
@@ -32,11 +32,13 @@ const loadStepModes = () => (stepModes ??= sget<{ debugger?: { stepModes?: strin
 
 export default function StudioDesigner(p: DesignerProps) {
   // the canvas editor (useCanvasEditor) reads its source from the context: it is provided above the editor
-  const capi = useMemo(() => studioCanvasApi(p.store, p.project), [p.store, p.project]);
-  return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} /></CanvasApiContext.Provider>;
+  // Open bound Skill opens the Skill revision the placed Agent pins in this workspace's dock (not the engine's view)
+  const skill = useRef<CanvasApi["openSkill"]>(undefined);
+  const capi = useMemo(() => ({ ...studioCanvasApi(p.store, p.project), openSkill: (r: BoundSite) => skill.current?.(r) }), [p.store, p.project]);
+  return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} /></CanvasApiContext.Provider>;
 }
 
-function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi }: DesignerProps & { capi: CanvasApi }) {
+function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi, skill }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]> }) {
   const key = `${store}|${item.definition}`;
   const kept = memo.get(key);
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
@@ -53,7 +55,9 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [dock, setDock] = useState<DockTab>(kept?.dock ?? "diagnostics");
   const [dockOpen, setDockOpen] = useState(kept?.open ?? true);
   const [height, setHeight] = useState(kept?.height ?? 300);
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, setOpenedDef] = useState<string | null>(null);
+  const [pinnedRev, setPinnedRev] = useState<{ number: number; note: string } | null>(null);
+  const setOpened = (d: string | null) => { setOpenedDef(d); setPinnedRev(null); };
   const [filter, setFilter] = useState("");
   const [naming, setNaming] = useState<string | null>(null);
   const [modes, setModes] = useState<string[]>([]);
@@ -122,6 +126,19 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const rv = runView && runView.run === run ? runView : null;
   const errors = ed.diag.errors, warnings = ed.diag.warnings;
   const openDock = (t: DockTab) => { setDock(t); setDockOpen(true); };
+  // the store resolves the exact Skill revision the Agent revision of the frozen site pins (nothing newer)
+  skill.current = (r: BoundSite) => void (async () => {
+    const owner = r.workflow === item.definition ? st?.view.revisions.find((x) => x.number === r.revision)?.revision : undefined;
+    if (!owner) throw new Error(`revision ${r.revision} of this workflow is not loaded`);
+    const site = r.nodePath.join("/");
+    const b = await sget<{ skill: string; digest: string }>(`${base}/revisions/${cap(owner)}/skill?path=${cap(site)}`);
+    const s = items.find((i) => i.revisions.some((x) => x.revision === b.skill));
+    const n = s?.revisions.find((x) => x.revision === b.skill)?.number;
+    if (!s || n == null) throw new Error("the bound Skill is not visible in this project");
+    setOpenedDef(s.definition);
+    setPinnedRev({ number: n, note: `${s.name} r${n}: the Skill the Agent at ${site} pins in revision ${r.revision} (package ${b.digest.slice(0, 12)})` });
+    openDock("component");
+  })().catch((e) => setMsg({ text: `Open bound Skill — ${errText(e)}`, error: true }));
   const pickRun = (r: string | null) => { setRun(r); setReplay(!!r); void loadRuns(); };
   const act = async (f: () => Promise<string | null>) => {
     setMsg(null);
@@ -295,7 +312,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           {dock === "library" && <StudioLibrary store={store} project={project} onChanged={onChanged} onOpen={(d, k) => { if (k === "workflow") { if (d !== item.definition) onOpen(d); } else { setOpened(d); openDock("component"); } }} />}
           {dock === "component" && openItem && (openItem.kind === "workflow"
             ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={onOpen} />
-            : <ComponentEditor key={`${store}|${openItem.definition}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged} />)}
+            : <ComponentEditor key={`${store}|${openItem.definition}|${pinnedRev?.number ?? ""}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged}
+              revision={pinnedRev?.number} note={pinnedRev?.note} />)}
         </div>}
       </div>
     </div>

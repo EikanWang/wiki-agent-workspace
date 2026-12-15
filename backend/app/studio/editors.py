@@ -453,6 +453,18 @@ def _from_studio(db, actor: str, project: str, draft_id: str) -> tuple[dict[str,
     return meta, (origin["root"], _files(db, origin)), (head["root"], _files(db, head))
 
 
+def _from_revision(db, actor: str, project: str, rev_id: Any) -> tuple[dict[str, Any], tuple]:
+    """The package files of a frozen Skill revision (the pin of a placed Agent): the origin and the head alike."""
+    row = service.revision_row(db, actor, rev_id)
+    d = service.definition(db, row["def_id"])
+    if row["project_id"] != project or d["kind"] != "skill":
+        raise ApiError(404, "not_found", "no Skill revision of this project")
+    tree = json.loads(row["body"])
+    meta = {"kind": "studio-revision", "label": f"{d['name']} r{row['number']} (Studio Skill revision)",
+            "studioRevision": row["rev_id"], "definition": row["def_id"]}
+    return meta, (tree["root"], _files(db, tree))
+
+
 def _skp(fn, *args):
     try:
         return fn(*args)
@@ -469,8 +481,9 @@ def skp_list(name: str, project: str, request: Request, ctx: AppContext = Depend
 @router.post(SKP + "/drafts", status_code=201)
 def skp_create(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                ctx: AppContext = Depends(require_auth_mutating)):
-    """A package draft: `studio` (from a Studio Skill draft, `draft`), `new`, `import` (a folder or .zip on this
-    server) or `archive` (an uploaded .zip). An import is checked completely before any draft exists."""
+    """A package draft: `studio` (from a Studio Skill draft, `draft`), `revision` (the files of a frozen Skill
+    revision, `revision`; no Studio draft changes), `new`, `import` (a folder or .zip on this server) or `archive` (an
+    uploaded .zip). An import is checked completely before any draft exists."""
     h, actor, s = _store(ctx, name, project, request, "edit")
     kind = body.get("kind")
     if kind == "studio":
@@ -479,6 +492,12 @@ def skp_create(name: str, project: str, request: Request, body: dict[str, Any] =
             if (d.get("origin") or {}).get("studioDraft") == body.get("draft"):
                 return s.get(d["id"])
         return _skp(s.import_files, origin[0], origin[1], meta, head)
+    if kind == "revision":
+        meta, files = h.session.read(_from_revision, actor, project, body.get("revision"))
+        for d in s.list():
+            if (d.get("origin") or {}).get("studioRevision") == meta["studioRevision"]:
+                return s.get(d["id"])
+        return _skp(s.import_files, files[0], files[1], meta)
     if kind == "new":
         return _skp(s.new, body.get("name"), body.get("description"))
     if kind == "import":
@@ -491,7 +510,7 @@ def skp_create(name: str, project: str, request: Request, body: dict[str, Any] =
         if len(data) > s.max_bytes:
             raise sp._api(sp.PackageProblem("package_too_large", f"the archive exceeds the limit of {s.max_bytes} bytes"))
         return _skp(s.import_archive, str(body.get("name") or "package.zip"), data)
-    raise service.bad("kind is studio, new, import or archive", location="kind")
+    raise service.bad("kind is studio, revision, new, import or archive", location="kind")
 
 
 @router.get(SKP + "/drafts/{draft_id}")

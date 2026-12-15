@@ -632,7 +632,9 @@ frontend/src/
     agent studio   AgentStudio (activity "Agent Studio": store picker, projects, components of eight kinds, the
                    workflow canvas, launch / runs / debugger / fork), agentStudioApi (store-scoped /studio calls,
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
-                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here);
+                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here; its
+                   optional openSkill opens Open bound Skill's Skill in the Studio dock, and a source without the
+                   library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
                    mounted, inspector, resizable dock with the StudioDebugPanes Debugger tab and the Library tab),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),

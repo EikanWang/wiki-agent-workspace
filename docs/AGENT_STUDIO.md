@@ -100,7 +100,12 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
 
   Data nodes with `input` are run inputs; the End's outputs are the run's result. The inspector of a placed Agent
   shows the revision and the exact pins it resolves. **Open bound component** opens the Agent's form in the dock, and
-  **Pin rN here** re-pins the site. Layout-only changes to a frozen revision are kept per browser in `localStorage`
+  **Pin rN here** re-pins the site. On a frozen revision, the canvas's **Open bound Skill** (`CanvasApi.openSkill`;
+  the workflow engine's bound Skill view is never asked) resolves the site through
+  `GET /studio/stores/{store}/revisions/{rev}/skill?path=` and opens exactly that Skill revision in the dock's
+  package editor, even when the Skill has a newer one. While the author's open draft of the Skill starts from
+  another revision, the package shown is the revision's own (`POST …/skill-packages/drafts` with
+  `{kind: "revision", revision}`: no Studio draft is made or changed) and Freeze / Adopt are off. Layout-only changes to a frozen revision are kept per browser in `localStorage`
   (`waw.studio.layout.<store>.<revision>`), because revisions are immutable. Selection, viewport and focus are
   restored on return. Into / Over / Out are enabled only when `GET /studio/health` lists them in
   `debugger.stepModes` (`["into", "over", "out"]`) and the held gate allows them (Out is off at a root activation);

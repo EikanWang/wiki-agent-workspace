@@ -7,7 +7,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, post } from "../api";
-import { CanvasApiContext, type ExposeAdded as Added } from "./canvasApi";
+import { type BoundSite, CanvasApiContext, type ExposeAdded as Added } from "./canvasApi";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
@@ -1135,6 +1135,7 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
   const def = ed.def, n = nodeAt(def, path);
   const [type, setType] = useState("");
   if (!n) return null;
+  const openSkill = capi.openSkill ?? (capi.library ? (r: BoundSite) => openSkillPackage(boundSkillId({ host: "local", ...r, returnTo: `wf:${r.workflow}` })) : null);
   const loop = parentOf(path), id = leaf(path), kind = String(n.kind), p = portsOf(n, reg), outer = loop ? nodeAt(def, loop) : undefined;
   const h = n.handler ? reg.handlers.find((x) => x.name === n.handler) : undefined;
   const all = dataList(def), index = dataIndex(def);
@@ -1170,8 +1171,8 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
         : n.handler ? <div className="small error-text">The release {reg.release} registers no handler <code>{n.handler}</code>.</div>
           : <div className="small muted">Control node: no handler, role or Skill — the host runs this {CONTROL[kind] ?? kind} itself.</div>}
       {kind === "agent" && <div className="small">role <code>{n.role ?? "—"}</code> · Skill <code>{n.skill ?? "—"}</code></div>}
-      {kind === "agent" && (resolved
-        ? <button className="btn" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: ed.id, revision: ed.saved!.revision, nodePath: path.split("/"), returnTo: `wf:${ed.id}` }))} data-testid="ncv-open-skill">Open bound Skill</button>
+      {kind === "agent" && openSkill && (resolved
+        ? <button className="btn" onClick={() => openSkill({ workflow: ed.id, revision: ed.saved!.revision, nodePath: path.split("/") })} data-testid="ncv-open-skill">Open bound Skill</button>
         : <div className="small muted" data-testid="ncv-skill-unresolved">unsaved graph: no resolved binding — save a revision to open the bound Skill</div>)}
       {capi.library && (kind === "agent" || kind === "task" || kind === "workflowAgent") && ed.def.schemaVersion === 4 && <ImplementationChoice key={`${ed.stamp}:${path}`} ed={ed} path={path} kind={kind} ro={ro} onCommitted={onCommitted} />}
       {kind === "end" && !loop && ed.def.schemaVersion === 4 && <ReturnsField ed={ed} statuses={h?.statuses} ro={ro} />}

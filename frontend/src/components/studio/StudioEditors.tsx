@@ -53,7 +53,9 @@ export function useTypes(store: string, items: Item[]): { types: Record<string, 
 }
 
 // --------------------------------------------------------------------------- the shell
-export default function ComponentEditor({ store, project, item, items, onChanged }: { store: string; project: string; item: Item; items: Item[]; onChanged: () => void }) {
+/** `revision` (optional): open that frozen revision (its number) instead of the latest, e.g. the exact Skill a placed
+    Agent pins; `note` says why it was opened. */
+export default function ComponentEditor({ store, project, item, items, onChanged, revision, note }: { store: string; project: string; item: Item; items: Item[]; onChanged: () => void; revision?: number; note?: string }) {
   const base = storePath(store);
   const [view, setView] = useState<DefView | null>(null);
   const [body, setBodyState] = useState<Body>({});
@@ -64,14 +66,15 @@ export default function ComponentEditor({ store, project, item, items, onChanged
   const [caps, setCaps] = useState<Capability[]>([]);
   const { types, names } = useTypes(store, items);
   const seq = useRef(0);
+  const [pinned, setPinned] = useState(revision);
   const load = useCallback(async () => {
     try {
-      const v = await sget<DefView>(`${base}/definitions/${cap(item.definition)}`);
+      const v = await sget<DefView>(`${base}/definitions/${cap(item.definition)}${pinned ? `?revision=${pinned}` : ""}`);
       setView(v);
       setBodyState(obj(v.draft?.body ?? v.body));
       setEdited(0);
     } catch (e) { setMsg({ text: errText(e), error: true }); }
-  }, [base, item.definition]);
+  }, [base, item.definition, pinned]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { sget<{ capabilities: Capability[] }>(`${base}/capabilities`).then((r) => setCaps(r.capabilities)).catch(() => undefined); }, [base]);
   const check = useCallback(async (b: Body) => {
@@ -115,7 +118,7 @@ export default function ComponentEditor({ store, project, item, items, onChanged
     const d = await save();
     const r = await spost<{ revision: string; number: number; created: boolean; diagnostics: Diag[] }>(`${base}/drafts/${cap(d.draft)}/freeze`, { generation: d.generation, requestId: requestId("freeze") });
     await sdel(`${base}/drafts/${cap(d.draft)}`);
-    setDiags(r.diagnostics); await load(); onChanged();
+    setDiags(r.diagnostics); if (pinned) setPinned(undefined); else await load(); onChanged();
     return r.created ? `revision ${r.number} frozen` : `identical to revision ${r.number}`;
   });
   const discard = () => act(async () => { if (draft) await sdel(`${base}/drafts/${cap(draft.draft)}`); await load(); onChanged(); return "draft discarded"; });
@@ -123,17 +126,21 @@ export default function ComponentEditor({ store, project, item, items, onChanged
   const dependents = () => act(async () => { if (!view.revision) return "no revision"; setDeps(await sget(`${base}/revisions/${cap(view.revision)}/dependents`)); return "dependents loaded"; });
   const ctx: EditorCtx = { store, project, base, items, types, typeNames: names, caps, diags, body, set, view };
   const unsaved = edited > 0;
+  const otherDraft = !!pinned && item.kind === "skill" && !!draft && draft.baseRevision !== view.revision;
   return (
-    <div className="as-editor" data-testid="as-editor" data-kind={item.kind} data-definition={item.definition} data-draft={draft ? "true" : "false"} data-unsaved={unsaved ? "true" : "false"}>
+    <div className="as-editor" data-testid="as-editor" data-kind={item.kind} data-definition={item.definition} data-revision={view.revision ?? ""} data-draft={draft ? "true" : "false"} data-unsaved={unsaved ? "true" : "false"}>
       <div className="agentsys-head">
         <span className="agentsys-name" data-testid="as-title">{item.name}</span>
         <span className="small muted" data-testid="as-editor-state">{item.kind} · {view.number ? `revision ${view.number}` : "never frozen"}{draft ? ` · draft generation ${draft.generation}` : ""}{unsaved ? " · unsaved changes" : ""}{view.archived ? " · archived" : ""}</span>
         <Status msg={msg} />
       </div>
+      {pinned && note && <div className="small" data-testid="as-editor-pinned" data-revision={view.revision ?? ""}>{note}
+        {otherDraft && <span className="muted" data-testid="as-editor-pinned-draft"> Your open draft of this Skill starts from another revision, so the package below is this revision's own (Adopt is off; open the Skill from the definitions to edit the draft).</span>}</div>}
       <div className="as-row">
         <button className="btn small" onClick={() => void validate()} data-testid="as-validate">Validate</button>
         {item.kind !== "skill" && <button className="btn small" onClick={() => void saveDraft()} data-testid="as-save-draft">Save draft</button>}
-        <button className="btn small primary" onClick={() => void freeze()} data-testid="as-freeze">Freeze revision</button>
+        <button className="btn small primary" disabled={otherDraft} onClick={() => void freeze()} data-testid="as-freeze"
+          title={otherDraft ? "The package shown is the pinned revision, not your draft: open the Skill from the definitions to freeze the draft" : undefined}>Freeze revision</button>
         {draft && <button className="btn small" onClick={() => void discard()} data-testid="as-discard">Discard draft</button>}
         <button className="btn small" disabled={!view.revision} onClick={() => void dependents()} data-testid="as-dependents">Dependents</button>
         <button className="btn small" onClick={() => void archive()} data-testid="as-archive">{view.archived ? "Restore" : "Archive"}</button>
@@ -145,7 +152,7 @@ export default function ComponentEditor({ store, project, item, items, onChanged
       {item.kind === "role" && <RoleForm c={ctx} />}
       {item.kind === "agent" && <AgentForm c={ctx} />}
       {item.kind === "type" && <TypeEditor c={ctx} />}
-      {item.kind === "skill" && <SkillEditor store={store} project={project} item={item} view={view} onAdopted={async (text) => { await load(); onChanged(); setMsg({ text }); }} />}
+      {item.kind === "skill" && <SkillEditor store={store} project={project} item={item} view={view} pinned={!!pinned} onAdopted={async (text) => { await load(); onChanged(); setMsg({ text }); }} />}
       {deps != null && <pre className="as-pre" data-testid="as-dependents-out">{j(deps)}</pre>}
       <div className="small muted">Revisions: {view.revisions.map((r) => `r${r.number} ${r.digest.slice(0, 12)}`).join(" · ") || "none"}</div>
     </div>

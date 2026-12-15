@@ -1757,7 +1757,11 @@ network or a real model: Agents answer through deterministic local test provider
   - Click a diagnostic to select the node it points at. An incomplete draft can be saved and reopened, but it cannot
     be frozen or run until its diagnostics are gone.
   - Select a placed Agent to see the exact Skill, Model, Role, Policy and Tools it pins and its ports. **Open bound
-    component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision.
+    component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision. On a
+    frozen revision, **Open bound Skill** opens in the dock the exact Skill revision this Agent pins, with its files,
+    even if the Skill has a newer revision. If you have an open draft of the Skill that starts from another revision,
+    the files shown are the pinned revision's and **Freeze** is off there; open the Skill from the definitions to
+    work on your draft.
   - Moving nodes, folding and zooming change only the layout. On a frozen revision they are kept in this browser
     only, are not shared and make no new revision.
   - When you come back to a workflow, its selection, viewport and keyboard focus are as you left them.
