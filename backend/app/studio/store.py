@@ -42,7 +42,14 @@ def packages_root(path):
     return Path(str(path) + ".packages")
 
 
-DB = Path(os.environ["STUDIO_DB"]).resolve() if os.environ.get("STUDIO_DB") else store_path(os.environ.get("WAW_STUDIO_STORE") or "default")
+def default_db():
+    """The store used without an explicit path: STUDIO_DB, else `WAW_STUDIO_STORE` (default `default`) under WAW's
+    state directory. Resolved at each use, so importing this module loads no settings."""
+    if os.environ.get("STUDIO_DB"):
+        return Path(os.environ["STUDIO_DB"]).resolve()
+    return store_path(os.environ.get("WAW_STUDIO_STORE") or "default")
+
+
 # PRAGMA application_id of a Studio store ("STUD"): set on an empty file before anything else is created, so an
 # interrupted init is recognized and no other SQLite file (a WAW workspace database included) is ever adopted.
 APP_ID = 0x53545544
@@ -63,7 +70,7 @@ def doctor():
     finally:
         db.close()
     return {"python":sys.version.split()[0],"sqlite":sqlite3.sqlite_version,"json":True,
-            "db":str(DB),"profile":"local","externalEffects":False}
+            "db":str(default_db()),"profile":"local","externalEffects":False}
 
 @contextmanager
 def connection(path, create=False):
@@ -217,7 +224,8 @@ def history_digest(db):
             digest.update(json.dumps(tuple(row),separators=(",",":")).encode())
     return digest.digest()
 
-def migrate(path=DB, folder=MIGRATIONS):
+def migrate(path=None, folder=MIGRATIONS):
+    path=path or default_db()
     doctor()
     steps=plan(folder)
     with connection(path,True) as db:
@@ -379,7 +387,8 @@ def _exercise_writes(db,steps,seeded):
     db.execute("ROLLBACK TO m0_contract")
     db.execute("RELEASE m0_contract")
 
-def seed(path=DB):
+def seed(path=None):
+    path=path or default_db()
     tokens=None
     with connection(path) as db, atomic(db):
         steps=plan()
@@ -398,23 +407,25 @@ def seed(path=DB):
         service.write_tokens(path, tokens)
     return meta
 
-def status(path=DB,*,expected_store=None):
+def status(path=None,*,expected_store=None):
+    path=path or default_db()
     with connection(path) as db:
         db.execute("BEGIN")
         return check_store(db,expected_store)[0]
 
-def initialize(path=DB):
+def initialize(path=None):
+    path=path or default_db()
     migrate(path)
     return seed(path)
 
 
-def reset(path=DB):
+def reset(path=None):
     """Delete one Studio store (database, WAL, shared memory, its principal tokens and its materialised Skill
     packages) and initialize it again.
 
     Only a recognized Studio store or a missing file is removed; any other SQLite file is left untouched.
     """
-    path = Path(path)
+    path = Path(path or default_db())
     if path.exists():
         with connection(path) as db:
             require(db.execute("PRAGMA application_id").fetchone()[0]==APP_ID

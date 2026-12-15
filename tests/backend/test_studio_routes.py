@@ -305,6 +305,23 @@ async def test_the_token_file_is_created_0600_once_its_principals_commit(setting
         os.umask(old)
 
 
+def test_importing_the_store_module_loads_no_settings(tmp_path):
+    """Regression: importing `studio.store` resolved its default store, loading WAW's settings at import time."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text("this is [not toml")
+    env = dict(os.environ, WAW_CONFIG=str(bad), STUDIO_DB="", WAW_STUDIO_STORE="")
+    code = ("import backend.app.studio.store as s\n"
+            "try:\n    s.default_db()\nexcept Exception as e:\n    print('lazy', type(e).__name__)\n")
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                         cwd=Path(store.__file__).parents[3])
+    assert out.returncode == 0 and out.stdout.startswith("lazy"), out.stderr
+
+
 async def test_check_diagnoses_a_skill_file_set_without_storing_it(api, settings):
     """Regression: the editor's Validate refused a Skill written as a file set ({root, files}), the form a draft
     accepts; it is now diagnosed as the tree it makes, and nothing is stored."""
