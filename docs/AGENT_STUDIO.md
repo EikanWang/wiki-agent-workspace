@@ -90,14 +90,19 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   - The project's definitions on the left, or the run's invocations.
   - The Workflows canvas (`NativeCanvas`: palette of the project's catalog, inspector, undo/redo, keyboard wiring),
     always mounted. A run is replayed on it through the default-off `replay` / `onReplay` props.
-  - A resizable bottom dock with diagnostics, runs and the form of a definition opened from the left.
+  - A resizable bottom dock with diagnostics, runs, the form of a definition opened from the left and, with a run
+    selected, the **Debugger** panes (`StudioDebugPanes`): data, computation, control and checks, all read from one
+    cut. Clicking an event, a check or a value pins the cut there (a value also becomes the focus); while the run goes
+    on only the "newer events" indication changes, and **Live** returns to the latest commit. A slow answer to an
+    older click is dropped.
 
   Data nodes with `input` are run inputs; the End's outputs are the run's result. The inspector of a placed Agent
   shows the revision and the exact pins it resolves. **Open bound component** opens the Agent's form in the dock, and
   **Pin rN here** re-pins the site. Layout-only changes to a frozen revision are kept per browser in `localStorage`
   (`waw.studio.layout.<store>.<revision>`), because revisions are immutable. Selection, viewport and focus are
   restored on return. Into / Over / Out are enabled only when `GET /studio/health` lists them in
-  `debugger.stepModes`; each one posts `{command: "step", gate, mode}` to the run's commands.
+  `debugger.stepModes` (`["into", "over", "out"]`) and the held gate allows them (Out is off at a root activation);
+  each one posts `{command: "step", gate, mode}` to the run's commands.
 - **Agent**: interface (typed inputs, outputs, outcomes; at least one outcome), instructions, and pins of a model, a
   Skill, tools, a policy and optionally a Role. A tool call the policy's `allow` does not grant fails the run with
   `access_denied` (recorded). The Role pin is recorded only; it grants nothing at run time.
@@ -210,6 +215,9 @@ transaction (a failure stores nothing).
 Call paths: `call_cycle` is reported at the call site whose path returns to the draft's own definition (any
 revision, any route, also one never taken), with the path in the message; more than `grammar.MAX_DEPTH` (8) nested
 calls is `depth_exceeded`. Launch checks both again, so a stored revision that breaks them dispatches nothing.
+Launch also walks every revision the launched one reaches through its pins: a definition hidden from the launching
+principal (a project grant that hides it) is `422 binding_denied` at the caller's own site, naming nothing behind it,
+and nothing is reserved or dispatched.
 
 The UI panels are in `frontend/src/components/studio/StudioComposition.tsx` (`ConvertLeaf`, `ExtractNodes`,
 `SiteBinding`, `ProjectTransfer`) over `studio/compositionApi.ts`; the Studio view does not mount them yet.
@@ -219,17 +227,30 @@ The UI panels are in `frontend/src/components/studio/StudioComposition.tsx` (`Co
 **Launch** a frozen workflow revision with JSON values for its run inputs, in `normal` or `debug` mode, optionally
 with an activation budget. A debug run takes rules:
 `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]` (or `"kind": "assert"` with an `expr`, a
-`severity` of `required` (default) or `warning`, and `pause`). An assertion is `pass`, `fail` or `unknown` (its
-evidence is missing: never a pass); a warning is recorded but never holds the run. `GET runs/{id}/verdicts` returns
-`{verdicts, summary}`: per severity the counts and the problems, so a completed run keeps a failed required check
-visible. While a successor is held at a gate, the outputs already committed stay readable. A held
+`severity` of `required` (default) or `warning`, and `pause`). An assertion's `check` is `threshold` (the default:
+an `expr`, or `target` `operator` `expected` with an optional `unit`), `evidence` (the named `evidence` must be
+present) or `recurrence` (a `hypothesis` operand already rejected in the same `context` warns once, on its first
+recurrence). An assertion is `pass`, `fail`, `unknown` or `skipped` (its site never ran: an optional branch; a rule
+may document its `applicability`). Unknown evidence is never a pass, and each piece of evidence is reported
+`present`, `missing` (not produced) or `restricted` (produced but not readable by the plan's author, and then never
+recorded). A failed warning is `fail` with `severity: warning`: recorded, it never holds the run or changes its
+route. Each verdict names its operands' exact data versions (`refs`) and the rule version. A unit that does not
+match the operand's type is refused at launch (`422 incompatible_unit`), before any run exists. `GET
+runs/{id}/verdicts` returns `{verdicts, summary}`: the required counts, the first failure with its refs, the unknown,
+skipped and warning verdicts, so a completed run keeps a failed required check visible; a required check that was
+skipped without a documented applicability keeps the summary `unknown`. While a successor is held at a gate, the outputs already committed stay readable. A held
 run shows **step / continue / stop**; Waits show **Approve / Refuse** or an answer field. The run view lists events,
 values per Round, usage per attempt, and the recorded Round boundaries; a boundary can be forked with overrides
 (preview first; the preview lists replayed and skipped effects).
 
 A task attempt that outlasts its descriptor's attempt timeout on the store clock is retried as a new attempt of the
 same operation on the same input versions; a result that arrives later for the timed-out attempt is recorded once as
-a discarded `late` step and changes nothing.
+a discarded `late` step and changes nothing. The timeout is the attempt's lease: a result that arrives at or after
+it is expired (also when it arrives exactly at the deadline, and also when the worker had to reread the run first),
+and its reply is not reused by the retry. When another worker moved the run on during an adapter call (a sibling
+arm's return), the worker rereads the run and commits its result there if the operation, its attempt and its input
+versions are unchanged, without calling the provider again. A result reported in another unit than the output port's
+type (`NativeResult.units`) fails the run with `unit_mismatch` and no retry; nothing is converted.
 
 A Wait whose `timeoutSeconds` (the core Approval and Clarification: 86400) passes takes its `timeout` route: the
 server checks every 30 seconds and drives the run on; a reply sent after that is refused (409 `wait_closed`).
@@ -298,7 +319,9 @@ with the token and a request id) creates one branch per request id, also when re
 consumed token conflicts. `GET runs/{id}/fork/lineage` shows a branch's parent, boundary, overrides, the imported
 versions with their origin and the inherited prefix apart from its own work; `GET runs/{id}/fork/diff` aligns a
 branch with the run it was forked from by Round (inherited Rounds resolved from their owner) and names the missing
-steps, the first changed operand and each side's requested and effective exit.
+steps, the first changed operand and each side's requested and effective exit. It is the general run comparison's
+Round alignment (`debug.align_rounds`, the `steps` of [Compare runs](#running-and-debugging)) with its sides named
+`source` and `fork`; only the check that the run is a branch is its own.
 
 A Wait descriptor may name `deadlineBy`, a Number input (`port`) or a field of a record input (`port.field`)
 carrying an absolute deadline: a Wait reached again (another Round, another operation) then keeps that original
@@ -337,8 +360,17 @@ The debugger (`studio/debug.py`, routes in `studio/routes_debug.py` under `/api/
   - `GET runs/<id>/history?at=&direction=prev|next` moves one commit back or forward.
   - `GET runs/<id>/cuts/compare?a=&b=` lists what happened between two cuts.
   - `POST runs/<id>/watch` reads committed values (`pending` when nothing is committed yet).
-  - `GET runs/<id>/producer/<version>` traces a value back through copies, parent projections, sealed child
-    results and computations, each with its control cause.
+  - `GET runs/<id>/producer/<version>` traces a value back, each link with its control cause and its `how`:
+    `copy` (with the `predicate` and the selected `path` that routed into the Round), `projection` (the caller's
+    `mapping` and the `child`), `result` (a sealed child result), `computed` (the step and its inputs) or `imported`
+    (a branch's value at its cutoff, with its `origin`; the chain continues in the source run).
+  - `POST runs/<id>/navigate` moves a selection without changing the run: `open` (an `event` cursor or a data
+    `version`, optionally at a `cut`), `producer` (of the selected version, or of the selected step's input `port`),
+    `back`, `previousRound` / `nextRound` (the same node of the same call in the neighbouring local Round), `parent`
+    (the caller's call step), `view` (`combined`, `data`, `computation` or `control`) and `live`. The answer has the
+    selection (invocation, call path, Loop, Round, node, attempt, parents), its pane and a `selection` token that
+    carries the cut and the back stack (at most 32): a view change keeps both. `409` `no_parent`, `no_round`,
+    `no_back` or `no_producer` when there is nowhere to go.
   - Event pages never end inside a checkpoint.
 - **Back to a draft.** `POST runs/<id>/draft` opens a draft from the run's revision.
 - **Compare runs.** `POST /compare` with `a` and `b` takes a run id or `{run, callPath?, loop?, round?}`, so you can
@@ -349,8 +381,13 @@ The debugger (`studio/debug.py`, routes in `studio/routes_debug.py` under `/api/
   - per-Round values and the first differing one
   - added, skipped and rerouted work
   - changed node mappings and handlers (`projections`)
-  - the verdicts of each rule by occurrence
+  - the verdicts of each rule by occurrence (`verdicts`)
+  - the Round and node alignment of both trees (`steps`: per Round the steps only in one side, the first changed
+    operand and the requested and effective exit; the fork diff is this alignment)
   - the final status of each side
+
+  Every debugger read (cuts, pins, history, producer, navigation, comparison) leaves out invocations hidden from the
+  reader and withholds the values it may not read.
 
 ## Messages and clarification (Run Time)
 
