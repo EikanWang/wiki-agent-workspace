@@ -4,6 +4,8 @@ CREATE TABLE gate(gate_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, rule_id TEXT N
 CREATE UNIQUE INDEX gate_one_held ON gate(run_id) WHERE state='held';
 CREATE TABLE check_result(check_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, rule_id TEXT NOT NULL, site TEXT NOT NULL, transition_seq INTEGER NOT NULL, verdict TEXT NOT NULL CHECK(verdict IN ('pass','fail','unknown')), operands TEXT NOT NULL CHECK(json_valid(operands)), seq INTEGER NOT NULL, UNIQUE(run_id,rule_id,transition_seq)) STRICT;
 CREATE TRIGGER check_result_immutable BEFORE UPDATE ON check_result BEGIN SELECT RAISE(ABORT,'a verdict is immutable'); END;
+CREATE TRIGGER check_result_no_delete BEFORE DELETE ON check_result BEGIN SELECT RAISE(ABORT,'a verdict is immutable'); END;
 CREATE TABLE fork_preview(token TEXT PRIMARY KEY, run_id TEXT NOT NULL, actor TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), digest TEXT NOT NULL, expires_at REAL NOT NULL, consumed_by TEXT, created_seq INTEGER NOT NULL) STRICT;
 CREATE TABLE branch_origin(child_run TEXT PRIMARY KEY REFERENCES run_meta, parent_run TEXT NOT NULL REFERENCES run_meta, boundary_id TEXT NOT NULL REFERENCES boundary, parent_digest TEXT NOT NULL, overrides TEXT NOT NULL CHECK(json_valid(overrides)), override_digest TEXT NOT NULL, launch_key TEXT NOT NULL, created_seq INTEGER NOT NULL) STRICT;
 CREATE TRIGGER branch_origin_immutable BEFORE UPDATE ON branch_origin BEGIN SELECT RAISE(ABORT,'a branch origin is immutable'); END;
+CREATE TRIGGER branch_origin_no_delete BEFORE DELETE ON branch_origin BEGIN SELECT RAISE(ABORT,'a branch origin is immutable'); END;

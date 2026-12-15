@@ -385,8 +385,8 @@ def _resolvable(host: Any, rid: str, receipt: str) -> dict[str, Any]:
         _fence(host, receipt, "access_denied")
         for r in sorted(runs._tree(host, rid), key=lambda r: -r.depth):
             if r.status not in runs.TERMINAL:
-                host.engine._terminal(host.engine.load(r.id), "failed", "access_denied",
-                                      f"{r.node}: the respondent's authority was revoked before the answer resolved", None)
+                host.engine.end(r.id, "access_denied",
+                                f"{r.node}: the respondent's authority was revoked before the answer resolved")
         return {"done": _receipt(_row(host, receipt))}
     if w is None:
         _fence(host, receipt, "the question closed before the answer resolved")

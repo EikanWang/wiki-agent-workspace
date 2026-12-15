@@ -998,7 +998,26 @@ ledgers side by side:
 
 Conventions: ids are short prefixed random strings (`p…` project, `rv_…` revision, `run-…` run). `*_seq` columns
 are values of the store's logical clock (`studio_clock`), which orders every Studio write. JSON columns are checked
-with `json_valid`. Immutable tables refuse `UPDATE` (and usually `DELETE`) by trigger.
+with `json_valid`. Immutable and append-only tables refuse `UPDATE` and `DELETE` by trigger (`RAISE(ABORT)`, so the
+whole statement and its transaction fail); no Studio code updates or deletes their rows. Resetting a store
+(`POST /api/studio/stores/{name}/reset`) replaces the file and is the only way to drop them.
+
+| Trigger | Refuses | On | Message |
+|---|---|---|---|
+| `revision_immutable`, `revision_no_delete` | `UPDATE`, `DELETE` | `revision` | revision is immutable |
+| `blob_immutable`, `blob_no_delete` | `UPDATE`, `DELETE` | `blob` | blob is immutable |
+| `input_version_immutable`, `input_version_no_delete` | `UPDATE`, `DELETE` | `input_version` | run input is immutable |
+| `capability_frozen`, `capability_no_delete` | `UPDATE`, `DELETE` | `capability` | descriptor interface is frozen |
+| `release_build_immutable` | `UPDATE` | `release_build` | a release is immutable |
+| `dispatch_immutable`, `dispatch_no_delete` | `UPDATE`, `DELETE` | `dispatch_record` | a dispatch record is immutable |
+| `usage_append_only`, `usage_no_delete` | `UPDATE`, `DELETE` | `usage_observation` | usage is append-only |
+| `boundary_immutable`, `boundary_no_delete` | `UPDATE`, `DELETE` | `boundary` | a boundary is immutable |
+| `check_result_immutable`, `check_result_no_delete` | `UPDATE`, `DELETE` | `check_result` | a verdict is immutable |
+| `branch_origin_immutable`, `branch_origin_no_delete` | `UPDATE`, `DELETE` | `branch_origin` | a branch origin is immutable |
+| `source_doc_immutable`, `source_doc_no_delete` | `UPDATE`, `DELETE` | `source_doc` | a source revision is append-only |
+| `observation_immutable`, `observation_no_delete` | `UPDATE`, `DELETE` | `observation` | an observation is append-only |
+| `local_artifact_immutable`, `local_artifact_no_delete` | `UPDATE`, `DELETE` | `local_artifact` | a local artifact is immutable |
+| `merge_receipt_immutable`, `merge_receipt_no_delete` | `UPDATE`, `DELETE` | `merge_receipt` | a delivery receipt is immutable |
 
 ### `schema_migration`
 
@@ -1423,7 +1442,9 @@ never commits without it and a rolled-back entry leaves none.
 
 ### `source_doc`
 
-A project's read-only local source collection (appended by the operator; runs only read it).
+A project's read-only local source collection (appended by the operator; runs only read it). Append-only: a new
+revision of a path is a new row, and the current revision of a path is its highest `version` (computed on read; no
+row carries a "current" flag, so adding a revision changes no earlier row).
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1432,7 +1453,6 @@ A project's read-only local source collection (appended by the operator; runs on
 | `version` | INTEGER > 0 | Source revision. |
 | `body` | TEXT (JSON) | `{path, revision, scope, text, label}` (`label`: the evidence id shown to reviewers, e.g. `E12`). |
 | `digest` | TEXT | SHA-256 of the text. |
-| `current` | INTEGER 0/1 | 1 for the newest revision of the path. |
 | `installed_seq` | INTEGER | Clock value. |
 
 ### `observation`
@@ -1455,7 +1475,9 @@ simulated rows are not stored here: they live in its `branch_origin.overrides`.
 ### `local_artifact`
 
 Records sealed by capabilities during a run: tool-call audit records, the assembled input of every provider
-attempt, binding-scoped memory and sealed artifacts.
+attempt, binding-scoped memory and sealed artifacts. A capability reads a sealed artifact back (`Artifacts.get`) only
+from the run tree that sealed it or a fork of that run, in the same project, while the run's launcher still holds
+`read`; a reference copied from another run or project is refused like a forged one.
 
 | Column | Type | Meaning |
 |---|---|---|

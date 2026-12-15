@@ -319,10 +319,11 @@ values per Round, usage per attempt, and the recorded Round boundaries; a bounda
 A task attempt that outlasts its descriptor's attempt timeout on the store clock is retried as a new attempt of the
 same operation on the same input versions; a result that arrives later for the timed-out attempt is recorded once as
 a discarded `late` step and changes nothing. The timeout is the attempt's lease: a result that arrives at or after
-it is expired (also when it arrives exactly at the deadline, and also when the worker had to reread the run first),
-and its reply is not reused by the retry. When another worker moved the run on during an adapter call (a sibling
-arm's return), the worker rereads the run and commits its result there if the operation, its attempt and its input
-versions are unchanged, without calling the provider again. A result reported in another unit than the output port's
+it is expired (also when it arrives exactly at the deadline), and its reply is not reused by the retry. When another
+worker moved the run on during an adapter call (a sibling arm's return), the worker rereads the run and commits its
+result there if the operation, its attempt and its input versions are unchanged, without calling the provider again
+(also when the reread ends after the lease, because the result arrived in time). Any other error while committing an
+answered attempt fails the run `handler_error`. The attempt is never sent to the provider a second time. A result reported in another unit than the output port's
 type (`NativeResult.units`) fails the run with `unit_mismatch` and no retry; nothing is converted.
 
 A Wait that declares an external event (for example the perf Observe Wait, `pull_request.state_changed`) is

@@ -47,7 +47,10 @@ UIX04_UI = [E2E + "Agent Studio debugger: the panes agree at a pinned failed che
                   "command with its mode"]
 RECOVER_NEW = [R + "test_recover_depth_nine_a_denied_sibling_grant_and_an_older_ancestor_alias_are_refused_before_launch",
                R + "test_recover_a_sibling_return_during_an_adapter_call_is_revalidated_without_a_second_provider_call",
-               R + "test_recover_a_result_returned_at_lease_expiry_is_rejected_even_after_rereading_the_head",
+               R + "test_recover_a_result_at_lease_expiry_is_retried_and_one_answered_before_it_commits_after_a_late_"
+                   "reread",
+               R + "test_recover_an_error_raised_while_committing_an_answered_attempt_never_dispatches_it_again",
+               R + "test_recover_a_replayed_fork_launch_and_a_recovery_racing_the_first_start_move_the_branch_once",
                R + "test_recover_a_result_in_the_wrong_unit_is_refused_without_a_retry",
                R + "test_recover_a_wait_across_restart_one_receipt_no_stale_grant_and_durable_order_picks_the_winner",
                R + "test_recover_a_repeat_requested_at_the_cap_is_shown_denied_with_explicit_exit_publications",
@@ -185,9 +188,14 @@ ROWS = {
                        "behind it; each with 0 model calls and no run row. Two permitted sibling calls of W ran as two "
                        "invocations C (11 -> 9) and D (9 -> 7). A sibling's return delivered by a second host during "
                        "R's adapter call advanced the head; R's result was revalidated and committed once (1 attempt, "
-                       "1 provider call, r_left [9]). A result at exactly the lease (with or without a reread of the "
-                       "head) was discarded as a timeout (arrivedAt = deadline): retry 1, node 2, 2 provider calls, "
-                       "one output version. A pure check that timed out retried with the same inputs and its late "
+                       "1 provider call, r_left [9]). A result at exactly the lease was discarded as a timeout "
+                       "(arrivedAt = deadline): retry 1, node 2, 2 provider calls, one output version; a result "
+                       "answered before the lease whose reread ended after it committed once (node 1, 1 provider "
+                       "call). A TransientError, an AttemptTimeout or a defect raised while committing an answered "
+                       "attempt failed the run handler_error with no retry, no output and 1 provider call, also after "
+                       "driving again. A replayed launch and a recovery racing the first start moved the branch once "
+                       "(one branch entry; the same rows as an undisturbed fork). A pure check that timed out "
+                       "retried with the same inputs and its late "
                        "result was recorded and discarded (one accepted result). A result in ms for a µs port failed "
                        "unit_mismatch after 1 attempt with no retry and no output. A Wait survived a restart with the "
                        "same id and deadline; one reply won, its replay returned the same admission (one resume, one "

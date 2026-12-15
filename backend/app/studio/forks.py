@@ -422,22 +422,25 @@ def _moved(host: Host, child: str) -> bool:
 def start(host: Host, child: str) -> None:
     """Start a confirmed branch exactly once: the run is created like any run (same release and frozen inputs) and
     moved to the boundary checkpoint before anything executes. Recovery after an interruption between the two
-    finishes the move (it never runs the prefix)."""
-    o = host.session.read(lambda db: db.execute("SELECT * FROM branch_origin WHERE child_run=?", (child,)).fetchone())
-    with host.db.read() as s:
-        exists = s.get(WfRun, child) is not None
-    if not exists:
-        runs.start_reserved(host, child)
-    if not _moved(host, child):
-        b = host.session.read(lambda db: db.execute("SELECT * FROM boundary WHERE boundary_id=?",
-                                                    (o["boundary_id"],)).fetchone())
-        ov = json.loads(o["overrides"])
-        if "slots" not in ov:
-            ov = {"slots": ov, "inputs": {}, "observations": []}
-        st = json.loads(b["state"])
-        owner = _restore(host, child, st, b["transition_seq"]) if st.get("frames") else child
-        _move(host, owner, b["run_id"], st, ov, b["transition_seq"])
-    host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (child,)))
+    finishes the move (it never runs the prefix). A concurrent replay of the launch or a recovery waits for the
+    store's writer lock and finds the branch moved: the check, the restore and the move happen once, and the move
+    itself rechecks inside its transaction."""
+    with host.db.write_lock:
+        o = host.session.read(lambda db: db.execute("SELECT * FROM branch_origin WHERE child_run=?", (child,)).fetchone())
+        with host.db.read() as s:
+            exists = s.get(WfRun, child) is not None
+        if not exists:
+            runs.start_reserved(host, child, mark=False)  # `launching` until moved: a recovery finishes the move
+        if not _moved(host, child):
+            b = host.session.read(lambda db: db.execute("SELECT * FROM boundary WHERE boundary_id=?",
+                                                        (o["boundary_id"],)).fetchone())
+            ov = json.loads(o["overrides"])
+            if "slots" not in ov:
+                ov = {"slots": ov, "inputs": {}, "observations": []}
+            st = json.loads(b["state"])
+            owner = _restore(host, child, st, b["transition_seq"]) if st.get("frames") else child
+            _move(host, owner, b["run_id"], st, ov, b["transition_seq"])
+        host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (child,)))
 
 
 def recover(host: Host) -> list[str]:
@@ -531,6 +534,9 @@ def _move(host: Host, child: str, parent: str, st: dict[str, Any], ov: dict[str,
     input_of = {did: name for name, (did, _t) in _input_types(d).items()}
     data = st["state"].get("data") or {}
     with host.db.write() as s:
+        if s.scalar(select(WfTransition.seq).where(WfTransition.run_id == child, WfTransition.kind == "enter",
+                                                   WfTransition.note.like("branch of %"))) is not None:
+            return  # another start of this branch (a replayed launch, a recovery) moved it first
         prow = {r.id: r for r in s.scalars(select(WfData).where(WfData.id.in_(list(data.values()))))}
         mine = {r.data_id: r for r in s.scalars(select(WfData).where(WfData.run_id == child))}
         seq = max([r.seq for r in mine.values()] or [0])

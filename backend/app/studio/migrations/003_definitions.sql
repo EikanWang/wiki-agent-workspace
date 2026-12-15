@@ -12,6 +12,7 @@ CREATE TABLE dependency(rev_id TEXT NOT NULL REFERENCES revision, site TEXT NOT 
 CREATE INDEX dependency_reverse ON dependency(dep_rev);
 CREATE TABLE blob(digest TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK(size>=0), bytes BLOB NOT NULL) STRICT;
 CREATE TRIGGER blob_immutable BEFORE UPDATE ON blob BEGIN SELECT RAISE(ABORT,'blob is immutable'); END;
+CREATE TRIGGER blob_no_delete BEFORE DELETE ON blob BEGIN SELECT RAISE(ABORT,'blob is immutable'); END;
 CREATE TABLE input_version(ver_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project, port TEXT NOT NULL, type TEXT NOT NULL, value TEXT NOT NULL CHECK(json_valid(value)), digest TEXT NOT NULL, origin TEXT NOT NULL CHECK(origin IN ('input','message','correction','simulation')), base_ver TEXT REFERENCES input_version, provenance TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(provenance)), created_by TEXT NOT NULL, created_seq INTEGER NOT NULL) STRICT;
 CREATE TRIGGER input_version_immutable BEFORE UPDATE ON input_version BEGIN SELECT RAISE(ABORT,'run input is immutable'); END;
 CREATE TRIGGER input_version_no_delete BEFORE DELETE ON input_version BEGIN SELECT RAISE(ABORT,'run input is immutable'); END;

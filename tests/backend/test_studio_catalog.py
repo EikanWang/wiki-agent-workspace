@@ -47,9 +47,12 @@ def _drop_bytes(st, rev):
     body = st.r(lambda db: json.loads(db.execute("SELECT body FROM revision WHERE rev_id=?", (rev,)).fetchone()[0]))
     kept = st.r(lambda db: [service.get_blob(db, e["sha256"]) for e in body["entries"].values()])
 
-    def drop(db):
+    def drop(db):  # a damaged store: blobs refuse DELETE, so the trigger is lifted for this and restored verbatim
+        trigger = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='blob_no_delete'").fetchone()[0]
+        db.execute("DROP TRIGGER blob_no_delete")
         for e in body["entries"].values():
             db.execute("DELETE FROM blob WHERE digest=?", (e["sha256"],))
+        db.execute(trigger)
     st.w(drop)
     shutil.rmtree(packages_root(st.path) / rev, ignore_errors=True)
     return kept

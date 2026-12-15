@@ -1152,16 +1152,18 @@ def _value_changes(x: dict[str, Any], y: dict[str, Any], ta: dict[str, Any], tb:
     return [*diff(x["value"], y["value"], {"ref": x["type"]}, ta), *(c for c in hard)], tc
 
 
-def compare_runs(eng: Any, a: str, b: str, viewer: str, rounds: tuple[dict[str, Any], dict[str, Any]] | None = None
-                 ) -> dict[str, Any]:
+def compare_runs(eng: Any, a: str, b: str, viewer: str, rounds: tuple[dict[str, Any], dict[str, Any]] | None = None,
+                 *, detail: bool = False) -> dict[str, Any]:
     """Two native runs by stable ID, as `viewer` sees them: two values are the same when what the viewer may see of
     them is (a difference only in hidden content is not reported, nor is a different spelling of one number).
 
-    Beyond the final values: every version by (Loop, Round, data id) (`rounds`; with `rounds=(selA, selB)`, one local
+    With `detail` (implied by `rounds`; the Workflows view's response has none of it), beyond the final values:
+    the added or removed value, the type changes of a version (`typeChanges`), and every version by (Loop, Round, data id) (`rounds`; with `rounds=(selA, selB)`, one local
     Round `{loop, round}` of each, aligned by data id, `a` and `b` may then be one run), the activations by (Loop,
     Round, node) — work added to the definition apart from work the other run skipped, and a changed outcome or
     route — the type changes by field id (a renamed label keeps its identity; a changed unit is flagged and never
     compared as a value) and the changed input and output projections of the nodes both definitions share."""
+    detail = detail or rounds is not None
     da, db_ = run_data(eng, a, viewer), run_data(eng, b, viewer)
     with eng.db.read() as s:
         ra, _ = _native_run(s, a)
@@ -1193,10 +1195,15 @@ def compare_runs(eng: Any, a: str, b: str, viewer: str, rounds: tuple[dict[str, 
     for did in order:
         x, y = cur_a.get(did), cur_b.get(did)
         tc: list[dict[str, Any]] = []
-        if x and y:
+        if x and y and detail:
             ch, tc = _value_changes(x, y, reg_a.types, reg_b.types)
-        else:
+        elif x and y:
+            ch = diff(x["value"], y["value"], {"ref": x["type"]}, reg_a.types) if x["type"] == y["type"] else \
+                [{"path": "", "change": "type", "a": x["type"], "b": y["type"]}]
+        elif detail:
             ch = [{"path": "", "change": "added", "b": y["value"]} if y else {"path": "", "change": "removed", "a": x["value"]}]
+        else:
+            ch = [{"path": "", "change": "added" if y else "removed"}]
         if not ch:
             data.append({"data": did, "same": True, "sha256": x["sha256"] if x["sha256"] == y["sha256"] else None,
                          **({"typeChanges": tc} if tc else {})})
@@ -1214,6 +1221,10 @@ def compare_runs(eng: Any, a: str, b: str, viewer: str, rounds: tuple[dict[str, 
     ia, ib = inv(da), inv(db_)
     agent = [{"node": n, "same": (ia.get(n) or {}).get("inputSha256") == (ib.get(n) or {}).get("inputSha256"),
               "a": (ia.get(n) or {}).get("input"), "b": (ib.get(n) or {}).get("input")} for n in sorted(set(ia) | set(ib))]
+    out = {"a": a, "b": b, "viewer": viewer, "pins": pins, "bindings": bindings, "data": data, "firstDifference": first,
+           "agentInputs": agent}
+    if not detail:
+        return out
     va, vb = _round_versions(da, rounds and rounds[0]), _round_versions(db_, rounds and rounds[1])
     per_round = []
     for key in [*va, *(k for k in vb if k not in va)]:
@@ -1270,9 +1281,9 @@ def compare_runs(eng: Any, a: str, b: str, viewer: str, rounds: tuple[dict[str, 
     first_round = next(({k: e[k] for k in ("loop", "round", "data")} | c for e in per_round for c in e["changes"]
                         if e["a"] and c["change"] not in ("order", "added", "removed") or
                         e["a"] and e["b"] and c["change"] in ("added", "removed")), None)
-    return {"a": a, "b": b, "viewer": viewer, "pins": pins, "bindings": bindings, "data": data, "firstDifference": first,
-            "agentInputs": agent, "rounds": per_round, "firstRoundDifference": first_round, "work": work, "types": types_, "projections": projections,
-            "status": {"a": [da["status"], da["exitReason"]], "b": [db_["status"], db_["exitReason"]]}}
+    return out | {"rounds": per_round, "firstRoundDifference": first_round, "work": work, "types": types_,
+                  "projections": projections,
+                  "status": {"a": [da["status"], da["exitReason"]], "b": [db_["status"], db_["exitReason"]]}}
 
 
 __all__ = ["ORIGINS", "VIEWERS", "ServiceError", "commit_binding", "compare_runs", "data_home", "delete_values", "diff",
