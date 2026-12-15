@@ -53,7 +53,7 @@ def main(argv=None):
     man.add_argument("--dist", help="the UI build to include (default: none)")
     args = p.parse_args(argv)
     from pathlib import Path
-    path = Path(args.db).resolve() if args.db else (store.store_path(args.store) if args.store else store.DB)
+    path = Path(args.db).resolve() if args.db else (store.store_path(args.store) if args.store else store.default_db())
     c = args.command
     if args.server:
         from ..config import load_settings

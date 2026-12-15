@@ -1,7 +1,7 @@
 import json
 import re
 import sqlite3
-from .store import DB, connection, atomic, check_store, require, Invalid, _insert_probe, _next_probe, _complete_probe
+from .store import default_db, connection, atomic, check_store, require, Invalid, _insert_probe, _next_probe, _complete_probe
 
 class Conflict(Invalid):
     pass
@@ -10,7 +10,8 @@ def validate_request(key,value):
     require(isinstance(key,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}",key),"bad key")
     require(type(value) is int and 0 <= value <= 1000000,"bad value")
 
-def enqueue(key,value,path=DB,*,expected_store=None):
+def enqueue(key,value,path=None,*,expected_store=None):
+    path=path or default_db()
     validate_request(key,value)
     with connection(path) as db, atomic(db):
         _,_,digest=check_store(db,expected_store)
@@ -21,7 +22,8 @@ def enqueue(key,value,path=DB,*,expected_store=None):
             return {"id":found["id"]}
         return {"id":_insert_probe(db,key,value,digest)}
 
-def tick(path=DB, fault=None,*,expected_store=None):
+def tick(path=None, fault=None,*,expected_store=None):
+    path=path or default_db()
     # Only pure, local arithmetic runs under the lock. Future slow adapters must lease, release and finalize.
     with connection(path) as db:
         if not db.execute("SELECT 1 FROM probe_job WHERE state='ready' LIMIT 1").fetchone():
@@ -36,7 +38,8 @@ def tick(path=DB, fault=None,*,expected_store=None):
             _complete_probe(db,row["id"],result,fault)
             return True
 
-def get_run(rid,path=DB,*,expected_store=None):
+def get_run(rid,path=None,*,expected_store=None):
+    path=path or default_db()
     with connection(path) as db:
         db.execute("BEGIN")
         check_store(db,expected_store)
@@ -47,7 +50,8 @@ def get_run(rid,path=DB,*,expected_store=None):
         result["events"]=[dict(x) for x in db.execute("SELECT seq,kind FROM probe_event WHERE run_id=? ORDER BY seq",(rid,))]
         return result
 
-def loop(stop,expected_store=None,path=DB):
+def loop(stop,expected_store=None,path=None):
+    path=path or default_db()
     while not stop.is_set():
         try:
             worked=tick(path,expected_store=expected_store)

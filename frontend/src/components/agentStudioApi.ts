@@ -9,7 +9,7 @@ import type { DraftInfo, Replay, WDef } from "./NativeCanvas";
 export const KINDS = ["workflow", "agent", "skill", "model", "type", "tool", "policy", "role"] as const;
 export type Kind = (typeof KINDS)[number];
 
-export interface StoreStatus { name: string; path: string; exists: boolean; default: boolean; ready: boolean; schema?: number; store?: string; catalogSha256?: string; problem?: string }
+export interface StoreStatus { name: string; exists: boolean; default: boolean; ready: boolean; schema?: number; store?: string; catalogSha256?: string; problem?: string }
 export interface Project { project: string; name: string; origin: string; capabilities: string[] }
 export interface RevRef { revision: string; number: number; digest: string; note?: string }
 export interface Item { definition: string; kind: Kind; name: string; archived: boolean; revisions: RevRef[] }
