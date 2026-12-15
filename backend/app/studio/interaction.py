@@ -493,7 +493,7 @@ def transcript(host: Any, actor: str, rid: str, cut: int | None = None) -> dict[
         got = runs.get_run(host, actor, rid)
         out = got["outputs"] or {}
         result = {"status": got["status"], "exitReason": got["exitReason"], "outputs": out.get("outputs", out),
-                  "op": end["op"], "cursor": end["cursor"]}
+                  "op": end["op"], "cursor": end["cursor"], "node": end.get("node")}
     items.sort(key=lambda i: (i["cursor"], i.get("turn") or 0))
     return {"run": rid, "project": meta["project_id"], "revision": meta["root_rev"], "mode": meta["mode"],
             "cut": cut if cut is not None else (evs[-1]["cursor"] if evs else 0), "items": items, "result": result,
