@@ -41,7 +41,33 @@ test("Agent Studio editors: a Model pins the adapter's settings, an unsupported 
   const ed = await create(view, "model", "Local");
   await ed.getByTestId("as-model-provider").selectOption("provider.expr@1");
   await expect(ed.getByTestId("as-model-id")).toContainText("provider.expr@1");
-  await expect(ed.getByTestId("as-model-declared")).toHaveAttribute("data-capabilities", "structured,text");
+  await expect(ed.getByTestId("as-model-declared")).toHaveAttribute("data-capabilities", "structured,text,tools");
+  // the pinned fields start from what the adapter declares, each filled through the form
+  const mod = (side: string, m: string) => ed.locator(`[data-testid="as-model-modalities"][data-side="${side}"] [data-modality="${m}"]`);
+  const limit = (k: string) => ed.locator(`[data-testid="as-model-limit"][data-name="${k}"]`);
+  await ed.getByTestId("model-choice-model").selectOption("expr-local");
+  await expect(ed.getByTestId("as-model-identifier")).toHaveText("expr-local");
+  for (const side of ["input", "output"]) await expect(mod(side, "text")).toBeChecked();
+  await expect(ed.getByTestId("as-model-structured")).toBeChecked();
+  await expect(ed.getByTestId("as-model-tools")).toBeChecked();
+  await ed.getByTestId("as-model-tools").uncheck();
+  await expect(ed.getByTestId("as-model-tools")).not.toBeChecked();
+  await ed.getByTestId("as-model-connection").selectOption("");
+  await expect(ed.getByTestId("as-model-connection").locator("option")).toHaveCount(1);
+  // a modality and a limit beyond the adapter's declaration are refused at their own fields
+  await mod("output", "image").check();
+  await expect(ed.locator('[data-testid="as-model-modalities"][data-side="output"] [data-testid="as-field-error"]')).toHaveAttribute("data-code", "unsupported_modality");
+  await mod("output", "image").uncheck();
+  await expect(ed.locator('[data-testid="as-model-modalities"][data-side="output"] [data-testid="as-field-error"]')).toHaveCount(0);
+  await limit("outputTokens").getByTestId("as-model-limit-value").fill("70000");
+  await expect(limit("outputTokens").getByTestId("as-field-error")).toHaveAttribute("data-code", "limit_exceeded");
+  await expect(limit("outputTokens").getByTestId("as-field-error")).toHaveAttribute("data-path", "limits.outputTokens");
+  await ed.getByTestId("as-freeze").click();
+  await expect(shellMsg(ed)).toHaveAttribute("data-error", "true");
+  expect((await catalog(call, store, project)).find((i) => i.name === "Local")!.revisions).toEqual([]);
+  await limit("outputTokens").getByTestId("as-model-limit-value").fill("4000");
+  await expect(limit("outputTokens").getByTestId("as-field-error")).toHaveCount(0);
+  await limit("timeMs").getByTestId("as-model-limit-value").fill("30000");
   // the settings are the adapter's own, each typed; none set yet
   for (const k of ["seed", "transientFailures", "permanentFailure"]) await expect(setting(ed, k)).toHaveAttribute("data-state", "absent");
   await setting(ed, "seed").getByTestId("as-model-setting-value").fill("7");
@@ -70,7 +96,27 @@ test("Agent Studio editors: a Model pins the adapter's settings, an unsupported 
   await expect(temp).toHaveCount(0);
   await freeze(ed);
   items = await catalog(call, store, project);
-  expect((await revisionBody(call, store, latest(items, "Local"))).body).toEqual({ provider: "provider.expr@1", settings: { seed: 7 } });
+  const pinned = { provider: "provider.expr@1", settings: { seed: 7 }, model: "expr-local", modalities: { input: ["text"], output: ["text"] },
+    structuredOutput: true, toolSupport: false, limits: { outputTokens: 4000, timeMs: 30000 } };
+  expect((await revisionBody(call, store, latest(items, "Local"))).body).toEqual(pinned);
+  // reopened, the form shows the same pinned fields
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
+  await page.getByTestId("as-store").selectOption(store);
+  await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await view.locator('[data-testid="as-item"][data-kind="model"][data-name="Local"]').click();
+  await expect(ed.getByTestId("as-title")).toHaveText("Local");
+  await expect(ed.getByTestId("as-model-identifier")).toHaveText("expr-local");
+  await expect(ed.getByTestId("model-choice-model")).toHaveValue("expr-local");
+  await expect(mod("output", "text")).toBeChecked();
+  await expect(mod("output", "image")).not.toBeChecked();
+  await expect(ed.getByTestId("as-model-structured")).toBeChecked();
+  await expect(ed.getByTestId("as-model-tools")).not.toBeChecked();
+  await expect(limit("outputTokens").getByTestId("as-model-limit-value")).toHaveValue("4000");
+  await expect(limit("timeMs").getByTestId("as-model-limit-value")).toHaveValue("30000");
+  await expect(setting(ed, "seed").getByTestId("as-model-setting-value")).toHaveValue("7");
+  await ed.getByTestId("as-model-test-skill").selectOption({ label: "Take skill · r1" });
 
   // the permitted isolated check: one adapter call, requested vs declared vs observed, nothing recorded
   for (const [k, v] of [["remaining", "5"], ["width", "3"]]) {
@@ -83,8 +129,20 @@ test("Agent Studio editors: a Model pins the adapter's settings, an unsupported 
   await expect(out).toHaveAttribute("data-ran", "true");
   await expect(out).toHaveAttribute("data-calls", "1");
   await expect(out).toHaveAttribute("data-recorded", "false");
-  await expect(out.getByTestId("as-model-test-declared")).toHaveText("structured, text");
+  await expect(out.getByTestId("as-model-test-declared")).toHaveText("structured, text, tools");
   await expect(out.getByTestId("as-model-test-observed")).toHaveText("structured");
+  // each capability in its own row: requested, declared and observed apart, a mismatch flagged
+  const capRow = (k: string) => out.locator(`[data-testid="as-model-test-cap"][data-capability="${k}"]`);
+  await expect(out.getByTestId("as-model-test-cap")).toHaveCount(6);
+  await expect(out.getByTestId("as-model-test-identity-requested")).toHaveText("expr-local");
+  await expect(out.getByTestId("as-model-test-identity-observed")).toHaveText("expr-local");
+  await expect(capRow("model")).toHaveAttribute("data-state", "match");
+  await expect(capRow("structuredOutput").getByTestId("as-model-test-cap-declared")).toHaveText("yes");
+  await expect(capRow("structuredOutput").getByTestId("as-model-test-cap-observed")).toHaveText("yes");
+  await expect(capRow("toolSupport").getByTestId("as-model-test-cap-declared")).toHaveText("yes");
+  await expect(capRow("toolSupport").getByTestId("as-model-test-cap-observed")).toHaveText("yes");
+  await expect(capRow("limits.outputTokens").getByTestId("as-model-test-cap-observed")).toHaveText("5");
+  await expect(capRow("limits.outputTokens")).toHaveAttribute("data-state", "match");
   await expect(out.getByTestId("as-model-test-result")).toContainText('outcome done · {"taken":3,"left":2}');
   await expect(out.getByTestId("as-model-test-result")).toContainText("nothing recorded");
   // a precondition of the Skill is the adapter's own error

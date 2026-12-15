@@ -12,14 +12,14 @@ import pytest
 from backend.app.studio import impls, service
 from backend.app.studio.impls.core import ExpressionProvider
 
-from studio_support import Studio, TAKE_IFACE, TAKE_SKILL, s1_graph
+from studio_support import LOCAL_CAPS, Studio, TAKE_IFACE, TAKE_SKILL, s1_graph
 from test_studio_perf_recovery import Clock
 from test_studio_perf_rounds import CHECK_FAULT, SEVEN, Diag, check_ops, end
 
 FAULTS = {"transientFailures": 2, "permanentFailure": True}
 PACK = {"types": {}, "descriptors": [
     {"ref": "provider.real@1", "kind": "provider", "impl": "test.real", "effect": "none", "label": "A real provider",
-     "capabilities": ["structured"], "settings": {"transientFailures": "Integer", "permanentFailure": "Boolean"}}]}
+     "capabilities": LOCAL_CAPS, "settings": {"transientFailures": "Integer", "permanentFailure": "Boolean"}}]}
 
 
 class Real(ExpressionProvider):

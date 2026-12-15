@@ -1723,10 +1723,15 @@ network or a real model: Agents answer through deterministic local test provider
   revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
   **Archive** hides a component from pickers without breaking anything that pins it.
 - **Each kind has its own form.** You never write a component as JSON.
-  - **Model**: pick the adapter and fill in the settings it declares. If you add a setting the adapter does not
-    support, the form marks it at that field and refuses to freeze. **Test** sends one prompt (a Skill of the
-    project) with the inputs you give. It shows what the adapter declares beside what it actually returned and
-    records no run.
+  - **Model**: pick the adapter, then its model, and fill in the settings it declares. Choosing an adapter fills
+    the other fields with what it declares: input and output modalities, structured output, tool support, an
+    output limit (tokens) and a time limit (ms), and a connection (only one this host authorizes; the local
+    adapters need none). You may narrow them. If you ask for something the adapter does not support (a setting, a
+    modality, a limit above its own), the form marks it at that field and refuses to freeze. Runs keep to the
+    limits: an answer that is too long is rejected, and one that is too late is retried. An Agent that binds Tools
+    to a Model without tool support is marked at its Tools. **Test** sends one prompt (a Skill of the project) with
+    the inputs you give. It shows, one row per capability, what the Model asks for, what the adapter declares and
+    what the call actually showed (the model identity included), marks a mismatch, and records no run.
   - **Tool**: pick a registered operation and set its scope, typed ports, timeout and default arguments. **Preview**
     checks the arguments and shows what the chosen Policy decides. **Execute** runs a read on those arguments, or
     sends a write to the store's isolated sink only. A write the Policy does not grant is denied and dispatches

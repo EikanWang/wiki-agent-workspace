@@ -119,6 +119,7 @@ class ExpressionProvider:
     reports = ("input_tokens", "output_tokens")
     uses_tools = True
     double = True  # a deterministic test double (`impls.is_double`)
+    models = ("expr-local",)  # the model identities it serves (the first answers an unnamed request)
 
     def _steps(self, steps: Any, bound: dict[str, Any], toolbox: Any) -> None:
         from ...workflows.isolation import Denied
@@ -236,6 +237,7 @@ class ToolProvider(ExpressionProvider):
     a refusal fails the run with access_denied and a failure is a rejected reply)}."""
 
     uses_tools = True
+    models = ("tools-local",)  # the model identities it serves (the first answers an unnamed request)
 
     def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any],
                toolbox: Any = None) -> tuple[str, dict[str, Any]]:

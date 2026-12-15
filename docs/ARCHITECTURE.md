@@ -210,6 +210,8 @@ backend/app/
                    impact and its adoption refused at the port, one collection row exposed through a projection
                    task), catalogview.py (the component library over the store: callers, archive, hidden callers
                    left out; a run's pins resolved exactly or missing_pin, no fallback; the launch check),
+                   modelspec.py (a provider's declared model capabilities and a Model's pinned fields: model
+                   identifier, modalities, structured output, tool support, limits, connection),
                    editors.py (isolated component checks: Model prompt test, Tool preview / execute
                    into the isolated sink, Policy preview, typed value check; the Skill package drafts of a project
                    on skill_packages.DraftStore and their adoption into a Studio Skill draft), __main__.py (CLI: M0

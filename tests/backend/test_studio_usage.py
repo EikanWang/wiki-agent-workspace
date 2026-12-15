@@ -14,7 +14,7 @@ from backend.app.errors import ApiError
 from backend.app.studio import impls, runs, service, usage
 from backend.app.studio.impls.core import ExpressionProvider
 
-from studio_support import TAKE_IFACE, TAKE_SKILL, Studio, agent_node
+from studio_support import LOCAL_CAPS, TAKE_IFACE, TAKE_SKILL, Studio, agent_node
 
 FIXTURE = [  # V13 fixtures/usage.json: (case, scope, calls, expected)
     ("opaque", "host", [None], [None, None, None, None]),
@@ -26,10 +26,10 @@ FIXTURE = [  # V13 fixtures/usage.json: (case, scope, calls, expected)
 ]
 PACK = {"types": {}, "descriptors": [
     {"ref": "provider.metered@1", "kind": "provider", "impl": "test.metered", "effect": "none",
-     "label": "Metered test provider", "capabilities": ["structured"],
+     "label": "Metered test provider", "capabilities": LOCAL_CAPS,
      "settings": {"transientFailures": "Integer"}},
     {"ref": "provider.opaque@1", "kind": "provider", "impl": "test.opaque", "effect": "none",
-     "label": "Opaque test provider", "capabilities": ["structured"], "usageScope": "host",
+     "label": "Opaque test provider", "capabilities": LOCAL_CAPS, "usageScope": "host",
      "tokenizer": "utf8-bytes-4@1", "settings": {}},
 ]}
 
@@ -344,7 +344,7 @@ def test_native_providers_descriptors_only_unimplemented_cannot_run_no_seeded_ro
         before = st.r(lambda db: db.execute("SELECT count(*) FROM capability").fetchone()[0])
         (service.CATALOG_DIR / "broken.json").write_text(json.dumps({"types": {}, "descriptors": [
             {"ref": "provider.fine@1", "kind": "provider", "impl": "test.metered", "effect": "none", "label": "Fine",
-             "capabilities": ["structured"], "settings": {}}, desc]}))
+             "capabilities": LOCAL_CAPS, "settings": {}}, desc]}))
         with pytest.raises(ValueError, match=why):
             st.w(service.install_packs, st.actor, ["broken"])
         assert st.r(lambda db: db.execute("SELECT count(*) FROM capability").fetchone()[0]) == before

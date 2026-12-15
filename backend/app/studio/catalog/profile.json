@@ -119,9 +119,26 @@
    "effect": "none",
    "label": "Scripted analyst",
    "description": "A deterministic local stand-in for the analyst role: it answers {gapUs, usedIds} from the data it was given (latency minus goal, the row ids in the order received). The Skill front matter may name the ports (measured, goal, output). Test faults: transientFailures, permanentFailure.",
-   "capabilities": [
-    "structured"
-   ],
+   "capabilities": {
+    "models": [
+     "profile-scripted"
+    ],
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "structuredOutput": true,
+    "toolSupport": false,
+    "limits": {
+     "outputTokens": 65536,
+     "timeMs": 600000
+    },
+    "connection": "none"
+   },
    "settings": {
     "seed": "Integer",
     "transientFailures": "Integer",
