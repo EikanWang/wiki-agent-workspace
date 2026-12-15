@@ -148,6 +148,9 @@ are unchanged.
 | Extension | Module | Why |
 |---|---|---|
 | `Engine.hold` (a host predicate consulted before every step; a held run keeps its checkpoint) | `workflows/engine.py` | Breakpoints, steps and assertions (D01–D03). |
+| `Engine.on_commit` (a host observer called inside every checkpoint's transaction; one `at` per checkpoint on its `wf_transitions`) | `workflows/engine.py` | After-phase verdicts and holds commit with the step's outputs; history is cut at whole checkpoints; test-only crash faults (D01–D03). |
+| The retry of a failed attempt consults `Engine.hold` before its dispatch | `native/runtime.py` | A per-attempt breakpoint holds a retry (V13/BRK-01). |
+| `native/service.compare_runs` extended (Rounds, work, types, unit changes, projections, status; `type_changes`) | `workflows/native/service.py` | Run, invocation and Round comparison (V13/TRC-10, OBS-02); its existing keys are unchanged. |
 | `Engine.start(run_id=…, policy=…)` | `workflows/engine.py`, `native/runtime.start` | A launch reserved before it starts replays under the same id; a run pins its own budget. |
 | `NativeContext.reply_outcome` | `native/runtime.py` | An Agent leaf's handler sees the outcome its accepted reply named. |
 | `_Boundary(context=…)` and adapters declaring `contextual` | `native/runtime.py` | The Studio model adapter knows the dispatch (run, operation, attempt) it records. |
@@ -181,7 +184,7 @@ No grammar change is needed for MS1:
 | C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets, `Engine.tick` (wait expiry) | `runs.tick` (the store ticker drives runs whose Waits expired) | done |
 | C04 | native schema-4 graphs, `grammar` (call cycles, depth), `native/calls.py` | `compose.py` export / import (one format `agent-studio-project@1`): revision export with its pins, import preview, import into a same-store project as a draft of a new or existing definition, signed digest, refused whole; the call-cycle diagnostic (`compose.call_path`) is located at the call site with its steps | done |
 | N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
-| D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
+| D01–D03 | `wf_transitions` cut, `Engine.hold`, `Engine.on_commit`, `native/calls.deliver`, `native/service.run_data` / `compare_runs`, `runs.events` | `debug.py` (gates and their scopes, persisted step intents into/over/out, the run-wide hold, commands with receipts and expiry, commit cuts, pins, history, watches, producer chains, back to a draft, run comparison over `native/service.compare_runs`), `routes_debug.py`; 006 tables | done (P0c assertion results are a gap: AST-01..04) |
 | H01 | `Engine.start` | boundaries, `forks.py` (before / after / inner selection, slot / input / simulated observation overrides, lineage, branch-vs-source diff), `branch_origin`; the seven-Round diagnostic fixture in `test_studio_perf_rounds.py` | done |
 | N04 | `engine.recover` | — | done for the generic restart cases; NL cases are a gap |
 | B01 | `NativeRegistry` from descriptors | 007, capability packs (descriptors only; an unregistered implementation or a non-isolated write refuses the pack whole; a provider without its implementation fails `provider_unavailable`), source collections | done |

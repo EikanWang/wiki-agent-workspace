@@ -555,3 +555,5 @@ async def stop(ctx: AppContext) -> None:
 
 from .compose_routes import router as _compose_router  # noqa: E402  (it reads _host and _actor above)
 router.include_router(_compose_router)
+from .routes_debug import router as debug_router  # noqa: E402  (it reuses _host and _actor above)
+router.include_router(debug_router)

@@ -282,6 +282,10 @@ class Engine:
         # A host hold, consulted before every step of every run this engine drives (child invocations included): a
         # run it holds is not stepped and keeps its checkpoint. A debugger uses it for breakpoints; none by default.
         self.hold: Callable[[RunView], bool] | None = None
+        # A host commit observer, called inside every checkpoint's transaction with (session, run, transitions, data
+        # rows, last transition seq): what it writes commits or rolls back with the checkpoint; it may return a callable
+        # run once the checkpoint committed. None by default.
+        self.on_commit: Callable[..., Callable[[], None] | None] | None = None
 
     def reg(self, run: RunView | dict[str, Any]) -> Registry:
         rel = run.registry if isinstance(run, RunView) else release_of(run)
@@ -464,9 +468,10 @@ class Engine:
                 raise Conflict(run.id)
             seq = (s.scalar(select(WfTransition.seq).where(WfTransition.run_id == run.id)
                             .order_by(WfTransition.seq.desc()).limit(1)) or 0)
+            at = utcnow()  # one commit, one time: a reader can tell the transitions of one checkpoint apart
             for t in transitions:
                 seq += 1
-                s.add(WfTransition(run_id=run.id, seq=seq, **t))
+                s.add(WfTransition(run_id=run.id, seq=seq, **{"at": at, **t}))
             for r in rows or []:
                 s.add(r)
             if op is not None:
@@ -497,6 +502,9 @@ class Engine:
                         e.status, e.run_id, e.wait_id, e.handled_at = "consumed", run.id, wid, utcnow()
             if hook is not None:
                 hook(s)
+            done = self.on_commit(s, run, transitions, rows or [], seq) if self.on_commit is not None else None
+        if done is not None:
+            done()
 
     def _op_started(self, run: RunView, node: str, h: Handler, op_id: str) -> int:
         with self.db.write() as s:

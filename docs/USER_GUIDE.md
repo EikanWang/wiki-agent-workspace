@@ -1782,6 +1782,17 @@ network or a real model: Agents answer through deterministic local test provider
 - **Performance pack.** With the `perf` pack installed you can draw a profile / validate / review / merge optimizer
   from an empty project. Its measurements, profiles and pull-request states come from the project's observations
   (added by the operator); a merge is promoted only after the merged head was reviewed and verified, once per merge.
+- **Debugging.** The Studio API also has these debugger features (the panes for them are not in the Studio
+  window yet; [AGENT_STUDIO.md](AGENT_STUDIO.md#running-and-debugging) lists the routes):
+  - **Step Into / Over / Out** from a held gate, and a **hold** of the whole run.
+  - **Pin** a moment of the run: a pinned view never changes, it only shows that newer activity exists. Step back
+    or forward one commit, or return to the live view.
+  - **Watch** values and **find the producer** of a value.
+  - **Open a draft** from the run's revision.
+  - **Compare** two runs, invocations or Rounds by stable id: changed values, units and types, added or skipped
+    work, changed mappings and the verdicts of each check.
+  - Rules can be conditional (`"expr": "remaining == 7"`), limited to one call path (`"call": "Loop[2]/A"`), or set
+    to hold every retry attempt (`"perAttempt": true`).
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

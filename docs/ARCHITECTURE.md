@@ -173,8 +173,12 @@ backend/app/
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, narrowed by call-site limits, with
                    secret references resolved only at use, IsolatedSink, Artifacts), runs.py
-                   (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
-                   boundaries and historical fork; tick() drives runs whose Waits expired), usage.py (the per-metric
+                   (launch, events, values, Rounds, Waits and replies, debug plans, boundaries and historical
+                   fork; tick() drives runs whose Waits expired), debug.py (the debugger: gates via Engine.hold,
+                   after-phase rules and crash faults via Engine.on_commit, step into / over / out intents, the
+                   run-wide hold, gate commands with receipts and expiry, commit cuts, pins, history, watches,
+                   producer chains, back to a draft, run comparison over native/service.compare_runs),
+                   routes_debug.py (its routes, mounted on routes.py), usage.py (the per-metric
                    usage projection, visible-text estimates, the launch check of hard limits),
                    compose.py + compose_routes.py (Agent leaf → child workflow,
                    extraction, per-site binding preview / adoption / rollback, call-cycle and depth checks also at

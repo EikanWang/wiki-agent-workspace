@@ -150,9 +150,7 @@ def start_reserved(host: Host, rid: str) -> None:
 
 async def drive(host: Host, rid: str) -> str:
     """Drive a run (and its child invocations) until it waits, is held at a gate or ends."""
-    status = await host.engine.drive(rid)
-    settle_checks(host, rid)
-    return status
+    return await host.engine.drive(rid)
 
 
 async def tick(host: Host) -> list[str]:
@@ -226,9 +224,16 @@ def get_run(host: Host, actor: str, rid: str) -> dict[str, Any]:
             "invocations": [{"run": r.id, "parent": r.parent_id, "depth": r.depth, "callPath": r.call_path,
                              "status": r.status, "exitReason": r.exit_reason, "node": r.node, "round": r.iteration,
                              "workflow": host.session.read(_rev_of_realised, r.wf_id)} for r in tree if r.id != rid],
-            "gate": host.session.read(_held_gate, [r.id for r in tree]),
+            **_gates(host, rid),
             "waits": waits(host, actor, rid)}
     return out
+
+
+def _gates(host: Host, rid: str) -> dict[str, Any]:
+    from . import debug
+
+    held = debug.held_gates(host, rid)
+    return {"gate": held[0] if held else None, "gates": held}
 
 
 def _seen_outputs(host: Host, root: WfRun, actor: str) -> Any:
@@ -271,12 +276,20 @@ def _charged(host: Host, rid: str) -> int:
 def events(host: Host, actor: str, rid: str, after: int = 0, limit: int = 1000) -> list[dict[str, Any]]:
     """The committed transitions of a run and its invocations in commit order (the run's event log), after the
     cursor `after`, at most `limit` (a page). A transition is one committed engine step: a page never shows part of
-    one."""
+    one, and its last checkpoint is never split (a page may hold more than `limit` transitions)."""
+    from . import debug
+
     meta_row(host, actor, rid)
     tree = {r.id: r for r in _tree(host, rid)}
     with host.db.read() as s:
         rows = list(s.scalars(select(WfTransition).where(WfTransition.run_id.in_(list(tree)), WfTransition.id > after)
                               .order_by(WfTransition.id).limit(limit)))
+        while rows:  # a page ends with a whole checkpoint: the rest of a trailing commit is added, never cut
+            nxt = s.scalar(select(WfTransition).where(WfTransition.run_id.in_(list(tree)), WfTransition.id > rows[-1].id)
+                           .order_by(WfTransition.id).limit(1))
+            if nxt is None or not debug.joined(rows[-1], nxt):
+                break
+            rows.append(nxt)
     out = []
     for t in rows:
         out.append({"cursor": t.id, "run": t.run_id, "callPath": tree[t.run_id].call_path, "seq": t.seq, "kind": t.kind,
@@ -443,7 +456,9 @@ RULE_KINDS = ("break", "assert")
 
 def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     """A debug plan: typed breakpoint and assertion rules at node sites ({id, kind: break | assert, site: node path
-    ("Loop/A"), call?: the call path of one call site, round?: n, expr?: Boolean expression over the node's inputs})."""
+    ("Loop/A"), call?: the call path of one call site, round?: n, expr?: Boolean expression over the node's inputs
+    (before) or committed outputs (after), phase?: before | after (a breakpoint holds before by default, an assertion
+    checks after), perAttempt?: also hold every retry attempt of the operation})."""
     project = body.get("project")
     rules = body.get("rules")
 
@@ -462,7 +477,11 @@ def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise bad("site is a node path", location=f"rules[{i}].site")
             if r.get("round") is not None and not (type(r["round"]) is int and r["round"] > 0):
                 raise bad("round is a positive integer", location=f"rules[{i}].round")
-            if r["kind"] == "assert":
+            if r.get("phase") not in (None, "before", "after"):
+                raise bad("phase is before or after", location=f"rules[{i}].phase")
+            if r.get("perAttempt") not in (None, True, False):
+                raise bad("perAttempt is a Boolean", location=f"rules[{i}].perAttempt")
+            if r["kind"] == "assert" or r.get("expr") is not None:
                 try:
                     expr.Parser(str(r.get("expr") or "")).parse()
                 except expr.ExprError as exc:
@@ -542,80 +561,23 @@ def _phase(r: dict[str, Any]) -> str:
     return r.get("phase") or ("after" if r["kind"] == "assert" else "before")
 
 
-def _assert(host: Host, run: Any, r: dict[str, Any], site: str, seq: int, operands: dict[str, Any]) -> None:
-    try:
-        verdict = "pass" if expr.run(str(r["expr"]), operands) is True else "fail"
-    except expr.ExprError:
-        verdict = "unknown"
-    host.session.write(_verdict, run.id, r["id"], site, seq, verdict, operands)
-
-
-def sweep(host: Host, run: Any, rules: list[dict[str, Any]], hold_after: bool = True) -> bool:
-    """The after-phase rules over the node steps `run` committed since the last sweep: assertions get a verdict over
-    the step's inputs and committed outputs; an after breakpoint holds the run at its next checkpoint."""
-    after = [r for r in rules if _phase(r) == "after"]
-    last = host.swept.get(run.id, 0)
-    if not after or run.seq <= last:
-        host.swept[run.id] = max(last, run.seq)
-        return False
-    with host.db.read() as s:
-        trs = list(s.scalars(select(WfTransition).where(WfTransition.run_id == run.id, WfTransition.seq > last,
-                                                        WfTransition.kind == "node").order_by(WfTransition.seq)))
-    held = False
-    for t in trs:
-        hits = [r for r in after if _matches(host, r, run, t.loop_node, t.node, t.iteration)]
-        if not hits:
-            continue
-        outs = _node_outputs(host, run.id, t.op_id)
-        site = _site(t.loop_node, t.node)
-        for r in hits:
-            if r["kind"] == "assert":
-                _assert(host, run, r, site, t.seq, outs)
-            elif hold_after and not held:
-                held = host.session.write(_gate, run.id, r["id"], site, "after", t.iteration, t.seq)
-    host.swept[run.id] = run.seq
-    return held
-
-
 def hold(host: Host, run: Any) -> bool:
     """`Engine.hold` for Studio runs, called before every activation: records a Round boundary when a Loop Round
-    begins, evaluates the debug plan's rules at their sites (before: over the step's bound inputs; after: over its
-    committed outputs) and holds the run at a breakpoint (or after a step) until a command releases it. A rule names
-    its site in its own workflow (`Loop/A`), optionally the call path of one call site (`Loop[2]/A`, so another site
-    calling the same workflow never triggers it), a Round and the workflow revision. A failed assertion is a
-    verdict, never a stop."""
+    begins, then (debug runs) the debugger's gates, rules and step intents (`debug.hold`). A rule names its site in
+    its own workflow (`Loop/A`), optionally the call path of one call site (`Loop[2]/A`, so another site calling the
+    same workflow never triggers it), a Round and the workflow revision. A failed assertion is a verdict, never a
+    stop."""
+    from . import debug
+
     root = run.root or run.id
-    _boundary(host, run, root)
-    rules = _plan(host, root)
-    if rules is None:
-        return False
-    if host.session.read(lambda db: db.execute("SELECT 1 FROM gate WHERE run_id=? AND state='held'", (run.id,)).fetchone()):
-        return True
-    held = sweep(host, run, rules)
-    site = _site(run.loop, run.node)
-    for r in rules:
-        if held:
-            break
-        if _phase(r) != "before" or not _matches(host, r, run, run.loop, run.node, run.iteration):
-            continue
-        if r["kind"] == "assert":
-            _assert(host, run, r, site, run.seq, _node_inputs(host, run))
-        else:
-            held = host.session.write(_gate, run.id, r["id"], site, "before", run.iteration, run.seq)
-    step = host.stepping.get(root)
-    if step is not None and not held and step != (run.id, run.seq):
-        host.stepping.pop(root, None)
-        held = host.session.write(_gate, run.id, "step", site, "step", run.iteration, run.seq)
-    return held
+    if run.attempt <= 1:
+        _boundary(host, run, root)
+    return debug.hold(host, run, root)
 
 
 def settle_checks(host: Host, rid: str) -> None:
-    """After a drive: the after-phase assertions of steps that ended a run (no later checkpoint calls `hold`)."""
-    rules = _plan(host, rid)
-    if not rules:
-        return
-    for r in _tree(host, rid):
-        sweep(host, host.engine.load(r.id), rules, hold_after=False)
+    """Kept for callers that settled after-phase assertions after a drive: they now commit with the checkpoint they
+    observe (`debug.on_commit`), so there is nothing left to settle."""
 
 
 def _verdict(db, rid: str, rule: str, site: str, seq: int, verdict: str, operands: dict[str, Any]) -> None:
@@ -624,50 +586,12 @@ def _verdict(db, rid: str, rule: str, site: str, seq: int, verdict: str, operand
                                            canonical(operands), service.tick(db)))
 
 
-def _gate(db, rid: str, rule: str, site: str, phase: str, round_: int, seq: int) -> bool:
-    """Hold at (run, rule, transition) once: a gate released at this checkpoint is not held again."""
-    if db.execute("SELECT 1 FROM gate WHERE run_id=? AND rule_id=? AND transition_seq=?", (rid, rule, seq)).fetchone():
-        return False
-    db.execute("INSERT INTO gate(gate_id,run_id,rule_id,site,phase,round,transition_seq,state,created_seq) "
-               "VALUES(?,?,?,?,?,?,?,?,?)", ("gt_" + service.new_id()[:16], rid, rule, site, phase, round_ or None, seq,
-                                             "held", service.tick(db)))
-    return True
-
-
-def _held_gate(db, ids: list[str]) -> dict[str, Any] | None:
-    if not ids:
-        return None
-    row = db.execute(f"SELECT * FROM gate WHERE state='held' AND run_id IN ({','.join('?' * len(ids))})", ids).fetchone()
-    if row is None:
-        return None
-    return {"gate": row["gate_id"], "run": row["run_id"], "rule": row["rule_id"], "site": row["site"],
-            "phase": row["phase"], "round": row["round"], "seq": row["transition_seq"]}
-
-
 async def command(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
-    """A debugger command on a held run: `continue` (release the gate), `step` (release it and hold again before
-    the next activation of the run tree) or `stop` (end the run). A command names the gate it was issued for: a
-    stale one (the gate was released meanwhile) changes nothing."""
-    meta_row(host, actor, rid, "debug")
-    cmd, gid = body.get("command"), body.get("gate")
-    if cmd not in ("continue", "step", "stop"):
-        raise bad("command is continue, step or stop", location="command")
-    ids = [r.id for r in _tree(host, rid)]
+    """A debugger command on a held run (`debug.command`): `continue`, `step` (Step Into unless `mode` says over or
+    out) or `stop`."""
+    from . import debug
 
-    def release_gate(db):
-        g = _held_gate(db, ids)
-        if g is None or g["gate"] != gid:
-            raise conflict("the gate is not held (stale command)", "stale_command")
-        db.execute("UPDATE gate SET state='released', command=?, resolved_seq=? WHERE gate_id=?",
-                   (canonical({"command": cmd, "actor": actor}), service.tick(db), gid))
-        return g
-    g = host.session.write(release_gate)
-    if cmd == "stop":
-        return cancel(host, actor, rid)
-    if cmd == "step":
-        host.stepping[rid] = (g["run"], g["seq"])
-    await drive(host, rid)
-    return {"run": rid, "status": status_of(host, rid), "gate": host.session.read(_held_gate, ids)}
+    return await debug.command(host, actor, rid, body)
 
 
 def verdicts(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
