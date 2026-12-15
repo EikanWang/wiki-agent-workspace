@@ -27,6 +27,7 @@ from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import all_nodes, inputs_of
 from ..workflows.native.types import check as check_value
 from . import release, service
+from . import usage as usage_mod
 from .host import Host
 from .impls import expr
 from .release import canonical, digest_of
@@ -58,6 +59,10 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     budget = body.get("budget", service.DEFAULT_BUDGET)
     if not (type(budget) is int and 0 < budget <= service.MAX_BUDGET):
         raise bad(f"budget is 1..{service.MAX_BUDGET} activations", location="budget")
+    probs = usage_mod.limit_problems(body.get("limits"), host.engine.releases[rel].metadata.get("providers") or {},
+                                     service.MAX_BUDGET)
+    if probs:
+        raise rejected(probs[0]["message"], probs[0]["code"], probs, location=probs[0]["path"])
 
     def reserve(db):
         def make():
@@ -133,6 +138,21 @@ async def drive(host: Host, rid: str) -> str:
     status = await host.engine.drive(rid)
     settle_checks(host, rid)
     return status
+
+
+async def tick(host: Host) -> list[str]:
+    """Time out the waits whose deadline passed on the store's clock and drive each run tree that moved (the
+    engine leaves a timed-out native run for its driver); the root runs driven."""
+    with host.db.read() as s:
+        before = {w.run_id for w in s.scalars(select(WfWait).where(WfWait.status == "active"))}
+        roots = {r.id: r.root_id or r.id for r in s.scalars(select(WfRun).where(WfRun.id.in_(before)))}
+    await host.engine.tick()
+    with host.db.read() as s:
+        moved = sorted({roots[r.id] for r in s.scalars(select(WfRun).where(WfRun.id.in_(before)))
+                        if r.status == "running"})
+    for root in moved:
+        await drive(host, root)
+    return moved
 
 
 def recover(host: Host) -> list[str]:
@@ -822,9 +842,9 @@ def _move_to_boundary(host: Host, child: str, parent: str, st: dict[str, Any], o
 
 # ====================================================================== usage
 def usage(host: Host, actor: str, rid: str, cut: int | None = None) -> dict[str, Any]:
-    """The provider usage of a run (up to the event `cut`, a dispatch sequence): per metric, the total of every
-    attempt (a final report is its value; cumulative reports count their last value once; deltas add up), the
-    attempts that reported nothing (absent is not zero) and the coverage."""
+    """The provider usage of a run (up to the event `cut`, a dispatch sequence), read in one snapshot: every dispatch
+    attempt, and per metric the projection `usage.project` (subtotal, covered, eligible, total; absent is not zero),
+    with estimates kept apart; the host calls and the provider request count when it is known."""
     meta = meta_row(host, actor, rid)
 
     def get(db):
@@ -832,40 +852,15 @@ def usage(host: Host, actor: str, rid: str, cut: int | None = None) -> dict[str,
                           "ORDER BY recorded_seq", (rid, cut, cut)).fetchall()
         obs = db.execute("SELECT * FROM usage_observation WHERE run_id=? AND (? IS NULL OR recorded_seq<=?) "
                          "ORDER BY recorded_seq", (rid, cut, cut)).fetchall()
-        return atts, obs
-    atts, obs = host.session.read(get)
-    by_att: dict[str, dict[str, list[Any]]] = {}
-    for o in obs:
-        by_att.setdefault(o["attempt_id"], {}).setdefault(o["metric"], []).append(o)
-    metrics = sorted({o["metric"] for o in obs})
-    out: dict[str, Any] = {}
-    for m in metrics:
-        total, reported, absent = 0, 0, 0
-        for a in atts:
-            rows = by_att.get(a["attempt_id"], {}).get(m)
-            if not rows:
-                absent += 1
-                continue
-            finals = [r["value"] for r in rows if r["report"] == "final"]
-            cums = [r["value"] for r in rows if r["report"] == "cumulative"]
-            deltas = [r["value"] for r in rows if r["report"] == "delta"]
-            if finals:
-                total += finals[-1]
-            elif cums:
-                total += max(cums)
-            elif deltas:
-                total += sum(deltas)
-            else:
-                absent += 1
-                continue
-            reported += 1
-        out[m] = {"total": total if reported else None, "reported": reported, "absent": absent,
-                  "coverage": f"{reported}/{len(atts)}", "complete": bool(atts) and reported == len(atts)}
+        return atts, obs, usage_mod.scopes(db, atts)
+    atts, obs, scope = host.session.read(get)
+    out = usage_mod.project(atts, obs, scope)
     return {"run": rid, "attempts": [{"attempt": a["attempt_id"], "op": a["op_id"], "attemptNo": a["attempt_no"],
                                       "call": a["call_no"], "provider": a["provider"], "model": a["model_ref"],
                                       "state": a["state"], "error": a["error"], "durationMs": a["duration_ms"],
                                       "seq": a["recorded_seq"]} for a in atts],
-            "metrics": out, "budget": {"activations": {"limit": meta["budget_limit"], "used": _charged(host, rid)}}}
+            "metrics": out, "requests": usage_mod.requests(atts, scope),
+            "budget": {"activations": {"limit": meta["budget_limit"], "used": _charged(host, rid)}}}
 
 
 def wait_all(host: Host, rid: str) -> str:

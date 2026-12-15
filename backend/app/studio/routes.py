@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import release, runs, service, store
+from . import release, runs, service, store, transfer
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -293,6 +293,26 @@ def revision_file(name: str, rev: str, request: Request, path: str = Query(...),
     return h.session.read(service.skill_file, _actor(request, h), rev, path, False)
 
 
+@router.get("/stores/{name}/revisions/{rev}/export")
+def export_revision(name: str, rev: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(transfer.export_workflow, _actor(request, h), rev)
+
+
+@router.post("/stores/{name}/imports/preview")
+def preview_import(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                   ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(transfer.preview_import, _actor(request, h), body)
+
+
+@router.post("/stores/{name}/imports", status_code=201)
+def import_workflow(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                    ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(transfer.import_workflow, _actor(request, h), body)
+
+
 @router.get("/stores/{name}/revisions/{rev}/dependents")
 def dependents(name: str, rev: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
@@ -513,7 +533,7 @@ async def start(ctx: AppContext) -> None:
             await asyncio.sleep(TICK_SECONDS)
             for h in list(hostmod.open_hosts()):
                 try:
-                    await h.engine.tick()
+                    await runs.tick(h)
                 except Exception as exc:  # pragma: no cover
                     log.warning("studio tick failed: %s", exc)
     ctx.extra["studio_ticker"] = asyncio.ensure_future(ticker())

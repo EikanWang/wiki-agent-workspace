@@ -4,7 +4,8 @@ that renders a sealed candidate, and a deterministic test provider.
 
 The pack holds no graph, wiring or answer. The author draws the graph; the test provider's behaviour comes only from
 the pinned Skill's front matter (`role`, `match` {question: [terms]}, `claims` {question: claim id}, optional `ports`
-{name: port}) and the data and tools it is given. Every source access goes through the Agent's granted tools and is
+{name: port}, `depends` {claim id: [claim ids]} and `overstate` {claim, revision}, which narrows the `overstate`
+fault to one claim or draft revision) and the data and tools it is given. Every source access goes through the Agent's granted tools and is
 audited; the gate tasks check decisions against those audit records, never against what a provider says it did.
 """
 
@@ -154,7 +155,9 @@ class WikiDouble:
 
     def _write(self, meta, d, settings, box):
         q, verified, prior, issues = d["question"], d["verified"] or [], d["prior"] or {}, d["issues"] or []
-        ids = meta.get("claims") or {}
+        ids, deps = meta.get("claims") or {}, meta.get("depends") or {}
+        rev = int(prior.get("revision") or 0) + 1
+        aim = meta.get("overstate") if isinstance(meta.get("overstate"), dict) else {}
         claims, uncovered = [], []
         for cq in q["questions"]:
             ev = sorted((e for e in verified if cq["id"] in e["questionIds"]), key=_key)
@@ -162,11 +165,11 @@ class WikiDouble:
                 uncovered.append(cq["id"])
                 continue
             text = _sentence(ev[0]["quote"], (meta.get("match") or {}).get(cq["id"], []))
-            if settings.get("overstate") and not issues and not claims:
+            if settings.get("overstate") and not issues and aim.get("revision", rev) == rev and (
+                    ids[cq["id"]] == aim["claim"] if "claim" in aim else not claims):
                 text = text.rstrip(".") + " in every release."
             claims.append({"claimId": ids[cq["id"]], "text": text, "questionIds": [cq["id"]],
-                           "citations": [_key(ev[0])], "dependsOn": []})
-        rev = int(prior.get("revision") or 0) + 1
+                           "citations": [_key(ev[0])], "dependsOn": list(deps.get(ids[cq["id"]]) or [])})
         return {"draft": {"revision": rev, "claims": claims, "uncovered": uncovered},
                 "claims": {"revision": rev, "claimIds": [c["claimId"] for c in claims]}}
 
@@ -222,7 +225,7 @@ class WikiDouble:
 # =========================================================================== the carried state
 EMPTY: dict[str, Any] = {"question": None, "evidence": {}, "searches": {}, "draft": None, "claims": {},
                          "findings": [], "coverage": {}, "progress": {"fingerprint": None, "unchanged": 0},
-                         "writtenFrom": [], "sourceOutcome": None, "review": None, "researched": False}
+                         "writtenFrom": [], "sourceOutcome": None, "review": None, "researched": False, "judged": None}
 
 
 def _world(ctx: Any) -> Any:
@@ -501,6 +504,7 @@ def _review_gate(ctx: Any, st: dict[str, Any]) -> list[dict[str, Any]]:
             verdicts[(c["claimId"], k)]["verdict"] == "supported" and k in _approved(st, True) for k in c["citations"])
         st["claims"][c["claimId"]] = {**c, "status": "approved" if ok else "open"}
     st["draft"] = draft
+    st["judged"] = {"coverage": {q: bool(judged[q]) for q in st["question"]["ids"]}}
     _reopen_dependents(st)
     st["coverage"] = {q: bool(judged[q]) and any(c["status"] == "approved" and q in c["questionIds"]
                                                  for c in st["claims"].values()) for q in st["question"]["ids"]}
@@ -516,6 +520,8 @@ def decide(desc: dict[str, Any]):
         rnd = int(values["round"])
         reviewed = st["review"] is not None
         findings = _review_gate(ctx, st) if reviewed else list(st["findings"])
+        if reviewed:
+            st["judged"]["round"] = rnd
         _fresh(ctx, st)
         for c in st["claims"].values():
             if any(k not in _approved(st, True) for k in c["citations"]):
@@ -560,7 +566,9 @@ def decide(desc: dict[str, Any]):
                                    "sourceRevision": by[k]["sourceRevision"], "start": by[k]["start"], "end": by[k]["end"]}
                                   for c in claims for k in c["citations"]],
                     "unresolved": [q for q in qids if not any(q in c["questionIds"] for c in claims)]
-                    if outcome != "approved" else uncovered}
+                    if outcome != "approved" else uncovered,
+                    "judgments": [{"questionId": q, "covered": c, "round": st["judged"]["round"]}
+                                  for q, c in st["judged"]["coverage"].items()] if st["judged"] else []}
         sealed = _world(ctx).artifacts.put(ctx, "release_candidate", snapshot)
         st.update(findings=open_, review=None, researched=False, sourceOutcome=None)
         nxt = _save(ctx, "rewrite" if outcome == "rewrite" else "research", st)
@@ -577,6 +585,10 @@ def render(desc: dict[str, Any]):
         lines = [f"{c['text']} [{', '.join(c['citations'])}]" for c in snap["claims"]]
         if snap["unresolved"]:
             lines.append("Unresolved: " + ", ".join(snap["unresolved"]))
+            judged = [j for j in snap.get("judgments") or [] if not j["covered"]]
+            if judged:
+                lines.append(f"Final review (round {judged[0]['round']}) judged not covered: "
+                             + ", ".join(j["questionId"] for j in judged))
         status = "completed" if reason == "approved" and not snap["unresolved"] else "partial"
         return NativeResult("end", {"document": {"mediaType": "text/markdown", "text": "\n\n".join(lines)},
                                     "citations": snap["citations"], "unresolved": snap["unresolved"]}, status=status)

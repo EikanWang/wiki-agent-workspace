@@ -211,6 +211,8 @@ def descriptor_problems(d: Any, types: dict[str, Any]) -> list[str]:
                 isinstance(d["decisions"], dict) and set(d["decisions"].values()) <= set(d.get("outcomes") or {}) - {"timeout"}):
             out.append(f"{d['ref']}.decisions: maps reply values to non-timeout outcomes")
     if kind == "provider":
+        if d.get("usageScope", "request") not in ("request", "host"):
+            out.append(f"{d['ref']}.usageScope: request (each call's usage is reported) or host (opaque)")
         for k, t in (d.get("settings") or {}).items():
             if t not in types:
                 out.append(f"{d['ref']}.settings.{k}: unknown type {t!r}")
@@ -649,13 +651,37 @@ def realise(db, project: str, kind: str, body: dict[str, Any], key: str = "draft
     return cl, reg, ps, probs
 
 
-def call_cycle(db, def_id: str, cl: Any) -> dict[str, Any] | None:
+def call_cycle(db, def_id: str, cl: Any, ps: list[tuple[str, str]] = ()) -> dict[str, Any] | None:
     """A workflow that reaches a revision of its own definition through its pinned calls (A to B to A), even when
-    every pin is an immutable revision: the diagnostic naming the cycle, else None."""
+    every pin is an immutable revision: the diagnostic naming the cycle and its path (`cycle`: the draft, then each
+    called revision by name and number, ending at the draft's own definition), else None. `ps` are the draft's
+    pins."""
     for rid, w in cl.workflows.items():
         if w.get("def_id") == def_id:
-            return diag("nodes", "call_cycle", f"{definition(db, def_id)['name']} would call itself through revision {w['number']} of "
-                        f"its own definition", "call another workflow, or remove the call")
+            name = definition(db, def_id)["name"]
+            path = _cycle_path(db, def_id, cl, [dep for _, dep in ps]) or []
+            shown = [f"{name} (draft)"] + [f"{n} r{k}" for n, k in path]
+            return {**diag("nodes", "call_cycle", f"{name} would call itself through revision {w['number']} of "
+                           f"its own definition: {' → '.join(shown)}", "call another workflow, or remove the call"),
+                    "cycle": shown}
+    return None
+
+
+def _cycle_path(db, def_id: str, cl: Any, start: list[str]) -> list[tuple[str, int]] | None:
+    """The shortest chain of pinned workflow / Agent revisions from the draft's pins to a revision of `def_id`."""
+    calls = set(cl.workflows) | set(cl.agents)
+    todo = [(r, [r]) for r in start if r in calls]
+    seen = {r for r, _ in todo}
+    while todo:
+        rid, chain = todo.pop(0)
+        if rid in cl.workflows and cl.workflows[rid].get("def_id") == def_id:
+            rows = [db.execute("SELECT d.name, r.number FROM revision r JOIN definition d ON d.def_id=r.def_id "
+                               "WHERE r.rev_id=?", (x,)).fetchone() for x in chain]
+            return [(r[0], r[1]) for r in rows]
+        for _, dep in release._pins(db, rid):
+            if dep in calls and dep not in seen:
+                seen.add(dep)
+                todo.append((dep, chain + [dep]))
     return None
 
 
@@ -674,7 +700,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
     if kind == "workflow":
         cl, reg, _, probs = realise(db, project, kind, body)
         out = probs
-        cyc = call_cycle(db, def_id, cl) if def_id else None
+        cyc = call_cycle(db, def_id, cl, ps) if def_id else None
         if cyc is not None:
             out.append(cyc)
         if reg is not None:

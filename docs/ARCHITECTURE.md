@@ -171,7 +171,10 @@ backend/app/
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
-                   boundaries and historical fork), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
+                   boundaries and historical fork; tick() drives runs whose Waits expired), usage.py (the per-metric
+                   usage projection, visible-text estimates, the launch check of hard limits), transfer.py (same-store
+                   export / preview / import of a workflow revision with its pins, refused whole on any problem),
+                   impls/ + catalog/ (capability packs: core, wiki — typed descriptors
                    and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
                    (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest), remote.py (the CLI's
                    --server mode: store administration through the running server's routes)

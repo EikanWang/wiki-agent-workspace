@@ -1731,6 +1731,21 @@ network or a real model: Agents answer through deterministic local test provider
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
   Rounds; pick one to fork the run from that Round with changed values (preview first).
+- **Waits expire.** An Approval or Clarification not answered within a day takes its *timeout* route on its own;
+  an answer sent later is refused. **continue** on a held run never approves anything.
+- **Usage** shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many
+  could, and the total only when every call reported. A call that reported nothing stays *unknown* (never 0) and is
+  listed; a provider that hides its requests shows everything as unknown. An *estimate* (counted from the visible
+  inputs and answers) is shown apart, with what it leaves out.
+- **Limits.** A launch that asks for a hard token limit is refused before anything runs, because no local provider
+  can enforce one; use the activation budget instead.
+- **Evidence review answers.** When the sources a draft cites change before the answer is sealed, those claims and
+  every claim that depends on them are reopened and researched again; a partial answer lists the open questions and
+  which of them the final review judged not covered.
+- **Copy a workflow.** A workflow revision can be exported with the exact components it uses and imported into a
+  project of the same store as a draft (an API call for now: see
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#export-and-import)). A copy with a missing, changed, foreign or unreadable
+  component, a taken name or a call back into itself is refused whole.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

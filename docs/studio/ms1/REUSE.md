@@ -169,18 +169,18 @@ No grammar change is needed for MS1:
 | A03 | `grammar.validate`, `Engine.start/drive`, `native/runtime` | `release.py`, run/event/result routes | done |
 | K01 | `native/registry`, `isolation.Denied` | Model/Tool/Policy/Role/Agent revisions, reverse dependencies, `Toolbox` grants | done |
 | K02 | `skill_packages` (`build_tree`, `apply_ops`, `diagnose`, `identity`) | store-scoped Skill drafts and revisions (the `SkillPackageEditor` is not embedded: the Studio file editor is simpler) | done |
-| T01 | `wf_operations`, `wf_charges` | `dispatch_record`, `usage_observation` | done |
+| T01 | `wf_operations`, `wf_charges` | `dispatch_record`, `usage_observation`, `usage.py` (per-metric projection, visible estimates, refusal of unenforceable token limits at launch) | done |
 | A04 | everything above | — | done |
 | N01 | data input nodes, End projection | Interaction Panel (sentence → typed input) | gap (inputs are JSON values) |
 | C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent | — | done |
-| C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets | — | done |
-| C04 | native schema-4 export/import, `grammar` | staged import to a draft | done |
+| C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets, `Engine.tick` (wait expiry) | `runs.tick` (the store ticker drives runs whose Waits expired) | done |
+| C04 | native schema-4 graphs, `grammar` (call cycles, depth), `native/calls.py` | `transfer.py`: same-store export with pins, preview and import to a draft, refused whole; the call-cycle diagnostic names its path | done |
 | N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
 | D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
 | H01 | `Engine.start` | boundaries, fork preview/launch, `branch_origin` | done |
 | N04 | `engine.recover` | — | done for the generic restart cases; NL cases are a gap |
-| B01 | `NativeRegistry` from descriptors | 007, capability packs, source collections | done |
-| W01–W03 | agent leaves, Branch/Merge/Loop with feedback and publish, `InvalidOutput`, `Denied` | Wiki pack, `Toolbox` audit, `Artifacts`, `LocalArtifacts` | done |
+| B01 | `NativeRegistry` from descriptors | 007, capability packs (descriptors only; an unregistered implementation or a non-isolated write refuses the pack whole; a provider without its implementation fails `provider_unavailable`), source collections | done |
+| W01–W03 | agent leaves, Branch/Merge/Loop with feedback and publish, `InvalidOutput`, `Denied` | Wiki pack (claim dependencies, targeted overreach fault, the final reviewer's coverage judgment in the sealed candidate), `Toolbox` audit, `Artifacts`, `LocalArtifacts` | done |
 | P01–P03 | — | performance pack | gap |
 | N05 | workflowAgent calls, Branch | intake across both projects | gap |
 | U01 | the whole of the above, frozen | `manifest.py`, `scripts/studio-candidate.sh` | done (candidate) |

@@ -6,9 +6,13 @@ import re
 
 REPO = Path(__file__).resolve().parents[2]
 STUDIO = REPO / "backend" / "app" / "studio"
-CORE = [STUDIO / n for n in ("__init__.py", "__main__.py", "host.py", "runs.py", "service.py", "release.py", "store.py",
-                             "routes.py", "remote.py", "impls/__init__.py", "impls/core.py", "impls/expr.py", "catalog/core.json")]
-UI = [REPO / "frontend" / "src" / "components" / n for n in ("AgentStudio.tsx", "agentStudioApi.ts")]
+# Every platform module is checked, including ones added later: the top-level Studio modules, the core pack and
+# every Studio UI file. Domain packs (`impls/<pack>.py`, `catalog/<pack>.json`) are the only exception.
+CORE = sorted([*STUDIO.glob("*.py"), STUDIO / "impls" / "__init__.py", STUDIO / "impls" / "core.py",
+               STUDIO / "impls" / "expr.py", STUDIO / "catalog" / "core.json"])
+COMPONENTS = REPO / "frontend" / "src" / "components"
+UI = sorted([COMPONENTS / "AgentStudio.tsx", COMPONENTS / "agentStudioApi.ts",
+             *(COMPONENTS / "studio").glob("**/*.ts*"), *COMPONENTS.glob("Studio*.ts*")])
 SCENARIO = re.compile(r"(?i)\b(wiki\w*|perf\w*|latency\w*|benchmark\w*|hotspot\w*|kernel\w*|citation\w*|counter\w*|"
                       r"u0[1-3]|s1|6[abc]|remaining|width|source_stale|labs?|demo\w*|fixtures?_\w+)\b")
 ALLOWED: set[str] = set()
@@ -25,7 +29,7 @@ def offending(path: Path) -> list[str]:
 
 def test_no_scenario_name_in_platform_core():
     files = [p for p in CORE + UI if p.exists()]
-    assert len(files) >= len(CORE) - 1  # the routes may be the only one still missing while being written
+    assert len(files) == len(CORE + UI) and len(CORE) >= 12
     assert [hit for p in files for hit in offending(p)] == []
 
 
