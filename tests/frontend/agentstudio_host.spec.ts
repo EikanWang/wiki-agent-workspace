@@ -52,6 +52,15 @@ const shownTimes = (view: Locator, text: string, except = "") => view.evaluate((
   }
   return n;
 }, [text, except] as const);
+const BAR = ["as-d-undo", "as-d-redo", "as-d-save", "as-d-validate", "as-d-freeze", "as-d-run", "as-d-debug"];
+/** The design bar on one row: its buttons (and New / Open) at the same height within a few px, the bar one row high. */
+async function designBarRow(wf: Locator) {
+  const bar = (await wf.getByTestId("as-design-bar").boundingBox())!;
+  const boxes = await Promise.all([...BAR, "as-d-new", "as-d-open", "as-title"].map(async (t) => [t, (await wf.getByTestId(t).boundingBox())!] as const));
+  const top = boxes[0][1];
+  for (const [t, b] of boxes) expect(Math.abs(b.y + b.height / 2 - (top.y + top.height / 2)), `${t} is on the row of Undo`).toBeLessThanOrEqual(4);
+  expect(bar.height, "the design bar is one row high").toBeLessThan(top.height * 2);
+}
 const width = async (l: Locator) => (await l.boundingBox())!.width;
 
 test("Agent Studio host canvas: the Designer has one bar in Studio's words — no canvas draft banner, Publish, never-published notice or second Undo/Redo, and a selected run hides Undo, Redo, Group into Loop and Delete; the Workflows view keeps its own", async ({ page }) => {
@@ -129,6 +138,14 @@ test("Agent Studio host canvas: at 1680 px with the sidebar open the canvas is w
   expect(await shownTimes(view, "Flow", '[data-testid="as-title"]'), "Flow is listed once besides its title").toBe(1);
   const folded = await width(box);
   expect(folded).toBeGreaterThanOrEqual(800);
+  // the design bar is one row: every button on the same line, the bar one button high
+  await designBarRow(wf);
+  // narrower, the bar wraps by whole groups: the buttons stay together
+  await page.setViewportSize({ width: 1180, height: 1100 });
+  await expect(wf.getByTestId("as-d-actions")).toBeVisible();
+  expect(new Set(await Promise.all(BAR.map(async (t) => Math.round((await wf.getByTestId(t).boundingBox())!.y)))).size, "the buttons share a row").toBe(1);
+  await page.setViewportSize({ width: 1680, height: 1100 });
+  await designBarRow(wf);
   for (const n of ["Sum", "End"]) expect(await inside(box, op(wf, n)), `${n} is inside the canvas viewport`).toBe(true);
 
   // one panel: no second definitions list, the stencils and the definitions in the same searchable palette
