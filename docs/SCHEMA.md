@@ -1244,7 +1244,7 @@ The Studio facts of a root run or fork (the engine's `wf_runs` row has the same 
 | `mode` | TEXT | `normal` or `debug`. |
 | `actor` | TEXT | Launching principal. |
 | `budget_limit` | INTEGER > 0 | Activation budget of the invocation tree. |
-| `inputs` | TEXT (JSON) | Run input name → `input_version.ver_id`. |
+| `inputs` | TEXT (JSON) | Run input name → `input_version.ver_id`; the key `$retries` (no port name starts with `$`) holds the retry limit a launch selected. |
 | `plan_id` | TEXT, nullable | Debug plan (`debug_plan`). |
 | `origin` | TEXT | `launch` or `fork`. |
 | `session_id` | TEXT, nullable | Interaction Panel session. |

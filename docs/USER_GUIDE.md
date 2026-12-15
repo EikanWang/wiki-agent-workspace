@@ -1760,12 +1760,13 @@ network or a real model: Agents answer through deterministic local test provider
   listed; a provider that hides its requests shows everything as unknown. An *estimate* (counted from the visible
   inputs and answers) is shown apart, with what it leaves out.
 - **Limits.** A launch that asks for a hard token limit is refused before anything runs, because no local provider
-  can enforce one; use the activation budget instead.
+  can enforce one; the refusal offers the bounds that are enforced instead: the activation budget and the retry
+  limit per step. No time limit is offered.
 - **Evidence review answers.** When the sources a draft cites change before the answer is sealed, those claims and
   every claim that depends on them are reopened and researched again; a partial answer lists the open questions and
   which of them the final review judged not covered.
 - **Copy a workflow.** A workflow revision can be exported with the exact components it uses and imported into a
-  project of the same store as a draft (an API call for now: see
+  project of the same store as a draft, previewed first (an API call for now: see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#export-and-import)). A copy with a missing, changed, foreign or unreadable
   component, a taken name or a call back into itself is refused whole.
 - **Performance pack.** With the `perf` pack installed you can draw a profile / validate / review / merge optimizer

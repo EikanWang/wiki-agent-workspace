@@ -1,6 +1,6 @@
 """The Agent Studio composition API under /api/v1/studio (`compose.py`): convert an Agent leaf, extract a part of a
 graph, preview, commit and roll back the binding of one site, the site's history, the library with compatibility, a
-body's effective authority, and project export and import. Included by `routes.py`."""
+body's effective authority, and export (a project or one revision), import preview and import. Included by `routes.py`."""
 
 from __future__ import annotations
 
@@ -76,6 +76,19 @@ def authority(name: str, project: str, request: Request, body: dict[str, Any] = 
 def export_project(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
     return h.session.read(compose.export_project, _actor(request, h), project)
+
+
+@router.get("/stores/{name}/revisions/{rev}/export")
+def export_revision(name: str, rev: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(compose.export_revision, _actor(request, h), rev)
+
+
+@router.post("/stores/{name}/imports/preview")
+def preview_import(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                   ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(compose.preview_import, _actor(request, h), body)
 
 
 @router.post("/stores/{name}/imports", status_code=201)

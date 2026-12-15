@@ -38,6 +38,9 @@ FORK_TTL = 600.0
 
 
 # ====================================================================== launch
+RETRIES = "$retries"  # run_meta.inputs: the retry limit a launch selected (no port name starts with $)
+
+
 def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     """Start a run of one workflow revision with frozen inputs (`inputs`: port → input version). Idempotent by
     `requestId`: a replay returns the same run, and an interrupted launch is completed under the reserved id."""
@@ -59,8 +62,12 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     budget = body.get("budget", service.DEFAULT_BUDGET)
     if not (type(budget) is int and 0 < budget <= service.MAX_BUDGET):
         raise bad(f"budget is 1..{service.MAX_BUDGET} activations", location="budget")
+    retries = body.get("retries")
+    if retries is not None and not (type(retries) is int and 0 <= retries <= service.MAX_RETRIES):
+        raise bad(f"retries is 0..{service.MAX_RETRIES} per activation", location="retries")
     probs = usage_mod.limit_problems(body.get("limits"), host.engine.releases[rel].metadata.get("providers") or {},
-                                     service.MAX_BUDGET)
+                                     usage_mod.attempt_bounds(service.MAX_BUDGET, service.DEFAULT_RETRIES,
+                                                              service.MAX_RETRIES))
     if probs:
         raise rejected(probs[0]["message"], probs[0]["code"], probs, location=probs[0]["path"])
 
@@ -87,6 +94,8 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                     raise rejected(f"{name} takes {d['data'][did]['type']}, the input version is {iv['type']}",
                                    "incompatible_type", location=f"inputs.{name}")
                 values[name] = vid
+            if retries is not None:
+                values[RETRIES] = retries
             plan = body.get("plan")
             if plan is not None and not db.execute("SELECT 1 FROM debug_plan WHERE plan_id=? AND project_id=?",
                                                    (plan, project)).fetchone():
@@ -123,11 +132,14 @@ def start_reserved(host: Host, rid: str) -> None:
         rel, wf_id = host.ensure_release(meta["root_rev"])
         d = host.definition(wf_id)
         vals = json.loads(meta["inputs"])
+        pinned = {"maxActivations": meta["budget_limit"]}
+        if RETRIES in vals:
+            pinned["retries"] = vals.pop(RETRIES)
         inputs = host.session.read(lambda db: {n: json.loads(db.execute("SELECT value FROM input_version WHERE ver_id=?",
                                                                        (v,)).fetchone()[0]) for n, v in vals.items()})
         try:
             host.engine.start(d, inputs, mode="fixture", adapters=host.adapters(), run_id=rid,
-                              policy={"maxActivations": meta["budget_limit"]})
+                              policy=pinned)
         except DefinitionError as exc:
             raise rejected("the run inputs do not fit the workflow", "invalid_inputs", exc.problems) from None
     host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (rid,)))
@@ -200,7 +212,9 @@ def get_run(host: Host, actor: str, rid: str) -> dict[str, Any]:
     out: dict[str, Any] = {"run": rid, "project": meta["project_id"], "revision": meta["root_rev"],
                            "release": meta["release"], "mode": meta["mode"], "origin": meta["origin"],
                            "budget": {"limit": meta["budget_limit"], "used": _charged(host, rid)},
-                           "inputs": json.loads(meta["inputs"]), "state": meta["state"]}
+                           "inputs": {k: v for k, v in json.loads(meta["inputs"]).items() if k != RETRIES},
+                           "retries": json.loads(meta["inputs"]).get(RETRIES, service.DEFAULT_RETRIES),
+                           "state": meta["state"]}
     if root is None:
         return dict(out, status="launching")
     out |= {"status": root.status, "exitReason": root.exit_reason, "error": root.error_code,

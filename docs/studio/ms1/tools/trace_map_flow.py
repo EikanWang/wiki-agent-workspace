@@ -53,11 +53,17 @@ ROWS = {
                              K + "test_wfa11_only_an_authorized_unexpired_decision_resumes_once"],
                     "Each of the four calls enters local Round 1 and exits at 2; each mapped a_left/b_left version "
                     "has the sha256 of its child's End output and the opId of exactly one outer Round and site; "
-                    "approve and refuse take different routes. Export (studio.workflow-export@1) then import "
-                    "gives a workflow whose run has the same outputs {left 0, taken 0} and invocation shape. A "
-                    "tampered bundle (bundle_changed), a missing pin (missing_pin), a cycle (call_cycle W (draft) → "
-                    "Enclosing r1 → W r1), an unreadable dependency (unauthorized_dependency) and a pin of another "
-                    "project (foreign_dependency) are each refused 422 import_rejected with no row written."),
+                    "approve and refuse take different routes. compose.export_revision (agent-studio-project@1 with "
+                    "root; definitions Take skill/model/agent, W, Enclosing, Outer r1) then preview (valid, nothing "
+                    "written; dependencies Loop/A and Loop/B → Enclosing r1) and import into the same project give a "
+                    "workflow whose run has the same outputs {left 0, taken 0} and invocation shape. A changed or "
+                    "unsigned document (digest_mismatch at digest), a missing pin (missing_pin at "
+                    "nodes.Loop/A.workflow), a changed pinned revision (dependency_changed), a taken name "
+                    "(name_taken), a cycle (call_cycle at nodes.Loop/A.workflow, steps Enclosing r1 at "
+                    "nodes.Loop/A.workflow, W r1 at nodes.Local/W.workflow), an unreadable dependency "
+                    "(unauthorized_dependency at both call sites) and a pin of another project (foreign_dependency) "
+                    "are each refused 422 import_invalid with no row written, and the preview reports the same "
+                    "diagnostics."),
     "NATIVE/PROVIDERS": ("pass", [U + "test_native_providers_descriptors_only_unimplemented_cannot_run_no_seeded_roles_and_writes_isolated"],
                          "Shipped packs (core, wiki) hold only types and descriptors (task/end/wait/provider/tool) and "
                          "no graph, agent, skill or model; a fresh store after install has zero definitions; an "
@@ -72,6 +78,7 @@ ROWS = {
                        "questions; the Writer's actual request data holds only E12@1 (R2): E13@1 is approved for R1 "
                        "only. A missing verdict and a borrowed read each fail invalid_output before Write."),
     "NATIVE/CLAIMS": ("pass", [W + "test_wiki02_claims_a_favorable_review_before_sealing_cannot_release_the_stale_claims",
+                               W + "test_wiki02_claims_a_late_approval_after_the_invalidation_is_refused_or_has_no_effect",
                                W + "test_w01_w02_r2_correction_reopens_both_claims_and_cites_the_current_revisions"],
                       "After the Round-1 review judged C7 and C9 supported on E12@1, the correction lands before the "
                       "gate: both claims are open, Round 1 seals need_evidence with no claims, Round 2 approves C7 "
@@ -129,8 +136,9 @@ ROWS = {
                    "with a failed arm there is no Join, End or protected action."),
     # ------------------------------------------------------------------------------------------ nesting (C04)
     "V13/CMP-05": ("pass", [K + "test_cmp05_a_cycle_through_another_definition_is_refused_with_its_path_and_siblings_are_separate"],
-                   "call_cycle cycle ['B (draft)', 'A r1', 'C r1', 'B r1'] with message '... B (draft) → A r1 → C r1 "
-                   "→ B r1' and freeze refused; B at two sibling sites gives two invocations with their own "
+                   "call_cycle at the call site nodes.A.workflow with cycle steps [A r1, C r1, B r1] (each "
+                   "{definition, name, revision, site nodes.A.workflow}) and message '... B (this draft) → A r1 (at "
+                   "nodes.A.workflow) → C r1 (at nodes.A.workflow) → B r1 (at nodes.A.workflow)'; freeze refused; B at two sibling sites gives two invocations with their own "
                    "versions {remaining 11, left 9} and {remaining 9, left 7}."),
     "V13/CMP-07": ("pass", [K + "test_cmp07_crashes_around_a_child_reuse_its_invocation_and_map_one_output_set"],
                    "A crash after the child was created reuses the same child run; a crash after the child sealed "
@@ -164,10 +172,18 @@ ROWS = {
                     "Sealed candidates: Round 1 need_evidence [], Round 2 need_evidence [C7] (C7 approved alone), "
                     "Round 3 need_evidence [C7], Round 4 unresolved [C7]; Write ran in Rounds 1-2 only, Search in "
                     "1-4; progress [0,0,1,2]; partial with C7 E12@2, Q2 unresolved and no C9."),
-    "V13/WIKI-02": ("pass", [W + "test_wiki02_claims_a_favorable_review_before_sealing_cannot_release_the_stale_claims"],
-                    "The favorable Round-1 review (C7, C9 supported on E12@1) completes before the correction and "
-                    "the gate; both claims reopen, Round 1 releases neither, the final approved result cites C7 "
-                    "E12@2 and C9 E14@1 and contains no E12@1."),
+    "V13/WIKI-02": ("pass", [W + "test_wiki02_claims_a_favorable_review_before_sealing_cannot_release_the_stale_claims",
+                             W + "test_wiki02_claims_a_late_approval_after_the_invalidation_is_refused_or_has_no_effect"],
+                    "Before the gate: the favorable Round-1 review (C7, C9 supported on E12@1) completes before the "
+                    "correction; both claims reopen and Round 1 releases neither. After the invalidation (graph with "
+                    "a human sign-off Approval Wait per reviewed draft): the Round-1 approval of 'draft 1: C7 E12@1, "
+                    "C9 E12@1' wins its Wait yet Round 1 seals need_evidence with C7/C9 open on E12@1; afterwards the "
+                    "replayed receipt returns the original admission (replayed, no new admission), a new reply to the "
+                    "closed Round-1 Wait is 409 wait_closed, the old receipt aimed at the Round-2 Wait is 409 "
+                    "request_conflict, an event correlated with the stale subject resumes nothing; the run still "
+                    "waits at the Round-2 sign-off 'draft 2: C7 E12@2, C9 E14@1' with no further state or seal. The "
+                    "Round-2 draft cites only E12@2 / E14@1; the approved result cites C7 E12@2 and C9 E14@1 and "
+                    "contains no E12@1."),
     "V13/WIKI-03": ("pass", [W + "test_wiki03_repair_mixed_findings_research_first_and_the_writing_finding_is_kept_until_reviewed"],
                     "Round-1 findings SOURCE_STALE [C7], EVIDENCE_MISSING, CLAIM_OVERREACH [C9]; calls Search, "
                     "Check, Write, Review in Round 2 (research first); the Round-2 Assess still holds "
@@ -204,6 +220,9 @@ ROWS = {
                    "subsets of input 100 and output 50, never added."),
     "V13/USG-09": ("pass", [U + "test_usg09_an_unenforceable_token_ceiling_is_refused_before_dispatch"],
                    "A strict 1000-token limit is refused 422 unenforceable_limit at limits.tokens naming "
-                   "provider.metered@1, with zero dispatches and no run; the offered alternative is the activation "
-                   "bound (budget 1..MAX_BUDGET), which when selected is enforced. No time bound is offered."),
+                   "provider.metered@1, with zero dispatches and no run; the selectable alternatives are exactly the "
+                   "engine's attempt bounds [budget activation 1..512, retries retry 0..5 default 2], timeBound "
+                   "null (no time bound is offered); each is enforced when selected: budget=1 blocks "
+                   "root_budget_exhausted after 1 activation, retries=1 fails retry_exhausted after 2 transient "
+                   "attempts, retries=2 completes on the third attempt; retries=6 is refused 400 at retries."),
 }
