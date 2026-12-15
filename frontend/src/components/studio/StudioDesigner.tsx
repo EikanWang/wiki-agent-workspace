@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CanvasApi, CanvasApiContext } from "../canvasApi";
 import type { NRegistry, RunRow } from "../DataEditor";
-import { EditorBar, NativeCanvas, type DraftInfo, type Source, useCanvasEditor } from "../NativeCanvas";
+import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -235,7 +235,14 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           <NativeCanvas ed={ed} reg={st.reg} sel={sel} onSel={setSel} viewer={viewer} fixtures={[]} runs={rows} run={run} setRun={(r) => setRun(r)}
             replay={running} onReplay={(on) => setReplay(on)}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
-            dataEditor={() => null} opDetails={() => null}
+            dataEditor={() => null}
+            opDetails={(path) => {
+              const h = nodeAt(ed.def, path)?.handler;
+              if (typeof h !== "string" || !h.startsWith("agent.")) return null;
+              const pin = (to: string) => { const def = structuredClone(ed.def); nodeAt(def, path)!.handler = to; ed.commit(def); };
+              return <BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
+                onOpen={(d) => { setOpened(d); openDock("component"); }} onPin={pin} />;
+            }}
             overview={<div className="agentsys-form"><h4>{item.name}{ed.saved ? ` · revision ${ed.saved.revision}` : " · not frozen yet"}</h4>
               <div className="small muted">Place stencils from the palette, wire data to ports and outcomes to nodes, then Freeze: the store freezes an immutable revision with its exact pins. Run and Debug open the runs in the dock below; a selected run is shown on this same canvas.</div></div>} />
         </div>
@@ -269,6 +276,50 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           </div>
           {dock === "component" && openItem && <ComponentEditor key={`${store}|${openItem.definition}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged} />}
         </div>}
+      </div>
+    </div>
+  );
+}
+
+const SITES = ["skill", "model", "role", "policy"] as const;
+/** The inspector of a placed Agent: the definition apart from the site — the pinned Agent revision, the exact
+    versions it resolves (Skill, Model, Role, Policy, Tools) and its named ports — with Open bound component (its
+    form in the dock, where a new Skill, Model or Role is bound) and the pin of a newer revision at this site. */
+function BoundAgent({ store, items, handler, ro, onOpen, onPin }: { store: string; items: Item[]; handler: string; ro: boolean; onOpen: (definition: string) => void; onPin: (handler: string) => void }) {
+  const rev = handler.slice("agent.".length);
+  const [body, setBody] = useState<Record<string, unknown> | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    sget<{ body: Record<string, unknown> }>(`${storePath(store)}/revisions/${cap(rev)}`).then((r) => { if (live) setBody(r.body); }).catch((e) => live && setErr(errText(e)));
+    return () => { live = false; };
+  }, [store, rev]);
+  const owner = items.find((i) => i.revisions.some((r) => r.revision === rev));
+  const number = owner?.revisions.find((r) => r.revision === rev)?.number;
+  const newest = owner?.revisions[owner.revisions.length - 1];
+  const label = (r: unknown) => {
+    if (typeof r !== "string" || !r) return "—";
+    const i = items.find((x) => x.revisions.some((y) => y.revision === r));
+    return i ? `${i.name} · r${i.revisions.find((y) => y.revision === r)!.number}` : short(r);
+  };
+  const iface = (body?.interface ?? {}) as { inputs?: Record<string, string>; outputs?: Record<string, string>; outcomes?: Record<string, string[]> };
+  const ports = (side: "inputs" | "outputs") => Object.entries(iface[side] ?? {}).map(([k, t]) => `${k}: ${t}`).join(", ") || "—";
+  return (
+    <div className="agentsys-form" data-testid="as-d-bound" data-revision={rev} data-definition={owner?.definition ?? ""}>
+      <h4>Agent {owner ? `${owner.name} · r${number}` : short(rev)} <span className="muted small">the reusable definition; this node is one site of it</span></h4>
+      {err ? <div className="small error-text">{err}</div> : !body ? <div className="small muted">…</div> : (
+        <table className="small as-table"><tbody>
+          {SITES.map((s) => <tr key={s} data-testid="as-d-bound-pin" data-site={s} data-revision={typeof body[s] === "string" ? (body[s] as string) : ""}><th>{s}</th><td>{label(body[s])}</td></tr>)}
+          <tr data-testid="as-d-bound-pin" data-site="tools"><th>tools</th><td>{(Array.isArray(body.tools) ? body.tools : []).map(label).join(", ") || "none"}</td></tr>
+          <tr><th>inputs</th><td data-testid="as-d-bound-inputs">{ports("inputs")}</td></tr>
+          <tr><th>outputs</th><td data-testid="as-d-bound-outputs">{ports("outputs")}</td></tr>
+          <tr><th>outcomes</th><td data-testid="as-d-bound-outcomes">{Object.keys(iface.outcomes ?? {}).join(", ") || "—"}</td></tr>
+        </tbody></table>
+      )}
+      <div className="as-row">
+        {owner && <button type="button" className="btn small" onClick={() => onOpen(owner.definition)} data-testid="as-d-bound-open" title="Edit this Agent's form in the dock: bind a new Skill, Model, Role or Policy and freeze the next revision">Open bound component</button>}
+        {newest && newest.revision !== rev && <button type="button" className="btn small primary" disabled={ro} onClick={() => onPin(`agent.${newest.revision}`)} data-testid="as-d-bound-repin"
+          title="Pin this site to the Agent's newest revision (a change of the draft: freeze to keep it)">Pin r{newest.number} here</button>}
       </div>
     </div>
   );

@@ -4,7 +4,7 @@
  *
  * Each test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, create, dat, input, login, op, place, port, route, selectData, selectNode } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, create, dat, freeze, input, latest, login, op, place, port, route, selectData, selectNode, skill } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -365,5 +365,127 @@ test("Agent Studio Designer: a debug run holds at a breakpoint and is continued 
   await expect(bar.getByTestId("as-r-state")).not.toHaveText(/held/, { timeout: 20000 });
   const stopped = (await call("GET", `/studio/stores/${store}/runs/${second}`)).body;
   expect(["cancelled", "stopped", "failed"]).toContain(stopped.status);
+  expect(errs).toEqual([]);
+});
+
+const TAKE_SKILL = `---
+name: take-width
+description: Take up to width from remaining.
+parameters: [remaining, width]
+requires:
+  nonnegative: "remaining >= 0"
+  positive: "width > 0"
+outputs:
+  taken: "min(remaining, width)"
+  left: "remaining - min(remaining, width)"
+---
+# Take width
+
+Return \`taken = min(remaining, width)\` and \`left = remaining - taken\`.
+`;
+
+test("Agent Studio Designer: A1 — a placed leaf Agent shows its exact pins in the inspector; a new Skill, Role and Model are bound through Open bound component and pinned at the site; the run takes 3 and leaves 2 with outcome done", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `da-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  // the leaf: an Agent with named Integer ports remaining, width -> left, taken and the outcome done
+  await skill(view, "Take skill", "take-width", TAKE_SKILL);
+  let ed = await create(view, "model", "Take model");
+  await ed.getByTestId("as-model-provider").selectOption("provider.expr@1");
+  await freeze(ed);
+  ed = await create(view, "agent", "Take");
+  for (const [side, ports] of [["inputs", { remaining: "Integer", width: "Integer" }], ["outputs", { left: "Integer", taken: "Integer" }]] as const) {
+    for (const [p, t] of Object.entries(ports)) {
+      await ed.getByTestId(`as-agent-${side}-name`).fill(p);
+      await ed.getByTestId(`as-agent-${side}-type`).selectOption(t);
+      await ed.getByTestId(`as-agent-${side}-add`).click();
+    }
+  }
+  await ed.getByTestId("as-agent-outcome-name").fill("done");
+  await ed.getByTestId("as-agent-outcome-add").click();
+  await ed.getByTestId("as-agent-instructions").fill("Take.");
+  await ed.getByTestId("as-agent-model").selectOption({ label: "Take model · r1" });
+  await ed.getByTestId("as-agent-skill").selectOption({ label: "Take skill · r1" });
+  await freeze(ed);
+  // the new components the site will be bound to
+  await skill(view, "Fresh skill", "take-width", TAKE_SKILL);
+  ed = await create(view, "model", "Fresh model");
+  await ed.getByTestId("as-model-provider").selectOption("provider.expr@1");
+  await ed.locator('[data-testid="as-model-setting"][data-name="seed"]').getByTestId("as-model-setting-value").fill("7");
+  await freeze(ed);
+  ed = await create(view, "role", "Taker");
+  await ed.getByTestId("as-role-title").fill("Taker");
+  await freeze(ed);
+  let items = await catalog(call, store, project);
+  const a1 = latest(items, "Take");
+
+  // remaining, width -> A (the Agent) -> End (a pure End of left and taken)
+  const wf = await create(view, "workflow", "Take once");
+  await input(wf, "remaining");
+  await input(wf, "width");
+  await place(page, wf, `agent.${a1}`, "A");
+  await wf.getByTestId("ncv-in-remaining").selectOption("remaining");
+  await wf.getByTestId("ncv-in-width").selectOption("width");
+  await place(page, wf, "core.pair-end@1", "End");
+  await wf.getByTestId("ncv-in-left").selectOption("left");
+  await wf.getByTestId("ncv-in-taken").selectOption("taken");
+  await selectNode(wf, "A");
+  await wf.getByTestId("ncv-route-kind-done").selectOption("node");
+  await wf.getByTestId("ncv-route-target-done").selectOption("End");
+
+  // the inspector tells the definition from the site, and shows the exact versions it resolves
+  const bound = wf.getByTestId("as-d-bound");
+  const pin = (site: string) => bound.locator(`[data-testid="as-d-bound-pin"][data-site="${site}"]`);
+  await expect(bound).toHaveAttribute("data-revision", a1);
+  await expect(pin("skill")).toContainText("Take skill · r1");
+  await expect(pin("model")).toContainText("Take model · r1");
+  await expect(pin("role")).toContainText("—");
+  await expect(bound.getByTestId("as-d-bound-inputs")).toHaveText("remaining: Integer, width: Integer");
+  await expect(bound.getByTestId("as-d-bound-outputs")).toHaveText("left: Integer, taken: Integer");
+  await expect(bound.getByTestId("as-d-bound-outcomes")).toHaveText("done");
+  await expect(bound.getByTestId("as-d-bound-repin")).toHaveCount(0);
+
+  // Open bound component: the Agent's form in the dock; bind the new Skill, Role and Model and freeze revision 2
+  await bound.getByTestId("as-d-bound-open").click();
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "component");
+  const form = wf.getByTestId("as-editor");
+  await expect(form).toHaveAttribute("data-kind", "agent");
+  await expect(form.getByTestId("as-title")).toHaveText("Take");
+  await form.getByTestId("as-agent-skill").selectOption({ label: "Fresh skill · r1" });
+  await form.getByTestId("as-agent-model").selectOption({ label: "Fresh model · r1" });
+  await form.getByTestId("as-agent-role").selectOption({ label: "Taker · r1" });
+  await freeze(form, 2);
+  // the site still pins revision 1 until the author pins the new one here
+  await expect(bound).toHaveAttribute("data-revision", a1);
+  await bound.getByTestId("as-d-bound-repin").click();
+  items = await catalog(call, store, project);
+  const a2 = latest(items, "Take");
+  await expect(bound).toHaveAttribute("data-revision", a2);
+  await expect(pin("skill")).toContainText("Fresh skill · r1");
+  await expect(pin("model")).toContainText("Fresh model · r1");
+  await expect(pin("role")).toContainText("Taker · r1");
+  await expect(pin("role")).toHaveAttribute("data-revision", latest(items, "Taker"));
+  await valid(wf);
+  await wf.getByTestId("as-d-freeze").click();
+  await expect(wf).toHaveAttribute("data-saved", "1");
+  const def = await defOf(call, store, wf);
+  expect(def.body.nodes.A).toMatchObject({ kind: "agent", handler: `agent.${a2}`, in: { remaining: "remaining", width: "width" }, next: { done: { node: "End" } } });
+  expect((await call("GET", `/studio/stores/${store}/revisions/${a2}`)).body.body).toMatchObject(
+    { skill: latest(items, "Fresh skill"), model: latest(items, "Fresh model"), role: latest(items, "Taker") });
+
+  // the run: taken = min(5, 3) = 3, left = 2, through the outcome done to the End
+  await launch(wf, { remaining: "5", width: "3" });
+  const run = wf.getByTestId("as-run");
+  await expect(run).toHaveAttribute("data-status", "completed", { timeout: 20000 });
+  const server = (await call("GET", `/studio/stores/${store}/runs/${await run.getAttribute("data-run")}`)).body;
+  expect(server).toMatchObject({ status: "completed", outputs: { status: "completed", outputs: { left: 2, taken: 3 } } });
+  // a width of zero breaks the Skill's precondition: the run fails at A, nothing is taken
+  await expect(wf).toHaveAttribute("data-selection", "run");
+  await wf.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
+  await wf.locator('[data-testid="as-run-input"][data-port="width"]').fill("0");
+  const prev = await run.getAttribute("data-run");
+  await wf.getByTestId("as-launch-go").click();
+  await expect(run).not.toHaveAttribute("data-run", prev!);
+  await expect(run).toHaveAttribute("data-status", "failed", { timeout: 20000 });
   expect(errs).toEqual([]);
 });

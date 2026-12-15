@@ -67,7 +67,7 @@ function entries(def: Pick<WDef, "nodes">): Ent[] {
   walk(def.nodes, "");
   return out;
 }
-function nodeAt(def: Pick<WDef, "nodes">, path: string): NNode | undefined {
+export function nodeAt(def: Pick<WDef, "nodes">, path: string): NNode | undefined {
   let ns: Record<string, NNode> | undefined = def.nodes, n: NNode | undefined;
   for (const s of path.split("/")) { n = ns && has(ns, s) ? ns[s] : undefined; ns = n?.nodes; }
   return n;
