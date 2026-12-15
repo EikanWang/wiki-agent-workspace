@@ -14,12 +14,14 @@ import {
 } from "../agentStudioApi";
 import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
+import { ComposeSite } from "./StudioComposition";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
 import { StudioLibrary } from "./StudioCatalog";
 import StudioData, { useStudioValues } from "./StudioData";
+import { StudioInteractionPanel } from "../StudioInteractionPanel";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
-type DockTab = "diagnostics" | "runs" | "component" | "library";
+type DockTab = "diagnostics" | "runs" | "messages" | "component" | "library";
 /** What the author was looking at, per workflow, while the Designer was closed (a return restores it). */
 const memo = new Map<string, { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null }>();
 /** The step modes the server's debugger accepts on `/commands` (`{command: "step", mode}`); none: Into / Over / Out
@@ -150,6 +152,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const lib = items.filter((i) => !filter.trim() || `${i.kind} ${i.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
   const flows = items.filter((i) => i.kind === "workflow");
   const openItem = opened ? items.find((i) => i.definition === opened) ?? null : null;
+  // composition (StudioComposition.tsx): a converted child opens in the dock with its entry Agent selected
+  const compose = (path: string | null) => <ComposeSite store={store} project={project} ed={ed} view={st.view} path={path} ro={!!ed.readOnly || running} catalog={items}
+    onConverted={(r) => { memo.set(`${store}|${r.child.definition}`, { sel: r.firstNode, dock: "diagnostics", height: 300, open: false, focus: null }); setMsg({ text: `${r.child.name} r${r.child.number} created: ${r.site} calls it (Undo restores the Agent)` }); setOpened(r.child.definition); openDock("component"); setHeight((h) => Math.max(h, 560)); changed(); }}
+    onRevision={(_r, text) => { setMsg({ text }); void load(); onChanged(); }} onExtracted={(r) => { setMsg({ text: `extracted as ${r.callNode}` }); void load(); onChanged(); }} />;
   return (
     <div ref={root} className="wf-view as-workflow as-designer" data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
       data-selection={running ? "run" : "design"} data-unsaved={unsaved ? "true" : "false"}>
@@ -242,13 +248,13 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
             opDetails={(path) => {
               const h = nodeAt(ed.def, path)?.handler;
-              if (typeof h !== "string" || !h.startsWith("agent.")) return null;
+              if (typeof h !== "string" || !h.startsWith("agent.")) return compose(path);
               const pin = (to: string) => { const def = structuredClone(ed.def); nodeAt(def, path)!.handler = to; ed.commit(def); };
-              return <BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
-                onOpen={(d) => { setOpened(d); openDock("component"); }} onPin={pin} />;
+              return <><BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
+                onOpen={(d) => { setOpened(d); openDock("component"); }} onPin={pin} />{compose(path)}</>;
             }}
             overview={<div className="agentsys-form"><h4>{item.name}{ed.saved ? ` · revision ${ed.saved.revision}` : " · not frozen yet"}</h4>
-              <div className="small muted">Place stencils from the palette, wire data to ports and outcomes to nodes, then Freeze: the store freezes an immutable revision with its exact pins. Run and Debug open the runs in the dock below; a selected run is shown on this same canvas.</div></div>} />
+              <div className="small muted">Place stencils from the palette, wire data to ports and outcomes to nodes, then Freeze: the store freezes an immutable revision with its exact pins. Run and Debug open the runs in the dock below; a selected run is shown on this same canvas.</div>{compose(null)}</div>} />
         </div>
       </div>
       <div className="as-dock" data-testid="as-dock" data-open={dockOpen ? "true" : "false"} data-tab={dock} data-height={Math.round(height)} style={dockOpen ? { height } : undefined}>
@@ -257,6 +263,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Dock">
           <button role="tab" aria-selected={dock === "diagnostics"} className={dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics">Diagnostics ({errors.length})</button>
           <button role="tab" aria-selected={dock === "runs"} className={dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs</button>
+          <button role="tab" aria-selected={dock === "messages"} className={dock === "messages" ? "active" : ""} onClick={() => openDock("messages")} data-testid="as-tab-messages" title="Send a message to a frozen revision of this workflow (Run Time)">Messages</button>
           <button role="tab" aria-selected={dock === "library"} className={dock === "library" ? "active" : ""} onClick={() => openDock("library")} data-testid="as-tab-library">Library</button>
           {openItem && <button role="tab" aria-selected={dock === "component"} className={dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
           <button className="btn small" onClick={() => setDockOpen(!dockOpen)} aria-expanded={dockOpen} data-testid="as-dock-toggle">{dockOpen ? "▾ Hide" : "▴ Show"}</button>
@@ -279,8 +286,13 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           <div hidden={dock !== "runs"}>
             <RunsPanel store={store} project={project} view={st.view} runs={rows} run={run} setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} onView={setRunView} follow={follow} values={vals.values} />
           </div>
+          <div hidden={dock !== "messages"}>
+            <StudioInteractionPanel store={store} project={project} scope={item.definition} revisions={[...st.view.revisions].sort((a, b) => b.number - a.number).map((r) => ({ revision: r.revision, label: `r${r.number}` }))} onOpenRun={(r, _op, _cursor, node) => { pickRun(r); if (node) setSel(node); openDock("runs"); }} />
+          </div>
           {dock === "library" && <StudioLibrary store={store} project={project} onChanged={onChanged} onOpen={(d, k) => { if (k === "workflow") { if (d !== item.definition) onOpen(d); } else { setOpened(d); openDock("component"); } }} />}
-          {dock === "component" && openItem && <ComponentEditor key={`${store}|${openItem.definition}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged} />}
+          {dock === "component" && openItem && (openItem.kind === "workflow"
+            ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={onOpen} />
+            : <ComponentEditor key={`${store}|${openItem.definition}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged} />)}
         </div>}
       </div>
     </div>

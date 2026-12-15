@@ -8,7 +8,7 @@ const cap = encodeURIComponent;
 
 export interface ChildRef { definition: string; name: string; revision: string; number: number; draft: string }
 export interface ConvertResult {
-  child: ChildRef; generation: number; site: string; firstNode: string; outcomes: Record<string, string>;
+  child: ChildRef; draft: string; generation: number; site: string; node: Record<string, unknown>; firstNode: string; outcomes: Record<string, string>;
   ports: Record<string, string>; presence: Record<string, "bound" | "literal" | "absent">;
   before: Record<string, unknown>; replayed?: boolean;
 }

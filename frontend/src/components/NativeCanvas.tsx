@@ -548,6 +548,12 @@ export interface Editor {
   commit: (def: WDef, layout?: NLayout) => void; run: (r: Res | { def: WDef; layout: NLayout; sel?: string } | { error: string }) => boolean;
   setLayout: (l: NLayout) => void; undo: () => void; redo: () => void; say: (m: Msg) => void; select: (k: string | null) => void; mark: (path: string) => void;
   saveDraft: () => Promise<boolean>; publish: () => Promise<boolean>; discardDraft: () => Promise<void>; revert: () => void; reload: (revision?: number) => void;
+  /** The stored draft this working copy saves into (null: none yet). */
+  token: string | null;
+  /** A change the server already saved as the draft `token` (a conversion): one step of the history, not unsaved. */
+  absorb: (def: WDef, token: string) => void;
+  /** Once every save already started (a pending layout save included) is done: the draft token then. */
+  settle: () => Promise<string | null>;
 }
 const EMPTY: WDef = { schemaVersion: 3, id: "", registry: "", entry: "", data: {}, nodes: {} };
 const start = (s: Source): Work => {
@@ -636,6 +642,12 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
       undo: () => change((x) => { const s = x.past[x.past.length - 1]; return s ? { ...x, def: s.def, layout: { ...s.layout, view: x.layout.view }, past: x.past.slice(0, -1), future: [{ def: x.def, layout: x.layout }, ...x.future] } : x; }),
       redo: () => change((x) => { const s = x.future[0]; return s ? { ...x, def: s.def, layout: { ...s.layout, view: x.layout.view }, future: x.future.slice(1), past: [...x.past, { def: x.def, layout: x.layout }] } : x; }),
       mark: (path: string) => setMarks((m) => (m.includes(path) ? m.filter((p) => p !== path) : [...m, path])),
+      settle: async () => {
+        pendingLayout.current?.();
+        for (let c = chain.current; ; c = chain.current) { await c; if (c === chain.current) break; }
+        return new Promise<string | null>((res) => setW((x) => { res(x?.token ?? null); return x; }));
+      },
+      absorb: (def: WDef, token: string) => change((x) => ({ ...x, def, past: [...x.past.slice(-99), { def: x.def, layout: x.layout }], future: [], token, draft: true, stored: stable(def), storedLayout: stable(x.layout), stale: false })),
     };
   }, []);
   const saveDraft = useCallback(async () => {
@@ -688,7 +700,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
   if (!src || !w) return null;
   const pending = diag.key !== text;
   return {
-    id, stamp: w.stamp, def: w.def, layout: w.layout, saved: src.saved, draft: w.draft, base: w.base, head: src.head, stale: w.stale, busy, marks, notice,
+    id, stamp: w.stamp, def: w.def, layout: w.layout, saved: src.saved, draft: w.draft, base: w.base, head: src.head, stale: w.stale, busy, marks, notice, token: w.token,
     readOnly: older ? `Revision ${src.saved?.revision} is read-only: open revision ${src.head} to edit the graph.` : null,
     dirty: text !== w.stored, edited: w.draft || !src.saved || !same(w.def, src.saved),
     canUndo: w.past.length > 0, canRedo: w.future.length > 0,

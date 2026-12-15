@@ -309,7 +309,7 @@ def events(host: Host, actor: str, rid: str, after: int = 0, limit: int = 1000) 
                     "loop": t.loop_node, "round": t.iteration, "node": t.node, "handler": t.handler,
                     "attempt": t.attempt, "op": t.op_id, "outcome": t.outcome, "note": t.note,
                     "route": json.loads(t.route_json) if t.route_json else None})
-    return access.shown(host, actor, meta, out)
+    return access.shown(host, actor, meta, access.opaque_calls(host, actor, meta, out))
 
 
 def data(host: Host, actor: str, rid: str, invocation: str | None = None) -> dict[str, Any]:
@@ -392,7 +392,7 @@ def waits(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
         out.append({"wait": w.id, "run": w.run_id, "node": w.node, "op": w.op_id, "handler": h.name if h else None,
                     "callPath": author_path(_call_path(host, w.run_id)), "round": w.iteration,
                     "prompt": next(iter(corr.values()), None), "grant": _grant(h), "reply": h.config.get("reply") if h else None,
-                    "label": h.title if h else w.node,
+                    "event": w.event_type, "label": h.title if h else w.node,
                     **({"purpose": h.config["purpose"]} if h and h.config.get("purpose") else {})})
     return out
 
@@ -425,6 +425,10 @@ async def reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[
     if found is not None and found.get("purpose") == "clarification":
         raise rejected("a clarification question is answered through its answers route", "wrong_purpose",
                        location="wait")
+    if found is not None and found["event"] != REPLY_EVENT:
+        # resolved only by its provider's delivery (the operator's inbox), never by a person's reply
+        raise rejected(f"{found['node']} waits for the external event {found['event']}; a reply cannot resolve it",
+                       "external_event", location="wait")
 
     def admit(db):
         service.require_cap(db, actor, meta["project_id"], found["grant"] if found else "answer")
@@ -466,6 +470,101 @@ async def reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[
     host.session.write(_turn, rid, "answer" if found["grant"] == "answer" else "reply", None, {"wait": wid, "value": value})
     await drive(host, rid)
     return {"admission": adm["admission"], "state": "won" if won else "fenced", "status": status_of(host, rid)}
+
+
+PROVIDER = "external-provider"  # request_receipt.actor of the delivery records: a delivery id is the provider's own
+
+
+def external_events(db) -> dict[str, tuple[str, ...]]:
+    """The external events an installed Wait capability declares, with their correlation fields: every event but
+    the reply event (Approval, Clarification and every other person's decision arrive only as replies)."""
+    out: dict[str, tuple[str, ...]] = {}
+    for r in db.execute("SELECT descriptor FROM capability WHERE kind='wait' ORDER BY ref"):
+        d = json.loads(r[0])
+        if d.get("event") and d["event"] != REPLY_EVENT:
+            out.setdefault(d["event"], tuple(d.get("eventCorrelation") or ()))
+    return out
+
+
+async def deliver(host: Host, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The project's fake-provider inbox (the operator's or test harness's side; it needs `admin`): one external
+    event {event, payload, deliveryId, run, requestId, observations?} into the synthetic world of one of the
+    project's runs. `event` is one an installed Wait declares (never the reply event) and `payload` holds exactly
+    its correlation fields. `observations` are the rows the provider reports with it: they are recorded by
+    `observations.add_observations` in the transaction that admits the delivery, so the state and its notification
+    land together. The event then enters the engine inbox under its deliveryId, where it resolves the matching Wait
+    now or one that registers later. A deliveryId enters a run's world once: a replay returns the first answer, the
+    same id with another body is a conflict. The delivery record (who delivered what into which run, the inbox
+    event and the runs it resumed) stays in `request_receipt` as the audit; an interrupted delivery is finished by
+    its replay."""
+    from . import observations
+
+    key, did, rid = body.get("requestId"), body.get("deliveryId"), body.get("run")
+    if not (isinstance(key, str) and service.REQUEST_KEY.fullmatch(key)):
+        raise bad("a delivery needs a requestId", location="requestId")
+    if not (isinstance(did, str) and service.REQUEST_KEY.fullmatch(did)):
+        raise bad("deliveryId must be 1-80 safe characters", location="deliveryId")
+    event, payload, obs = body.get("event"), body.get("payload"), body.get("observations") or []
+    request = digest_of({"project": project, **service.strip_key(body)})
+    scope = f"delivery:{rid}"
+
+    def admit(db):
+        service.require_cap(db, actor, project, "admin")
+        mine = db.execute("SELECT digest FROM request_receipt WHERE actor=? AND scope='delivery' AND request_key=?",
+                          (actor, key)).fetchone()
+        if mine is not None and mine["digest"] != request:
+            raise conflict("requestId already used with another request", "request_conflict")
+        row = db.execute("SELECT project_id FROM run_meta WHERE run_id=?", (rid,)).fetchone() \
+            if isinstance(rid, str) else None
+        if row is None or row["project_id"] != project:
+            raise missing("run not found in this project")
+        known = external_events(db)
+        if event not in known:
+            raise rejected(f"{event!r} is not an external event an installed Wait declares "
+                           f"(external events: {', '.join(sorted(known)) or 'none'})", "unknown_event", location="event")
+        fields = known[event]
+        if not (isinstance(payload, dict) and set(payload) == set(fields)
+                and all(isinstance(v, str) and v for v in payload.values())):
+            raise rejected(f"the payload of {event} is exactly its correlation fields {', '.join(fields)} (text)",
+                           "bad_payload", location="payload")
+        if not isinstance(obs, list):
+            raise bad("observations is a list of rows", location="observations")
+        dg = digest_of({"event": event, "payload": payload, "observations": obs})
+        prev = db.execute("SELECT digest, response FROM request_receipt WHERE actor=? AND scope=? AND request_key=?",
+                          (PROVIDER, scope, did)).fetchone()
+        if prev is not None:
+            if prev["digest"] != dg:
+                raise conflict(f"delivery {did} was already delivered into {rid} with another body",
+                               "delivery_conflict")
+            return json.loads(prev["response"])
+        added = observations.add_observations(db, actor, project, {"rows": obs})["added"] if obs else []
+        pending = {"pending": True, "observations": [a["id"] for a in added], "deliveredBy": actor}
+        db.execute("INSERT INTO request_receipt(actor,scope,request_key,digest,response,seq) VALUES(?,?,?,?,?,?)",
+                   (PROVIDER, scope, did, dg, canonical(pending), service.tick(db)))
+        return dict(pending, fresh=True)
+
+    adm = host.session.write(admit)
+    if not adm.get("pending"):
+        return dict(adm, replayed=True)
+    res = await host.engine.deliver_event(event, {**payload, "deliveryId": did}, host.engine.load(rid).channel,
+                                          account=payload.get("providerAccount"), delivery_id=did)
+    await drive(host, rid)
+    out = {"run": rid, "deliveryId": did, "event": event, "inboxEvent": res["event"], "resumed": res["resumed"],
+           "inbox": res["status"], "observations": adm["observations"], "deliveredBy": adm["deliveredBy"],
+           "status": status_of(host, rid)}
+
+    def record(db):
+        seq = service.tick(db)
+        db.execute("UPDATE request_receipt SET response=?, seq=? WHERE actor=? AND scope=? AND request_key=? "
+                   "AND json_extract(response,'$.pending') IS NOT NULL", (canonical({**out, "seq": seq}), seq,
+                                                                          PROVIDER, scope, did))
+        first = db.execute("SELECT response FROM request_receipt WHERE actor=? AND scope=? AND request_key=?",
+                           (PROVIDER, scope, did)).fetchone()["response"]
+        db.execute("INSERT OR IGNORE INTO request_receipt(actor,scope,request_key,digest,response,seq) "
+                   "VALUES(?,?,?,?,?,?)", (actor, "delivery", key, request, first, seq))
+        return json.loads(first)
+    done = host.session.write(record)
+    return done if adm.get("fresh") else dict(done, replayed=True)
 
 
 def _turn(db, rid: str, kind: str, ver: str | None, body: dict[str, Any]) -> None:

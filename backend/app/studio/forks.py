@@ -609,18 +609,31 @@ def lineage(host: Host, actor: str, rid: str) -> dict[str, Any]:
     if o is None:
         return {"run": rid, "parent": None, "inherited": None, "fresh": fresh, "dependencies": deps}
     b = host.session.read(lambda db: db.execute("SELECT * FROM boundary WHERE boundary_id=?", (o["boundary_id"],)).fetchone())
-    ov = json.loads(o["overrides"])
+    raw = json.loads(o["overrides"])
+    ov = _overrides_view(host, actor, meta, rid, b, raw)
     prefix = [x for x in _ops(host, o["parent_run"]) if x["round"] < b["round"]]
     with host.db.read() as s:
         t = s.scalar(select(WfTransition).where(WfTransition.run_id == rid, WfTransition.kind == "enter",
                                                 WfTransition.note.like("branch of %")))
     moved = (json.loads(t.decision_json) if t is not None and t.decision_json else {}).get("fork") or {}
-    return {"run": rid, "parent": o["parent_run"], "boundary": o["boundary_id"], "round": b["round"],
-            "overrides": ov, "overrideDigest": o["override_digest"], "simulated": bool(observations.overlay(ov)),
-            "inherited": {"rounds": list(range(1, b["round"])), "activations": b["charged"],
-                          "operations": len(prefix), "attempts": sum(x["attempts"] for x in prefix)},
-            "cut": moved.get("cut"), "imports": moved.get("imports") or {}, "fresh": fresh,
-            "pins": {"revision": meta["root_rev"], "release": meta["release"]}, "dependencies": deps}
+    return access.shown(host, actor, meta, {
+        "run": rid, "parent": o["parent_run"], "boundary": o["boundary_id"], "round": b["round"], "overrides": ov,
+        # the digest of a reduced override would confirm a guess of the hidden value
+        "overrideDigest": o["override_digest"] if ov == raw else None, "simulated": bool(observations.overlay(ov)),
+        "inherited": {"rounds": list(range(1, b["round"])), "activations": b["charged"],
+                      "operations": len(prefix), "attempts": sum(x["attempts"] for x in prefix)},
+        "cut": moved.get("cut"), "imports": moved.get("imports") or {}, "fresh": fresh,
+        "pins": {"revision": meta["root_rev"], "release": meta["release"]}, "dependencies": deps})
+
+
+def _overrides_view(host: Host, actor: str, meta: Any, rid: str, b: Any, ov: dict[str, Any]) -> dict[str, Any]:
+    """A branch's recorded overrides as `actor` may see them now: restricted slot and input values are placeholders."""
+    d, owner = host.engine.load(rid).definition, host.engine.load(b["run_id"]).definition  # the Loop's owner
+    known = _input_types(d)
+    return dict(ov, slots=access.slot_view(host, actor, meta, host.engine.reg(owner), owner, b["loop"],
+                                           ov.get("slots") or {}),
+                inputs=access.data_view(host, actor, meta, host.engine.reg(d), d, {
+                    k: (known[k][0], v) for k, v in (ov.get("inputs") or {}).items() if k in known}))
 
 
 def _steps(host: Host, actor: str, rid: str) -> dict[int, list[dict[str, Any]]]:
@@ -640,16 +653,30 @@ def _steps(host: Host, actor: str, rid: str) -> dict[int, list[dict[str, Any]]]:
     return out
 
 
-def _inputs(host: Host, rid: str, op: str | None) -> dict[str, Any]:
+def _operands(host: Host, rid: str, op: str | None) -> dict[str, tuple[str, Any]]:
+    """The input operands of one step: port -> (data node, value)."""
     if not op:
         return {}
     with host.db.read() as s:
         t = s.scalar(select(WfTransition).where(WfTransition.run_id == rid, WfTransition.op_id == op,
                                                 WfTransition.kind.in_(("node", "resume"))))
-    dec = json.loads(t.decision_json) if t is not None and t.decision_json else {}
-    ids = {p: (a or {}).get("version") or (a or {}).get("id") for p, a in (dec.get("inputs") or {}).items()}
-    vals = runs._values(host, [v for v in ids.values() if v])
-    return {p: vals.get(v) for p, v in ids.items() if v in vals}
+        dec = json.loads(t.decision_json) if t is not None and t.decision_json else {}
+        ids = {p: (a or {}).get("version") or (a or {}).get("id") for p, a in (dec.get("inputs") or {}).items()}
+        rows = {r.id: r for r in s.scalars(select(WfData).where(WfData.id.in_([v for v in ids.values() if v])))}
+    return {p: (rows[v].data_id, json.loads(rows[v].value_json)) for p, v in ids.items() if v in rows}
+
+
+def _inputs(host: Host, rid: str, op: str | None) -> dict[str, Any]:
+    return {p: v for p, (_, v) in _operands(host, rid, op).items()}
+
+
+def _inputs_view(host: Host, actor: str, meta: Any, rid: str, op: str | None) -> dict[str, Any]:
+    """The input operands of one step as `actor` may see them now (`access.data_view`)."""
+    ops = _operands(host, rid, op)
+    if not ops:
+        return {}
+    d = host.engine.load(rid).definition
+    return access.data_view(host, actor, meta, host.engine.reg(d), d, ops)
 
 
 def diff(host: Host, actor: str, child: str) -> dict[str, Any]:
@@ -657,13 +684,13 @@ def diff(host: Host, actor: str, child: str) -> dict[str, Any]:
     inherited Rounds resolved from their owner): the Rounds only one side reached, per Round the nodes missing on
     either side, the first node whose input operands differ (with both values), the selected outcome of each step
     and each side's requested and effective Loop exit. Comparing arbitrary runs is not a fork concern."""
-    runs.meta_row(host, actor, child, "run")
+    meta = runs.meta_row(host, actor, child)
     o = host.session.read(lambda db: db.execute("SELECT parent_run FROM branch_origin WHERE child_run=?",
                                                 (child,)).fetchone())
     if o is None:
         raise rejected("the run is not a fork", "not_a_fork", location="run")
     source = o["parent_run"]
-    runs.meta_row(host, actor, source, "run")
+    runs.meta_row(host, actor, source)
     sides = {"source": _steps(host, actor, source), "fork": _steps(host, actor, child)}
     ss, sf = sides["source"], sides["fork"]
     rounds = []
@@ -679,7 +706,8 @@ def diff(host: Host, actor: str, child: str) -> dict[str, Any]:
             ef = next((e for e in xf if e["node"] == es["node"]), None)
             if ef is None:
                 continue
-            i_s, i_f = _inputs(host, es["run"], es["op"]), _inputs(host, ef["run"], ef["op"])
+            i_s, i_f = (_inputs_view(host, actor, meta, es["run"], es["op"]),
+                        _inputs_view(host, actor, meta, ef["run"], ef["op"]))
             changed = sorted(p for p in set(i_s) | set(i_f) if i_s.get(p) != i_f.get(p))
             row["steps"].append({"node": es["node"], "outcome": [es["outcome"], ef["outcome"]],
                                  "inherited": bool(ef.get("inherited")),
@@ -698,4 +726,5 @@ def diff(host: Host, actor: str, child: str) -> dict[str, Any]:
                    "requested": "repeat" if branch else (r["exitReason"] or None),
                    "forced": bool(branch) and r["exitReason"] == "budget_exhausted",
                    "outputs": r["outputs"]}
-    return {"source": source, "fork": child, "rounds": rounds, "firstChange": first, "ends": ends}
+    return access.shown(host, actor, meta, {"source": source, "fork": child, "rounds": rounds, "firstChange": first,
+                                            "ends": ends})

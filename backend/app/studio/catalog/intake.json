@@ -279,6 +279,18 @@
      "required": true,
      "nullable": false,
      "visibility": "public"
+    },
+    {
+     "id": "unless",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": false,
+     "nullable": false,
+     "visibility": "public"
     }
    ]
   },
@@ -943,7 +955,7 @@
    "impl": "intake.validate",
    "effect": "none",
    "label": "Validate",
-   "description": "The trusted validator: checks every candidate's span against the exact message bytes, its field, value, allowed values and unit; combines turns, applies explicit corrections and derives the missing and conflicting fields itself. Complete: seals the TaskSpec (ready) or, when the contract names profile fields and no supplied profile matches, unavailable. Incomplete: ask within the reply limit, else limit. The clarification deadline is fixed at the first question and never extended.",
+   "description": "The trusted validator: checks every candidate's span against the exact message bytes, its field, value, allowed values and unit; combines turns, applies explicit corrections and derives the missing and conflicting fields itself (a field marked unless is required only while none of the fields it names is supplied). Complete: seals the TaskSpec (ready) or, when the contract names profile fields and no supplied profile matches, unavailable. Incomplete: ask within the reply limit, else limit. The clarification deadline is fixed at the first question and never extended.",
    "inputs": {
     "state": "IntakeState",
     "proposal": "TaskProposal",

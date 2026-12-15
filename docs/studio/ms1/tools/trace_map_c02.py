@@ -1,7 +1,9 @@
-"""Work package c02 (conversion and scoped adoption): the rows it closes, merged by the integrator over trace_map.py.
-`OPEN` lists the rows of the package that stay open and why (not merged as passes)."""
+"""Work package c02 (conversion and scoped adoption): the rows it closes, merged by the integrator over trace_map.py."""
 
 T = "tests/backend/test_studio_compose.py::"
+E_CONVERT = ("e2e:Agent Studio composition: an Agent leaf is converted on the canvas, its child opens in the same "
+             "workspace with the Agent as entry, Undo and Redo restore the node, selection, viewport and wires, and the "
+             "call site adopts the next child revision and is rolled back by a new caller revision")
 
 ROWS = {
     "NATIVE/WORKFLOW": ("pass", [T + "test_native_workflow_reuse_two_sites_preview_edit_one_and_refuse_recursion",
@@ -126,15 +128,45 @@ ROWS = {
                    "passing the trace to a child that declares it is restricted_transfer; a write tool scope and a "
                    "network policy are grant_escalation. The secret value is in no export, conversion reply, event or "
                    "store dump (the reference is)."),
-}
-
-OPEN = {
-    "NATIVE/CONVERT": "The backend clauses pass (test_native_convert_*, test_wfa12_*, test_adp02_*), but Undo and Redo "
-                      "of the selection, viewport and wiring are editor-only; the conversion panel "
-                      "(studio/StudioComposition.tsx) is not mounted in AgentStudio.tsx, so no browser test drives it.",
-    "V13/WFA-01": "\"Same workspace opens the child immediately with Add Node\" is a canvas observation; the panel is "
-                  "not mounted. Configuration, entry and zero model requests pass in test_wfa01_*.",
-    "V13/WFA-02": "Restoring the selection and wires on undo is editor state; the reply carries the exact prior node "
-                  "(test_wfa02_*) and a failed save leaves nothing (test_native_convert_a_failed_conversion_*), but "
-                  "the undo itself is not exercised.",
+    "NATIVE/CONVERT": ("pass", [T + "test_native_convert_the_child_keeps_the_leaf_and_runs_equivalently",
+                                T + "test_native_convert_a_failed_conversion_leaves_no_partial_change",
+                                T + "test_adp02_a_model_lacking_a_required_capability_is_marked_and_not_activated",
+                                T + "test_wfa12_adopt_at_one_site_then_roll_back_by_a_new_caller_revision",
+                                E_CONVERT],
+                       "API: converting leaf A of Counter made child r1 whose entry is A with the same Agent revision "
+                       "(no new Agent revision, the same model and Skill pins) and no model request; the call node kept "
+                       "id A, its in/out data ids, its position and done -> completed -> B; before and after: (7, 2) "
+                       "with 2 model requests each. A conversion failing after the child was written (update_draft "
+                       "raising) and a refused one (outcome_translation) left the row counts and the caller draft "
+                       "identical. Adopting a model lacking a required capability was refused (missing_capability, "
+                       "binding_invalid) with the row counts and the model pin unchanged; the earlier run kept (7, 2). "
+                       "Adopting W r2 at Loop/A only left Loop/B on W r1 and a held run on W r1 at both sites; after an "
+                       "unrelated edit (maxIterations 5, r3) the rollback was caller r4 with the edit and Loop/A on W r1. "
+                       "Browser (Designer): leaf A of Take once (r1: left 2, taken 3) at 120% zoom with a saved literal "
+                       "spare; a conversion naming a taken child failed with name_taken and left the catalog and draft "
+                       "generation unchanged; after an unsaved edit (spare 2) Convert saved both: A selected, kind "
+                       "workflowAgent, completed -> End, zoom 120%, reply.before equal to the stored prior node. Undo: "
+                       "A an Agent again with remaining/width wired and done -> End, still selected at 120%, spare 2 "
+                       "kept, the saved node equal to reply.before; Redo: the saved call node again. Caller r2 ran "
+                       "with the same outcome and values. A call-cycle binding added no caller revision and kept the "
+                       "pin on child r1; adopting child r2 (edited in the dock) made caller r3; after an unrelated edit "
+                       "(r4) the rollback made r5 pinning child r1 with spare 5, r4 still on r2, and r5 ran as r1."),
+    "V13/WFA-01": ("pass", [T + "test_wfa01_conversion_keeps_the_complete_effective_configuration_without_a_model_request",
+                            T + "test_native_convert_the_child_keeps_the_leaf_and_runs_equivalently", E_CONVERT],
+                   "API: converting Check kept the same Agent revision with the same role, Skill, model, tools "
+                   "(read scope), policy and opaque extension in the child's effective configuration; the threshold "
+                   "literal 3 stayed the leaf's value in the child and the score became its input (presence bound / "
+                   "literal); the caller's effective configuration through the call was the same; the child's draft "
+                   "has Check as its entry; no model request was made by the conversion, one by the run. Browser: "
+                   "after Convert the Designer's dock showed the child Take child (same workspace, no navigation) "
+                   "with its stencil palette (Add Node) and its entry A selected as an Agent; the child revision's "
+                   "entry is A with the same Agent and wiring."),
+    "V13/WFA-02": ("pass", [T + "test_wfa02_unsaved_edits_survive_the_conversion_and_the_prior_node_is_returned",
+                            T + "test_native_convert_a_failed_conversion_leaves_no_partial_change", E_CONVERT],
+                   "API: an unsaved edit (B reads large) and the layout with its viewport were saved with the "
+                   "conversion (generation + 1); the reply's before is the exact prior node and restoring it gives "
+                   "back the edited body; the run gave (5, 4). A failed save left no partial draft or row. Browser: "
+                   "the unsaved literal spare 2 survived the conversion, Undo restored the prior node (equal to "
+                   "reply.before once saved), its in wires and done -> End, the selection on A and the 120% "
+                   "viewport; the failed conversion (name_taken) left the draft generation unchanged."),
 }

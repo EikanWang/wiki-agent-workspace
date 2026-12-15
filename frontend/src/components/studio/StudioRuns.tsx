@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunRow } from "../DataEditor";
 import {
-  type Boundary, type DefView, type Event, type ForkPreview, requestId, type Rule, type RunView, sget, spost, storePath, studioToken, type Verdict,
+  type Boundary, type DefView, type Event, type ForkPreview, requestId, type Rule, type RunView, sget, spost, storePath, studioToken, type Verdict, type Wait,
 } from "../agentStudioApi";
 import { type Base, baseOf, cap, errText, j, type Msg, short, Status, ValueInput } from "./common";
 import { RunPins } from "./StudioCatalog";
@@ -24,6 +24,7 @@ function sitesOf(body: Record<string, unknown> | null): string[] {
   return out;
 }
 const parseOther = (t: string): unknown => { try { return JSON.parse(t); } catch { return t; } };
+const external = (w: Wait): boolean => !!w.event && w.event !== "studio.reply";
 
 export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0 = "normal", onView, follow = true, values = [] }: {
   store: string; project: string; view: DefView; runs: RunRow[]; run: string | null; setRun: (r: string | null) => void;
@@ -207,9 +208,9 @@ export function RunDetail({ store, run, onFork, onView, follow = true }: { store
       )}
       {(v.waits ?? []).map((w) => (
         <fieldset key={w.wait} className="wf-fieldset" data-testid="as-wait" data-node={w.node}>
-          <legend>{w.label ?? w.node} waits for {w.grant === "approve" ? "an approval" : "an answer"}{w.round ? ` (Round ${w.round})` : ""}</legend>
+          <legend>{w.label ?? w.node} waits for {external(w) ? <>the external event <code>{w.event}</code></> : w.grant === "approve" ? "an approval" : "an answer"}{w.round ? ` (Round ${w.round})` : ""}</legend>
           {w.prompt != null && <div className="small">{typeof w.prompt === "string" ? w.prompt : j(w.prompt)}</div>}
-          {w.reply === "Boolean" ? <>
+          {external(w) ? <div className="small" data-testid="as-wait-external">Only its provider's delivery resolves it (the operator's delivery inbox); a reply cannot.</div> : w.reply === "Boolean" ? <>
             <button className="btn small primary" onClick={() => void act("approved", () => spost(`${path}/replies`, { wait: w.wait, value: true, requestId: requestId("reply") }))} data-testid="as-wait-approve">Approve</button>
             <button className="btn small" onClick={() => void act("refused", () => spost(`${path}/replies`, { wait: w.wait, value: false, requestId: requestId("reply") }))} data-testid="as-wait-refuse">Refuse</button>
           </> : <form className="as-row" onSubmit={(e) => { e.preventDefault(); void act("answered", () => spost(`${path}/replies`, { wait: w.wait, value: replies[w.wait] ?? "", requestId: requestId("reply") })); }}>

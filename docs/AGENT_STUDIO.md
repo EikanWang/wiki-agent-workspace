@@ -33,11 +33,12 @@ action:
 |---|---|
 | `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`, optionally `depends` {claim: [claims it depends on]} and `overstate` {claim, revision} to aim the `overstate` fault). |
-| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
+| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, delivered through the project's delivery inbox and reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
 `perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
 candidate End `perf.candidate-end@1`. Nothing reaches a real repository, device or PR. |
 | `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
 | `wikitask` | The glue between a ready intake result and the `wiki` review: the trusted adapter to a typed `WikiQuestion`, the response formatters and the User Output End. |
+| `perftask` | The glue between a request and the `perf` optimizer: the `PerfProfile` / `PerfProfiles` types (an authorized measurement profile: its match fields, the goal / metric / bound fields and the environment), Keys `perftask.profiles@1` (the profiles' match keys for the validator; an optional Run Time pin narrows them to one, and a pin outside the list fails the run `access_denied` before any interpretation), the trusted adapter `perftask.state@1` (a ready TaskSpec of the profile the validator selected → the initial `PerfState`: metric, bound and unit must match the workload, else `invalid_goal`), the Finish `perftask.finish@1` (perf Finish plus its status and reason) and the formatter `perftask.respond@1`. No device is ever substituted: a request no authorized profile matches ends `partial` `profile_unavailable` with the optimizer undispatched. |
 
 A pack holds no graph: authors draw every workflow by hand from an empty project. A pack is only typed descriptors
 and the names of their implementations: installing one that names an implementation this build does not register,
@@ -57,7 +58,8 @@ Q2").
 A project's **observations** are what the outside world reports to a pack (`measurement`, `profile`, `branch`,
 `pull_request`, `fault`, `sample` rows `{id, kind, body}`). An admin appends them with
 `POST /api/v1/studio/stores/{store}/projects/{project}/observations` (`GET` lists them); a row is immutable and the
-newest row of a kind is the current state. Runs never write them.
+newest row of a kind is the current state. Runs never write them. A provider's notification and the rows it reports
+are delivered together through the delivery inbox (see [Running and debugging](#running-and-debugging)).
 
 A project can have a read-only **source collection** (versioned documents the source tools read). The operator
 appends revisions; runs never write it. A new revision of a path becomes its current revision; a `(path, revision)`
@@ -144,6 +146,9 @@ Policy, a preview token or an old receipt).
   a Branch selector or a child return (`restricted_transfer` / `restricted_disclosure`); reads show
   `{"restricted": "reviewer"}` without a digest to principals without `review`. A privileged action input that
   needs a grant (e.g. `core.promote@1`'s `approval`) accepts only a value carrying it (`core.grant-approval@1`).
+  A literal typed into a graph (a Data node value, a literal argument or field) is part of the revision source and
+  is not redacted, whatever its type (owner decision): anyone who may read the revision sees it. Bring restricted
+  data in as a run input or a produced value instead.
 - **Hiding.** `POST …/projects/{p}/visibility` `{principal, definition, visible}` hides a definition from one
   principal: it leaves catalog, palette, drafts, dependents, exports and runs (also as a called child: invocations,
   events, data, usage, tool log), with no name, id or count; its ids answer 404.
@@ -212,7 +217,18 @@ revision, any route, also one never taken), with the path in the message; more t
 calls is `depth_exceeded`. Launch checks both again, so a stored revision that breaks them dispatches nothing.
 
 The UI panels are in `frontend/src/components/studio/StudioComposition.tsx` (`ConvertLeaf`, `ExtractNodes`,
-`SiteBinding`, `ProjectTransfer`) over `studio/compositionApi.ts`; the Studio view does not mount them yet.
+`SiteBinding`, `ProjectTransfer`) over `studio/compositionApi.ts`. The Designer mounts them through `ComposeSite`
+in the inspector: Convert for a selected Agent leaf of the working copy, the binding of a selected call or Agent
+site of the frozen revision shown (when the working copy has no edits), and Extract for the nodes marked with
+Shift+click (on a stored draft without unsaved edits; the panel offers to save one). A conversion sends the working
+copy with it and becomes one step of the canvas history (`Editor.absorb`: the server already saved it, so the bar
+reads "saved"); Undo puts back the exact prior node (the reply's `before`) with its wires, keeping the selection and
+the viewport, and leaves an unsaved change to save. The new child opens in the Designer's dock as a second Designer
+(same workspace), with the entry Agent selected. `ProjectTransfer` is folded under the project's component list
+(**Export / import project**); an import opens the new project.
+
+When no installed End returns the exported values of an extraction unchanged, the extraction ends the child with
+the site-typed `core.project@1` End (as a conversion does).
 
 ## Running and debugging
 
@@ -230,6 +246,28 @@ values per Round, usage per attempt, and the recorded Round boundaries; a bounda
 A task attempt that outlasts its descriptor's attempt timeout on the store clock is retried as a new attempt of the
 same operation on the same input versions; a result that arrives later for the timed-out attempt is recorded once as
 a discarded `late` step and changes nothing.
+
+A Wait that declares an external event (for example the perf Observe Wait, `pull_request.state_changed`) is
+resolved only by its provider's delivery, never by a reply: `POST runs/{run}/replies` to it is refused (422
+`external_event`) before anything is admitted, and the run view lists the Wait's `event` without reply controls.
+The provider side is the project's **delivery inbox**, an operator / test-harness action that needs `admin` on the
+project (authors and reviewers cannot use it):
+
+| Route | Body → response |
+|---|---|
+| `POST /api/v1/studio/stores/{store}/projects/{project}/deliveries` | `{run, event, payload, deliveryId, requestId, observations?}` → `{run, deliveryId, event, inboxEvent, inbox, resumed, observations, deliveredBy, status, seq}` |
+
+`event` must be an external event some installed Wait capability declares (`studio.reply`, and so approvals and
+answers, never are: 422 `unknown_event`), and `payload` holds exactly that event's correlation fields as text (422
+`bad_payload`), for example `{providerAccount, repositoryId, optimizationPrId}`. `run` names the project's run whose
+synthetic world (its event channel) receives it. The optional `observations` rows (as in `…/observations`) are
+recorded in the transaction that admits the delivery, so a merge's reported state and its notification land
+together. The event then enters the engine inbox under `deliveryId`: it resolves the matching Wait now, or stays
+`pending` for the Wait that registers later (the Observe inbox is durable from the pair's creation). A `deliveryId`
+enters a run's world once: a replay returns the first answer (`replayed: true`), the same id with another body is
+409 `delivery_conflict`; a `requestId` reused with another body is 409 `request_conflict`. Each delivery is kept as
+an audit record (who delivered what into which run, the inbox event and the runs it resumed); an interrupted delivery
+is completed by its replay.
 
 A Wait whose `timeoutSeconds` (the core Approval and Clarification: 86400) passes takes its `timeout` route: the
 server checks every 30 seconds and drives the run on; a reply sent after that is refused (409 `wait_closed`).
@@ -298,7 +336,11 @@ with the token and a request id) creates one branch per request id, also when re
 consumed token conflicts. `GET runs/{id}/fork/lineage` shows a branch's parent, boundary, overrides, the imported
 versions with their origin and the inherited prefix apart from its own work; `GET runs/{id}/fork/diff` aligns a
 branch with the run it was forked from by Round (inherited Rounds resolved from their owner) and names the missing
-steps, the first changed operand and each side's requested and effective exit.
+steps, the first changed operand and each side's requested and effective exit. Both need only `read` on both runs
+and show values as the actor may see them now: without `review` a restricted operand or override (also one derived
+from a restricted value) is a placeholder, is not compared (a hidden change is never named as a change) and the
+lineage withholds the `overrideDigest` that would confirm a guess. In the event log (and so in the run export) the
+call and return of an invocation whose workflow is hidden from the actor name no handler or workflow.
 
 A Wait descriptor may name `deadlineBy`, a Number input (`port`) or a field of a record input (`port.field`)
 carrying an absolute deadline: a Wait reached again (another Round, another operation) then keeps that original
@@ -370,6 +412,9 @@ contract's aliases, units and corrections, and decides ready / ask / limit / una
 `maxReplies` N permits at most N questions and N + 1 interpretations; an unanswered question times out after
 `windowSeconds` (`clarification_timeout`); exhausted replies return a partial `clarification_limit` result with the
 open fields; a denied local repeat returns `budget_exhausted`. No business node runs before the task is ready.
+A contract field may name other fields in `unless`: it is then required only while none of them holds a value (a
+selected profile supplies the device and workload, say). With `profileFields`, a complete task is matched against the
+supplied `TaskProfiles`; no match is `unavailable` (`profile_unavailable`, gap `profile`), never a substitute.
 
 A question belongs to one Clarification Wait. Exactly one admissible answer is accepted per question (a second
 respondent gets `answer_slot_taken`); the answer is frozen as its own input version and continues the same root run.
@@ -384,12 +429,13 @@ resolution fences the answer and fails the run with `access_denied`.
 | `POST /runs/{run}/waits/{wait}/answers` | `{requestId, questionId, expectedWaitRevision, subjectDigest, answer: {text, attachmentRefs}}` → 202 receipt |
 | `GET /runs/{run}/transcript[?cut=N]` | message, question and answer items at their event cursors and the result with its End operation; reading sends nothing |
 
-The UI component `frontend/src/components/StudioInteractionPanel.tsx` (API: `studioInteractionApi.ts`) renders this
-panel. It is not mounted in this candidate. To mount it, render
-`<StudioInteractionPanel store={store} project={project} revisions={…} designTimeReason={health?.designTime.reason}
-onOpenRun={(run) => …} />` in `AgentStudio.tsx`'s project body, with `revisions` the frozen workflow revisions of the
-project (`{revision, label}`). The composer buffer is kept per store tab (session storage), so it survives a project
-switch; a denied refresh clears the shown transcript and questions.
+The Interaction Panel (`frontend/src/components/StudioInteractionPanel.tsx`, API `studioInteractionApi.ts`) is the
+**Messages** tab of the Designer's dock. It offers the workflow's frozen revisions (newest first; a selected older
+revision is never replaced by a newer one), Run Time as the only enabled target, the transcript of the current run,
+one answer box per open question and the run's other pending actions (an approval, with its grant) listed apart with
+no answer box. The result names its End operation and opens the run on that node. The unsent text is kept per store,
+project and workflow (session storage): it survives switching projects and is never offered to another workflow. A
+refused refresh (403/404) clears the shown transcript and questions and stops refreshing.
 
 ## Command line
 

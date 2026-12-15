@@ -371,6 +371,19 @@ def convert(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 # ====================================================================== extract a subgraph
+def _site_end(realm: Realm):
+    """The End an extraction falls back to when no installed End fits (as a conversion does, `_end_for`): the
+    site-typed projection End, typed by the exported values and added to the realm's release."""
+    def end_for(ports: dict[str, str]):
+        for ref, d in sorted(release.descriptors(realm.db).items()):
+            if d["kind"] == "end" and d.get("ports") == "site" and "completed" in (d.get("statuses") or ()):
+                name = f"{ref}#{digest_of(ports)[:12]}"
+                h = realm.reg.handlers.get(name) or realm.reg.add(release.site_handler(d, name, ports))
+                return h, list(range(len(ports)))
+        return None
+    return end_for
+
+
 def extract(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     """Preview (`preview: true`) or commit the extraction of `nodes` of a draft as a new child workflow called in their
     place (`agents.preview_extract`). A commit freezes the child at revision 1 and saves the caller's draft once."""
@@ -382,7 +395,7 @@ def extract(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         raise bad("nodes lists the node ids to extract", location="nodes")
     realm = Realm(db, project, content, ends=True)
     try:
-        pv = agents.preview_extract(realm, realm.root, sel, PENDING)
+        pv = agents.preview_extract(realm, realm.root, sel, PENDING, end_for=_site_end(realm))
     except ApiError as exc:
         raise bad(exc.message, location="nodes") from None
     out = {"nodes": pv["nodes"], "scope": pv["scope"], "callNode": pv["callNode"], "boundary": pv["boundary"],

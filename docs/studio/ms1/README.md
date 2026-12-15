@@ -44,7 +44,7 @@ the UI (`scripts/install.sh` or `scripts/setup.sh`) and run `scripts/studio-cand
 
 The candidate is the installed WAW service. The owner deploys it with `scripts/install.sh` and
 `scripts/service.sh` (see [../../AGENT_DEPLOYMENT.md](../../AGENT_DEPLOYMENT.md)); the install builds the UI into
-`frontend/dist`. The service must bind `127.0.0.1` (port 8765 by default), and `status` warns when it does not.
+`frontend/dist` and listens on port 8765 by default; `status` prints its bind address.
 Run these from the repository root of the installed checkout:
 
 ```bash
@@ -103,6 +103,12 @@ This command:
 
 - copies the manifests
 - reproduces M0 in a disposable directory ([tools/m0_reproduce.sh](tools/m0_reproduce.sh))
+- records the first run ([tools/first_run.py](tools/first_run.py)). It starts the sandbox candidate if it is not
+  running (and stops it again afterwards). Then, over HTTP and in the `diagnostic` store only, it creates two fresh
+  blank projects, draws, freezes and runs the evidence review (with a reviewer sign-off of each draft) and the
+  performance optimizer on the synthetic fixtures, and answers every Wait as the reviewer. It writes
+  `receipts/first-run.txt`: one section per check, each with the expected and the observed oracle, ending
+  `[exit 0]` or `[exit 1]`. The author stores stay without projects
 - runs the Studio backend tests with JUnit output and the Studio browser tests against the candidate's UI build
 - runs [tools/assemble.py](tools/assemble.py)
 
@@ -127,5 +133,7 @@ This does not weaken isolation or integrity:
   immutable-revision triggers). It is opened only by the Studio layer and never shares WAW's database.
 - **Access.** Every Studio route sits behind WAW's sign-in (`require_auth`, and `require_auth_mutating` with CSRF
   and Origin checks). Principal tokens are checked per store.
-- **Effects.** The candidate binds to 127.0.0.1 and has no network, model or external write. The only write
-  capability is an isolated sink table.
+- **Effects.** The candidate has no network, model or external write. The only write capability is an isolated
+  sink table.
+- **Bind address (informational).** The installed service listens on `0.0.0.0:8765`, as the owner intends and has
+  approved; the sandbox candidate used for the evidence binds `127.0.0.1`.
