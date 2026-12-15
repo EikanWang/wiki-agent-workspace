@@ -1,0 +1,20 @@
+.as-panel { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+.as-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.as-list { list-style: none; margin: 0; padding: 0; }
+.as-list button { width: 100%; text-align: left; background: none; border: 0; padding: 3px 6px; border-radius: 4px; color: inherit; cursor: pointer; }
+.as-list button.active, .as-list button:hover { background: var(--hover, rgba(127, 127, 127, 0.15)); }
+.as-view { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.as-body { display: flex; flex: 1; min-height: 0; }
+.as-components { width: 220px; flex: none; overflow: auto; border-right: 1px solid var(--border, #8884); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.as-new { display: flex; flex-direction: column; gap: 4px; }
+.as-main { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; }
+.as-workflow { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.as-runs, .as-editor { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.as-block { display: flex; flex-direction: column; gap: 4px; }
+.as-input { display: inline-flex; gap: 4px; align-items: center; margin-right: 8px; }
+.as-json, .as-block textarea { font-family: var(--mono, monospace); font-size: 12px; width: 100%; }
+.as-pre { font-size: 12px; max-height: 240px; overflow: auto; margin: 0; padding: 6px; background: var(--code-bg, rgba(127, 127, 127, 0.08)); }
+.as-table { font-size: 12px; border-collapse: collapse; }
+.as-table td { padding: 1px 6px; border-bottom: 1px solid var(--border, #8882); }
+.as-diags { margin: 0; padding-left: 18px; font-size: 12px; }
+.as-run { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border, #8884); padding-top: 6px; }

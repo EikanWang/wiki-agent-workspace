@@ -4,9 +4,10 @@
    Coordinates, folding, pinned rows and the view (mode, pan, zoom) are layout only: they never change the definition.
 
    Nothing here knows a particular workflow: stencils come from the registry release, ports from its handlers. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
-import { ApiError, del, get, post, put } from "../api";
+import { ApiError, post } from "../api";
+import { CanvasApiContext } from "./canvasApi";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
@@ -108,7 +109,7 @@ function portsOf(n: NNode, reg: NRegistry): Ports {
     case "join": return { ins: more([], n.in), outs: [{ name: "completedArms", type: "ArmList", required: true }], outcomes: ["done"] };
     case "loop": return { ins: Object.keys(n.slots ?? {}).map((s) => ({ name: `slots.${s}`, required: true })), outs: more([], n.out), outcomes: reasonsOf(n) };
     // a call's ports are its pinned child's interface (once it was read): run inputs, End outputs and returns
-    case "workflowAgent": { const c = callPorts(n); return { ins: more(c?.ins ?? [], n.in), outs: more(c?.outs ?? [], n.out), outcomes: [...new Set([...(c?.outcomes ?? []), ...next])] }; }
+    case "workflowAgent": { const c = callPorts(n, reg.source); return { ins: more(c?.ins ?? [], n.in), outs: more(c?.outs ?? [], n.out), outcomes: [...new Set([...(c?.outcomes ?? []), ...next])] }; }
     default: return {
       ins: more((h?.inputs ?? []).map((p) => ({ name: p.name, type: p.type, required: p.required !== false })), n.in),
       outs: more((h?.outputs ?? []).map((p) => ({ name: p.name, type: p.type, required: p.required !== false })), n.out),
@@ -197,8 +198,10 @@ function place(def0: WDef, reg: NRegistry, stencil: string, loop: string): Res {
     return { def, sel: `data:${join(loop, id)}` };
   }
   const h = reg.handlers.find((x) => x.name === stencil);
+  const call = stencil.startsWith("call:") ? reg.calls?.find((c) => `call:${c.id}@${c.revision}` === stencil) : undefined;
   let n: NNode;
-  if (h) {
+  if (call) n = { kind: "workflowAgent", workflow: { id: call.id, revision: call.revision }, in: {}, out: Object.fromEntries(call.outputs.map((p) => [p.name, mk(p.name, p.type)])), next: {} } as NNode;
+  else if (h) {
     const out = Object.fromEntries((h.outputs ?? []).map((p) => [p.name, mk(p.name, p.type)]));
     n = { kind: h.kind, handler: h.name, ...(h.kind === "agent" && h.role ? { role: h.role.id, skill: h.role.skill } : {}), in: {}, out, ...(h.kind === "end" ? {} : { next: {} }) };
   } else if (stencil === "decision") n = { kind: "decision", op: "eq", in: {}, out: { value: mk("value", "Boolean") }, next: {} };
@@ -211,7 +214,7 @@ function place(def0: WDef, reg: NRegistry, stencil: string, loop: string): Res {
     const iteration = mk("iteration", typeFor(reg, "Iteration", isCount), data);
     n = { kind: "loop", entry: "", maxIterations: 1, iteration, slots: {}, data, nodes: {}, publish: { [BUDGET]: {} }, out: { [REASON]: mk(REASON, typeFor(reg, "ExitReason", isString)) }, next: { [BUDGET]: "" } };
   } else return { error: `The release ${reg.release} has no stencil ${stencil}` };
-  const id = uid(nodeIds(def), h ? h.name.slice(h.name.lastIndexOf(".") + 1) : stencil);
+  const id = uid(nodeIds(def), call ? call.title.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "call" : h ? h.name.slice(h.name.lastIndexOf(".") + 1) : stencil);
   scope.nodes[id] = n;
   // a schema-4 graph returns exactly the statuses of its one End handler
   if (h?.kind === "end" && !loop && def.schemaVersion === 4 && Array.isArray(h.statuses)) def.returns = [...h.statuses];
@@ -463,7 +466,7 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
   const folded = new Map<string, DRef>();
   if (mode === "control") for (const d of data) { const p = producer.get(d.id); if (p && (p.what === "output" || p.what === "result") && layout.data?.[d.id]?.folded !== false) folded.set(d.id, p); }
   const dh = (d: DataEnt) => DH + (values ? 14 : 0) + (layout.data?.[d.id]?.folded === false ? fieldsOf(reg, d.rec.type).length * 14 : 0) + (layout.data?.[d.id]?.pinned ?? []).length * 14;
-  const inner = (e: { path: string; node: NNode }) => (e.node.kind !== "workflowAgent" ? 0 : 1 + (callExpanded(layout, e.path) ? callChildNodes(e.node)?.length ?? 0 : 0));
+  const inner = (e: { path: string; node: NNode }) => (e.node.kind !== "workflowAgent" ? 0 : 1 + (callExpanded(layout, e.path) ? callChildNodes(e.node, reg.source)?.length ?? 0 : 0));
   const rowsOf = Object.fromEntries(ents.map((e) => [e.path, inner(e)]));
   const nh = (p: string) => HEAD + ROW * Math.max(ports[p].ins.length, ports[p].outs.length + ports[p].outcomes.length, 1) + 8 + ROW * [...folded.values()].filter((r) => r.node === p).length + ROW * (rowsOf[p] ?? 0);
   const autoOp: Record<string, Box> = {}, autoDat: Record<string, { x: number; y: number }> = {};
@@ -567,7 +570,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
   const live = useRef<Work | null>(w);
   live.current = src ? w : null;
   const id = src?.id ?? "";
-  const api = `/workflows/${encodeURIComponent(id)}`;
+  const capi = useContext(CanvasApiContext);
   const text = src && w ? stable(w.def) : "";
   const older = !!src?.saved && src.saved.revision !== src.head;
   const clean = !!src?.saved && !w?.draft && same(w?.def, src.saved);
@@ -577,7 +580,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
     if (!text || !w) return;
     const ac = new AbortController();
     const t = window.setTimeout(() => {
-      post<{ valid: boolean; errors: Problem[]; warnings: Problem[] }>("/workflows/validate", { definition: { ...w.def, revision: w.def.revision ?? w.base + 1 } })
+      capi.validate({ ...w.def, revision: w.def.revision ?? w.base + 1 }, id)
         .then((r) => { if (!ac.signal.aborted) setDiag({ key: text, state: "ready", errors: r.errors ?? [], warnings: r.warnings ?? [] }); })
         .catch((e) => { if (!ac.signal.aborted) setDiag({ key: text, state: "error", errors: [], warnings: [], error: errText(e) }); });
     }, 200);
@@ -599,10 +602,10 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
         try {
           if (c.draft) {
             if (stable(c.def) !== c.stored) return;
-            const r = await put<DraftInfo>(`${api}/draft`, { definition: c.def, layout: c.layout, baseRevision: c.base, token: c.token });
+            const r = await capi.saveDraft(id, { definition: c.def, layout: c.layout, baseRevision: c.base, token: c.token });
             setW((x) => (x && x.stamp === c.stamp ? { ...x, token: r.token, storedLayout: sent } : x));
           } else {
-            await put(`${api}/layout`, { layout: c.layout });
+            await capi.saveLayout(id, c.layout);
             setW((x) => (x && x.stamp === c.stamp ? { ...x, storedLayout: sent } : x));
           }
         } catch (e) {
@@ -642,7 +645,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
     try {
       await chain.current;
       const tok = live.current?.token ?? c.token;
-      const r = await put<DraftInfo>(`${api}/draft`, { definition: c.def, layout: c.layout, baseRevision: c.base, token: tok });
+      const r = await capi.saveDraft(id, { definition: c.def, layout: c.layout, baseRevision: c.base, token: tok });
       setW((x) => (x && x.stamp === c.stamp ? { ...x, draft: true, token: r.token, base: r.baseRevision ?? 0, stored: stable(c.def), storedLayout: stable(c.layout), stale: false } : x));
       say({ text: `Draft saved (unpublished${r.valid ? "" : `, ${(r.errors ?? []).length} diagnostics`}): it does not run until it is published as a revision.` });
       opts.current.onChanged();
@@ -652,14 +655,14 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
       say({ text: `The draft was not saved — ${errText(e)}`, error: true });
       return false;
     } finally { setBusy(false); }
-  }, [api]);
+  }, [capi, id]);
   const publish = useCallback(async () => {
     const c = live.current;
     if (!c) return false;
     setBusy(true);
     try {
       await chain.current;
-      const r = await put<{ definition: NativeDef; created: boolean }>(api, { definition: c.def, layout: c.layout, baseRevision: c.base });
+      const r = await capi.publish(id, { definition: c.def, layout: c.layout, baseRevision: c.base });
       opts.current.onMsg({ text: r.created ? `Published as revision ${r.definition.revision}.` : "No change: the latest revision is the same." });
       opts.current.reload();
       opts.current.onChanged();
@@ -670,18 +673,18 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
       say({ text: `Not published — ${errText(e)}${e instanceof ApiError && e.code === "STALE_REVISION" ? " (this copy is kept in the editor)" : ""}`, error: true });
       return false;
     } finally { setBusy(false); }
-  }, [api]);
+  }, [capi, id]);
   const discardDraft = useCallback(async () => {
     const never = !src?.saved;
     if (!(await confirmAction({ title: "Discard the draft?", message: never ? `Discard the unpublished draft ${id}? It was never published: nothing of it stays.` : `Discard the unpublished draft of ${id}? The saved revisions stay.`, confirmLabel: "Discard draft" }))) return;
     try {
       await chain.current;
-      await del(`${api}/draft`);
+      await capi.discardDraft(id);
       if (never) opts.current.onDeleted(); else { opts.current.reload(); opts.current.onChanged(); }
     } catch (e) {
       say({ text: `The draft was not discarded — ${errText(e)}`, error: true });
     }
-  }, [api, id, !src?.saved]);
+  }, [capi, id, !src?.saved]);
   if (!src || !w) return null;
   const pending = diag.key !== text;
   return {
@@ -710,18 +713,18 @@ export interface ReplayState { run: string; def: WDef | null; replay: Replay | n
 export function useReplay(run: string | null, iteration: number | null, viewer: string, loop: string | null = null): ReplayState | null {
   const [def, setDef] = useState<{ run: string; def: WDef | null; error: string | null } | null>(null);
   const [rep, setRep] = useState<{ key: string; replay: Replay | null; error: string | null } | null>(null);
-  const key = run ? `${run}|${iteration ?? ""}|${viewer}|${loop ?? ""}` : "";
+  const capi = useContext(CanvasApiContext);
+  const key = run ? `${capi.key}|${run}|${iteration ?? ""}|${viewer}|${loop ?? ""}` : "";
   useEffect(() => {
     if (!run) return;
     let on = true;
-    get<{ definition: WDef }>(`/workflows/runs/${run}`).then((r) => { if (on) setDef({ run, def: r.definition, error: null }); }).catch((e) => { if (on) setDef({ run, def: null, error: errText(e) }); });
+    capi.runDefinition(run).then((r) => { if (on) setDef({ run, def: r.definition, error: null }); }).catch((e) => { if (on) setDef({ run, def: null, error: errText(e) }); });
     return () => { on = false; };
   }, [run]);
   useEffect(() => {
     if (!run) return;
     let on = true;
-    const q = [iteration != null ? `iteration=${iteration}` : "", loop ? `loop=${encodeURIComponent(loop)}` : "", viewer ? `as=${encodeURIComponent(viewer)}` : ""].filter(Boolean).join("&");
-    get<Replay>(`/workflows/runs/${run}/replay${q ? `?${q}` : ""}`).then((r) => { if (on) setRep({ key, replay: r, error: null }); }).catch((e) => { if (on) setRep({ key, replay: null, error: errText(e) }); });
+    capi.replay(run, { iteration, loop, viewer }).then((r) => { if (on) setRep({ key, replay: r, error: null }); }).catch((e) => { if (on) setRep({ key, replay: null, error: errText(e) }); });
     return () => { on = false; };
   }, [key]);
   if (!run) return null;
@@ -756,8 +759,8 @@ const curve = (x1: number, y1: number, s1: number, x2: number, y2: number, s2: n
 };
 const slotOf = (port: string) => (port.startsWith("slots.") ? port.slice(6).split(".")[0] : null);
 /** The last rows of a call node: a toggle, and (expanded) the nodes of its pinned child; its ports stay on the boundary. */
-function CallInner({ n, path, w, y, expanded, onToggle }: { n: NNode; path: string; w: number; y: number; expanded: boolean; onToggle?: (path: string) => void }) {
-  const kids = expanded ? callChildNodes(n) : undefined;
+function CallInner({ n, path, w, y, expanded, source, onToggle }: { n: NNode; path: string; w: number; y: number; expanded: boolean; source?: string; onToggle?: (path: string) => void }) {
+  const kids = expanded ? callChildNodes(n, source) : undefined;
   return (
     <g transform={`translate(8,${y})`} data-testid="ncv-call-inner" data-node={path} data-expanded={expanded ? "true" : "false"}>
       <g className="ncv-folded" role="button" tabIndex={onToggle ? 0 : -1} aria-pressed={expanded} aria-label={`${expanded ? "Collapse" : "Expand"} the child of ${path} inline`}
@@ -927,7 +930,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
                 <text x={4} y={ROW - 5} className="meta">▤ {cut(id, 20)} ⊞</text>
               </g>
             ))}
-            {kind === "workflowAgent" && <CallInner n={n} path={e.path} w={b.w} y={HEAD + ROW * (rows + mine.length) + 4} expanded={callExpanded(layout, e.path)} onToggle={onToggleCall} />}
+            {kind === "workflowAgent" && <CallInner n={n} path={e.path} w={b.w} y={HEAD + ROW * (rows + mine.length) + 4} expanded={callExpanded(layout, e.path)} source={reg.source} onToggle={onToggleCall} />}
           </g>
         );
       })}
@@ -1116,6 +1119,7 @@ function ReturnsField({ ed, statuses, ro }: { ed: Editor; statuses?: string[]; r
   );
 }
 function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: { ed: Editor; reg: NRegistry; path: string; ro: boolean; problems: Problem[]; askDelete: (target: string) => void; onCommitted: (revision: number, text: string) => Promise<void> }) {
+  const capi = useContext(CanvasApiContext);
   const def = ed.def, n = nodeAt(def, path);
   const [type, setType] = useState("");
   if (!n) return null;
@@ -1157,7 +1161,7 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
       {kind === "agent" && (resolved
         ? <button className="btn" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: ed.id, revision: ed.saved!.revision, nodePath: path.split("/"), returnTo: `wf:${ed.id}` }))} data-testid="ncv-open-skill">Open bound Skill</button>
         : <div className="small muted" data-testid="ncv-skill-unresolved">unsaved graph: no resolved binding — save a revision to open the bound Skill</div>)}
-      {(kind === "agent" || kind === "task" || kind === "workflowAgent") && ed.def.schemaVersion === 4 && <ImplementationChoice key={`${ed.stamp}:${path}`} ed={ed} path={path} kind={kind} ro={ro} onCommitted={onCommitted} />}
+      {capi.library && (kind === "agent" || kind === "task" || kind === "workflowAgent") && ed.def.schemaVersion === 4 && <ImplementationChoice key={`${ed.stamp}:${path}`} ed={ed} path={path} kind={kind} ro={ro} onCommitted={onCommitted} />}
       {kind === "end" && !loop && ed.def.schemaVersion === 4 && <ReturnsField ed={ed} statuses={h?.statuses} ro={ro} />}
       {kind === "decision" && <Pick label="Comparison (left ? right)" test="ncv-op" value={n.op ?? ""} disabled={ro} none={false} options={Object.entries(OPS).map(([value, label]) => ({ value, label }))} onChange={(v) => change((m) => { m.op = v; })} />}
       {kind === "loop" && <>
@@ -1333,6 +1337,7 @@ interface Added { node: string; handler: string; literal: string; data: string; 
     exposed to another consumer through a visible projection task (a new revision; access is checked by the server). */
 function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRegistry; d: DataEnt; fixtures: Fixture[]; onCommitted: (revision: number, text: string) => Promise<void> }) {
   const fields = fieldsOf(reg, d.rec.type).filter((f) => resolveT(reg, f.type).kind === "collection");
+  const capi = useContext(CanvasApiContext);
   const [pick, setPick] = useState("");
   const [filter, setFilter] = useState("");
   const [row, setRow] = useState("");
@@ -1383,7 +1388,7 @@ function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRe
         {match.length > 8 && <li className="muted small">… {match.length - 8} more: narrow the filter</li>}
       </ul>
       <div className="small" data-testid="ncv-pinned">Pinned (layout only, no new revision): {pinned.length ? pinned.map((x) => <code key={x}>{x} </code>) : "none"}</div>
-      <fieldset className="wf-fieldset" data-testid="ncv-expose">
+      {capi.library && <fieldset className="wf-fieldset" data-testid="ncv-expose">
         <legend>Expose a pinned row to another consumer</legend>
         {!saved ? <div className="small muted">Exposing a row saves a new revision: publish (or discard) the unpublished graph first.</div> : <>
           <Pick label="Pinned row" test="ncv-expose-row" value={theRow} none={false} options={pinned.map((x) => ({ value: x }))} onChange={setRow} />
@@ -1397,7 +1402,7 @@ function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRe
           {shown?.added && <div className="small" role="status" data-testid="ncv-expose-result">Preview (nothing saved yet): adds the projection task <code>{shown.added.node}</code> ({shown.added.handler}) with the literal <code>{shown.added.literal}</code> and the data node <code>{shown.added.data}</code> → <code>{shown.added.consumer}</code>. No port per row is created.</div>}
           {shown?.error && <div className="small error-text" role="alert" data-testid="ncv-expose-error">Refused — {shown.error}</div>}
         </>}
-      </fieldset>
+      </fieldset>}
     </fieldset>
   );
 }
@@ -1539,6 +1544,7 @@ export interface CanvasProps {
 }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
 export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted }: CanvasProps) {
+  const capi = useContext(CanvasApiContext);
   const [replayOn, setReplayOn] = useState(false);
   const [iter, setIter] = useState<number | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -1600,6 +1606,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const isEnd = (stencil: string) => stencil === "end" || reg.handlers.find((h) => h.name === stencil)?.kind === "end";
   const stencils = [{ id: "data", label: "▤ Data", hint: "A data node: a run input, a literal or a produced value" },
     ...reg.handlers.map((h) => ({ id: h.name, label: `${ICON[h.kind] ?? "◻"} ${h.title || h.name}`, hint: `${h.kind} handler ${h.name}${h.kind === "end" ? " (an End: it closes the workflow)" : ""}` })),
+    ...(reg.calls ?? []).filter((c) => c.id !== ed.id).map((c) => ({ id: `call:${c.id}@${c.revision}`, label: `${ICON.workflowAgent} ${c.title} r${c.revision}`, hint: `A call of the workflow ${c.title} revision ${c.revision} (returns ${c.returns.join(", ")})` })),
     ...Object.entries(CONTROL).filter(([k]) => k !== "end").map(([k, label]) => ({ id: k, label: `${ICON[k] ?? "◻"} ${label}`, hint: `Control node: ${label} (no handler, role or Skill)` }))];
   const put = (stencil: string, into: string, at?: { x: number; y: number }) => {
     const r = place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
@@ -1707,8 +1714,8 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
           </span>
           <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
             title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
-          <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
-            title="Move the marked nodes of one scope (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
+          {capi.library && <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
+            title="Move the marked nodes of one scope (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>}
           <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>
           <label className="small ncv-seg">Replay run
             <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
@@ -1801,7 +1808,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
             <Pick label="Entry (the first node of a run)" test="ncv-entry" value={ed.def.entry ?? ""} disabled={ro} none="— none —" options={peersOf(ed.def, "").filter(([, n]) => n.kind !== "end").map(([k, n]) => ({ value: k, label: `${k} (${n.kind})` }))}
               onChange={(v) => ed.commit({ ...ed.def, entry: v })} />
             <div className="small muted">Select a node or a data node to edit its properties; every drag on the canvas has a control here.</div>
-            {ed.def.schemaVersion === 4 && <UseAsAgent ed={ed} onDone={(text) => ed.say({ text })} />}
+            {capi.library && ed.def.schemaVersion === 4 && <UseAsAgent ed={ed} onDone={(text) => ed.say({ text })} />}
           </div>
           {overview}
         </>}

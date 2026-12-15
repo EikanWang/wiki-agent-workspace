@@ -290,9 +290,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .workflows import routes as workflow_routes
 
         await workflow_routes.start(ctx)  # workflow runs resume from their checkpoints; waits time out
+        from .studio import routes as studio_routes
+
+        await studio_routes.start(ctx)  # Agent Studio stores: interrupted launches complete, runs resume
         try:
             yield
         finally:
+            await studio_routes.stop(ctx)
             await workflow_routes.stop(ctx)
             await search.stop(ctx)
             await insights_scheduler.stop()
@@ -413,6 +417,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .workflows import routes as workflow_routes
 
     api.include_router(workflow_routes.router)
+    from .studio import routes as studio_routes
+
+    api.include_router(studio_routes.router)
     from .workflows import library as workflow_library
 
     api.include_router(workflow_library.router)

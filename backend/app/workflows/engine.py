@@ -279,6 +279,9 @@ class Engine:
         self._roots: dict[str, str] = {}  # a child invocation → its root (whose adapters and world it shares)
         self._locks: dict[str, asyncio.Lock] = {}
         self.resolver = Resolver(db, int(self.policy["maxCallDepth"]))
+        # A host hold, consulted before every step of every run this engine drives (child invocations included): a
+        # run it holds is not stepped and keeps its checkpoint. A debugger uses it for breakpoints; none by default.
+        self.hold: Callable[[RunView], bool] | None = None
 
     def reg(self, run: RunView | dict[str, Any]) -> Registry:
         rel = run.registry if isinstance(run, RunView) else release_of(run)
@@ -356,15 +359,19 @@ class Engine:
 
     def start(self, definition: dict[str, Any], inputs: dict[str, Any], *, mode: str, adapters: Adapters | None = None,
               fixture: str | None = None, adapter_spec: dict[str, Any] | None = None, autopilot: bool = False,
-              world: Any = None, values: dict[str, str] | None = None) -> str:
+              world: Any = None, values: dict[str, str] | None = None, run_id: str | None = None,
+              policy: dict[str, Any] | None = None) -> str:
         """A new run of `definition` (validated first: nothing starts from an invalid graph) pinned with the release,
         handler, role and Skill revisions it resolves to. A native graph (schema 3 / 4) starts through
-        `native.runtime` (`values`: run input name → the stored input version it was taken from)."""
+        `native.runtime` (`values`: run input name → the stored input version it was taken from; `run_id`: the id
+        a host reserved for the run before it started, so an interrupted launch is replayed under the same id;
+        `policy`: overrides of the engine policy this run pins, e.g. its `maxActivations` budget)."""
         if isinstance(definition, dict) and definition.get("schemaVersion") in (3, 4):
             from .native import runtime
 
             return runtime.start(self, definition, inputs, mode=mode, adapters=adapters, fixture=fixture,
-                                 adapter_spec=adapter_spec, autopilot=autopilot, world=world, values=values)
+                                 adapter_spec=adapter_spec, autopilot=autopilot, world=world, values=values,
+                                 run_id=run_id, policy=policy)
         definition = self.prepare(definition)
         reg = self.reg(definition)
         clean: dict[str, Any] = {}
@@ -612,7 +619,7 @@ class Engine:
         for _ in range(max_steps):
             async with self._lock(run_id):
                 run = self.load(run_id)
-                if run.status != "running" or (until is not None and until(run)):
+                if run.status != "running" or (until is not None and until(run)) or (self.hold is not None and self.hold(run)):
                     break
                 try:
                     await self._step(run)

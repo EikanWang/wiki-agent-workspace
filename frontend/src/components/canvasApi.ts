@@ -1,0 +1,51 @@
+/* Where the native canvas (NativeCanvas.tsx, Composition.tsx) reads and stores what it edits. The Workflows view uses
+   the workflow engine's own routes (/workflows/…, the default); another host of the same canvas (Agent Studio)
+   provides its own source through `CanvasApiContext`. A source with `library: false` has none of the component
+   library's actions (implementations, extraction, exposing a row, forks of a child), which are routes of /library. */
+import { createContext } from "react";
+import { del, get, post, put } from "../api";
+import type { NativeDef, NLayout, NRegistry, Problem } from "./DataEditor";
+import type { DraftInfo, Replay, WDef } from "./NativeCanvas";
+
+export interface ChildRef { id: string; revision: number }
+export interface CanvasApi {
+  /** "" for the workflow engine; any other source names itself (the registries it serves carry it as `source`, and
+      the children its calls name are cached under it). */
+  key: string;
+  library: boolean;
+  validate: (definition: WDef & { revision: number }, id: string) => Promise<{ valid: boolean; errors: Problem[]; warnings: Problem[] }>;
+  saveDraft: (id: string, body: { definition: WDef; layout: NLayout; baseRevision: number; token: string | null }) => Promise<DraftInfo>;
+  saveLayout: (id: string, layout: NLayout) => Promise<unknown>;
+  publish: (id: string, body: { definition: WDef; layout: NLayout; baseRevision: number }) => Promise<{ definition: NativeDef; created: boolean }>;
+  discardDraft: (id: string) => Promise<unknown>;
+  runDefinition: (run: string) => Promise<{ definition: WDef }>;
+  replay: (run: string, q: { iteration: number | null; loop: string | null; viewer: string }) => Promise<Replay>;
+  child: (ref: ChildRef) => Promise<{ definition: NativeDef | null; layout: NLayout | null }>;
+  registry: (release: string) => Promise<NRegistry>;
+  runData: (run: string, viewer: string) => Promise<{ versions: { id: string; value?: unknown }[] }>;
+  invocations: (run: string, viewer: string) => Promise<{ root: string; tree: unknown }>;
+}
+
+const cap = encodeURIComponent;
+const qs = (q: Record<string, string | number | null | undefined>) => {
+  const s = Object.entries(q).filter(([, v]) => v != null && v !== "").map(([k, v]) => `${k}=${cap(String(v))}`).join("&");
+  return s ? `?${s}` : "";
+};
+
+export const workflowsCanvasApi: CanvasApi = {
+  key: "",
+  library: true,
+  validate: (definition) => post("/workflows/validate", { definition }),
+  saveDraft: (id, body) => put(`/workflows/${cap(id)}/draft`, body),
+  saveLayout: (id, layout) => put(`/workflows/${cap(id)}/layout`, { layout }),
+  publish: (id, body) => put(`/workflows/${cap(id)}`, body),
+  discardDraft: (id) => del(`/workflows/${cap(id)}/draft`),
+  runDefinition: (run) => get(`/workflows/runs/${run}`),
+  replay: (run, q) => get(`/workflows/runs/${run}/replay${qs({ iteration: q.iteration, loop: q.loop, as: q.viewer })}`),
+  child: (r) => get(`/workflows/${cap(r.id)}?revision=${r.revision}`),
+  registry: (release) => get(`/workflows/registry?release=${cap(release)}`),
+  runData: (run, viewer) => get(`/workflows/runs/${cap(run)}/data?as=${cap(viewer)}`),
+  invocations: (run, viewer) => get(`/workflows/runs/${cap(run)}/invocations?as=${cap(viewer)}`),
+};
+
+export const CanvasApiContext = createContext<CanvasApi>(workflowsCanvasApi);

@@ -1,0 +1,4 @@
+CREATE TABLE probe_run(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, actor TEXT NOT NULL, request_key TEXT NOT NULL, value INTEGER NOT NULL CHECK(value BETWEEN 0 AND 1000000), ref TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','completed')), result INTEGER, FOREIGN KEY(project_id,ref) REFERENCES component_pin, UNIQUE(project_id,actor,request_key), CHECK((state='queued' AND result IS NULL) OR (state='completed' AND result IS NOT NULL))) STRICT;
+CREATE TABLE probe_job(run_id TEXT PRIMARY KEY REFERENCES probe_run, state TEXT NOT NULL CHECK(state IN ('ready','done'))) STRICT;
+CREATE TABLE probe_event(run_id TEXT NOT NULL REFERENCES probe_run, seq INTEGER NOT NULL CHECK(seq>0), kind TEXT NOT NULL, PRIMARY KEY(run_id,seq)) STRICT;
+CREATE INDEX probe_ready ON probe_job(state);

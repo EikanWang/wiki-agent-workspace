@@ -185,6 +185,8 @@ class Settings:
     workflows: dict[str, Any] = field(default_factory=dict)
     # [skill_packages]: import limits of the Skill package editor (max_files, max_bytes); kept as written
     skill_packages: dict[str, Any] = field(default_factory=dict)
+    # [studio] store / WAW_STUDIO_STORE: the Agent Studio store opened by default (<state dir>/agent-studio/<store>.sqlite3)
+    studio_store: str = "default"
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -288,6 +290,8 @@ class Settings:
             d["workflows"] = dict(self.workflows)
         if self.skill_packages:
             d["skill_packages"] = dict(self.skill_packages)
+        if self.studio_store != "default":
+            d["studio"] = {"store": self.studio_store}
         if self.workspaces:
             d["workspaces"] = [{k: v for k, v in w.items() if v} for w in self.workspaces]
         if self.frontend_dist:
@@ -480,6 +484,7 @@ def load_settings(path: Path | None = None, env: dict[str, str] | None = None) -
         development=_dev_from(raw.get("development", {}) or {}),
         workflows=dict(raw.get("workflows", {}) or {}),
         skill_packages=dict(raw.get("skill_packages", {}) or {}),
+        studio_store=str(env.get("WAW_STUDIO_STORE") or (raw.get("studio", {}) or {}).get("store") or "default"),
     )
 
 

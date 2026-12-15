@@ -35,11 +35,12 @@ import { splitLocal } from "./localPath";
 import WorkspaceMenu from "./components/WorkspaceMenu";
 import AccountMenu from "./components/AccountMenu";
 import ReviewsPanel, { loadReviews, reviewBadge, useReviews } from "./components/ReviewsPanel";
-import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, NetworkIcon, RadarIcon, ServerIcon, SessionsIcon, TerminalIcon, WikiIcon } from "./components/Icons";
+import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, NetworkIcon, RadarIcon, ServerIcon, SessionsIcon, StudioIcon, TerminalIcon, WikiIcon } from "./components/Icons";
 import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, useConversations } from "./components/Conversations";
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import AgentSystemView, { AgentSystemsPanel } from "./components/AgentSystems";
+import AgentStudioView, { AgentStudioPanel, type StudioNav } from "./components/AgentStudio";
 import WorkflowView, { WorkflowsList } from "./components/Workflows";
 import SkillPackageEditor, { SkillPackagesList } from "./components/SkillPackageEditor";
 import LibraryView, { LIBRARY_ID, LibraryEntry } from "./components/Library";
@@ -77,10 +78,10 @@ const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
 const FOLD_STRIP_PX = 22;
 const SIDEBAR_VIEW_NAMES: Record<Prefs["sidebarView"], string> = {
-  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines", agentsys: "Agent systems",
+  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines", agentsys: "Agent systems", agentstudio: "Agent Studio",
 };
 
-type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "agentsys" | "sessions";
+type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "agentsys" | "agentstudio" | "sessions";
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
@@ -452,6 +453,7 @@ export default function App() {
       else if (prefs.sidebarView === "radar") setView("radar");
       else if (prefs.sidebarView === "machines") setView("machines");
       else if (prefs.sidebarView === "agentsys") setView("agentsys");
+      else if (prefs.sidebarView === "agentstudio") setView("agentstudio");
       else if (prefs.sidebarView === "terminal") setView("terminal"); // the Terminal activity: the terminals
       else if (ui.view === "terminal") setView("terminal");
       else if (ui.view === "chats") openChats(ui.chat ?? { ws: getWorkspace() ?? "", path: null });
@@ -543,7 +545,7 @@ export default function App() {
       if (t?.closest(".xterm, .monaco-editor")) return;
       e.preventDefault();
       updatePrefs({ sidebarView: "files", listOpen: true });
-      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "machines" || v === "agentsys" ? "document" : v));
+      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "machines" || v === "agentsys" || v === "agentstudio" ? "document" : v));
       setSearchFocus((k) => k + 1);
     };
     window.addEventListener("keydown", onKey);
@@ -754,6 +756,9 @@ export default function App() {
   }, []);
   const [agentSysVersion, setAgentSysVersion] = useState(0);
   const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
+  const [studioNav, setStudioNav] = useState<StudioNav>({ store: null, project: null, item: null });
+  const [studioVersion, setStudioVersion] = useState(0);
+  const bumpStudio = useCallback(() => setStudioVersion((v) => v + 1), []);
   const [agentSysRenamed, setAgentSysRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   // "open the run" on an answer given by an agent system: its run in the Agent systems view
   const [agentRun, setAgentRun] = useState<{ run: string; at: number } | null>(null);
@@ -794,7 +799,7 @@ export default function App() {
     const keep = fromRadar.current && sidebarView === "radar" && view === "document";
     fromRadar.current = false;
     if (keep) return;
-    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines" || sidebarView === "agentsys") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
+    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines" || sidebarView === "agentsys" || sidebarView === "agentstudio") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     if (uiRestored && sidebarView === "terminal" && (view === "document" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -1201,7 +1206,7 @@ export default function App() {
       {boot.settings.watcher_error && <div className="banner warn">{boot.settings.watcher_error}</div>}
       {!watcherReady && <div className="banner">The file watcher is still indexing this workspace; until it finishes, use the ↻ button in the file tree to see new files and changes.</div>}
 
-      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
+      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "agentstudio" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
         <aside className={`sidebar with-activity ${listOpen ? "" : "list-folded"}`} data-list={listOpen ? "open" : "folded"}>
           {!sidebarOpen && (
             <button className="sidebar-strip" onClick={() => setSidebarOpen(() => true)} title="Show the sidebar" aria-label="Show the sidebar" data-testid="sidebar-unhide">
@@ -1260,6 +1265,10 @@ export default function App() {
               agentsys: <button className={sidebarView === "agentsys" ? "active" : ""} onClick={() => { if (sidebarView === "agentsys") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "agentsys", listOpen: true }); setView("agentsys"); }}
                 title="Agent systems: design teams of agents (roles, skills, machines, how they work together) and run them on a task" aria-label="Agent systems" aria-pressed={sidebarView === "agentsys"} data-testid="activity-agentsys">
                 <NetworkIcon size={20} />
+              </button>,
+              agentstudio: <button className={sidebarView === "agentstudio" ? "active" : ""} onClick={() => { if (sidebarView === "agentstudio") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "agentstudio", listOpen: true }); setView("agentstudio"); }}
+                title="Agent Studio: draw workflows of typed components from blank, freeze them as revisions, run, debug and fork them" aria-label="Agent Studio" aria-pressed={sidebarView === "agentstudio"} data-testid="activity-agentstudio">
+                <StudioIcon size={20} />
               </button>,
             }} />
             <span className="activity-spacer" />
@@ -1350,6 +1359,11 @@ export default function App() {
               <SkillPackagesList active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(`skp:${id}`); setAgentRun(null); setView("agentsys"); }}
                 onDeleted={(id) => { if (agentSys === `skp:${id}`) setAgentSys(null); }} />
               <LibraryEntry active={view === "agentsys" ? agentSys : null} onOpen={() => { setAgentSys(LIBRARY_ID); setAgentRun(null); setView("agentsys"); }} />
+            </div>
+          )}
+          {sidebarView === "agentstudio" && (
+            <div className="sidebar-content">
+              <AgentStudioPanel nav={studioNav} version={studioVersion} onChanged={bumpStudio} onNav={(n) => { setStudioNav(n); setView("agentstudio"); }} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1539,6 +1553,11 @@ export default function App() {
               if (r.pr) { openPr(r.pr.repo, r.pr.number); return; }
               if (await openDocument(r.path)) setDocTabs((tabs) => tabs.map((t) => (t.path === r.path ? { ...t, title: r.title } : t)));
             }} />
+          </section>
+        )}
+        {view === "agentstudio" && authed && (
+          <section className="center agentsys-center" data-testid="view-agentstudio">
+            <AgentStudioView nav={studioNav} onNav={setStudioNav} onChanged={bumpStudio} />
           </section>
         )}
         {view === "agentsys" && authed && (

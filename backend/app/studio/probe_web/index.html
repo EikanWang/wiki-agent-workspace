@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Systems | Local startup</title><link rel="stylesheet" href="/style.css">
+<header><b>Agent Systems</b><span>M0 &nbsp; / &nbsp; Local workspace</span></header>
+<main><p id="health">Connecting to the local store…</p><h1>Check the execution path</h1>
+<p>One local operation verifies the queue and event history. No model, credentials or network service required.</p>
+<form><label>Input<input id="value" type="number" min="0" max="1000000" value="7" required></label>
+<span>→</span><strong>Increment<br><small>probe.increment@1</small></strong><span>→</span>
+<label>Result<output id="result">–</output></label><button disabled>Run probe</button></form>
+<section><h2>Execution history</h2><p id="log" role="status">Run the probe to inspect its two events.</p><ol></ol></section>
+<p class="sub">Foundation check only. The workflow editor and agent integrations are later development stages.</p></main>
+<script src="/app.js"></script></html>

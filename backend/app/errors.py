@@ -9,18 +9,29 @@ from fastapi.responses import JSONResponse
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, details: dict[str, Any] | None = None):
+    """`location` (the offending field or path) and `retryable` are optional: an error that sets them carries them in
+    its envelope, every other error keeps the three-field shape."""
+
+    def __init__(self, status: int, code: str, message: str, details: dict[str, Any] | None = None, *,
+                 location: str | None = None, retryable: bool | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
         self.details = details or {}
+        self.location = location
+        self.retryable = retryable
+
+    def body(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"code": self.code, "message": self.message, "details": self.details}
+        if self.location is not None:
+            out["location"] = self.location
+        if self.retryable is not None:
+            out["retryable"] = self.retryable
+        return {"error": out}
 
     def to_response(self) -> JSONResponse:
-        return JSONResponse(
-            status_code=self.status,
-            content={"error": {"code": self.code, "message": self.message, "details": self.details}},
-        )
+        return JSONResponse(status_code=self.status, content=self.body())
 
 
 # Stable error codes (DESIGN §13)

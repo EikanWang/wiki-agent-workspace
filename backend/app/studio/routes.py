@@ -1,0 +1,499 @@
+"""The Agent Studio API under /api/v1/studio: stores (list, status, init, reset), the catalog, projects, drafts and
+revisions, typed run inputs, runs (launch, reads, events and their stream, waits and replies, debug commands,
+Rounds, historical forks, usage).
+
+Every route delegates: authoring to `service`, runs to `runs` (the reused workflow engine), the store file to
+`store`. The WAW sign-in and CSRF guard every route (`deps.require_auth` / `require_auth_mutating`); within a store,
+the `X-Studio-Token` header names one of its synthetic principals (none: the signed-in user, the local owner).
+Background drivers are the workflow engine's own (`workflows.routes._spawn`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi.responses import StreamingResponse
+
+from ..deps import AppContext, require_auth, require_auth_mutating
+from ..errors import ApiError
+from ..workflows.routes import _spawn
+from . import host as hostmod
+from . import release, runs, service, store
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/studio")
+TOKEN_HEADER = "x-studio-token"
+STREAM_POLL_SECONDS = 0.4
+TICK_SECONDS = 30
+# init and reset build a store file in several steps: a status read meanwhile waits rather than report a half-made store
+_CREATING = threading.Lock()
+
+
+# --------------------------------------------------------------------------- stores
+def _path(ctx: AppContext, name: str) -> Path:
+    try:
+        return store.store_path(name, ctx.settings.state_dir)
+    except store.Invalid as exc:
+        raise ApiError(400, "bad_store_name", str(exc), location="store") from None
+
+
+def _host(ctx: AppContext, name: str) -> hostmod.Host:
+    path = _path(ctx, name)
+    if not path.exists():
+        raise ApiError(404, "store_missing", f"the store {name} is not initialized")
+    try:
+        with _CREATING, store.connection(path) as db:
+            db.execute("BEGIN")
+            store.check_store(db)
+    except store.Invalid as exc:
+        raise ApiError(409, "store_unusable", f"{name}: {exc}") from None
+    return hostmod.host_for(path)
+
+
+def _actor(request: Request, h: hostmod.Host) -> str:
+    return h.session.read(service.principal_for_token, request.headers.get(TOKEN_HEADER) or None)
+
+
+def _status(ctx: AppContext, name: str) -> dict[str, Any]:
+    path = _path(ctx, name)
+    out: dict[str, Any] = {"name": name, "path": str(path), "default": name == ctx.settings.studio_store}
+    with _CREATING:
+        exists = path.exists()
+        out["exists"] = exists
+        if exists:
+            try:
+                out |= store.status(path)
+            except store.Invalid as exc:
+                out |= {"ready": False, "problem": str(exc)}
+    if out.get("ready"):
+        try:
+            out["catalogSha256"] = hostmod.host_for(path).session.read(service.catalog_digest)
+        except store.Invalid as exc:
+            out |= {"ready": False, "problem": str(exc)}
+    out.setdefault("ready", False)
+    return out
+
+
+@router.get("/health")
+def health(ctx: AppContext = Depends(require_auth)):
+    """The Studio's health: the default store's status (no store file is created)."""
+    st = _status(ctx, ctx.settings.studio_store)
+    return {"ok": bool(st.get("ready")), "defaultStore": ctx.settings.studio_store, "store": st,
+            "designTime": {"enabled": False, "reason": "Design Time is a later milestone"}}
+
+
+@router.get("/stores")
+def list_stores(ctx: AppContext = Depends(require_auth)):
+    folder = Path(ctx.settings.state_dir) / "agent-studio"
+    names = sorted({p.name[:-len(".sqlite3")] for p in folder.glob("*.sqlite3")} | {ctx.settings.studio_store}) \
+        if folder.exists() else [ctx.settings.studio_store]
+    return {"default": ctx.settings.studio_store,
+            "stores": [_status(ctx, n) for n in names if store.STORE_NAME.fullmatch(n)]}
+
+
+@router.get("/stores/{name}")
+def store_status(name: str, ctx: AppContext = Depends(require_auth)):
+    return _status(ctx, name)
+
+
+@router.post("/stores/{name}/init")
+def init_store(name: str, ctx: AppContext = Depends(require_auth_mutating)):
+    """Create (or finish creating) a store; an initialized store is left as it is."""
+    path = _path(ctx, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with _CREATING:
+            store.initialize(path)
+    except store.Invalid as exc:
+        raise ApiError(409, "store_unusable", f"{name}: {exc}") from None
+    return _status(ctx, name)
+
+
+@router.post("/stores/{name}/reset")
+def reset_store(name: str, body: dict[str, Any] = Body(default_factory=dict),
+                ctx: AppContext = Depends(require_auth_mutating)):
+    """Delete and re-initialize one store. The body must repeat its name: {"confirm": <store>}."""
+    if body.get("confirm") != name:
+        raise ApiError(400, "confirm_required", "repeat the store name in confirm to reset it", location="confirm")
+    path = _path(ctx, name)
+    hostmod.forget(path)
+    try:
+        with _CREATING:
+            store.reset(path)
+    except store.Invalid as exc:
+        raise ApiError(409, "store_unusable", f"{name}: {exc}") from None
+    return _status(ctx, name)
+
+
+# --------------------------------------------------------------------------- catalog, projects, principals
+@router.get("/stores/{name}/whoami")
+def whoami(name: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    actor = _actor(request, h)
+    return {"principal": actor, "viewer": runs.viewer(actor)}
+
+
+@router.get("/stores/{name}/capabilities")
+def capabilities(name: str, request: Request, kind: str | None = None, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"capabilities": h.session.read(service.capabilities, _actor(request, h), kind),
+            "catalogSha256": h.session.read(service.catalog_digest)}
+
+
+@router.get("/stores/{name}/types")
+def core_types(name: str, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"types": h.session.read(release.known_types)}
+
+
+@router.get("/stores/{name}/projects")
+def projects(name: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"projects": h.session.read(service.list_projects, _actor(request, h))}
+
+
+@router.post("/stores/{name}/projects", status_code=201)
+def create_project(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                   ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.create_project, _actor(request, h), body.get("name"), body.get("requestId"))
+
+
+@router.post("/stores/{name}/projects/{project}/grants")
+def set_grant(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+              ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.set_grant, _actor(request, h), project, body.get("principal"),
+                           body.get("capability"), bool(body.get("granted", True)))
+
+
+@router.get("/stores/{name}/projects/{project}/catalog")
+def project_catalog(name: str, project: str, request: Request, kind: str | None = None, q: str | None = None,
+                    archived: bool = False, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"definitions": h.session.read(service.catalog, _actor(request, h), project, kind, q, archived)}
+
+
+@router.get("/stores/{name}/projects/{project}/palette")
+def project_palette(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    """What a workflow graph of the project may use, in the shape the canvas reads a registry release."""
+    h = _host(ctx, name)
+    return dict(h.session.read(service.palette, _actor(request, h), project), source=f"studio:{name}")
+
+
+@router.post("/stores/{name}/projects/{project}/check")
+def check_body(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+               ctx: AppContext = Depends(require_auth)):
+    """Validate an unsaved component body ({kind, body, definition?}): nothing is stored."""
+    h = _host(ctx, name)
+    return h.session.read(service.check_body, _actor(request, h), project, body.get("kind"), body.get("body"),
+                          body.get("definition"))
+
+
+@router.get("/stores/{name}/projects/{project}/drafts")
+def project_drafts(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"drafts": h.session.read(service.list_drafts, _actor(request, h), project)}
+
+
+@router.get("/stores/{name}/projects/{project}/runs")
+def project_runs(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"runs": runs.list_runs(h, _actor(request, h), project)}
+
+
+# --------------------------------------------------------------------------- drafts and revisions
+@router.post("/stores/{name}/drafts", status_code=201)
+def create_draft(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                 ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.create_draft, _actor(request, h), body)
+
+
+@router.get("/stores/{name}/drafts/{draft}")
+def get_draft(name: str, draft: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.get_draft, _actor(request, h), draft)
+
+
+@router.put("/stores/{name}/drafts/{draft}")
+def save_draft(name: str, draft: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+               ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.update_draft, _actor(request, h), draft, body)
+
+
+@router.delete("/stores/{name}/drafts/{draft}")
+def discard_draft(name: str, draft: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.discard_draft, _actor(request, h), draft)
+
+
+@router.post("/stores/{name}/drafts/{draft}/validate")
+def validate_draft(name: str, draft: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.read(service.validate_draft, _actor(request, h), draft)
+
+
+@router.post("/stores/{name}/drafts/{draft}/freeze", status_code=201)
+def freeze_draft(name: str, draft: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                 ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.freeze, _actor(request, h), draft, body)
+
+
+@router.get("/stores/{name}/drafts/{draft}/files")
+def draft_file(name: str, draft: str, request: Request, path: str = Query(...), ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.skill_file, _actor(request, h), draft, path, True)
+
+
+@router.get("/stores/{name}/revisions/{rev}")
+def get_revision(name: str, rev: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.get_revision, _actor(request, h), rev)
+
+
+@router.get("/stores/{name}/revisions/{rev}/files")
+def revision_file(name: str, rev: str, request: Request, path: str = Query(...), ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.skill_file, _actor(request, h), rev, path, False)
+
+
+@router.get("/stores/{name}/revisions/{rev}/dependents")
+def dependents(name: str, rev: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.reverse_dependencies, _actor(request, h), rev)
+
+
+@router.get("/stores/{name}/definitions/{def_id}")
+def definition_view(name: str, def_id: str, request: Request, revision: int | None = Query(None, ge=1),
+                    ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.definition_view, _actor(request, h), def_id, revision)
+
+
+@router.post("/stores/{name}/definitions/{def_id}/archive")
+def archive(name: str, def_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+            ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.archive, _actor(request, h), def_id, bool(body.get("archived", True)))
+
+
+@router.post("/stores/{name}/inputs", status_code=201)
+def freeze_input(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                 ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.freeze_input, _actor(request, h), body)
+
+
+@router.get("/stores/{name}/inputs/{ver}")
+def input_version(name: str, ver: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.input_version, _actor(request, h), ver)
+
+
+@router.post("/stores/{name}/plans", status_code=201)
+def create_plan(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return runs.create_plan(h, _actor(request, h), body)
+
+
+# --------------------------------------------------------------------------- runs
+def _after(ctx: AppContext, name: str, h: hostmod.Host, rid: str) -> None:
+    """Drive a run in the background on the workflow engine's task set; announce on the WAW event bus."""
+    async def go() -> None:
+        status = await runs.drive(h, rid)
+        if ctx.events is not None:
+            ctx.events.publish("global", {"type": "studio.run", "store": name, "run": rid, "status": status})
+    _spawn(ctx, go())
+
+
+@router.post("/stores/{name}/runs", status_code=201)
+async def launch(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict), wait: bool = False,
+                 ctx: AppContext = Depends(require_auth_mutating)):
+    """Launch a frozen workflow revision on frozen input versions (`requestId` makes it idempotent). `wait=true`
+    drives it to rest before answering (it waits, is held at a gate or ends)."""
+    h = _host(ctx, name)
+    actor = _actor(request, h)
+    res = await asyncio.to_thread(runs.launch, h, actor, body)
+    if wait:
+        await runs.drive(h, res["run"])
+    else:
+        _after(ctx, name, h, res["run"])
+    return dict(res, status=runs.status_of(h, res["run"]))
+
+
+@router.get("/stores/{name}/runs/{rid}")
+def get_run(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return runs.get_run(h, _actor(request, h), rid)
+
+
+@router.get("/stores/{name}/runs/{rid}/events")
+def run_events(name: str, rid: str, request: Request, after: int = 0, limit: int = Query(500, ge=1, le=1000),
+               ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    page = runs.events(h, _actor(request, h), rid, after=after, limit=limit)
+    return {"events": page, "cursor": page[-1]["cursor"] if page else after, "status": runs.status_of(h, rid)}
+
+
+@router.get("/stores/{name}/runs/{rid}/stream")
+async def run_stream(name: str, rid: str, request: Request, after: int = 0, ctx: AppContext = Depends(require_auth)):
+    """Server-sent events of a run's durable event log from a cursor (`after`, or `Last-Event-ID` on reconnect):
+    `transition` per event, `status` when the run's status changes, `end` once it has ended and been read to the end."""
+    h = _host(ctx, name)
+    actor = _actor(request, h)
+    runs.meta_row(h, actor, rid)
+    last = request.headers.get("last-event-id")
+    cur = int(last) if last and last.isdigit() else after
+
+    async def gen():
+        nonlocal cur
+        seen = None
+        yield ": connected\n\n"
+        while not await request.is_disconnected():
+            page = runs.events(h, actor, rid, after=cur, limit=200)
+            for e in page:
+                cur = e["cursor"]
+                yield f"id: {cur}\nevent: transition\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
+            status = runs.status_of(h, rid)
+            if status != seen:
+                seen = status
+                yield f"event: status\ndata: {json.dumps({'run': rid, 'status': status})}\n\n"
+            if status in runs.TERMINAL and not page:
+                yield f"event: end\ndata: {json.dumps({'run': rid, 'status': status})}\n\n"
+                return
+            if not page:
+                await asyncio.sleep(STREAM_POLL_SECONDS)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/stores/{name}/runs/{rid}/data")
+def run_data(name: str, rid: str, request: Request, invocation: str | None = None,
+             ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return runs.data(h, _actor(request, h), rid, invocation)
+
+
+@router.get("/stores/{name}/runs/{rid}/invocations")
+def run_invocations(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return runs.invocation_tree(h, _actor(request, h), rid)
+
+
+@router.get("/stores/{name}/runs/{rid}/rounds")
+def run_round(name: str, rid: str, request: Request, round: int | None = None, loop: str | None = None,
+              invocation: str | None = None, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return runs.round_view(h, _actor(request, h), rid, round, loop, invocation)
+
+
+@router.get("/stores/{name}/runs/{rid}/waits")
+def run_waits(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    actor = _actor(request, h)
+    runs.meta_row(h, actor, rid)
+    return {"waits": runs.waits(h, actor, rid)}
+
+
+@router.post("/stores/{name}/runs/{rid}/replies")
+async def reply(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return await runs.reply(h, _actor(request, h), rid, body)
+
+
+@router.post("/stores/{name}/runs/{rid}/commands")
+async def command(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                  ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return await runs.command(h, _actor(request, h), rid, body)
+
+
+@router.post("/stores/{name}/runs/{rid}/cancel")
+def cancel(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return runs.cancel(h, _actor(request, h), rid)
+
+
+@router.get("/stores/{name}/runs/{rid}/verdicts")
+def verdicts(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"verdicts": runs.verdicts(h, _actor(request, h), rid)}
+
+
+@router.get("/stores/{name}/runs/{rid}/usage")
+def usage(name: str, rid: str, request: Request, cut: int | None = None, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return runs.usage(h, _actor(request, h), rid, cut)
+
+
+@router.get("/stores/{name}/runs/{rid}/boundaries")
+def boundaries(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"boundaries": runs.boundaries(h, _actor(request, h), rid)}
+
+
+@router.post("/stores/{name}/runs/{rid}/fork/preview")
+def fork_preview(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                 ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return runs.fork_preview(h, _actor(request, h), rid, body)
+
+
+@router.post("/stores/{name}/runs/{rid}/fork", status_code=201)
+async def fork_launch(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                      wait: bool = False, ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    res = await asyncio.to_thread(runs.fork_launch, h, _actor(request, h), rid, body)
+    if wait:
+        await runs.drive(h, res["run"])
+    else:
+        _after(ctx, name, h, res["run"])
+    return dict(res, status=runs.status_of(h, res["run"]))
+
+
+# --------------------------------------------------------------------------- app lifecycle
+async def start(ctx: AppContext) -> None:
+    """At app start: for every recognized store, complete interrupted launches and resume runs from their
+    checkpoints; then time out waits periodically (each opened store's engine `tick`)."""
+    folder = Path(ctx.settings.state_dir) / "agent-studio"
+    for path in sorted(folder.glob("*.sqlite3")) if folder.exists() else []:
+        try:
+            with store.connection(path) as db:
+                db.execute("BEGIN")
+                store.check_store(db)
+            h = hostmod.host_for(path)
+            runs.recover(h)
+            out = await h.engine.recover()
+            if out.get("resumed") or out.get("matched"):
+                log.info("studio store %s: runs recovered: %s", path.name, out)
+        except Exception as exc:  # pragma: no cover  an unusable store stays closed; its routes say why
+            log.warning("studio store %s not recovered: %s", path.name, exc)
+
+    async def ticker() -> None:
+        while True:
+            await asyncio.sleep(TICK_SECONDS)
+            for h in list(hostmod.open_hosts()):
+                try:
+                    await h.engine.tick()
+                except Exception as exc:  # pragma: no cover
+                    log.warning("studio tick failed: %s", exc)
+    ctx.extra["studio_ticker"] = asyncio.ensure_future(ticker())
+
+
+async def stop(ctx: AppContext) -> None:
+    t = ctx.extra.pop("studio_ticker", None)
+    if t is not None:
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)

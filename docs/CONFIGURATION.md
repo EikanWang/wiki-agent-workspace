@@ -21,6 +21,7 @@ Show the effective configuration with secrets redacted:
 | `WAW_SERVER_SECRET` | server | Used when `[auth] server_secret` is empty. |
 | `WAW_GITHUB_CLIENT_SECRET`, `WAW_GOOGLE_CLIENT_SECRET` | server | Win over `[auth.github]` / `[auth.google]` `client_secret`. |
 | `WAW_WORKSPACE`, `WAW_STATE_DIR`, `WAW_BIND`, `WAW_PORT`, `WAW_FRONTEND_DIST` | server | Win over `[workspace] root`, `[server] state_dir`, `bind`, `port`, `frontend_dist`. |
+| `WAW_STUDIO_STORE` | server, `python -m backend.app.studio` | Wins over `[studio] store`. |
 | `WAW_PYTHON` | `setup.sh`, `install.sh` | Python interpreter to build `.venv` with (tried before `python3.13` … `python3`). |
 | `WAW_SERVICE_NAME` | `service.sh` | Unit / pid-file name, default `wiki-agent-workspace`; one per instance. |
 | `WAW_NO_LINGER=1` | `service.sh install` | Do not turn on systemd lingering (undo with `loginctl disable-linger $USER`). |
@@ -372,6 +373,17 @@ It is read when the server starts.
 | `[workflows.github]` `poll_seconds` | `120` | how often (at least 30) |
 
 Answers of live Wiki evidence reviews are written to `<state dir>/workflow-answers/`.
+
+## `[studio]` — Agent Studio stores
+
+Agent Studio ([AGENT_STUDIO.md](AGENT_STUDIO.md)) keeps each store in its own SQLite file,
+`<state dir>/agent-studio/<store>.sqlite3`, beside its package folder (`<store>.sqlite3.packages/`) and its synthetic
+principal tokens (`<store>.sqlite3.principals.json`). The app lists every store of that folder; this key only says which
+one the activity opens first. Read when the server starts.
+
+| key | default | meaning |
+|---|---|---|
+| `store` | `default` | the store opened by default (and by the `python -m backend.app.studio` commands without `--store`). A name is 1–48 lower-case letters, digits, `-` or `_`, starting with a letter or digit. `STUDIO_DB` (a file path) overrides the store file of the command-line tool only |
 
 ## `[skill_packages]` — limits of the Skill package editor
 

@@ -1,0 +1,5 @@
+-- 005 composition: the admitted replies to a Wait (approval or clarification) before one wins, and the safe restart boundary of every recorded Loop Round.
+CREATE TABLE wait_admission(adm_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, op_id TEXT NOT NULL, actor TEXT NOT NULL, request_key TEXT NOT NULL, digest TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('approval','answer')), body TEXT NOT NULL CHECK(json_valid(body)), state TEXT NOT NULL CHECK(state IN ('admitted','won','rejected','fenced')), reason TEXT, seq INTEGER NOT NULL, UNIQUE(op_id,actor,request_key)) STRICT;
+CREATE UNIQUE INDEX wait_one_winner ON wait_admission(op_id) WHERE state='won';
+CREATE TABLE boundary(boundary_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, loop TEXT NOT NULL, round INTEGER NOT NULL CHECK(round>0), transition_seq INTEGER NOT NULL, state TEXT NOT NULL CHECK(json_valid(state)), digest TEXT NOT NULL, charged INTEGER NOT NULL CHECK(charged>=0), UNIQUE(run_id,loop,round)) STRICT;
+CREATE TRIGGER boundary_immutable BEFORE UPDATE ON boundary BEGIN SELECT RAISE(ABORT,'a boundary is immutable'); END;

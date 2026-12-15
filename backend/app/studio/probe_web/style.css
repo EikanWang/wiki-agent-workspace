@@ -1,0 +1,9 @@
+*{box-sizing:border-box}body{margin:0;background:#f3f7fa;color:#102a43;font:16px/1.55 system-ui,sans-serif}
+header{display:flex;justify-content:space-between;gap:1em;flex-wrap:wrap;background:#102a43;color:white;padding:18px 6vw}header span{color:#ace2d9}
+main{width:min(90%,880px);margin:8vh auto}h1{font-size:clamp(28px,5vw,46px);letter-spacing:-.04em;line-height:1.04}h2{font-size:19px}
+form,section{padding:24px;background:white;border:1px solid #d3dee7;border-radius:12px;margin-top:24px}
+form{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px}label{font-size:14px}
+input,output{display:block;width:105px;font-size:20px;padding:6px 9px;border:1px solid #cad9e2;border-radius:7px}
+output{color:#006955;background:#ebf8f4}button{background:#006955;color:white;border:0;border-radius:8px;padding:14px 22px;font-size:16px;cursor:pointer}button:disabled{opacity:.55}
+#health,small{color:#006955;font-weight:600}p{color:#465e74;overflow-wrap:anywhere}li{font-family:monospace}#log,.sub{font-size:14px}
+@media(max-width:600px){form{align-items:stretch;flex-direction:column}form span{display:none}input,output{width:100%}}

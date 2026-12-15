@@ -46,7 +46,10 @@ export interface Handler {
   inputs?: HandlerPort[]; outputs?: HandlerPort[]; outcomes?: string[]; statuses?: string[];
   role?: { id: string; skill: string; package: { root: string; digest: string } };
 }
-export interface NRegistry { release: string; digest: string; family: string; types: Record<string, T>; principals: Record<string, string[]>; handlers: Handler[] }
+/** `source`: the canvas source (canvasApi.ts) that serves the registry and the children its calls name ("" or absent: the
+    workflow engine). `calls`: child workflows a source offers as stencils (a workflowAgent node calling that revision). */
+export interface CallStencil { id: string; revision: number; title: string; inputs: { name: string; type: string }[]; outputs: { name: string; type: string }[]; returns: string[] }
+export interface NRegistry { release: string; digest: string; family: string; types: Record<string, T>; principals: Record<string, string[]>; handlers: Handler[]; source?: string; calls?: CallStencil[] }
 /* A consumer port and the projection that serves it. `candidates` are the row ids the source collection (`collection`,
    keyed by `key`) may offer; `requiredIds` is the committed selection, under the name the preview and bindings
    requests use. */

@@ -1,0 +1,278 @@
+"""Agent Studio HTTP API (/api/v1/studio): stores, authoring and runs through the routes, the WAW sign-in and CSRF
+guard, the error envelope, principals, the event stream and restart recovery (MS1 A01, A03, F02, N05)."""
+import asyncio
+import json
+
+from backend.app.studio import store
+from studio_support import TAKE_IFACE, TAKE_SKILL, approval_graph, leaf, loop_graph, s1_graph
+
+S = "/api/v1/studio"
+
+
+class Http:
+    def __init__(self, api, store_name="author-a", token=None):
+        self.api, self.base, self.n = api, f"{S}/stores/{store_name}", 0
+        self.h = {"x-studio-token": token} if token else {}
+
+    def key(self, tag):
+        self.n += 1
+        return f"{tag}-{self.n}"
+
+    async def ok(self, method, path, body=None, status=(200, 201), **params):
+        fn = getattr(self.api, method)
+        kw = {"headers": self.h, "params": params} if method in ("get",) else {"headers": self.h, "params": params}
+        r = await (fn(self.base + path, **kw) if method in ("get", "delete") else fn(self.base + path, json=body or {}, **kw))
+        assert r.status_code in status, (r.status_code, r.text)
+        return r.json()
+
+    async def component(self, project, kind, name, body):
+        d = await self.ok("post", "/drafts", {"project": project, "kind": kind, "name": name, "body": body,
+                                             "requestId": self.key("d")})
+        return await self.ok("post", f"/drafts/{d['draft']}/freeze", {"generation": d["generation"],
+                                                                       "requestId": self.key("f")})
+
+    async def take_agent(self, project, name="Take"):
+        sk = await self.component(project, "skill", name + " skill",
+                                  {"root": "take-width", "files": {"SKILL.md": {"text": TAKE_SKILL}}})
+        mo = await self.component(project, "model", name + " model", {"provider": "provider.expr@1", "settings": {}})
+        return await self.component(project, "agent", name, {"interface": TAKE_IFACE, "instructions": "Take.",
+                                                             "model": mo["revision"], "skill": sk["revision"],
+                                                             "tools": [], "policy": None})
+
+    async def input(self, project, port, t, v):
+        return (await self.ok("post", "/inputs", {"project": project, "port": port, "type": t, "value": v,
+                                                 "requestId": self.key("i")}))["inputVersion"]
+
+
+async def init(api, name="author-a"):
+    r = await api.post(f"{S}/stores/{name}/init")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_health_and_stores_create_nothing_until_init(api, settings):
+    r = await api.get(f"{S}/health")
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert r.json()["designTime"]["enabled"] is False
+    assert not (settings.state_dir / "agent-studio").exists()
+    st = await init(api)
+    assert st["ready"] and st["schema"] == 7 and len(st["catalogSha256"]) == 64
+    assert (await init(api))["store"] == st["store"]  # idempotent
+    await init(api, "author-b")
+    names = [s["name"] for s in (await api.get(f"{S}/stores")).json()["stores"]]
+    assert {"author-a", "author-b", "default"} <= set(names)
+    a, b = settings.state_dir / "agent-studio" / "author-a.sqlite3", settings.state_dir / "agent-studio" / "author-b.sqlite3"
+    assert a.exists() and b.exists()
+    r = await api.get(f"{S}/stores/Bad..name")
+    assert r.status_code == 400 and r.json()["error"]["location"] == "store"
+    r = await api.get(f"{S}/stores/nothing/projects")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "store_missing"
+
+
+async def test_reset_needs_the_store_name_and_keeps_other_stores(api):
+    a = await init(api)
+    b = await init(api, "author-b")
+    h = Http(api)
+    await h.ok("post", "/projects", {"name": "Gone", "requestId": "p1"})
+    r = await api.post(f"{S}/stores/author-a/reset", json={"confirm": "author-b"})
+    assert r.status_code == 400 and r.json()["error"]["location"] == "confirm"
+    r = await api.post(f"{S}/stores/author-a/reset", json={"confirm": "author-a"})
+    assert r.status_code == 200 and r.json()["store"] != a["store"]
+    assert "Gone" not in [p["name"] for p in (await h.ok("get", "/projects"))["projects"]]
+    assert (await api.get(f"{S}/stores/author-b")).json()["store"] == b["store"]
+
+
+async def test_sign_in_and_csrf_guard_every_route(api, running_app):
+    await init(api)
+    anon = (await running_app(login=False)).api
+    assert (await anon.get(f"{S}/stores/author-a/projects")).status_code == 401
+    r = await api.c.post(f"{S}/stores/author-a/projects", json={"name": "x"}, headers={"origin": "http://127.0.0.1:8765"})
+    assert r.status_code == 403
+
+
+async def test_author_and_run_through_the_api(api):
+    await init(api)
+    h = Http(api)
+    p = (await h.ok("post", "/projects", {"name": "Blank", "requestId": "p1"}))["project"]
+    a = await h.take_agent(p)
+    w = await h.component(p, "workflow", "Counter", s1_graph(a["revision"]))
+    ins = {"count": await h.input(p, "count", "Integer", 11), "small": await h.input(p, "small", "Integer", 2),
+           "large": await h.input(p, "large", "Integer", 4)}
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"},
+                     wait="true")
+    assert run["status"] == "completed"
+    got = await h.ok("get", f"/runs/{run['run']}")
+    assert got["outputs"]["outputs"] == {"left": 7, "taken": 2}
+    again = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
+    assert again["run"] == run["run"]
+    r = await api.post(f"{S}/stores/author-a/runs", json={"project": p, "revision": w["revision"], "inputs": ins,
+                                                          "requestId": "r1", "mode": "debug"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "request_conflict"
+    # events page by one and match the full log
+    full = (await h.ok("get", f"/runs/{run['run']}/events"))["events"]
+    cur, paged = 0, []
+    while True:
+        page = await h.ok("get", f"/runs/{run['run']}/events", after=cur, limit=1)
+        if not page["events"]:
+            break
+        paged += page["events"]
+        cur = page["cursor"]
+    assert paged == full and len(full) >= 4
+    # the stream replays the log and ends
+    async with api.c.stream("GET", f"{h.base}/runs/{run['run']}/stream", params={"after": 0}) as resp:
+        lines = [x async for x in resp.aiter_lines()]
+    kinds = [x[7:] for x in lines if x.startswith("event: ")]
+    assert kinds.count("transition") == len(full) and kinds[-1] == "end"
+    # the error envelope names the offending field
+    r = await api.post(f"{S}/stores/author-a/runs", json={"project": p, "revision": w["revision"],
+                                                          "inputs": {**ins, "count": 11}, "requestId": "r2"})
+    assert r.status_code == 422 and r.json()["error"]["location"] == "inputs.count"
+
+
+async def test_a_background_launch_runs_to_completion(api):
+    await init(api)
+    h = Http(api)
+    p = (await h.ok("post", "/projects", {"name": "Loop", "requestId": "p1"}))["project"]
+    a = await h.take_agent(p)
+    w = await h.component(p, "workflow", "Loop", loop_graph(leaf(a["revision"])))
+    ins = {"count": await h.input(p, "count", "Integer", 11), "small": await h.input(p, "small", "Integer", 2)}
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
+    for _ in range(100):
+        got = await h.ok("get", f"/runs/{run['run']}")
+        if got["status"] == "completed":
+            break
+        await asyncio.sleep(0.05)
+    assert got["outputs"]["outputs"] == {"left": 0, "taken": 1}
+    assert [b["round"] for b in (await h.ok("get", f"/runs/{run['run']}/boundaries"))["boundaries"]] == [1, 2, 3]
+    rv = await h.ok("get", f"/runs/{run['run']}/rounds", round=2)
+    assert rv["nodes"]["Loop/A"]["inputs"]["remaining"]["value"] == 7
+
+
+async def test_principals_the_reviewer_approves_but_cannot_author(api, settings):
+    await init(api)
+    tokens = json.loads(store.store_path("author-a", settings.state_dir).with_suffix(".sqlite3.principals.json")
+                        .read_text())
+    owner, reviewer = Http(api), Http(api, token=tokens["local-reviewer"])
+    assert (await reviewer.ok("get", "/whoami"))["principal"] == "local-reviewer"
+    p = (await owner.ok("post", "/projects", {"name": "Review", "requestId": "p1"}))["project"]
+    await owner.ok("post", f"/projects/{p}/grants", {"principal": "local-reviewer", "capability": "read"})
+    await owner.ok("post", f"/projects/{p}/grants", {"principal": "local-reviewer", "capability": "approve"})
+    a = await owner.take_agent(p)
+    w = await owner.component(p, "workflow", "Review", approval_graph(a["revision"]))
+    ins = {"count": await owner.input(p, "count", "Integer", 11), "small": await owner.input(p, "small", "Integer", 2),
+           "subject": await owner.input(p, "subject", "Text", "ship")}
+    run = await owner.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"},
+                         wait="true")
+    assert run["status"] == "waiting"
+    r = await api.post(f"{reviewer.base}/drafts", json={"project": p, "kind": "workflow", "name": "No"},
+                       headers=reviewer.h)
+    assert r.status_code == 403
+    waits = (await reviewer.ok("get", f"/runs/{run['run']}/waits"))["waits"]
+    res = await reviewer.ok("post", f"/runs/{run['run']}/replies", {"wait": waits[0]["wait"], "value": True,
+                                                                   "requestId": "ok"})
+    assert res["status"] == "completed"
+    r = await api.get(f"{S}/stores/author-a/projects", headers={"x-studio-token": "not-a-token"})
+    assert r.status_code == 401
+
+
+async def test_restart_resumes_a_waiting_run(running_app, settings):
+    first = await running_app()
+    await init(first.api)
+    h = Http(first.api)
+    p = (await h.ok("post", "/projects", {"name": "Restart", "requestId": "p1"}))["project"]
+    a = await h.take_agent(p)
+    w = await h.component(p, "workflow", "Review", approval_graph(a["revision"]))
+    ins = {"count": await h.input(p, "count", "Integer", 11), "small": await h.input(p, "small", "Integer", 2),
+           "subject": await h.input(p, "subject", "Text", "later")}
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"},
+                     wait="true")
+    await first.stop()
+    from backend.app.studio import host as hostmod
+    hostmod.forget(store.store_path("author-a", settings.state_dir))
+    second = await running_app()
+    h2 = Http(second.api)
+    waits = (await h2.ok("get", f"/runs/{run['run']}/waits"))["waits"]
+    res = await h2.ok("post", f"/runs/{run['run']}/replies", {"wait": waits[0]["wait"], "value": False,
+                                                             "requestId": "no"})
+    assert res["status"] == "completed"
+    assert (await h2.ok("get", f"/runs/{run['run']}"))["outputs"]["outputs"] == {"left": 9, "taken": 2}
+
+
+async def test_the_canvas_source_palette_check_definition_and_invocations(api):
+    await init(api)
+    h = Http(api)
+    p = (await h.ok("post", "/projects", {"name": "Canvas", "requestId": "p1"}))["project"]
+    a = await h.take_agent(p)
+    pal = await h.ok("get", f"/projects/{p}/palette")
+    names = {x["name"]: x for x in pal["handlers"]}
+    assert pal["release"] == "studio@1" and pal["source"] == "studio:author-a"
+    assert f"agent.{a['revision']}" in names and names[f"agent.{a['revision']}"]["kind"] == "agent"
+    assert {x["name"] for x in names[f"agent.{a['revision']}"]["inputs"]} == {"remaining", "width"}
+    assert any(x["kind"] == "end" for x in pal["handlers"]) and "Integer" in pal["types"]
+    bad = await h.ok("post", f"/projects/{p}/check", {"kind": "workflow", "body": {"schemaVersion": 4, "nodes": {}}})
+    assert bad["valid"] is False and bad["diagnostics"]
+    body = s1_graph(a["revision"])
+    good = await h.ok("post", f"/projects/{p}/check", {"kind": "workflow", "body": body})
+    assert good["valid"] is True, good
+    w = await h.component(p, "workflow", "Flat", body)
+    view = await h.ok("get", f"/definitions/{w['definition']}")
+    assert view["number"] == 1 and view["body"] == body
+    assert view["draft"]["baseRevision"] == w["revision"] and view["draft"]["body"] == body
+    assert (await h.ok("get", f"/definitions/{w['definition']}", revision=1))["revision"] == w["revision"]
+    r = await api.get(f"{h.base}/definitions/{w['definition']}", params={"revision": 2})
+    assert r.status_code == 404
+    ins = {"count": await h.input(p, "count", "Integer", 11), "small": await h.input(p, "small", "Integer", 2),
+           "large": await h.input(p, "large", "Integer", 4)}
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"},
+                     wait="true")
+    tree = await h.ok("get", f"/runs/{run['run']}/invocations")
+    assert tree["tree"]["workflow"] == {"id": w["definition"], "revision": 1}
+    # a frozen workflow with an interface is offered to the project's other graphs as a call stencil
+    calls = (await h.ok("get", f"/projects/{p}/palette"))["calls"]
+    flat = next(c for c in calls if c["id"] == w["definition"])
+    assert flat["revision"] == 1 and flat["title"] == "Flat" and flat["returns"] == ["completed"]
+    assert {x["name"] for x in flat["inputs"]} == {"count", "small", "large"}
+    assert {x["name"] for x in flat["outputs"]} == {"left", "taken"}
+
+
+async def test_a_status_read_during_init_waits_for_the_whole_store(api, monkeypatch):
+    """Regression: the store list read while a store was being initialized reported it unusable ("missing migration
+    ledger"), and the UI kept that answer. A status now waits for init / reset to finish."""
+    from backend.app.studio import routes
+
+    seen = {}
+    real = store.seed
+
+    def seed(path):
+        seen["locked"] = routes._CREATING.locked()  # the half-made file exists here
+        return real(path)
+
+    monkeypatch.setattr(store, "seed", seed)
+    st = await init(api, "fresh")
+    assert seen["locked"] is True and st["ready"] is True
+    listed = {s["name"]: s for s in (await api.get(f"{S}/stores")).json()["stores"]}
+    assert listed["fresh"]["ready"] is True and "problem" not in listed["fresh"]
+
+
+async def test_check_diagnoses_a_skill_file_set_without_storing_it(api, settings):
+    """Regression: the editor's Validate refused a Skill written as a file set ({root, files}), the form a draft
+    accepts; it is now diagnosed as the tree it makes, and nothing is stored."""
+    await init(api)
+    h = Http(api)
+    p = (await h.ok("post", "/projects", {"name": "Skills", "requestId": "p1"}))["project"]
+    db = settings.state_dir / "agent-studio" / "author-a.sqlite3"
+    blobs = lambda: store_blobs(db)  # noqa: E731
+    before = blobs()
+    ok = await h.ok("post", f"/projects/{p}/check", {"kind": "skill", "body": {
+        "root": "take-width", "files": {"SKILL.md": {"text": TAKE_SKILL}}}})
+    assert ok["valid"] is True, ok
+    bad = await h.ok("post", f"/projects/{p}/check", {"kind": "skill", "body": {
+        "root": "take-width", "files": {"../x": {"text": "no"}}}})
+    assert bad["valid"] is False and bad["diagnostics"]
+    assert blobs() == before
+
+
+def store_blobs(path):
+    import sqlite3
+    with sqlite3.connect(path) as db:
+        return db.execute("SELECT count(*) FROM blob").fetchone()[0]

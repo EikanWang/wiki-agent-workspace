@@ -1,18 +1,21 @@
 // API client: same-origin fetch with CSRF header, stable error shape, SSE helpers.
 
 export interface ApiErrorBody {
-  error: { code: string; message: string; details: Record<string, unknown> };
+  error: { code: string; message: string; details: Record<string, unknown>; location?: string };
 }
 
 export class ApiError extends Error {
   status: number;
   code: string;
   details: Record<string, unknown>;
-  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+  /** The offending field or path, when the server names one. */
+  location?: string;
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}, location?: string) {
     super(message);
     this.status = status;
     this.code = code;
     this.details = details;
+    this.location = location;
   }
 }
 
@@ -34,8 +37,8 @@ export function getCsrf(): string | null {
 
 const BASE = "/api/v1";
 
-export async function api<T>(method: string, path: string, body?: unknown, opts: { idempotencyKey?: string; workspace?: string | null; timeoutMs?: number; keepalive?: boolean } = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+export async function api<T>(method: string, path: string, body?: unknown, opts: { idempotencyKey?: string; workspace?: string | null; timeoutMs?: number; keepalive?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
   const ws = opts.workspace !== undefined ? opts.workspace : workspaceId;
   if (ws) headers["X-Workspace"] = ws;
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -70,7 +73,7 @@ export async function api<T>(method: string, path: string, body?: unknown, opts:
   }
   if (!resp.ok) {
     const e = (data as ApiErrorBody | null)?.error;
-    throw new ApiError(resp.status, e?.code ?? "HTTP_" + resp.status, e?.message ?? resp.statusText, e?.details ?? {});
+    throw new ApiError(resp.status, e?.code ?? "HTTP_" + resp.status, e?.message ?? resp.statusText, e?.details ?? {}, e?.location);
   }
   return data as T;
 }

@@ -6723,13 +6723,13 @@ test("activity bar: drag the icons into the order you like, or move them with th
   const order = () => page.getByTestId("activity-slot").evaluateAll((els) => els.map((e) => e.getAttribute("data-activity")));
   const initial = await order();
   expect(initial.slice(0, 2)).toEqual(["files", "sessions"]);
-  expect(initial.slice(-6)).toEqual(["agents", "terminal", "insights", "radar", "machines", "agentsys"]);
+  expect(initial.slice(-7)).toEqual(["agents", "terminal", "insights", "radar", "machines", "agentsys", "agentstudio"]);
   // drag Agents onto the top half of Wiki: it goes first
   const wiki = page.locator('[data-activity="files"]');
   await page.locator('[data-activity="agents"]').dragTo(wiki, { targetPosition: { x: 18, y: 4 } });
   await expect.poll(order).toEqual(["agents", ...initial.filter((x) => x !== "agents")]);
-  // drag Wiki below Agent systems: it goes last
-  await wiki.dragTo(page.locator('[data-activity="agentsys"]'), { targetPosition: { x: 18, y: 32 } });
+  // drag Wiki below Agent Studio: it goes last
+  await wiki.dragTo(page.locator('[data-activity="agentstudio"]'), { targetPosition: { x: 18, y: 32 } });
   const dragged = ["agents", ...initial.filter((x) => x !== "agents" && x !== "files"), "files"];
   await expect.poll(order).toEqual(dragged);
   // the buttons still work where they are now
@@ -6746,7 +6746,7 @@ test("activity bar: drag the icons into the order you like, or move them with th
   await page.getByTestId("activity-files").click({ button: "right" });
   await expect(page.getByTestId("activity-move-down")).toBeDisabled();
   await page.getByTestId("activity-move-up").click();
-  await expect.poll(async () => (await order()).slice(-2)).toEqual(["files", "agentsys"]);
+  await expect.poll(async () => (await order()).slice(-2)).toEqual(["files", "agentstudio"]);
   // Escape closes the menu; reset brings back the default order
   await page.getByTestId("activity-terminal").click({ button: "right" });
   await page.keyboard.press("Escape");

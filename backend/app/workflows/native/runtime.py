@@ -78,6 +78,7 @@ class NativeContext:
     op_id: str
     adapters: Adapters
     op_attempt: int = 0
+    reply_outcome: str | None = None  # an Agent leaf: the outcome its accepted reply named
 
     @property
     def registry(self) -> NativeRegistry:
@@ -253,7 +254,8 @@ def check_inputs(reg: NativeRegistry, d: dict[str, Any], inputs: dict[str, Any])
 # --------------------------------------------------------------------------- start
 def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mode: str, adapters: Adapters | None,
           fixture: str | None, adapter_spec: dict[str, Any] | None, autopilot: bool, world: Any,
-          values: dict[str, str] | None = None) -> str:
+          values: dict[str, str] | None = None, run_id: str | None = None,
+          policy: dict[str, Any] | None = None) -> str:
     from ..engine import DefinitionError
 
     d = engine.prepare(definition)
@@ -282,8 +284,10 @@ def start(engine: Any, definition: dict[str, Any], inputs: dict[str, Any], *, mo
         if mode == "live" and "simulation" in origins.values():
             raise DefinitionError([{"path": "values", "code": "simulation_not_live",
                                     "message": "a simulation copy is not eligible for a live run"}])
-    rid = new_id()
+    rid = run_id or new_id()
     resolved = resolve_pins(engine, d)
+    if policy:
+        resolved["_policy"] = {**resolved["_policy"], **policy}
     world = world if world is not None else (adapters.world if adapters else None)
     vis = visibility(d, reg)
     rows: list[WfData] = []
@@ -878,8 +882,9 @@ class _NoTools:
 class _Boundary:
     """The model adapter boundary: what is handed to the adapter is captured here, byte for byte."""
 
-    def __init__(self, inner: Any, profile: dict[str, Any] | None = None):
+    def __init__(self, inner: Any, profile: dict[str, Any] | None = None, context: Any = None):
         self.inner = inner
+        self.context = context  # the dispatch (run, operation, attempt): given to an adapter that declares `contextual`
         self.captured: list[str] = []
         # a live adapter answers with the run's pinned profile and reports the model identity it observed
         self.profile = profile
@@ -889,6 +894,8 @@ class _Boundary:
         self.captured.append(json.dumps(request["data"], ensure_ascii=False, separators=(",", ":")))
         if getattr(self.inner, "live", False):
             return await self.inner.invoke(request, tools, profile=self.profile, observe=self.observed.append)
+        if getattr(self.inner, "contextual", False):
+            return await self.inner.invoke(request, tools, context=self.context)
         return await self.inner.invoke(request, tools)
 
 
@@ -937,11 +944,12 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
         kept = (json.loads(o.external_json) if o is not None and o.external_json else {}).get("reply")
     if kept and kept.get("key") == key:
         # the reply to exactly these inputs was accepted before a restart: it is committed now, not asked for again
+        hc.reply_outcome = kept.get("outcome")
         res = h.run(hc, values, kept["data"])
         return await res if inspect.isawaitable(res) else res
     data = {p: values[p] for p in h.inputs if p in values}
     boundary = _Boundary(hc.adapters.model, {"ref": pin.get("model"), "adapter": pin.get("modelAdapter", "scripted"),
-                                             "settings": pin.get("modelSettings") or {}})
+                                             "settings": pin.get("modelSettings") or {}}, hc)
     tools = _NoTools(int(policy["maxToolCalls"]))
     feedback: list[str] = []
     requests: list[dict[str, Any]] = []
@@ -977,6 +985,7 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
                 o.external_json = _dumps(ext)
     if feedback:
         raise InvalidOutput(f"{role.id}'s reply does not satisfy {h.name}: " + "; ".join(feedback))
+    hc.reply_outcome = outcome
     res = h.run(hc, values, parsed)
     return await res if inspect.isawaitable(res) else res
 
@@ -986,4 +995,5 @@ def _check_reply(h: NativeHandler, hc: NativeContext, values: dict[str, Any], re
         return ["the reply is one object with outcome and data"]
     if reply.get("outcome") not in h.outcomes:
         return [f"outcome must be one of {', '.join(h.outcomes)}"]
+    hc.reply_outcome = reply["outcome"]
     return h.check(hc, values, reply.get("data")) if h.check else []

@@ -1,0 +1,1064 @@
+"""Agent Studio authoring: principals, projects, drafts, immutable revisions with their pins, the installed capability
+descriptors and frozen run inputs.
+
+Every write authenticates the actor, checks a project capability, resolves an actor-scoped request key against a
+canonical digest (`receipt`) and commits its state and receipt in one store transaction. Validation does not have a
+grammar of its own: a component is realised as a WAW native release (`release.py`) and checked by the native grammar
+(`workflows/native/grammar.py`), the native type checker (`workflows/native/types.py`) and the Skill package
+diagnostics (`skill_packages.py`).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import re
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .. import skill_packages as sp
+from ..errors import ApiError
+from ..workflows.native import grammar
+from ..workflows.native.types import BUILTIN, check as check_value
+from . import impls, release
+from .release import canonical, digest_of
+from .store import ROOT, atomic, connection, packages_root
+
+KINDS = ("workflow", "agent", "skill", "type", "model", "tool", "policy", "role")
+CAPS = ("read", "edit", "run", "debug", "approve", "answer", "admin")
+REVIEWER_CAPS = ("read", "approve", "answer")
+HOST_GRANTS = {"read", "write", "approve", "local_write", "sink_write", "answer"}
+FORBIDDEN_GRANTS = {"network", "external_write", "credentials", "gpu"}
+OWNER, REVIEWER = "local-owner", "local-reviewer"
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9 _.-]{0,79}")
+REQUEST_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+DEFAULT_BUDGET = 100
+MAX_BUDGET = 512
+RUN_INPUT_LIMIT = 256 * 1024
+DRAFT_LIMIT = 2_000_000
+CATALOG_DIR = ROOT / "catalog"
+
+
+# ====================================================================== small helpers
+def new_id() -> str:
+    return secrets.token_hex(10)
+
+
+def now() -> float:
+    return time.time()
+
+
+def loads(text: Any) -> Any:
+    return json.loads(text) if text is not None else None
+
+
+def tick(db) -> int:
+    db.execute("INSERT INTO studio_clock(singleton,seq) VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET seq=seq+1")
+    return db.execute("SELECT seq FROM studio_clock WHERE singleton=1").fetchone()[0]
+
+
+def bad(message: str, code: str = "bad_request", location: str | None = None, **details: Any) -> ApiError:
+    return ApiError(400, code, message, details, location=location)
+
+
+def rejected(message: str, code: str = "invalid", diagnostics: list[dict[str, Any]] | None = None,
+             location: str | None = None) -> ApiError:
+    return ApiError(422, code, message, {"diagnostics": diagnostics or []}, location=location)
+
+
+def forbidden(message: str, code: str = "access_denied") -> ApiError:
+    return ApiError(403, code, message)
+
+
+def missing(message: str, code: str = "not_found") -> ApiError:
+    return ApiError(404, code, message)
+
+
+def conflict(message: str, code: str = "conflict", **details: Any) -> ApiError:
+    return ApiError(409, code, message, details)
+
+
+def store_file(db) -> Path:
+    return Path(db.execute("PRAGMA database_list").fetchone()[2])
+
+
+def errors_of(diags: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [d for d in diags if d.get("severity", "error") == "error"]
+
+
+# ====================================================================== principals and grants
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def tokens_file(path: Path) -> Path:
+    return Path(str(path) + ".principals.json")
+
+
+def seed_principals(db, path: Path) -> None:
+    """Two scoped synthetic principals with distinct project capabilities; their tokens stay in a 0600 file."""
+    if db.execute("SELECT 1 FROM principal LIMIT 1").fetchone():
+        return
+    seq = tick(db)
+    tokens = {}
+    for pid, display, have in ((OWNER, "Local owner", CAPS), (REVIEWER, "Local reviewer", REVIEWER_CAPS)):
+        tok = secrets.token_urlsafe(24)
+        tokens[pid] = tok
+        db.execute("INSERT INTO principal(principal_id,display,kind,token_digest,roles) VALUES(?,?,?,?,?)",
+                   (pid, display, "synthetic", token_digest(tok), canonical(sorted(have))))
+    db.execute("INSERT INTO project(project_id,name) SELECT 'local','Local host' WHERE NOT EXISTS "
+               "(SELECT 1 FROM project WHERE project_id='local')")
+    db.execute("INSERT INTO project_meta(project_id,created_by,origin,created_at,seq) VALUES('local',?,'system',?,?)",
+               (OWNER, now(), seq))
+    for pid, have in ((OWNER, CAPS), (REVIEWER, REVIEWER_CAPS)):
+        for c in have:
+            db.execute("INSERT INTO project_grant(principal_id,project_id,capability,granted_seq) VALUES(?,?,?,?)",
+                       (pid, "local", c, seq))
+    f = tokens_file(path)
+    f.write_text(json.dumps(tokens, indent=1))
+    f.chmod(0o600)
+
+
+def principal_for_token(db, token: str | None) -> str:
+    """The principal a Studio token names; no token is the signed-in WAW user, who is the local owner."""
+    if not token:
+        return OWNER
+    row = db.execute("SELECT principal_id FROM principal WHERE token_digest=?", (token_digest(token),)).fetchone()
+    if row is None:
+        raise ApiError(401, "unauthenticated", "unknown principal token")
+    return row[0]
+
+
+def caps(db, actor: str, project: str) -> set[str]:
+    return {r[0] for r in db.execute("SELECT capability FROM project_grant WHERE principal_id=? AND project_id=? "
+                                     "AND revoked=0", (actor, project))}
+
+
+def require_cap(db, actor: str, project: Any, cap: str) -> None:
+    have = caps(db, actor, project) if isinstance(project, str) else set()
+    if not have:
+        raise missing("project not found")
+    if cap not in have:
+        raise forbidden(f"{cap} is not granted on this project")
+
+
+def receipt(db, actor: str, scope: str, key: Any, body: Any, fn):
+    """Actor-scoped idempotency: an identical replay returns the original response, another body under the same key
+    is a conflict. (The HTTP Idempotency-Key middleware holds no in-flight lock, so the store enforces this.)"""
+    if key is None:
+        return fn()
+    if not (isinstance(key, str) and REQUEST_KEY.fullmatch(key)):
+        raise bad("requestId must be 1-80 safe characters", location="requestId")
+    dg = digest_of(body)
+    row = db.execute("SELECT digest,response FROM request_receipt WHERE actor=? AND scope=? AND request_key=?",
+                     (actor, scope, key)).fetchone()
+    if row:
+        if row["digest"] != dg:
+            raise conflict("requestId already used with another request", "request_conflict")
+        return dict(json.loads(row["response"]), replayed=True)
+    res = fn()
+    db.execute("INSERT INTO request_receipt(actor,scope,request_key,digest,response,seq) VALUES(?,?,?,?,?,?)",
+               (actor, scope, key, dg, canonical(res), tick(db)))
+    return res
+
+
+def strip_key(body: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in body.items() if k != "requestId"}
+
+
+# ====================================================================== capability descriptors
+def descriptor_problems(d: Any, types: dict[str, Any]) -> list[str]:
+    """What is wrong with one typed capability descriptor (its implementation must be registered in `impls`)."""
+    impls.load()
+    if not isinstance(d, dict) or not isinstance(d.get("ref"), str) or not re.fullmatch(r"[a-z][a-z0-9.-]*@\d+", d["ref"]):
+        return ["a descriptor has a ref <name>@<version>"]
+    out: list[str] = []
+    kind = d.get("kind")
+    table = {"task": impls.IMPLS, "end": impls.IMPLS, "wait": impls.IMPLS, "provider": impls.PROVIDERS,
+             "tool": impls.TOOLS}.get(kind)
+    if table is None:
+        return [f"{d['ref']}: kind is one of task, end, wait, provider, tool"]
+    if d.get("impl") not in table:
+        out.append(f"{d['ref']}: no registered implementation {d.get('impl')!r}")
+    if d.get("effect") not in ("none", "read", "write"):
+        out.append(f"{d['ref']}: effect is none, read or write")
+    if d.get("effect") == "write" and d.get("sink") != "isolated":
+        out.append(f"{d['ref']}: a write capability writes only to the isolated sink")
+    if kind in ("task", "end", "wait"):
+        for side in ("inputs", "outputs"):
+            for port, t in (d.get(side) or {}).items():
+                name = t if isinstance(t, str) else (t or {}).get("type")
+                if name not in types:
+                    out.append(f"{d['ref']}.{side}.{port}: unknown type {name!r}")
+        for oc, ports in (d.get("outcomes") or {}).items():
+            if not set(ports) <= set(d.get("outputs") or {}):
+                out.append(f"{d['ref']}.outcomes.{oc}: names a port that is not an output")
+        if kind == "end" and not set(d.get("statuses") or ()) <= set(BUILTIN["RunStatus"]["values"]):
+            out.append(f"{d['ref']}.statuses: run statuses only")
+        if kind == "wait" and ((d.get("outcomes") or {}).get("timeout") != [] or not d.get("event")):
+            out.append(f"{d['ref']}: a wait names its event and has an empty timeout outcome")
+        if kind == "wait" and (d.get("reply") not in types or d.get("grant") not in ("answer", "approve")):
+            out.append(f"{d['ref']}: a wait names the type of its reply and the grant (answer or approve) a reply needs")
+        if kind == "wait" and d.get("decisions") is not None and not (
+                isinstance(d["decisions"], dict) and set(d["decisions"].values()) <= set(d.get("outcomes") or {}) - {"timeout"}):
+            out.append(f"{d['ref']}.decisions: maps reply values to non-timeout outcomes")
+    if kind == "provider":
+        for k, t in (d.get("settings") or {}).items():
+            if t not in types:
+                out.append(f"{d['ref']}.settings.{k}: unknown type {t!r}")
+    return out
+
+
+def install_catalog(db, packs=("core",)) -> list[str]:
+    """Install capability packs: their named types and typed descriptors. An installed interface never changes (a
+    trigger refuses it); a new interface is a new ref."""
+    seq = tick(db)
+    out = []
+    for pack in packs:
+        raw = (CATALOG_DIR / f"{pack}.json").read_bytes()
+        data = json.loads(raw)
+        types = {**BUILTIN, **release.core_types(db)}
+        for name, t in data.get("types", {}).items():
+            if not release.TYPE_NAME.fullmatch(name) or name in BUILTIN:
+                raise ValueError(f"{pack}: {name} is not a type name a pack may define")
+            probs = release.type_problems(t, {**types, **data["types"]}, f"{pack}.types.{name}")
+            if probs:
+                raise ValueError(probs[0]["path"] + ": " + probs[0]["message"])
+        types.update(data.get("types", {}))
+        for name, t in sorted(data.get("types", {}).items()):
+            desc = {"ref": name, "kind": "type", "label": name, "type": t}
+            _install(db, pack, desc, seq)
+            out.append(name)
+        for d in sorted(data.get("descriptors", []), key=lambda d: d["ref"]):
+            probs = descriptor_problems(d, types)
+            if probs:
+                raise ValueError("; ".join(probs))
+            _install(db, pack, d, seq)
+            out.append(d["ref"])
+        db.execute("INSERT OR IGNORE INTO domain_pack(pack,catalog_digest,installed_seq) VALUES(?,?,?)",
+                   (pack, hashlib.sha256(raw).hexdigest(), seq))
+    return out
+
+
+def _install(db, pack: str, d: dict[str, Any], seq: int) -> None:
+    dg = digest_of(d)
+    row = db.execute("SELECT digest FROM capability WHERE ref=?", (d["ref"],)).fetchone()
+    if row is not None:
+        if row[0] != dg:
+            raise ValueError(f"{d['ref']} is installed with another interface (a change is a new version)")
+        return
+    db.execute("INSERT INTO capability(ref,pack,kind,descriptor,digest,impl,installed_seq) VALUES(?,?,?,?,?,?,?)",
+               (d["ref"], pack, d["kind"], canonical(d), dg, d.get("impl"), seq))
+
+
+def catalog_digest(db) -> str:
+    return digest_of([[r[0], r[1]] for r in db.execute("SELECT ref, digest FROM capability ORDER BY ref")])
+
+
+def capabilities(db, actor: str, kind: str | None = None) -> list[dict[str, Any]]:
+    require_cap(db, actor, "local", "read")
+    out = []
+    for r in db.execute("SELECT ref, pack, kind, descriptor, digest FROM capability ORDER BY kind, ref"):
+        if kind and r["kind"] != kind:
+            continue
+        out.append({"ref": r["ref"], "pack": r["pack"], "kind": r["kind"], "digest": r["digest"],
+                    "descriptor": json.loads(r["descriptor"])})
+    return out
+
+
+# ====================================================================== projects
+def create_project(db, actor: str, name: Any, key: Any = None) -> dict[str, Any]:
+    if not (isinstance(name, str) and NAME.fullmatch(name)):
+        raise bad("project name must be 1-80 letters, digits, spaces or ._-", location="name")
+    if "admin" not in caps(db, actor, "local"):
+        raise forbidden("creating projects requires admin")
+
+    def make():
+        pid = "p" + new_id()[:15]
+        seq = tick(db)
+        db.execute("INSERT INTO project(project_id,name) VALUES(?,?)", (pid, name))
+        db.execute("INSERT INTO project_meta(project_id,created_by,origin,created_at,seq) VALUES(?,?,?,?,?)",
+                   (pid, actor, "blank", now(), seq))
+        for c in CAPS:
+            db.execute("INSERT INTO project_grant(principal_id,project_id,capability,granted_seq) VALUES(?,?,?,?)",
+                       (actor, pid, c, seq))
+        if actor != REVIEWER:
+            for c in REVIEWER_CAPS:
+                db.execute("INSERT INTO project_grant(principal_id,project_id,capability,granted_seq) VALUES(?,?,?,?)",
+                           (REVIEWER, pid, c, seq))
+        return {"project": pid, "name": name, "origin": "blank"}
+    return receipt(db, actor, "project", key, {"name": name}, make)
+
+
+def list_projects(db, actor: str) -> list[dict[str, Any]]:
+    rows = db.execute("SELECT p.project_id, p.name, m.origin FROM project p JOIN project_meta m USING(project_id) "
+                      "WHERE m.origin!='system' AND p.project_id IN (SELECT project_id FROM project_grant "
+                      "WHERE principal_id=? AND capability='read' AND revoked=0) ORDER BY m.seq", (actor,)).fetchall()
+    return [{"project": r[0], "name": r[1], "origin": r[2], "capabilities": sorted(caps(db, actor, r[0]))} for r in rows]
+
+
+def set_grant(db, actor: str, project: str, principal: str, capability: str, granted: bool) -> dict[str, Any]:
+    require_cap(db, actor, project, "admin")
+    if capability not in CAPS:
+        raise bad("unknown capability", location="capability")
+    if not db.execute("SELECT 1 FROM principal WHERE principal_id=?", (principal,)).fetchone():
+        raise missing("no such principal")
+    db.execute("INSERT INTO project_grant(principal_id,project_id,capability,granted_seq,revoked) VALUES(?,?,?,?,?) "
+               "ON CONFLICT(principal_id,project_id,capability) DO UPDATE SET revoked=excluded.revoked, "
+               "granted_seq=excluded.granted_seq", (principal, project, capability, tick(db), 0 if granted else 1))
+    return {"principal": principal, "capability": capability, "granted": bool(granted)}
+
+
+# ====================================================================== blobs and Skill packages
+def put_blob(db, data: bytes) -> str:
+    dg = hashlib.sha256(data).hexdigest()
+    db.execute("INSERT OR IGNORE INTO blob(digest,size,bytes) VALUES(?,?,?)", (dg, len(data), data))
+    return dg
+
+
+def get_blob(db, dg: str) -> bytes:
+    row = db.execute("SELECT bytes FROM blob WHERE digest=?", (dg,)).fetchone()
+    if row is None:
+        raise missing("blob not found")
+    return bytes(row[0])
+
+
+def reader(db):
+    return lambda dg: get_blob(db, dg)
+
+
+def _file_bytes(path: str, f: Any) -> tuple[bytes, bool]:
+    if not isinstance(f, dict):
+        raise bad(f"file {path} must be an object", location=f"files.{path}")
+    if isinstance(f.get("base64"), str):
+        try:
+            return base64.b64decode(f["base64"], validate=True), bool(f.get("executable"))
+        except (binascii.Error, ValueError):
+            raise bad(f"file {path} has invalid base64", location=f"files.{path}.base64") from None
+    if isinstance(f.get("text"), str):
+        return f["text"].encode("utf-8"), bool(f.get("executable"))
+    raise bad(f"file {path} needs text or base64", location=f"files.{path}")
+
+
+def skill_tree(db, body: Any, origin: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A Skill body as a package tree ({root, entries}), its bytes in the store's blobs. Accepted forms: a tree
+    ({root, entries} of stored blobs), a complete file set ({root, files: {path: {text | base64, executable}}}) or
+    the editor's operations on the current tree ({ops: [...]}, `skill_packages.apply_ops`)."""
+    tree, blobs = build_skill_tree(db, body, origin)
+    for data in blobs.values():
+        put_blob(db, data)
+    return tree
+
+
+def build_skill_tree(db, body: Any, origin: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """`skill_tree` without storing anything: the tree and the new bytes it names (digest → bytes)."""
+    try:
+        if isinstance(body, dict) and "ops" in body:
+            base = origin or {"root": body.get("root") or "skill", "entries": {}}
+            tree, blobs = sp.apply_ops(base, body["ops"], reader(db), base, reader(db))
+        elif isinstance(body, dict) and "files" in body:
+            files = body.get("files") or {}
+            if not isinstance(files, dict):
+                raise bad("files maps paths to files", location="files")
+            tree, blobs = sp.build_tree(body.get("root") or "skill",
+                                        [(p, *_file_bytes(p, f)) for p, f in sorted(files.items())])
+        elif isinstance(body, dict) and isinstance(body.get("entries"), dict):
+            for p, e in body["entries"].items():
+                if not db.execute("SELECT 1 FROM blob WHERE digest=? AND size=?", (e.get("sha256"), e.get("bytes"))).fetchone():
+                    raise bad(f"{p} names content this store does not have", location=f"entries.{p}")
+            sp.safe_component(body.get("root"), "the package root")
+            sp.check_paths(body["entries"])
+            tree, blobs = {"root": body["root"], "entries": {p: {"sha256": e["sha256"], "bytes": e["bytes"],
+                                                                 "executable": bool(e.get("executable"))}
+                                                             for p, e in body["entries"].items()}}, {}
+        else:
+            raise bad("a Skill body is {root, files} or {ops}", location="body")
+    except sp.PackageProblem as exc:
+        raise ApiError(exc.status if exc.status != 400 else 422, exc.code, str(exc), exc.details,
+                       location=exc.details.get("path")) from None
+    return tree, blobs
+
+
+def skill_meta(db, tree: dict[str, Any]) -> dict[str, Any]:
+    """The YAML front matter of a Skill's SKILL.md (empty if it has none or it is not valid)."""
+    e = tree.get("entries", {}).get(sp.ENTRY)
+    if e is None:
+        return {}
+    data = get_blob(db, e["sha256"])
+    if not sp.is_text(data):
+        return {}
+    return meta_of_text(data.decode("utf-8"))
+
+
+def meta_of_text(text: str) -> dict[str, Any]:
+    fm = sp.split_frontmatter(text)[0]
+    try:
+        meta = yaml.load(fm, Loader=sp._Yaml) if fm is not None else None  # noqa: S506 (a SafeLoader subclass)
+    except yaml.YAMLError:
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+# ====================================================================== definitions and drafts
+def definition(db, def_id: str):
+    row = db.execute("SELECT * FROM definition WHERE def_id=?", (def_id,)).fetchone()
+    if row is None:
+        raise missing("definition not found")
+    return row
+
+
+def draft_row(db, actor: str, draft_id: str, cap: str = "read"):
+    row = db.execute("SELECT * FROM draft WHERE draft_id=?", (draft_id,)).fetchone()
+    if row is None:
+        raise missing("draft not found")
+    require_cap(db, actor, row["project_id"], cap)
+    if row["private"] and row["owner"] != actor:
+        raise missing("draft not found")
+    return row
+
+
+def draft_view(db, row) -> dict[str, Any]:
+    d = definition(db, row["def_id"])
+    return {"draft": row["draft_id"], "definition": row["def_id"], "project": row["project_id"], "kind": d["kind"],
+            "name": d["name"], "generation": row["generation"], "baseRevision": row["base_rev"],
+            "body": loads(row["body"]), "layout": loads(row["layout"]), "private": bool(row["private"]),
+            "owner": row["owner"], "discarded": bool(row["discarded"])}
+
+
+def empty_body(kind: str) -> dict[str, Any]:
+    return {"workflow": {"schemaVersion": 4, "registry": "studio@1", "entry": "", "returns": ["completed"],
+                         "data": {}, "nodes": {}},
+            "agent": {"interface": {"inputs": {}, "outputs": {}, "outcomes": {}}, "instructions": "",
+                      "model": None, "skill": None, "tools": [], "policy": None},
+            "skill": {"root": "skill", "entries": {}},
+            "type": {"type": {"kind": "record", "fields": []}},
+            "model": {"provider": None, "settings": {}},
+            "tool": {"capability": None, "scope": "read"},
+            "policy": {"allow": ["read"], "budget": DEFAULT_BUDGET},
+            "role": {"title": "", "tools": []}}[kind]
+
+
+def _normalise(db, kind: str, content: Any, base: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not isinstance(content, dict):
+        raise bad("body must be an object", location="body")
+    if kind == "skill":
+        content = skill_tree(db, content, base)
+    if len(canonical(content)) > DRAFT_LIMIT:
+        raise bad("draft too large", location="body")
+    return content
+
+
+def create_draft(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
+    project = body.get("project")
+    require_cap(db, actor, project, "edit")
+
+    def make():
+        seq = tick(db)
+        if body.get("fromRevision"):
+            rev = revision_row(db, actor, body["fromRevision"])
+            if rev["project_id"] != project:
+                raise rejected("the revision belongs to another project", "cross_project", location="fromRevision")
+            def_id, kind = rev["def_id"], rev["kind"]
+            content, layout, base = loads(rev["body"]), loads(rev["layout"]), rev["rev_id"]
+        elif body.get("definition"):
+            d = definition(db, body["definition"])
+            if d["project_id"] != project:
+                raise rejected("the definition belongs to another project", "cross_project", location="definition")
+            def_id, kind, base = d["def_id"], d["kind"], None
+            if body.get("baseRevision") is not None:  # the revision the editor's working copy started from
+                b = release._rev(db, body["baseRevision"]) if isinstance(body["baseRevision"], str) else None
+                if b is None or b["def_id"] != def_id:
+                    raise bad("baseRevision is a revision of this definition", location="baseRevision")
+                base = b["rev_id"]
+            content, layout = body.get("body") or empty_body(kind), body.get("layout") or {}
+        else:
+            kind, name = body.get("kind"), body.get("name")
+            if kind not in KINDS:
+                raise bad("kind must be one of " + ", ".join(KINDS), location="kind")
+            if not (isinstance(name, str) and NAME.fullmatch(name)):
+                raise bad("name must be 1-80 letters, digits, spaces or ._-", location="name")
+            if kind == "type" and not (release.TYPE_NAME.fullmatch(name) and name not in release.known_types(db)):
+                raise bad("a type name is a capitalised identifier that is not a catalog type", location="name")
+            if db.execute("SELECT 1 FROM definition WHERE project_id=? AND kind=? AND name=?",
+                          (project, kind, name)).fetchone():
+                raise conflict(f"a {kind} named {name} exists", "name_taken")
+            def_id = kind[:2] + "_" + new_id()[:14]
+            db.execute("INSERT INTO definition(def_id,project_id,kind,name,created_by,created_seq) VALUES(?,?,?,?,?,?)",
+                       (def_id, project, kind, name, actor, seq))
+            content, layout, base = body.get("body") or empty_body(kind), body.get("layout") or {}, None
+        content = _normalise(db, kind, content)
+        if not isinstance(layout, dict):
+            raise bad("layout must be an object", location="layout")
+        did = "dr_" + new_id()[:16]
+        db.execute("INSERT INTO draft(draft_id,def_id,project_id,owner,private,generation,base_rev,body,layout,updated_seq) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?)", (did, def_id, project, actor, 1 if body.get("private") else 0, 1, base,
+                                                   canonical(content), canonical(layout), seq))
+        return draft_view(db, db.execute("SELECT * FROM draft WHERE draft_id=?", (did,)).fetchone())
+    return receipt(db, actor, "draft.create", body.get("requestId"), strip_key(body), make)
+
+
+def update_draft(db, actor: str, draft_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Save a draft. `generation` is the generation the editor last read: a save from an older one is stale."""
+    row = draft_row(db, actor, draft_id, "edit")
+    if row["discarded"]:
+        raise conflict("the draft was discarded", "draft_discarded")
+    if body.get("generation") != row["generation"]:
+        raise conflict(f"draft generation is {row['generation']}, not {body.get('generation')}", "stale_generation",
+                       generation=row["generation"])
+    kind = definition(db, row["def_id"])["kind"]
+    content = loads(row["body"])
+    if "body" in body:
+        content = _normalise(db, kind, body["body"], loads(row["body"]) if kind == "skill" else None)
+    layout = body.get("layout", loads(row["layout"]))
+    if not isinstance(layout, dict):
+        raise bad("layout must be an object", location="layout")
+    db.execute("UPDATE draft SET body=?, layout=?, generation=generation+1, updated_seq=? WHERE draft_id=?",
+               (canonical(content), canonical(layout), tick(db), draft_id))
+    return draft_view(db, db.execute("SELECT * FROM draft WHERE draft_id=?", (draft_id,)).fetchone())
+
+
+def discard_draft(db, actor: str, draft_id: str) -> dict[str, Any]:
+    draft_row(db, actor, draft_id, "edit")
+    db.execute("UPDATE draft SET discarded=1, updated_seq=? WHERE draft_id=?", (tick(db), draft_id))
+    return {"draft": draft_id, "discarded": True}
+
+
+def get_draft(db, actor: str, draft_id: str) -> dict[str, Any]:
+    return draft_view(db, draft_row(db, actor, draft_id))
+
+
+def list_drafts(db, actor: str, project: str) -> list[dict[str, Any]]:
+    require_cap(db, actor, project, "read")
+    rows = db.execute("SELECT * FROM draft WHERE project_id=? AND discarded=0 AND (private=0 OR owner=?) "
+                      "ORDER BY updated_seq DESC", (project, actor)).fetchall()
+    return [{k: v for k, v in draft_view(db, r).items() if k not in ("body", "layout")} for r in rows]
+
+
+# ====================================================================== pins
+def _project_rev(db, project: str, rev_id: Any, kind: str):
+    if not isinstance(rev_id, str):
+        return None
+    row = release._rev(db, rev_id)
+    return row if row is not None and row["project_id"] == project and row["kind"] == kind else None
+
+
+def latest_type(db, project: str, name: str) -> str | None:
+    row = db.execute("SELECT r.rev_id FROM revision r JOIN definition d USING(def_id) WHERE d.project_id=? AND "
+                     "d.kind='type' AND d.name=? ORDER BY r.number DESC LIMIT 1", (project, name)).fetchone()
+    return row[0] if row else None
+
+
+def _port_types(spec: Any) -> list[str]:
+    out = []
+    for t in (spec or {}).values() if isinstance(spec, dict) else ():
+        name = t if isinstance(t, str) else (t or {}).get("type") if isinstance(t, dict) else None
+        if isinstance(name, str):
+            out.append(name)
+    return out
+
+
+def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+    """The exact revisions a component body pins (site, revision) and the problems of its references. A type is
+    referenced by name and pinned at the project's latest revision of that name when the component is saved."""
+    out: list[tuple[str, str]] = []
+    probs: list[dict[str, Any]] = []
+    core = release.known_types(db)
+    names: set[str] = set()
+
+    def need(site: str, rid: Any, k: str) -> None:
+        row = _project_rev(db, project, rid, k)
+        if row is None:
+            probs.append({"path": site, "code": "missing_pin", "message": f"select an exact {k} revision of this project",
+                          "severity": "error"})
+        else:
+            out.append((site, row["rev_id"]))
+
+    if kind == "workflow":
+        names |= release.data_types(body)
+        for path, n in release.handler_refs(body):
+            if n.get("kind") == "agent":
+                h = n.get("handler")
+                need(f"nodes.{path}.handler", h[6:] if isinstance(h, str) and h.startswith("agent.") else None, "agent")
+            elif n.get("kind") == "workflowAgent":
+                ref = n.get("workflow") if isinstance(n.get("workflow"), dict) else {}
+                row = db.execute("SELECT r.rev_id FROM revision r JOIN definition d USING(def_id) WHERE d.def_id=? AND "
+                                 "d.project_id=? AND d.kind='workflow' AND r.number=?",
+                                 (ref.get("id"), project, ref.get("revision"))).fetchone()
+                if row is None:
+                    probs.append({"path": f"nodes.{path}.workflow", "code": "missing_pin", "severity": "error",
+                                  "message": "select an exact workflow revision of this project ({id, revision})"})
+                else:
+                    out.append((f"nodes.{path}.workflow", row[0]))
+    elif kind == "agent":
+        iface = body.get("interface") or {}
+        names |= set(_port_types(iface.get("inputs"))) | set(_port_types(iface.get("outputs")))
+        need("model", body.get("model"), "model")
+        need("skill", body.get("skill"), "skill")
+        for i, t in enumerate(body.get("tools") or []):
+            need(f"tools[{i}]", t, "tool")
+        if body.get("policy") is not None:
+            need("policy", body.get("policy"), "policy")
+    elif kind == "type":
+        names |= release.type_refs(body.get("type"))
+    elif kind == "role":
+        for i, t in enumerate(body.get("tools") or []):
+            need(f"tools[{i}]", t, "tool")
+    for name in sorted(names - set(core)):
+        rid = latest_type(db, project, name)
+        if rid is not None:
+            out.append((f"type:{name}", rid))
+    return sorted(set(out)), probs
+
+
+# ====================================================================== validation
+def diag(path: str, code: str, message: str, repair: str | None = None) -> dict[str, Any]:
+    return {"path": path, "code": code, "message": message, "severity": "error", **({"repair": repair} if repair else {})}
+
+
+def _settings_problems(db, pd: dict[str, Any], settings: Any, types: dict[str, Any]) -> list[dict[str, Any]]:
+    out = []
+    if not isinstance(settings, dict):
+        return [diag("settings", "invalid_settings", "settings is an object")]
+    for k, v in settings.items():
+        t = (pd.get("settings") or {}).get(k)
+        if t is None:
+            out.append(diag(f"settings.{k}", "unsupported_setting", f"{pd['ref']} has no setting {k}"))
+        else:
+            out += [dict(d, severity="error") for d in check_value(v, {"ref": t}, types, f"settings.{k}")]
+    return out
+
+
+def realise(db, project: str, kind: str, body: dict[str, Any], key: str = "draft"):
+    """The closure, release and realised definitions of a component body (a workflow or an Agent)."""
+    ps, probs = pins(db, project, kind, body)
+    cl = release.collect(db, kind, body, ps, key)
+    probs += [dict(p, severity="error") for p in cl.problems]
+    reg = None
+    try:
+        reg = release.build(cl, packages_root(store_file(db)), reader(db))
+    except (AssertionError, KeyError, sp.PackageProblem, OSError, ValueError) as exc:
+        probs.append(diag("", "unrealisable", f"the component cannot be realised: {exc}"))
+    return cl, reg, ps, probs
+
+
+def call_cycle(db, def_id: str, cl: Any) -> dict[str, Any] | None:
+    """A workflow that reaches a revision of its own definition through its pinned calls (A to B to A), even when
+    every pin is an immutable revision: the diagnostic naming the cycle, else None."""
+    for rid, w in cl.workflows.items():
+        if w.get("def_id") == def_id:
+            return diag("nodes", "call_cycle", f"{definition(db, def_id)['name']} would call itself through revision {w['number']} of "
+                        f"its own definition", "call another workflow, or remove the call")
+    return None
+
+
+def validate_component(db, project: str, kind: str, body: Any, actor: str | None = None,
+                       def_id: str | None = None) -> list[dict[str, Any]]:
+    """Every diagnostic of one component body ({path, code, message, severity[, repair, line]}); `def_id` is the
+    definition the body is a draft of (a workflow may not reach itself)."""
+    if not isinstance(body, dict):
+        return [diag("body", "invalid_body", "a component body is an object")]
+    ps, out = pins(db, project, kind, body)
+    types = release.known_types(db)
+    pinned_types = {site[5:]: rid for site, rid in ps if site.startswith("type:")}
+    for name, rid in pinned_types.items():
+        types[name] = json.loads(release._rev(db, rid)["body"])["type"]
+    descs = release.descriptors(db)
+    if kind == "workflow":
+        cl, reg, _, probs = realise(db, project, kind, body)
+        out = probs
+        cyc = call_cycle(db, def_id, cl) if def_id else None
+        if cyc is not None:
+            out.append(cyc)
+        if reg is not None:
+            defs = {release.realised_id(rid, reg.release): release.realised_definition(cl, rid, reg.release)
+                    for rid in cl.workflows}
+            root = defs[release.realised_id("draft", reg.release)]
+            p = grammar.validate(root, {reg.release: reg}, lambda i, r: defs.get(i) if r == 1 else None)
+            names = {release.realised_id(rid, reg.release): f"{definition(db, w['def_id'])['name']} r{w['number']}"
+                     for rid, w in cl.workflows.items() if w.get("def_id")}
+
+            def readable(e: dict[str, Any], severity: str) -> dict[str, Any]:
+                msg = e.get("message", "")
+                for wid, name in names.items():
+                    msg = msg.replace(f"workflow:{wid}@1", name).replace(wid, name)
+                return dict(e, message=msg, severity=severity)
+            for e in [readable(e, "error") for e in p.errors] + [readable(w, "warning") for w in p.warnings]:
+                if e not in out:
+                    out.append(e)
+        for path, n in release.handler_refs(body):
+            h = n.get("handler")
+            if n.get("kind") in ("task", "end", "wait") and isinstance(h, str) and h not in descs:
+                out.append(diag(f"nodes.{path}.handler", "unknown_capability",
+                                f"{h} is not an installed {n['kind']} capability", "pick one from the catalog"))
+    elif kind == "type":
+        out += [dict(d, severity="error") for d in release.type_problems(body.get("type"), types)]
+    elif kind == "skill":
+        try:
+            out += sp.diagnose(body, reader(db))
+        except (KeyError, TypeError, ApiError):
+            out.append(diag("body", "invalid_package", "a Skill body is a package tree {root, entries}"))
+    elif kind == "model":
+        pd = descs.get(body.get("provider"))
+        if pd is None or pd["kind"] != "provider":
+            out.append(diag("provider", "unknown_provider", "select an installed provider"))
+        else:
+            out += _settings_problems(db, pd, body.get("settings") or {}, types)
+    elif kind == "agent":
+        iface = body.get("interface") or {}
+        for side in ("inputs", "outputs"):
+            spec = iface.get(side)
+            if not isinstance(spec, dict):
+                out.append(diag(f"interface.{side}", "invalid_interface", f"{side} maps port names to types"))
+                continue
+            for port, t in spec.items():
+                name = t if isinstance(t, str) else (t or {}).get("type") if isinstance(t, dict) else None
+                if not grammar.ID_RE.fullmatch(str(port)):
+                    out.append(diag(f"interface.{side}.{port}", "invalid_port", "a port name is an identifier"))
+                if name not in types:
+                    out.append(diag(f"interface.{side}.{port}", "unknown_type", f"{name!r} is not a known type",
+                                    "create the type, or pick a catalog type"))
+        oc = iface.get("outcomes")
+        if not isinstance(oc, dict) or not oc:
+            out.append(diag("interface.outcomes", "missing_outcomes", "declare at least one outcome"))
+        else:
+            for name, ports in oc.items():
+                if not grammar.ID_RE.fullmatch(str(name)) or not isinstance(ports, list) \
+                        or not set(ports) <= set(iface.get("outputs") or {}):
+                    out.append(diag(f"interface.outcomes.{name}", "invalid_outcome",
+                                    "an outcome is an identifier listing output ports"))
+        model = _project_rev(db, project, body.get("model"), "model")
+        if model is not None and json.loads(model["body"]).get("provider") not in descs:
+            out.append(diag("model", "unknown_provider", "the model's provider is not installed"))
+        if not out:
+            _, reg, _, probs = realise(db, project, kind, body)
+            out += probs
+    elif kind == "tool":
+        td = descs.get(body.get("capability"))
+        if td is None or td["kind"] != "tool":
+            out.append(diag("capability", "unknown_capability", "select an installed tool capability"))
+        else:
+            scope = body.get("scope", "read")
+            if scope not in ("read", "write"):
+                out.append(diag("scope", "invalid_scope", "scope is read or write"))
+            if scope == "write" and td.get("effect") != "write":
+                out.append(diag("scope", "grant_escalation", "the capability does not permit writes"))
+            if scope == "write" and actor is not None and "admin" not in caps(db, actor, project):
+                out.append(diag("scope", "unauthorized_write", "only a project admin may define a write tool"))
+    elif kind == "policy":
+        allow = body.get("allow")
+        if not isinstance(allow, list):
+            out.append(diag("allow", "invalid_policy", "allow is a list of grants"))
+        else:
+            for g in allow:
+                if g in FORBIDDEN_GRANTS or g not in HOST_GRANTS:
+                    out.append(diag("allow", "grant_escalation", f"grant {g} is wider than the local host profile"))
+        b = body.get("budget")
+        if b is not None and not (type(b) is int and 0 < b <= MAX_BUDGET):
+            out.append(diag("budget", "invalid_budget", f"budget is 1..{MAX_BUDGET} activations"))
+    elif kind == "role":
+        if not isinstance(body.get("tools", []), list):
+            out.append(diag("tools", "invalid_role", "tools is a list of tool revisions"))
+    return out
+
+
+def validate_draft(db, actor: str, draft_id: str) -> dict[str, Any]:
+    row = draft_row(db, actor, draft_id)
+    kind = definition(db, row["def_id"])["kind"]
+    diags = validate_component(db, row["project_id"], kind, loads(row["body"]), actor, row["def_id"])
+    return {"draft": draft_id, "generation": row["generation"], "valid": not errors_of(diags), "diagnostics": diags}
+
+
+# ====================================================================== revisions
+def freeze(db, actor: str, draft_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Freeze a draft into the next immutable revision with its exact pins (identical content: the same revision)."""
+    row = draft_row(db, actor, draft_id, "edit")
+
+    def make():
+        if body.get("generation") != row["generation"]:
+            raise conflict(f"draft generation is {row['generation']}", "stale_generation", generation=row["generation"])
+        d = definition(db, row["def_id"])
+        content = loads(row["body"])
+        diags = validate_component(db, row["project_id"], d["kind"], content, actor, row["def_id"])
+        if errors_of(diags):
+            raise rejected("the draft has errors", "invalid", diags)
+        res = publish_revision(db, actor, d, content, loads(row["layout"]), str(body.get("note") or ""))
+        db.execute("UPDATE draft SET base_rev=? WHERE draft_id=?", (res["revision"], draft_id))  # it now equals it
+        return dict(res, diagnostics=diags)
+    return receipt(db, actor, "freeze:" + draft_id, body.get("requestId"), strip_key(body), make)
+
+
+def publish_revision(db, actor: str, d, content: dict[str, Any], layout: dict[str, Any], note: str = "") -> dict[str, Any]:
+    ps, _ = pins(db, d["project_id"], d["kind"], content)
+    dg = digest_of({"kind": d["kind"], "body": content, "pins": ps})
+    found = db.execute("SELECT rev_id, number FROM revision WHERE def_id=? AND digest=?", (d["def_id"], dg)).fetchone()
+    if found:
+        return {"revision": found["rev_id"], "number": found["number"], "digest": dg, "created": False,
+                "definition": d["def_id"]}
+    n = db.execute("SELECT coalesce(max(number),0)+1 FROM revision WHERE def_id=?", (d["def_id"],)).fetchone()[0]
+    rid = "rv_" + new_id()[:16]
+    seq = tick(db)
+    db.execute("INSERT INTO revision(rev_id,def_id,project_id,number,body,digest,layout,created_by,created_seq,note) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?)", (rid, d["def_id"], d["project_id"], n, canonical(content), dg,
+                                               canonical(layout or {}), actor, seq, note))
+    for site, dep in ps:
+        db.execute("INSERT INTO dependency(rev_id,site,dep_rev) VALUES(?,?,?)", (rid, site, dep))
+    return {"revision": rid, "number": n, "digest": dg, "created": True, "definition": d["def_id"]}
+
+
+def revision_row(db, actor: str, rev_id: Any):
+    row = release._rev(db, rev_id) if isinstance(rev_id, str) else None
+    if row is None:
+        raise missing("revision not found")
+    require_cap(db, actor, row["project_id"], "read")
+    return row
+
+
+def get_revision(db, actor: str, rev_id: str) -> dict[str, Any]:
+    r = revision_row(db, actor, rev_id)
+    d = definition(db, r["def_id"])
+    out = {"revision": r["rev_id"], "definition": r["def_id"], "project": r["project_id"], "kind": d["kind"],
+           "name": d["name"], "number": r["number"], "digest": r["digest"], "body": loads(r["body"]),
+           "layout": loads(r["layout"]), "archived": bool(d["archived"]), "note": r["note"],
+           "pins": [{"site": s, "revision": dep} for s, dep in release._pins(db, rev_id)]}
+    if d["kind"] == "skill":
+        out["skill"] = {"identity": sp.identity(out["body"]), "meta": skill_meta(db, out["body"]),
+                        "diagnostics": sp.diagnose(out["body"], reader(db))}
+    return out
+
+
+def skill_file(db, actor: str, owner: str, path: str, draft: bool = False) -> dict[str, Any]:
+    """One file of a Skill revision or draft (`skill_packages.file_view`)."""
+    if draft:
+        row = draft_row(db, actor, owner)
+        tree = loads(row["body"])
+    else:
+        tree = loads(revision_row(db, actor, owner)["body"])
+    try:
+        return sp.file_view(tree, path, reader(db))
+    except sp.PackageProblem as exc:
+        raise ApiError(exc.status, exc.code, str(exc), exc.details) from None
+
+
+def catalog(db, actor: str, project: str, kind: str | None = None, q: str | None = None,
+            include_archived: bool = False) -> list[dict[str, Any]]:
+    require_cap(db, actor, project, "read")
+    out = []
+    for d in db.execute("SELECT * FROM definition WHERE project_id=? ORDER BY created_seq", (project,)).fetchall():
+        if (kind and d["kind"] != kind) or (q and q.lower() not in d["name"].lower()) or (d["archived"] and not include_archived):
+            continue
+        revs = [{"revision": r["rev_id"], "number": r["number"], "digest": r["digest"]} for r in
+                db.execute("SELECT rev_id,number,digest FROM revision WHERE def_id=? ORDER BY number", (d["def_id"],))]
+        out.append({"definition": d["def_id"], "kind": d["kind"], "name": d["name"], "archived": bool(d["archived"]),
+                    "revisions": revs})
+    return out
+
+
+def definition_view(db, actor: str, def_id: str, number: int | None = None) -> dict[str, Any]:
+    """One definition as an editor opens it: its revisions, the actor's open draft of it (if any) and the body and
+    layout of revision `number` (default: the latest; none for a definition that was never frozen)."""
+    d = definition(db, def_id)
+    require_cap(db, actor, d["project_id"], "read")
+    revs = db.execute("SELECT * FROM revision WHERE def_id=? ORDER BY number", (def_id,)).fetchall()
+    pick = next((r for r in revs if r["number"] == number), None) if number is not None else (revs[-1] if revs else None)
+    if number is not None and pick is None:
+        raise missing(f"{d['name']} has no revision {number}")
+    dr = db.execute("SELECT * FROM draft WHERE def_id=? AND owner=? AND discarded=0 ORDER BY updated_seq DESC",
+                    (def_id, actor)).fetchone()
+    return {"definition": def_id, "project": d["project_id"], "kind": d["kind"], "name": d["name"],
+            "archived": bool(d["archived"]),
+            "revisions": [{"revision": r["rev_id"], "number": r["number"], "digest": r["digest"], "note": r["note"]}
+                          for r in revs],
+            "revision": pick["rev_id"] if pick else None, "number": pick["number"] if pick else None,
+            "body": loads(pick["body"]) if pick else None, "layout": loads(pick["layout"]) if pick else None,
+            "draft": draft_view(db, dr) if dr else None}
+
+
+def check_body(db, actor: str, project: str, kind: str, body: Any, def_id: str | None = None) -> dict[str, Any]:
+    """The diagnostics of a component body that is not saved (an editor's working copy)."""
+    require_cap(db, actor, project, "read")
+    if kind not in KINDS:
+        raise bad("kind must be one of " + ", ".join(KINDS), location="kind")
+    if def_id is not None and definition(db, def_id)["project_id"] != project:
+        raise rejected("the definition belongs to another project", "cross_project", location="definition")
+    if kind == "skill" and isinstance(body, dict) and ("files" in body or "ops" in body):
+        # a file set or the editor's operations: diagnosed as the tree they make, nothing is stored
+        origin = None
+        if "ops" in body and def_id is not None:
+            last = db.execute("SELECT body FROM revision WHERE def_id=? ORDER BY number DESC LIMIT 1", (def_id,)).fetchone()
+            origin = json.loads(last[0]) if last else None
+        try:
+            tree, blobs = build_skill_tree(db, body, origin)
+        except ApiError as exc:
+            return {"valid": False, "diagnostics": [diag(exc.location or "body", exc.code, exc.message)]}
+        read = reader(db)
+        diags = sp.diagnose(tree, lambda dg: blobs[dg] if dg in blobs else read(dg))
+    else:
+        diags = validate_component(db, project, kind, body, actor, def_id)
+    return {"valid": not errors_of(diags), "diagnostics": diags}
+
+
+def palette(db, actor: str, project: str) -> dict[str, Any]:
+    """What a project's workflow graph may use, as the canvas reads a registry release (`NativeRegistry.describe`):
+    every installed task, wait and End capability, the latest revision of each of the project's Agents (`agent.<rev>`)
+    and every type (the catalog's and the project's latest revisions). Realised like a run's release, so the ports
+    shown are the ports that run."""
+    require_cap(db, actor, project, "read")
+    nodes: dict[str, Any] = {}
+    for ref, desc in release.descriptors(db).items():
+        if desc["kind"] in ("task", "end", "wait"):
+            nodes[f"c{len(nodes)}"] = {"kind": desc["kind"], "handler": ref}
+    for row in db.execute("SELECT r.rev_id FROM revision r JOIN definition d USING(def_id) WHERE d.project_id=? AND "
+                          "d.kind='agent' AND d.archived=0 AND r.number=(SELECT max(number) FROM revision WHERE "
+                          "def_id=d.def_id) ORDER BY d.created_seq", (project,)):
+        nodes[f"a{len(nodes)}"] = {"kind": "agent", "handler": release.agent_handler_name(row[0])}
+    body = {"nodes": nodes, "data": {}}
+    ps, _ = pins(db, project, "workflow", body)
+    cl = release.collect(db, "workflow", body, ps, "palette")
+    reg = release.build(cl, packages_root(store_file(db)), reader(db))
+    out = reg.describe()
+    for row in db.execute("SELECT d.name, r.body FROM revision r JOIN definition d USING(def_id) WHERE d.project_id=? AND "
+                          "d.kind='type' AND r.number=(SELECT max(number) FROM revision WHERE def_id=d.def_id)",
+                          (project,)):
+        out["types"].setdefault(row[0], json.loads(row[1])["type"])
+    out["release"] = "studio@1"
+    calls = []
+    for row in db.execute("SELECT d.def_id, d.name, r.number, r.body FROM revision r JOIN definition d USING(def_id) WHERE "
+                          "d.project_id=? AND d.kind='workflow' AND d.archived=0 AND r.number=(SELECT max(number) FROM "
+                          "revision WHERE def_id=d.def_id) ORDER BY d.created_seq", (project,)):
+        face = grammar.interface_of(json.loads(row["body"]))
+        if face:
+            ins, outs, returns = face
+            calls.append({"id": row["def_id"], "revision": row["number"], "title": row["name"],
+                          "inputs": [{"name": k, "type": t} for k, t in ins.items()],
+                          "outputs": [{"name": k, "type": t} for k, t in outs.items()], "returns": returns})
+    out["calls"] = calls
+    return out
+
+
+def reverse_dependencies(db, actor: str, rev_id: str) -> dict[str, Any]:
+    r = revision_row(db, actor, rev_id)
+    out, hidden = [], 0
+    for row in db.execute("SELECT d.rev_id, d.site, r.project_id, r.def_id, r.number, df.name, df.kind FROM dependency d "
+                          "JOIN revision r ON r.rev_id=d.rev_id JOIN definition df ON df.def_id=r.def_id "
+                          "WHERE d.dep_rev=? ORDER BY r.created_seq", (r["rev_id"],)):
+        if "read" not in caps(db, actor, row["project_id"]):
+            hidden += 1
+            continue
+        out.append({"revision": row["rev_id"], "definition": row["def_id"], "number": row["number"], "name": row["name"],
+                    "kind": row["kind"], "site": row["site"]})
+    return {"revision": rev_id, "dependents": out, "concealed": hidden > 0}
+
+
+def archive(db, actor: str, def_id: str, archived: bool = True) -> dict[str, Any]:
+    d = definition(db, def_id)
+    require_cap(db, actor, d["project_id"], "edit")
+    db.execute("UPDATE definition SET archived=? WHERE def_id=?", (1 if archived else 0, def_id))
+    return {"definition": def_id, "archived": bool(archived)}
+
+
+# ====================================================================== typed run inputs
+def freeze_input(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Freeze one typed run input: a named type of the catalog or the project (pinned at its latest revision)."""
+    project = body.get("project")
+    require_cap(db, actor, project, "run")
+
+    def make():
+        port, t = body.get("port"), body.get("type")
+        if not (isinstance(port, str) and grammar.ID_RE.fullmatch(port)):
+            raise bad("port is an identifier", location="port")
+        types = release.known_types(db)
+        provenance: dict[str, Any] = dict(body.get("provenance") or {})
+        if isinstance(t, str) and t not in types:
+            rid = latest_type(db, project, t)
+            if rid is None:
+                raise rejected(f"{t} is not a type of this project or the catalog", "unknown_type", location="type")
+            provenance["typeRevision"] = rid
+            ps, _ = pins(db, project, "type", json.loads(release._rev(db, rid)["body"]))
+            for site, dep in [*ps, (f"type:{t}", rid)]:
+                types[site[5:]] = json.loads(release._rev(db, dep)["body"])["type"]
+        if not isinstance(t, str) or t not in types:
+            raise rejected("type names a type of this project or the catalog", "unknown_type", location="type")
+        value = body.get("value")
+        problems = check_value(value, {"ref": t}, types, port)
+        if problems:
+            raise rejected(problems[0]["message"], problems[0]["code"], problems, location=problems[0]["path"] or port)
+        raw = canonical(value)
+        if len(raw) > RUN_INPUT_LIMIT:
+            raise bad("input too large", location="value")
+        origin = body.get("origin", "input")
+        if origin not in ("input", "message", "correction"):
+            raise bad("origin is input, message or correction", location="origin")
+        base = body.get("baseVersion")
+        if base is not None and not db.execute("SELECT 1 FROM input_version WHERE ver_id=? AND project_id=?",
+                                               (base, project)).fetchone():
+            raise missing("base version not found")
+        vid = "iv_" + new_id()[:16]
+        dg = digest_of({"type": t, "value": value})
+        db.execute("INSERT INTO input_version(ver_id,project_id,port,type,value,digest,origin,base_ver,provenance,"
+                   "created_by,created_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   (vid, project, port, t, raw, dg, origin, base, canonical(provenance), actor, tick(db)))
+        return {"inputVersion": vid, "digest": dg, "port": port, "type": t}
+    return receipt(db, actor, "input", body.get("requestId"), strip_key(body), make)
+
+
+def input_version(db, actor: str, ver_id: str) -> dict[str, Any]:
+    row = db.execute("SELECT * FROM input_version WHERE ver_id=?", (ver_id,)).fetchone()
+    if row is None:
+        raise missing("input version not found")
+    require_cap(db, actor, row["project_id"], "read")
+    return {"inputVersion": row["ver_id"], "project": row["project_id"], "port": row["port"], "type": row["type"],
+            "value": loads(row["value"]), "digest": row["digest"], "origin": row["origin"], "baseVersion": row["base_ver"],
+            "provenance": loads(row["provenance"])}
+
+
+# ====================================================================== sessions
+_LOCKS: dict[str, threading.RLock] = {}
+_GUARD = threading.Lock()
+
+
+def lock_for(path: Path, lock: Any = None) -> Any:
+    if lock is not None:
+        return lock
+    with _GUARD:
+        return _LOCKS.setdefault(str(Path(path).resolve()), threading.RLock())
+
+
+class Session:
+    """One short store transaction per call. Writes in one process are serialised by the store's lock (the same lock
+    the reused engine's `Database` takes, when one is given), so a Studio write never waits on SQLite's busy timer."""
+
+    def __init__(self, path: Path, lock: Any = None):
+        self.path = Path(path)
+        self.lock = lock_for(self.path, lock)
+
+    def write(self, fn, *args):
+        with self.lock, connection(self.path) as db, atomic(db):
+            return fn(db, *args)
+
+    def read(self, fn, *args):
+        with connection(self.path) as db:
+            db.execute("BEGIN")
+            try:
+                return fn(db, *args)
+            finally:
+                db.rollback()
+
+    @contextmanager
+    def reading(self):
+        with connection(self.path) as db:
+            db.execute("BEGIN")
+            try:
+                yield db
+            finally:
+                db.rollback()
+
+
+__all__ = ["Session", "ApiError"]

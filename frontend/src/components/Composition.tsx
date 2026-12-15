@@ -6,7 +6,8 @@
 
    Nothing here changes the working copy: every change is previewed and committed by the server as a new revision (or
    kept as the draft), and the editor then reloads it. */
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
+import { type CanvasApi, CanvasApiContext, workflowsCanvasApi } from "./canvasApi";
 import type React from "react";
 import { ApiError, get, post } from "../api";
 import type { DataRec, NativeDef, NLayout, NNode, NRegistry, Route } from "./DataEditor";
@@ -74,12 +75,14 @@ const faces = new Map<string, Face | null>();
 const defs = new Map<string, NativeDef>();
 const registries = new Map<string, Promise<NRegistry>>();
 const listeners = new Set<() => void>();
-export function loadChild(r: WfRef): Promise<Child> {
-  const k = refText(r);
+/** The cache key of a child of a source (canvasApi.ts): the same id@revision of two sources are two children. */
+const keyOf = (source: string | undefined, r: WfRef) => `${source ?? ""}|${refText(r)}`;
+export function loadChild(r: WfRef, api: CanvasApi = workflowsCanvasApi): Promise<Child> {
+  const k = keyOf(api.key, r);
   let p = children.get(k);
   if (!p) {
-    p = get<{ definition: NativeDef | null; layout: NLayout | null }>(`/workflows/${cap(r.id)}?revision=${r.revision}`).then((x) => {
-      if (!x.definition || x.definition.revision !== r.revision) throw new Error(`${k} is not stored on this host`);
+    p = api.child(r).then((x) => {
+      if (!x.definition || x.definition.revision !== r.revision) throw new Error(`${refText(r)} is not stored on this host`);
       return { definition: x.definition, layout: x.layout ?? null };
     });
     children.set(k, p);
@@ -88,23 +91,24 @@ export function loadChild(r: WfRef): Promise<Child> {
   }
   return p;
 }
-function loadRegistry(release: string): Promise<NRegistry> {
-  let p = registries.get(release);
+function loadRegistry(release: string, api: CanvasApi = workflowsCanvasApi): Promise<NRegistry> {
+  const k = `${api.key}|${release}`;
+  let p = registries.get(k);
   if (!p) {
-    p = get<NRegistry>(`/workflows/registry?release=${cap(release)}`);
-    registries.set(release, p);
-    p.catch(() => registries.delete(release));
+    p = api.registry(release).then((r) => ({ ...r, source: api.key || undefined }));
+    registries.set(k, p);
+    p.catch(() => registries.delete(k));
   }
   return p;
 }
 /** The interface of a call node's pinned child, once it was read (undefined before; the node then shows its bound ports). */
-export function callPorts(n: NNode): Face | undefined {
+export function callPorts(n: NNode, source?: string): Face | undefined {
   const r = refOf(n);
-  return r ? faces.get(refText(r)) ?? undefined : undefined;
+  return r ? faces.get(keyOf(source, r)) ?? undefined : undefined;
 }
 /** The nodes of a call node's pinned child (its top level and Loop bodies), once it was read: an expanded call lists them. */
-export function callChildNodes(n: NNode): { path: string; node: NNode }[] | undefined {
-  const r = refOf(n), d = r ? defs.get(refText(r)) : undefined;
+export function callChildNodes(n: NNode, source?: string): { path: string; node: NNode }[] | undefined {
+  const r = refOf(n), d = r ? defs.get(keyOf(source, r)) : undefined;
   return d ? walk(d.nodes).map((e) => ({ path: e.path, node: e.node })) : undefined;
 }
 /** Open (or, with [], close) the call path `sites` of the graph's view; it is kept in the layout (`view.open`). */
@@ -117,27 +121,28 @@ export function toggleCall(ed: Editor, path: string) {
 }
 /** Reads the children `def` calls; the returned number changes each time an interface arrives (a geometry dependency). */
 export function useCallInterfaces(def: { nodes?: Record<string, NNode> } | null): number {
+  const api = useContext(CanvasApiContext);
   const [tick, setTick] = useState(0);
-  const key = def ? [...new Set(callSites(def).map((s) => s.ref).filter((r): r is WfRef => !!r && !faces.has(refText(r))).map((r) => JSON.stringify([r.id, r.revision])))].join("\n") : "";
+  const key = def ? [...new Set(callSites(def).map((s) => s.ref).filter((r): r is WfRef => !!r && !faces.has(keyOf(api.key, r))).map((r) => JSON.stringify([r.id, r.revision])))].join("\n") : "";
   useEffect(() => {
     const f = () => setTick((t) => t + 1);
     listeners.add(f);
     return () => { listeners.delete(f); };
   }, []);
   useEffect(() => {
-    for (const line of key ? key.split("\n") : []) { const [id, revision] = JSON.parse(line) as [string, number]; void loadChild({ id, revision }).catch(() => undefined); }
-  }, [key]);
+    for (const line of key ? key.split("\n") : []) { const [id, revision] = JSON.parse(line) as [string, number]; void loadChild({ id, revision }, api).catch(() => undefined); }
+  }, [key, api]);
   return tick;
 }
 
 // --------------------------------------------------------------------------- the hierarchy of a call
 interface Tree { ref: WfRef; site?: string; calls: Tree[]; error?: string; cycle?: boolean }
-async function hierarchyOf(ref: WfRef, site?: string, seen: string[] = []): Promise<Tree> {
+async function hierarchyOf(api: CanvasApi, ref: WfRef, site?: string, seen: string[] = []): Promise<Tree> {
   const k = refText(ref);
   if (seen.includes(k) || seen.length >= 8) return { ref, site, calls: [], cycle: true };
   try {
-    const c = await loadChild(ref);
-    const calls = await Promise.all(callSites(c.definition).filter((s) => s.ref).map((s) => hierarchyOf(s.ref!, s.path, [...seen, k])));
+    const c = await loadChild(ref, api);
+    const calls = await Promise.all(callSites(c.definition).filter((s) => s.ref).map((s) => hierarchyOf(api, s.ref!, s.path, [...seen, k])));
     return { ref, site, calls };
   } catch (e) {
     return { ref, site, calls: [], error: errText(e) };
@@ -145,12 +150,13 @@ async function hierarchyOf(ref: WfRef, site?: string, seen: string[] = []): Prom
 }
 const depthOf = (t: Tree): number => 1 + Math.max(0, ...t.calls.map(depthOf));
 function useHierarchy(ref: WfRef | null): Tree | null {
+  const api = useContext(CanvasApiContext);
   const [t, setT] = useState<{ key: string; tree: Tree } | null>(null);
-  const key = ref ? refText(ref) : "";
+  const key = ref ? keyOf(api.key, ref) : "";
   useEffect(() => {
     if (!ref) return;
     let live = true;
-    void hierarchyOf(ref).then((tree) => { if (live) setT({ key, tree }); });
+    void hierarchyOf(api, ref).then((tree) => { if (live) setT({ key, tree }); });
     return () => { live = false; };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return t && t.key === key ? t.tree : null;
@@ -187,7 +193,8 @@ export function CallInspector({ ed, path, ro, onCommitted }: { ed: Editor; path:
   const [change, setChange] = useState(false);
   const expanded = callExpanded(ed.layout, path);
   useCallInterfaces(ed.def);
-  const face = ref ? faces.get(refText(ref)) : undefined;
+  const api = useContext(CanvasApiContext);
+  const face = ref ? faces.get(keyOf(api.key, ref)) : undefined;
   return (
     <div className="cmp-call" data-testid="cmp-call" data-workflow={ref?.id ?? ""} data-revision={ref?.revision ?? ""}>
       <div className="small">Calls the child workflow <code data-testid="cmp-call-ref">{refText(ref)}</code>, pinned to that exact revision. The call has no handler and loads no Skill: the leaves of the child do.</div>
@@ -210,8 +217,8 @@ export function CallInspector({ ed, path, ro, onCommitted }: { ed: Editor; path:
         <button className="btn" disabled={!ref} onClick={() => setOpen([{ site: path }])} data-testid="cmp-open-child" title="Show the pinned child revision, read-only (or double-click the call, or press Enter on it)">Open child</button>
         <button className={`btn${expanded ? " toggle on" : ""}`} disabled={!ref} aria-pressed={expanded} onClick={() => toggleCall(ed, path)} data-testid="cmp-call-expand"
           title="Show the child's nodes inside the call on the canvas; its interface ports stay on the boundary (layout only)">{expanded ? "Collapse" : "Expand inline"}</button>
-        <button className={`btn${change ? " toggle on" : ""}`} disabled={!ref} aria-pressed={change} onClick={() => setChange((c) => !c)} data-testid="cmp-change-revision"
-          title="Preview binding this call to another revision (or another workflow), then commit it as a new revision">Change revision…</button>
+        {api.library && <button className={`btn${change ? " toggle on" : ""}`} disabled={!ref} aria-pressed={change} onClick={() => setChange((c) => !c)} data-testid="cmp-change-revision"
+          title="Preview binding this call to another revision (or another workflow), then commit it as a new revision">Change revision…</button>}
       </span>
       {change && ref && <SwitchPanel ed={ed} path={path} ro={ro} initial={ref} onCommitted={onCommitted} onClose={() => setChange(false)} />}
     </div>
@@ -222,8 +229,9 @@ export function CallInspector({ ed, path, ro, onCommitted }: { ed: Editor; path:
 interface Level { site: string; ref: WfRef; child: Child }
 /** Resolves a call path of `def`: each site names a call node of the level above (the first one of `def` itself). */
 function useTrail(def: Editor["def"], sites: string[]) {
+  const api = useContext(CanvasApiContext);
   const first = sites.length ? refOf(nodeAt(def, sites[0])) : null;
-  const key = `${sites.join(">")}|${refText(first)}`;
+  const key = `${api.key}|${sites.join(">")}|${refText(first)}`;
   const [st, setSt] = useState<{ key: string; levels: Level[]; reg?: NRegistry; error?: string } | null>(null);
   useEffect(() => {
     if (!sites.length) return;
@@ -235,11 +243,11 @@ function useTrail(def: Editor["def"], sites: string[]) {
         for (const site of sites) {
           const r = refOf(nodeAt(d, site));
           if (!r) throw new Error(`${site} is not a call of ${levels.length ? refText(levels[levels.length - 1].ref) : def.id}`);
-          const child = await loadChild(r);
+          const child = await loadChild(r, api);
           levels.push({ site, ref: r, child });
           d = child.definition;
         }
-        const reg = await loadRegistry(levels[levels.length - 1].child.definition.registry);
+        const reg = await loadRegistry(levels[levels.length - 1].child.definition.registry, api);
         if (live) setSt({ key, levels, reg });
       } catch (e) {
         if (live) setSt({ key, levels, error: errText(e) });
@@ -263,6 +271,7 @@ function focusOp(box: string, node: string, tries = 30) {
 export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; viewer: string; ro: boolean; onSel: (k: string | null) => void; onCommitted: Committed }) {
   const sites = ed.layout.view?.open ?? [], at = sites.join(">");
   const st = useTrail(ed.def, sites);
+  const api = useContext(CanvasApiContext);
   const [pick, setPick] = useState<{ at: string; node: string | null } | null>(null);
   const [change, setChange] = useState(false);
   const [forkId, setForkId] = useState("");
@@ -275,7 +284,7 @@ export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; 
   const sel = pick && pick.at === at ? pick.node : null;
   const ck = cur ? `${cur.ref.id}|${viewer}` : "";
   useEffect(() => {
-    if (!cur) return;
+    if (!cur || !api.library) return;
     let live = true;
     get<{ callers: Caller[] }>(`/library/workflows/${cap(cur.ref.id)}/callers?as=${cap(viewer)}`).then((r) => { if (live) setCallers({ key: ck, list: r.callers }); }).catch(() => { if (live) setCallers({ key: ck, list: [] }); });
     return () => { live = false; };
@@ -353,7 +362,7 @@ export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; 
             {calls.map((c) => <button key={c.path} className="btn small" disabled={!c.ref} onClick={() => openCall(c.path)} data-testid="cmp-child-call" data-node={c.path}>⧉ {c.path} → {refText(c.ref)}</button>)}
           </div>
         )}
-        <div className="wf-fieldset small cmp-child-actions" data-testid="cmp-child-actions">
+        {api.library && <div className="wf-fieldset small cmp-child-actions" data-testid="cmp-child-actions">
           <span className="ncv-line">
             <button className="btn small" onClick={() => openWorkflow(cur.ref.id)} data-testid="cmp-child-edit" title={`Open ${cur.ref.id} itself: its head and draft are edited there, and a new revision is adopted by switching a call to it`}>Edit {cur.ref.id} as draft</button>
             <input value={forkId} onChange={(e) => setForkId(e.target.value)} placeholder="new workflow id" aria-label="Fork id" spellCheck={false} data-testid="cmp-child-fork-id" />
@@ -363,10 +372,10 @@ export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; 
           {callers && callers.key === ck ? <CallersList list={callers.list} test="cmp-child-callers" onOpen={(c) => setAdopt({ workflow: c.workflow, site: c.site })} /> : <div className="muted">Loading…</div>}
           {adopt && <AdoptPanel caller={adopt.workflow} site={adopt.site} child={cur.ref} onClose={() => setAdopt(null)}
             onDone={async (rev, text) => { setAdopt(null); if (adopt.workflow === ed.id && rev != null) await onCommitted(rev, text); else setMsg({ text }); }} />}
-        </div>
+        </div>}
       </>}
       <span className="ncv-line">
-        {sites.length === 1 && <button className="btn" disabled={ro} onClick={() => setChange((c) => !c)} data-testid="cmp-child-change" title={`Switch ${sites[0]} of ${ed.id} to another revision`}>Change revision of {sites[0]}…</button>}
+        {api.library && sites.length === 1 && <button className="btn" disabled={ro} onClick={() => setChange((c) => !c)} data-testid="cmp-child-change" title={`Switch ${sites[0]} of ${ed.id} to another revision`}>Change revision of {sites[0]}…</button>}
         {sites.length > 1 && <span className="small muted">To change a call of {label}, open {cur?.ref.id ?? "it"} itself: this view only reads the revision {ed.id} pins.</span>}
         <button className="btn" onClick={() => up(sites.length - 1)} data-testid="cmp-child-up">{sites.length > 1 ? `Back to ${levels[sites.length - 2] ? refText(levels[sites.length - 2].ref) : sites[sites.length - 2]}` : `Back to ${ed.id}`}</button>
       </span>
@@ -980,23 +989,24 @@ const invFind = (t: Inv, run: string): Inv | null => (t.run === run ? t : (t.chi
 const verText = (v: InvVer) => `${v.port ? `${v.port} → ` : ""}${v.data} v${v.seq}${v.type ? ` (${v.type})` : ""}`;
 const runValues = new Map<string, Promise<Map<string, unknown>>>();
 /** The values of a run's data versions as the viewer reads them (GET /workflows/runs/{rid}/data?as=), by version id. */
-function valuesOf(run: string, viewer: string, version: number): Promise<Map<string, unknown>> {
-  const k = `${run}|${viewer}|${version}`;
-  if (!runValues.has(k)) runValues.set(k, get<{ versions: { id: string; value?: unknown }[] }>(`/workflows/runs/${cap(run)}/data?as=${cap(viewer)}`)
+function valuesOf(api: CanvasApi, run: string, viewer: string, version: number): Promise<Map<string, unknown>> {
+  const k = `${api.key}|${run}|${viewer}|${version}`;
+  if (!runValues.has(k)) runValues.set(k, api.runData(run, viewer)
     .then((r) => new Map(r.versions.map((v) => [v.id, v.value] as [string, unknown]))).catch(() => { runValues.delete(k); return new Map<string, unknown>(); }));
   return runValues.get(k)!;
 }
 /** The tree of a run's root (GET /workflows/runs/{rid}/invocations?as=); null for a run that called no child. Selecting an
     invocation shows its own run data (`onSelect(run, node)`: the node is the selected invocation itself), the root again with `onSelect(null)`. */
 export function InvocationTree({ run, selected, version, viewer, onSelect }: { run: string | null; selected: string | null; version: number; viewer: string; onSelect: (run: string | null, node?: Inv) => void }) {
-  const key = run ? `${run}|${version}|${viewer}` : "";
+  const api = useContext(CanvasApiContext);
+  const key = run ? `${api.key}|${run}|${version}|${viewer}` : "";
   const [, tick] = useState(0);
   const [err, setErr] = useState<{ key: string; text: string } | null>(null);
   useEffect(() => {
     if (!run || trees.has(key)) return;
     let live = true;
-    get<{ root: string; tree: Inv }>(`/workflows/runs/${cap(run)}/invocations?as=${cap(viewer)}`)
-      .then((r) => { trees.set(key, { root: r.root, tree: r.tree }); if (live) tick((n) => n + 1); })
+    api.invocations(run, viewer)
+      .then((r) => { trees.set(key, { root: r.root, tree: r.tree as Inv }); if (live) tick((n) => n + 1); })
       .catch((e) => { if (live) setErr({ key, text: errText(e) }); });
     return () => { live = false; };
   }, [key, run, viewer]);
@@ -1034,12 +1044,13 @@ export function InvocationTree({ run, selected, version, viewer, onSelect }: { r
 }
 /** The canvas of the selected child invocation: its pinned revision, read-only, on its active (or last) node. */
 function InvCanvas({ x }: { x: Inv }) {
-  const ref = x.workflow!, k = refText(ref);
+  const api = useContext(CanvasApiContext);
+  const ref = x.workflow!, k = keyOf(api.key, ref);
   const [st, setSt] = useState<{ key: string; child?: Child; reg?: NRegistry; error?: string } | null>(null);
   const [pick, setPick] = useState<{ key: string; sel: string | null } | null>(null);
   useEffect(() => {
     let live = true;
-    loadChild(ref).then(async (child) => { const reg = await loadRegistry(child.definition.registry); if (live) setSt({ key: k, child, reg }); })
+    loadChild(ref, api).then(async (child) => { const reg = await loadRegistry(child.definition.registry, api); if (live) setSt({ key: k, child, reg }); })
       .catch((e) => { if (live) setSt({ key: k, error: errText(e) }); });
     return () => { live = false; };
   }, [k]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1057,12 +1068,13 @@ function InvCanvas({ x }: { x: Inv }) {
   );
 }
 function InvDetails({ x, viewer, version }: { x: Inv; viewer: string; version: number }) {
+  const api = useContext(CanvasApiContext);
   const [vals, setVals] = useState<{ ins: Map<string, unknown>; outs: Map<string, unknown> } | null>(null);
   useEffect(() => {
     if (!x.run) return;
     let live = true;
     // a child's inputs are versions of its own run; what it returned was written into its caller's run
-    void Promise.all([valuesOf(x.run, viewer, version), x.parent ? valuesOf(x.parent, viewer, version) : Promise.resolve(new Map<string, unknown>())])
+    void Promise.all([valuesOf(api, x.run, viewer, version), x.parent ? valuesOf(api, x.parent, viewer, version) : Promise.resolve(new Map<string, unknown>())])
       .then(([ins, outs]) => { if (live) setVals({ ins, outs }); });
     return () => { live = false; };
   }, [x.run, x.parent, viewer, version]);
