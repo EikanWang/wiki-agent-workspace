@@ -41,6 +41,8 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
   const [budget, setBudget] = useState("");
   const [types, setTypes] = useState<Record<string, unknown>>({});
   const [msg, setMsg] = useState<Msg>(null);
+  // the run this form launched: its line reads the run's status from the run list as it is followed
+  const [launched, setLaunched] = useState<{ run: string; status: string } | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setMode(mode0); }, [mode0]);
   useEffect(() => { sget<{ types: Record<string, unknown> }>(`${base}/types`).then((r) => setTypes(r.types)).catch(() => undefined); }, [base]);
@@ -54,7 +56,7 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
   const sites = sitesOf(rev?.body ?? null);
   const launch = async () => {
     if (!rev) return;
-    setBusy(true); setMsg(null);
+    setBusy(true); setMsg(null); setLaunched(null);
     try {
       const inputs: Record<string, string> = {};
       for (const p of ports) {
@@ -68,7 +70,7 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
       const body: Record<string, unknown> = { project, revision: rev.revision, inputs, mode, requestId: requestId("run"), ...(plan ? { plan } : {}), ...(budget.trim() ? { budget: Number(budget) } : {}) };
       const r = await spost<{ run: string; status: string }>(`${base}/runs`, body);
       setRun(r.run);
-      setMsg({ text: `run ${short(r.run)} launched (${r.status})` });
+      setLaunched({ run: r.run, status: r.status });
     } catch (e) { setMsg({ text: `The run was not launched — ${errText(e)}`, error: true }); }
     finally { setBusy(false); }
   };
@@ -117,7 +119,7 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
           )}
           <button className="btn primary small" disabled={busy || !rev} onClick={() => void launch()} data-testid="as-launch-go">Launch</button>
         </>}
-        <Status msg={msg} />
+        <Status msg={msg ?? (launched ? { text: `run ${short(launched.run)} launched (${runs.find((x) => x.id === launched.run)?.status ?? launched.status})` } : null)} />
       </fieldset>
       <label className="small">run{" "}
         <select value={run ?? ""} onChange={(e) => setRun(e.target.value || null)} data-testid="as-run-pick">

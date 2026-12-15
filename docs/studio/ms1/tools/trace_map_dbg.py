@@ -44,7 +44,10 @@ TRC11 = [N + "test_trc11_comparison_and_navigation_history_of_a_hidden_child_run
 UIX04_UI = [E2E + "Agent Studio debugger: the panes agree at a pinned failed check while the other arm advances; a stale "
                   "reply moves nothing; Live returns only when asked",
             E2E + "Agent Studio debugger: Into / Over / Out are enabled from the server's step modes and post a step "
-                  "command with its mode"]
+                  "command with its mode",
+            E2E + "Agent Studio debugger: with Follow live the canvas holds its pointer at the breakpoint, then shows "
+                  "the completed run, its values and outputs without a reload",
+            T + "test_the_run_stream_reports_each_hold_and_release_that_moves_no_status"]
 RECOVER_NEW = [R + "test_recover_depth_nine_a_denied_sibling_grant_and_an_older_ancestor_alias_are_refused_before_launch",
                R + "test_recover_a_sibling_return_during_an_adapter_call_is_revalidated_without_a_second_provider_call",
                R + "test_recover_a_result_at_lease_expiry_is_retried_and_one_answered_before_it_commits_after_a_late_"
@@ -178,7 +181,13 @@ ROWS = {
                    "at Done and the reviewer value, no indicator, no focus. Health reports debugger.stepModes [into, "
                    "over, out]; at a root gate Into and Over are enabled, Out is disabled with step_out_at_root; "
                    "Over and Into each posted exactly {command: step, gate, mode}, Sum ran once (value 11) and the "
-                   "run waited at the approval."),
+                   "run waited at the approval. Follow live (a + b -> Sum -> End drawn from blank, a=2 b=9, break at "
+                   "Sum): held, Sum carried the pointer (held before) and its inspector showed left <- a: 2 and "
+                   "right <- b: 9 committed not read, Missing inputs none, no [object Object] or iteration 0; after "
+                   "Continue, without a reload, the replay option and banner said completed, Sum and End ran, both "
+                   "output data nodes = 11, the inspector showed value -> value: 11 and the launch line said "
+                   "completed. The run stream sent a status event for each hold (Loop/A rounds 2 and 3, status "
+                   "running throughout) and completed with none held."),
     "NATIVE/RECOVER": ("pass", [RECOVER, TXN02, C4, BRK04] + RECOVER_NEW,
                        "Duplicates: a stale worker view raised Conflict with nothing added; six redelivered child "
                        "results were counted once; a replayed reply answered from its receipt. Depth nine "

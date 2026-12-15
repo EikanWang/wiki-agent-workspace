@@ -1062,6 +1062,61 @@ async def test_debugger_routes_step_inspect_compare_and_return_to_draft(running_
         st.close()
 
 
+async def test_the_run_stream_reports_each_hold_and_release_that_moves_no_status(running_app, monkeypatch):
+    """A follower (the Designer's Follow live) hears a gate held at a later node as a `status` event, though the run
+    stays `running` from one hold to the next."""
+    from backend.app.studio import store
+
+    h = await running_app()
+    api = h.api
+    assert (await api.post("/api/v1/studio/stores/dbg/init")).status_code == 200
+    st = Studio(store.store_path("dbg", h.ctx.settings.state_dir))
+    try:
+        st.new_project("Blank")
+        W, wf = loop_w(st)
+        p = plan(st, {"id": "r2", "kind": "break", "site": "Loop/A", "round": 2},
+                 {"id": "r3", "kind": "break", "site": "Loop/A", "round": 3})
+        base = "/api/v1/studio/stores/dbg"
+        r = await api.post(f"{base}/runs?wait=true", json={"project": st.project, "revision": wf["revision"],
+                                                            "inputs": counter_inputs(st), "mode": "debug", "plan": p,
+                                                            "requestId": "follow-1"})
+        assert r.status_code == 201, r.text
+        run = f"{base}/runs/{r.json()['run']}"
+        polled: list[list[str]] = []
+        held_ids = debug.held_ids
+        monkeypatch.setattr(debug, "held_ids", lambda host, rid: polled.append(held_ids(host, rid)) or polled[-1])
+
+        async def heard(gate):
+            for _ in range(200):
+                if polled and polled[-1] == [gate]:
+                    return
+                await asyncio.sleep(0.05)
+            raise AssertionError(f"the stream never polled the hold {gate}: {polled}")
+
+        async def follow():
+            async with api.c.stream("GET", f"{run}/stream") as resp:
+                return [x async for x in resp.aiter_lines()]
+        stream = asyncio.create_task(follow())
+        g2 = (await api.get(f"{run}/gates")).json()["gates"][0]
+        assert (g2["site"], g2["round"]) == ("Loop/A", 2)
+        await heard(g2["gate"])
+        r = await api.post(f"{run}/commands", json={"command": "continue", "gate": g2["gate"], "requestId": "c-2"})
+        assert r.status_code == 200, r.text
+        g3 = (await api.get(f"{run}/gates")).json()["gates"][0]
+        assert (g3["site"], g3["round"], (await api.get(run)).json()["status"]) == ("Loop/A", 3, "running")
+        await heard(g3["gate"])
+        r = await api.post(f"{run}/commands", json={"command": "continue", "gate": g3["gate"], "requestId": "c-3"})
+        assert r.json()["status"] == "completed"
+        lines = await asyncio.wait_for(stream, 30)
+        said = [json.loads(lines[i + 1][6:]) for i, x in enumerate(lines) if x == "event: status"]
+        # (a poll between a release and the next hold may also report the run running unheld)
+        assert [(s["status"], s["held"]) for s in said if s["held"]] == [("running", [g2["gate"]]), ("running", [g3["gate"]])]
+        assert (said[-1]["status"], said[-1]["held"]) == ("completed", [])
+        assert [x for x in lines if x.startswith("event: ")][-1] == "event: end"
+    finally:
+        st.close()
+
+
 def store_fingerprint(path):
     """Every row of the store file and every file beside it (the package copies, the tokens): what a write changes."""
     import hashlib

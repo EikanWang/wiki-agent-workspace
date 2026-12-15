@@ -2,7 +2,7 @@
  * blank project through the store API (a Fork: one arm adds the inputs, the other waits for an approval), then
  * opened, launched in debug mode and inspected through the Designer. Each test adds its own store. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, login } from "./agentstudio_helpers";
+import { blankProject, type Call, create, dat, input, login, op, place, selectNode } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -171,5 +171,75 @@ test("Agent Studio debugger: Into / Over / Out are enabled from the server's ste
     expect(cut.events.filter((e: any) => e.kind === "node" && e.node === "Sum").length).toBe(1);
     expect(cut.versions.find((v: any) => v.data === "value").value).toBe(11);
   }
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio debugger: with Follow live the canvas holds its pointer at the breakpoint, then shows the completed run, its values and outputs without a reload", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { errs } = await login(page);
+  const { view } = await blankProject(page, `dbf-${Date.now().toString(36)}`);
+  // drawn on the canvas from the blank project: a + b → Sum → End
+  const wf = await create(view, "workflow", "Flow");
+  await input(wf, "a");
+  await input(wf, "b");
+  await place(page, wf, "core.add@1", "Sum");
+  await wf.getByTestId("ncv-in-left").selectOption("a");
+  await wf.getByTestId("ncv-in-right").selectOption("b");
+  await place(page, wf, "core.value-end@1", "End");
+  await wf.getByTestId("ncv-in-value").selectOption("value");
+  await selectNode(wf, "Sum");
+  await wf.getByTestId("ncv-route-kind-done").selectOption("node");
+  await wf.getByTestId("ncv-route-target-done").selectOption("End");
+  await expect(wf.getByTestId("as-d-freeze")).toBeEnabled({ timeout: 15000 });
+  await wf.getByTestId("as-d-freeze").click();
+  await expect(wf).toHaveAttribute("data-saved", "1");
+  await wf.getByTestId("as-d-debug").click();
+  await wf.getByTestId("as-run-rule-site").selectOption("Sum");
+  await wf.getByTestId("as-run-rule-add").click();
+  await wf.locator('[data-testid="as-run-input"][data-port="a"]').fill("2");
+  await wf.locator('[data-testid="as-run-input"][data-port="b"]').fill("9");
+  await wf.getByTestId("as-launch-go").click();
+  const bar = wf.getByTestId("as-run-bar");
+  await expect(bar.getByTestId("as-r-state")).toHaveText(/held at Sum/, { timeout: 20000 });
+  await expect(bar.getByTestId("as-r-follow")).toBeChecked();
+
+  // held: the execution pointer is on Sum, which has not run; its inputs are committed and not read yet
+  await expect(op(wf, "Sum")).toHaveAttribute("data-pointer", "before");
+  await expect(wf.getByTestId("ncv-pointer")).toHaveAttribute("data-node", "Sum");
+  await expect(op(wf, "Sum")).toHaveAttribute("data-state", "pending");
+  await op(wf, "Sum").focus();
+  await op(wf, "Sum").press("Enter");
+  const insp = wf.getByTestId("ncv-replay-inspector");
+  await expect(insp).toHaveAttribute("data-node", "Sum");
+  const left = insp.locator('[data-testid="ncv-rp-input"][data-port="left"]'), right = insp.locator('[data-testid="ncv-rp-input"][data-port="right"]');
+  await expect(left).toHaveAttribute("data-state", "available");
+  await expect(left).toContainText("left ← a: 2");
+  await expect(right).toContainText("right ← b: 9");
+  await expect(insp.getByTestId("ncv-rp-missing")).toHaveText("Missing inputs: none");
+  await expect(insp).not.toContainText("[object Object]");
+  await expect(insp).not.toContainText("iteration 0");
+
+  // Continue, followed live: the replay, its selector, the inspector and the launch line reach the committed end
+  await bar.getByTestId("as-r-continue").click();
+  await expect(bar.getByTestId("as-r-state")).toHaveText("completed", { timeout: 20000 });
+  await expect(wf.getByTestId("ncv-replay").locator("option:checked")).toContainText("completed");
+  await expect(wf.getByTestId("ncv-replay-banner")).toContainText("completed");
+  await expect(op(wf, "Sum")).toHaveAttribute("data-state", "ran");
+  await expect(op(wf, "End")).toHaveAttribute("data-state", "ran");
+  await expect(op(wf, "Sum")).not.toHaveAttribute("data-pointer", /./);
+  await expect(wf.getByTestId("ncv-pointer")).toHaveCount(0);
+  for (const d of ["value", "value_2"]) {
+    await expect(dat(wf, d)).toHaveAttribute("data-state", "committed");
+    await expect(dat(wf, d).getByTestId("ncv-value")).toHaveText("= 11");
+  }
+  await expect(insp).toHaveAttribute("data-state", "ran");
+  await expect(insp.locator('[data-testid="ncv-rp-output"][data-port="value"]')).toContainText("value → value: 11");
+  await expect(insp.locator('[data-testid="ncv-rp-input"][data-port="left"]')).toHaveAttribute("data-state", "read");
+  await expect(insp).not.toContainText("none in this iteration");
+  await expect(insp).not.toContainText("[object Object]");
+  await expect(insp).not.toContainText("iteration 0");
+  const launched = wf.getByTestId("as-launch").getByTestId("as-msg");
+  await expect(launched).toContainText("completed");
+  await expect(launched).not.toContainText("running");
   expect(errs).toEqual([]);
 });

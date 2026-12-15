@@ -1793,6 +1793,13 @@ network or a real model: Agents answer through deterministic local test provider
   state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas, and
   the left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
   and the held step allows them (Out is off at the top-level workflow). **Design** returns to the draft.
+  - With **Follow live** ticked, the canvas keeps up with the run without a reload. When the run stops at a
+    breakpoint, the node it waits at gets a **▶ held before** pointer, and its inspector shows the input values that
+    are already committed but not read yet. After **Continue**, the nodes that ran, the values they committed, the
+    inspector's outputs, the replay list and the launch line in the Runs tab show the run's new state. Untick it to
+    keep the canvas as it is.
+  - The run inspector names each value's producer (a node's port, a run input or a literal). It lists as missing
+    only the inputs that have no value yet, and mentions the iteration only for a run with a Loop.
 - **Debugger tab.** With a run selected, the dock's **Debugger** tab shows the data, computation, control and check
   panes of one moment of the run. Click an event, a check or a value to pin that moment (a value also becomes the
   focus); **Prev** / **Next** move between moments. While the run goes on, a pinned view does not change: only

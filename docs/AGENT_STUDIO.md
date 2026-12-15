@@ -111,6 +111,13 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   - The project's definitions on the left, or the run's invocations.
   - The Workflows canvas (`NativeCanvas`: palette of the project's catalog, inspector, undo/redo, keyboard wiring),
     always mounted. A run is replayed on it through the default-off `replay` / `onReplay` props.
+    - With Follow live on, the Designer passes the canvas a `followed` token and a `pointer`, both optional and absent
+      in Workflows. The token is built from the run's status, held gate, waits, node and round as its RunView last
+      reported them. Each change reads the shown iteration's replay and the run list again. The replay shown stays
+      until the newer one arrives. The `pointer` is the held gate's site and phase, drawn on that node.
+    - The run's event stream (`GET …/runs/{id}/stream`) sends a `status` event when the run's status or its held
+      gate ids (`held`) change. A debugger hold or its release changes no status, so this is how a follower hears it.
+    - The Runs tab's launch line reads the launched run's status from the run list.
   - A resizable bottom dock with diagnostics, runs, the form of a definition opened from the left and, with a run
     selected, the **Debugger** panes (`StudioDebugPanes`): data, computation, control and checks, all read from one
     cut. Clicking an event, a check or a value pins the cut there (a value also becomes the focus); while the run goes

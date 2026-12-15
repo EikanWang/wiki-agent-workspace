@@ -711,7 +711,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
 }
 
 // --------------------------------------------------------------------------- iteration replay
-interface RIn { data: string; state: string; version?: string; iteration?: number; value?: unknown; producer?: string }
+interface RIn { data: string; state: string; version?: string; iteration?: number; value?: unknown; producer?: string | { input?: string; literal?: boolean; node?: string; port?: string } }
 interface ROut { data: string; version?: string; iteration?: number; value?: unknown }
 interface RNode { kind: string; state: string; outcome: string | null; opId: string | null; case?: string; arm?: string; inputs: Record<string, RIn>; outputs: Record<string, ROut> }
 interface RRoute { seq: number; kind: string; from: string; outcome: string | null; route: { node?: string; repeat?: string; exit?: string } | null; iteration: number; ends: boolean }
@@ -721,8 +721,12 @@ export interface Replay {
   nodes: Record<string, RNode>; routes: RRoute[]; data: Record<string, RIn>;
 }
 export interface ReplayState { run: string; def: WDef | null; replay: Replay | null; error: string | null }
-/** One iteration of a run, and the revision the run pinned (shown read-only): never another iteration's value. */
-export function useReplay(run: string | null, iteration: number | null, viewer: string, loop: string | null = null): ReplayState | null {
+/** Where a followed run is held (a host's debugger): the node, the phase, the Loop iteration and how it reads. */
+export interface Pointer { node: string; phase: string; round?: number | null; label: string }
+/** One iteration of a run, and the revision the run pinned (shown read-only): never another iteration's value.
+    `live` is the followed run's state as the host last heard it: when it changes the same iteration is read again,
+    and the replay shown stays until the newer one arrives. */
+export function useReplay(run: string | null, iteration: number | null, viewer: string, loop: string | null = null, live = ""): ReplayState | null {
   const [def, setDef] = useState<{ run: string; def: WDef | null; error: string | null } | null>(null);
   const [rep, setRep] = useState<{ key: string; replay: Replay | null; error: string | null } | null>(null);
   const capi = useContext(CanvasApiContext);
@@ -738,7 +742,7 @@ export function useReplay(run: string | null, iteration: number | null, viewer: 
     let on = true;
     capi.replay(run, { iteration, loop, viewer }).then((r) => { if (on) setRep({ key, replay: r, error: null }); }).catch((e) => { if (on) setRep({ key, replay: null, error: errText(e) }); });
     return () => { on = false; };
-  }, [key]);
+  }, [key, live]);
   if (!run) return null;
   const d = def?.run === run ? def : null, r = rep?.key === key ? rep : null;
   return { run, def: d?.def ?? null, replay: r?.replay ?? null, error: d?.error ?? r?.error ?? null };
@@ -790,8 +794,8 @@ function CallInner({ n, path, w, y, expanded, source, onToggle }: { n: NNode; pa
     </g>
   );
 }
-function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, readOnly, onSel, onMove, onWire, onExpand, onMark, onOpen, onToggleCall }: {
-  def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; readOnly: boolean;
+function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onWire, onExpand, onMark, onOpen, onToggleCall }: {
+  def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; pointer?: Pointer | null; readOnly: boolean;
   onSel: (k: string | null) => void; onMove: (key: string, dx: number, dy: number) => void; onWire: (from: WireFrom, to: WireTo | null) => void;
   onExpand: (id: string) => void; onMark: (path: string) => void; onOpen?: (path: string) => void; onToggleCall?: (path: string) => void;
 }) {
@@ -858,7 +862,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
   eachData(def, (id, r) => { refs.push({ ...r, what: `${r.what}|${id}` }); if (id === selData) hl.add(r.node); });
   const active = new Set<string>();
   for (const r of overlay?.routes ?? []) active.add(r.kind === "node" ? `${r.from}|${r.outcome}` : r.kind === "exit" ? `${overlay?.loop}|${r.outcome}` : `${r.from}|body`);
-  const dimNode = (p: string) => !!overlay && overlay.nodes[p]?.state !== "ran";
+  const dimNode = (p: string) => !!overlay && overlay.nodes[p]?.state !== "ran" && pointer?.node !== p;
   const dimEdge = (x: Edge) => !!overlay && !active.has(`${x.from}|${x.outcome}`);
   const press = (key: string) => (e: React.PointerEvent) => {
     if (e.button !== 0 || readOnly) return;
@@ -913,20 +917,22 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
         const n = e.node, b = op[e.path], kind = String(n.kind ?? "?"), p = ports[e.path], loop = kind === "loop";
         const meta = [kind === "workflowAgent" ? callLabel(n) : kind, n.handler, n.role, loop ? `at most ${n.maxIterations ?? "?"} iterations` : "", n.op ? OPS[n.op] ?? n.op : "", e.loop ? `in ${e.loop}` : ""].filter(Boolean).join(" · ");
         const bad = badNode(e.path), st = overlay?.nodes[e.path], mine = [...folded.entries()].filter(([, r]) => r.node === e.path);
+        const here = pointer?.node === e.path ? pointer : null;
         const rows = Math.max(p.ins.length, p.outs.length + p.outcomes.length, 1), lw = loop ? PADL - 12 : NW / 2 - 12, rw = loop ? PADR - 12 : NW / 2 - 12;
         return (
-          <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}`} transform={`translate(${b.x},${b.y})`}
-            tabIndex={0} role="button" aria-pressed={sel === e.path} aria-label={`Operation ${e.path} (${meta})${bad ? `, ${bad} diagnostics` : ""}${st ? `, ${STATE[st.state] ?? st.state}` : ""}`}
+          <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}${here ? " pointer" : ""}`} transform={`translate(${b.x},${b.y})`}
+            tabIndex={0} role="button" aria-pressed={sel === e.path} aria-label={`Operation ${e.path} (${meta})${bad ? `, ${bad} diagnostics` : ""}${st ? `, ${STATE[st.state] ?? st.state}` : ""}${here ? `, ${here.label}` : ""}`}
             onClick={click(e.path)} onKeyDown={onKey(() => (kind === "workflowAgent" && sel === e.path && onOpen ? onOpen(e.path) : onSel(e.path)))} onPointerDown={press(e.path)}
             onDoubleClick={kind === "workflowAgent" && onOpen ? (ev) => { ev.stopPropagation(); onOpen(e.path); } : undefined}
-            data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
+            data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-pointer={here?.phase} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
             <title>{`${e.path} — ${meta}`}</title>
             <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
             <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, loop ? 40 : 18)}</text>
             <text x={10} y={31} className="meta" data-testid="ncv-node-meta">{kind === "workflowAgent" ? cut(callLabel(n), 34) : cut(meta, loop ? 70 : 30)}</text>
             {bad > 0 && <text x={b.w - 8} y={17} textAnchor="end" className="ncv-warn" data-testid="ncv-node-bad">⚠ {bad}</text>}
             {marks.includes(e.path) && <text x={b.w - (bad ? 34 : 8)} y={17} textAnchor="end" className="meta">☑ marked</text>}
-            {st && <text x={b.w - 8} y={31} textAnchor="end" className={`meta ncv-state s-${st.state}`} data-testid="ncv-node-state">{STATE[st.state] ?? st.state}{st.outcome ? ` → ${st.outcome}` : ""}</text>}
+            {here ? <text x={b.w - 8} y={31} textAnchor="end" className="meta ncv-pointer" data-testid="ncv-pointer" data-node={e.path} data-phase={here.phase}>▶ {cut(here.label, 18)}</text>
+              : st && <text x={b.w - 8} y={31} textAnchor="end" className={`meta ncv-state s-${st.state}`} data-testid="ncv-node-state">{STATE[st.state] ?? st.state}{st.outcome ? ` → ${st.outcome}` : ""}</text>}
             {p.ins.map((x, i) => (
               <text key={`i-${x.name}`} x={10} y={HEAD + ROW * i + 10} className={`meta dat-port${badPort(e.path, x.name) ? " bad" : ""}`} data-testid="dat-port" data-dir="in">
                 {cut(slotOf(x.name) != null ? `${slotOf(x.name)} (slot)` : x.name, Math.floor(lw / 6))}{badPort(e.path, x.name) ? " ⚠" : ""}
@@ -1472,9 +1478,13 @@ function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted }: {
   );
 }
 
+/** Who produces a value: a node's port, a run input or a literal. */
+const producerOf = (p: RIn["producer"]) => (typeof p === "string" ? p : !p ? "" : p.input != null ? `the run input ${p.input}` : p.literal ? "a literal" : `${p.node ?? "?"}.${p.port ?? "?"}`);
 /** What one iteration did at the selected node or data node (never a value of another iteration). */
 function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | null }) {
   const round = rp.round;
+  const inIter = rp.loop ? " in this iteration" : "";
+  const iterTag = rp.loop ? <span className="muted small">iteration {rp.iteration}</span> : null;
   const head = (
     <div className="small" data-testid="ncv-rp-round">
       {rp.loop && round ? <>Iteration {rp.iteration} of the Loop <code>{rp.loop}</code>: {round.start ? `${round.start.kind === "enter" ? "entered" : "repeated"} at ${round.start.at}` : "not started"};{" "}
@@ -1487,9 +1497,9 @@ function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | nu
     const id = leaf(sel.slice(5)), v = rp.data[id];
     return (
       <div className="agentsys-form" data-testid="ncv-replay-inspector" data-data={id}>
-        <h4>▤ {id} <span className="muted small">iteration {rp.iteration}</span></h4>{head}
+        <h4>▤ {id} {iterTag}</h4>{head}
         <div className="small" data-testid="ncv-rp-data" data-state={v?.state ?? "absent"}>
-          {v?.state === "committed" ? <>Value <code data-testid="ncv-rp-value">{show(v.value)}</code> · version <code>{short(v.version)}</code>{v.iteration ? ` · written in iteration ${v.iteration}` : ""}</> : <>{STATE[v?.state ?? ""] ?? v?.state ?? "absent"}: no value in this iteration{v?.producer ? ` (produced by ${v.producer})` : ""}.</>}
+          {v?.state === "committed" ? <>Value <code data-testid="ncv-rp-value">{show(v.value)}</code> · version <code>{short(v.version)}</code>{v.iteration ? ` · written in iteration ${v.iteration}` : ""}</> : <>{STATE[v?.state ?? ""] ?? v?.state ?? "absent"}: no value{inIter}{v?.producer ? ` (produced by ${producerOf(v.producer)})` : ""}.</>}
         </div>
       </div>
     );
@@ -1497,21 +1507,22 @@ function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | nu
   const st = rp.nodes[sel], n = nodeAt(def, sel), id = leaf(sel), loop = parentOf(sel);
   if (!st || !n) return <div className="agentsys-form" data-testid="ncv-replay-inspector">{head}<div className="small muted">The run's revision has no node {sel}.</div></div>;
   const pred = rp.routes.filter((r) => (r.route?.node === id || r.route?.repeat === id) && (r.kind === "node" ? parentOf(r.from) === loop && !r.route?.repeat : r.kind === "exit" ? !loop : r.from === loop)).pop();
-  const ins = Object.entries(st.inputs), missing = ins.filter(([, v]) => v.state !== "read").map(([k]) => k);
+  const ins = Object.entries(st.inputs), missing = ins.filter(([, v]) => v.state !== "read" && v.state !== "available").map(([k]) => k);
   const val = (port: string) => (st.inputs[port]?.state === "read" ? show(st.inputs[port].value) : `(${st.inputs[port]?.state ?? "absent"})`);
   const skipped = n.kind === "branch" ? Object.keys(n.next ?? {}).filter((c) => c !== st.case) : [];
   return (
     <div className="agentsys-form" data-testid="ncv-replay-inspector" data-node={sel} data-state={st.state}>
-      <h4>{ICON[n.kind] ?? "◻"} {sel} <span className="muted small">iteration {rp.iteration}</span></h4>{head}
+      <h4>{ICON[n.kind] ?? "◻"} {sel} {iterTag}</h4>{head}
       <div className="small" data-testid="ncv-rp-state">State: <b>{STATE[st.state] ?? st.state}</b>{st.state === "later" ? " — it runs in a later iteration, not in this one" : st.state === "skipped" ? " — this path was not taken" : ""}</div>
-      <div className="small" data-testid="ncv-rp-pred">Control predecessor: {pred ? <><code>{pred.from}</code>{pred.outcome ? ` — ${pred.outcome}` : ` (${pred.kind})`}</> : st.state === "ran" && !loop ? "the workflow entry" : "— none in this iteration"}</div>
+      <div className="small" data-testid="ncv-rp-pred">Control predecessor: {pred ? <><code>{pred.from}</code>{pred.outcome ? ` — ${pred.outcome}` : ` (${pred.kind})`}</> : st.state === "ran" && !loop ? "the workflow entry" : `— none${inIter}`}</div>
       {n.kind === "decision" && st.state === "ran" && <div className="small" data-testid="ncv-rp-decision">Decision: left <code>{val("left")}</code> {OPS[n.op ?? ""] ?? n.op} right <code>{val("right")}</code> → <b>{show(st.outputs.value?.value)}</b></div>}
       {n.kind === "branch" && st.state === "ran" && <div className="small" data-testid="ncv-rp-branch">Branch: selected case <b>{st.case ?? st.outcome}</b>; skipped: {skipped.length ? skipped.map((c) => <code key={c}>{c} </code>) : "none"}</div>}
       <div className="small">Inputs ({ins.length}):</div>
       <ul className="ncv-list">
         {ins.map(([port, v]) => (
           <li key={port} data-testid="ncv-rp-input" data-port={port} data-state={v.state}>
-            <code>{port}</code> ← {v.data ?? "—"}: {v.state === "read" ? <><code>{show(v.value)}</code> <span className="muted small">version {short(v.version)}</span></> : <span className={`ncv-input-state s-${v.state}`}>{STATE[v.state] ?? v.state}{v.producer ? ` (waits for ${v.producer})` : ""}</span>}
+            <code>{port}</code> ← {v.data ?? "—"}: {v.state === "read" || v.state === "available" ? <><code>{show(v.value)}</code> <span className="muted small">version {short(v.version)}{v.state === "available" ? ` · committed by ${producerOf(v.producer)}, not read yet` : ""}</span></>
+              : <span className={`ncv-input-state s-${v.state}`}>{STATE[v.state] ?? v.state}{v.state === "pending" && v.producer ? ` (waits for ${producerOf(v.producer)})` : ""}</span>}
           </li>
         ))}
       </ul>
@@ -1519,7 +1530,7 @@ function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | nu
       <div className="small">Outputs:</div>
       <ul className="ncv-list">
         {Object.entries(st.outputs).map(([port, v]) => <li key={port} data-testid="ncv-rp-output" data-port={port}><code>{port}</code> → {v.data}: <code>{show(v.value)}</code> <span className="muted small">version {short(v.version)}</span></li>)}
-        {Object.keys(st.outputs).length === 0 && <li className="muted small">none in this iteration</li>}
+        {Object.keys(st.outputs).length === 0 && <li className="muted small">none{inIter || (st.state === "pending" ? " yet" : "")}</li>}
       </ul>
       <div className="small" data-testid="ncv-rp-outcome">Chosen outcome: <b>{st.outcome ?? "—"}</b></div>
     </div>
@@ -1566,9 +1577,11 @@ export interface CanvasProps {
   /** Controlled replay (default: the canvas's own "Replay run" choice). A host that keeps one canvas for design and
       run selection (Agent Studio's Designer) says when `run` is replayed and hears the canvas's own choice. */
   replay?: boolean; onReplay?: (on: boolean) => void;
+  /** A host that follows `run` live: its state as last heard (a change reads the replay again) and where it is held. */
+  followed?: string; pointer?: Pointer | null;
 }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
-export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay }: CanvasProps) {
+export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer }: CanvasProps) {
   const capi = useContext(CanvasApiContext);
   const [ownReplay, setOwnReplay] = useState(false);
   const replayOn = replay ?? ownReplay;
@@ -1581,7 +1594,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const [loopPick, setLoopPick] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
   useEffect(() => { setExtracting(false); }, [ed.id]);
-  const rp = useReplay(replayOn ? run : null, iter, viewer, loopPick);
+  const rp = useReplay(replayOn ? run : null, iter, viewer, loopPick, followed);
   useEffect(() => { setIter(null); setLoopPick(null); }, [run]);
   const replaying = replayOn && !!run;
   const def = replaying ? rp?.def ?? null : ed.def;
@@ -1774,7 +1787,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
         {ed.notice && !replaying && <div className={`small ncv-notice${ed.notice.error ? " error-text" : ""}`} role={ed.notice.error ? "alert" : "status"} data-testid="ncv-notice" data-error={ed.notice.error ? "true" : "false"}>{ed.notice.text}</div>}
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
         <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
-          {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} readOnly={ro}
+          {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={overlay && (!pointer?.round || !overlay.loop || overlay.iteration === pointer.round) ? pointer : null} readOnly={ro}
             onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
           {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}

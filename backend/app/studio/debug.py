@@ -368,11 +368,19 @@ def gate_view(host: Host, row: Any) -> dict[str, Any]:
     return out
 
 
-def held_gates(host: Host, rid: str) -> list[dict[str, Any]]:
+def _held(host: Host, rid: str, cols: str) -> list[Any]:
     ids = [r.id for r in runs._tree(host, rid)] + [rid + ":*"]
-    rows = host.session.read(lambda db: db.execute(
-        f"SELECT * FROM gate WHERE state='held' AND run_id IN ({','.join('?' * len(ids))}) ORDER BY created_seq", ids).fetchall())
-    return [gate_view(host, r) for r in rows]
+    return host.session.read(lambda db: db.execute(
+        f"SELECT {cols} FROM gate WHERE state='held' AND run_id IN ({','.join('?' * len(ids))}) ORDER BY created_seq", ids).fetchall())
+
+
+def held_gates(host: Host, rid: str) -> list[dict[str, Any]]:
+    return [gate_view(host, r) for r in _held(host, rid, "*")]
+
+
+def held_ids(host: Host, rid: str) -> list[str]:
+    """The ids of the gates holding a run and its invocations (what a follower of its event log is told changed)."""
+    return [r[0] for r in _held(host, rid, "gate_id")]
 
 
 def _stop(host: Host, rid: str, why: str) -> None:

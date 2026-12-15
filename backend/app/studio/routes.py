@@ -427,27 +427,28 @@ def run_events(name: str, rid: str, request: Request, after: int = 0, limit: int
 @router.get("/stores/{name}/runs/{rid}/stream")
 async def run_stream(name: str, rid: str, request: Request, after: int = 0, ctx: AppContext = Depends(require_auth)):
     """Server-sent events of a run's durable event log from a cursor (`after`, or `Last-Event-ID` on reconnect):
-    `transition` per event, `status` when the run's status changes, `end` once it has ended and been read to the end."""
+    `transition` per event, `status` when the run's status or the gates holding it change (a debugger hold or its
+    release moves no status), `end` once it has ended and been read to the end."""
     h, actor = await _host_actor(ctx, name, request)
     await asyncio.to_thread(runs.meta_row, h, actor, rid)
     last = request.headers.get("last-event-id")
     cur = int(last) if last and last.isdigit() else after
 
-    def poll(after: int) -> tuple[list[dict[str, Any]], str]:
-        return runs.events(h, actor, rid, after=after, limit=200), runs.status_of(h, rid)
+    def poll(after: int) -> tuple[list[dict[str, Any]], str, list[str]]:
+        return runs.events(h, actor, rid, after=after, limit=200), runs.status_of(h, rid), debug.held_ids(h, rid)
 
     async def gen():
         nonlocal cur
         seen = None
         yield ": connected\n\n"
         while not await request.is_disconnected():
-            page, status = await asyncio.to_thread(poll, cur)  # the store is read in a worker thread, not the loop
+            page, status, held = await asyncio.to_thread(poll, cur)  # the store is read in a worker thread, not the loop
             for e in page:
                 cur = e["cursor"]
                 yield f"id: {cur}\nevent: transition\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
-            if status != seen:
-                seen = status
-                yield f"event: status\ndata: {json.dumps({'run': rid, 'status': status})}\n\n"
+            if (status, held) != seen:
+                seen = (status, held)
+                yield f"event: status\ndata: {json.dumps({'run': rid, 'status': status, 'held': held})}\n\n"
             if status in runs.TERMINAL and not page:
                 yield f"event: end\ndata: {json.dumps({'run': rid, 'status': status})}\n\n"
                 return

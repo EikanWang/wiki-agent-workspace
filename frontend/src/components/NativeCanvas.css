@@ -40,6 +40,8 @@
 .ncv-graph .wf-node text.dat-port.bad { fill: var(--red); font-weight: 600; }
 .ncv-graph .wf-node text.ncv-outcome { font-style: italic; }
 .ncv-graph .wf-node text.ncv-state.s-ran, .ncv-graph .wf-node text.ncv-value.s-committed { fill: var(--fg); font-weight: 600; }
+.ncv-graph .wf-node.pointer > rect { stroke: var(--primary); stroke-width: 3; }
+.ncv-graph .wf-node text.ncv-pointer { fill: var(--primary); font-weight: 600; }
 .ncv-graph .ncv-folded { cursor: pointer; }
 .ncv-graph .ncv-folded path { fill: color-mix(in srgb, var(--green) 7%, var(--bg)); stroke: var(--green); stroke-dasharray: 4 2; }
 .ncv-graph .ncv-folded:focus { outline: none; }

@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import type { NRegistry, RunRow } from "../DataEditor";
-import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type Source, useCanvasEditor } from "../NativeCanvas";
+import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -112,6 +112,16 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     el?.addEventListener("focusin", onFocus);
     return () => el?.removeEventListener("focusin", onFocus);
   }, [ready, key]);
+  // Follow live: each state the run's event log reports (status, held gate, waits) reads the run list and the canvas's
+  // replay again, and the canvas points at the held node; unfollowed, the canvas keeps what it shows
+  const live = useRef<{ run: string; token: string; pointer: Pointer | null } | null>(null);
+  if (follow && runView && runView.run === run) {
+    const g = runView.gate && runView.gate.run === runView.run ? runView.gate : null;
+    live.current = { run: runView.run, token: `${runView.run}|${runView.status}|${runView.gate?.gate ?? ""}|${(runView.waits ?? []).map((w) => w.wait).join(",")}|${runView.node ?? ""}|${runView.round ?? ""}`,
+      pointer: g ? { node: g.site, phase: g.phase, round: g.round, label: `held ${g.phase}` } : null };
+  }
+  const followed = live.current && live.current.run === run ? live.current : null;
+  useEffect(() => { if (followed) void loadRuns(); }, [followed?.token, loadRuns]);
   useEffect(() => {
     if (!run || !runView || runView.run !== run) { setVerdicts([]); return; }
     sget<{ verdicts: Verdict[] }>(`${base}/runs/${cap(run)}/verdicts`).then((r) => setVerdicts(r.verdicts)).catch(() => undefined);
@@ -260,7 +270,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         </aside>
         <div className="as-d-canvas" data-testid="as-d-canvas">
           <NativeCanvas ed={ed} reg={st.reg} sel={sel} onSel={setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={(r) => setRun(r)}
-            replay={running} onReplay={(on) => setReplay(on)}
+            replay={running} onReplay={(on) => setReplay(on)} followed={followed?.token} pointer={followed?.pointer}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
             dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
               onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
