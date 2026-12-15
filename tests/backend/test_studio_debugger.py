@@ -1060,3 +1060,69 @@ async def test_debugger_routes_step_inspect_compare_and_return_to_draft(running_
         assert hold.status_code == 409  # an ended run has nothing to hold
     finally:
         st.close()
+
+
+def store_fingerprint(path):
+    """Every row of the store file and every file beside it (the package copies, the tokens): what a write changes."""
+    import hashlib
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        rows = list(con.iterdump())
+    finally:
+        con.close()
+    files = {str(p.relative_to(path.parent)): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(path.parent.rglob("*")) if p.is_file() and p != path
+             and not p.name.endswith(("-wal", "-shm", "-journal"))}
+    return rows, files
+
+
+async def test_the_read_only_post_routes_check_compare_and_navigate_write_nothing(running_app):
+    """POST check, compare and navigate are reads with a body: valid or refused, nothing in the store changes."""
+    from backend.app.studio import store
+
+    h = await running_app()
+    api = h.api
+    assert (await api.post("/api/v1/studio/stores/dbg/init")).status_code == 200
+    path = store.store_path("dbg", h.ctx.settings.state_dir)
+    st = Studio(path)
+    try:
+        st.new_project("Blank")
+        W, wf = loop_w(st)
+        base = "/api/v1/studio/stores/dbg"
+        rids = []
+        for tag in ("ro-1", "ro-2"):
+            r = await api.post(f"{base}/runs?wait=true", json={"project": st.project, "revision": wf["revision"],
+                                                                "inputs": counter_inputs(st), "requestId": tag})
+            assert r.status_code == 201, r.text
+            rids.append(r.json()["run"])
+        rid, other = rids
+        events = (await api.get(f"{base}/runs/{rid}/cut")).json()["events"]
+        a_event = next(e for e in events if e["node"] == "A" and e["round"] == 2)
+        before = store_fingerprint(path)
+        answers = []
+
+        async def post(url, body):
+            r = await api.post(url, json=body)
+            assert r.status_code < 500, r.text
+            answers.append(r.status_code)
+            return r.json()
+        check = f"{base}/projects/{st.project}/check"
+        await post(check, {"kind": "workflow", "body": loop_graph(call(W))})
+        await post(check, {"kind": "workflow", "body": {"nodes": 5}})
+        await post(check, {"kind": "nothing", "body": {}})
+        await post(f"{base}/compare", {"a": rid, "b": other})
+        await post(f"{base}/compare", {"a": {"run": rid, "loop": "Loop", "round": 1},
+                                       "b": {"run": other, "loop": "Loop", "round": 2}})
+        await post(f"{base}/compare", {"a": rid, "b": "run-nope"})
+        nav = f"{base}/runs/{rid}/navigate"
+        sel = (await post(nav, {"event": a_event["cursor"]}))["token"]
+        for cmd_ in ("view", "producer", "previousRound", "nextRound", "parent", "live", "back"):
+            got = await post(nav, {"command": cmd_, "selection": sel, "view": "data", "port": "remaining"})
+            sel = got.get("token", sel)
+        await post(nav, {"command": "sideways"})
+        assert 200 in answers and any(c >= 400 for c in answers)
+        assert store_fingerprint(path) == before
+    finally:
+        st.close()
