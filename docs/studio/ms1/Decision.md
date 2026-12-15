@@ -30,12 +30,12 @@ evidence.
 
 ## Owner decisions on record
 
-- **PENDING: MS2 may start while the MS1 human gates are open (owner approval, 2026-12-15).** After the
-  reviewer's review loop, the reviewer pushes and deploys the candidate, and MS2 work may then start while MS1
-  stays **PENDING**. The owner arranges the human trials U02 (independent author) and U03 (reviewer) later. Until
-  then U02, U03, NATIVE/AUTHOR, NATIVE/REVIEW, NL/HU-01 and NL/HU-02 stay `unverified` with their later fields
-  blank. MS2 starts only on the reviewer's go-ahead after the deploy. This record is not an MS1 acceptance and does
-  not fill the disposition row or the checklist above.
+- **MS1 is PENDING; MS2 is not authorized (owner decision, 2026-12-15).** MS1 stays **PENDING** on the human
+  trials U02 (independent author) and U03 (reviewer), which the owner arranges later, and on the owner's
+  disposition. Until then U02, U03, NATIVE/AUTHOR, NATIVE/REVIEW, NL/HU-01 and NL/HU-02 stay `unverified` with
+  their later fields blank. After the review loop, the reviewer pushes and deploys the candidate, and work then
+  stops. MS2 has not been authorized: it starts only when the owner explicitly says so. This record is not an MS1
+  acceptance and does not fill the disposition row or the checklist above.
 
 - **Restricted literals are revision source (owner decision, 2026-12-15).** A value typed into a graph as a
   literal is part of the revision source and is visible to anyone who may read that revision, whatever its type; it

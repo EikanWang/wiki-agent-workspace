@@ -8,8 +8,9 @@ by a substitute observation.
 ## Human gates
 
 U02 (independent author) and U03 (reviewer) are human trials that the owner arranges later. The human rows
-NATIVE/AUTHOR, NATIVE/REVIEW, NL/HU-01 and NL/HU-02 are `unverified` with their later fields blank. The owner
-approved starting MS2 while these gates are open (`Decision.md`, Owner decisions on record).
+NATIVE/AUTHOR, NATIVE/REVIEW, NL/HU-01 and NL/HU-02 are `unverified` with their later fields blank. MS1 stays
+PENDING on these trials and the owner's disposition; MS2 has not been authorized (`Decision.md`, Owner decisions
+on record).
 
 The operator's steps for the performance trial (recording the project's observations and delivering a merge
 notification) are admin API calls, `POST …/projects/{project}/observations` and `POST …/projects/{project}/deliveries`,
