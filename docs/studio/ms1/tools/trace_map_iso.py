@@ -90,8 +90,7 @@ ROWS = {
         "The reviewer sees the restricted values and the Decision outcome; after revoking review both are "
         "placeholders; with the child hidden, the invocation id, names, Decision node, attempts/durations and counts "
         "are absent from run, events, data, tree, round view, usage, tool log, export and run list (budget used 2); no "
-        "dispatch happened during inspection and a new run assembles identical inputs. Run comparison and "
-        "navigation history are pending (PENDING below)."),
+        "dispatch happened during inspection and a new run assembles identical inputs."),
     "V13/E13": ("pass", t(
         "test_e13_a_wrong_digest_or_unauthorized_binding_is_rejected_and_no_marker_reaches_another_role_skill_or_run",
         "test_e13_e15_the_six_legacy_bindings_resolve_from_the_frozen_release_and_bad_bindings_are_refused"),
@@ -151,12 +150,4 @@ ROWS = {
         "fails with invoked False; adding an optional field to Brief leaves the projection {'topic': 'notes'} for "
         "the old and the re-pinned revision; after revoking review the reviewer's reads no longer contain the "
         "restricted value."),
-}
-
-# Refs this package still owes once another package merges (not yet in ROWS: the integrator re-checks them).
-PENDING = {
-    "V13/TRC-11": "after dbg merges run comparison and navigation history (backend/app/studio/debug.py, "
-                  "routes_debug.py), test_trc11_revoking_review_and_hiding_a_child_leave_no_value_outcome_name_timing_"
-                  "or_count must also read the comparison of the hidden-child run with another run and its "
-                  "navigation history, as the author and as the reviewer after revoking review.",
 }
