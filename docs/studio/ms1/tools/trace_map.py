@@ -359,3 +359,12 @@ ROWS = {
     "V13/DBG-29": ("unverified", [GAP_DBG], "Not exercised."),
     "V13/DBG-30": ("unverified", [GAP_DBG], "Not exercised."),
 }
+
+# The work-package maps close rows over the base entries above; a row belongs to at most one package.
+_OWNER: dict[str, str] = {}
+for _wp in ("flow", "c02", "perf", "dbg", "nl", "iso", "ui"):
+    for _row, _entry in __import__("trace_map_" + _wp).ROWS.items():
+        if _row in _OWNER:
+            raise SystemExit(f"{_row} is claimed by both {_OWNER[_row]} and {_wp}")
+        _OWNER[_row] = _wp
+        ROWS[_row] = _entry

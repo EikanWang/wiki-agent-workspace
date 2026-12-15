@@ -27,13 +27,14 @@ echo "M0 reproduction"
 "$TOOLS/m0_reproduce.sh" "$HANDOFF" "$CAND" >"$OUT/m0-transcript.txt" 2>&1
 
 echo "studio backend tests"
-.venv/bin/python -m pytest tests/backend/test_studio_*.py tests/backend/test_schema_doc.py -v --timeout 300 \
+.venv/bin/python -m pytest tests/backend/test_studio_*.py tests/backend/test_schema_doc.py tests/backend/test_docs.py \
+  tests/backend/test_skill_packages.py tests/backend/test_workflows*.py tests/backend/test_workflow_*.py -v --timeout 300 \
   -p no:cacheprovider --junitxml="$OUT/studio-pytest.xml" >"$OUT/studio-pytest.txt" 2>&1
 echo "[exit $?]" >>"$OUT/studio-pytest.txt"
 
 echo "studio browser tests (the candidate's UI build)"
 (cd frontend && WAW_E2E_DIST="$CAND/dist" PLAYWRIGHT_JUNIT_OUTPUT_NAME="../$OUT/studio-e2e.xml" \
-  npx playwright test agentstudio.spec.ts --reporter=list,junit) >"$OUT/studio-e2e.txt" 2>&1
+  npx playwright test agentstudio --reporter=list,junit) >"$OUT/studio-e2e.txt" 2>&1
 echo "[exit $?]" >>"$OUT/studio-e2e.txt"
 
 echo "assemble"
