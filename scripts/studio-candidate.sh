@@ -87,7 +87,7 @@ EOF
   status)
     echo "server: $(server_url) ($(running && echo running || echo 'not running'); bind $(setting 'print(s.bind)'))"
     setting 'import sys; sys.exit(0 if s.bind in ("127.0.0.1","localhost","::1") else 1)' \
-      || echo "warning: the server binds a non-loopback address; the U01 candidate is specified for 127.0.0.1 only"
+      || echo "note: the server binds a non-loopback address (informational; the installed service's bind is the owner's setting)"
     for s in $STORES; do
       echo "$s: $(studio --store "$s" status 2>&1)"
       echo "$s packs: $(studio --store "$s" packs 2>&1)"

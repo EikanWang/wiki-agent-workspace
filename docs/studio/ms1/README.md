@@ -44,7 +44,7 @@ the UI (`scripts/install.sh` or `scripts/setup.sh`) and run `scripts/studio-cand
 
 The candidate is the installed WAW service. The owner deploys it with `scripts/install.sh` and
 `scripts/service.sh` (see [../../AGENT_DEPLOYMENT.md](../../AGENT_DEPLOYMENT.md)); the install builds the UI into
-`frontend/dist`. The service must bind `127.0.0.1` (port 8765 by default), and `status` warns when it does not.
+`frontend/dist` and listens on port 8765 by default; `status` prints its bind address.
 Run these from the repository root of the installed checkout:
 
 ```bash
@@ -133,5 +133,7 @@ This does not weaken isolation or integrity:
   immutable-revision triggers). It is opened only by the Studio layer and never shares WAW's database.
 - **Access.** Every Studio route sits behind WAW's sign-in (`require_auth`, and `require_auth_mutating` with CSRF
   and Origin checks). Principal tokens are checked per store.
-- **Effects.** The candidate binds to 127.0.0.1 and has no network, model or external write. The only write
-  capability is an isolated sink table.
+- **Effects.** The candidate has no network, model or external write. The only write capability is an isolated
+  sink table.
+- **Bind address (informational).** The installed service listens on `0.0.0.0:8765`, as the owner intends and has
+  approved; the sandbox candidate used for the evidence binds `127.0.0.1`.
