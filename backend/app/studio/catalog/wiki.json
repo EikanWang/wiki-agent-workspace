@@ -1,0 +1,1119 @@
+{
+ "pack": "wiki",
+ "note": "Wiki evidence review: typed records, a local versioned source adapter, trusted gate tasks and a deterministic test provider. No graph, wiring or answers.",
+ "types": {
+  "ReviewPhase": {
+   "kind": "enum",
+   "values": [
+    "research",
+    "rewrite"
+   ]
+  },
+  "WikiRef": {
+   "kind": "artifact"
+  },
+  "QuestionIds": {
+   "kind": "list",
+   "item": {
+    "ref": "Text"
+   }
+  },
+  "CriticalQuestion": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "WikiQuestion": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questions",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "CriticalQuestion"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "targetScope",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "scopes",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "prefix",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "WikiState": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "phase",
+     "type": {
+      "ref": "ReviewPhase"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "ref",
+     "type": {
+      "ref": "WikiRef"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "Issue": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "type",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questionIds",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "claimIds",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "evidence",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ResearchIssues": {
+   "kind": "list",
+   "item": {
+    "ref": "Issue"
+   }
+  },
+  "WritingIssues": {
+   "kind": "list",
+   "item": {
+    "ref": "Issue"
+   }
+  },
+  "EvidenceItem": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "evidenceId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "revision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRef",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRevision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "quote",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "start",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "end",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "scope",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questionIds",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "retrievedBy",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "EvidenceBatch": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "items",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "EvidenceItem"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "gaps",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "receipt",
+     "type": {
+      "ref": "AttemptReceipt"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "SourceDecision": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "evidenceId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "revision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "verdict",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "checkedRevision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "scope",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reason",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "readRecord",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "QuestionSearch": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "questionId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "record",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "SourceReportRef": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "decisions",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "SourceDecision"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "searches",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "QuestionSearch"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "receipt",
+     "type": {
+      "ref": "AttemptReceipt"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "VerifiedEvidence": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "evidenceId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "revision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRef",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRevision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "start",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "end",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "quote",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "scope",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questionIds",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ApprovedEvidence": {
+   "kind": "list",
+   "item": {
+    "ref": "VerifiedEvidence"
+   }
+  },
+  "Claim": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "claimId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questionIds",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "citations",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "dependsOn",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "DraftView": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "revision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "claims",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Claim"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "DraftRevision": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "revision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "claims",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Claim"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "uncovered",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ClaimIndex": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "revision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "claimIds",
+     "type": {
+      "ref": "QuestionIds"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ContextItem": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "citation",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRef",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRevision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "start",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "end",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ReviewContextRef": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "items",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "ContextItem"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ClaimVerdict": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "claimId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "citation",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "verdict",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "readRecord",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "CoverageJudgment": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "questionId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "covered",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ClaimReportRef": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "verdicts",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "ClaimVerdict"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "coverage",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "CoverageJudgment"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "findings",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Issue"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "receipt",
+     "type": {
+      "ref": "AttemptReceipt"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ReleaseCandidateRef": {
+   "kind": "artifact"
+  },
+  "PermittedFindingIds": {
+   "kind": "list",
+   "item": {
+    "ref": "Text"
+   }
+  },
+  "EvidenceDocument": {
+   "kind": "document",
+   "mediaType": "text/markdown"
+  },
+  "CitationEntry": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "claimId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "citation",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRef",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sourceRevision",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "start",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "end",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "CitationManifest": {
+   "kind": "list",
+   "item": {
+    "ref": "CitationEntry"
+   }
+  }
+ },
+ "descriptors": [
+  {
+   "ref": "wiki.read@1",
+   "kind": "tool",
+   "impl": "wiki.read",
+   "effect": "read",
+   "action": "read",
+   "label": "Read source",
+   "description": "Reads one source revision of the project's local collection (the current one unless a revision is asked). Records the actual revision and a digest of the returned bytes."
+  },
+  {
+   "ref": "wiki.search@1",
+   "kind": "tool",
+   "impl": "wiki.search",
+   "effect": "read",
+   "action": "search",
+   "label": "Search sources",
+   "description": "Searches the current revisions under a permitted prefix for one critical question. Records the question, scope, query and returned revisions (also an empty result)."
+  },
+  {
+   "ref": "provider.wiki-double@1",
+   "kind": "provider",
+   "impl": "provider.wikiDouble",
+   "effect": "none",
+   "label": "Wiki test double",
+   "description": "A deterministic local test provider. Its behaviour comes from the pinned Skill's front matter (role, match, claims) and the data it is given; every source access goes through the Agent's granted tools. Test faults: omitDecision, borrowRead, overstate, transientFailures, permanentFailure.",
+   "capabilities": [
+    "structured"
+   ],
+   "settings": {
+    "seed": "Integer",
+    "omitDecision": "Text",
+    "borrowRead": "Boolean",
+    "overstate": "Boolean",
+    "transientFailures": "Integer",
+    "permanentFailure": "Boolean"
+   }
+  },
+  {
+   "ref": "wiki.open@1",
+   "kind": "task",
+   "impl": "wiki.open",
+   "effect": "none",
+   "label": "Open",
+   "description": "Projects the carried state's phase and sanitized research issues; ready says whether a rewrite has a usable prior decision.",
+   "inputs": {
+    "state": "WikiState"
+   },
+   "outputs": {
+    "phase": "ReviewPhase",
+    "issues": "ResearchIssues",
+    "ready": "Boolean"
+   },
+   "outcomes": {
+    "done": [
+     "phase",
+     "issues",
+     "ready"
+    ]
+   }
+  },
+  {
+   "ref": "wiki.assess@1",
+   "kind": "task",
+   "impl": "wiki.assess",
+   "effect": "none",
+   "label": "Assess",
+   "description": "Validates every source decision and the current pass's independent searches against the audit records, stages source findings, coverage and provisional progress. ready is true only for a usable source gate.",
+   "inputs": {
+    "question": "WikiQuestion",
+    "state": "WikiState",
+    "batch": "EvidenceBatch",
+    "report": "SourceReportRef"
+   },
+   "outputs": {
+    "updated": "WikiState",
+    "ready": "Boolean"
+   },
+   "outcomes": {
+    "done": [
+     "updated",
+     "ready"
+    ]
+   }
+  },
+  {
+   "ref": "wiki.project@1",
+   "kind": "task",
+   "impl": "wiki.project",
+   "effect": "none",
+   "label": "Project",
+   "description": "Builds the Writer's authorized view: verified in-scope evidence, the prior draft without stale claims, writing issues, and the review context.",
+   "inputs": {
+    "state": "WikiState"
+   },
+   "outputs": {
+    "verified": "ApprovedEvidence",
+    "prior": "DraftView",
+    "issues": "WritingIssues",
+    "context": "ReviewContextRef"
+   },
+   "outcomes": {
+    "done": [
+     "verified",
+     "prior",
+     "issues",
+     "context"
+    ]
+   }
+  },
+  {
+   "ref": "wiki.collect@1",
+   "kind": "task",
+   "impl": "wiki.collect",
+   "effect": "none",
+   "label": "Collect",
+   "description": "Stages the draft, its claim index and the review report as the candidate review bundle.",
+   "inputs": {
+    "state": "WikiState",
+    "draft": "DraftRevision",
+    "claims": "ClaimIndex",
+    "report": "ClaimReportRef"
+   },
+   "outputs": {
+    "updated": "WikiState"
+   },
+   "outcomes": {
+    "done": [
+     "updated"
+    ]
+   }
+  },
+  {
+   "ref": "wiki.decide@1",
+   "kind": "task",
+   "impl": "wiki.decide",
+   "effect": "none",
+   "label": "Decide",
+   "description": "The trusted release gate: freshness, invalidation, claim and citation coverage, progress, and the route (source gate or review gate precedence). Seals the filtered candidate.",
+   "inputs": {
+    "question": "WikiQuestion",
+    "state": "WikiState",
+    "round": "Iteration"
+   },
+   "outputs": {
+    "next": "WikiState",
+    "snapshot": "ReleaseCandidateRef",
+    "findings": "PermittedFindingIds"
+   },
+   "outcomes": {
+    "need_evidence": [
+     "next",
+     "snapshot",
+     "findings"
+    ],
+    "rewrite": [
+     "next",
+     "snapshot",
+     "findings"
+    ],
+    "approved": [
+     "next",
+     "snapshot",
+     "findings"
+    ],
+    "unresolved": [
+     "next",
+     "snapshot",
+     "findings"
+    ]
+   }
+  },
+  {
+   "ref": "wiki.render@1",
+   "kind": "end",
+   "impl": "wiki.render",
+   "effect": "none",
+   "label": "Render sealed evidence",
+   "description": "Verifies the seal and renders only its surviving claims, their citations and the unresolved questions. Only approved yields completed.",
+   "inputs": {
+    "snapshot": "ReleaseCandidateRef",
+    "reason": "ExitReason"
+   },
+   "outputs": {
+    "document": "EvidenceDocument",
+    "citations": "CitationManifest",
+    "unresolved": "QuestionIds"
+   },
+   "outcomes": {
+    "end": [
+     "document",
+     "citations",
+     "unresolved"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  }
+ ]
+}

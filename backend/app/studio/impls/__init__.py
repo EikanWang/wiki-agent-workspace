@@ -9,12 +9,12 @@ usually bound to a literal of the graph. Implementations hold no graph, route or
 from __future__ import annotations
 
 import importlib
+import pkgutil
 from typing import Any, Callable
 
 IMPLS: dict[str, Callable[[dict[str, Any]], Callable]] = {}
 PROVIDERS: dict[str, Any] = {}
 TOOLS: dict[str, Callable] = {}
-MODULES = ("backend.app.studio.impls.core",)
 
 
 def impl(name: str) -> Callable:
@@ -41,7 +41,12 @@ def tool(name: str) -> Callable:
     return deco
 
 
+def modules() -> list[str]:
+    """Every implementation module of this package (one per capability pack, `catalog/<pack>.json`)."""
+    return sorted(f"{__name__}.{m.name}" for m in pkgutil.iter_modules(__path__) if not m.name.startswith("_"))
+
+
 def load() -> dict[str, Any]:
-    for m in MODULES:
+    for m in modules():
         importlib.import_module(m)
     return IMPLS

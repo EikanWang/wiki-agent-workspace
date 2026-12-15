@@ -43,9 +43,9 @@ export const spost = <T,>(path: string, body?: unknown) => api<T>("POST", `/stud
 export const sput = <T,>(path: string, body?: unknown) => api<T>("PUT", `/studio${path}`, body ?? {}, { headers: hdr() });
 export const sdel = <T,>(path: string) => api<T>("DELETE", `/studio${path}`, undefined, { headers: hdr() });
 export const storePath = (store: string) => `/stores/${cap(store)}`;
-let counter = 0;
+let issued = 0;
 /** A request id: a retried request with the same id is answered once. */
-export const requestId = (tag: string) => `${tag}-${Date.now().toString(36)}-${(counter++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+export const requestId = (tag: string) => `${tag}-${Date.now().toString(36)}-${(issued++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** A Studio diagnostic as the canvas shows one. */
 export const asProblem = (d: Diag): Problem => ({ path: d.path, message: d.message, code: d.code, repair: d.repair });

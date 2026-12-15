@@ -140,11 +140,15 @@ class Closure:
         self.models: dict[str, dict[str, Any]] = {}
         self.types: dict[str, tuple[str, Any]] = {}  # type name → (rev_id, type)
         self.caps: dict[str, dict[str, Any]] = {}  # capability ref → descriptor
+        self.tools: dict[str, dict[str, Any]] = {}  # tool rev_id → {"body", "name"}
+        self.policies: dict[str, dict[str, Any]] = {}
         self.core_types: dict[str, Any] = {}
         self.problems: list[dict[str, Any]] = []
 
     def identity(self) -> dict[str, Any]:
-        return {"workflows": {k: digest_of(v["body"]) for k, v in self.workflows.items()},
+        extra = {k: {r: digest_of(v["body"]) for r, v in getattr(self, k).items()}
+                 for k in ("tools", "policies") if getattr(self, k)}
+        return {**extra, "workflows": {k: digest_of(v["body"]) for k, v in self.workflows.items()},
                 "agents": {k: digest_of(v["body"]) for k, v in self.agents.items()},
                 "skills": {k: tree_identity(v["body"])["digest"] for k, v in self.skills.items()},
                 "models": {k: digest_of(v["body"]) for k, v in self.models.items()},
@@ -260,6 +264,13 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
                 prov = db_body.get("provider")
                 if prov in caps:
                     cl.caps[prov] = caps[prov]
+            elif row["kind"] == "tool":
+                cl.tools[dep] = {"body": db_body, "name": row["name"]}
+                cap = db_body.get("capability")
+                if cap in caps and caps[cap]["kind"] == "tool":
+                    cl.caps[cap] = caps[cap]
+            elif row["kind"] == "policy":
+                cl.policies[dep] = {"body": db_body}
             elif row["kind"] in ("workflow", "agent"):
                 visit(row["kind"], dep, db_body, _pins(db, dep), row["number"], row["def_id"], row["name"])
 
@@ -363,6 +374,22 @@ def agent_handler(rev_id: str, name: str, body: dict[str, Any], types: dict[str,
     return h
 
 
+def agent_grants(cl: Closure, body: dict[str, Any]) -> dict[str, Any]:
+    """What an Agent may do at dispatch: its pinned Tool revisions (each with the installed capability descriptor and
+    the granted scope) and its policy's grants. Nothing else is reachable from a provider call."""
+    tools = []
+    for rid in body.get("tools") or []:
+        t = cl.tools.get(rid)
+        if t is None:
+            continue
+        desc = cl.caps.get(t["body"].get("capability") or "")
+        if desc is not None:
+            tools.append({"tool": rid, "name": t["name"], "scope": t["body"].get("scope", "read"),
+                          "descriptor": copy.deepcopy(desc)})
+    pol = cl.policies.get(body.get("policy") or "")
+    return {"tools": tools, "allow": None if pol is None else list(pol["body"].get("allow") or [])}
+
+
 def realised_definition(cl: Closure, rev_id: str, release: str) -> dict[str, Any]:
     """A workflow revision as the engine stores and runs it: its own content-addressed id at revision 1, the release,
     and every call rewritten to the realised id of the exact child revision it pinned."""
@@ -386,6 +413,31 @@ def realised_definition(cl: Closure, rev_id: str, release: str) -> dict[str, Any
             **{k: v for k, v in d.items() if k not in ("schemaVersion", "id", "revision", "registry")}}
 
 
+class LocalArtifacts:
+    """The artifact resolver of a Studio release (`NativeRegistry.artifacts`): a reference is known when it names an
+    immutable record of the store's `local_artifact` table (sealed by a capability of a run of this store) and the
+    digest matches its bytes. The resolver is part of the release; the records are not (they are run data)."""
+
+    def __init__(self, store: Path):
+        self.store = Path(store)
+
+    def manifest(self) -> dict[str, Any]:
+        return {"resolver": "studio-local-artifact@1"}
+
+    def known(self, ref: Any, version: Any) -> dict[str, Any] | None:
+        from .store import connection
+
+        if version != 1 or not isinstance(ref, str) or not self.store.exists():
+            return None
+        with connection(self.store) as db:
+            row = db.execute("SELECT body FROM local_artifact WHERE artifact_id=? AND kind!='tool_call'",
+                             (ref,)).fetchone()
+        if row is None:
+            return None
+        raw = row[0].encode()
+        return {"ref": ref, "version": 1, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+
+
 def build(cl: Closure, packages: Path, read: Any) -> NativeRegistry:
     """The registry release of a closure; `packages` is the store's package root, where each Skill revision is
     materialised once (revisions are immutable, so validation and every run load the same bytes)."""
@@ -399,8 +451,10 @@ def build(cl: Closure, packages: Path, read: Any) -> NativeRegistry:
                                     "settings": copy.deepcopy(body.get("settings") or {})}
     reg = NativeRegistry(release, types, mode="fixture", family=FAMILY,
                          model={"id": f"{ADAPTER}@1", "externalTools": [], "profiles": profiles})
+    reg.artifacts = LocalArtifacts(packages.with_name(packages.name.removesuffix(".packages")))
     reg.metadata = {"closure": digest_of(cl.identity()),
-                    "providers": {ref: copy.deepcopy(d) for ref, d in sorted(cl.caps.items()) if d["kind"] == "provider"}}
+                    "providers": {ref: copy.deepcopy(d) for ref, d in sorted(cl.caps.items()) if d["kind"] == "provider"},
+                    "agents": {agent_handler_name(rid): agent_grants(cl, a["body"]) for rid, a in sorted(cl.agents.items())}}
     for rid, s in sorted(cl.skills.items()):
         reg.packages.register(skill_ref(rid), materialise(packages, rid, s["body"], read))
     for ref, desc in sorted(cl.caps.items()):

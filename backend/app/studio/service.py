@@ -1009,6 +1009,94 @@ def freeze_input(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     return receipt(db, actor, "input", body.get("requestId"), strip_key(body), make)
 
 
+# ====================================================================== local source collections
+SOURCE_PATH = re.compile(r"[a-z0-9][a-z0-9_./-]{0,159}")
+
+
+def add_sources(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Append rows to the project's read-only local source collection in one transaction (the operator's change of
+    an external source observation; runs never write it). A row is {path, revision, scope, text, label?}; a new
+    revision of a path becomes its current one. A row is immutable: the same (path, revision) again must be identical."""
+    require_cap(db, actor, project, "admin")
+
+    def make():
+        rows = body.get("rows")
+        if not isinstance(rows, list) or not rows:
+            raise bad("rows is a non-empty list", location="rows")
+        out = []
+        seq = tick(db)
+        for i, r in enumerate(rows):
+            if not (isinstance(r, dict) and isinstance(r.get("path"), str) and SOURCE_PATH.fullmatch(r["path"])
+                    and type(r.get("revision")) is int and r["revision"] > 0 and isinstance(r.get("text"), str)
+                    and isinstance(r.get("scope"), str)):
+                raise bad("a row is {path, revision > 0, scope, text, label?}", location=f"rows[{i}]")
+            label = r.get("label")
+            if label is None:
+                prev = db.execute("SELECT body FROM source_doc WHERE project_id=? AND doc_id=? ORDER BY version DESC",
+                                  (project, r["path"])).fetchone()
+                label = json.loads(prev[0]).get("label") if prev else None
+            doc = {"path": r["path"], "revision": r["revision"], "scope": r["scope"], "text": r["text"],
+                   "label": label or r["path"]}
+            dg = hashlib.sha256(r["text"].encode()).hexdigest()
+            have = db.execute("SELECT digest FROM source_doc WHERE project_id=? AND doc_id=? AND version=?",
+                              (project, r["path"], r["revision"])).fetchone()
+            if have is not None:
+                if have[0] != dg:
+                    raise conflict(f"{r['path']}@{r['revision']} exists with other text", "source_conflict")
+                continue
+            newest = db.execute("SELECT max(version) FROM source_doc WHERE project_id=? AND doc_id=?",
+                                (project, r["path"])).fetchone()[0] or 0
+            current = int(r["revision"] > newest)
+            if current:
+                db.execute("UPDATE source_doc SET current=0 WHERE project_id=? AND doc_id=?", (project, r["path"]))
+            db.execute("INSERT INTO source_doc(project_id,doc_id,version,body,digest,current,installed_seq) "
+                       "VALUES(?,?,?,?,?,?,?)", (project, r["path"], r["revision"], canonical(doc), dg, current, seq))
+            out.append({"path": r["path"], "revision": r["revision"], "sha256": dg})
+        return {"added": out, "seq": seq}
+    return receipt(db, actor, "sources", body.get("requestId"), {"project": project, **strip_key(body)}, make)
+
+
+def sources(db, actor: str, project: str) -> dict[str, Any]:
+    require_cap(db, actor, project, "read")
+    return {"sources": [dict(json.loads(r["body"]), sha256=r["digest"], current=bool(r["current"]))
+                        for r in db.execute("SELECT * FROM source_doc WHERE project_id=? ORDER BY doc_id, version",
+                                            (project,))]}
+
+
+def source_doc(db, project: str, path: str, revision: int | None = None) -> dict[str, Any] | None:
+    """One source revision of a project (the current one when `revision` is None)."""
+    if revision is None:
+        row = db.execute("SELECT body, digest FROM source_doc WHERE project_id=? AND doc_id=? AND current=1",
+                         (project, path)).fetchone()
+    else:
+        row = db.execute("SELECT body, digest FROM source_doc WHERE project_id=? AND doc_id=? AND version=?",
+                         (project, path, revision)).fetchone()
+    return dict(json.loads(row[0]), sha256=row[1]) if row else None
+
+
+def current_sources(db, project: str, prefix: str) -> list[dict[str, Any]]:
+    return [dict(json.loads(r[0]), sha256=r[1]) for r in db.execute(
+        "SELECT body, digest FROM source_doc WHERE project_id=? AND current=1 AND substr(doc_id,1,?)=? ORDER BY doc_id",
+        (project, len(prefix), prefix))]
+
+
+def install_packs(db, actor: str, packs: list[str]) -> dict[str, Any]:
+    """Install further capability packs of this build into the store's catalog (an operator action)."""
+    if not db.execute("SELECT 1 FROM project_grant WHERE principal_id=? AND capability='admin' AND revoked=0",
+                      (actor,)).fetchone():
+        raise forbidden("only a project admin may install capability packs")
+    known = sorted(p.stem for p in CATALOG_DIR.glob("*.json"))
+    for p in packs:
+        if p not in known:
+            raise missing(f"{p} is not a capability pack of this build ({', '.join(known)})")
+    return {"installed": install_catalog(db, tuple(packs)), "packs": installed_packs(db)}
+
+
+def installed_packs(db) -> list[dict[str, Any]]:
+    return [{"pack": r[0], "catalogSha256": r[1]} for r in
+            db.execute("SELECT pack, catalog_digest FROM domain_pack ORDER BY pack")]
+
+
 def input_version(db, actor: str, ver_id: str) -> dict[str, Any]:
     row = db.execute("SELECT * FROM input_version WHERE ver_id=?", (ver_id,)).fetchone()
     if row is None:

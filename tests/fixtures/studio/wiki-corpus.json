@@ -1,0 +1,52 @@
+{
+  "format": "local-source-observations/1",
+  "synthetic": true,
+  "initial": [
+    {
+      "path": "wiki/release-summary",
+      "revision": 1,
+      "scope": "R2",
+      "text": "Kernel K is enabled on Windows. The Windows CI kernel K suite passed for R2.",
+      "rangeUtf8": [
+        0,
+        76
+      ],
+      "sha256": "21b67f1c1315a880566bd19532c74c97ddf3659e618b62ddf47e5275d965dc71"
+    },
+    {
+      "path": "wiki/r1-ci",
+      "revision": 1,
+      "scope": "R1",
+      "text": "The Windows CI kernel K suite passed for R1.",
+      "rangeUtf8": [
+        0,
+        44
+      ],
+      "sha256": "d03b9085fc32ed861ff811e33e8877e76866a96038c01c02ac676933b86769e7"
+    }
+  ],
+  "correction": [
+    {
+      "path": "wiki/release-summary",
+      "revision": 2,
+      "scope": "R2",
+      "text": "Kernel K is enabled on Windows for R2. The original CI statement referred to R1.",
+      "rangeUtf8": [
+        0,
+        80
+      ],
+      "sha256": "670011c7567e246e664aadc8564381ede67ad9096e246638f4ef634b9dbf828c"
+    },
+    {
+      "path": "wiki/r2-ci",
+      "revision": 1,
+      "scope": "R2",
+      "text": "The Windows CI kernel K suite passed for R2 on the release build.",
+      "rangeUtf8": [
+        0,
+        65
+      ],
+      "sha256": "131f85c15ba47cce86b47f1c9c3e6b289d2685a9c4f4a61825b7fb34b0e69a3d"
+    }
+  ]
+}

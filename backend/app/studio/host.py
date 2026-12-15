@@ -16,6 +16,7 @@ notion of, through the engine's own extension points:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -25,6 +26,7 @@ from typing import Any
 from ..db import Database
 from ..workflows.adapters import Adapters, TransientError
 from ..workflows.engine import Engine
+from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
 from . import impls, release, service
@@ -77,12 +79,20 @@ class LocalModel:
             if transient < injected:
                 state = "transient"
                 raise TransientError(f"the provider failed transiently (call {transient + 1} of {injected} injected)")
+            box = Toolbox(self.host, hc, root, attempt)
             try:
-                outcome, values = inst.answer(meta, data, settings)
+                if getattr(inst, "uses_tools", False):
+                    outcome, values = inst.answer(meta, data, settings, toolbox=box)
+                else:
+                    outcome, values = inst.answer(meta, data, settings)
             except Rejected:
                 state = "invalid"
                 raise
-            reply = {"outcome": outcome, "data": values}
+            except Denied:
+                state = "permanent"
+                error = "access_denied"
+                raise
+            reply = {"outcome": outcome, "data": box.stamp(values)}
             return reply
         except Rejected as exc:
             error = f"{exc.code}: {exc}"
@@ -99,6 +109,85 @@ class LocalModel:
                 [{"metric": m, "report": "absent", "value": None, "unit": "token"}
                  for m in getattr(inst, "reports", ())] if inst is not None else [],
                 "source": pdesc.get("ref") if pdesc else "", "mode": settings.get("usageMode")})
+
+
+class Toolbox:
+    """The tools one provider call may use: exactly the Agent's pinned Tool revisions, each limited to its granted
+    scope and the Agent policy's grants. Every call (also a refused or failed one) writes an immutable audit record
+    (`local_artifact`, kind `tool_call`) naming the run, operation, attempt and role; the record id is returned with
+    the result, and the attempt's record ids form its receipt (`stamp`)."""
+
+    def __init__(self, host: "Host", hc: Any, root: str, attempt: int):
+        self.host, self.hc, self.root, self.attempt = host, hc, root, attempt
+        role = hc.handler.role
+        self.role, self.title = role.id, role.title
+        grants = (hc.registry.metadata.get("agents") or {}).get(role.id) or {}
+        self.tools: list[dict[str, Any]] = grants.get("tools") or []
+        self.allow = grants.get("allow")
+        self.records: list[str] = []
+        self.project = host.session.read(lambda db: (db.execute("SELECT project_id FROM run_meta WHERE run_id=?",
+                                                                (root,)).fetchone() or [""])[0])
+
+    def actions(self) -> list[str]:
+        return sorted({t["descriptor"].get("action") or t["descriptor"]["ref"] for t in self.tools})
+
+    def call(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Run the granted tool that carries out `action` (its descriptor's `action`, else its ref). An action the Agent
+        holds no tool for, or whose scope its policy does not grant, is refused (`Denied`: the run fails with
+        `access_denied`) and the refusal is recorded."""
+        impls.load()
+        t = next((t for t in self.tools if (t["descriptor"].get("action") or t["descriptor"]["ref"]) == action), None)
+        status, result, reason = "ok", None, None
+        if t is None:
+            status, reason = "denied", f"{self.title} holds no tool for {action}"
+        elif self.allow is not None and t["scope"] not in self.allow:
+            status, reason = "denied", f"the policy of {self.title} does not grant {t['scope']}"
+        else:
+            try:
+                result = impls.TOOLS[t["descriptor"]["impl"]](self, dict(args), dict(t["descriptor"]))
+            except LookupError as exc:
+                status, reason = "failed", str(exc)
+        rec = self.host.session.write(_record_tool_call, {
+            "run": self.root, "op": self.hc.op_id, "attempt": self.attempt, "n": len(self.records) + 1,
+            "role": self.role, "title": self.title, "node": self.hc.node, "iteration": self.hc.run.iteration,
+            "tool": t["tool"] if t else None, "capability": t["descriptor"]["ref"] if t else None, "action": action,
+            "args": args, "status": status, "reason": reason, "result": result})
+        self.records.append(rec)
+        if status == "denied":
+            raise Denied(reason)
+        return {"record": rec, "status": status, "reason": reason, "result": result}
+
+    def stamp(self, values: dict[str, Any]) -> dict[str, Any]:
+        """Each output record with a `receipt` field gets the host's receipt of this attempt (a provider cannot write
+        its own)."""
+        out = dict(values)
+        for port, v in values.items():
+            if isinstance(v, dict) and "receipt" in v:
+                out[port] = {**v, "receipt": {"op": self.hc.op_id, "role": self.role, "attempt": self.attempt,
+                                              "records": list(self.records)}}
+        return out
+
+
+def tool_records(host: "Host", ids: list[str]) -> dict[str, dict[str, Any]]:
+    """The audit records with these ids ({id: body})."""
+    if not ids:
+        return {}
+    q = ",".join("?" * len(ids))
+    return host.session.read(lambda db: {r[0]: json.loads(r[1]) for r in db.execute(
+        f"SELECT artifact_id, body FROM local_artifact WHERE kind='tool_call' AND artifact_id IN ({q})", list(ids))})
+
+
+def _record_tool_call(db, r: dict[str, Any]) -> str:
+    key = f"{r['op']}#{r['attempt']}#{r['n']}"
+    row = db.execute("SELECT artifact_id FROM local_artifact WHERE run_id=? AND kind='tool_call' AND intent_key=?",
+                     (r["run"], key)).fetchone()
+    if row is not None:
+        return row[0]
+    rid = "tc_" + service.new_id()[:16]
+    db.execute("INSERT INTO local_artifact(artifact_id,run_id,op_id,kind,intent_key,body,state,seq) "
+               "VALUES(?,?,?,?,?,?,?,?)", (rid, r["run"], r["op"], "tool_call", key, canonical({**r, "recordId": rid}),
+                                           r["status"], service.tick(db)))
+    return rid
 
 
 def _fault_at(f: dict[str, Any], run: Any) -> bool:
@@ -177,11 +266,55 @@ class IsolatedSink:
             for r in db.execute(f"SELECT * FROM effect_sink WHERE run_id IN ({q}) ORDER BY seq", run_ids)]) if run_ids else []
 
 
-class World:
-    """`Adapters.world` of a Studio run: what capability implementations may reach (the isolated sink)."""
+class Artifacts:
+    """Immutable host-held records of a run (`local_artifact`): a capability stores a value once per operation and
+    hands out a reference {ref, version, sha256}; `get` refuses a reference whose digest does not match."""
 
     def __init__(self, host: "Host"):
+        self.host = host
+
+    def put(self, ctx: Any, kind: str, body: Any) -> dict[str, Any]:
+        root = ctx.run.root or ctx.run.id
+
+        def put(db):
+            key = ctx.op_id
+            row = db.execute("SELECT artifact_id, body FROM local_artifact WHERE run_id=? AND kind=? AND intent_key=?",
+                             (root, kind, key)).fetchone()
+            if row is None:
+                aid = "la_" + service.new_id()[:16]
+                db.execute("INSERT INTO local_artifact(artifact_id,run_id,op_id,kind,intent_key,body,state,seq) "
+                           "VALUES(?,?,?,?,?,?,?,?)", (aid, root, ctx.op_id, kind, key, canonical(body), "sealed",
+                                                       service.tick(db)))
+                return aid, canonical(body)
+            return row[0], row[1]
+        aid, text = self.host.session.write(put)
+        return {"ref": aid, "version": 1, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+    def get(self, ref: Any, kind: str) -> Any:
+        from ..workflows.adapters import InvalidOutput
+
+        if not isinstance(ref, dict):
+            raise InvalidOutput(f"{ref!r} is not a {kind} reference")
+        row = self.host.session.read(lambda db: db.execute(
+            "SELECT body, kind FROM local_artifact WHERE artifact_id=?", (ref.get("ref"),)).fetchone())
+        if row is None or row[1] != kind or hashlib.sha256(row[0].encode()).hexdigest() != ref.get("sha256"):
+            raise InvalidOutput(f"{ref.get('ref')} is not a sealed {kind} of this store (forged or mismatched)")
+        return json.loads(row[0])
+
+
+class World:
+    """`Adapters.world` of a Studio run: what capability implementations may reach (the isolated sink, the run's
+    sealed artifacts and the host for trusted domain packs)."""
+
+    def __init__(self, host: "Host"):
+        self.host = host
         self.sink = IsolatedSink(host)
+        self.artifacts = Artifacts(host)
+
+    def project_of(self, ctx: Any) -> str:
+        root = ctx.run.root or ctx.run.id
+        return self.host.session.read(lambda db: (db.execute("SELECT project_id FROM run_meta WHERE run_id=?",
+                                                             (root,)).fetchone() or [""])[0])
 
 
 class Host:
