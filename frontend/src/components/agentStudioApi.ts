@@ -100,6 +100,8 @@ export function studioCanvasApi(store: string, project: string): CanvasApi {
   return {
     key: `studio:${store}`,
     library: false,
+    // the Designer's own bar saves, freezes (a frozen revision, not a published one) and has Undo / Redo
+    host: { ownBar: true, ownUndo: true, hideEditTools: true, keepInView: true, words: { publish: "freeze", published: "frozen", unpublished: "unfrozen", saved: "frozen" } },
     validate: async (definition, id) => {
       const r = await spost<{ valid: boolean; diagnostics: Diag[] }>(`${base}/projects/${cap(project)}/check`, { kind: "workflow", body: asBody(definition), definition: id || undefined });
       return { valid: r.valid, ...split(r.diagnostics) };

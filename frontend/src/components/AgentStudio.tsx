@@ -4,6 +4,8 @@
    component in its own editor (studio/StudioEditors.tsx: one form per kind, never a JSON body). Runs are driven by
    the server. Design Time is shown and disabled (a later milestone). */
 import { useCallback, useEffect, useState } from "react";
+import { ApiError } from "../api";
+import { readPersistentState, usePersistentState, writePersistentState } from "../persist";
 import { confirmAction } from "./Confirm";
 import {
   type Draft, type Item, KINDS, type Kind, type Project, requestId, setStudioToken, sget, spost, type StoreStatus, storePath, studioToken,
@@ -15,6 +17,17 @@ import { ProjectPanel } from "./studio/StudioComposition";
 import "./AgentStudio.css";
 
 export interface StudioNav { store: string | null; project: string | null; item: string | null }
+const NONE: StudioNav = { store: null, project: null, item: null };
+const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+/** The store, project and open component, kept across a reload (restored on return; a stale one shows the picker). */
+export function useStudioNav(): [StudioNav, (n: StudioNav) => void] {
+  const [nav, setNav] = useState<StudioNav>(() => {
+    const n = readPersistentState<Partial<StudioNav> | null>("studio.nav", null);
+    return n && typeof n === "object" ? { store: str(n.store), project: str(n.project), item: str(n.item) } : NONE;
+  });
+  const set = useCallback((n: StudioNav) => { setNav(n); writePersistentState("studio.nav", n.store ? n : null); }, []);
+  return [nav, set];
+}
 const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles" };
 
 // --------------------------------------------------------------------------- the sidebar: stores and projects
@@ -86,7 +99,8 @@ export function AgentStudioPanel({ nav, version, onNav, onChanged }: { nav: Stud
 }
 
 // --------------------------------------------------------------------------- the main view
-export default function AgentStudioView({ nav, onNav, onChanged }: { nav: StudioNav; onNav: (n: StudioNav) => void; onChanged: () => void }) {
+/** `listShown`: the sidebar shows the store and project list; when it does not, the view offers its own picker. */
+export default function AgentStudioView({ nav, onNav, onChanged, listShown = true }: { nav: StudioNav; onNav: (n: StudioNav) => void; onChanged: () => void; listShown?: boolean }) {
   const [health, setHealth] = useState<{ designTime: { enabled: boolean; reason: string } } | null>(null);
   const [who, setWho] = useState<{ principal: string; title?: string } | null>(null);
   const [token, setToken] = useState(studioToken());
@@ -105,7 +119,12 @@ export default function AgentStudioView({ nav, onNav, onChanged }: { nav: Studio
     // a reload keeps the list (and the open editor) until the new one arrives
     if (!store || !project) return;
     let live = true;
-    sget<{ definitions: Item[] }>(`${storePath(store)}/projects/${cap(project)}/catalog`).then((r) => { if (live) setItems(r.definitions); }).catch((e) => live && setMsg({ text: errText(e), error: true }));
+    sget<{ definitions: Item[] }>(`${storePath(store)}/projects/${cap(project)}/catalog`).then((r) => { if (live) setItems(r.definitions); }).catch((e) => {
+      if (!live) return;
+      setMsg({ text: errText(e), error: true });
+      // a remembered project that is gone (a reset store): back to the picker
+      if (e instanceof ApiError && e.status === 404) onNav({ store, project: null, item: null });
+    });
     return () => { live = false; };
   }, [store, project, tick]);
   const [projectName, setProjectName] = useState("");
@@ -121,24 +140,31 @@ export default function AgentStudioView({ nav, onNav, onChanged }: { nav: Studio
   useEffect(() => { setFlow(null); }, [store, project]);
   useEffect(() => { if (sel?.kind === "workflow") setFlow(sel.definition); }, [sel?.definition, sel?.kind]);
   const flowItem = items?.find((i) => i.definition === flow && i.kind === "workflow") ?? null;
+  // the component column folds away while a workflow is open (the canvas's palette lists the same definitions)
+  const [folded, setFolded] = usePersistentState("studio.componentsFolded", false);
+  const fold = folded && sel?.kind === "workflow";
   return (
     <div className="agentsys-view as-view" data-testid="as-view" data-store={store ?? ""} data-project={project ?? ""}>
       <div className="agentsys-head">
         <span className="agentsys-name">Agent Studio</span>
-        <span role="group" aria-label="Studio mode" className="ncv-seg" data-testid="as-mode">
+        <span role="group" aria-label="Interaction mode" className="ncv-seg" data-testid="as-mode">
+          <span className="small muted" data-testid="as-mode-label">Interaction mode</span>
           <button className="btn small toggle on" aria-pressed="true" data-testid="as-mode-runtime">Run Time</button>
           <button className="btn small" disabled aria-pressed="false" data-testid="as-mode-designtime" title={health?.designTime.reason ?? "Design Time is a later milestone"}>Design Time</button>
         </span>
+        {!listShown && <StudioPicker nav={nav} onNav={onNav} />}
         {store && <span className="small muted" data-testid="as-whoami">store <code>{store}</code> · acting as <b>{who?.principal ?? "?"}</b></span>}
         <label className="small muted" title="A Studio principal token of this store (empty: the store's owner, the signed-in user)">token{" "}
           <input type="password" value={token} onChange={(e) => setToken(e.target.value)} onBlur={() => setStudioToken(token)} size={10} aria-label="Studio principal token" data-testid="as-token" />
         </label>
         <Status msg={msg} />
       </div>
-      {!store || !project ? <div className="agentsys-empty muted" data-testid="as-empty">Pick a store and a project in the list (or create one). A new project starts empty: draw its workflows from blank.</div> : (
+      {!store || !project ? <div className="agentsys-empty muted" data-testid="as-empty">Pick a store and a project {listShown ? "in the list (or create one)" : "above (the sidebar lists them and creates new ones)"}. A new project starts empty: draw its workflows from blank.</div> : (
         <div className="as-body">
-          <Components store={store} project={project} items={items} sel={item} onSel={(id) => onNav({ ...nav, item: id })} onChanged={changed} onMsg={setMsg}
-            onImported={(p) => { changed(); onNav({ store, project: p, item: null }); }} />
+          {fold
+            ? <button className="sidebar-strip as-components-strip" onClick={() => setFolded(false)} title="Show the components" aria-label="Show the components" data-testid="as-components-unfold"><span>›</span><span className="fold-strip-label">Components</span></button>
+            : <Components store={store} project={project} items={items} sel={item} onSel={(id) => onNav({ ...nav, item: id })} onChanged={changed} onMsg={setMsg}
+              onImported={(p) => { changed(); onNav({ store, project: p, item: null }); }} onFold={sel?.kind === "workflow" ? () => setFolded(true) : undefined} />}
           <div className="as-main">
             {!sel && <div className="agentsys-empty muted">Select a component, or create one on the left.</div>}
             {flowItem && items && (
@@ -154,7 +180,7 @@ export default function AgentStudioView({ nav, onNav, onChanged }: { nav: Studio
   );
 }
 
-function Components({ store, project, items, sel, onSel, onChanged, onMsg, onImported }: { store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string) => void; onChanged: () => void; onMsg: (m: Msg) => void; onImported: (project: string) => void }) {
+function Components({ store, project, items, sel, onSel, onChanged, onMsg, onImported, onFold }: { store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string) => void; onChanged: () => void; onMsg: (m: Msg) => void; onImported: (project: string) => void; onFold?: () => void }) {
   const [kind, setKind] = useState<Kind>("workflow");
   const [name, setName] = useState("");
   const create = async () => {
@@ -166,6 +192,7 @@ function Components({ store, project, items, sel, onSel, onChanged, onMsg, onImp
   };
   return (
     <div className="as-components" data-testid="as-components">
+      {onFold && <button className="btn small as-components-fold" onClick={onFold} title="Fold the components away while the workflow is open (its palette lists them)" data-testid="as-components-fold">‹ Fold</button>}
       {KINDS.map((k) => {
         const list = (items ?? []).filter((i) => i.kind === k);
         return (
@@ -189,5 +216,32 @@ function Components({ store, project, items, sel, onSel, onChanged, onMsg, onImp
       </form>
       <ProjectPanel store={store} project={project} onImported={onImported} />
     </div>
+  );
+}
+
+/** The store and project choice inside the view, for when the sidebar's list is hidden. */
+function StudioPicker({ nav, onNav }: { nav: StudioNav; onNav: (n: StudioNav) => void }) {
+  const [stores, setStores] = useState<{ default: string; stores: StoreStatus[] } | null>(null);
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const store = nav.store ?? stores?.default ?? null;
+  const ready = !!stores?.stores.find((s) => s.name === store)?.ready;
+  useEffect(() => { sget<{ default: string; stores: StoreStatus[] }>("/stores").then(setStores).catch(() => setStores(null)); }, []);
+  useEffect(() => {
+    setProjects(null);
+    if (!store || !ready) return;
+    let live = true;
+    sget<{ projects: Project[] }>(`${storePath(store)}/projects`).then((r) => { if (live) setProjects(r.projects); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [store, ready]);
+  return (
+    <span className="ncv-seg" role="group" aria-label="Store and project" data-testid="as-picker">
+      <select value={store ?? ""} onChange={(e) => onNav({ store: e.target.value, project: null, item: null })} aria-label="Store" data-testid="as-picker-store">
+        {(stores?.stores ?? []).map((s) => <option key={s.name} value={s.name}>{s.name}{s.ready ? "" : " — not initialized"}</option>)}
+      </select>
+      <select value={nav.project ?? ""} disabled={!projects} onChange={(e) => onNav({ store, project: e.target.value || null, item: null })} aria-label="Project" data-testid="as-picker-project">
+        <option value="">{projects ? "project…" : "—"}</option>
+        {(projects ?? []).map((p) => <option key={p.project} value={p.project}>{p.name}</option>)}
+      </select>
+    </span>
   );
 }

@@ -1,14 +1,15 @@
 /* The Agent Studio Designer (handoff Designer.md §1): one workspace per workflow. The top bar is the design bar
    (project, root, draft generation, unsaved state, New, Open, Undo, Redo, Save draft, Validate, Freeze, Run, Debug)
    or, with a run selected, the run bar (run id, pinned revision, state, check verdict, Into, Over, Out, Continue,
-   Stop, Follow live). The left column lists the project's reusable definitions (or the selected run's invocations),
-   the centre is the shared native canvas — mounted once and kept: a selected run is replayed on the same graph — with
+   Stop, Follow live). The canvas's palette is the one searchable list of stencils and the project's reusable
+   definitions (kind, revision, permitted usage); with a run selected the left column lists its invocations. The centre is the shared native canvas — mounted once and kept: a selected run is replayed on the same graph — with
    its inspector on the right, and the bottom dock (resizable) holds the diagnostics, the runs, the debugger panes of
    a selected run (StudioDebugPanes) and the editor of a definition opened from the left, so the canvas, its selection and its viewport stay where they were. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readPersistentState, writePersistentState } from "../../persist";
 import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import type { NRegistry, RunRow } from "../DataEditor";
-import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type Source, useCanvasEditor } from "../NativeCanvas";
+import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type PaletteDef, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -23,8 +24,9 @@ import { StudioInteractionPanel } from "../StudioInteractionPanel";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
 type DockTab = "diagnostics" | "runs" | "messages" | "component" | "debugger" | "library";
-/** What the author was looking at, per workflow, while the Designer was closed (a return restores it). */
-const memo = new Map<string, { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null }>();
+/** What the author was looking at, per workflow, while the Designer was closed (a return, or a reload, restores it). */
+type Kept = { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null };
+const memo = new Map<string, Kept>();
 /** The step modes the server's debugger accepts on `/commands` (`{command: "step", mode}`); none: Into / Over / Out
     are shown disabled. */
 let stepModes: Promise<string[]> | null = null;
@@ -40,7 +42,7 @@ export default function StudioDesigner(p: DesignerProps) {
 
 function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi, skill }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]> }) {
   const key = `${store}|${item.definition}`;
-  const kept = memo.get(key);
+  const kept = memo.get(key) ?? readPersistentState<Kept | null>(`studio.designer.${key}`, null) ?? undefined;
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
   const [view, setView] = useState<DefView | null>(null);
   const [sel, setSel] = useState<string | null>(kept?.sel ?? null);
@@ -58,7 +60,6 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [opened, setOpenedDef] = useState<string | null>(null);
   const [pinnedRev, setPinnedRev] = useState<{ number: number; note: string } | null>(null);
   const setOpened = (d: string | null) => { setOpenedDef(d); setPinnedRev(null); };
-  const [filter, setFilter] = useState("");
   const [naming, setNaming] = useState<string | null>(null);
   const [modes, setModes] = useState<string[]>([]);
   const focus = useRef<string | null>(kept?.focus ?? null);
@@ -87,7 +88,11 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const vals = useStudioValues(store, project, item.definition);
   const ed = useCanvasEditor(st?.src ?? null, { select: setSel, onMsg: setMsg, reload: (r) => void load(r), onChanged: changed, onDeleted: onChanged });
   // what the author looks at is kept for the return (the viewport is the layout's own)
-  useEffect(() => { memo.set(key, { sel, dock, height, open: dockOpen, focus: focus.current }); }, [key, sel, dock, height, dockOpen]);
+  useEffect(() => {
+    const m = { sel, dock, height, open: dockOpen, focus: focus.current };
+    memo.set(key, m);
+    writePersistentState(`studio.designer.${key}`, { ...m, dock: m.dock === "component" || m.dock === "debugger" ? "diagnostics" : m.dock });
+  }, [key, sel, dock, height, dockOpen]);
   const ready = !!st && !!ed;
   // the focus comes back when the Designer is shown again (it stays mounted while another component is edited)
   useEffect(() => {
@@ -167,7 +172,17 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
-  const lib = items.filter((i) => !filter.trim() || `${i.kind} ${i.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
+  // the palette lists the project's reusable definitions with the stencils: a frozen Agent or workflow is placed from its row
+  const defs: PaletteDef[] = items.map((i) => {
+    const last = i.revisions[i.revisions.length - 1];
+    const here = i.definition === item.definition;
+    const call = i.kind === "workflow" && !here ? st.reg.calls?.find((c) => c.id === i.definition) : undefined;
+    const agent = i.kind === "agent" && last && st.reg.handlers.some((h) => h.name === `agent.${last.revision}`) ? `agent.${last.revision}` : undefined;
+    const stencil = agent ?? (call ? `call:${call.id}@${call.revision}` : undefined);
+    const usage = here ? "open here" : stencil ? (i.kind === "agent" ? "a node" : "a call node") : (i.kind === "agent" || i.kind === "workflow") ? (last ? "open" : "freeze to place") : USAGE[i.kind] ?? "open";
+    return { key: i.definition, name: i.name, kind: i.kind, revision: last ? `r${last.number}` : "draft", usage, stencil, active: here || opened === i.definition,
+      hint: i.kind === "workflow" ? "open this workflow" : "edit in the dock", open: () => { if (i.kind === "workflow") { if (!here) onOpen(i.definition); } else { setOpened(i.definition); openDock("component"); } } };
+  });
   const flows = items.filter((i) => i.kind === "workflow");
   const openItem = opened ? items.find((i) => i.definition === opened) ?? null : null;
   // composition (StudioComposition.tsx): a converted child opens in the dock with its entry Agent selected
@@ -229,25 +244,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       )}
       <EditorBar ed={ed} />
       <div className="as-d-body">
-        <aside className="as-d-left" aria-label={running ? "Invocations" : "Definitions"} data-testid="as-d-left">
-          {!running ? <>
-            <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="search definitions" aria-label="Search definitions" data-testid="as-d-search" />
-            <ul className="as-list" data-testid="as-d-library">
-              {lib.map((i) => {
-                const last = i.revisions[i.revisions.length - 1];
-                return (
-                  <li key={i.definition}>
-                    <button className={opened === i.definition || i.definition === item.definition ? "active" : ""} data-testid="as-d-def" data-kind={i.kind} data-name={i.name}
-                      onClick={() => { if (i.kind === "workflow") { if (i.definition !== item.definition) onOpen(i.definition); } else { setOpened(i.definition); openDock("component"); } }}
-                      title={i.kind === "agent" && last ? `placed on the canvas as agent.${last.revision}` : i.kind === "workflow" ? "open this workflow" : "edit in the dock"}>
-                      {i.name} <span className="muted small">{i.kind} · {last ? `r${last.number}` : "draft"}{i.kind === "agent" && last ? " · node" : ""}</span>
-                    </button>
-                  </li>
-                );
-              })}
-              {!lib.length && <li className="small muted">No definition{filter ? " matches" : " yet"}.</li>}
-            </ul>
-          </> : (
+        {running && (
+          <aside className="as-d-left" aria-label="Invocations" data-testid="as-d-left">
             <ul className="as-list small" data-testid="as-d-invocations">
               {(rv?.invocations ?? []).map((v) => (
                 <li key={v.run} data-testid="as-d-invocation" data-status={v.status} style={{ paddingLeft: v.depth * 10 }}>
@@ -256,11 +254,11 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               ))}
               {!rv?.invocations?.length && <li className="muted">{rv ? "the root invocation only" : "…"}</li>}
             </ul>
-          )}
-        </aside>
+          </aside>
+        )}
         <div className="as-d-canvas" data-testid="as-d-canvas">
           <NativeCanvas ed={ed} reg={st.reg} sel={sel} onSel={setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={(r) => setRun(r)}
-            replay={running} onReplay={(on) => setReplay(on)}
+            replay={running} onReplay={(on) => setReplay(on)} defs={defs}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
             dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
               onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
@@ -320,6 +318,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   );
 }
 
+/** What a definition of each kind may be used for in a workflow (an Agent or a workflow is placed as a node). */
+const USAGE: Record<string, string> = { skill: "bound by an Agent", model: "bound by an Agent", role: "bound by an Agent", policy: "bound by an Agent", tool: "granted to an Agent", type: "port and data type" };
 const SITES = ["skill", "model", "role", "policy"] as const;
 /** The inspector of a placed Agent: the definition apart from the site — the pinned Agent revision, the exact
     versions it resolves (Skill, Model, Role, Policy, Tools) and its named ports — with Open bound component (its

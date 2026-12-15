@@ -121,9 +121,11 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   expect(leafRun).toMatchObject({ status: "completed", outputs: { status: "completed", outputs: { left: 2, taken: 3 } } });
 
   // the viewport and a saved draft with an unrelated edit (a literal nothing reads)
+  // the canvas may have fitted the graph when it opened: zoom in two steps from there
+  const zoomed = `${parseInt((await cv.getByTestId("ncv-zoom").textContent())!, 10) + 20}%`;
   await cv.getByTestId("ncv-zoom-in").click();
   await cv.getByTestId("ncv-zoom-in").click();
-  await expect(cv.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(cv.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await literal(cv, "spare", "1");
   await bar.getByTestId("as-d-save").click();
   await expect(bar.getByTestId("as-d-unsaved")).toHaveText("saved");
@@ -165,7 +167,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-kind", "workflowAgent");
   await expect(route(cv, "A", "completed")).toHaveAttribute("data-to", "End");
   await expect(route(cv, "A", "done")).toHaveCount(0);
-  await expect(cv.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(cv.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await expect(bar.getByTestId("as-d-unsaved")).toHaveText("saved");
   v = await draftOf(call, store, caller);
   const callNode = v.draft.body.nodes.A;
@@ -192,7 +194,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await expect(route(cv, "A", "completed")).toHaveCount(0);
   await expect(cv.getByTestId("ncv-in-remaining")).toHaveValue("remaining");
   await expect(cv.getByTestId("ncv-in-width")).toHaveValue("width");
-  await expect(cv.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(cv.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await expect(bar.getByTestId("as-d-unsaved")).toHaveText("unsaved changes");
   await bar.getByTestId("as-d-save").click();
   await expect(bar.getByTestId("as-d-unsaved")).toHaveText("saved");
@@ -203,7 +205,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await bar.getByTestId("as-d-redo").click();
   await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-kind", "workflowAgent");
   await expect(route(cv, "A", "completed")).toHaveAttribute("data-to", "End");
-  await expect(cv.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(cv.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await bar.getByTestId("as-d-save").click();
   await expect(bar.getByTestId("as-d-unsaved")).toHaveText("saved");
   expect((await draftOf(call, store, caller)).draft.body.nodes.A).toEqual(callNode);

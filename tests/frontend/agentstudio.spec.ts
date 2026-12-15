@@ -177,10 +177,10 @@ async function drawTake(page: Page, view: Locator, agentRev: string): Promise<Lo
   await selectNode(wf, "A");
   await wf.getByTestId("ncv-route-kind-done").selectOption("node");
   await wf.getByTestId("ncv-route-target-done").selectOption("End");
-  // the store checks the working copy: no diagnostics, it may be published
+  // the store checks the working copy: no diagnostics, it may be frozen
   await expect(wf.getByTestId("ncv-diagnostics")).toContainText("none: the graph is valid");
-  await expect(wf.getByTestId("wf-save")).toBeEnabled();
-  await wf.getByTestId("wf-save").click();
+  await expect(wf.getByTestId("as-d-freeze")).toBeEnabled();
+  await wf.getByTestId("as-d-freeze").click();
   await expect(wf).toHaveAttribute("data-saved", "1");
   await expect(wf).toHaveAttribute("data-draft", "false");
   return wf;

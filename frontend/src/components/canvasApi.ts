@@ -31,7 +31,25 @@ export interface CanvasApi {
       with the library opens the workflow engine's own bound Skill (SkillPackageEditor's bound view); one without it
       offers no Open bound Skill. */
   openSkill?: (ref: BoundSite) => void;
+  /** How a host with its own design bar shows the canvas; absent: the Workflows view's own banner, tools and words. */
+  host?: CanvasHost;
 }
+export interface CanvasHost {
+  /** The host's bar saves, freezes and discards: no draft banner (only a read-only or stale notice) and no
+      "never published" status while the graph has no revision. */
+  ownBar?: boolean;
+  /** The host's bar has Undo and Redo: the canvas toolbar has none (Ctrl+Z still works on the canvas). */
+  ownUndo?: boolean;
+  /** In a replayed run the edit-only tools (Undo, Redo, Group into Loop, Extract, Delete) are hidden, not disabled. */
+  hideEditTools?: boolean;
+  /** Fit the graph in view when it opens without a stored viewport and when a placed node lands outside the view. */
+  keepInView?: boolean;
+  /** The host's words for a stored revision (default: publish / published / unpublished / saved). */
+  words?: Partial<CanvasWords>;
+}
+export interface CanvasWords { publish: string; published: string; unpublished: string; saved: string }
+export const CANVAS_WORDS: CanvasWords = { publish: "publish", published: "published", unpublished: "unpublished", saved: "saved" };
+export const wordsOf = (api: CanvasApi): CanvasWords => ({ ...CANVAS_WORDS, ...api.host?.words });
 /** An Agent node of a saved revision: `nodePath` is the node's path on the canvas (a Loop's body under its id). */
 export interface BoundSite { workflow: string; revision: number; nodePath: string[] }
 export interface ExposeAdded { node: string; handler: string; literal: string; data: string; consumer: string; row: string }

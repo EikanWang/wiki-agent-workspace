@@ -108,9 +108,20 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
 - **Workflow**: the Designer (`StudioDesigner.tsx`, handoff `Designer.md` §1) shows one workspace per workflow:
   - The design bar, or the run bar when a run is selected (run id, pinned revision, state, verdict, Into / Over /
     Out, Continue, Stop, Follow live).
-  - The project's definitions on the left, or the run's invocations.
+  - With a run selected, the run's invocations on the left.
   - The Workflows canvas (`NativeCanvas`: palette of the project's catalog, inspector, undo/redo, keyboard wiring),
-    always mounted. A run is replayed on it through the default-off `replay` / `onReplay` props.
+    always mounted. A run is replayed on it through the default-off `replay` / `onReplay` props. The Designer is
+    its host through `CanvasApi.host` (all default off, so the Workflows view is unchanged): `ownBar` (no draft
+    banner, Publish / Save / Discard or "never published" notice: only the read-only and stale notices, and the
+    executable status once a revision exists), `ownUndo` (no toolbar Undo / Redo; the keys still work),
+    `hideEditTools` (a replayed run hides Undo, Redo, Group into Loop, Extract and Delete), `keepInView` (fit, at
+    most 100%, on open without a stored viewport and after a placement outside the view) and `words` (Studio says
+    freeze / frozen). The default-off `defs` prop (`PaletteDef`) adds a search box and the project's definitions
+    (kind, revision, permitted usage, open, place) to the palette, replacing the Designer's own list.
+  - The store, project and open component are kept across a reload in this browser (`persist.ts` key `studio.nav`),
+    with the Designer's selection and dock per workflow (`studio.designer.<store>|<definition>`); a project that is
+    gone returns to the picker. The component column folds while a workflow is open
+    (`studio.componentsFolded`), and with the sidebar's list hidden the view head has a store / project picker.
   - A resizable bottom dock with diagnostics, runs, the form of a definition opened from the left and, with a run
     selected, the **Debugger** panes (`StudioDebugPanes`): data, computation, control and checks, all read from one
     cut. Clicking an event, a check or a value pins the cut there (a value also becomes the focus); while the run goes
