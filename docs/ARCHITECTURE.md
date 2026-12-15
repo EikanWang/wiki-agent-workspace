@@ -195,7 +195,7 @@ backend/app/
                    restored flat caller frames, declared dependency versions, one branch per request id, lineage,
                    the branch-vs-source diff), checks.py (assertion severity, problems and the verdict summary),
                    observations.py (a project's append-only external observations; a branch's
-                   simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask — typed descriptors and
+                   simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask, perftask — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
                    (frozen build / catalog manifests), routes.py
                    (/studio API), editors.py (isolated component checks: Model prompt test, Tool preview / execute
@@ -628,7 +628,8 @@ frontend/src/
                    mounted, inspector, resizable dock), StudioEditors (one form per component kind), TypeEditor,
                    SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common
                    StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
-                   clarification answers over /studio/.../messages, questions, answers, transcript; not mounted yet)
+                   clarification answers over /studio/.../messages, questions, answers, transcript; the Messages tab
+                   of StudioDesigner's dock)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
                    InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)
 tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fakes/: fake-opencode, fake-codex,

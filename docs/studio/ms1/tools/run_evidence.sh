@@ -33,7 +33,7 @@ echo "[exit $?]" >>"$OUT/studio-pytest.txt"
 
 echo "studio browser tests (the candidate's UI build)"
 (cd frontend && WAW_E2E_DIST="$CAND/dist" PLAYWRIGHT_JUNIT_OUTPUT_NAME="../$OUT/studio-e2e.xml" \
-  npx playwright test agentstudio.spec.ts --reporter=list,junit) >"$OUT/studio-e2e.txt" 2>&1
+  npx playwright test agentstudio --reporter=list,junit) >"$OUT/studio-e2e.txt" 2>&1
 echo "[exit $?]" >>"$OUT/studio-e2e.txt"
 
 echo "assemble"

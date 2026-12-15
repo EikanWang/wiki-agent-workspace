@@ -38,6 +38,7 @@ action:
 candidate End `perf.candidate-end@1`. Nothing reaches a real repository, device or PR. |
 | `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
 | `wikitask` | The glue between a ready intake result and the `wiki` review: the trusted adapter to a typed `WikiQuestion`, the response formatters and the User Output End. |
+| `perftask` | The glue between a request and the `perf` optimizer: the `PerfProfile` / `PerfProfiles` types (an authorized measurement profile: its match fields, the goal / metric / bound fields and the environment), Keys `perftask.profiles@1` (the profiles' match keys for the validator; an optional Run Time pin narrows them to one, and a pin outside the list fails the run `access_denied` before any interpretation), the trusted adapter `perftask.state@1` (a ready TaskSpec of the profile the validator selected → the initial `PerfState`: metric, bound and unit must match the workload, else `invalid_goal`), the Finish `perftask.finish@1` (perf Finish plus its status and reason) and the formatter `perftask.respond@1`. No device is ever substituted: a request no authorized profile matches ends `partial` `profile_unavailable` with the optimizer undispatched. |
 
 A pack holds no graph: authors draw every workflow by hand from an empty project. A pack is only typed descriptors
 and the names of their implementations: installing one that names an implementation this build does not register,
@@ -370,6 +371,9 @@ contract's aliases, units and corrections, and decides ready / ask / limit / una
 `maxReplies` N permits at most N questions and N + 1 interpretations; an unanswered question times out after
 `windowSeconds` (`clarification_timeout`); exhausted replies return a partial `clarification_limit` result with the
 open fields; a denied local repeat returns `budget_exhausted`. No business node runs before the task is ready.
+A contract field may name other fields in `unless`: it is then required only while none of them holds a value (a
+selected profile supplies the device and workload, say). With `profileFields`, a complete task is matched against the
+supplied `TaskProfiles`; no match is `unavailable` (`profile_unavailable`, gap `profile`), never a substitute.
 
 A question belongs to one Clarification Wait. Exactly one admissible answer is accepted per question (a second
 respondent gets `answer_slot_taken`); the answer is frozen as its own input version and continues the same root run.
@@ -384,12 +388,13 @@ resolution fences the answer and fails the run with `access_denied`.
 | `POST /runs/{run}/waits/{wait}/answers` | `{requestId, questionId, expectedWaitRevision, subjectDigest, answer: {text, attachmentRefs}}` → 202 receipt |
 | `GET /runs/{run}/transcript[?cut=N]` | message, question and answer items at their event cursors and the result with its End operation; reading sends nothing |
 
-The UI component `frontend/src/components/StudioInteractionPanel.tsx` (API: `studioInteractionApi.ts`) renders this
-panel. It is not mounted in this candidate. To mount it, render
-`<StudioInteractionPanel store={store} project={project} revisions={…} designTimeReason={health?.designTime.reason}
-onOpenRun={(run) => …} />` in `AgentStudio.tsx`'s project body, with `revisions` the frozen workflow revisions of the
-project (`{revision, label}`). The composer buffer is kept per store tab (session storage), so it survives a project
-switch; a denied refresh clears the shown transcript and questions.
+The Interaction Panel (`frontend/src/components/StudioInteractionPanel.tsx`, API `studioInteractionApi.ts`) is the
+**Messages** tab of the Designer's dock. It offers the workflow's frozen revisions (newest first; a selected older
+revision is never replaced by a newer one), Run Time as the only enabled target, the transcript of the current run,
+one answer box per open question and the run's other pending actions (an approval, with its grant) listed apart with
+no answer box. The result names its End operation and opens the run on that node. The unsent text is kept per store,
+project and workflow (session storage): it survives switching projects and is never offered to another workflow. A
+refused refresh (403/404) clears the shown transcript and questions and stops refreshing.
 
 ## Command line
 
