@@ -57,3 +57,40 @@ def rows(db, project: str, kind: str | None = None) -> list[dict[str, Any]]:
         " ORDER BY installed_seq, obs_id"
     return [{"id": r["obs_id"], "kind": r["kind"], "body": json.loads(r["body"]), "sha256": r["digest"],
              "seq": r["installed_seq"]} for r in db.execute(q, (project, kind) if kind else (project,))]
+
+
+def overlay(overrides: Any) -> list[dict[str, Any]]:
+    """The simulated observation rows a branch run was launched with (its fork overrides)."""
+    return list(overrides.get("observations") or []) if isinstance(overrides, dict) and "slots" in overrides else []
+
+
+def visible(db, project: str, run: str, kind: str | None = None) -> list[dict[str, Any]]:
+    """The observations a run reads: the project's rows, then the simulated rows of the branches it descends from
+    (the oldest branch first, so the run's own fork overrides are the newest). A simulated row is marked
+    `simulated` with the branch run that owns it; the project's rows never change."""
+    out = rows(db, project, kind)
+    chain, r = [], run
+    while r:
+        o = db.execute("SELECT parent_run, overrides FROM branch_origin WHERE child_run=?", (r,)).fetchone()
+        if o is None:
+            break
+        chain.append((r, json.loads(o["overrides"])))
+        r = o["parent_run"]
+    for owner, ov in reversed(chain):
+        for x in overlay(ov):
+            if kind is None or x["kind"] == kind:
+                out.append({"id": x["id"], "kind": x["kind"], "body": x["body"], "seq": None, "simulated": True,
+                            "branch": owner, "sha256": hashlib.sha256(canonical(x["body"]).encode()).hexdigest()})
+    return out
+
+
+def check_rows(rows_: Any, location: str = "rows") -> list[dict[str, Any]]:
+    """Validate observation rows {id, kind, body: object}; the rows."""
+    if not isinstance(rows_, list):
+        raise bad("a list of observation rows", location=location)
+    for i, r in enumerate(rows_):
+        if not (isinstance(r, dict) and set(r) == {"id", "kind", "body"} and isinstance(r["id"], str)
+                and OBS_ID.fullmatch(r["id"]) and isinstance(r["kind"], str) and OBS_KIND.fullmatch(r["kind"])
+                and isinstance(r["body"], dict)):
+            raise bad("a row is {id, kind, body: object}", location=f"{location}[{i}]")
+    return rows_

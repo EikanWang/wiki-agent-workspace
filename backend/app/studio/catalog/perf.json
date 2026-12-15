@@ -1317,6 +1317,82 @@
    "outcomes": {}
   },
   {
+   "ref": "perf.sample@1",
+   "kind": "task",
+   "impl": "perf.sample",
+   "effect": "none",
+   "label": "Latency sample",
+   "description": "Reads the scripted latency sample (us) of one occurrence, the outer and the local Round, from the project's `sample` observations {outer, round, us} (the newest row wins; a branch run's simulated rows come after the project's). The base is recorded with the read, never altered.",
+   "inputs": {
+    "base": "Integer",
+    "outer": "Iteration",
+    "round": "Iteration"
+   },
+   "outputs": {
+    "sample": "Integer"
+   },
+   "outcomes": {
+    "done": [
+     "sample"
+    ]
+   }
+  },
+  {
+   "ref": "perf.gain@1",
+   "kind": "task",
+   "impl": "perf.gain",
+   "effect": "none",
+   "label": "Gain check",
+   "description": "Accepts the sample iff 100*(base - sample) >= minPercent*base, in exact integers: verified is the sample on acceptance and the unchanged base on rejection; saved = base - verified. A `fault` observation {target: check, outer, round, transient: n} fails its first n attempts.",
+   "inputs": {
+    "base": "Integer",
+    "sample": "Integer",
+    "minPercent": "Integer",
+    "outer": "Iteration",
+    "round": "Iteration"
+   },
+   "outputs": {
+    "verified": "Integer",
+    "saved": "Integer",
+    "accepted": "Boolean"
+   },
+   "outcomes": {
+    "done": [
+     "verified",
+     "saved",
+     "accepted"
+    ]
+   }
+  },
+  {
+   "ref": "perf.gain-end@1",
+   "kind": "end",
+   "impl": "core.statusByReason",
+   "effect": "none",
+   "label": "Gain End",
+   "description": "Returns the verified latency and the saving. Its statusByReason input maps the Loop's exit reason to the run status.",
+   "inputs": {
+    "verified": "Integer",
+    "saved": "Integer",
+    "reason": "ExitReason",
+    "statusByReason": "StatusMap"
+   },
+   "outputs": {
+    "verified": "Integer",
+    "saved": "Integer"
+   },
+   "outcomes": {
+    "end": [
+     "verified",
+     "saved"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  },
+  {
    "ref": "perf.finish@1",
    "kind": "end",
    "impl": "perf.finish",

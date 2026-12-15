@@ -106,7 +106,7 @@ def _save(ctx: Any, state: dict[str, Any], st: dict[str, Any], step: str) -> dic
 
 def _obs(ctx: Any, kind: str) -> list[dict[str, Any]]:
     w = _world(ctx)
-    return w.host.session.read(observations.rows, w.project_of(ctx), kind)
+    return w.host.session.read(observations.visible, w.project_of(ctx), ctx.run.root or ctx.run.id, kind)
 
 
 def _latest(rows: list[dict[str, Any]], **match: Any) -> dict[str, Any] | None:
@@ -657,3 +657,39 @@ def history(host: Any, ref: dict[str, Any]) -> dict[str, Any]:
     """The sealed history record a PerfState reference names (for trusted readers such as tests and exports)."""
     return host.world.artifacts.get(ref, "perf_state")
 
+
+
+# ====================================================================== the gain-gated sample pair (nested fixtures)
+def _pct(base: int, sample: int) -> str:
+    return fs(Fraction(100 * (base - sample), base)) if base else "n/a"
+
+
+@impl("perf.sample")
+def sample(desc: dict[str, Any]):
+    def run(ctx, values):
+        outer, rnd = values["outer"], values["round"]
+        row = _latest(_obs(ctx, "sample"), outer=outer, round=rnd)
+        if row is None or not isinstance(row["body"].get("us"), int) or isinstance(row["body"]["us"], bool):
+            raise Fail("missing_observation", f"no integer sample for outer Round {outer}, local Round {rnd}")
+        us = row["body"]["us"]
+        sim = bool(row.get("simulated"))
+        return NativeResult("done", {"sample": us}, note=f"{us} us at R{outer}.{rnd}" + (" (simulated)" if sim else ""),
+                            decision={"observation": row["id"], "sha256": row["sha256"], "simulated": sim,
+                                      "base": values["base"]})
+    return run
+
+
+@impl("perf.gain")
+def gain(desc: dict[str, Any]):
+    def run(ctx, values):
+        base, smp, least = values["base"], values["sample"], values["minPercent"]
+        if base <= 0 or smp < 0 or least < 0:
+            raise Fail("invalid_measurement", f"base {base}, sample {smp} and minimum {least} must be non-negative")
+        _faulted(ctx, "check", outer=values["outer"], round=values["round"])
+        ok = 100 * (base - smp) >= least * base
+        verified = smp if ok else base
+        verdict = "accepted" if ok else "rejected"
+        return NativeResult("done", {"verified": verified, "saved": base - verified, "accepted": ok},
+                            note=f"{verdict} {smp} against {base}: {_pct(base, smp)} % gain, minimum {least} %",
+                            decision={"gainPercent": _pct(base, smp), "minPercent": least, "accepted": ok})
+    return run

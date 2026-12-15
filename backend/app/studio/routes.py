@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import observations, release, runs, service, store
+from . import forks, observations, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -484,6 +484,18 @@ def usage(name: str, rid: str, request: Request, cut: int | None = None, ctx: Ap
 def boundaries(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
     return {"boundaries": runs.boundaries(h, _actor(request, h), rid)}
+
+
+@router.get("/stores/{name}/runs/{rid}/fork/lineage")
+def fork_lineage(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return forks.lineage(h, _actor(request, h), rid)
+
+
+@router.get("/stores/{name}/runs/{rid}/fork/diff")
+def fork_diff(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return forks.diff(h, _actor(request, h), rid)
 
 
 @router.post("/stores/{name}/runs/{rid}/fork/preview")
