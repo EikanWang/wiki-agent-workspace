@@ -1777,8 +1777,10 @@ network or a real model: Agents answer through deterministic local test provider
     another frozen workflow with **＋ place**.
   - The graph is fitted into view when it opens without a stored viewport, and again when a placed node lands
     outside the view (never zoomed in above 100%).
-  - **‹ Fold** folds the component list away while a workflow is open, so the canvas gets the width; the
-    **Components** strip brings it back. The choice is kept.
+  - Opening a workflow folds the component list away, so each component is listed once (in the palette) and the
+    canvas gets the width. The **Components** strip brings the list back and **‹ Fold** folds it again; once you
+    have brought it back it stays open for later workflows. The palette's search box stays at its top while you
+    scroll the stencils.
   - The **dock** at the bottom holds the diagnostics, the runs, the messages, the **Library** and the form of a
     definition you open from the left (with a run selected, also the Debugger). Drag its edge to resize it. Opening
     a component, following a caller or editing a Skill in the dock leaves the canvas as it is: the same zoom, scroll,

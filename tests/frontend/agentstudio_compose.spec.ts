@@ -5,7 +5,7 @@
  *
  * Each test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator } from "@playwright/test";
-import { blankProject, type Call, catalog, create, dat, freeze, input, latest, login, op, place, rename, route, selectData, selectNode, skill, stencil } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, dat, freeze, input, latest, login, op, place, rename, route, selectData, selectNode, skill, stencil } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -329,6 +329,7 @@ test("Agent Studio composition: nodes marked on the canvas are extracted into a 
 
   // the project as one document, imported as a new project with the same components
   const names = (await catalog(call, store, project)).map((i) => `${i.kind}:${i.name}:${i.revisions.length}`).sort();
+  await components(view);
   const tp = view.getByTestId("cmp-project");
   await tp.locator("summary").click();
   await tp.getByTestId("cmp-export").click();

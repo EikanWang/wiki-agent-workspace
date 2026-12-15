@@ -4,7 +4,7 @@
  * project through the ordinary draft and freeze API, then every message, answer and navigation goes through the
  * panel. The service clauses of the same rows are tests/backend/test_studio_intake.py. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { type Call, login } from "./agentstudio_helpers";
+import { type Call, components, login } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -163,6 +163,7 @@ async function openStudio(page: Page, store: string) {
 async function messages(page: Page, project: string, workflow: string): Promise<{ wf: Locator; ip: Locator }> {
   await page.getByTestId("as-panel").locator(`[data-testid="as-project"][data-name="${project}"]`).click();
   const view = page.getByTestId("as-view");
+  await components(view);
   await view.locator(`[data-testid="as-item"][data-name="${workflow}"]`).click();
   const wf = view.getByTestId("as-workflow");
   await expect(wf.getByTestId("as-title")).toHaveText(workflow);

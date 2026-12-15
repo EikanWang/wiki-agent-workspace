@@ -37,8 +37,17 @@ export async function blankProject(page: Page, store: string, name = "Blank"): P
   return { panel, view, project: (await view.getAttribute("data-project"))! };
 }
 
+/** Show the component column: it is folded while a workflow is open (the canvas's palette lists the same
+ * components); unfolding it is remembered for the rest of the test. */
+export async function components(view: Locator) {
+  const strip = view.getByTestId("as-components-unfold");
+  if (await strip.isVisible()) await strip.click();
+  await expect(view.getByTestId("as-components")).toBeVisible();
+}
+
 /** Create a component: its editor opens on a new draft. */
 export async function create(view: Locator, kind: string, name: string): Promise<Locator> {
+  await components(view);
   await view.getByTestId("as-new-kind").selectOption(kind);
   await view.getByTestId("as-new-name").fill(name);
   await view.getByTestId("as-new-go").click();

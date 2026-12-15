@@ -141,8 +141,9 @@ export default function AgentStudioView({ nav, onNav, onChanged, listShown = tru
   useEffect(() => { if (sel?.kind === "workflow") setFlow(sel.definition); }, [sel?.definition, sel?.kind]);
   const flowItem = items?.find((i) => i.definition === flow && i.kind === "workflow") ?? null;
   // the component column folds away while a workflow is open (the canvas's palette lists the same definitions)
-  const [folded, setFolded] = usePersistentState("studio.componentsFolded", false);
-  const fold = folded && sel?.kind === "workflow";
+  // (folded by default, so each component is listed once; an explicit unfold is kept)
+  const [shown, setShown] = usePersistentState("studio.componentsShown", false);
+  const fold = !shown && sel?.kind === "workflow";
   return (
     <div className="agentsys-view as-view" data-testid="as-view" data-store={store ?? ""} data-project={project ?? ""}>
       <div className="agentsys-head">
@@ -162,9 +163,9 @@ export default function AgentStudioView({ nav, onNav, onChanged, listShown = tru
       {!store || !project ? <div className="agentsys-empty muted" data-testid="as-empty">Pick a store and a project {listShown ? "in the list (or create one)" : "above (the sidebar lists them and creates new ones)"}. A new project starts empty: draw its workflows from blank.</div> : (
         <div className="as-body">
           {fold
-            ? <button className="sidebar-strip as-components-strip" onClick={() => setFolded(false)} title="Show the components" aria-label="Show the components" data-testid="as-components-unfold"><span>›</span><span className="fold-strip-label">Components</span></button>
+            ? <button className="sidebar-strip as-components-strip" onClick={() => setShown(true)} title="Show the components" aria-label="Show the components" data-testid="as-components-unfold"><span>›</span><span className="fold-strip-label">Components</span></button>
             : <Components store={store} project={project} items={items} sel={item} onSel={(id) => onNav({ ...nav, item: id })} onChanged={changed} onMsg={setMsg}
-              onImported={(p) => { changed(); onNav({ store, project: p, item: null }); }} onFold={sel?.kind === "workflow" ? () => setFolded(true) : undefined} />}
+              onImported={(p) => { changed(); onNav({ store, project: p, item: null }); }} onFold={sel?.kind === "workflow" ? () => setShown(false) : undefined} />}
           <div className="as-main">
             {!sel && <div className="agentsys-empty muted">Select a component, or create one on the left.</div>}
             {flowItem && items && (

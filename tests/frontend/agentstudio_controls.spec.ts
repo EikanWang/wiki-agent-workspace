@@ -4,7 +4,7 @@
  *
  * Each test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, create, dat, input, login, op, place, port, rename, route, selectData, selectNode, stencil } from "./agentstudio_helpers";
+import { blankProject, type Call, components, create, dat, input, login, op, place, port, rename, route, selectData, selectNode, stencil } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -35,6 +35,7 @@ async function reopen(page: Page, view: Locator, store: string, project: string,
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
   await page.locator(`[data-testid="as-project"][data-project="${project}"]`).click();
+  await components(view);
   await view.locator(`[data-testid="as-item"][data-kind="workflow"][data-name="${name}"]`).click();
   const wf = view.getByTestId("as-workflow");
   await expect(wf.getByTestId("as-title")).toHaveText(name);
@@ -184,6 +185,7 @@ test("Agent Studio controls: UIX-01 — from blank, two inputs and two outputs, 
   expect((await defOf(call, store, again)).body).toEqual(body);
 
   // export the project, import it as a copy: the routes and the slot are in the document and in the copy
+  await components(view);
   const tp = view.getByTestId("cmp-project");
   await tp.locator("summary").click();
   await tp.getByTestId("cmp-export").click();

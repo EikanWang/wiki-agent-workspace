@@ -9,6 +9,8 @@
 .ncv-palette .ncv-stencil { flex: none; }
 .ncv-palette.with-defs { width: 196px; }
 .ncv-palette input[type="search"] { border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; background: var(--bg); color: var(--fg); min-width: 0; }
+/* the search stays at the top while the palette scrolls (placing focuses a stencil further down) */
+.ncv-pal-top { flex: none; position: sticky; top: -8px; z-index: 1; margin: -8px -8px 0; padding: 8px 8px 4px; display: flex; flex-direction: column; gap: 4px; background: var(--bg); border-bottom: 1px solid var(--border); }
 .ncv-pal-head { margin-top: 4px; font-weight: 600; }
 .ncv-defs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .ncv-def { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; padding: 2px 4px; border-radius: 4px; }
@@ -79,4 +81,5 @@ span.ncv-input-state { color: var(--muted); }
 
 @media (max-width: 900px) {
   .ncv-palette { width: auto; flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); }
+  .ncv-pal-top { position: static; margin: 0; padding: 0; width: 100%; border-bottom: none; }
 }

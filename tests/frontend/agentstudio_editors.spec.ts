@@ -6,7 +6,7 @@
  *
  * Each test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator } from "@playwright/test";
-import { blankProject, type Call, catalog, create, freeze, latest, login, shellMsg, skill } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, freeze, latest, login, shellMsg, skill } from "./agentstudio_helpers";
 
 const SKILL_TEXT = `---
 name: take-width
@@ -105,6 +105,7 @@ test("Agent Studio editors: a Model pins the adapter's settings, an unsupported 
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
   await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await components(view);
   await view.locator('[data-testid="as-item"][data-kind="model"][data-name="Local"]').click();
   await expect(ed.getByTestId("as-title")).toHaveText("Local");
   await expect(ed.getByTestId("as-model-identifier")).toHaveText("expr-local");
@@ -225,6 +226,7 @@ test("Agent Studio editors: a Tool pins a registered operation with typed ports,
   expect(await runsOf(call, store, project)).toEqual([]);
 
   // back to the write Tool: the preview checks the arguments and the decision, and executes nothing
+  await components(view);
   await view.locator('[data-testid="as-item"][data-kind="tool"][data-name="Record note"]').click();
   ed = view.getByTestId("as-editor");
   await expect(ed.getByTestId("as-title")).toHaveText("Record note");
@@ -249,6 +251,7 @@ test("Agent Studio editors: a Tool pins a registered operation with typed ports,
   await expect(run).toHaveAttribute("data-sink", "1");
   await expect(run.getByTestId("as-tool-sink-row")).toContainText('{"count":2,"note":"hello"}');
   // the read Tool on fixture arguments: its result, no write
+  await components(view);
   await view.locator('[data-testid="as-item"][data-kind="tool"][data-name="Echo"]').click();
   await expect(ed.getByTestId("as-title")).toHaveText("Echo");
   await ed.locator('[data-testid="as-tool-arg"][data-port="q"]').fill("fixture");
@@ -499,6 +502,7 @@ test("Agent Studio editors: an Agent binds its typed ports, an outcome, a new Sk
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
   await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await components(view);
   await view.locator('[data-testid="as-item"][data-kind="agent"][data-name="Take"]').click();
   await expect(ed.getByTestId("as-title")).toHaveText("Take");
   await expect(ed.getByTestId("as-agent-role")).toHaveValue(latest(items, "Taker"));

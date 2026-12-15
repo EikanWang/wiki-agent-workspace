@@ -4,6 +4,7 @@
  *
  * Each test adds its own store (a new name per test), so nothing depends on an earlier test. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { components } from "./agentstudio_helpers";
 
 const TOKEN = "test-access-token-0123456789abcdef";
 const TAKE_SKILL = `---
@@ -63,6 +64,7 @@ async function blankProject(page: Page, store: string): Promise<{ panel: Locator
 
 /** Create a component: its editor opens on a new draft. */
 async function create(view: Locator, kind: string, name: string): Promise<Locator> {
+  await components(view);
   await view.getByTestId("as-new-kind").selectOption(kind);
   await view.getByTestId("as-new-name").fill(name);
   await view.getByTestId("as-new-go").click();
@@ -143,6 +145,7 @@ async function takeAgent(view: Locator, call: Call, store: string, project: stri
 
 /** Draw A (the Agent) -> End from an empty workflow: two run inputs, wiring in the inspector, publish. */
 async function drawTake(page: Page, view: Locator, agentRev: string): Promise<Locator> {
+  await components(view);
   await view.getByTestId("as-new-kind").selectOption("workflow");
   await view.getByTestId("as-new-name").fill("Take once");
   await view.getByTestId("as-new-go").click();

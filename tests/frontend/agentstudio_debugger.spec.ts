@@ -2,7 +2,7 @@
  * blank project through the store API (a Fork: one arm adds the inputs, the other waits for an approval), then
  * opened, launched in debug mode and inspected through the Designer. Each test adds its own store. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, create, dat, input, login, op, place, selectNode } from "./agentstudio_helpers";
+import { blankProject, type Call, components, create, dat, input, login, op, place, selectNode } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -37,6 +37,7 @@ async function reviewFlow(page: Page, call: Call, store: string): Promise<Locato
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
   await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await components(view);
   await view.locator('[data-testid="as-item"][data-kind="workflow"][data-name="Review"]').click();
   const wf = view.getByTestId("as-workflow");
   await expect(wf).toHaveAttribute("data-saved", "1");

@@ -1763,8 +1763,12 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
     <div className="agentsys-design ncv" onKeyDown={keys} data-testid="ncv" data-readonly={ro ? "true" : "false"}>
       {(!ro || (defs && !replaying)) && (
         <div className={`ncv-palette${defs ? " with-defs" : ""}`} role="group" aria-label="Stencils: Enter places one, or drag it onto the canvas" data-testid="ncv-palette">
-          <div className="small muted">Stencils of <code>{reg.release}</code></div>
-          {defs && <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="search stencils and definitions" aria-label="Search stencils and definitions" data-testid="ncv-palette-search" />}
+          {defs
+            ? <div className="ncv-pal-top" data-testid="ncv-palette-top">
+              <div className="small muted">Stencils of <code>{reg.release}</code></div>
+              <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="search the palette" aria-label="Search stencils and definitions" data-testid="ncv-palette-search" />
+            </div>
+            : <div className="small muted">Stencils of <code>{reg.release}</code></div>}
           {!ro && <label className="small">Place into
             <select value={scopePick === "auto" || loops.includes(scopePick) ? scopePick : "auto"} onChange={(e) => setScopePick(e.target.value)} data-testid="ncv-place-scope">
               <option value="auto">{scope && scopePick === "auto" ? `the selected Loop (${scope})` : "the selection's scope"}</option>

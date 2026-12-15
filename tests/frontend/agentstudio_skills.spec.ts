@@ -11,7 +11,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import zlib from "zlib";
-import { blankProject, type Call, catalog, create, freeze, latest, login, shellMsg } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, freeze, latest, login, shellMsg } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -93,6 +93,7 @@ async function reopenSkill(page: Page, view: Locator, store: string, name: strin
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
   await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await components(view);
   await view.locator(`[data-testid="as-item"][data-kind="skill"][data-name="${name}"]`).click();
   const ed = view.getByTestId("as-editor");
   await expect(ed.getByTestId("as-title")).toHaveText(name);

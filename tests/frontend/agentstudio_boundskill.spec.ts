@@ -4,7 +4,7 @@
  *
  * The test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator } from "@playwright/test";
-import { blankProject, type Call, catalog, create, freeze, input, latest, login, place, selectNode, shellMsg, skill } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, freeze, input, latest, login, place, selectNode, shellMsg, skill } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -60,6 +60,7 @@ test("Agent Studio Open bound Skill: the placed Agent of a frozen revision opens
   const skill1 = latest(await catalog(call, store, project), "Take skill");
 
   // a newer Skill revision the Agent does not pin
+  await components(view);
   await view.locator('[data-testid="as-item"][data-kind="skill"][data-name="Take skill"]').click();
   let ed = view.getByTestId("as-editor");
   await expect(ed).toHaveAttribute("data-kind", "skill");
