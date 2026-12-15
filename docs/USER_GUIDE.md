@@ -1731,15 +1731,23 @@ network or a real model: Agents answer through deterministic local test provider
     checks the arguments and shows what the chosen Policy decides. **Execute** runs a read on those arguments, or
     sends a write to the store's isolated sink only. A write the Policy does not grant is denied and dispatches
     nothing.
-  - **Policy**: shows each rule you asked for beside the result it actually has, plus a permit / deny preview that
-    calls no provider.
+  - **Policy**: pick the host grants it allows (the list comes from the host; tick **inherit the host ceiling** to
+    allow whatever the host grants now) and a budget. **Add rule** restricts tool calls: choose a Role (or any
+    role), a Tool, its operations, the input values it may be called with (`wiki/*` matches every value starting
+    with `wiki/`), an effect ceiling (≤ read or ≤ write), the result fields it returns and how many calls it may
+    make. Anything you leave out inherits the host's limit; an empty choice permits nothing. Once a Policy has
+    rules, a call that no rule permits is denied when it is made. **required** means an Agent bound to the Policy
+    must be able to call that Tool. Beside each rule you see what it actually permits on this host and why it is
+    denied or narrowed; a mistake (an unknown field, a limit out of range, a required rule its own limits forbid) is
+    marked at its field. The permit / deny preview asks for a Tool, optionally as a Role with arguments, and calls
+    no provider.
   - **Type**: one draft in three views: form (the type tree), table (its fields) and raw (the stored definition). Its
     sample value keeps `0` and `false`. Null, a missing required field and duplicate keys each get their own
     diagnostic.
   - **Role** and **Agent**: typed inputs, outputs and outcomes, plus the Model, Skill, Tools, Policy and Role they
     pin. An Agent without an outcome cannot be frozen. An Agent can only call the tools it pins, within its policy:
     any other call stops the run `failed` / `access_denied`, and every call is recorded. The Role pin is recorded in
-    the revision but grants no tools at run time.
+    the revision and grants no tools at run time; a Policy rule can name the Role to restrict that Agent's calls.
   - **Skill**: WAW's Skill package editor (the same as under Skills), working on this project's package drafts. It
     has the package tree, exact bytes, the diff against the revision you started from, diagnostics with their
     `SKILL.md` lines, check, export and safe import. **Adopt** copies the checked snapshot into the Skill's draft

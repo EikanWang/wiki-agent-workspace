@@ -207,6 +207,116 @@ test("Agent Studio editors: a Tool pins a registered operation with typed ports,
   expect(errs).toEqual([]);
 });
 
+test("Agent Studio editors: a Policy rule is built from the server's vocabulary (role, operation, resource selector, effect ceiling, projection), shows its effective result and denial reason, and previews a permitted and a denied request after reopening", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `ep-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  // a read Tool with a record result, a write Tool and a Role, all through their forms
+  let ed = await create(view, "tool", "Lookup");
+  await ed.getByTestId("as-tool-capability").selectOption("tool.read-echo@1");
+  await ed.getByTestId("as-tool-port-name").fill("query");
+  await ed.getByTestId("as-tool-port-new-type").selectOption("Text");
+  await ed.getByTestId("as-tool-port-add").click();
+  await ed.getByTestId("as-tool-result").selectOption("EchoReply");
+  await freeze(ed);
+  ed = await create(view, "tool", "Sink");
+  await ed.getByTestId("as-tool-capability").selectOption("tool.isolated-sink@1");
+  await ed.getByTestId("as-tool-scope").selectOption("write");
+  await ed.getByTestId("as-tool-port-name").fill("text");
+  await ed.getByTestId("as-tool-port-new-type").selectOption("Text");
+  await ed.getByTestId("as-tool-port-add").click();
+  await freeze(ed);
+  ed = await create(view, "role", "Reader");
+  await ed.getByTestId("as-role-title").fill("Reader");
+  await freeze(ed);
+
+  ed = await create(view, "policy", "Wiki reader");
+  // the grant checkboxes are the host's registry; a grant the host never gives is marked
+  const grant = (g: string) => ed.locator(`[data-testid="as-policy-grant"][data-grant="${g}"]`);
+  await expect(grant("read")).toBeChecked();
+  await expect(grant("sink_write")).toBeVisible();
+  await expect(grant("gpu").locator("xpath=..")).toHaveText("gpu (never on this host)");
+  await expect(ed.getByTestId("as-policy-rules-none")).toBeVisible();
+  // rule 1: Reader may call the echo operation on Lookup for wiki/* queries, effect ≤ read, projecting `ok`
+  await ed.getByTestId("as-policy-rule-add").click();
+  let card = ed.locator('[data-testid="as-policy-rule-card"][data-index="0"]');
+  await card.getByTestId("as-policy-rule-role").selectOption({ label: "Reader · r1" });
+  await card.getByTestId("as-policy-rule-tool").selectOption({ label: "Lookup · r1 — tool.read-echo@1 (read)" });
+  await card.getByTestId("as-policy-rule-ops-all").uncheck();
+  await expect(card.getByTestId("as-policy-rule-reason")).toContainText("denied: the rule allows no operation");
+  await card.locator('[data-testid="as-policy-rule-op"][data-op="tool.read-echo@1"]').check();
+  await card.locator('[data-testid="as-policy-rule-res-on"][data-port="query"]').check();
+  await card.locator('[data-testid="as-policy-rule-res"][data-port="query"]').fill("wiki/*");
+  await card.getByTestId("as-policy-rule-effect").selectOption("read");
+  await card.getByTestId("as-policy-rule-fields-all").uncheck();
+  await card.locator('[data-testid="as-policy-rule-field"][data-field="ok"]').check();
+  await card.getByTestId("as-policy-rule-maxcalls").fill("5");
+  const result = (n: number) => ed.locator(`[data-testid="as-policy-rule"][data-rule="rule ${n}"]`);
+  await expect(result(1)).toHaveAttribute("data-denied", "false");
+  await expect(result(1).getByTestId("as-policy-effective")).toHaveText(
+    "Reader · r1 may call tool.read-echo@1 on Lookup · r1 (query ∈ {wiki/*}) with effect ≤ read, projecting ok, at most 5 calls");
+  await expect(result(1).getByTestId("as-policy-rule-reason")).toHaveText("no denial");
+  // a malformed limit is refused at its field
+  await card.getByTestId("as-policy-rule-maxcalls").fill("99");
+  await expect(card.locator('[data-testid="as-field-error"][data-path="rules[0].limits.maxCalls"]')).toHaveAttribute("data-code", "invalid_limits");
+  await card.getByTestId("as-policy-rule-maxcalls").fill("5");
+  await expect(card.getByTestId("as-field-error")).toHaveCount(0);
+  // rule 2: the write Tool under a read ceiling is denied, with the reason beside it
+  await ed.getByTestId("as-policy-rule-add").click();
+  card = ed.locator('[data-testid="as-policy-rule-card"][data-index="1"]');
+  await card.getByTestId("as-policy-rule-tool").selectOption({ label: "Sink · r1 — tool.isolated-sink@1 (write)" });
+  await card.getByTestId("as-policy-rule-effect").selectOption("read");
+  await expect(result(2)).toHaveAttribute("data-denied", "true");
+  await expect(result(2).getByTestId("as-policy-rule-reason")).toHaveText("denied: the rule's effect ceiling is read: the Tool writes");
+  await expect(result(2).getByTestId("as-policy-rule-inherits")).toContainText("role: every role");
+  // made required, it contradicts its own ceiling: refused at the field
+  await card.getByTestId("as-policy-rule-required").check();
+  await expect(card.locator('[data-testid="as-field-error"][data-path="rules[1].required"]')).toHaveAttribute("data-code", "contradictory_binding");
+  await card.getByTestId("as-policy-rule-required").uncheck();
+  await expect(card.getByTestId("as-field-error")).toHaveCount(0);
+  await freeze(ed);
+  const items = await catalog(call, store, project);
+  const frozen = (await call("GET", `/studio/stores/${store}/revisions/${latest(items, "Wiki reader")}`)).body.body;
+  expect(frozen.rules).toEqual([
+    { role: latest(items, "Reader"), tool: latest(items, "Lookup"), operations: ["tool.read-echo@1"], resources: { query: ["wiki/*"] }, effect: "read", fields: ["ok"], limits: { maxCalls: 5 } },
+    { tool: latest(items, "Sink"), effect: "read" }]);
+
+  // reopened, the form shows the same rules; the preview permits and denies without a provider call
+  await view.locator('[data-testid="as-item"][data-kind="tool"][data-name="Lookup"]').click();
+  await expect(ed.getByTestId("as-title")).toHaveText("Lookup");
+  await view.locator('[data-testid="as-item"][data-kind="policy"][data-name="Wiki reader"]').click();
+  await expect(ed.getByTestId("as-title")).toHaveText("Wiki reader");
+  card = ed.locator('[data-testid="as-policy-rule-card"][data-index="0"]');
+  await expect(card.getByTestId("as-policy-rule-role").locator("option:checked")).toHaveText("Reader · r1");
+  await expect(card.locator('[data-testid="as-policy-rule-res"][data-port="query"]')).toHaveValue("wiki/*");
+  await expect(card.locator('[data-testid="as-policy-rule-field"][data-field="ok"]')).toBeChecked();
+  await expect(card.locator('[data-testid="as-policy-rule-field"][data-field="echo"]')).not.toBeChecked();
+  await expect(result(1).getByTestId("as-policy-rule-reason")).toHaveText("no denial");
+  await expect(result(2)).toHaveAttribute("data-denied", "true");
+  const req = ed.getByTestId("as-policy-req");
+  const ask = async (role: string | null, query: string) => {
+    await req.getByTestId("as-policy-req-tool").selectOption({ label: "Lookup · r1" });
+    await req.getByTestId("as-policy-req-role").selectOption(role ? { label: `as ${role}` } : { label: "no role" });
+    await req.locator('[data-testid="as-policy-req-arg"][data-port="query"]').fill(query);
+    await req.getByTestId("as-policy-req-add").click();
+  };
+  await ask("Reader · r1", "wiki/home");
+  await ask("Reader · r1", "etc/passwd");
+  await ask(null, "wiki/home");
+  const asked = ed.getByTestId("as-policy-request");
+  await expect(asked).toHaveCount(3);
+  await expect(asked.nth(0)).toHaveAttribute("data-decision", "permit");
+  await expect(asked.nth(0)).toContainText("rule 1 permits it");
+  await expect(asked.nth(1)).toHaveAttribute("data-decision", "deny");
+  await expect(asked.nth(1)).toContainText("query 'etc/passwd' is outside the rule's selector");
+  await expect(asked.nth(2)).toHaveAttribute("data-decision", "deny");
+  await expect(asked.nth(2)).toContainText("no rule of the policy covers Lookup");
+  await expect(ed.getByTestId("as-policy-calls")).toHaveAttribute("data-calls", "0");
+  await expect(ed.getByTestId("as-policy-calls")).toHaveAttribute("data-dispatches", "0");
+  expect(await runsOf(call, store, project)).toEqual([]);
+  expect(errs).toEqual([]);
+});
+
 test("Agent Studio editors: a Type is one draft in form, table and raw views; its sample keeps zero and false, and null, absence and duplicate keys get distinct diagnostics", async ({ page }) => {
   const { call, errs } = await login(page);
   const store = `ey-${Date.now().toString(36)}`;

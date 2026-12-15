@@ -32,3 +32,6 @@
 .as-type-child { margin-left: 16px; padding-left: 8px; border-left: 2px solid var(--border, #8884); flex-basis: 100%; }
 .as-keep { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .as-keep[hidden] { display: none; }
+.as-policy-rule { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; border: 1px solid var(--border, #8884); border-radius: 4px; padding: 6px; }
+.as-policy-result { border-left: 2px solid var(--border, #8884); padding-left: 8px; }
+.as-policy-rule[data-denied="true"] .as-policy-result { border-left-color: var(--error, #c33); }
