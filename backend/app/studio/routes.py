@@ -524,3 +524,8 @@ async def stop(ctx: AppContext) -> None:
     if t is not None:
         t.cancel()
         await asyncio.gather(t, return_exceptions=True)
+
+
+from . import editors  # noqa: E402  (its routes use this module's store and principal helpers)
+
+router.include_router(editors.router)
