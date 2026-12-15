@@ -1381,8 +1381,8 @@ never commits without it and a rolled-back entry leaves none.
 | `rule_id` | TEXT | Assertion rule. |
 | `site` | TEXT | Site. |
 | `transition_seq` | INTEGER | Where it was evaluated. |
-| `verdict` | TEXT | `pass`, `fail` or `unknown` (immutable). |
-| `operands` | TEXT (JSON) | The values it saw. |
+| `verdict` | TEXT | `pass`, `fail` or `unknown` (immutable). A skipped check (its site never ran) is stored `unknown` with `operands.status` `skipped`; a failed warning is `fail` with `operands.severity` `warning`. |
+| `operands` | TEXT (JSON) | The check record: `status`, `severity`, `required`, `phase`, `check` kind, `evidence` (per name `present`, `missing` or `restricted`; a restricted value is never stored), `operands` (the values it saw), `refs` (the exact data version of each operand), `spec`, `ruleVersion` and, for a recurrence check, `recurrence`. |
 | `seq` | INTEGER | Clock value. |
 
 ### `fork_preview`

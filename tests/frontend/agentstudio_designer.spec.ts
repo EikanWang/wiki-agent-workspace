@@ -340,8 +340,10 @@ test("Agent Studio Designer: a debug run holds at a breakpoint and is continued 
   await expect(bar.getByTestId("as-r-state")).toHaveText(/held at Max/, { timeout: 20000 });
   const health = (await call("GET", "/studio/health")).body;
   const offered: string[] = health?.debugger?.stepModes ?? [];
+  const held = (await call("GET", `/studio/stores/${store}/runs/${(await bar.getAttribute("data-run"))!}`)).body.gate;
   for (const m of ["into", "over", "out"]) {
-    if (offered.includes(m)) await expect(bar.getByTestId(`as-r-${m}`)).toBeEnabled();
+    // a mode the server offers is enabled unless this gate refuses it (Out at a root activation)
+    if (offered.includes(m) && held.modes?.[m] !== false) await expect(bar.getByTestId(`as-r-${m}`)).toBeEnabled();
     else await expect(bar.getByTestId(`as-r-${m}`)).toBeDisabled();
   }
   await expect(bar.getByTestId("as-r-continue")).toBeEnabled();

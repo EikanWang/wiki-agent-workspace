@@ -1761,8 +1761,12 @@ network or a real model: Agents answer through deterministic local test provider
   - When you come back to a workflow, its selection, viewport and keyboard focus are as you left them.
 - **Running from the Designer.** Selecting a run swaps the design bar for the **run bar**: run id, pinned revision,
   state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas, and
-  the left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes.
-  **Design** returns to the draft.
+  the left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
+  and the held step allows them (Out is off at the top-level workflow). **Design** returns to the draft.
+- **Debugger tab.** With a run selected, the dock's **Debugger** tab shows the data, computation, control and check
+  panes of one moment of the run. Click an event, a check or a value to pin that moment (a value also becomes the
+  focus); **Prev** / **Next** move between moments. While the run goes on, a pinned view does not change: only
+  *N newer events* appears. **Live** follows the run again. **Producer** shows where the focused value came from.
 - **Agent tools.** Besides its pins and policy, an Agent stays within what the host currently grants. Tools an
   Agent cannot work without go in its required tools; if they are not granted, validation says `missing_grant`.
   - An Agent names the secrets it may use by reference (`"secrets": ["NAME"]`), never by value. The host keeps
@@ -1828,7 +1832,9 @@ network or a real model: Agents answer through deterministic local test provider
   new Rounds are. The fork lists the model, provider and tool versions it depends on (unknown when not declared) and
   runs every call again.
 - **Checks.** A debug assertion is required or a warning. It passes, fails or is unknown when its evidence is
-  missing (never a pass); a warning never holds the run. A finished run keeps its failed checks in the summary.
+  missing or you may not read it (never a pass; the two are shown apart); a check whose step never ran is skipped. A
+  warning never holds the run or changes its route. Each verdict names the exact values it read. A unit that does not
+  fit the value's type is refused before the run starts. A finished run keeps its failed checks in the summary.
 - **Waits expire.** An Approval or Clarification not answered within a day takes its *timeout* route on its own;
   an answer sent later is refused. **continue** on a held run never approves anything.
 - **Usage** shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many

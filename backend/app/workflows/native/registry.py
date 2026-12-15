@@ -144,6 +144,7 @@ class NativeResult:
     status: str | None = None  # End handlers: the run status
     note: str = ""
     decision: dict[str, Any] = field(default_factory=dict)
+    units: dict[str, str | None] = field(default_factory=dict)  # port → the unit a reported measurement was taken in
 
 
 @dataclass

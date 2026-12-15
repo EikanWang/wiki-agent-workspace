@@ -1007,6 +1007,8 @@ async def test_debugger_routes_step_inspect_compare_and_return_to_draft(running_
 
     h = await running_app()
     api = h.api
+    # the health names the step modes the commands route accepts (the Designer enables Into / Over / Out from it)
+    assert (await api.get("/api/v1/studio/health")).json()["debugger"] == {"stepModes": ["into", "over", "out"]}
     assert (await api.post("/api/v1/studio/stores/dbg/init")).status_code == 200
     st = Studio(store.store_path("dbg", h.ctx.settings.state_dir))
     try:

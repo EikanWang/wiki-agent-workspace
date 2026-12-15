@@ -18,7 +18,7 @@ export interface Draft { draft: string; definition: string; project: string; kin
 export interface DefView { definition: string; project: string; kind: Kind; name: string; archived: boolean; revisions: RevRef[]; revision: string | null; number: number | null; body: Record<string, unknown> | null; layout: NLayout | null; draft: Draft | null }
 export interface Capability { ref: string; pack: string; kind: string; digest: string; descriptor: Record<string, unknown> }
 export interface Wait { wait: string; run: string; node: string; op: string; handler: string | null; callPath: string | null; round: number | null; prompt?: unknown; grant: string; reply: string; event?: string; label?: string }
-export interface Gate { gate: string; run: string; rule: string; site: string; phase: string; round: number | null; seq: number }
+export interface Gate { gate: string; run: string; rule: string; site: string; phase: string; round: number | null; seq: number; modes?: Record<string, boolean>; outRefused?: string | null }
 export interface RunView {
   run: string; project: string; revision: string; release: string; mode: string; origin: string; budget: { limit: number; used: number };
   inputs: Record<string, unknown>; state: string; status: string; exitReason?: string | null; error?: string | null; node?: string | null; loop?: string | null; round?: number | null;

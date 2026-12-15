@@ -183,7 +183,8 @@ backend/app/
                    resolves an external-event Wait), debug.py (the debugger: gates via Engine.hold,
                    after-phase rules and crash faults via Engine.on_commit, step into / over / out intents, the
                    run-wide hold, gate commands with receipts and expiry, commit cuts, pins, history, watches,
-                   producer chains, back to a draft, run comparison over native/service.compare_runs),
+                   producer chains, selection navigation with a back stack, back to a draft, run comparison over
+                   native/service.compare_runs with verdicts and the Round alignment the fork diff reuses),
                    routes_debug.py (its routes, mounted on routes.py), interaction.py + interaction_routes.py (Run Time
                    messages frozen as UserMessage input versions and launched, clarification questions, one admitted
                    answer per question resolved through deliver_event and fenced on revocation / cancel, the
@@ -196,7 +197,8 @@ backend/app/
                    forks.py (historical fork: before / after / inner selection, typed slot / input /
                    simulated observation / one call-site revision overrides, snapshot checks, per-entry blockers,
                    restored flat caller frames, declared dependency versions, one branch per request id, lineage,
-                   the branch-vs-source diff), checks.py (assertion severity, problems and the verdict summary),
+                   the not_a_fork check of the branch diff), checks.py (assertion semantics: severity, threshold /
+                   evidence / recurrence checks, typed units, skipped sites, operand refs, problems, the summary),
                    observations.py (a project's append-only external observations; a branch's
                    simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask, perftask — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
@@ -628,7 +630,8 @@ frontend/src/
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
                    (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
-                   mounted, inspector, resizable dock), StudioEditors (one form per component kind), TypeEditor,
+                   mounted, inspector, resizable dock with the StudioDebugPanes Debugger tab), StudioEditors (one
+                   form per component kind), TypeEditor,
                    SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common,
                    StudioComposition + compositionApi (convert, extract, per-site binding and project transfer,
                    mounted by StudioDesigner's inspector and AgentStudio's component list)
