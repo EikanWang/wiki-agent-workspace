@@ -38,6 +38,8 @@ export const studioToken = () => sessionStorage.getItem(TOKEN_KEY) || "";
 export const setStudioToken = (t: string) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
 const cap = encodeURIComponent;
 const hdr = () => (studioToken() ? { "X-Studio-Token": studioToken() } : undefined);
+/** The headers of a Studio request (for a component that makes its own calls, such as the Skill package editor). */
+export const studioHeaders = (): Record<string, string> => hdr() ?? {};
 export const sget = <T,>(path: string) => api<T>("GET", `/studio${path}`, undefined, { headers: hdr() });
 export const spost = <T,>(path: string, body?: unknown) => api<T>("POST", `/studio${path}`, body ?? {}, { headers: hdr() });
 export const sput = <T,>(path: string, body?: unknown) => api<T>("PUT", `/studio${path}`, body ?? {}, { headers: hdr() });

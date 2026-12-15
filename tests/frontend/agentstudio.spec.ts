@@ -1,4 +1,4 @@
-/** Agent Studio (MS1): a store is added and initialized, a blank project gets its components from the body editors,
+/** Agent Studio (MS1): a store is added and initialized, a blank project gets its components from the per-kind editors (no JSON),
  * a workflow is drawn from an empty graph on the shared native canvas, published as a frozen revision, run, and
  * stepped in a debug run; Design Time is shown and disabled; a reset asks for confirmation and empties the store.
  *
@@ -61,20 +61,42 @@ async function blankProject(page: Page, store: string): Promise<{ panel: Locator
   return { panel, view, project: (await view.getAttribute("data-project"))! };
 }
 
-/** Create a component in the body editor, write its body and freeze revision 1. */
-async function component(view: Locator, kind: string, name: string, body: unknown) {
+/** Create a component: its editor opens on a new draft. */
+async function create(view: Locator, kind: string, name: string): Promise<Locator> {
   await view.getByTestId("as-new-kind").selectOption(kind);
   await view.getByTestId("as-new-name").fill(name);
   await view.getByTestId("as-new-go").click();
   const ed = view.getByTestId("as-editor");
   await expect(ed).toHaveAttribute("data-kind", kind);
   await expect(ed.getByTestId("as-title")).toHaveText(name);
-  await ed.getByTestId("as-body").fill(JSON.stringify(body, null, 2));
+  return ed;
+}
+/** Validate and freeze revision 1 of the open component. */
+async function freeze(ed: Locator) {
   await ed.getByTestId("as-validate").click();
-  await expect(ed.getByTestId("as-msg")).toHaveText("valid");
+  await expect(ed.getByTestId("as-msg").first()).toHaveText("valid");
   await ed.getByTestId("as-freeze").click();
-  await expect(ed.getByTestId("as-msg")).toHaveText("revision 1 frozen");
+  await expect(ed.getByTestId("as-msg").first()).toHaveText("revision 1 frozen");
   await expect(ed).toHaveAttribute("data-draft", "false");
+}
+/** A Skill written in the embedded package editor: rename the root, type SKILL.md, save, check, adopt, freeze. */
+async function skill(view: Locator, name: string, root: string, text: string) {
+  const ed = await create(view, "skill", name);
+  const skp = ed.getByTestId("skp-view");
+  await expect(skp.getByTestId("skp-source")).toHaveAttribute("data-path", "SKILL.md");
+  await skp.getByTestId("skp-root").click();
+  await skp.getByTestId("skp-root-name").fill(root);
+  await skp.getByTestId("skp-root-apply").click();
+  await expect(skp.getByTestId("skp-title")).toHaveText(root);
+  await skp.getByTestId("skp-source").fill(text);
+  await skp.getByTestId("skp-save").click();
+  await expect(skp.getByTestId("skp-msg")).toContainText("Saved as snapshot");
+  await skp.getByTestId("skp-check").click();
+  await expect(skp.getByTestId("skp-check-state")).toHaveAttribute("data-state", "passed");
+  await expect(ed.getByTestId("as-skill-adopt")).toBeEnabled();
+  await ed.getByTestId("as-skill-adopt").click();
+  await expect(ed.getByTestId("as-msg").first()).toContainText("package snapshot adopted");
+  await freeze(ed);
 }
 
 const op = (v: Locator, node: string) => v.locator(`[data-testid="dat-op"][data-node="${node}"]`);
@@ -89,15 +111,34 @@ async function selectNode(v: Locator, node: string) {
   await expect(v.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", node);
 }
 
-/** The take-width Agent (its Skill, its model, the Agent): revision ids from the store. */
+/** The take-width Agent (its Skill, its model, the Agent), each written in its own editor: revision ids from the store. */
 async function takeAgent(view: Locator, call: Call, store: string, project: string): Promise<string> {
-  await component(view, "skill", "Take skill", { root: "take-width", files: { "SKILL.md": { text: TAKE_SKILL } } });
-  await component(view, "model", "Take model", { provider: "provider.expr@1", settings: {} });
+  await skill(view, "Take skill", "take-width", TAKE_SKILL);
+  let ed = await create(view, "model", "Take model");
+  await ed.getByTestId("as-model-provider").selectOption("provider.expr@1");
+  await expect(ed.getByTestId("as-model-declared")).toHaveAttribute("data-capabilities", /structured/);
+  await freeze(ed);
+  ed = await create(view, "agent", "Take");
+  for (const [side, ports] of [["inputs", TAKE_IFACE.inputs], ["outputs", TAKE_IFACE.outputs]] as const) {
+    for (const [port, type] of Object.entries(ports)) {
+      await ed.getByTestId(`as-agent-${side}-name`).fill(port);
+      await ed.getByTestId(`as-agent-${side}-type`).selectOption(type);
+      await ed.getByTestId(`as-agent-${side}-add`).click();
+      await expect(ed.locator(`[data-testid="as-agent-port"][data-side="${side}"][data-name="${port}"]`)).toBeVisible();
+    }
+  }
+  await ed.getByTestId("as-agent-outcome-name").fill("done");
+  await ed.getByTestId("as-agent-outcome-add").click();
+  await expect(ed.locator('[data-testid="as-agent-outcome"][data-name="done"] [data-testid="as-agent-outcome-port"]:checked')).toHaveCount(2);
+  await ed.getByTestId("as-agent-instructions").fill("Take.");
+  await ed.getByTestId("as-agent-model").selectOption({ label: "Take model · r1" });
+  await ed.getByTestId("as-agent-skill").selectOption({ label: "Take skill · r1" });
+  await freeze(ed);
   const items = (await call("GET", `/studio/stores/${store}/projects/${project}/catalog`)).body.definitions as { kind: string; revisions: { revision: string }[] }[];
   const rev = (k: string) => items.find((i) => i.kind === k)!.revisions[0].revision;
-  await component(view, "agent", "Take", { interface: TAKE_IFACE, instructions: "Take.", model: rev("model"), skill: rev("skill"), tools: [], policy: null });
-  const after = (await call("GET", `/studio/stores/${store}/projects/${project}/catalog`)).body.definitions as { kind: string; revisions: { revision: string }[] }[];
-  return after.find((i) => i.kind === "agent")!.revisions[0].revision;
+  const agent = (await call("GET", `/studio/stores/${store}/revisions/${rev("agent")}`)).body;
+  expect(agent.body).toMatchObject({ interface: TAKE_IFACE, instructions: "Take.", model: rev("model"), skill: rev("skill"), tools: [] });
+  return rev("agent");
 }
 
 /** Draw A (the Agent) -> End from an empty workflow: two run inputs, wiring in the inspector, publish. */
@@ -181,7 +222,9 @@ test("Agent Studio: a workflow drawn from a blank project is frozen, run and ste
 
   // a debug run held at A by a breakpoint: step, then continue
   await wf.getByTestId("as-run-mode").selectOption("debug");
-  await wf.getByTestId("as-run-rules").fill(JSON.stringify([{ id: "atA", kind: "break", site: "A" }]));
+  await wf.getByTestId("as-run-rule-site").selectOption("A");
+  await wf.getByTestId("as-run-rule-add").click();
+  await expect(wf.locator('[data-testid="as-run-rule"][data-site="A"]')).toHaveAttribute("data-kind", "break");
   await wf.getByTestId("as-launch-go").click();
   await expect(run).not.toHaveAttribute("data-run", first!);
   const gate = run.getByTestId("as-gate");
