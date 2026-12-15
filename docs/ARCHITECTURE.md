@@ -626,7 +626,9 @@ frontend/src/
                    (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
                    mounted, inspector, resizable dock), StudioEditors (one form per component kind), TypeEditor,
-                   SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common
+                   SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common,
+                   StudioComposition + compositionApi (convert, extract, per-site binding and project transfer,
+                   mounted by StudioDesigner's inspector and AgentStudio's component list)
                    StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
                    clarification answers over /studio/.../messages, questions, answers, transcript; not mounted yet)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
