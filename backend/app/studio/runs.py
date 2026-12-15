@@ -56,9 +56,12 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         if mode not in ("normal", "debug"):
             raise bad("mode is normal or debug", location="mode")
         compose.check_launch(db, rev_id)  # a call cycle or depth stored by an older build dispatches nothing
+        _check_bindings(db, actor, project, rev_id)
     host.session.read(check)
     rel, wf_id = _release(host, rev_id)
     d = host.definition(wf_id)
+    if mode == "debug" and body.get("plan") is not None:
+        _check_units(host, rel, body["plan"])
     budget = body.get("budget", service.DEFAULT_BUDGET)
     if not (type(budget) is int and 0 < budget <= service.MAX_BUDGET):
         raise bad(f"budget is 1..{service.MAX_BUDGET} activations", location="budget")
@@ -166,6 +169,28 @@ async def tick(host: Host) -> list[str]:
     for root in moved:
         await drive(host, root)
     return moved
+
+
+def _check_bindings(db, actor: str, project: str, rev_id: str) -> None:
+    """Every revision a launch reaches through its pins, checked against the launching principal's grants: one whose
+    definition is hidden from it is an invalid binding, refused before anything is reserved or dispatched. The error
+    names only the caller's own site, never what lies behind it."""
+    gone = access.hidden(db, actor, project)
+    if not gone:
+        return
+    for site, dep in release._pins(db, rev_id):
+        stack, seen = [dep], set()
+        while stack:
+            r = stack.pop()
+            row = release._rev(db, r) if r not in seen else None
+            seen.add(r)
+            if row is None:
+                continue
+            if row["def_id"] in gone:
+                raise rejected("a definition this revision binds is not available to you: nothing was dispatched",
+                               "binding_denied", [service.diag(site, "binding_denied", "this binding reaches a "
+                                                               "definition you may not use")], location=site)
+            stack.extend(d for _, d in release._pins(db, r))
 
 
 def recover(host: Host) -> list[str]:
@@ -491,7 +516,9 @@ def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     ("Loop/A"), call?: the call path of one call site, round?: n, expr?: Boolean expression over the node's inputs
     (before) or committed outputs (after), phase?: before | after (a breakpoint holds before by default, an assertion
     checks after), perAttempt?: also hold every retry attempt of the operation, severity?: required |
-    warning, pause?: a required assertion that does not pass holds the run (`checks`)})."""
+    warning, pause?: a required assertion that does not pass holds the run, and the assertion fields of `checks`:
+    check?: threshold | evidence | recurrence, target / operator / expected / unit, evidence, hypothesis / context /
+    rejected, required, applicability})."""
     project = body.get("project")
     rules = body.get("rules")
 
@@ -514,7 +541,8 @@ def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise bad("phase is before or after", location=f"rules[{i}].phase")
             if r.get("perAttempt") not in (None, True, False):
                 raise bad("perAttempt is a Boolean", location=f"rules[{i}].perAttempt")
-            if r["kind"] == "assert" or r.get("expr") is not None:
+            if r.get("expr") is not None or (r["kind"] == "assert" and checks.check_of(r) == "threshold"
+                                              and r.get("target") is None):
                 try:
                     expr.Parser(str(r.get("expr") or "")).parse()
                 except expr.ExprError as exc:
@@ -612,7 +640,21 @@ def settle_checks(host: Host, rid: str) -> None:
     observe (`debug.on_commit`), so there is nothing left to settle."""
 
 
+def _check_units(host: Host, rel: str, plan: Any) -> None:
+    """Refuse a debug launch whose plan compares operands in units their types do not carry (`checks.unit_problems`),
+    before anything is reserved or dispatched."""
+    row = host.session.read(lambda db: db.execute("SELECT rules FROM debug_plan WHERE plan_id=?", (plan,)).fetchone())
+    if row is None:
+        return
+    reg = host.engine.releases[rel]
+    defs = [d for d in host.definitions.values() if d.get("registry") == rel]
+    probs = checks.unit_problems(json.loads(row[0]), defs, reg.types)
+    if probs:
+        raise rejected(probs[0]["message"], probs[0]["code"], probs, location=probs[0]["path"])
+
+
 def _verdict(db, rid: str, rule: str, site: str, seq: int, verdict: str, operands: dict[str, Any]) -> None:
+    """Record one check verdict: pass / fail / unknown, with its Assertion record (`checks.evaluate`) as operands."""
     db.execute("INSERT OR IGNORE INTO check_result(check_id,run_id,rule_id,site,transition_seq,verdict,operands,seq) "
                "VALUES(?,?,?,?,?,?,?,?)", ("cr_" + service.new_id()[:16], rid, rule, site, seq, verdict,
                                            canonical(operands), service.tick(db)))
@@ -638,9 +680,36 @@ def verdicts(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
     ids = [r.id for r in tree if r.id not in gone]
     rows = host.session.read(lambda db: db.execute(
         f"SELECT * FROM check_result WHERE run_id IN ({','.join('?' * len(ids))}) ORDER BY seq", ids).fetchall())
-    return access.shown(host, actor, meta, [{"run": r["run_id"], "rule": r["rule_id"], "site": r["site"],
-                                             "seq": r["transition_seq"], "verdict": r["verdict"],
-                                             "operands": json.loads(r["operands"])} for r in rows])
+    who = host.session.read(access.viewer, actor, meta["project_id"])
+    by_run = {r.id: r for r in tree}
+    out = []
+    for r in rows:
+        rec = checks.record_of(json.loads(r["operands"]))
+        hidden = withheld(host, by_run[r["run_id"]], rec, who)
+        out.append({"run": r["run_id"], "rule": r["rule_id"], "site": r["site"], "seq": r["transition_seq"],
+                    **checks.view(r["verdict"], rec, hidden)})
+    return access.shown(host, actor, meta, out)
+
+
+def restricted_for(host: Host, d: dict[str, Any], who: str, refs: dict[str, dict[str, Any]],
+                   values: dict[str, Any]) -> set[str]:
+    """The operands (`refs`: name → {version, data, type}) that principal view `who` may not read in workflow `d`."""
+    if not refs:
+        return set()
+    reg = host.engine.reg(d)
+    vis = nsvc.visibility(d, reg)
+    out = set()
+    for n, ref in refs.items():
+        whole = vis.get(ref.get("data") or "") == nsvc.RESTRICTED
+        v = values.get(n)
+        if nsvc.seen(reg, v, ref.get("type") or "", who, whole) != v:
+            out.add(n)
+    return out
+
+
+def withheld(host: Host, run: WfRun, rec: dict[str, Any], who: str) -> set[str]:
+    """The operands of a verdict record the reader (principal view `who`) may not read now."""
+    return restricted_for(host, json.loads(run.definition_json), who, rec.get("refs") or {}, rec.get("operands") or {})
 
 
 # ====================================================================== Rounds and historical forks

@@ -80,6 +80,7 @@ class NativeContext:
     adapters: Adapters
     op_attempt: int = 0
     reply_outcome: str | None = None  # an Agent leaf: the outcome its accepted reply named
+    lease: float | None = None  # the current attempt's deadline on the run's clock (its start + attemptTimeoutSeconds)
 
     @property
     def registry(self) -> NativeRegistry:
@@ -723,7 +724,7 @@ def late_result(engine: Any, op_id: str, attempt: int, res: Any) -> dict[str, An
 
 
 async def _handled(a: _Activation) -> None:
-    from ..engine import EFFECT_UNKNOWN, EffectUnknown, Fail
+    from ..engine import EFFECT_UNKNOWN, Conflict, EffectUnknown, Fail
 
     engine, run, n = a.engine, a.run, a.node
     h = a.reg.handlers[n["handler"]]
@@ -743,6 +744,7 @@ async def _handled(a: _Activation) -> None:
     while True:
         hc.op_attempt = engine._op_started(run, a.path, h, op_id)
         t0 = hc.now()
+        hc.lease = t0 + policy["attemptTimeoutSeconds"]
         try:
             if h.kind == "agent":
                 res = await _agent(engine, hc, values, key, policy)
@@ -750,10 +752,22 @@ async def _handled(a: _Activation) -> None:
                 res = h.run(hc, values)
                 if inspect.isawaitable(res):
                     res = await res
-            if hc.now() - t0 > policy["attemptTimeoutSeconds"]:
+            if hc.now() >= hc.lease:  # a result at the deadline or later is expired: strictly before it counts
                 raise AttemptTimeout(hc, t0, policy["attemptTimeoutSeconds"], res, bound)
             outputs = _accept(a.reg, h, res)
-            break
+            for _ in range(8):
+                try:
+                    return _finish(a, h, res, outputs, hc)
+                except Conflict:
+                    fresh = _revalidate(a, h, hc, key)
+                    if fresh is None:
+                        raise
+                    run = fresh
+                    a = _Activation(engine, run)
+                    hc.run = run
+                    if hc.now() >= hc.lease:  # the head was reread, but the lease ran out meanwhile
+                        raise AttemptTimeout(hc, t0, policy["attemptTimeoutSeconds"], res, bound) from None
+            raise Conflict(run.id)
         except Rejected as exc:
             engine._terminal(run, "failed", exc.code, f"{a.path}: {exc}", op_id,
                              extra={"diagnostics": exc.diagnostics, "inputs": bound})
@@ -767,6 +781,8 @@ async def _handled(a: _Activation) -> None:
             delay = delays[min(retries - 1, len(delays) - 1)]
             await engine._sleep(hc.adapters.clock, delay)
             late = {"timeout": exc.late} if isinstance(exc, AttemptTimeout) else {}
+            if late:
+                _forget_reply(engine, op_id)
             engine._commit(run, values=dict(attempt=retries + 1),
                            transitions=[dict(kind="retry", loop_node=run.loop, iteration=run.iteration, node=run.node,
                                              handler=h.name, attempt=retries, op_id=op_id, note=f"transient: {exc}",
@@ -794,6 +810,48 @@ async def _handled(a: _Activation) -> None:
         except EffectUnknown as exc:
             engine._terminal(run, "blocked", EFFECT_UNKNOWN, f"{a.path}: {exc}", op_id, extra={"effectKey": exc.key})
             return
+
+
+def _forget_reply(engine: Any, op_id: str) -> None:
+    """An expired attempt's reply is not the operation's answer: the retry asks again instead of reusing it."""
+    with engine.db.write() as s:
+        o = s.get(WfOperation, op_id)
+        ext = json.loads(o.external_json) if o is not None and o.external_json else {}
+        if ext.pop("reply", None) is not None:
+            o.external_json = _dumps(ext)
+
+
+def _revalidate(a: _Activation, h: NativeHandler, hc: NativeContext, key: str) -> Any:
+    """After the commit of a result lost to another writer of the run (a sibling arm's return, a reply, a stop):
+    the run reread, if this activation is still the one to commit (the run running at the same node, Round and Fork
+    arm, the operation still in this attempt, the same input versions bound), else None (the result is stale and
+    dropped: nothing of it is written). The result itself is kept: no second dispatch."""
+    engine, run = a.engine, a.run
+    fresh = engine.load(run.id)
+    if fresh.status != "running" or (fresh.loop, fresh.iteration, fresh.node) != (run.loop, run.iteration, run.node):
+        return None
+    arm = (fork_state(copy.deepcopy(run.state or {})) or {}).get("current")
+    if (fork_state(copy.deepcopy(fresh.state or {})) or {}).get("current") != arm:
+        return None
+    with engine.db.read() as s:
+        o = s.get(WfOperation, a.op_id)
+        if o is None or o.status != "started" or o.attempts != hc.op_attempt:
+            return None
+    b = _Activation(engine, fresh)
+    try:
+        refs = {port: b.ref(did, port, required=h.inputs[port].required) for port, did in (b.node.get("in") or {}).items()}
+    except _Halt:
+        return None
+    if sha({port: r.row.id for port, r in refs.items() if r is not None}) != key:
+        return None
+    return fresh
+
+
+def _finish(a: _Activation, h: NativeHandler, res: Any, outputs: dict[str, Any], hc: NativeContext) -> None:
+    """Commit an accepted result: its outputs with the route (or, at an End, the run's status and results)."""
+    engine, run, n, op_id = a.engine, a.run, a.node, a.op_id
+    bound = {port: r.audit for port, r in ((p, a.ref(did, p, required=h.inputs[p].required))
+                                            for p, did in (n.get("in") or {}).items()) if r is not None}
     made = {port: a.write(did, outputs[port], "output", port) for port, did in (n.get("out") or {}).items() if port in outputs}
     # the audit record: what the handler reports never replaces the bound inputs and the committed outputs
     decision = {**(res.decision or {}), "inputs": bound, "outputs": made}
@@ -916,6 +974,21 @@ def expire_wait(engine: Any, run: Any, wait_id: str, op_id: str, deadline: float
     return True
 
 
+def _unit(reg: NativeRegistry, name: str) -> str | None:
+    """The unit of a named type (an alias's own unit winning over the type it aliases)."""
+    t: Any = {"ref": name}
+    for _ in range(16):
+        if not isinstance(t, dict):
+            return None
+        if t.get("unit"):
+            return t["unit"]
+        if "ref" not in t:
+            return None
+        t = reg.types.get(t["ref"])
+        t = t.get("type", t) if isinstance(t, dict) and "kind" not in t and "ref" not in t else t
+    return None
+
+
 def _accept(reg: NativeRegistry, h: NativeHandler, res: Any) -> dict[str, Any]:
     """The result's outputs, checked: a declared outcome, exactly its output set, each value of its port's type and
     every artifact reference bound to a registered artifact."""
@@ -926,6 +999,14 @@ def _accept(reg: NativeRegistry, h: NativeHandler, res: Any) -> dict[str, Any]:
     want = set(h.outcomes[res.outcome])
     if set(res.outputs) != want:
         raise InvalidOutput(f"{h.name}: the outcome {res.outcome} produces exactly {sorted(want)}, not {sorted(res.outputs)}")
+    wrong = [(p, u, _unit(reg, h.outputs[p].type)) for p, u in sorted((res.units or {}).items())
+             if p in h.outputs and u != _unit(reg, h.outputs[p].type)]
+    if wrong:  # a measurement in another unit is not this value: refused, never retried or converted
+        p, u, want = wrong[0]
+        raise Rejected("unit_mismatch", f"{h.name}.{p}: the result is in {u or 'no unit'}, the port's type "
+                       f"{h.outputs[p].type} in {want or 'no unit'}",
+                       [{"path": p, "code": "unit_mismatch", "message": f"{u or 'no unit'} is not {want or 'no unit'}"}
+                        for p, u, want in wrong])
     out: dict[str, Any] = {}
     for port, v in res.outputs.items():
         t = {"ref": h.outputs[port].type}
@@ -1054,7 +1135,8 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
             s.add(WfTrace(invocation_id=iid, run_id=hc.run.id, request_json=_dumps([_traced(r) for r in requests]),
                           replies_json=_dumps(replies)))
             o = s.get(WfOperation, hc.op_id)
-            if outcome is not None and o is not None:
+            late = hc.lease is not None and hc.now() >= hc.lease  # an expired reply is never kept for a retry
+            if outcome is not None and o is not None and not late:
                 ext = json.loads(o.external_json) if o.external_json else {}
                 ext["reply"] = {"key": key, "outcome": outcome, "data": parsed}
                 o.external_json = _dumps(ext)

@@ -1,5 +1,6 @@
 """HTTP routes of the Agent Studio debugger (`debug.py`), mounted on the studio router: stepping and gates, the
-run-wide hold, commit cuts (pin, compare, history, watch, find producer), back to a draft and run comparison."""
+run-wide hold, commit cuts (pin, compare, history, watch, find producer), navigation, back to a draft and run
+comparison."""
 
 from __future__ import annotations
 
@@ -102,3 +103,12 @@ def compare_runs(name: str, request: Request, body: dict[str, Any] = Body(defaul
     """Any two runs of the store (`a`, `b`: a run id or {run, callPath?, loop?, round?}) aligned by stable id."""
     h = _host(ctx, name)
     return debug.compare_runs(h, _actor(request, h), body)
+
+
+@router.post(RUN + "/navigate")
+def navigate(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+             ctx: AppContext = Depends(require_auth)):
+    """Navigate a run tree (a read): open, producer, back, previousRound, nextRound, parent, view, live
+    (`debug.navigate`); `selection` is the token of the current selection."""
+    h = _host(ctx, name)
+    return debug.navigate(h, _actor(request, h), rid, body)

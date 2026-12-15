@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import access, forks, observations, release, runs, service, store
+from . import access, debug, forks, observations, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -85,7 +85,8 @@ def health(ctx: AppContext = Depends(require_auth)):
     """The Studio's health: the default store's status (no store file is created)."""
     st = _status(ctx, ctx.settings.studio_store)
     return {"ok": bool(st.get("ready")), "defaultStore": ctx.settings.studio_store, "store": st,
-            "designTime": {"enabled": False, "reason": "Design Time is a later milestone"}}
+            "designTime": {"enabled": False, "reason": "Design Time is a later milestone"},
+            "debugger": {"stepModes": list(debug.MODES)}}  # the `mode` values a step command accepts
 
 
 @router.get("/stores")

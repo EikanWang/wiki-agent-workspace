@@ -30,11 +30,12 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from ..errors import ApiError
 from ..models import WfData, WfOperation, WfRun, WfTransition, WfWait
 from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import visibility
 from ..workflows.native.runtime import fork_state
-from . import checks, runs, service
+from . import access, checks, runs, service
 from .host import Crash, Host, crash_due
 from .release import canonical
 from .service import bad, conflict, missing
@@ -70,10 +71,12 @@ def on_commit(host: Host, s: Any, run: Any, transitions: list[dict[str, Any]], r
     db = _Raw(s)
     m = db.execute("SELECT mode, plan_id FROM run_meta WHERE run_id=?", (root,)).fetchone()
     if m is not None and m["mode"] == "debug" and m["plan_id"]:
-        rules = [r for r in json.loads(db.execute("SELECT rules FROM debug_plan WHERE plan_id=?",
-                                                  (m["plan_id"],)).fetchone()[0]) if runs._phase(r) == "after"]
+        plan = _plan_of(db, root)
+        rules = [r for r in plan["rules"] if runs._phase(r) == "after"]
         if rules:
-            _after(host, db, run, root, rules, transitions, rows, seq)
+            _after(host, db, run, root, rules, transitions, rows, seq, plan)
+        if run.id == root:
+            _skips(db, root, plan, seq)
     if phase == "before_commit":
         raise Crash(f"injected crash before the commit of {run.id}")
     if phase == "after_commit":
@@ -83,8 +86,61 @@ def on_commit(host: Host, s: Any, run: Any, transitions: list[dict[str, Any]], r
     return None
 
 
+def _plan_of(db: Any, root: str) -> dict[str, Any]:
+    """The debug plan of a run tree: its rules, its digest (the rules' version), its author and the project."""
+    m = db.execute("SELECT p.rules, p.digest, p.created_by, m.project_id FROM run_meta m JOIN debug_plan p "
+                   "ON p.plan_id=m.plan_id WHERE m.run_id=?", (root,)).fetchone()
+    return {"rules": json.loads(m["rules"]), "version": m["digest"], "author": m["created_by"],
+            "project": m["project_id"]}
+
+
+def _refs(db: Any, ids: dict[str, str]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Port → data version id → (values, refs {version, data, type, run, round}) read in the open transaction."""
+    vals: dict[str, Any] = {}
+    refs: dict[str, dict[str, Any]] = {}
+    for port, vid in ids.items():
+        r = db.execute("SELECT id, run_id, data_id, type_name, iteration, value_json FROM wf_data WHERE id=?",
+                       (vid,)).fetchone()
+        if r is None:
+            continue
+        vals[port] = json.loads(r["value_json"])
+        refs[port] = {"version": r["id"], "run": r["run_id"], "data": r["data_id"], "type": r["type_name"],
+                      "round": r["iteration"]}
+    return vals, refs
+
+
+def _assess(host: Host, db: Any, run: Any, root: str, plan: dict[str, Any], rule: dict[str, Any], phase: str,
+            site: str, seq: int, values: dict[str, Any], refs: dict[str, dict[str, Any]]) -> str:
+    """Evaluate and record one assertion (`checks.evaluate`) in the open transaction: the operands its author may
+    not read now are restricted evidence; a recurrence reads the rule's earlier records in the run tree."""
+    who = access.viewer(db, plan["author"], plan["project"])
+    restricted = runs.restricted_for(host, run.definition, who, refs, values)
+    prior = []
+    if checks.check_of(rule) == "recurrence":
+        prior = [checks.record_of(json.loads(x[0])) for x in db.execute(
+            "SELECT c.operands FROM check_result c JOIN wf_runs w ON w.id=c.run_id WHERE w.root_id=? AND c.rule_id=? "
+            "ORDER BY c.seq", (root, rule["id"]))]
+    v, rec = checks.evaluate(rule, phase, values, refs, restricted, prior, plan["version"])
+    runs._verdict(db, run.id, rule["id"], site, seq, v, rec)
+    return v
+
+
+def _skips(db: Any, root: str, plan: dict[str, Any], seq: int) -> None:
+    """Once the root run ended: every assertion that never ran anywhere in the tree is recorded as skipped."""
+    st = db.execute("SELECT status FROM wf_runs WHERE id=?", (root,)).fetchone()
+    if st is None or st["status"] not in runs.TERMINAL:
+        return
+    for r in plan["rules"]:
+        if r.get("kind") != "assert" or db.execute(
+                "SELECT 1 FROM check_result c JOIN wf_runs w ON w.id=c.run_id WHERE w.root_id=? AND c.rule_id=?",
+                (root, r["id"])).fetchone():
+            continue
+        v, rec = checks.skipped(r, plan["version"])
+        runs._verdict(db, root, r["id"], r["site"], seq, v, rec)
+
+
 def _after(host: Host, db: _Raw, run: Any, root: str, rules: list[dict[str, Any]], transitions: list[dict[str, Any]],
-           rows: list[Any], seq: int) -> None:
+           rows: list[Any], seq: int, plan: dict[str, Any]) -> None:
     status = db.execute("SELECT status FROM wf_runs WHERE id=?", (run.id,)).fetchone()["status"]
     first = seq - len(transitions) + 1
     held = False
@@ -101,8 +157,17 @@ def _after(host: Host, db: _Raw, run: Any, root: str, rules: list[dict[str, Any]
         brk = []
         for r in hits:
             if r["kind"] == "assert":
-                v = _verdict_of(r, outs)
-                runs._verdict(db, run.id, r["id"], site, first + i, v, outs)
+                dec = json.loads(t.get("decision_json") or "{}")
+                ins = {p: b.get("version") for p, b in (dec.get("inputs") or {}).items()
+                       if isinstance(b, dict) and b.get("version")}
+                want = set(checks.names(r))
+                values, refs = _refs(db, {p: v for p, v in ins.items() if p in want})
+                for x in rows:
+                    if isinstance(x, WfData) and x.op_id == op and x.port:
+                        values[x.port] = json.loads(x.value_json)
+                        refs[x.port] = {"version": x.id, "run": x.run_id, "data": x.data_id, "type": x.type_name,
+                                        "round": x.iteration}
+                v = _assess(host, db, run, root, plan, r, "after", site, first + i, values, refs)
                 if checks.pauses(r, v):
                     brk.append(r["id"])
             elif not r.get("expr") or _verdict_of(r, outs) == "pass":
@@ -161,6 +226,7 @@ def hold(host: Host, run: Any, root: str) -> bool:
     before = sorted((r for r in rules if runs._phase(r) == "before" and (r.get("perAttempt") or not retry)
                      and runs._matches(host, r, run, run.loop, run.node, run.iteration)), key=lambda r: r["id"])
     inputs = runs._node_inputs(host, run) if any(r["kind"] == "assert" or r.get("expr") for r in before) else {}
+    bound = {p: v for p, v in _bound(run).items()} if any(r["kind"] == "assert" for r in before) else {}
     intent = None if retry else host.session.read(_intent, root)
     reached = intent is not None and _reached(host, run, intent)
 
@@ -170,8 +236,8 @@ def hold(host: Host, run: Any, root: str) -> bool:
         hits = []
         for r in before:
             if r["kind"] == "assert":
-                v = _verdict_of(r, inputs)
-                runs._verdict(db, run.id, r["id"], site, run.seq, v, inputs)
+                values, refs = _refs(db, bound)
+                v = _assess(host, db, run, root, _plan_of(db, root), r, "before", site, run.seq, values, refs)
                 if checks.pauses(r, v):  # a required observational assertion that did not pass
                     hits.append(r["id"])
             elif not r.get("expr") or _verdict_of(r, inputs) == "pass":  # an unknown operand never triggers
@@ -188,6 +254,15 @@ def hold(host: Host, run: Any, root: str) -> bool:
         return _put_gate(db, host, run, root, hits[0] if hits else "step", site, "before" if hits else "step",
                          run.iteration, run.seq, facts) is not None
     return bool(host.session.write(put))
+
+
+def _bound(run: Any) -> dict[str, str]:
+    """Input port → the data version the activation of `run` binds."""
+    d = run.definition
+    scope = d["nodes"][run.loop]["nodes"] if run.loop else d["nodes"]
+    n = scope.get(run.node) or {}
+    data = run.state.get("data") or {}
+    return {port: data[did] for port, did in (n.get("in") or {}).items() if isinstance(did, str) and data.get(did)}
 
 
 def _intent(db, root: str) -> dict[str, Any] | None:
@@ -482,8 +557,14 @@ def _placement(trs: list[WfTransition], rows: list[WfData]) -> dict[str, int]:
     return out
 
 
-def _load(host: Host, rid: str) -> tuple[list[WfRun], list[WfTransition], list[WfData]]:
+def _load(host: Host, rid: str, actor: str | None = None, meta: Any = None
+          ) -> tuple[list[WfRun], list[WfTransition], list[WfData]]:
+    """A run tree's runs, transitions and data versions; as `actor` reads them (with its `meta`): without the
+    invocations of a definition hidden from it (`access.hidden_runs`), their events, data, timing or count."""
     tree = runs._tree(host, rid)
+    if actor is not None:
+        gone = access.hidden_runs(host, actor, meta if meta is not None else runs.meta_row(host, actor, rid), tree)
+        tree = [r for r in tree if r.id not in gone]
     ids = [r.id for r in tree]
     with host.db.read() as s:
         trs = list(s.scalars(select(WfTransition).where(WfTransition.run_id.in_(ids)).order_by(WfTransition.id)))
@@ -514,8 +595,8 @@ def _token(rid: str, cursor: int, focus: str | None = None) -> str:
 class _Views:
     """Per-run registry, visibility and viewer for showing data versions."""
 
-    def __init__(self, host: Host, tree: list[WfRun], actor: str):
-        self.host, self.viewer = host, runs.viewer(actor)
+    def __init__(self, host: Host, tree: list[WfRun], who: str):
+        self.host, self.viewer = host, who
         self.reg, self.vis, self.path, self.arms = {}, {}, {}, {}
         for r in tree:
             d = json.loads(r.definition_json)
@@ -569,9 +650,9 @@ def cut(host: Host, actor: str, rid: str, at: Any = None) -> dict[str, Any]:
     follow mode): its events, each invocation's position, the data versions committed by then and the verdicts. A
     cursor inside one checkpoint shows the whole checkpoint (never part of a commit). Nothing later is substituted;
     `newer` counts the events after the cut, the only thing that changes while it stays pinned."""
-    runs.meta_row(host, actor, rid)
+    meta = runs.meta_row(host, actor, rid)
     cursor, focus = _cursor_of(at, rid)
-    tree, trs, rows = _load(host, rid)
+    tree, trs, rows = _load(host, rid, actor, meta)
     head = trs[-1].id if trs else 0
     ends = _commits(trs)
     if cursor is None:
@@ -579,7 +660,8 @@ def cut(host: Host, actor: str, rid: str, at: Any = None) -> dict[str, Any]:
     elif cursor not in ends:
         raise missing("no such cut")
     upto = ends.get(cursor, cursor)
-    views = _Views(host, tree, actor)
+    who = runs.viewer(actor, host, meta["project_id"])
+    views = _Views(host, tree, who)
     shown = [t for t in trs if t.id <= upto]
     place = _placement(trs, rows)
     derived = nsvc._derived(shown)
@@ -592,23 +674,30 @@ def cut(host: Host, actor: str, rid: str, at: Any = None) -> dict[str, Any]:
     seq_of = {(t.run_id, t.seq): t.id for t in trs}
     verdicts = host.session.read(lambda db: db.execute(
         f"SELECT * FROM check_result WHERE run_id IN ({','.join('?' * len(tree))}) ORDER BY seq", [r.id for r in tree]).fetchall())
-    checks = [{"run": v["run_id"], "rule": v["rule_id"], "site": v["site"], "verdict": v["verdict"],
-               "operands": json.loads(v["operands"]), "cursor": seq_of.get((v["run_id"], v["transition_seq"]))}
-              for v in verdicts
-              if seq_of.get((v["run_id"], v["transition_seq"]), head + 1) <= upto]
-    return {"run": rid, "cut": _token(rid, cursor, focus), "cursor": cursor, "commit": upto, "head": head,
-            "live": upto == head, "newer": len([t for t in trs if t.id > upto]), "focus": focus,
-            "events": [_event(t, views.path, views.arms) for t in shown], "positions": list(positions.values()),
-            "versions": versions, "verdicts": checks}
+    by_run = {r.id: r for r in tree}
+    found = []
+    for v in verdicts:
+        at_ = seq_of.get((v["run_id"], v["transition_seq"]))
+        if at_ is None or at_ > upto:
+            continue
+        rec = checks.record_of(json.loads(v["operands"]))
+        found.append({"run": v["run_id"], "rule": v["rule_id"], "site": v["site"], "cursor": at_,
+                      **checks.view(v["verdict"], rec, runs.withheld(host, by_run[v["run_id"]], rec, who))})
+    return access.shown(host, actor, meta, {
+        "run": rid, "cut": _token(rid, cursor, focus), "cursor": cursor, "commit": upto, "head": head,
+        "live": upto == head, "newer": len([t for t in trs if t.id > upto]), "focus": focus,
+        "events": [_event(t, views.path, views.arms) for t in shown], "positions": list(positions.values()),
+        "versions": versions, "verdicts": found})
 
 
 def pin(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
     """Pin a cut (an event cursor, optionally a focus version): an opaque token that later reads resolve exactly."""
-    runs.meta_row(host, actor, rid)
+    meta = runs.meta_row(host, actor, rid)
     cursor = body.get("cursor")
     focus = body.get("focus")
     if cursor is None:
-        cursor = _head(host, [r.id for r in runs._tree(host, rid)])
+        _, trs, _ = _load(host, rid, actor, meta)
+        cursor = trs[-1].id if trs else 0
     if not (type(cursor) is int and cursor >= 0):
         raise bad("cursor is an event cursor", location="cursor")
     return cut(host, actor, rid, _token(rid, cursor, focus if isinstance(focus, str) else None))
@@ -636,10 +725,10 @@ def _side(host: Host, actor: str, spec: Any, where: str) -> tuple[str, str, dict
     if not isinstance(spec, dict) or not isinstance(spec.get("run"), str):
         raise bad("a side is a run id or {run, callPath?, loop?, round?}", location=where)
     rid = spec["run"]
-    runs.meta_row(host, actor, rid)
+    meta = runs.meta_row(host, actor, rid)
     target = rid
     if spec.get("callPath"):
-        tree = runs._tree(host, rid)
+        tree, _, _ = _load(host, rid, actor, meta)
         target = next((r.id for r in tree if runs.author_path(r.call_path) == spec["callPath"]), None)
         if target is None:
             raise missing("no such invocation")
@@ -654,28 +743,80 @@ def _side(host: Host, actor: str, spec: Any, where: str) -> tuple[str, str, dict
 def compare_runs(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     """Any two runs of the store the actor may read (a fork and its source, two revisions, two invocations of one
     tree, or two local Rounds of one run), aligned by stable id through `workflows.native.service.compare_runs`, plus
-    the verified results: each check verdict by (rule, site, occurrence) and each run's final status."""
+    the verified results: each check verdict by (rule, site, occurrence) as the actor may read it, each run's final
+    status and, for two whole runs, their steps aligned by root Round (`align_rounds`). Values are compared in the
+    view the actor's current grants give it (the stricter one of both projects); an invocation hidden from it is not
+    a side and is not read."""
     ra, a, sa = _side(host, actor, body.get("a"), "a")
     rb, b, sb = _side(host, actor, body.get("b"), "b")
     if (sa is None) != (sb is None):
         raise bad("select a Round on both sides or on neither", location="b.round")
-    out = nsvc.compare_runs(host.engine, a, b, runs.viewer(actor), (sa, sb) if sa else None)
+    metas = [runs.meta_row(host, actor, ra), runs.meta_row(host, actor, rb)]
+    whos = {runs.viewer(actor, host, m["project_id"]) for m in metas}
+    who = "reviewer" if whos == {"reviewer"} else "author"
+    out = nsvc.compare_runs(host.engine, a, b, who, (sa, sb) if sa else None)
 
     def verdicts(root: str, run: str) -> dict[tuple[str, str, int], dict[str, Any]]:
-        rows = host.session.read(lambda db: db.execute(
-            "SELECT rule_id, site, verdict, operands FROM check_result WHERE run_id=? ORDER BY transition_seq",
-            (run,)).fetchall())
         got: dict[tuple[str, str, int], dict[str, Any]] = {}
-        for r in rows:
-            n = sum(1 for k in got if k[:2] == (r["rule_id"], r["site"])) + 1
-            got[(r["rule_id"], r["site"], n)] = {"verdict": r["verdict"], "operands": json.loads(r["operands"])}
+        for v in runs.verdicts(host, actor, root):
+            if v["run"] != run:
+                continue
+            n = sum(1 for k in got if k[:2] == (v["rule"], v["site"])) + 1
+            got[(v["rule"], v["site"], n)] = {k: v[k] for k in ("verdict", "operands", "evidence", "severity")
+                                              if k in v}
         return got
     va, vb = verdicts(ra, a), verdicts(rb, b)
     out["verdicts"] = [{"rule": k[0], "site": k[1], "occurrence": k[2], "a": va.get(k), "b": vb.get(k),
                         "same": (va.get(k) or {}).get("verdict") == (vb.get(k) or {}).get("verdict")}
                        for k in [*va, *(k for k in vb if k not in va)]]
+    if sa is None and (a, b) == (ra, rb):
+        out["steps"] = align_rounds(host, actor, (("a", a), ("b", b)))
     out["a"], out["b"] = {"run": ra, "invocation": a, "round": sa}, {"run": rb, "invocation": b, "round": sb}
-    return out
+    return access.shown(host, actor, metas[1], access.shown(host, actor, metas[0], out))
+
+
+def align_rounds(host: Host, actor: str, sides: tuple[tuple[str, str], tuple[str, str]]) -> dict[str, Any]:
+    """Two runs aligned by root Round and node (`sides`: (name, run) twice; a branch's inherited Rounds resolved from
+    their owner, `forks._steps`): the Rounds only one side reached (`missing`), per Round the nodes only one side ran
+    (`only<Name>`), the selected outcome of each shared step with its changed input operands, the first node whose
+    input operands differ (with both values) and each side's requested and effective Loop exit."""
+    from . import forks
+
+    (na, ra), (nb, rb) = sides
+    steps = {na: forks._steps(host, actor, ra), nb: forks._steps(host, actor, rb)}
+    sa, sb = steps[na], steps[nb]
+    only_a, only_b = "only" + na[:1].upper() + na[1:], "only" + nb[:1].upper() + nb[1:]
+    rounds = []
+    first = None
+    for n in sorted(set(sa) | set(sb)):
+        xa = [e for e in sa.get(n, []) if e["kind"] in ("node", "resume", "return")]
+        xb = [e for e in sb.get(n, []) if e["kind"] in ("node", "resume", "return")]
+        la, lb = [e["node"] for e in xa], [e["node"] for e in xb]
+        row: dict[str, Any] = {"round": n, only_a: [x for x in la if x not in lb], only_b: [x for x in lb if x not in la],
+                               "missing": nb if n not in sb else na if n not in sa else None, "steps": []}
+        for ea in xa:
+            eb = next((e for e in xb if e["node"] == ea["node"]), None)
+            if eb is None:
+                continue
+            i_a, i_b = forks._inputs(host, ea["run"], ea["op"]), forks._inputs(host, eb["run"], eb["op"])
+            changed = sorted(p for p in set(i_a) | set(i_b) if i_a.get(p) != i_b.get(p))
+            row["steps"].append({"node": ea["node"], "outcome": [ea["outcome"], eb["outcome"]],
+                                 "inherited": bool(eb.get("inherited")),
+                                 "changed": {p: [i_a.get(p), i_b.get(p)] for p in changed}})
+            if changed and first is None:
+                first = {"round": n, "node": ea["node"], "port": changed[0], na: i_a.get(changed[0]),
+                         nb: i_b.get(changed[0])}
+        rounds.append(row)
+    ends = {}
+    for k, rid in sides:
+        r = runs.get_run(host, actor, rid)
+        last = max(steps[k], default=None)
+        evs = steps[k].get(last, []) if last else []
+        branch = [e for e in evs if e["kind"] == "node" and (e.get("route") or {}).get("repeat")]
+        ends[k] = {"status": r["status"], "exitReason": r["exitReason"], "rounds": last,
+                   "requested": "repeat" if branch else (r["exitReason"] or None),
+                   "forced": bool(branch) and r["exitReason"] == "budget_exhausted", "outputs": r["outputs"]}
+    return {"rounds": rounds, "firstChange": first, "ends": ends}
 
 
 def history(host: Host, actor: str, rid: str, at: Any, direction: str) -> dict[str, Any]:
@@ -683,9 +824,9 @@ def history(host: Host, actor: str, rid: str, at: Any, direction: str) -> dict[s
     any provider and nothing is written."""
     if direction not in ("prev", "next"):
         raise bad("direction is prev or next", location="direction")
-    runs.meta_row(host, actor, rid)
+    meta = runs.meta_row(host, actor, rid)
     cursor, _ = _cursor_of(at, rid)
-    _, trs, _ = _load(host, rid)
+    _, trs, _ = _load(host, rid, actor, meta)
     ends = sorted(set(_commits(trs).values()))
     if not ends:
         raise missing("the run has no events")
@@ -717,18 +858,62 @@ def watch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, A
     return {"run": rid, "cut": c["cut"], "cursor": c["cursor"], "watches": out}
 
 
+def _node_def(d: dict[str, Any], loop: str | None, node: str | None) -> dict[str, Any]:
+    scope = ((d.get("nodes") or {}).get(loop) or {}).get("nodes") or {} if loop else d.get("nodes") or {}
+    return scope.get(node or "") or {}
+
+
+def _step_io(t: WfTransition, rows: list[WfData], visible: dict[str, dict[str, Any]], place: dict[str, int]
+             ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """(input port → version, output port → version) of one committed step, as visible at the cut."""
+    dec = json.loads(t.decision_json or "{}")
+    ins = {p: visible[b["version"]] for p, b in (dec.get("inputs") or {}).items()
+           if isinstance(b, dict) and b.get("version") in visible}
+    outs = {r.port: visible[r.id] for r in rows if r.run_id == t.run_id and t.op_id and r.op_id == t.op_id and r.port
+            and place.get(r.id) == t.id and r.id in visible}
+    return ins, outs
+
+
+def _decided(t: WfTransition, mine: list[WfTransition], d: dict[str, Any], rows: list[WfData],
+             visible: dict[str, dict[str, Any]], place: dict[str, int]) -> dict[str, Any]:
+    """What routed a Loop transition (`repeat`, `exit`): the last Decision of the Round that ended (its predicate:
+    node, operands and value) and its last Branch (the selected path: node, case and route)."""
+    prior = [x for x in mine if x.seq < t.seq and x.loop_node == t.loop_node and x.kind in ("node", "resume")]
+    if not prior:
+        return {}
+    last = [x for x in prior if x.iteration == prior[-1].iteration]
+    out: dict[str, Any] = {}
+    for x in reversed(last):
+        kind = _node_def(d, x.loop_node, x.node).get("kind")
+        if kind == "branch" and "path" not in out:
+            out["path"] = {"event": x.id, "node": x.node, "round": x.iteration, "case": x.outcome,
+                           "route": json.loads(x.route_json) if x.route_json else None}
+        elif kind == "decision" and "predicate" not in out:
+            ins, outs = _step_io(x, rows, visible, place)
+            out["predicate"] = {"event": x.id, "node": x.node, "round": x.iteration, "op": _node_def(
+                d, x.loop_node, x.node).get("op"), "operands": {p: v["value"] for p, v in ins.items()},
+                "value": {p: v["value"] for p, v in outs.items()}}
+    return out
+
+
 def producer(host: Host, actor: str, rid: str, version: str, at: Any = None) -> dict[str, Any]:
     """Find the producer of a data version and trace it back: each link names the version, how it was made (a copy:
-    a Loop slot from its source or feedback, a published result, a caller's projection of a child's sealed result;
-    or a computation: the node and the inputs it read) and its control cause (the committed step that placed it and
-    the step that routed there). The chain crosses a call into the child's End output."""
+    a Loop slot from its source or feedback, with the predicate and the selected path that routed the Round; a
+    published result; a caller's projection of a child's sealed result, with the call site's mapping and the child;
+    a version imported by a fork from the run it was forked from, followed into that run across the cutoff; or a
+    computation: the node, the inputs it read and the outputs it committed) and its control cause (the committed step
+    that placed it and the step that routed there). The chain crosses a call into the child's End output; a child
+    hidden from the actor ends it."""
+    meta = runs.meta_row(host, actor, rid)
     c = cut(host, actor, rid, at)
-    tree, trs, rows = _load(host, rid)
+    tree, trs, rows = _load(host, rid, actor, meta)
     upto = c["commit"]
     trs = [t for t in trs if t.id <= upto]
     visible = {v["version"]: v for v in c["versions"]}
     if version not in visible:
         raise missing("no such version at this cut")
+    runs_by = {r.id: r for r in tree}
+    defs = {r.id: json.loads(r.definition_json) for r in tree}
     by_id = {r.id: r for r in rows}
     by_run: dict[str, list[WfTransition]] = {}
     for t in trs:
@@ -737,9 +922,10 @@ def producer(host: Host, actor: str, rid: str, version: str, at: Any = None) -> 
     place = _placement(trs, rows)
     chain: list[dict[str, Any]] = []
     cur: str | None = version
+    tail: list[dict[str, Any]] = []
     while cur is not None and cur in visible and len(chain) < 64:
         r = by_id[cur]
-        link = dict(visible[cur])
+        link = dict(visible[cur], root=rid)
         placed = place.get(cur)
         mine = by_run.get(r.run_id) or []
         t = next((x for x in mine if x.id == placed), None)
@@ -748,31 +934,245 @@ def producer(host: Host, actor: str, rid: str, version: str, at: Any = None) -> 
             "event": t.id, "kind": t.kind, "node": t.node, "loop": t.loop_node, "round": t.iteration, "outcome": t.outcome,
             "after": None if not before else {"event": before[-1].id, "kind": before[-1].kind, "node": before[-1].node,
                                               "round": before[-1].iteration, "outcome": before[-1].outcome}}
+        dec = json.loads(t.decision_json or "{}") if t is not None else {}
+        imported = ((dec.get("fork") or {}).get("imports") or dec.get("imports") or {}).get(r.data_id) or {}
         nxt = None
-        if cur in derived:
+        if t is not None and t.kind in ("enter", "call") and imported.get("version") == cur:
+            link["how"] = "imported"
+            link["origin"] = imported.get("origin")
+            src = (imported.get("origin") or {})
+            try:
+                if src.get("run") and src.get("version"):
+                    owner = host.session.read(lambda db: db.execute(
+                        "SELECT w.root_id FROM wf_runs w WHERE w.id=?", (src["run"],)).fetchone())
+                    if owner is not None:
+                        tail = producer(host, actor, owner[0], src["version"])["chain"]
+            except ApiError:
+                tail = []  # the run it came from is not readable: the chain ends at the import
+        elif cur in derived:
             link["how"] = "copy"
             nxt = derived[cur].get("version")
+            if t is not None and t.kind in ("repeat", "exit"):
+                link.update(_decided(t, mine, defs[r.run_id], rows, visible, place))
         elif r.source == "call" and t is not None and t.kind == "return":
-            dec = json.loads(t.decision_json or "{}")
+            node = _node_def(defs[r.run_id], t.loop_node, t.node)
             link["how"] = "projection"
-            link["child"] = {"run": dec.get("child"), "status": dec.get("status"), "seal": dec.get("seal")}
-            kids = [x for x in rows if x.run_id == dec.get("child") and x.port == r.port and x.source == "output"
-                    and _is_end(trs, x)]
+            link["mapping"] = {"node": runs._site(t.loop_node, t.node), "from": next(
+                (p for p, did in (node.get("out") or {}).items() if did == r.data_id), r.port), "to": r.data_id}
+            kid = runs_by.get(dec.get("child"))
+            link["child"] = None if kid is None else {
+                "run": kid.id, "callPath": runs.author_path(kid.call_path), "status": dec.get("status"),
+                "seal": dec.get("seal")}
+            kids = [x for x in rows if kid is not None and x.run_id == kid.id and x.port == r.port
+                    and x.source == "output" and _is_end(trs, x)]
             nxt = kids[-1].id if kids else None
         elif r.source == "output" and t is not None:
-            dec = json.loads(t.decision_json or "{}")
             ins = {p: b.get("version") for p, b in (dec.get("inputs") or {}).items() if isinstance(b, dict)}
             if t.kind == "end" and r.port in ins:
                 link["how"] = "result"
                 nxt = ins[r.port]
             else:
                 link["how"] = "computed"
-                link["inputs"] = [visible[v] for v in ins.values() if v in visible]
+                i_, o_ = _step_io(t, rows, visible, place)
+                link["inputs"] = list(i_.values())
+                link["outputs"] = o_
         else:
             link["how"] = r.source
         chain.append(link)
         cur = nxt
-    return {"run": rid, "cut": c["cut"], "version": version, "chain": chain}
+    return {"run": rid, "cut": c["cut"], "version": version, "chain": chain + tail}
+
+
+# ====================================================================== navigation
+VIEWS = ("combined", "data", "computation", "control")
+NAV = ("open", "producer", "back", "previousRound", "nextRound", "parent", "view", "live")
+MAX_BACK = 32
+
+
+def _sel_token(rid: str, sel: dict[str, Any], back: list[dict[str, Any]]) -> str:
+    raw = canonical({"run": rid, "sel": sel, "back": back[-MAX_BACK:]})
+    return "sel_" + base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _sel_of(token: Any, rid: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A selection token → (selection, back stack). Opaque to the client; it grants nothing: every read re-checks
+    the reader's rights and resolves the selection at its cut again."""
+    try:
+        raw = json.loads(base64.urlsafe_b64decode(str(token)[4:] + "==").decode())
+        assert str(token).startswith("sel_") and raw["run"] == rid and isinstance(raw["sel"], dict)
+        return raw["sel"], list(raw["back"])
+    except Exception:
+        raise missing("no such selection") from None
+
+
+def _where(host: Host, actor: str, meta: Any, rid: str, sel: dict[str, Any]) -> dict[str, Any]:
+    """Resolve a selection at its cut: the selected event (a committed step or Loop transition, or the step that
+    placed the selected version), its invocation, call path, Loop, local Round and the enclosing Rounds of its
+    callers, its operation and attempt, Fork arm, inputs, outputs and control facts. Nothing later than the cut and
+    nothing hidden from the actor resolves. A selection may lie in another run tree (`root`: the run a fork was
+    forked from), read with the actor's rights there."""
+    if sel.get("root") and sel["root"] != rid:
+        rid = sel["root"]
+        meta = runs.meta_row(host, actor, rid)
+    c = cut(host, actor, rid, sel.get("cut"))
+    tree, trs, rows = _load(host, rid, actor, meta)
+    trs = [t for t in trs if t.id <= c["commit"]]
+    visible = {v["version"]: v for v in c["versions"]}
+    place = _placement(trs, rows)
+    by_ev = {t.id: t for t in trs}
+    version = sel.get("version")
+    if version is not None and version not in visible:
+        raise missing("no such version at this cut")
+    ev = sel.get("event")
+    if ev is None and version is not None:
+        ev = visible[version]["cursor"]
+    t = by_ev.get(ev) if isinstance(ev, int) else None
+    if t is None:
+        raise missing("no such event at this cut")
+    runs_by = {r.id: r for r in tree}
+    paths = {r.id: runs.author_path(r.call_path) for r in tree}
+    arms = {r.id: arms_of(json.loads(r.definition_json)) for r in tree}
+    e = _event(t, paths, arms)
+    parents = []
+    r = runs_by[t.run_id]
+    while r.parent_id and r.parent_id in runs_by:
+        call = next((x for x in trs if x.run_id == r.parent_id and x.kind == "call" and x.op_id == r.call_key), None)
+        if call is None:
+            break
+        parents.append({"invocation": r.parent_id, "callPath": paths[r.parent_id], "event": call.id,
+                        "loop": call.loop_node, "round": call.iteration, "node": call.node})
+        r = runs_by[r.parent_id]
+    mine = [x for x in trs if x.run_id == t.run_id]
+    ins, outs = _step_io(t, rows, visible, place)
+    tries = [{"event": x.id, "attempt": x.attempt, "kind": x.kind, "outcome": x.outcome}
+             for x in mine if t.op_id and x.op_id == t.op_id and x.kind not in ("repeat", "exit", "enter")]
+    nxt = next((x for x in mine if x.seq > t.seq), None)
+    d = json.loads(runs_by[t.run_id].definition_json)
+    control = {"event": t.id, "kind": t.kind, "outcome": t.outcome, "route": e["route"],
+               "next": None if nxt is None else {"event": nxt.id, "kind": nxt.kind, "node": nxt.node,
+                                                 "round": nxt.iteration},
+               "nodeKind": _node_def(d, t.loop_node, t.node).get("kind")}
+    if t.kind in ("repeat", "exit"):
+        control.update(_decided(t, mine, d, rows, visible, place))
+    elif control["nodeKind"] == "decision":
+        control["predicate"] = {"operands": {p: v["value"] for p, v in ins.items()},
+                                "value": {p: v["value"] for p, v in outs.items()}}
+    elif control["nodeKind"] == "branch":
+        control["path"] = {"case": t.outcome, "route": e["route"]}
+    note = next((x.note for x in trs if x.id == t.id), None)
+    where = {"run": rid, "invocation": t.run_id, "callPath": paths[t.run_id], "loop": t.loop_node,
+             "round": t.iteration, "parents": parents, "node": t.node, "op": t.op_id, "attempt": t.attempt,
+             "arm": e.get("arm"), "event": t.id, "version": version, "view": sel.get("view") or "combined",
+             "cut": c["cursor"] if sel.get("cut") is not None else None, "commit": c["commit"], "live": c["live"],
+             "newer": c["newer"]}
+    return {"selection": where, "trs": trs, "mine": mine, "visible": visible, "rows": rows, "place": place,
+            "data": {"version": visible.get(version) if version else None, "inputs": ins, "outputs": outs},
+            "computation": {"node": t.node, "op": t.op_id, "attempt": t.attempt, "attempts": tries, "note": note,
+                            "inputs": {p: v["value"] for p, v in ins.items()},
+                            "outputs": {p: v["value"] for p, v in outs.items()}},
+            "control": control}
+
+
+def _in_round(ctx: dict[str, Any], delta: int) -> dict[str, Any]:
+    """The same node of the same invocation and Loop one local Round earlier or later (the attempt that committed;
+    the Round's first event when the node did not run in it)."""
+    w = ctx["selection"]
+    if not w["loop"]:
+        raise conflict("the selection is not inside a Loop", "no_round")
+    want = w["round"] + delta
+    there = [x for x in ctx["mine"] if x.loop_node == w["loop"] and x.iteration == want]
+    if want < 1 or not there:
+        raise conflict(f"local Round {want} of {w['loop']} has no committed event at this cut", "no_round")
+    same = [x for x in there if x.node == w["node"] and x.kind in ("node", "resume", "return", "call")]
+    hit = next((x for x in same if x.attempt == w["attempt"]), None) or (same[-1] if same else there[0])
+    return {"event": hit.id}
+
+
+def navigate(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Navigate a run tree without changing it: `command` open (an `event` cursor or a data `version`, optionally at
+    a `cut`), producer (of the selected version, or of the selected step's input `port`), back, previousRound /
+    nextRound (the same node in the neighbouring local Round), parent (the caller's call step in the enclosing
+    Round), view (combined | data | computation | control) or live (drop the pinned cut). `selection` is the token
+    of the current selection: it carries the selection, its cut and the back stack, so a view change keeps both the
+    selection and the timeline cursor. The answer is the resolved selection, its pane for the view, the token and,
+    for producer, the trace of the followed version."""
+    meta = runs.meta_row(host, actor, rid)
+    command = body.get("command") or "open"
+    if command not in NAV:
+        raise bad("command is one of " + ", ".join(NAV), location="command")
+    sel, back = _sel_of(body["selection"], rid) if body.get("selection") is not None else (None, [])
+    if command != "open" and sel is None:
+        raise bad("select something first", location="selection")
+    view = body.get("view")
+    if view is not None and view not in VIEWS:
+        raise bad("view is one of " + ", ".join(VIEWS), location="view")
+    trace = None
+    if command == "open":
+        at = body.get("cut", (sel or {}).get("cut"))
+        if at is not None:
+            at, _ = _cursor_of(at, rid)
+        new: dict[str, Any] = {"cut": at, "view": view or (sel or {}).get("view") or "combined"}
+        if isinstance(body.get("event"), int) and not isinstance(body["event"], bool):
+            new["event"] = body["event"]
+        elif isinstance(body.get("version"), str):
+            new["version"] = body["version"]
+        else:
+            raise bad("open an event cursor or a data version", location="event")
+        if sel is not None:
+            back.append(sel)
+    elif command == "view":
+        if view is None:
+            raise bad("view is one of " + ", ".join(VIEWS), location="view")
+        new = dict(sel, view=view)
+    elif command == "live":
+        new = dict(sel, cut=None)
+    elif command == "back":
+        if not back:
+            raise conflict("there is nothing to go back to", "no_back")
+        new = back.pop()
+    else:
+        ctx = _where(host, actor, meta, rid, sel)
+        keep = {"cut": sel.get("cut"), "view": sel.get("view") or "combined",
+                **({"root": sel["root"]} if sel.get("root") else {})}
+        if command == "parent":
+            ps = ctx["selection"]["parents"]
+            if not ps:
+                raise conflict("the selection has no caller", "no_parent")
+            new = dict(keep, event=ps[0]["event"])
+        elif command in ("previousRound", "nextRound"):
+            new = dict(keep, **_in_round(ctx, -1 if command == "previousRound" else 1))
+        else:
+            port = body.get("port")
+            if port is not None:
+                got = ctx["data"]["inputs"].get(port)
+                if got is None:
+                    raise missing("the selected step read no such input")
+                new = dict(keep, version=got["version"], **({"root": sel["root"]} if sel.get("root") else {}))
+                trace = producer(host, actor, sel.get("root") or rid, got["version"], sel.get("cut"))["chain"]
+            else:
+                v = ctx["selection"]["version"]
+                if v is None:
+                    raise bad("select a version or name an input port", location="port")
+                trace = producer(host, actor, sel.get("root") or rid, v, sel.get("cut"))["chain"]
+                if len(trace) > 1:
+                    nxt = trace[1]
+                    new = dict(keep, version=nxt["version"])
+                    if nxt.get("root") != (sel.get("root") or rid):  # across a fork's cutoff, into its source run
+                        new.update(root=nxt["root"], cut=None)
+                elif trace and trace[0].get("how") == "computed" and ctx["selection"]["event"] != \
+                        (trace[0].get("control") or {}).get("event"):
+                    new = dict(keep, version=v, event=trace[0]["control"]["event"])
+                else:
+                    raise conflict("the selected version has no producer in this run", "no_producer")
+        back.append(sel)
+    ctx = _where(host, actor, meta, rid, new)
+    w = ctx["selection"]
+    pane = {k: ctx[k] for k in ("data", "computation", "control")} if w["view"] == "combined" else {
+        w["view"]: ctx[w["view"]]}
+    out = {"selection": w, "token": _sel_token(rid, new, back), "back": len(back), "pane": pane}
+    if trace is not None:
+        out["trace"] = trace
+    return access.shown(host, actor, meta, out)
 
 
 def _is_end(trs: list[WfTransition], r: WfData) -> bool:
@@ -790,5 +1190,5 @@ def to_draft(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str
     return dict(d, fromRun=rid, fromRevision=meta["root_rev"], cut=c["cut"] if c else None)
 
 
-__all__ = ["command", "compare_cuts", "cut", "gate_view", "held_gates", "history", "hold", "hold_run", "on_commit",
-           "pin", "producer", "step_status", "to_draft", "watch"]
+__all__ = ["align_rounds", "command", "compare_cuts", "compare_runs", "cut", "gate_view", "held_gates", "history", "hold",
+           "hold_run", "on_commit", "navigate", "pin", "producer", "step_status", "to_draft", "watch"]

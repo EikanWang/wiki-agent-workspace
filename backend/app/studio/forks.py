@@ -653,10 +653,10 @@ def _inputs(host: Host, rid: str, op: str | None) -> dict[str, Any]:
 
 
 def diff(host: Host, actor: str, child: str) -> dict[str, Any]:
-    """What a branch changed against the run it was forked from, aligned by root Round and node (the branch's
-    inherited Rounds resolved from their owner): the Rounds only one side reached, per Round the nodes missing on
-    either side, the first node whose input operands differ (with both values), the selected outcome of each step
-    and each side's requested and effective Loop exit. Comparing arbitrary runs is not a fork concern."""
+    """What a branch changed against the run it was forked from: the general Round alignment of two runs
+    (`debug.align_rounds`, sides named source and fork), the branch's inherited Rounds resolved from their owner."""
+    from . import debug
+
     runs.meta_row(host, actor, child, "run")
     o = host.session.read(lambda db: db.execute("SELECT parent_run FROM branch_origin WHERE child_run=?",
                                                 (child,)).fetchone())
@@ -664,38 +664,5 @@ def diff(host: Host, actor: str, child: str) -> dict[str, Any]:
         raise rejected("the run is not a fork", "not_a_fork", location="run")
     source = o["parent_run"]
     runs.meta_row(host, actor, source, "run")
-    sides = {"source": _steps(host, actor, source), "fork": _steps(host, actor, child)}
-    ss, sf = sides["source"], sides["fork"]
-    rounds = []
-    first = None
-    for n in sorted(set(ss) | set(sf)):
-        xs = [e for e in ss.get(n, []) if e["kind"] in ("node", "resume", "return")]
-        xf = [e for e in sf.get(n, []) if e["kind"] in ("node", "resume", "return")]
-        ns, nf = [e["node"] for e in xs], [e["node"] for e in xf]
-        row: dict[str, Any] = {"round": n, "onlySource": [x for x in ns if x not in nf],
-                               "onlyFork": [x for x in nf if x not in ns],
-                               "missing": "fork" if n not in sf else "source" if n not in ss else None, "steps": []}
-        for es in xs:
-            ef = next((e for e in xf if e["node"] == es["node"]), None)
-            if ef is None:
-                continue
-            i_s, i_f = _inputs(host, es["run"], es["op"]), _inputs(host, ef["run"], ef["op"])
-            changed = sorted(p for p in set(i_s) | set(i_f) if i_s.get(p) != i_f.get(p))
-            row["steps"].append({"node": es["node"], "outcome": [es["outcome"], ef["outcome"]],
-                                 "inherited": bool(ef.get("inherited")),
-                                 "changed": {p: [i_s.get(p), i_f.get(p)] for p in changed}})
-            if changed and first is None:
-                first = {"round": n, "node": es["node"], "port": changed[0], "source": i_s.get(changed[0]),
-                         "fork": i_f.get(changed[0])}
-        rounds.append(row)
-    ends = {}
-    for k, rid in (("source", source), ("fork", child)):
-        r = runs.get_run(host, actor, rid)
-        last = max(sides[k], default=None)
-        steps = sides[k].get(last, []) if last else []
-        branch = [e for e in steps if e["kind"] == "node" and (e.get("route") or {}).get("repeat")]
-        ends[k] = {"status": r["status"], "exitReason": r["exitReason"], "rounds": last,
-                   "requested": "repeat" if branch else (r["exitReason"] or None),
-                   "forced": bool(branch) and r["exitReason"] == "budget_exhausted",
-                   "outputs": r["outputs"]}
-    return {"source": source, "fork": child, "rounds": rounds, "firstChange": first, "ends": ends}
+    return {"source": source, "fork": child,
+            **debug.align_rounds(host, actor, (("source", source), ("fork", child)))}
