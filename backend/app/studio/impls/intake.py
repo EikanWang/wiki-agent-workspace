@@ -178,14 +178,14 @@ def _put(ctx: Any, kind: str, body: Any) -> dict[str, Any]:
 
 
 def _state(ctx: Any, state: dict[str, Any]) -> dict[str, Any]:
-    body = _artifacts(ctx).get(state.get("ref"), "intake_state")
+    body = _artifacts(ctx).get(state.get("ref"), "intake_state", ctx)
     if state.get("answers") != len(body["answers"]) or list(state.get("unresolved") or []) != body["unresolved"]:
         raise InvalidOutput("the intake state does not match its sealed record")
     return body
 
 
 def _report(ctx: Any, report: dict[str, Any]) -> dict[str, Any]:
-    body = _artifacts(ctx).get(report.get("ref"), "intake_report")
+    body = _artifacts(ctx).get(report.get("ref"), "intake_report", ctx)
     if canonical(_plain(_visible(body, report["ref"]))) != canonical(_plain(report)):
         raise InvalidOutput("the validation report does not match its sealed record")
     return body
@@ -453,7 +453,7 @@ def seal(desc: dict[str, Any]):
         rep = _report(ctx, values["report"])
         if rep["disposition"] != "ready" or rep["spec"] is None:
             raise InvalidOutput("only a ready report carries a TaskSpec to seal")
-        _artifacts(ctx).get(rep["spec"], "task_spec")
+        _artifacts(ctx).get(rep["spec"], "task_spec", ctx)
         return NativeResult("done", {"result": _result("ready", rep["spec"], [], "ready")})
     return run
 
@@ -529,7 +529,7 @@ def end(desc: dict[str, Any]):
 def _spec(ctx: Any, result: dict[str, Any]) -> dict[str, Any]:
     if result.get("tag") != "ready" or result.get("spec") is None:
         raise InvalidOutput("an incomplete intake result carries no dispatchable task")
-    return _artifacts(ctx).get(result["spec"], "task_spec")
+    return _artifacts(ctx).get(result["spec"], "task_spec", ctx)
 
 
 @impl("intake.parameters")

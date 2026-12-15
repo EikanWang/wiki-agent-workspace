@@ -235,7 +235,7 @@ def _world(ctx: Any) -> Any:
 def _load(ctx: Any, state: dict[str, Any]) -> dict[str, Any]:
     if state.get("ref") is None:
         return json.loads(json.dumps(EMPTY))
-    return {**json.loads(json.dumps(EMPTY)), **_world(ctx).artifacts.get(state["ref"], "wiki_state")}
+    return {**json.loads(json.dumps(EMPTY)), **_world(ctx).artifacts.get(state["ref"], "wiki_state", ctx)}
 
 
 def _save(ctx: Any, phase: str, st: dict[str, Any]) -> dict[str, Any]:
@@ -580,7 +580,7 @@ def decide(desc: dict[str, Any]):
 @impl("wiki.render")
 def render(desc: dict[str, Any]):
     def run(ctx, values):
-        snap = _world(ctx).artifacts.get(values["snapshot"], "release_candidate")
+        snap = _world(ctx).artifacts.get(values["snapshot"], "release_candidate", ctx)
         reason = values["reason"]
         lines = [f"{c['text']} [{', '.join(c['citations'])}]" for c in snap["claims"]]
         if snap["unresolved"]:

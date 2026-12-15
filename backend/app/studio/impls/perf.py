@@ -97,7 +97,7 @@ def _load(ctx: Any, state: dict[str, Any]) -> dict[str, Any]:
     _check_setup(state["setup"])
     if state.get("ref") is None:
         return _fresh(state["setup"])
-    return {**_fresh(state["setup"]), **_world(ctx).artifacts.get(state["ref"], "perf_state")}
+    return {**_fresh(state["setup"]), **_world(ctx).artifacts.get(state["ref"], "perf_state", ctx)}
 
 
 def _save(ctx: Any, state: dict[str, Any], st: dict[str, Any], step: str) -> dict[str, Any]:
@@ -667,9 +667,9 @@ def finish(ctx, values):
                         note=f"{reason}: {st['verified']} at {report['verifiedUs']} us")
 
 
-def history(host: Any, ref: dict[str, Any]) -> dict[str, Any]:
-    """The sealed history record a PerfState reference names (for trusted readers such as tests and exports)."""
-    return host.world.artifacts.get(ref, "perf_state")
+def history(host: Any, ref: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """The sealed history record a PerfState reference names, read as the run of `ctx` (see `Artifacts.get`)."""
+    return host.world.artifacts.get(ref, "perf_state", ctx)
 
 
 

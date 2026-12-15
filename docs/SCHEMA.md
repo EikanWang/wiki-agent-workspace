@@ -1473,7 +1473,9 @@ simulated rows are not stored here: they live in its `branch_origin.overrides`.
 ### `local_artifact`
 
 Records sealed by capabilities during a run: tool-call audit records, the assembled input of every provider
-attempt, binding-scoped memory and sealed artifacts.
+attempt, binding-scoped memory and sealed artifacts. A capability reads a sealed artifact back (`Artifacts.get`) only
+from the run tree that sealed it or a fork of that run, in the same project, while the run's launcher still holds
+`read`; a reference copied from another run or project is refused like a forged one.
 
 | Column | Type | Meaning |
 |---|---|---|

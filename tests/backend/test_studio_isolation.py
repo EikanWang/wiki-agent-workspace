@@ -1667,3 +1667,50 @@ def test_native_assert_a_copied_marker_a_forbidden_field_and_an_ungranted_tool_a
     rid = launch(st, publish(st, "workflow", "Leak forged", leak), topic="t")
     failed_with(st, rid, "access_denied")
     assert attempts(st, rid, "Secret writer") == [] and sink_count(st) == 0
+
+
+# ====================================================================== sealed artifacts are scoped to their run
+def test_a_sealed_artifact_reference_copied_from_another_project_or_run_is_refused(st):
+    from types import SimpleNamespace
+
+    from backend.app.workflows.adapters import InvalidOutput
+    from studio_support import s1_graph
+
+    def run_in(project, actor=service.OWNER):
+        st.project = project
+        a = st.take_agent(st.key("Take"))
+        wf = st.freeze(st.draft("workflow", st.key("S1"), s1_graph(a["agent"]["revision"])))
+        inputs = {p: st.input(p, "Integer", v) for p, v in (("count", 11), ("small", 2), ("large", 4))}
+        rid = runs.launch(st.host, actor, {"project": project, "requestId": st.key("run"), "revision": wf["revision"],
+                                           "inputs": inputs, "mode": "normal"})["run"]
+        st.drive(rid)
+        return SimpleNamespace(run=SimpleNamespace(id=rid, root=None), op_id=st.key("op"))
+
+    home = st.project
+    for cap in ("read", "run"):
+        grant(st, service.REVIEWER, cap)
+    mine = run_in(home, service.REVIEWER)
+    arts = st.host.world.artifacts
+    ref = arts.put(mine, "task_spec", {"goal": "ship"})
+    assert arts.get(ref, "task_spec", mine) == {"goal": "ship"}
+    # a reference copied into a run of another project, or of another run tree of the same project, is refused
+    other = st.new_project("Other")
+    foreign = run_in(other)
+    sibling = run_in(home)
+    for ctx in (foreign, sibling):
+        with pytest.raises(InvalidOutput, match="not a sealed task_spec of this run"):
+            arts.get(ref, "task_spec", ctx)
+    # the other project's own artifact is equally unreadable from home
+    theirs = arts.put(foreign, "task_spec", {"goal": "elsewhere"})
+    with pytest.raises(InvalidOutput):
+        arts.get(theirs, "task_spec", mine)
+    # a forged digest, the wrong kind, and a launcher who lost read are refused too
+    for bad, kind in ((dict(ref, sha256="0" * 64), "task_spec"), (ref, "perf_state")):
+        with pytest.raises(InvalidOutput):
+            arts.get(bad, kind, mine)
+    st.project = home
+    grant(st, service.REVIEWER, "read", False)
+    with pytest.raises(InvalidOutput):
+        arts.get(ref, "task_spec", mine)
+    grant(st, service.REVIEWER, "read")
+    assert arts.get(ref, "task_spec", mine) == {"goal": "ship"}

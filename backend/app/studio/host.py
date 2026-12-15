@@ -440,15 +440,30 @@ class Artifacts:
         aid, text = self.host.session.write(put)
         return {"ref": aid, "version": 1, "sha256": hashlib.sha256(text.encode()).hexdigest()}
 
-    def get(self, ref: Any, kind: str) -> Any:
+    def get(self, ref: Any, kind: str, ctx: Any) -> Any:
+        """The body a reference names, for the run of `ctx`: the artifact must have been sealed by that run's tree or
+        by a run it was forked from (same project), and the run's launcher must still read the project."""
         from ..workflows.adapters import InvalidOutput
 
         if not isinstance(ref, dict):
             raise InvalidOutput(f"{ref!r} is not a {kind} reference")
-        row = self.host.session.read(lambda db: db.execute(
-            "SELECT body, kind FROM local_artifact WHERE artifact_id=?", (ref.get("ref"),)).fetchone())
+        root = ctx.run.root or ctx.run.id
+
+        def get(db):
+            row = db.execute("SELECT body, kind, run_id FROM local_artifact WHERE artifact_id=?",
+                             (ref.get("ref"),)).fetchone()
+            me = db.execute("SELECT project_id, actor FROM run_meta WHERE run_id=?", (root,)).fetchone()
+            if row is None or me is None or "read" not in service.caps(db, me[1], me[0]):
+                return None
+            lineage, cur = [root], root
+            while (up := db.execute("SELECT parent_run FROM branch_origin WHERE child_run=?", (cur,)).fetchone()) \
+                    and up[0] not in lineage:
+                lineage.append(cur := up[0])
+            owner = db.execute("SELECT project_id FROM run_meta WHERE run_id=?", (row[2],)).fetchone()
+            return row if row[2] in lineage and owner is not None and owner[0] == me[0] else None
+        row = self.host.session.read(get)
         if row is None or row[1] != kind or hashlib.sha256(row[0].encode()).hexdigest() != ref.get("sha256"):
-            raise InvalidOutput(f"{ref.get('ref')} is not a sealed {kind} of this store (forged or mismatched)")
+            raise InvalidOutput(f"{ref.get('ref')} is not a sealed {kind} of this run (forged, foreign or mismatched)")
         return json.loads(row[0])
 
 
