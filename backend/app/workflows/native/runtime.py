@@ -764,6 +764,10 @@ def register_wait(a: _Activation) -> None:
         raise _Halt("invalid_output", f"{a.path}: nothing to correlate the wait by ({sorted(corr)})")
     deadline = (run.ledger.get("deadlines") or {}).get(a.op_id)
     kept = deadline is not None
+    by = cfg.get("deadlineBy")  # optional: an input port carrying an absolute deadline (epoch seconds) to keep
+    given = refs[by].value if by in refs else None
+    if deadline is None and isinstance(given, (int, float)) and not isinstance(given, bool):
+        deadline, kept = float(given), True
     if deadline is None:
         deadline = engine.adapters(run.id).clock.now().timestamp() + cfg["timeoutSeconds"]
     engine._op_started(run, a.path, h, a.op_id)
@@ -776,7 +780,7 @@ def register_wait(a: _Activation) -> None:
              wait=dict(id=new_id(), run_id=run.id, op_id=a.op_id, node=run.node, iteration=run.iteration,
                        event_type=cfg["event"], channel=run.channel, correlation_json=_dumps(corr), deadline=deadline,
                        status="active"),
-             ledger={"deadlines": {a.op_id: deadline}} if not kept else None)
+             ledger={"deadlines": {a.op_id: deadline}} if a.op_id not in (run.ledger.get("deadlines") or {}) else None)
 
 
 async def resume_wait(engine: Any, run: Any, wait_id: str, event_id: str, op_id: str, payload: dict[str, Any]) -> bool:
@@ -808,6 +812,12 @@ async def resume_wait(engine: Any, run: Any, wait_id: str, event_id: str, op_id:
         return False
     except Fail as exc:
         engine._fail(run, exc.code, f"{a.path}: {exc}", op_id, status=exc.status)
+        with engine.db.write() as s:  # the event decided the stop: it is consumed by this run, not left pending
+            from ...models import WfEvent
+
+            ev = s.get(WfEvent, event_id)
+            if ev is not None and ev.status == "pending":
+                ev.status, ev.note, ev.handled_at, ev.run_id, ev.wait_id = "consumed", exc.code, utcnow(), run.id, wait_id
         return False
     except EffectUnknown as exc:
         engine._terminal(run, "blocked", EFFECT_UNKNOWN, f"{a.path}: {exc}", op_id, extra={"effectKey": exc.key})

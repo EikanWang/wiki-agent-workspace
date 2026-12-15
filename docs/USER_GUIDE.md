@@ -1748,7 +1748,11 @@ network or a real model: Agents answer through deterministic local test provider
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
-  Rounds; pick one to fork the run from that Round with changed values (preview first).
+  Rounds; pick one to fork the run from that Round with changed values (preview first). A fork can start before or
+  after a Round, change a Loop value, a run input from that Round on (for example the goal) or a simulated reading
+  that only the new run sees. Selecting a step inside a nested workflow offers the start of its outer Round instead.
+  The new run inherits the earlier Rounds without running them again; its lineage shows what it inherited and what
+  it did itself, and its diff shows Round by Round what changed against the run it came from.
 - **Waits expire.** An Approval or Clarification not answered within a day takes its *timeout* route on its own;
   an answer sent later is refused. **continue** on a held run never approves anything.
 - **Usage** shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many
@@ -1764,6 +1768,9 @@ network or a real model: Agents answer through deterministic local test provider
   project of the same store as a draft (an API call for now: see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#export-and-import)). A copy with a missing, changed, foreign or unreadable
   component, a taken name or a call back into itself is refused whole.
+- **Performance pack.** With the `perf` pack installed you can draw a profile / validate / review / merge optimizer
+  from an empty project. Its measurements, profiles and pull-request states come from the project's observations
+  (added by the operator); a merge is promoted only after the merged head was reviewed and verified, once per merge.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

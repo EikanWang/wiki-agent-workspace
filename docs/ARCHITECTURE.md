@@ -167,7 +167,9 @@ backend/app/
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
                    release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
-                   `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver), host.py (one
+                   `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver; a Wait descriptor's
+                   `deadlineBy` names the Number input whose absolute deadline native/runtime.register_wait keeps
+                   across Rounds), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
@@ -177,8 +179,11 @@ backend/app/
                    compose.py + compose_routes.py (Agent leaf → child workflow,
                    extraction, per-site binding preview / adoption / rollback, call-cycle and depth checks also at
                    launch, library compatibility, project export / import; over workflows/agents.py previews),
-                   impls/ + catalog/ (capability packs: core, wiki — typed descriptors
-                   and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
+                   forks.py (historical fork: before / after / inner selection, typed slot / input /
+                   simulated observation overrides, snapshot checks, one branch per request id, lineage, the
+                   branch-vs-source diff), observations.py (a project's append-only external observations; a branch's
+                   simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf — typed descriptors and
+                   their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py (frozen build / catalog manifests), routes.py
                    (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest), remote.py (the CLI's
                    --server mode: store administration through the running server's routes)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,

@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import release, runs, service, store, transfer
+from . import forks, observations, release, runs, service, store, transfer
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -198,6 +198,21 @@ def add_sources(name: str, project: str, request: Request, body: dict[str, Any] 
     """Append revisions to the project's read-only local source collection (an operator action)."""
     h = _host(ctx, name)
     return h.session.write(service.add_sources, _actor(request, h), project, body)
+
+
+@router.get("/stores/{name}/projects/{project}/observations")
+def project_observations(name: str, project: str, request: Request, kind: str | None = None,
+                         ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(observations.list_observations, _actor(request, h), project, kind)
+
+
+@router.post("/stores/{name}/projects/{project}/observations")
+def add_observations(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                     ctx: AppContext = Depends(require_auth_mutating)):
+    """Append rows to the project's raw external observations (an operator action)."""
+    h = _host(ctx, name)
+    return h.session.write(observations.add_observations, _actor(request, h), project, body)
 
 
 @router.get("/stores/{name}/projects/{project}/catalog")
@@ -489,6 +504,18 @@ def usage(name: str, rid: str, request: Request, cut: int | None = None, ctx: Ap
 def boundaries(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
     return {"boundaries": runs.boundaries(h, _actor(request, h), rid)}
+
+
+@router.get("/stores/{name}/runs/{rid}/fork/lineage")
+def fork_lineage(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return forks.lineage(h, _actor(request, h), rid)
+
+
+@router.get("/stores/{name}/runs/{rid}/fork/diff")
+def fork_diff(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return forks.diff(h, _actor(request, h), rid)
 
 
 @router.post("/stores/{name}/runs/{rid}/fork/preview")

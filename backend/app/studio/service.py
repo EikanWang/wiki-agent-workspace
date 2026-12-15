@@ -210,6 +210,8 @@ def descriptor_problems(d: Any, types: dict[str, Any]) -> list[str]:
         if kind == "wait" and d.get("decisions") is not None and not (
                 isinstance(d["decisions"], dict) and set(d["decisions"].values()) <= set(d.get("outcomes") or {}) - {"timeout"}):
             out.append(f"{d['ref']}.decisions: maps reply values to non-timeout outcomes")
+        if kind == "wait" and d.get("deadlineBy") is not None and (d.get("inputs") or {}).get(d["deadlineBy"]) != "Number":
+            out.append(f"{d['ref']}.deadlineBy: names a Number input carrying the absolute deadline")
     if kind == "provider":
         if d.get("usageScope", "request") not in ("request", "host"):
             out.append(f"{d['ref']}.usageScope: request (each call's usage is reported) or host (opaque)")
