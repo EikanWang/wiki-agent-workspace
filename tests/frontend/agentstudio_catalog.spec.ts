@@ -25,7 +25,10 @@ function dropBytes(db: string, rev: string): { digest: string; size: number; hex
     const [size, hex] = sql(db, `SELECT size, hex(bytes) FROM blob WHERE digest='${e.sha256}'`).split("|");
     return { digest: e.sha256, size: Number(size), hex };
   });
-  for (const k of kept) sql(db, `DELETE FROM blob WHERE digest='${k.digest}'`);
+  // blobs refuse DELETE by trigger: a damaged store is simulated by lifting it for the deletion and restoring it verbatim
+  const trigger = sql(db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='blob_no_delete'");
+  const gone = kept.map((k) => `DELETE FROM blob WHERE digest='${k.digest}';`).join("");
+  sql(db, `BEGIN; DROP TRIGGER blob_no_delete; ${gone} ${trigger}; COMMIT;`);
   rmSync(`${db}.packages/${rev}`, { recursive: true, force: true });
   return kept;
 }
