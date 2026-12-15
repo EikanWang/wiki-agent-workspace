@@ -1,7 +1,8 @@
 """Test-fault hooks act only through a deterministic test double or the store's test-only flag: a real provider's
 profile that carries the fault settings and `Host.faults` change nothing for it, recorded `fault` observations are
 inert without the flag, and a slow fault advances the run's clock without any wall-clock wait. (The real
-interpreter's forge settings: `test_studio_intake.py::test_rt07_the_real_interpreter_ignores_every_test_fault_setting`.)"""
+interpreter's forge settings: `test_studio_intake.py::
+test_rt07_only_the_test_double_advertises_and_acts_on_the_test_fault_settings`.)"""
 
 import json
 import time

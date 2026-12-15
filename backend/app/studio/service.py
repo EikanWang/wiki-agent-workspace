@@ -14,6 +14,7 @@ import base64
 import binascii
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -105,10 +106,48 @@ def tokens_file(path: Path) -> Path:
     return Path(str(path) + ".principals.json")
 
 
-def seed_principals(db, path: Path) -> None:
-    """Two scoped synthetic principals with distinct project capabilities; their tokens stay in a 0600 file."""
-    if db.execute("SELECT 1 FROM principal LIMIT 1").fetchone():
-        return
+def read_tokens(path: Path) -> dict[str, str]:
+    try:
+        got = json.loads(tokens_file(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def write_tokens(path: Path, tokens: dict[str, str]) -> None:
+    """The principals' token file, created 0600 (never readable by others, not even briefly) and swapped in whole."""
+    f = tokens_file(path)
+    tmp = f.with_name(f".{f.name}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as out:
+            fd = -1
+            out.write(json.dumps(tokens, indent=1))
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, f)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def seed_principals(db, kept: dict[str, str]) -> dict[str, str] | None:
+    """Two scoped synthetic principals with distinct project capabilities. Returns the tokens the caller writes to
+    the 0600 token file (`write_tokens`) after this transaction commits, or None when the file it read (`kept`)
+    still holds every principal's token. Principals whose file was lost (a crash between the commit and the write)
+    get new tokens: only digests are stored, so a lost token cannot be recovered."""
+    rows = {r[0]: r[1] for r in db.execute("SELECT principal_id, token_digest FROM principal WHERE principal_id IN "
+                                           "(?,?)", (OWNER, REVIEWER))}
+    if rows:
+        if all(isinstance(kept.get(pid), str) and token_digest(kept[pid]) == dg for pid, dg in rows.items()):
+            return None
+        tokens = {pid: secrets.token_urlsafe(24) for pid in sorted(rows)}
+        for pid, tok in tokens.items():
+            db.execute("UPDATE principal SET token_digest=? WHERE principal_id=?", (token_digest(tok), pid))
+        return tokens
     seq = tick(db)
     tokens = {}
     for pid, display, have in ((OWNER, "Local owner", CAPS), (REVIEWER, "Local reviewer", REVIEWER_CAPS)):
@@ -124,9 +163,7 @@ def seed_principals(db, path: Path) -> None:
         for c in have:
             db.execute("INSERT INTO project_grant(principal_id,project_id,capability,granted_seq) VALUES(?,?,?,?)",
                        (pid, "local", c, seq))
-    f = tokens_file(path)
-    f.write_text(json.dumps(tokens, indent=1))
-    f.chmod(0o600)
+    return tokens
 
 
 def principal_for_token(db, token: str | None) -> str:

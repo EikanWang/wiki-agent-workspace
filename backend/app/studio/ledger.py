@@ -21,11 +21,14 @@ class InputVersion:
 
 @dataclass(frozen=True)
 class Admission:
-    """A Wait admission receipt (`wait_admission`): its kind (approval | answer), state and admitted body."""
+    """A Wait admission receipt (`wait_admission`): its kind (approval | answer), state, admitted body and the run
+    (invocation) whose Wait admitted it, with that run's root."""
     id: str
     kind: str
     state: str
     body: dict[str, Any]
+    run: str
+    root: str
 
 
 class RunLedger:
@@ -53,12 +56,17 @@ class RunLedger:
     def input_version(self, ver_id: Any) -> InputVersion | None:
         return self.host.session.read(_version, ver_id) if isinstance(ver_id, str) else None
 
-    def admission(self, adm_id: Any) -> Admission | None:
+    def admission(self, adm_id: Any, *, tree: str) -> Admission | None:
+        """The admission receipt `adm_id` when a Wait of the run tree rooted at `tree` admitted it; a receipt of any
+        other run (another launch of the same workflow included) is None."""
         if not isinstance(adm_id, str):
             return None
         row = self.host.session.read(lambda db: db.execute(
-            "SELECT adm_id, kind, state, body FROM wait_admission WHERE adm_id=?", (adm_id,)).fetchone())
-        return Admission(row[0], row[1], row[2], json.loads(row[3])) if row else None
+            "SELECT a.adm_id, a.kind, a.state, a.body, a.run_id, coalesce(r.root_id, a.run_id) FROM wait_admission a "
+            "LEFT JOIN wf_runs r ON r.id=a.run_id WHERE a.adm_id=?", (adm_id,)).fetchone())
+        if row is None or row[5] != tree:
+            return None
+        return Admission(row[0], row[1], row[2], json.loads(row[3]), row[4], row[5])
 
     def artifact_operation(self, artifact_id: str) -> str | None:
         """The operation that sealed a host-held artifact (`world.artifacts`)."""

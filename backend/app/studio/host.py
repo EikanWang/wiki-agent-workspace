@@ -123,18 +123,24 @@ class LocalModel:
         except Denied:
             state, error = "permanent", "access_denied"
             raise
+        except Exception as exc:  # anything else fails the attempt, recorded with its error class
+            state, error = "permanent", f"unexpected_error: {type(exc).__name__}"
+            raise
         finally:
             t1 = time.time()
             if box is not None:
                 access.record_assembled(self.host, hc, box, request, invoked, error or state)
-            self.host.session.write(_record_dispatch, {
-                "run": root, "op": hc.op_id, "attempt": attempt, "provider": prof.get("provider") or "",
-                "model": role.model, "state": state, "error": error, "t0": t0, "t1": t1, "data": data,
-                "usage": inst.usage(request, reply) if inst is not None and hasattr(inst, "usage") and reply else
-                [{"metric": m, "report": "absent", "value": None, "unit": "token"}
-                 for m in getattr(inst, "reports", ())] if inst is not None else [],
-                "source": pdesc.get("ref") if pdesc else "", "mode": settings.get("usageMode"),
-                "estimate": usage.estimates(pdesc, data, reply)})
+            # the ledger holds only requests a provider saw (an injected failure stands for the test double's own);
+            # nothing for an attempt refused or failed before dispatch
+            if invoked or state == "transient" or str(error).startswith("provider_failed:"):
+                self.host.session.write(_record_dispatch, {
+                    "run": root, "op": hc.op_id, "attempt": attempt, "provider": prof.get("provider") or "",
+                    "model": role.model, "state": state, "error": error, "t0": t0, "t1": t1, "data": data,
+                    "usage": inst.usage(request, reply) if inst is not None and hasattr(inst, "usage") and reply else
+                    [{"metric": m, "report": "absent", "value": None, "unit": "token"}
+                     for m in getattr(inst, "reports", ())] if inst is not None else [],
+                    "source": pdesc.get("ref") if pdesc else "", "mode": settings.get("usageMode"),
+                    "estimate": usage.estimates(pdesc, data, reply)})
 
 
 class Toolbox:

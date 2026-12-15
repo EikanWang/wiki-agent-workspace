@@ -46,7 +46,7 @@ export function AgentStudioPanel({ nav, version, onNav, onChanged }: { nav: Stud
   };
   const reset = async () => {
     if (!store) return;
-    if (!(await confirmAction({ title: `Reset the store ${store}?`, message: `Delete every project, component, revision and run of the store ${store} (its file ${st?.path ?? ""}) and initialize it again. Other stores are not touched.`, confirmLabel: `Reset ${store}` }))) return;
+    if (!(await confirmAction({ title: `Reset the store ${store}?`, message: `Delete every project, component, revision and run of the store ${store} (its file agent-studio/${store}.sqlite3 in the state directory) and initialize it again. Other stores are not touched.`, confirmLabel: `Reset ${store}` }))) return;
     await act(`${store} was reset`, () => spost(`${storePath(store)}/reset`, { confirm: store }));
     onNav({ store, project: null, item: null });
   };
@@ -58,7 +58,7 @@ export function AgentStudioPanel({ nav, version, onNav, onChanged }: { nav: Stud
           {(stores?.stores ?? []).map((s) => <option key={s.name} value={s.name}>{s.name}{s.default ? " (default)" : ""}{s.ready ? "" : " — not initialized"}</option>)}
         </select>
       </label>
-      {st && <div className="small muted" data-testid="as-store-status" data-ready={st.ready ? "true" : "false"} title={st.path}>{st.ready ? `ready · schema ${st.schema} · ${short(st.store ?? "")}` : st.problem ?? "not initialized"}</div>}
+      {st && <div className="small muted" data-testid="as-store-status" data-ready={st.ready ? "true" : "false"}>{st.ready ? `ready · schema ${st.schema} · ${short(st.store ?? "")}` : st.problem ?? "not initialized"}</div>}
       <div className="as-row">
         {st && !st.ready && <button className="btn small primary" onClick={() => void act(`${store} initialized`, () => spost(`${storePath(store!)}/init`))} data-testid="as-init">Initialize</button>}
         {st?.ready && <button className="btn small" onClick={() => void reset()} data-testid="as-reset">Reset…</button>}

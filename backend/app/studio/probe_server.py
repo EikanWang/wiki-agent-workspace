@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_api(True)
 
 def serve(port,path=None):
-    path=path or store.DB
+    path=path or store.default_db()
     require(0<=port<=65535,"bad port")
     info=store.status(path)
     stop=Event()
