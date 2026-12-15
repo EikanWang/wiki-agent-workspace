@@ -97,15 +97,18 @@ ledger.** Concretely:
 | `runs.py` | **new (delegating)** | `Engine.start/drive/recover/deliver_event`, `native/service` (`run_data`), `native/calls`, `grammar.all_nodes`, `wf_*` models | Launch with reserved run id and receipts, status/outputs, events, values, Rounds, Waits and replies (005 `wait_admission`), debug plans and gates via `Engine.hold`, assertions, boundaries, fork preview/launch, usage. | done |
 | `access.py` | **new (generic)** | `workflows/isolation.Denied`, `native/types` (`redact`, `placeholder`, `RESTRICTED`), `native/grammar.visibility` and the restricted-transfer checks, `native/service.seen`, the principal / `X-Studio-Token` machinery of `service.py` | Current-permission checks in one module: host grants (`project_grant` rows of `local-host`) and the `review` viewer right, private Skill markers and their owning Agent, tool denials per call (`Toolbox.call`) and at dispatch, the assembled-input record (`local_artifact` kind `assembled`), hidden definitions and invocations across every read, binding preview / adoption, the bound-Skill resolver, run and revision exports and `filter_export` for other exporters. No new table. | done |
 | `routes.py` | **new (routes)** | `deps.require_auth` / `require_auth_mutating`, `errors.ApiError`, the engine-ticker pattern of `workflows/routes` | `/api/v1/studio/...`; SSE `runs/{id}/stream`; `_CREATING` lock serialises init/reset with status reads. | done |
+| `compose.py`, `compose_routes.py` | **new (delegating)** | `workflows/agents.preview_call`, `preview_extract`, `_end_handler`, `native/grammar` (`all_nodes`, `interface_of`, `MAX_DEPTH`), `release.collect/build`, `service` (drafts, `validate_component`, `publish_revision`, `receipt`) | Agent leaf → child workflow, extraction, per-site binding preview / commit / rollback with route repair, call-path checks (`call_cycle`, `depth_exceeded`, also at launch), library compatibility, project export / import. `Realm` hands a Studio body to the reused previews as an engine-shaped view and maps realised ids back to Studio references. No table: receipts, drafts and revisions are the 003 ledger. | done |
 | `manifest.py` | **new** | — | Frozen build / catalog manifests (`buildSha256`, `catalogSha256`). | done |
 | `probe.py`, `probe_server.py`, `probe_web/` | **kept** | — | The M0 diagnostic protocol (F01/F02), reproducible apart from the candidate. | done |
 | `__main__.py` | **kept, extended** | — | M0 CLI `doctor\|init\|status\|enqueue\|read\|serve-probe` plus `stores`, `packs`, `install-pack`, `projects`, `sources`, `manifest`. | done |
+| `remote.py` | **new** | the `/studio` routes, `auth` login (Origin + CSRF), `config.load_settings` | The CLI's `--server` mode: store administration through the running server, which owns each store's engine. | done |
 | `impls/__init__.py`, `impls/core.py`, `catalog/core.json` | **kept** | `NativeResult` | Typed descriptors and their implementations (Legacy_Map allows developer-supplied capabilities). Modules are discovered (`pkgutil`), so the core names no pack. | done |
 | `impls/wiki.py`, `catalog/wiki.json` | **new pack** | `workflows.adapters.InvalidOutput`, `NativeResult`, `host.Toolbox` / `Artifacts` | Wiki evidence types, read-only source tools over `source_doc`, gate tasks, render End, test provider. Written for the V15.4 Wiki contract; no code from `workflows/wiki*.py`. | done |
 | `impls/perf.py`, `impls/intake.py` | **placeholders** | — | Performance pack (P01–P03) and natural-language intake (N02–N05) are not implemented. | gap |
 | `migrations/001–002`, `fixtures/seed.json` | **kept** | — | Pinned M0 catalog, probe and seed. | done |
 | `migrations/003–007` | **rewritten** | `wf_*` tables (§4) | Only the records WAW lacks. | done |
 | `frontend/src/components/AgentStudio.tsx`, `agentStudioApi.ts`, `AgentStudio.css` | **new (shell)** | `NativeCanvas` (via `CanvasApi`), `DataEditor`, `Confirm`, `api.ts` | Store/project/component shell, body editors, runs, debugger, fork. | done |
+| `frontend/src/components/studio/StudioComposition.tsx`, `studio/compositionApi.ts` | **new (panels)** | `agentStudioApi` (`sget`/`spost`, `requestId`), `api.ts`, the `as-*` styles | Convert, extract, site binding (library, preview, adopt, keep as draft, rollback) and project transfer panels. Not mounted in `AgentStudio.tsx` yet, so their editor-only clauses (undo/redo of selection and wiring, "opens the child with Add Node") are open. | gap (not mounted) |
 
 ## 4. V15.4 persistent records → where they live
 
@@ -171,19 +174,19 @@ No grammar change is needed for MS1:
 | A03 | `grammar.validate`, `Engine.start/drive`, `native/runtime` | `release.py`, run/event/result routes | done |
 | K01 | `native/registry`, `isolation.Denied` | Model/Tool/Policy/Role/Agent revisions, reverse dependencies, `Toolbox` grants | done |
 | K02 | `skill_packages` (`build_tree`, `apply_ops`, `diagnose`, `identity`) | store-scoped Skill drafts and revisions (the `SkillPackageEditor` is not embedded: the Studio file editor is simpler) | done |
-| T01 | `wf_operations`, `wf_charges` | `dispatch_record`, `usage_observation` | done |
+| T01 | `wf_operations`, `wf_charges` | `dispatch_record`, `usage_observation`, `usage.py` (per-metric projection, visible estimates, refusal of unenforceable token limits at launch) | done |
 | A04 | everything above | — | done |
 | N01 | data input nodes, End projection | Interaction Panel (sentence → typed input) | gap (inputs are JSON values) |
-| C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent | — | done |
-| C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets | — | done |
-| C04 | native schema-4 export/import, `grammar` | staged import to a draft | done |
+| C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent, `agents.preview_call` / `preview_extract` / `_end_handler` | `compose.py`: conversion, extraction, per-site adoption with route repair and rollback, call-path checks at insertion / freeze / import / launch, library compatibility, export / import | done (editor undo/redo of a conversion: gap, panels not mounted) |
+| C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets, `Engine.tick` (wait expiry) | `runs.tick` (the store ticker drives runs whose Waits expired) | done |
+| C04 | native schema-4 graphs, `grammar` (call cycles, depth), `native/calls.py` | `transfer.py`: same-store export with pins, preview and import to a draft, refused whole; the call-cycle diagnostic names its path | done |
 | N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
 | D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
 | D03 (role isolation) | `isolation.Denied`, `native/types.redact`, `grammar.visibility` | `access.py`: private markers, restricted values, grants, revocation, hidden content | done |
 | H01 | `Engine.start` | boundaries, fork preview/launch, `branch_origin` | done |
 | N04 | `engine.recover` | — | done for the generic restart cases; NL cases are a gap |
-| B01 | `NativeRegistry` from descriptors | 007, capability packs, source collections | done |
-| W01–W03 | agent leaves, Branch/Merge/Loop with feedback and publish, `InvalidOutput`, `Denied` | Wiki pack, `Toolbox` audit, `Artifacts`, `LocalArtifacts` | done |
+| B01 | `NativeRegistry` from descriptors | 007, capability packs (descriptors only; an unregistered implementation or a non-isolated write refuses the pack whole; a provider without its implementation fails `provider_unavailable`), source collections | done |
+| W01–W03 | agent leaves, Branch/Merge/Loop with feedback and publish, `InvalidOutput`, `Denied` | Wiki pack (claim dependencies, targeted overreach fault, the final reviewer's coverage judgment in the sealed candidate), `Toolbox` audit, `Artifacts`, `LocalArtifacts` | done |
 | P01–P03 | — | performance pack | gap |
 | N05 | workflowAgent calls, Branch | intake across both projects | gap |
 | U01 | the whole of the above, frozen | `manifest.py`, `scripts/studio-candidate.sh` | done (candidate) |

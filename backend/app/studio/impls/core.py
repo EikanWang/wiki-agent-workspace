@@ -185,7 +185,7 @@ class ExpressionProvider:
             if ok is not True:
                 raise Rejected("precondition_failed", f"{name}: {rule}",
                                [{"path": f"requires.{name}", "code": "precondition_failed", "message": str(rule)}])
-        self._steps(meta.get("steps") or [], bound, toolbox)
+        ExpressionProvider._steps(self, meta.get("steps") or [], bound, toolbox)
         values: dict[str, Any] = {}
         def value(source: Any) -> Any:  # a mapping of expressions is a record of their values
             return {k: value(v) for k, v in source.items()} if isinstance(source, dict) else expr.run(str(source), bound)

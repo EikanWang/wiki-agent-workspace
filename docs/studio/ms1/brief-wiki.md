@@ -19,7 +19,8 @@ must be listed as unresolved.
 
 ## What you have
 
-- **The store `author-wiki`.** It has the `core` and `wiki` capability packs. The packs contain types, the
+- **The store `author-wiki`.** It has the same catalog as every store: `core` and every capability pack of the
+  build. This trial needs `core` and `wiki`; you choose what to use. These packs contain types, the
   read-only source tools `wiki.read@1` and `wiki.search@1`, the trusted gate tasks (Open, Assess, Project, Collect,
   Decide), an End that renders sealed evidence, an Approval Wait and the local test provider
   `provider.wiki-double@1`. Nothing in the store is a graph or a role.

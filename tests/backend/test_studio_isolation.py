@@ -15,7 +15,7 @@ import yaml
 from backend.app.models import WfData
 
 from backend.app.errors import ApiError
-from backend.app.studio import access, runs, service
+from backend.app.studio import access, compose, runs, service
 from backend.app.workflows.native import grammar
 
 from studio_support import Studio, agent_node
@@ -134,7 +134,7 @@ def views(st, actor, rid):
 
 
 def attempts(st, rid, title=None):
-    return [a for a in access.assembled(st.host, rid) if title is None or a["title"] == title]
+    return [a for a in access.assembled(st.host, rid, content=True) if title is None or a["title"] == title]
 
 
 def errors(st, kind, name, body):
@@ -1040,29 +1040,33 @@ def test_lib04_a_hidden_caller_leaves_no_name_count_or_fragment_in_views_and_exp
     st.w(access.set_visibility, service.OWNER, st.project, service.REVIEWER, b["definition"], False)
     R = service.REVIEWER
     seen = json.dumps([
-        st.r(service.reverse_dependencies, R, a["revision"]), st.r(access.export_revision, R, a["revision"]),
-        st.r(access.export_revision, R, c["revision"]), st.r(service.catalog, R, st.project),
+        st.r(service.reverse_dependencies, R, a["revision"]), st.r(compose.export_revision, R, a["revision"]),
+        st.r(compose.export_revision, R, c["revision"]), st.r(compose.export_project, R, st.project),
+        st.r(compose.library, R, st.project), st.r(service.catalog, R, st.project),
         st.r(service.palette, R, st.project), st.r(service.definition_view, R, a["definition"]),
         st.r(service.list_drafts, R, st.project), runs.list_runs(st.host, R, st.project)], ensure_ascii=False)
     for leak in ("Caller Bravo", b["definition"], b["revision"], rb):
         assert leak not in seen
     deps = st.r(service.reverse_dependencies, R, a["revision"])["dependents"]
     assert [d["name"] for d in deps] == ["Caller Charlie"] and "concealed" not in json.dumps(deps)  # no count of it
-    assert [d["name"] for d in st.r(access.export_revision, R, a["revision"])["dependents"]] == ["Caller Charlie"]
+    # the project export holds every other definition, signed as filtered
+    names = [d["name"] for d in st.r(compose.export_project, R, st.project)["definitions"]]
+    assert "Caller Charlie" in names and "Caller Bravo" not in names
+    assert len(names) == len(st.r(compose.export_project, st.actor, st.project)["definitions"]) - 1
     for fn, arg in ((service.definition_view, b["definition"]), (service.get_revision, b["revision"]),
-                    (access.export_revision, b["revision"])):
+                    (compose.export_revision, b["revision"])):
         with pytest.raises(ApiError) as e:
             st.r(fn, R, arg)
         assert e.value.status == 404  # the same answer as for an id that never existed
     with pytest.raises(ApiError) as e:
         runs.get_run(st.host, R, rb)
     assert e.value.status == 404
-    # any other exporter's document (a package of revisions) is filtered the same way (`access.filter_export`)
+    # any export document is filtered the same way before it is signed (`access.filter_export`)
     doc = {"items": [{"definition": b["definition"], "name": "Caller Bravo"}, {"revision": b["revision"]},
-                     {"revision": c["revision"], "name": "Caller Charlie"}], "apiKey": "k-123"}
+                     {"key": b["definition"]}, {"revision": c["revision"], "name": "Caller Charlie"}]}
     got = st.r(access.filter_export, R, st.project, doc)
-    assert got == {"items": [{"revision": c["revision"], "name": "Caller Charlie"}], "apiKey": "[withheld]"}
-    assert len(st.r(access.filter_export, st.actor, st.project, doc)["items"]) == 3
+    assert got == {"items": [{"revision": c["revision"], "name": "Caller Charlie"}]}
+    assert len(st.r(access.filter_export, st.actor, st.project, doc)["items"]) == 4
     # the owner still sees both callers
     assert len(st.r(service.reverse_dependencies, st.actor, a["revision"])["dependents"]) == 2
 
@@ -1243,12 +1247,24 @@ def two_sites(agent):
                       "End": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "o2"}, "out": {"text": "result"}}}}
 
 
-def preview(st, wf, site, policy, who=None):
-    return st.r(access.binding_preview, who or st.actor, {"revision": wf, "site": site, "policy": policy})
+def bind(st, rev, site, target, who=None):
+    """The binding preview of one site (`compose.preview_binding`, with the access rules of `access.binding_access`)."""
+    return st.r(compose.preview_binding, who or st.actor, {"revision": rev, "site": site, "target": target})
 
 
-def adopt(st, wf, site, policy, token, who=None):
-    return st.w(access.adopt_binding, who or st.actor, {"revision": wf, "site": site, "policy": policy, "token": token})
+def commit(st, rev, site, target, token, who=None):
+    return st.w(compose.commit_binding, who or st.actor, {"requestId": st.key("bind"), "revision": rev, "site": site,
+                                                         "target": target, "token": token})
+
+
+def with_policy(st, agent, policy):
+    """A new revision of the Agent `agent` pinning `policy` (one reviewed binding change of its `policy` pin); no
+    workflow site binds it yet."""
+    return commit(st, agent, "policy", policy, bind(st, agent, "policy", policy)["token"])["revision"]
+
+
+def blocking(pv):
+    return [(d["path"], d["code"]) for d in pv["diagnostics"] if d.get("severity", "error") == "error"]
 
 
 def actions(manifest):
@@ -1285,11 +1301,11 @@ def test_policy_trial1_read_only_writes_nothing_and_test_sink_gives_one_receipt_
     assert (ro["name"], ro["body"]["allow"]) == ("Read only", ["read"])
     assert (ts["name"], ts["body"]["allow"]) == ("Test sink", ["read", "write"]) and ro["definition"] != ts["definition"]
     assert st.r(access.host_grants, st.project) >= {"read", "write"}  # the synthetic host grant: read and test sink
-    # the same proposed read and write, compared statically: the allowed manifests of one site under each policy
+    # the same proposed read and write, compared statically: the allowed manifests of one Agent under each policy
     agent = two_tools(t.lab, t.read, t.sink, "Fixed agent", policy=t.ts["revision"])
     wf = t.lab.workflow("One site", single_body(agent))
     calls_before = dispatches(st)
-    p_ts, p_ro = (preview(st, wf["revision"], "A", p["revision"]) for p in (t.ts, t.ro))
+    p_ts, p_ro = (bind(st, agent, "policy", p["revision"])["manifest"] for p in (t.ts, t.ro))
     assert actions(p_ts["after"]) == BOTH and actions(p_ro["after"]) == ["tool.read-echo@1"]
     assert [(d["action"], d["reason"]) for d in p_ro["dropped"]] == [("tool.isolated-sink@1", "the policy does not allow write")]
     assert dispatches(st) == calls_before  # a preview invokes no provider
@@ -1319,24 +1335,30 @@ def test_policy_trial2_a_new_policy_revision_changes_only_the_adopted_site(st, t
     ts2 = st.edit(t.ts["revision"], lambda b: b.update(allow=["read"]))
     assert handlers(st, wf["revision"]) == pinned
     assert st.r(service.get_revision, st.actor, required)["body"]["policy"] == t.ts["revision"]
-    assert actions(preview(st, wf["revision"], "S1", t.ts["revision"])["after"]) == BOTH
-    # previewing the restriction on one site: a required write blocks adoption until repaired
-    p = preview(st, wf["revision"], "S1", ts2["revision"])
-    assert [(b["path"], b["code"]) for b in p["blocked"]] == [("requiredTools", "missing_grant")]
+    assert actions(bind(st, required, "policy", t.ts["revision"])["manifest"]["after"]) == BOTH
+    # previewing the restriction: a required write blocks adoption until repaired
+    p = bind(st, required, "policy", ts2["revision"])
+    assert blocking(p) == [("requiredTools", "missing_grant")]
     with pytest.raises(ApiError) as e:
-        adopt(st, wf["revision"], "S1", ts2["revision"], p["token"])
-    assert e.value.code == "missing_grant" and handlers(st, wf["revision"]) == pinned
+        commit(st, required, "policy", ts2["revision"], p["token"])
+    assert e.value.code == "binding_invalid" and ("requiredTools", "missing_grant") in [
+        (d["path"], d["code"]) for d in e.value.details["diagnostics"]]
+    assert handlers(st, wf["revision"]) == pinned
     # repaired (the write optional), the reviewed change is committed at S1 only
     optional = st.edit(required, lambda b: b.pop("requiredTools"))["revision"]
     wf2 = st.edit(wf["revision"], lambda b: [b["nodes"][s].update(handler="agent." + optional) for s in ("S1", "S2")])
-    p = preview(st, wf2["revision"], "S1", ts2["revision"])
-    assert p["blocked"] == [] and actions(p["before"]) == BOTH and actions(p["after"]) == ["tool.read-echo@1"]
-    done = adopt(st, wf2["revision"], "S1", ts2["revision"], p["token"])
-    assert actions(done["manifest"]) == ["tool.read-echo@1"] and [d["action"] for d in done["dropped"]] == ["tool.isolated-sink@1"]
+    restricted = with_policy(st, optional, ts2["revision"])
+    assert set(handlers(st, wf2["revision"]).values()) == {"agent." + optional}  # a new Agent revision moves no site
+    p = bind(st, wf2["revision"], "nodes.S1.handler", restricted)
+    assert blocking(p) == [] and actions(p["manifest"]["before"]) == BOTH
+    assert actions(p["manifest"]["after"]) == ["tool.read-echo@1"]
+    assert [d["action"] for d in p["manifest"]["dropped"]] == ["tool.isolated-sink@1"]
+    done = commit(st, wf2["revision"], "nodes.S1.handler", restricted, p["token"])
+    assert done["activated"] and done["site"] == "nodes.S1.handler"
     st.restart()
     after = handlers(st, done["revision"])
-    assert after["S2"] == "agent." + optional and after["S1"] == "agent." + done["agent"]  # the other site's pin
-    assert st.r(service.get_revision, st.actor, done["agent"])["body"]["policy"] == ts2["revision"]
+    assert after["S2"] == "agent." + optional and after["S1"] == "agent." + restricted  # the other site's pin
+    assert st.r(service.get_revision, st.actor, restricted)["body"]["policy"] == ts2["revision"]
     rid = launch(st, {"revision": done["revision"]}, item="x")
     assert site_tools(st, rid) == {"S1": ["tool.read-echo@1"], "S2": BOTH}  # the actual manifests after restart
     assert [(c["node"], c["action"], c["status"]) for c in tool_calls(st, rid) if c["action"] != "tool.read-echo@1"] \
@@ -1353,10 +1375,11 @@ def test_policy_trial3_revocation_makes_a_preview_stale_and_no_policy_or_edit_on
     assert len(effects(st, rid)) == 2  # one receipt per site while the host grants writes
     receipts = len(effects(st))
     # the host write grant is revoked while the second site's preview is open: its commit is stale
-    p = preview(st, wf["revision"], "S2", ts2["revision"])
+    restricted = with_policy(st, agent, ts2["revision"])
+    p = bind(st, wf["revision"], "nodes.S2.handler", restricted)
     grant(st, "local-host", "write", False)
     with pytest.raises(ApiError) as e:
-        adopt(st, wf["revision"], "S2", ts2["revision"], p["token"])
+        commit(st, wf["revision"], "nodes.S2.handler", restricted, p["token"])
     assert e.value.status == 409 and e.value.code == "stale_preview" and handlers(st, wf["revision"])["S2"] == "agent." + agent
     # even the older permissive Policy (still pinned at both sites) cannot dispatch another write
     rid = launch(st, wf, item="after")
@@ -1366,27 +1389,37 @@ def test_policy_trial3_revocation_makes_a_preview_stale_and_no_policy_or_edit_on
     # a write re-enabled in a new Policy revision, adopted without restoring the grant: still no receipt
     ts3 = st.edit(ts2["revision"], lambda b: b.update(allow=["read", "write"], budget=99))
     assert ts3["number"] == 3
-    p = preview(st, wf["revision"], "S1", ts3["revision"])
-    assert actions(p["after"]) == ["tool.read-echo@1"] and p["dropped"][0]["reason"] == "the host does not grant write"
-    done = adopt(st, wf["revision"], "S1", ts3["revision"], p["token"])
+    pa = bind(st, restricted, "policy", ts3["revision"])
+    assert actions(pa["manifest"]["after"]) == ["tool.read-echo@1"]
+    assert pa["manifest"]["dropped"][0]["reason"] == "the host does not grant write"
+    reenabled = commit(st, restricted, "policy", ts3["revision"], pa["token"])["revision"]
+    p = bind(st, wf["revision"], "nodes.S1.handler", reenabled)
+    assert actions(p["manifest"]["after"]) == ["tool.read-echo@1"]
+    done = commit(st, wf["revision"], "nodes.S1.handler", reenabled, p["token"])
     rid = launch(st, {"revision": done["revision"]}, item="again")
     assert len(effects(st)) == receipts and all(c["status"] == "denied" for c in tool_calls(st, rid)
                                                 if c["action"] == "tool.isolated-sink@1")
     # an actor with edit access only cannot adopt that change or reverse the revocation
     R = service.REVIEWER
     grant(st, R, "edit")
-    p = preview(st, done["revision"], "S2", ts3["revision"], who=R)
-    for fn in (lambda: adopt(st, done["revision"], "S2", ts3["revision"], p["token"], who=R),
+    p = bind(st, done["revision"], "nodes.S2.handler", reenabled, who=R)
+    for fn in (lambda: commit(st, done["revision"], "nodes.S2.handler", reenabled, p["token"], who=R),
                lambda: st.w(service.set_grant, R, st.project, "local-host", "write", True)):
         with pytest.raises(ApiError) as e:
             fn()
         assert e.value.status == 403
-    assert "write" not in st.r(access.host_grants, st.project)
+    assert "write" not in st.r(access.host_grants, st.project) and handlers(st, done["revision"])["S2"] == "agent." + agent
     # retained: the adopted policy ids, the binding diff, the denials, the manifests and the sink count, no prompts
+    number = st.r(service.get_revision, st.actor, reenabled)["number"]
+    assert st.r(service.get_revision, st.actor, reenabled)["body"]["policy"] == ts3["revision"]
     revs = st.r(service.definition_view, st.actor, wf["definition"])["revisions"]
-    assert revs[-1]["note"] == f"adopt {ts3['revision']} at S1"
+    assert revs[-1]["note"] == f"adopt Site writer r{number} at nodes.S1.handler"
     log = json.dumps(access.tool_log(st.host, st.actor, rid))
     assert "the host does not grant write (revoked)" in log and "messages" not in log
+    stored = st.r(lambda db: [json.loads(r[0]) for r in db.execute("SELECT body FROM local_artifact WHERE run_id=? "
+                                                                    "AND kind='assembled'", (rid,))])
+    assert stored and all(not {"messages", "data"} & set(b) for b in stored)  # digests only, no prompt content
+    assert "tool.read-echo@1" in json.dumps(stored) and "again" not in json.dumps(stored)
 
 
 def test_policy_an_edited_policy_cannot_elevate_grants_and_selectors_and_limits_are_checked(st, trial):
@@ -1405,12 +1438,12 @@ def test_policy_an_edited_policy_cannot_elevate_grants_and_selectors_and_limits_
     open_ = st.component("policy", "Ceiling", {"budget": 100})["revision"]
     none = st.component("policy", "Nothing", {"allow": [], "budget": 100})["revision"]
     agent = two_tools(t.lab, t.read, t.sink, "Probe", policy=t.ro["revision"])
-    wf = t.lab.workflow("Probe", single_body(agent))
-    assert actions(preview(st, wf["revision"], "A", open_)["after"]) == BOTH
-    assert preview(st, wf["revision"], "A", none)["after"] == []
+
+    def after(policy):
+        return actions(bind(st, agent, "policy", policy)["manifest"]["after"])
+    assert after(open_) == BOTH and after(none) == []
     grant(st, "local-host", "write", False)  # the ceiling is the current host grant, not the frozen policy
-    assert actions(preview(st, wf["revision"], "A", open_)["after"]) == ["tool.read-echo@1"]
-    assert actions(preview(st, wf["revision"], "A", t.ts["revision"])["after"]) == ["tool.read-echo@1"]
+    assert after(open_) == ["tool.read-echo@1"] and after(t.ts["revision"]) == ["tool.read-echo@1"]
 
 
 # ====================================================================== host binding and isolation (E13, NATIVE/*)

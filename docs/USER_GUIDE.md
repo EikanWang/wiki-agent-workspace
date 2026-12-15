@@ -1731,15 +1731,46 @@ network or a real model: Agents answer through deterministic local test provider
   first Agent that uses the Skill. Another Agent using it, or a copy of it, is refused. That text never reaches
   another Agent and is hidden in run views unless you hold the **review** right. Values of a reviewer-only type are
   shown as `restricted` in the same way.
-- **Changing a policy at one call.** Preview a Policy at one Agent node to see which tools it keeps and drops, then
-  adopt it: only that node changes. If grants changed in between, preview again.
 - **Hiding.** An owner can hide a component from another person: it disappears from their lists, exports and runs.
+- **Composition** (Studio API in this build; the view does not show these panels yet, see
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#composition)):
+  - **Convert an Agent to a child workflow.** The Agent node becomes a call of a new workflow that starts with the
+    same Agent (same revision, model, Skill, tools and policy) and ends by passing its outputs through. Your unsaved
+    edits are saved with it, and the reply carries the node as it was, so you can undo. An Agent with several
+    outcomes is not converted: nothing is mapped to success for you.
+  - **Extract** selected nodes as a child workflow. A selection that cuts a Fork / Join or Branch / Merge is refused,
+    and the missing nodes are named.
+  - **Adopt another revision at one place.** Pick a revision from the library (each is marked compatible or not for
+    that place), preview what changes (what is kept, which other places keep their revision, the authority before
+    and after), then **Adopt**: a new revision of the caller changes only that place. Runs already going keep what
+    they started with. A result that needs repair (for example a return with no route) can be kept as a draft; it
+    cannot be frozen until it is repaired. If someone changed the caller since your preview, preview again.
+  - **Roll back** a place to what it was bound to before, as a new caller revision that keeps your other edits.
+  - A workflow cannot call itself, directly or through others (also through another revision of itself), and calls
+    nest at most 8 deep. This is checked when you insert, validate, freeze, import and launch.
+  - **Export / import** a project as one document. An import creates a new project; if any part is invalid, nothing
+    is imported and every problem names its place in the document and a repair.
 - **Run Time / Design Time.** Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
   Rounds; pick one to fork the run from that Round with changed values (preview first).
+- **Waits expire.** An Approval or Clarification not answered within a day takes its *timeout* route on its own;
+  an answer sent later is refused. **continue** on a held run never approves anything.
+- **Usage** shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many
+  could, and the total only when every call reported. A call that reported nothing stays *unknown* (never 0) and is
+  listed; a provider that hides its requests shows everything as unknown. An *estimate* (counted from the visible
+  inputs and answers) is shown apart, with what it leaves out.
+- **Limits.** A launch that asks for a hard token limit is refused before anything runs, because no local provider
+  can enforce one; use the activation budget instead.
+- **Evidence review answers.** When the sources a draft cites change before the answer is sealed, those claims and
+  every claim that depends on them are reopened and researched again; a partial answer lists the open questions and
+  which of them the final review judged not covered.
+- **Copy a workflow.** A workflow revision can be exported with the exact components it uses and imported into a
+  project of the same store as a draft (an API call for now: see
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#export-and-import)). A copy with a missing, changed, foreign or unreadable
+  component, a taken name or a call back into itself is refused whole.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

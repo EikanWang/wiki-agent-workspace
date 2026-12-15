@@ -22,7 +22,6 @@ on every read, dispatch and tool call (a frozen release or an old receipt never 
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from typing import Any
@@ -352,17 +351,25 @@ def check_reply(host: Any, hc: Any, box: Any, values: dict[str, Any]) -> None:
             raise Denied(f"{role.title} would publish a private marker in the public output {port}")
 
 
+EVIDENCE_KEPT = 4096  # assembled contents a host keeps in memory
+
+
 def record_assembled(host: Any, hc: Any, box: Any, request: dict[str, Any], invoked: bool, state: str) -> str:
-    """The actual input of one provider attempt as the host assembled it: the messages, the tool manifest, the memory
-    and the tool results the binding received (`local_artifact` kind `assembled`). Never shown in ordinary views."""
+    """What one provider attempt was handed, as the host assembled it. The store keeps the record without prompt
+    content (`local_artifact` kind `assembled`: the Skill, the actual tool manifest, the recalled memory keys and the
+    retrieved references, with digests of the messages and data); the content itself stays in the host's memory for
+    the isolation checks (`assembled(..., content=True)`). Never shown in ordinary views."""
+    key = f"{hc.op_id}#{box.attempt}"
     body = {"run": box.root, "invocation": hc.run.id, "op": hc.op_id, "attempt": box.attempt, "role": box.role,
-            "title": box.title,
-            "site": hc.node, "skill": request.get("skill"), "invoked": invoked, "state": state,
-            "messages": request.get("messages"), "data": request.get("data"), "tools": box.manifest(),
-            "memory": box.recalled, "retrieved": box.retrieved}
+            "title": box.title, "site": hc.node, "skill": request.get("skill"), "invoked": invoked, "state": state,
+            "tools": box.manifest(), "memory": [m["key"] for m in box.recalled], "retrieved": box.retrieved,
+            "digests": {"messages": digest_of(request.get("messages")), "data": digest_of(request.get("data") or {})}}
+    host.evidence[f"{box.root}|{key}"] = {"messages": request.get("messages"), "data": request.get("data"),
+                                          "memory": list(box.recalled)}
+    while len(host.evidence) > EVIDENCE_KEPT:
+        host.evidence.pop(next(iter(host.evidence)))
 
     def put(db):
-        key = f"{hc.op_id}#{box.attempt}"
         row = db.execute("SELECT artifact_id FROM local_artifact WHERE run_id=? AND kind='assembled' AND intent_key=?",
                          (box.root, key)).fetchone()
         if row is not None:
@@ -375,10 +382,15 @@ def record_assembled(host: Any, hc: Any, box: Any, request: dict[str, Any], invo
     return host.session.write(put)
 
 
-def assembled(host: Any, run_id: str) -> list[dict[str, Any]]:
-    """Every assembled input of a run, in order (host evidence, not a principal's view)."""
-    return host.session.read(lambda db: [json.loads(r[0]) for r in db.execute(
-        "SELECT body FROM local_artifact WHERE run_id=? AND kind='assembled' ORDER BY seq", (run_id,))])
+def assembled(host: Any, run_id: str, content: bool = False) -> list[dict[str, Any]]:
+    """Every assembled-input record of a run, in order (host evidence, not a principal's view); with `content`, the
+    messages, data and recalled memory this host handed each attempt (absent after a restart)."""
+    rows = host.session.read(lambda db: [(r[0], json.loads(r[1])) for r in db.execute(
+        "SELECT intent_key, body FROM local_artifact WHERE run_id=? AND kind='assembled' ORDER BY seq", (run_id,))])
+    if not content:
+        return [b for _, b in rows]
+    return [dict(b, **host.evidence.get(f"{run_id}|{k}", {"messages": None, "data": None, "memory": None}))
+            for k, b in rows]
 
 
 # ====================================================================== binding-scoped state (called by the Toolbox)
@@ -504,60 +516,48 @@ def _site_node(body: dict[str, Any], site: str) -> dict[str, Any] | None:
     return None
 
 
-def binding_preview(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
-    """The effect of adopting Policy `policy` at one Agent site of a workflow revision: the site's effective tool
-    manifest now and after, and what blocks it. The token covers everything checked; a later change (a revocation,
-    a new head) makes it stale."""
-    row = service.revision_row(db, actor, body.get("revision"))
-    project, site = row["project_id"], str(body.get("site") or "")
-    wf = json.loads(row["body"])
-    n = _site_node(wf, site)
-    if row["kind"] != "workflow" or n is None or n.get("kind") != "agent":
-        raise service.rejected("select an Agent site of a workflow revision", "invalid_site", location="site")
-    agent_rev = n["handler"].removeprefix("agent.")
-    arow = service._project_rev(db, project, agent_rev, "agent")
-    pol = service._project_rev(db, project, body.get("policy"), "policy")
-    if arow is None or pol is None:
-        raise service.rejected("the site's Agent and the Policy are revisions of this project", "invalid_binding")
-    current = json.loads(arow["body"])
-    proposed = dict(current, policy=pol["rev_id"])
+def agent_body(db, project: str, node: Any, def_id: str | None = None) -> tuple[dict[str, Any], str | None] | None:
+    """(the Agent body a binding site holds, its definition): the pinned Agent revision of a leaf node, or an Agent
+    body itself (of definition `def_id`)."""
+    if not isinstance(node, dict):
+        return None
+    h = node.get("handler")
+    if node.get("kind") == "agent" and isinstance(h, str) and h.startswith("agent."):
+        row = service._project_rev(db, project, h[6:], "agent")
+        return (json.loads(row["body"]), row["def_id"]) if row is not None else None
+    return (node, def_id) if "interface" in node else None
+
+
+def authority_state(db, actor: str, project: str) -> dict[str, Any]:
+    """What a binding preview's token covers besides the content: the host ceiling and the actor's rights now (a
+    revocation makes every earlier preview stale)."""
+    return {"ceiling": sorted(host_grants(db, project)), "caps": sorted(service.caps(db, actor, project))}
+
+
+def binding_access(db, project: str, before: Any, after: Any, where: str = "", def_id: str | None = None
+                   ) -> dict[str, Any]:
+    """The access side of rebinding one site (for the binding preview): the effective tool manifest of the Agent the
+    site binds now and after (pinned tools ∩ Policy ∩ current host ceiling), what the change drops, and the
+    diagnostics that block it (a required tool not granted, another Agent's private markers), located under `where`.
+    `before` / `after` are leaf nodes, or Agent bodies of definition `def_id`; a site binding no Agent has no
+    manifest."""
     ceiling = host_grants(db, project)
-    before, _ = effective(_agent_grants(db, project, current), ceiling)
-    after, dropped = effective(_agent_grants(db, project, proposed), ceiling)
-    problems = [d for d in agent_problems(db, project, proposed, arow["def_id"]) if d["code"] != "unauthorized_binding"]
-    head = db.execute("SELECT rev_id FROM revision WHERE def_id=? ORDER BY number DESC LIMIT 1", (row["def_id"],)).fetchone()[0]
-    state = {"revision": row["rev_id"], "head": head, "site": site, "agent": agent_rev, "policy": pol["rev_id"],
-             "ceiling": sorted(ceiling), "before": before, "after": after}
-    return {**state, "dropped": dropped, "blocked": problems, "token": digest_of(state)}
+    old, new = agent_body(db, project, before, def_id), agent_body(db, project, after, def_id)
+    if new is None:
+        return {"manifest": None, "diagnostics": []}
+    now = effective(_agent_grants(db, project, old[0]), ceiling)[0] if old is not None else []
+    later, dropped = effective(_agent_grants(db, project, new[0]), ceiling)
+    diags = [dict(d, path=f"{where}.{d['path']}" if where else d["path"])
+             for d in agent_problems(db, project, new[0], new[1])]
+    return {"manifest": {"before": now, "after": later, "dropped": dropped}, "diagnostics": diags}
 
 
-def adopt_binding(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Adopt a previewed binding change (admin): a new revision of the site's Agent pinning the Policy and a new
-    workflow revision whose site binds it. A stale preview or a blocked change is refused."""
-    row = service.revision_row(db, actor, body.get("revision"))
-    service.require_cap(db, actor, row["project_id"], "admin")
-    pv = binding_preview(db, actor, body)
-    if body.get("token") != pv["token"]:
-        raise service.conflict("the preview is stale: grants or revisions changed since it was made", "stale_preview")
-    if pv["blocked"]:
-        raise service.rejected("the change is blocked", "missing_grant", pv["blocked"])
-    project = row["project_id"]
-    arow = service._project_rev(db, project, pv["agent"], "agent")
-    content = dict(json.loads(arow["body"]), policy=pv["policy"])
-    probs = service.errors_of(service.validate_component(db, project, "agent", content, actor, arow["def_id"]))
-    if probs:
-        raise service.rejected("the Agent revision is invalid", "invalid", probs)
-    new_agent = service.publish_revision(db, actor, service.definition(db, arow["def_id"]), content,
-                                         json.loads(arow["layout"]), "binding change")
-    wf = json.loads(row["body"])
-    _site_node(wf, pv["site"])["handler"] = release.agent_handler_name(new_agent["revision"])
-    probs = service.errors_of(service.validate_component(db, project, "workflow", wf, actor, row["def_id"]))
-    if probs:
-        raise service.rejected("the workflow revision is invalid", "invalid", probs)
-    new_wf = service.publish_revision(db, actor, service.definition(db, row["def_id"]), wf, json.loads(row["layout"]),
-                                      f"adopt {pv['policy']} at {pv['site']}")
-    return {"revision": new_wf["revision"], "number": new_wf["number"], "agent": new_agent["revision"],
-            "site": pv["site"], "manifest": pv["after"], "dropped": pv["dropped"]}
+ADOPT = "admin"
+
+
+def require_adopt(db, actor: str, project: str) -> None:
+    """Activating a binding change is its own authority, distinct from editing (`Component_Editors.md` §3)."""
+    service.require_cap(db, actor, project, ADOPT)
 
 
 # ====================================================================== the bound Skill of a nested leaf
@@ -646,29 +646,29 @@ def tool_log(host: Any, actor: str, rid: str) -> list[dict[str, Any]]:
     return shown(host, actor, meta, [_no_secrets(r) for r in rows if r.get("op") not in gone])
 
 
-def fingerprint(value: Any) -> str:
-    return hashlib.sha256(canonical(value).encode()).hexdigest()
+_IDS = ("definition", "def_id", "revision", "rev_id", "key", "id")
 
 
 def filter_export(db, actor: str, project: str, document: Any) -> Any:
-    """Any export document as `actor` may take it now (for every exporter, a revision's or a package's): an entry
-    (a dict in a list) naming a definition hidden from the actor, or a revision of one, is dropped with no
-    placeholder (no name, id, count or fragment); credential-like keys are withheld."""
+    """Any export document (a revision's bundle, a project's definitions) as `actor` may take it now: an entry (a dict
+    in a list) naming a definition hidden from the actor, or a revision of one, is dropped with no placeholder (no
+    name, id, count or fragment). Exporters call it before they sign the document."""
     gone = hidden(db, actor, project)
     if not gone:
-        return _no_secrets(document)
+        return document
 
     def concealed(v: Any) -> bool:
         if not isinstance(v, dict):
             return False
-        for k in ("definition", "def_id"):
-            if v.get(k) in gone:
+        for k in _IDS:
+            ident = v.get(k)
+            if not isinstance(ident, str):
+                continue
+            if ident in gone:
                 return True
-        for k in ("revision", "rev_id"):
-            if isinstance(v.get(k), str):
-                row = release._rev(db, v[k])
-                if row is not None and row["def_id"] in gone:
-                    return True
+            row = release._rev(db, ident)
+            if row is not None and row["def_id"] in gone:
+                return True
         return False
 
     def walk(v: Any) -> Any:
@@ -677,14 +677,4 @@ def filter_export(db, actor: str, project: str, document: Any) -> Any:
         if isinstance(v, list):
             return [walk(x) for x in v if not concealed(x)]
         return v
-    return _no_secrets(walk(document))
-
-
-def export_revision(db, actor: str, rev_id: str) -> dict[str, Any]:
-    """One revision as `actor` may export it now: its body, pins and callers, without any definition hidden from
-    the actor (`filter_export`)."""
-    r = service.get_revision(db, actor, rev_id)
-    doc = {"revision": r["revision"], "definition": r["definition"], "kind": r["kind"], "name": r["name"],
-           "number": r["number"], "digest": r["digest"], "body": r["body"], "layout": r["layout"], "pins": r["pins"],
-           "dependents": service.reverse_dependencies(db, actor, rev_id)["dependents"]}
-    return filter_export(db, actor, r["project"], doc)
+    return walk(document)
