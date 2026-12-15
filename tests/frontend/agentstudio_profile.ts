@@ -3,7 +3,7 @@
  * tested in agentstudio_editors and agentstudio_designer), and the reopen / launch / outputs steps of the Designer. */
 import { readFileSync, existsSync } from "node:fs";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { Call } from "./agentstudio_helpers";
+import { type Call, components } from "./agentstudio_helpers";
 
 export const FIX = "/tmp/opencode/pkg/Agent_Studio_V15_4/reference/baseline/V13/fixtures/profile";
 export const fixture = (name: string) => JSON.parse(readFileSync(`${FIX}/${name}`, "utf8"));
@@ -69,6 +69,7 @@ export async function reopen(page: Page, view: Locator, store: string, name: str
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
   await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await components(view);
   await view.locator(`[data-testid="as-item"][data-kind="workflow"][data-name="${name}"]`).click();
   const wf = view.getByTestId("as-workflow");
   await expect(wf.getByTestId("as-title")).toHaveText(name);

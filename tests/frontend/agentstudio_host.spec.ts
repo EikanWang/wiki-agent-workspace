@@ -40,6 +40,18 @@ async function reload(page: Page) {
   if (!(await page.getByTestId("as-view").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await expect(page.getByTestId("as-panel")).toBeVisible();
 }
+/** How many times `text` is shown as a whole text in the Studio view: visible text nodes equal to it, outside
+ * closed pickers (`select`) and `except`. */
+const shownTimes = (view: Locator, text: string, except = "") => view.evaluate((root, [text, except]) => {
+  let n = 0;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+    const el = t.parentElement;
+    if (t.textContent?.trim() !== text || !el || el.closest("select") || (except && el.closest(except))) continue;
+    if (el.checkVisibility() && el.getClientRects().length) n++;
+  }
+  return n;
+}, [text, except] as const);
 const width = async (l: Locator) => (await l.boundingBox())!.width;
 
 test("Agent Studio host canvas: the Designer has one bar in Studio's words — no canvas draft banner, Publish, never-published notice or second Undo/Redo, and a selected run hides Undo, Redo, Group into Loop and Delete; the Workflows view keeps its own", async ({ page }) => {
@@ -110,28 +122,40 @@ test("Agent Studio host canvas: at 1680 px with the sidebar open the canvas is w
   await create(view, "agent", "MyAgent");
   const wf = await flow(page, view);
   const box = wf.getByTestId("ncv-box");
-  // the canvas: wide, and the whole graph (End included) in view after placement
-  expect(await width(box)).toBeGreaterThanOrEqual(600);
+  // opening the workflow folded the component column away: the palette is the one list, the canvas has the width
+  await expect(view.getByTestId("as-components")).toHaveCount(0);
+  await expect(view.getByTestId("as-components-unfold")).toBeVisible();
+  for (const name of ["MyType", "MyAgent"]) expect(await shownTimes(view, name), `${name} is listed once`).toBe(1);
+  expect(await shownTimes(view, "Flow", '[data-testid="as-title"]'), "Flow is listed once besides its title").toBe(1);
+  const folded = await width(box);
+  expect(folded).toBeGreaterThanOrEqual(800);
   for (const n of ["Sum", "End"]) expect(await inside(box, op(wf, n)), `${n} is inside the canvas viewport`).toBe(true);
 
   // one panel: no second definitions list, the stencils and the definitions in the same searchable palette
   await expect(wf.getByTestId("as-d-left")).toHaveCount(0);
   const pal = wf.getByTestId("ncv-palette");
-  await expect(pal.getByTestId("ncv-palette-search")).toBeVisible();
+  const search = pal.getByTestId("ncv-palette-search");
+  // the search box stays at the top of the palette after placing (and however far the palette is scrolled)
+  await expect(search).toBeInViewport();
+  expect(await inside(pal, search)).toBe(true);
+  await pal.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+  expect(await pal.evaluate((e) => e.scrollTop)).toBeGreaterThan(0);
+  await expect(search).toBeInViewport();
+  expect(await inside(pal, search)).toBe(true);
   const def = (name: string) => pal.locator(`[data-testid="ncv-def"][data-name="${name}"]`);
   await expect(def("MyType").getByTestId("ncv-def-meta")).toHaveText("type · draft · port and data type");
   await expect(def("MyAgent").getByTestId("ncv-def-meta")).toHaveText("agent · draft · freeze to place");
   await expect(def("Flow").getByTestId("ncv-def-meta")).toHaveText("workflow · draft · open here");
   await expect(def("Flow")).toHaveClass(/active/);
-  await pal.getByTestId("ncv-palette-search").fill("end");
+  await search.fill("end");
   await expect(stencil(wf, "core.value-end@1")).toBeVisible();
   await expect(stencil(wf, "core.add@1")).toHaveCount(0);
   await expect(stencil(wf, "data")).toHaveCount(0);
   await expect(def("MyType")).toHaveCount(0);
-  await pal.getByTestId("ncv-palette-search").fill("data type");
+  await search.fill("data type");
   await expect(def("MyType")).toBeVisible();
   await expect(pal.getByTestId("ncv-stencil")).toHaveCount(0);
-  await pal.getByTestId("ncv-palette-search").fill("");
+  await search.fill("");
   await expect(stencil(wf, "core.add@1")).toBeVisible();
   // a definition opens in the dock from its row; the canvas stays
   await def("MyType").getByTestId("ncv-def-open").click();
@@ -139,18 +163,23 @@ test("Agent Studio host canvas: at 1680 px with the sidebar open the canvas is w
   await expect(wf.getByTestId("as-tab-component")).toHaveText("MyType");
   await expect(op(wf, "End")).toBeVisible();
 
-  // the component column folds away while the workflow is open: the canvas gets its room
-  const before = await width(box);
+  // the Components strip brings the column back (the canvas gives up the room); that choice is kept across a reload
+  await view.getByTestId("as-components-unfold").click();
+  await expect(view.getByTestId("as-components")).toBeVisible();
+  expect(await width(box)).toBeLessThanOrEqual(folded - 180);
+  await wf.getByTestId("as-d-save").click();
+  await expect(wf).toHaveAttribute("data-unsaved", "false");
+  await reload(page);
+  await expect(wf).toHaveAttribute("data-definition", /.+/);
+  await expect(view.getByTestId("as-components")).toBeVisible();
+  // folded again: the canvas has at least the folded width, with the graph in view
   await view.getByTestId("as-components-fold").click();
   await expect(view.getByTestId("as-components")).toHaveCount(0);
   await expect(view.getByTestId("as-components-unfold")).toBeVisible();
-  expect(await width(box)).toBeGreaterThanOrEqual(before + 180);
+  expect(await width(box)).toBeGreaterThanOrEqual(folded - 1);
   for (const n of ["Sum", "End"]) expect(await inside(box, op(wf, n))).toBe(true);
-  // it stays folded across a reload, and comes back on request
   await reload(page);
   await expect(view.getByTestId("as-components-unfold")).toBeVisible();
-  await view.getByTestId("as-components-unfold").click();
-  await expect(view.getByTestId("as-components")).toBeVisible();
   expect(errs).toEqual([]);
 });
 

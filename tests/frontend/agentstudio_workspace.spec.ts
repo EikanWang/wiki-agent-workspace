@@ -5,7 +5,7 @@
  *
  * Each test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, catalog, create, freeze, input, latest, login, op, place, rename, route, selectNode, skill } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, freeze, input, latest, login, op, place, rename, route, selectNode, skill } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -89,6 +89,7 @@ async function pinsOf(call: Call, store: string, rid: string) {
   return { access: p.sourceAccess, pins: (p.pins as { kind: string; revision: string; digest: string; resolution: string }[]).map((x) => `${x.kind}:${x.revision}:${x.digest}:${x.resolution}`).sort() };
 }
 async function showWorkflow(page: Page, view: Locator, name: string) {
+  await components(view);
   await view.locator(`[data-testid="as-item"][data-kind="workflow"][data-name="${name}"]`).click();
   await expect(view.getByTestId("as-workflow").getByTestId("as-title").first()).toHaveText(name);
 }
@@ -238,6 +239,7 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await op(wf, "A").focus();
   await page.keyboard.press("Enter");
   await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  await components(view);
   await view.locator('[data-testid="as-item"][data-kind="skill"][data-name="Take skill"]').click();
   await expect(wf).toBeHidden();
   await expect(view.getByTestId("as-editor").getByTestId("as-title")).toHaveText("Take skill");

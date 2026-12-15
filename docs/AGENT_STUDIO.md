@@ -127,8 +127,9 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
     - The Runs tab's launch line reads the launched run's status from the run list.
   - The store, project and open component are kept across a reload in this browser (`persist.ts` key `studio.nav`),
     with the Designer's selection and dock per workflow (`studio.designer.<store>|<definition>`); a project that is
-    gone returns to the picker. The component column folds while a workflow is open
-    (`studio.componentsFolded`), and with the sidebar's list hidden the view head has a store / project picker.
+    gone returns to the picker. The component column is folded while a workflow is open, so the palette is the one
+    list of components, unless the author brought it back (`studio.componentsShown`, kept); with the sidebar's list
+    hidden the view head has a store / project picker. The palette's search box (`ncv-palette-top`) is sticky.
   - A resizable bottom dock with diagnostics, runs, the form of a definition opened from the left and, with a run
     selected, the **Debugger** panes (`StudioDebugPanes`): data, computation, control and checks, all read from one
     cut. Clicking an event, a check or a value pins the cut there (a value also becomes the focus); while the run goes

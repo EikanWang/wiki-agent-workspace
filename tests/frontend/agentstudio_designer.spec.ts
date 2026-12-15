@@ -4,7 +4,7 @@
  *
  * Each test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, catalog, create, dat, freeze, input, latest, login, op, place, port, route, selectData, selectNode, skill } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, dat, freeze, input, latest, login, op, place, port, route, selectData, selectNode, skill } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -17,6 +17,7 @@ async function valid(wf: Locator) {
 }
 /** Open the project's workflow from the component list. */
 async function openItem(view: Locator, kind: string, name: string) {
+  await components(view);
   await view.locator(`[data-testid="as-item"][data-kind="${kind}"][data-name="${name}"]`).click();
 }
 async function launch(wf: Locator, values: Record<string, string>, mode: "normal" | "debug" = "normal") {
