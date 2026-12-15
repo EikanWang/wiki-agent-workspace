@@ -212,7 +212,18 @@ revision, any route, also one never taken), with the path in the message; more t
 calls is `depth_exceeded`. Launch checks both again, so a stored revision that breaks them dispatches nothing.
 
 The UI panels are in `frontend/src/components/studio/StudioComposition.tsx` (`ConvertLeaf`, `ExtractNodes`,
-`SiteBinding`, `ProjectTransfer`) over `studio/compositionApi.ts`; the Studio view does not mount them yet.
+`SiteBinding`, `ProjectTransfer`) over `studio/compositionApi.ts`. The Designer mounts them through `ComposeSite`
+in the inspector: Convert for a selected Agent leaf of the working copy, the binding of a selected call or Agent
+site of the frozen revision shown (when the working copy has no edits), and Extract for the nodes marked with
+Shift+click (on a stored draft without unsaved edits; the panel offers to save one). A conversion sends the working
+copy with it and becomes one step of the canvas history (`Editor.absorb`: the server already saved it, so the bar
+reads "saved"); Undo puts back the exact prior node (the reply's `before`) with its wires, keeping the selection and
+the viewport, and leaves an unsaved change to save. The new child opens in the Designer's dock as a second Designer
+(same workspace), with the entry Agent selected. `ProjectTransfer` is folded under the project's component list
+(**Export / import project**); an import opens the new project.
+
+When no installed End returns the exported values of an extraction unchanged, the extraction ends the child with
+the site-typed `core.project@1` End (as a conversion does).
 
 ## Running and debugging
 
