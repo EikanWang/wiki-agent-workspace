@@ -15,7 +15,7 @@ import yaml
 from backend.app.models import WfData
 
 from backend.app.errors import ApiError
-from backend.app.studio import access, compose, runs, service
+from backend.app.studio import access, compose, editors, runs, service
 from backend.app.workflows.native import grammar
 
 from studio_support import Studio, agent_node
@@ -1444,6 +1444,203 @@ def test_policy_an_edited_policy_cannot_elevate_grants_and_selectors_and_limits_
     assert after(open_) == BOTH and after(none) == []
     grant(st, "local-host", "write", False)  # the ceiling is the current host grant, not the frozen policy
     assert after(open_) == ["tool.read-echo@1"] and after(t.ts["revision"]) == ["tool.read-echo@1"]
+
+
+# ====================================================================== Policy rules (editors §3: role, operation, selector)
+def rule_policy(st, name, rules, allow=("read", "write")):
+    return st.component("policy", name, {"allow": list(allow), "budget": 100, "rules": rules})["revision"]
+
+
+@pytest.fixture
+def rules_lab(st):
+    lab = Lab(st)
+    t = type("Rules", (), {})()
+    t.lab = lab
+    t.echo = st.component("tool", "Echo", {"capability": "tool.read-echo@1", "scope": "read",
+                                           "inputs": {"query": "Text"}, "result": "EchoReply"})["revision"]
+    t.sink = st.component("tool", "Sink", {"capability": "tool.isolated-sink@1", "scope": "write",
+                                           "inputs": {"text": "Text"}})["revision"]
+    t.writer = st.component("role", "Writer", {"title": "Writer", "tools": []})["revision"]
+    t.other = st.component("role", "Other", {"title": "Other", "tools": []})["revision"]
+    return t
+
+
+def test_policy_rules_reject_an_unknown_selector_a_malformed_limit_and_a_contradictory_binding_at_the_field(st, rules_lab):
+    t = rules_lab
+    bad = {"allow": ["read", "write"], "rules": [
+        {"tool": t.echo, "operations": ["tool.isolated-sink@1"], "resources": {"nope": ["x"]}, "fields": ["zzz"],
+         "colour": "red"},
+        {"tool": t.sink, "limits": {"maxCalls": 21}},
+        {"tool": t.sink, "limits": {"maxCalls": "3", "perHour": 1}},
+        {"tool": t.sink, "effect": "read", "required": True},
+        {"required": True},
+        {"tool": t.echo, "effect": "admin", "resources": {"query": "x"}},
+        {"role": t.sink, "tool": "rv_nope"}]}
+    found = errors(st, "policy", "Bad rules", bad)
+    for at in [("rules[0].operations[0]", "unknown_selector"), ("rules[0].resources.nope", "unknown_selector"),
+               ("rules[0].fields[0]", "unknown_selector"), ("rules[0].colour", "unknown_selector"),
+               ("rules[1].limits.maxCalls", "invalid_limits"), ("rules[2].limits.maxCalls", "invalid_limits"),
+               ("rules[2].limits.perHour", "invalid_limits"), ("rules[3].required", "contradictory_binding"),
+               ("rules[4].required", "contradictory_binding"), ("rules[5].effect", "invalid_effect"),
+               ("rules[5].resources", "invalid_selector"), ("rules[6].role", "missing_pin"),
+               ("rules[6].tool", "missing_pin")]:
+        assert at in found, at
+    # a required rule contradicts an allow list that does not grant its Tool's scope
+    assert ("rules[0].required", "contradictory_binding") in errors(
+        st, "policy", "Required write", {"allow": ["read"], "rules": [{"tool": t.sink, "required": True}]})
+    # the Policy still names no host grant, approval or identity; a valid rule set has no diagnostics
+    assert ("identity", "unknown_selector") in errors(st, "policy", "Identity", {"rules": [], "identity": "x"})
+    good = {"allow": ["read", "write"], "rules": [
+        {"role": t.writer, "tool": t.sink, "operations": ["tool.isolated-sink@1"], "resources": {"text": ["ok*"]},
+         "effect": "write", "limits": {"maxCalls": 2}, "required": True},
+        {"tool": t.echo, "fields": ["ok"], "effect": "read"}]}
+    assert errors(st, "policy", "Good rules", good) == []
+    assert st.component("policy", "Legacy", {"allow": ["read"], "budget": 9})["diagnostics"] == []
+
+
+def test_policy_rules_an_empty_list_permits_nothing_and_an_omitted_restriction_inherits_the_host_ceiling(st, rules_lab):
+    t = rules_lab
+    agent = two_tools(t.lab, t.echo, t.sink, "Probe", policy=t.lab.policy("Open", ["read", "write"]))
+
+    def after(policy):
+        return actions(bind(st, agent, "policy", policy)["manifest"]["after"])
+    assert after(rule_policy(st, "No calls", [])) == []
+    inherit = rule_policy(st, "Inherit", [{"tool": t.sink}, {"tool": t.echo}])  # no effect: the host ceiling
+    assert after(inherit) == BOTH
+    assert after(rule_policy(st, "Echo only", [{"tool": t.echo}])) == ["tool.read-echo@1"]
+    assert after(rule_policy(st, "Read ceiling", [{"effect": "read"}])) == ["tool.read-echo@1"]
+    grant(st, "local-host", "write", False)  # the inherited ceiling is the current host grant
+    assert after(inherit) == ["tool.read-echo@1"]
+
+
+def test_policy_preview_shows_each_rule_beside_its_effective_result_and_denial_reason(st, rules_lab):
+    t = rules_lab
+    body = {"allow": ["read", "write"], "rules": [
+        {"role": t.writer, "tool": t.sink, "resources": {"text": ["ok*"]}, "effect": "write",
+         "limits": {"maxCalls": 2}},
+        {"tool": t.echo, "fields": ["ok"]},
+        {"tool": t.sink, "effect": "read"},
+        {"operations": []}]}
+    before = dispatches(st)
+    pv = st.r(editors.policy_preview, st.actor, st.project, {"policy": body, "requests": [
+        {"tool": t.sink, "role": t.writer, "args": {"text": "ok-1"}},
+        {"tool": t.sink, "role": t.other, "args": {"text": "ok-1"}},
+        {"tool": t.sink, "role": t.writer, "args": {"text": "x"}},
+        {"tool": t.echo, "args": {"query": "q"}}]})
+    rows = {r["rule"]: r for r in pv["rules"] if r.get("kind") == "rule"}
+    one, two, three, four = (rows[f"rule {i}"] for i in (1, 2, 3, 4))
+    assert one["denied"] is False and one["reason"] is None and one["effective"] == {
+        "role": "Writer · r1", "tool": "Sink · r1", "operations": ["tool.isolated-sink@1"], "effect": "write",
+        "resources": {"text": ["ok*"]}, "fields": None, "limits": {"maxCalls": 2}, "required": False}
+    assert two["denied"] is False and two["effective"]["fields"] == ["ok"] and two["effective"]["effect"] == "write"
+    assert "effect: the host ceiling (write)" in two["inherits"] and "role: every role" in two["inherits"]
+    assert three["denied"] is True and three["reason"] == "the rule's effect ceiling is read: the Tool writes"
+    assert four["denied"] is True and four["reason"] == "the rule allows no operation"
+    assert [(r["decision"], r.get("rule")) for r in pv["requests"]] == [
+        ("permit", 1), ("deny", None), ("deny", None), ("permit", 2)]
+    assert "no rule of the policy covers" not in pv["requests"][2]["reason"]
+    assert "text 'x' is outside the rule's selector" in pv["requests"][2]["reason"]
+    assert pv["providerCalls"] == 0 and pv["dispatches"] == 0 and dispatches(st) == before
+    # the host ceiling narrows a rule's effect: revoked write leaves the sink rule permitting nothing
+    grant(st, "local-host", "write", False)
+    pv = st.r(editors.policy_preview, st.actor, st.project, {"policy": body, "requests": [
+        {"tool": t.sink, "role": t.writer, "args": {"text": "ok-1"}}]})
+    one = next(r for r in pv["rules"] if r["rule"] == "rule 1")
+    assert one["denied"] is True and one["effective"]["effect"] == "read" and "the effective ceiling is read" in one["reason"]
+    assert pv["requests"][0]["decision"] == "deny"
+
+
+def rule_agent(t, name, policy, role=None, text="item", required=None):
+    """An Agent writing `text` to the sink and reading the echo (the write is not optional)."""
+    body = t.lab.agent_body({"item": "Text"}, {"out": "Text"}, t.lab.skill(name + " skill", skill_text(
+        name.lower().replace(" ", "-"), {"out": "concat(r.status, ' ', w.status)"}, ["item"],
+        steps=[{"call": "tool.read-echo@1", "args": {"query": "item"}, "as": "r"},
+               {"call": "tool.isolated-sink@1", "args": {"text": text}, "as": "w"}])),
+        tools=[t.echo, t.sink], policy=policy, required=required)
+    if role is not None:
+        body["role"] = role
+    return t.lab.st.component("agent", name, body)["revision"]
+
+
+def test_policy_rules_at_dispatch_deny_an_out_of_rules_call_and_land_a_permitted_one_once_across_a_retry(st, rules_lab):
+    t = rules_lab
+    policy = rule_policy(st, "Writer may sink ok", [
+        {"role": t.writer, "tool": t.sink, "operations": ["tool.isolated-sink@1"], "resources": {"text": ["ok*"]},
+         "effect": "write", "limits": {"maxCalls": 1}},
+        {"tool": t.echo, "effect": "read", "fields": ["ok"]}])
+    agent = rule_agent(t, "Writer agent", policy, role=t.writer)
+    wf = t.lab.workflow("Rules", single_body(agent))
+    # out of the rules: the selector does not match the argument; the sink is not called
+    sinks, runs_before = sink_count(st), dispatches(st)
+    rid = launch(st, wf, item="x")
+    failed_with(st, rid, "access_denied")
+    calls = tool_calls(st, rid)
+    assert [(c["action"], c["status"], c.get("rule")) for c in calls] == [
+        ("tool.read-echo@1", "ok", 2), ("tool.isolated-sink@1", "denied", None)]
+    assert "text 'x' is outside the rule's selector" in calls[1]["reason"]
+    assert calls[0]["result"] == {"ok": True}  # rule 2 projects the echo reply to its `ok` field
+    assert sink_count(st) == sinks and effects(st) == []
+    assert dispatches(st) - runs_before == 1  # the one provider call of the Agent; no tool dispatch
+    # another role is covered by no sink rule
+    other = rule_agent(t, "Other agent", policy, role=t.other)
+    rid = launch(st, t.lab.workflow("Other", single_body(other)), item="ok-1")
+    failed_with(st, rid, "access_denied")
+    assert "no rule of the policy covers Sink" in tool_calls(st, rid, "denied")[0]["reason"]
+    assert effects(st) == []
+    # within the rules: one sink receipt even when the attempt is retried
+    st.host.faults.append({"transient": 1, "after": True})
+    rid = launch(st, wf, item="ok-1")
+    st.host.faults.clear()
+    assert status(st, rid)[0] == "completed" and st.outputs(rid)["text"] == "ok ok"
+    writes = [c for c in tool_calls(st, rid) if c["action"] == "tool.isolated-sink@1"]
+    assert [(c["attempt"], c["status"], c["rule"], c["result"]["duplicate"]) for c in writes] == [
+        (1, "ok", 1, False), (2, "ok", 1, True)]
+    assert len(effects(st, rid)) == 1 and sink_count(st) == sinks + 1
+
+
+def test_policy_rules_a_required_rule_blocks_a_binding_without_its_tool_and_leaves_out_an_optional_one(st, rules_lab):
+    t = rules_lab
+    policy = rule_policy(st, "Echo required", [{"tool": t.echo, "required": True}])
+    missing = t.lab.agent_body({"item": "Text"}, {"out": "Text"}, t.lab.skill("Sink only", skill_text(
+        "sink-only", {"out": "item"}, ["item"])), tools=[t.sink], policy=policy)
+    assert ("policy", "missing_grant") in errors(st, "agent", "Missing echo", missing)
+    # pinned, but the host does not grant its scope now: the required rule blocks the binding
+    sink_required = rule_policy(st, "Sink required", [{"tool": t.sink, "required": True}])
+    grant(st, "local-host", "write", False)
+    pinned = t.lab.agent_body({"item": "Text"}, {"out": "Text"}, t.lab.skill("Sink pinned", skill_text(
+        "sink-pinned", {"out": "item"}, ["item"])), tools=[t.sink], policy=sink_required)
+    assert ("requiredTools", "missing_grant") in errors(st, "agent", "Sink revoked", pinned)
+    grant(st, "local-host", "write", True)
+    agent = two_tools(t.lab, t.echo, t.sink, "Echo reader", policy=policy)
+    rid = launch(st, t.lab.workflow("Optional sink", single_body(agent)), item="x")
+    assert status(st, rid)[0] == "completed" and site_tools(st, rid) == {"A": ["tool.read-echo@1"]}
+    assert effects(st) == []
+
+
+def test_policy_budget_bounds_each_bound_agents_activations_in_a_run_and_the_preview_shows_that_bound(st):
+    # the rework loop activates the Writer once per round, two rounds: a Policy budget of 1 stops its second activation
+    p = Pair(st)
+    capped = st.component("policy", "One activation", {"allow": ["read"], "budget": 1})["revision"]
+    roomy = st.component("policy", "Two activations", {"allow": ["read"], "budget": 2})["revision"]
+    pv = lambda pol, **kw: {r["rule"]: r for r in st.r(editors.policy_preview, st.actor, st.project,
+                                                        {"policy": pol, **kw})["rules"]}["budget"]
+    assert (pv(capped)["effective"], pv(roomy)["effective"]) == (1, 2)
+    assert pv(roomy, launch=1)["effective"] == 1 and "launch budget" in pv(roomy, launch=1)["reason"]
+    body = p.lab.agent_body({"topic": "Text", "feedback": "Text"}, {"draft": "Text", "recalled": "Text"},
+                            p.writer_skill, policy=capped)
+    writer = st.component("agent", "Writer capped", body)["revision"]
+    before = dispatches(st)
+    rid = launch(st, p.lab.workflow("Capped rework", p.rework(writer=writer)), topic="release notes")
+    r = st.run(rid)
+    assert (r["status"], r["exitReason"]) == ("blocked", "policy_budget_exhausted")
+    assert (r["node"], r["round"]) == ("W", 2)
+    assert [a["invoked"] for a in attempts(st, rid, "Writer capped")] == [True, False]
+    assert dispatches(st) - before == 2  # round 1's Writer and Reviewer; the second Writer never reaches its provider
+    # the bound is exactly the budget: 2 lets both rounds run
+    body["policy"] = roomy
+    writer = st.component("agent", "Writer two", body)["revision"]
+    rid = launch(st, p.lab.workflow("Roomy rework", p.rework(writer=writer)), topic="release notes")
+    assert status(st, rid)[0] == "completed"
 
 
 # ====================================================================== host binding and isolation (E13, NATIVE/*)

@@ -209,8 +209,31 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   optionally `permit` (`{argument: [allowed values]}`), typed ports, timeout and default arguments. `tools/preview` checks the
   arguments and shows the Policy decision. `tools/execute` runs a read, or a write that lands only in the isolated
   sink. A denied write calls nothing and leaves one audit record.
-- **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing) and a budget; any other key is
-  `unknown_selector`, a scope outside the host profile `grant_escalation`. `policies/preview` lists each rule beside its effective result.
+- **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing), a `budget` and optional tool
+  `rules`. The budget (1..512) bounds the activations of each Agent bound to the Policy in one run (its invocation
+  tree, counted from `wf_charges`, so a retried operation counts once); the run's launch budget bounds the whole
+  tree, so the tighter one stops the Agent. The activation past the Policy's bound is checked at dispatch, before
+  the provider is called, and stops the run `blocked` / `policy_budget_exhausted`; without a budget only the launch
+  budget applies. The preview's `budget` row shows that bound (`launch` in the preview body: the launch budget to
+  preview against, default 100). Any other key is `unknown_selector` (a Policy cannot edit host grants, approve or pick an identity), a
+  scope outside the host profile `grant_escalation`. A rule is `{role?, tool?, operations?, resources?, fields?,
+  effect?, limits?, required?}`: `role` / `tool` select the calls (a Role / Tool revision of the project, pinned;
+  omitted = every role / every pinned Tool), `operations` lists Tool operations, `resources` maps a Tool input to its
+  allowed values (`"prefix*"` for a prefix), `fields` projects the Tool's record result, `effect` is a ceiling
+  (`read` < `write`) and `limits.maxCalls` (0..20, the host's bound) caps the calls one provider call may make under
+  the rule. An omitted restriction inherits the host ceiling, an explicit empty list permits nothing. Without
+  `rules` the Policy restricts grants only (existing `{allow, budget}` bodies are unchanged); with `rules` (also
+  `[]`) a tool call that no covering rule permits is refused at dispatch (`access_denied`, the tool is not called,
+  the denial is recorded) and a permitted call records its rule and returns the projected result. A pinned Tool that
+  no rule can permit is left out of the Agent's manifest; a `required` rule's Tool is required (`missing_grant` when
+  the Agent does not pin it or it is not effective). Field-located diagnostics: `unknown_selector` (rule key,
+  operation, resource input, projected field), `invalid_selector`, `invalid_effect`, `invalid_limits` and
+  `contradictory_binding` (a required rule that its own restrictions or the allow list forbid). `GET
+  …/policies/vocabulary` gives what a rule may name: the host-grant registry with the current ceiling, the effects,
+  the project's Roles and Tools (operation, scope, inputs, record result fields), installed operations, record types
+  and limits. `policies/preview` lists each grant and rule beside its effective result on this host (after the host
+  ceiling and the allow list), the reason for a denial and what it inherits, and decides Tool requests (`{tool,
+  role?, args?}`) with zero provider calls and zero dispatches.
 - **Type**: form, table and raw views of one draft. `values/check` checks a sample (raw text included: a key
   written twice is `duplicate_member`).
 

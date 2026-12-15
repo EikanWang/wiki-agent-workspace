@@ -486,53 +486,198 @@ function ToolForm({ c }: { c: EditorCtx }) {
 }
 
 // --------------------------------------------------------------------------- Policy
-const GRANTS = ["read", "write", "approve", "answer", "local_write", "sink_write"];
-const NEVER = ["network", "external_write", "credentials", "gpu"];
-interface PolicyPreview { rules: { rule: string; requested: unknown; effective: unknown; denied?: boolean; reason: string | null }[]; effective: string[] | null; requests: { index: number; capability?: string; scope?: string; decision: string; code: string | null; reason: string | null }[]; providerCalls: number; dispatches: number; viewer: { actor: string; capabilities: string[] } }
+// The vocabulary (host grants, effects, Roles, Tools with their operation, inputs and record result fields, limits)
+// comes from the server (`GET …/policies/vocabulary`); the form holds no grant or operation names of its own.
+interface PolicyTool { tool: string; label: string; name: string; operation: string; effect: string | null; scope: string; inputs: Record<string, string>; result: string | null; fields: string[] | null }
+interface PolicyVocab {
+  grants: { grant: string; granted: boolean; never: boolean }[]; effects: { effect: string; granted: boolean }[];
+  roles: { revision: string; label: string }[]; tools: PolicyTool[]; operations: { operation: string; effects: string[] }[];
+  limits: { name: string; scope: string; min: number; max: number; default: number; unit: string }[]; selector: { prefix: string };
+}
+interface RuleEffect { role: string | null; tool: string | null; operations: string[] | null; effect: string | null; resources: Record<string, unknown[]> | null; fields: string[] | null; limits: { maxCalls: number }; required: boolean }
+interface PolicyRuleRow { rule: string; kind?: string; index?: number; requested: unknown; effective: unknown; denied?: boolean; reason: string | null; inherits?: string[] }
+interface PolicyPreview { rules: PolicyRuleRow[]; effective: string[] | null; requests: { index: number; capability?: string; scope?: string; decision: string; code: string | null; reason: string | null; rule?: number }[]; providerCalls: number; dispatches: number; viewer: { actor: string; capabilities: string[] } }
+interface PolicyRequest { tool: string; role?: string; args?: Record<string, unknown> }
+type Rule = Record<string, unknown>;
+const without = (r: Rule, k: string, v: unknown): Rule => { const n = { ...r }; if (v === undefined) delete n[k]; else n[k] = v; return n; };
+const listText = (v: unknown[] | undefined) => (v ?? []).map(String).join(", ");
+const parseList = (s: string): string[] => s.split(",").map((x) => x.trim()).filter(Boolean);
+
+function effectText(e: RuleEffect): string {
+  const ops = e.operations === null ? "every operation" : e.operations.length ? e.operations.join(", ") : "no operation";
+  const res = e.resources ? Object.entries(e.resources).map(([k, v]) => `${k} ∈ {${listText(v)}}`).join(", ") : "every resource";
+  const fields = e.fields === null ? "every field" : e.fields.length ? e.fields.join(", ") : "no field";
+  return `${e.role ?? "any role"} may call ${ops} on ${e.tool ?? "every pinned Tool"} (${res}) with effect ≤ ${e.effect ?? "nothing"}, projecting ${fields}, at most ${e.limits.maxCalls} call${e.limits.maxCalls === 1 ? "" : "s"}${e.required ? " · required" : ""}`;
+}
+
+function PolicyRule({ rule, i, vocab, diags, row, onChange, onRemove }: { rule: Rule; i: number; vocab: PolicyVocab; diags: Diag[]; row?: PolicyRuleRow; onChange: (r: Rule) => void; onRemove: () => void }) {
+  const p = `rules[${i}]`;
+  const tool = vocab.tools.find((t) => t.tool === rule.tool);
+  const ops = Array.isArray(rule.operations) ? strs(rule.operations) : null;
+  const opChoices = tool ? [tool.operation] : vocab.operations.map((o) => o.operation);
+  const res = obj(rule.resources) as Record<string, unknown[]>;
+  const fields = Array.isArray(rule.fields) ? strs(rule.fields) : null;
+  const lim = obj(rule.limits);
+  const maxCalls = vocab.limits.find((l) => l.name === "maxCalls");
+  const setRes = (port: string, v: unknown[] | undefined) => {
+    const next = without(res, port, v);
+    onChange(without(rule, "resources", Object.keys(next).length ? next : undefined));
+  };
+  const eff = row?.effective as RuleEffect | undefined;
+  return (
+    <div className="as-policy-rule" data-testid="as-policy-rule-card" data-index={i} data-denied={row?.denied ? "true" : "false"}>
+      <div className="as-block small" data-testid="as-policy-rule-form">
+        <div className="as-row"><b>Rule {i + 1}</b><button type="button" className="btn small" onClick={onRemove} data-testid="as-policy-rule-remove" aria-label={`Remove rule ${i + 1}`}>Remove</button></div>
+        <label>role <select value={typeof rule.role === "string" ? rule.role : ""} onChange={(e) => onChange(without(rule, "role", e.target.value || undefined))} data-testid="as-policy-rule-role" aria-label={`Role of rule ${i + 1}`}>
+          <option value="">any role (inherit)</option>
+          {vocab.roles.map((r) => <option key={r.revision} value={r.revision}>{r.label}</option>)}
+        </select></label>
+        <FieldDiags list={diags} path={`${p}.role`} />
+        <label>Tool <select value={typeof rule.tool === "string" ? rule.tool : ""} onChange={(e) => onChange(without(rule, "tool", e.target.value || undefined))} data-testid="as-policy-rule-tool" aria-label={`Tool of rule ${i + 1}`}>
+          <option value="">every pinned Tool (inherit)</option>
+          {vocab.tools.map((t) => <option key={t.tool} value={t.tool}>{t.label} — {t.operation} ({t.scope})</option>)}
+        </select></label>
+        <FieldDiags list={diags} path={`${p}.tool`} />
+        <div className="as-row">operations
+          <label className="as-input"><input type="checkbox" checked={ops === null} onChange={() => onChange(without(rule, "operations", ops === null ? [] : undefined))} data-testid="as-policy-rule-ops-all" />every operation (inherit)</label>
+          {ops !== null && opChoices.map((o) => <label key={o} className="as-input"><input type="checkbox" checked={ops.includes(o)} data-testid="as-policy-rule-op" data-op={o}
+            onChange={() => onChange({ ...rule, operations: ops.includes(o) ? ops.filter((x) => x !== o) : [...ops, o] })} />{o}</label>)}
+          {ops !== null && !ops.length && <span className="muted">none allowed</span>}
+        </div>
+        <FieldDiags list={diags} path={`${p}.operations`} />
+        <div className="as-block" data-testid="as-policy-rule-resources">resources
+          {tool ? Object.keys(tool.inputs).map((port) => (
+            <div key={port} className="as-row">
+              <label className="as-input"><input type="checkbox" checked={port in res} onChange={() => setRes(port, port in res ? undefined : [])} data-testid="as-policy-rule-res-on" data-port={port} />select {port}</label>
+              {port in res && <input value={listText(res[port])} onChange={(e) => setRes(port, parseList(e.target.value))} placeholder={`value, prefix${vocab.selector.prefix}`} size={18} data-testid="as-policy-rule-res" data-port={port} aria-label={`Allowed ${port} values of rule ${i + 1}`} />}
+              {port in res && !(res[port] ?? []).length && <span className="muted">none selected: permits nothing</span>}
+            </div>
+          )) : <span className="muted">every resource (select a Tool to restrict its inputs)</span>}
+          {tool && !Object.keys(tool.inputs).length && <span className="muted">{tool.name} declares no inputs</span>}
+        </div>
+        <FieldDiags list={diags} path={`${p}.resources`} />
+        <div className="as-row" data-testid="as-policy-rule-fields">projection
+          {tool?.fields ? <>
+            <label className="as-input"><input type="checkbox" checked={fields === null} onChange={() => onChange(without(rule, "fields", fields === null ? [] : undefined))} data-testid="as-policy-rule-fields-all" />every field (inherit)</label>
+            {fields !== null && tool.fields.map((f) => <label key={f} className="as-input"><input type="checkbox" checked={fields.includes(f)} data-testid="as-policy-rule-field" data-field={f}
+              onChange={() => onChange({ ...rule, fields: fields.includes(f) ? fields.filter((x) => x !== f) : [...fields, f] })} />{f}</label>)}
+          </> : <span className="muted">{tool ? `the result of ${tool.name} has no record type: every field` : "every field (select a Tool with a record result to project it)"}</span>}
+        </div>
+        <FieldDiags list={diags} path={`${p}.fields`} />
+        <label>effect ceiling <select value={typeof rule.effect === "string" ? rule.effect : ""} onChange={(e) => onChange(without(rule, "effect", e.target.value || undefined))} data-testid="as-policy-rule-effect" aria-label={`Effect ceiling of rule ${i + 1}`}>
+          <option value="">the host ceiling (inherit)</option>
+          {vocab.effects.map((x) => <option key={x.effect} value={x.effect}>≤ {x.effect}{x.granted ? "" : " (not granted on this host now)"}</option>)}
+        </select></label>
+        <FieldDiags list={diags} path={`${p}.effect`} />
+        {maxCalls && <label>at most <input type="number" min={maxCalls.min} max={maxCalls.max} value={typeof lim.maxCalls === "number" ? lim.maxCalls : ""} placeholder={`${maxCalls.default} (host)`} size={8} data-testid="as-policy-rule-maxcalls" aria-label={`Call limit of rule ${i + 1}`}
+          onChange={(e) => { const l = without(lim, "maxCalls", e.target.value === "" ? undefined : Number(e.target.value)); onChange(without(rule, "limits", Object.keys(l).length ? l : undefined)); }} /> {maxCalls.unit}</label>}
+        <FieldDiags list={diags} path={`${p}.limits`} />
+        <label className="as-input"><input type="checkbox" checked={rule.required === true} onChange={() => onChange(without(rule, "required", rule.required === true ? undefined : true))} data-testid="as-policy-rule-required" />required (an Agent bound to this Policy must be able to call it)</label>
+        <FieldDiags list={diags} path={`${p}.required`} />
+      </div>
+      <div className="as-block small as-policy-result" data-testid="as-policy-rule" data-rule={`rule ${i + 1}`} data-denied={row?.denied ? "true" : "false"}>
+        <div className="muted">Effective on this host</div>
+        {row ? <>
+          <div data-testid="as-policy-effective">{eff ? effectText(eff) : "none"}</div>
+          <div data-testid="as-policy-rule-reason" className={row.denied ? "error-text" : "muted"}>{row.reason ? `${row.denied ? "denied" : "narrowed"}: ${row.reason}` : "no denial"}</div>
+          {!!row.inherits?.length && <div className="muted" data-testid="as-policy-rule-inherits">inherits {row.inherits.join("; ")}</div>}
+        </> : <span className="muted">…</span>}
+      </div>
+    </div>
+  );
+}
+
+function RequestBuilder({ vocab, onAdd }: { vocab: PolicyVocab; onAdd: (r: PolicyRequest) => void }) {
+  const [tool, setTool] = useState("");
+  const [role, setRole] = useState("");
+  const [args, setArgs] = useState<Record<string, string>>({});
+  const t = vocab.tools.find((x) => x.tool === tool);
+  return (
+    <form className="as-row" data-testid="as-policy-req" onSubmit={(e) => { e.preventDefault(); if (t) { onAdd({ tool, ...(role ? { role } : {}), args: Object.fromEntries(Object.entries(args).filter(([k]) => k in t.inputs)) }); setArgs({}); } }}>
+      <select value={tool} onChange={(e) => setTool(e.target.value)} data-testid="as-policy-req-tool" aria-label="Requested Tool">
+        <option value="">Tool…</option>
+        {vocab.tools.map((x) => <option key={x.tool} value={x.tool}>{x.label}</option>)}
+      </select>
+      <select value={role} onChange={(e) => setRole(e.target.value)} data-testid="as-policy-req-role" aria-label="Requesting role">
+        <option value="">no role</option>
+        {vocab.roles.map((r) => <option key={r.revision} value={r.revision}>as {r.label}</option>)}
+      </select>
+      {t && Object.keys(t.inputs).map((k) => <input key={k} value={args[k] ?? ""} onChange={(e) => setArgs({ ...args, [k]: e.target.value })} placeholder={k} size={10} data-testid="as-policy-req-arg" data-port={k} aria-label={`Request argument ${k}`} />)}
+      <button className="btn small" disabled={!t} data-testid="as-policy-req-add">Preview this request</button>
+    </form>
+  );
+}
+
 function PolicyForm({ c }: { c: EditorCtx }) {
   const allow = strs(c.body.allow);
-  const [asked, setAsked] = useState<string[]>([]);
+  const rules = Array.isArray(c.body.rules) ? (c.body.rules as unknown[]).map(obj) : null;
+  const [vocab, setVocab] = useState<PolicyVocab | null>(null);
+  const [reqs, setReqs] = useState<PolicyRequest[]>([]);
   const [pv, setPv] = useState<PolicyPreview | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const req = useRef(0);
-  const policy = useMemo(() => ({ allow: c.body.allow ?? [], ...(c.body.budget !== undefined && c.body.budget !== null ? { budget: c.body.budget } : {}) }), [c.body]);
+  const known = c.items.filter((i) => i.kind === "tool" || i.kind === "role").map((i) => `${i.definition}:${i.revisions.length}:${i.archived}`).join(",");
+  useEffect(() => {
+    sget<PolicyVocab>(`${c.base}/projects/${cap(c.project)}/policies/vocabulary`).then(setVocab).catch((e) => setMsg({ text: errText(e), error: true }));
+  }, [c.base, c.project, known]);
   useEffect(() => {
     const n = ++req.current;
     const t = window.setTimeout(() => {
-      spost<PolicyPreview>(`${c.base}/projects/${cap(c.project)}/policies/preview`, { policy, requests: asked.map((tool) => ({ tool })) })
+      spost<PolicyPreview>(`${c.base}/projects/${cap(c.project)}/policies/preview`, { policy: c.body, requests: reqs })
         .then((r) => { if (n === req.current) { setPv(r); setMsg(null); } }).catch((e) => n === req.current && setMsg({ text: errText(e), error: true }));
     }, 200);
     return () => window.clearTimeout(t);
-  }, [policy, asked, c.base, c.project]);
+  }, [c.body, reqs, c.base, c.project]);
   const toggle = (g: string) => c.set({ ...c.body, allow: allow.includes(g) ? allow.filter((x) => x !== g) : [...allow, g] });
-  const tools = revisions(c.items, "tool");
+  const setRules = (next: Rule[] | null) => c.set(without(c.body, "rules", next ?? undefined));
+  const budget = vocab?.limits.find((l) => l.name === "budget");
+  const plain = (pv?.rules ?? []).filter((r) => r.kind !== "rule");
+  const label = (r: PolicyRequest) => `${vocab?.tools.find((t) => t.tool === r.tool)?.label ?? r.tool}${r.role ? ` as ${vocab?.roles.find((x) => x.revision === r.role)?.label ?? r.role}` : ""}${r.args && Object.keys(r.args).length ? ` ${JSON.stringify(r.args)}` : ""}`;
+  const asked = (rev: string) => reqs.some((r) => r.tool === rev && !r.role && !r.args);
   return (
     <div className="as-form" data-testid="as-policy-form">
+      <Status msg={msg} test="as-policy-msg" />
       <fieldset className="wf-fieldset" data-testid="as-policy-allow">
-        <legend>Requested grants</legend>
-        {[...GRANTS, ...NEVER].map((g) => (
-          <label key={g} className="small as-input"><input type="checkbox" checked={allow.includes(g)} onChange={() => toggle(g)} data-testid="as-policy-grant" data-grant={g} />{g}{NEVER.includes(g) ? <span className="muted"> (never on this host)</span> : null}</label>
+        <legend>Requested host grants</legend>
+        <div className="small muted">The host's grant registry. A Policy only narrows it: no allow list inherits the host ceiling, an empty list permits nothing.</div>
+        <label className="small as-input"><input type="checkbox" checked={c.body.allow === undefined} onChange={() => c.set(without(c.body, "allow", c.body.allow === undefined ? [] : undefined))} data-testid="as-policy-allow-inherit" />inherit the host ceiling (no allow list)</label>
+        {c.body.allow !== undefined && vocab?.grants.map((g) => (
+          <label key={g.grant} className="small as-input"><input type="checkbox" checked={allow.includes(g.grant)} onChange={() => toggle(g.grant)} data-testid="as-policy-grant" data-grant={g.grant} />{g.grant}{g.never ? <span className="muted"> (never on this host)</span> : !g.granted ? <span className="muted"> (revoked on this host now)</span> : null}</label>
         ))}
         <FieldDiags list={c.diags} path="allow" />
-        <label className="small">budget (activations){" "}
-          <input type="number" min={1} value={typeof c.body.budget === "number" ? c.body.budget : ""} placeholder="default" size={6} data-testid="as-policy-budget" aria-label="Budget"
+        <label className="small">budget ({budget?.unit ?? "activations"}){" "}
+          <input type="number" min={budget?.min ?? 1} max={budget?.max} value={typeof c.body.budget === "number" ? c.body.budget : ""} placeholder={budget ? `launch (${budget.default})` : "launch"} size={8} data-testid="as-policy-budget" aria-label="Budget"
             onChange={(e) => c.set({ ...c.body, budget: e.target.value === "" ? null : Number(e.target.value) })} />
         </label>
         <FieldDiags list={c.diags} path="budget" />
       </fieldset>
+      <fieldset className="wf-fieldset" data-testid="as-policy-rules" data-rules={rules === null ? "inherit" : String(rules.length)}>
+        <legend>Tool rules</legend>
+        {rules === null
+          ? <div className="small muted" data-testid="as-policy-rules-none">No rules: every pinned Tool is limited only by the grants above and the host ceiling.</div>
+          : !rules.length && <div className="small error-text" data-testid="as-policy-rules-empty">An empty rule list permits no tool call.</div>}
+        {vocab && rules?.map((r, i) => <PolicyRule key={i} rule={r} i={i} vocab={vocab} diags={c.diags} row={pv?.rules.find((x) => x.kind === "rule" && x.index === i)}
+          onChange={(n) => setRules(rules.map((x, k) => (k === i ? n : x)))} onRemove={() => setRules(rules.filter((_, k) => k !== i))} />)}
+        <FieldDiags list={c.diags.filter((d) => d.path === "rules")} path="rules" />
+        <div className="as-row">
+          <button type="button" className="btn small" onClick={() => setRules([...(rules ?? []), {}])} data-testid="as-policy-rule-add">Add rule</button>
+          {rules !== null && <button type="button" className="btn small" onClick={() => setRules(null)} data-testid="as-policy-rules-clear">No rules (inherit)</button>}
+        </div>
+      </fieldset>
       <fieldset className="wf-fieldset" data-testid="as-policy-preview">
         <legend>Effective authority</legend>
-        <Status msg={msg} test="as-policy-msg" />
         {pv && <>
           <table className="as-table"><thead><tr><th>rule</th><th>requested</th><th>effective</th><th>denial reason</th></tr></thead><tbody>
-            {pv.rules.map((r) => <tr key={r.rule} data-testid="as-policy-rule" data-rule={r.rule} data-denied={r.denied ? "true" : "false"}><td>{r.rule}</td><td>{r.requested == null ? "—" : String(r.requested)}</td><td data-testid="as-policy-effective">{r.effective == null ? "none" : Array.isArray(r.effective) ? r.effective.join(", ") : String(r.effective)}</td><td>{r.reason ?? ""}</td></tr>)}
+            {plain.map((r) => <tr key={r.rule} data-testid="as-policy-rule" data-rule={r.rule} data-denied={r.denied ? "true" : "false"}><td>{r.rule}</td><td>{r.requested == null ? "—" : Array.isArray(r.requested) ? r.requested.join(", ") || "[]" : String(r.requested)}</td><td data-testid="as-policy-effective">{r.effective == null ? "none" : Array.isArray(r.effective) ? r.effective.join(", ") : String(r.effective)}</td><td>{r.reason ?? ""}</td></tr>)}
           </tbody></table>
           <div className="as-block small">
-            <div className="muted">Permit / deny preview: pick Tool revisions to ask for</div>
-            {tools.map((t) => <label key={t.revision} className="as-input"><input type="checkbox" checked={asked.includes(t.revision)} onChange={() => setAsked(asked.includes(t.revision) ? asked.filter((x) => x !== t.revision) : [...asked, t.revision])} data-testid="as-policy-ask" data-label={t.label} />{t.label}</label>)}
-            {!tools.length && <span className="muted">No Tool revision in this project yet.</span>}
-            {pv.requests.map((r) => <div key={r.index} data-testid="as-policy-request" data-decision={r.decision}>{tools.find((t) => t.revision === asked[r.index])?.label ?? r.capability} ({r.scope}): <b>{r.decision}</b>{r.reason ? ` — ${r.reason}` : ""}</div>)}
-            <div className="muted" data-testid="as-policy-calls" data-calls={pv.providerCalls} data-dispatches={pv.dispatches}>provider calls {pv.providerCalls} · dispatches {pv.dispatches} · viewed as {pv.viewer.actor}</div>
+            <div className="muted">Permit / deny preview (no provider call): ask for a Tool revision, or build a request with a role and arguments</div>
+            {vocab?.tools.map((t) => <label key={t.tool} className="as-input"><input type="checkbox" checked={asked(t.tool)} onChange={() => setReqs(asked(t.tool) ? reqs.filter((r) => !(r.tool === t.tool && !r.role && !r.args)) : [...reqs, { tool: t.tool }])} data-testid="as-policy-ask" data-label={t.label} />{t.label}</label>)}
+            {vocab && !vocab.tools.length && <span className="muted">No Tool revision in this project yet.</span>}
+            {vocab && <RequestBuilder vocab={vocab} onAdd={(r) => setReqs([...reqs, r])} />}
+            {pv.requests.map((r) => <div key={r.index} className="as-row" data-testid="as-policy-request" data-decision={r.decision}>{reqs[r.index] ? label(reqs[r.index]) : r.capability} ({r.scope}): <b>{r.decision}</b>{r.reason ? ` — ${r.reason}` : ""}
+              <button type="button" className="btn small" onClick={() => setReqs(reqs.filter((_, k) => k !== r.index))} aria-label={`Remove request ${r.index + 1}`} data-testid="as-policy-request-remove">✕</button></div>)}
+            <div className="muted" data-testid="as-policy-calls" data-calls={pv.providerCalls} data-dispatches={pv.dispatches}>provider calls {pv.providerCalls} · dispatches {pv.dispatches} · viewed as {pv.viewer.actor} ({pv.viewer.capabilities.join(", ")})</div>
           </div>
         </>}
       </fieldset>

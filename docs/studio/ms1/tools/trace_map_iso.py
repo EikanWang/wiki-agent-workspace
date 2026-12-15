@@ -6,7 +6,7 @@ F = "tests/backend/test_studio_flows.py::"
 
 
 def t(*names):
-    return [I + n if not n.startswith("tests/") else n for n in names]
+    return [I + n if not n.startswith(("tests/", "e2e:")) else n for n in names]
 
 
 ROWS = {
@@ -14,7 +14,18 @@ ROWS = {
         "test_policy_trial1_read_only_writes_nothing_and_test_sink_gives_one_receipt_across_a_retry",
         "test_policy_trial2_a_new_policy_revision_changes_only_the_adopted_site",
         "test_policy_trial3_revocation_makes_a_preview_stale_and_no_policy_or_edit_only_actor_restores_it",
-        "test_policy_an_edited_policy_cannot_elevate_grants_and_selectors_and_limits_are_checked"),
+        "test_policy_an_edited_policy_cannot_elevate_grants_and_selectors_and_limits_are_checked",
+        "test_policy_rules_reject_an_unknown_selector_a_malformed_limit_and_a_contradictory_binding_at_the_field",
+        "test_policy_rules_an_empty_list_permits_nothing_and_an_omitted_restriction_inherits_the_host_ceiling",
+        "test_policy_preview_shows_each_rule_beside_its_effective_result_and_denial_reason",
+        "test_policy_rules_at_dispatch_deny_an_out_of_rules_call_and_land_a_permitted_one_once_across_a_retry",
+        "test_policy_rules_a_required_rule_blocks_a_binding_without_its_tool_and_leaves_out_an_optional_one",
+        "test_policy_budget_bounds_each_bound_agents_activations_in_a_run_and_the_preview_shows_that_bound",
+        "tests/backend/test_studio_editors.py::test_policy_vocabulary_comes_from_the_host_grant_registry_and_the_"
+        "project_and_the_preview_applies_rules",
+        "e2e:Agent Studio editors: a Policy rule is built from the server's vocabulary (role, operation, resource "
+        "selector, effect ceiling, projection), shows its effective result and denial reason, and previews a "
+        "permitted and a denied request after reopening"),
         "Every binding change goes through compose (preview_binding / commit_binding, with access.binding_access "
         "giving the effective manifest and blocking diagnostics): a Policy is adopted in two reviewed steps, the "
         "Agent's policy pin (a new Agent revision) and then the workflow site. "
@@ -29,7 +40,26 @@ ROWS = {
         "no receipt; an edit-only actor gets 403 on commit (activation needs admin) and on restoring the grant; the "
         "stored attempt record keeps digests and the manifest, no prompt content. Edited policies with "
         "external_write/credentials give grant_escalation, unknown selectors unknown_selector, budget 0 "
-        "invalid_budget; an omitted allow inherits the current ceiling, [] permits nothing."),
+        "invalid_budget; an omitted allow inherits the current ceiling, [] permits nothing. "
+        "Rules (editors §3): a Policy holds rules {role, tool, operations, resources, fields, effect, limits, "
+        "required} built from GET policies/vocabulary (the host-grant registry, Roles, Tools with operation, inputs "
+        "and record fields; no UI constants). Unknown rule key / operation / input / field give unknown_selector, a "
+        "malformed selector invalid_selector, maxCalls 21 or '3' invalid_limits, a required rule forbidden by its "
+        "own ceiling or the allow list contradictory_binding, each at rules[i].<field>; rules [] leaves an empty "
+        "manifest, an omitted effect follows the current host ceiling (write revoked drops the sink). The preview "
+        "shows each rule's effective result after the ceiling and allow list, its denial reason and what it "
+        "inherits, and decides role/argument requests with 0 provider calls and 0 dispatches. At dispatch a "
+        "selector miss ('x' outside ok*) or an uncovered role is access_denied with 0 sink rows and only the "
+        "Agent's own provider call; the permitted write is recorded with its rule and gives 1 sink row across a "
+        "retried attempt (second call duplicate); the read result is projected to {ok}. A required rule's Tool not "
+        "pinned is missing_grant; an optional Tool no rule permits is left out of the manifest. The e2e builds the "
+        "rule in the form from a blank project, sees the effective text and 'denied: the rule's effect ceiling is "
+        "read: the Tool writes' beside the rules, freezes, reopens and previews a permit and two denials. "
+        "Budget (tightest bound, enforced again at dispatch): a Policy budget bounds each bound Agent's charged "
+        "activations in one run; the preview's effective budget is min(budget, launch budget) (1 for budget 1; 1 "
+        "for budget 2 previewed against launch 1); a rework Writer under budget 1 is blocked "
+        "policy_budget_exhausted at W round 2 before its provider (attempts invoked [True, False], 2 dispatches), "
+        "under budget 2 the run completes."),
     "NATIVE/ASSERT": ("pass", t(
         F + "test_d03_breakpoint_at_one_call_site_and_failed_assertion",
         F + "test_c03_loop_rounds_and_budget_partial",

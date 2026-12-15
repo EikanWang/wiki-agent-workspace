@@ -30,7 +30,7 @@ from typing import Any
 
 from ..db import Database
 from ..workflows.adapters import Adapters, SystemClock, TransientError
-from ..workflows.engine import Engine
+from ..workflows.engine import Engine, Fail
 from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
@@ -142,6 +142,9 @@ class LocalModel:
         except Denied:
             state, error = "permanent", "access_denied"
             raise
+        except Fail as exc:  # a stop decided before dispatch (a Policy's budget used up)
+            state, error = "permanent", exc.code
+            raise
         except Exception as exc:  # anything else fails the attempt, recorded with its error class
             state, error = "permanent", f"unexpected_error: {type(exc).__name__}"
             raise
@@ -175,6 +178,9 @@ class Toolbox:
         grants = (hc.registry.metadata.get("agents") or {}).get(role.id) or {}
         self.tools: list[dict[str, Any]] = grants.get("tools") or []
         self.allow = grants.get("allow")
+        self.rules: list[Any] | None = grants.get("rules")  # the Policy's rules (None: it restricts grants only)
+        self.rule_role = grants.get("role")
+        self.rule_calls: dict[int, int] = {}
         self.required = grants.get("required") or []
         self.secrets: set[str] = set(grants.get("secrets") or [])
         self.limits = call_limits(hc.registry, hc.run, hc.node)
@@ -198,7 +204,8 @@ class Toolbox:
 
     def call(self, action: str, args: dict[str, Any], credential: str | None = None) -> dict[str, Any]:
         """Run the granted tool that carries out `action` (its descriptor's `action`, else its ref). An action the Agent
-        holds no tool for, whose scope its policy does not grant, that a call-site limit on the call path leaves out
+        holds no tool for, whose scope its policy does not grant, that no rule of its policy permits (`access.call_denial`:
+        a permitted call's result is the rule's field projection), that a call-site limit on the call path leaves out
         or beyond such a limit's `maxToolCalls`, or that names a secret reference the Agent does not hold, is refused
         (`Denied`: the run fails with `access_denied`; the tool is not called) and the refusal is recorded.
         `credential` is a secret reference: the tool resolves it at use (`credential()`); the record names the
@@ -210,7 +217,10 @@ class Toolbox:
                        if isinstance(lim.get("tools"), list) and action not in lim["tools"]), None)
         cap = min([int(lim["maxToolCalls"]) for _, lim in self.limits if type(lim.get("maxToolCalls")) is int],
                   default=None)
-        reason = access.tool_denial(self, t, action, args)
+        reason, rule = access.tool_denial(self, t, action, args), None
+        if reason is None and t is not None and self.rules is not None:
+            rule, reason = access.call_denial(self.rules, self.rule_role, t["tool"], t["name"], action, t["scope"],
+                                              args, self.rule_calls)
         if reason is not None:
             status = "denied"
         elif narrow is not None:
@@ -221,9 +231,13 @@ class Toolbox:
             status, reason = "denied", f"{self.title} holds no secret reference {credential}"
         else:
             self.ran += 1
+            if rule is not None:
+                self.rule_calls[rule] = self.rule_calls.get(rule, 0) + 1
             self._credential = credential
             try:
                 result = impls.TOOLS[t["descriptor"]["impl"]](self, dict(args), dict(t["descriptor"]))
+                if rule is not None:
+                    result = access.projected(self.rules[rule], result)
             except LookupError as exc:
                 status, reason = "failed", str(exc)
             finally:
@@ -234,6 +248,7 @@ class Toolbox:
             "role": self.role, "title": self.title, "node": self.hc.node, "iteration": self.hc.run.iteration,
             "tool": t["tool"] if t else None, "capability": t["descriptor"]["ref"] if t else None, "action": action,
             "args": args, **({"credential": credential} if credential is not None else {}),
+            **({"rule": rule + 1} if rule is not None else {}),
             "status": status, "reason": reason, "result": result})
         self.records.append(rec)
         if status == "denied":

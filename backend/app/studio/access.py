@@ -26,6 +26,10 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy import func, select
+
+from ..models import WfCharge, WfOperation
+from ..workflows.engine import DEFAULT_POLICY, Fail
 from ..workflows.isolation import Denied
 from ..workflows.native import types as ntypes
 from . import release, service
@@ -303,10 +307,14 @@ def effective(grants: dict[str, Any], ceiling: set[str]) -> tuple[list[dict[str,
     for t in grants.get("tools") or []:
         entry = {"action": t["descriptor"].get("action") or t["descriptor"]["ref"], "tool": t["tool"],
                  "name": t["name"], "capability": t["descriptor"]["ref"], "scope": t["scope"]}
+        why = None if grants.get("rules") is None else rules_denial(
+            grants["rules"], grants.get("role"), t["tool"], t["name"], entry["action"], t["scope"])
         if allow is not None and t["scope"] not in allow:
             dropped.append(dict(entry, reason=f"the policy does not allow {t['scope']}"))
         elif t["scope"] not in ceiling:
             dropped.append(dict(entry, reason=f"the host does not grant {t['scope']}"))
+        elif why is not None:
+            dropped.append(dict(entry, reason=why))
         else:
             ok.append(entry)
     return ok, dropped
@@ -326,8 +334,9 @@ def _agent_grants(db, project: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def agent_problems(db, project: str, body: dict[str, Any], def_id: str | None) -> list[dict[str, Any]]:
-    """Binding diagnostics of an Agent body: a Skill whose markers another Agent owns, and a required Tool its Policy
-    or the host ceiling does not grant (`requiredTools`)."""
+    """Binding diagnostics of an Agent body: a Skill whose markers another Agent owns, a required Tool (`requiredTools`
+    or a required rule of its Policy) its Policy or the host ceiling does not grant, and a required rule's Tool the
+    Agent does not pin."""
     out = []
     sk = service._project_rev(db, project, body.get("skill"), "skill")
     if sk is not None:
@@ -339,11 +348,19 @@ def agent_problems(db, project: str, body: dict[str, Any], def_id: str | None) -
     if not isinstance(req, list) or not set(req) <= set(body.get("tools") or []):
         out.append(service.diag("requiredTools", "invalid_binding", "requiredTools lists pinned tool revisions"))
     else:
-        _, dropped = effective(_agent_grants(db, project, body), host_grants(db, project))
+        grants = _agent_grants(db, project, body)  # its `required` adds the Tools of required Policy rules
+        _, dropped = effective(grants, host_grants(db, project))
         for t in dropped:
-            if t["tool"] in req:
+            if t["tool"] in req or t["tool"] in grants["required"]:
                 out.append(service.diag("requiredTools", "missing_grant", f"{t['name']} is required: {t['reason']}",
                                         "allow its scope in the policy, or make the tool optional"))
+    pol = service._project_rev(db, project, body.get("policy"), "policy")
+    rules = json.loads(pol["body"]).get("rules") if pol is not None else None
+    for i, r in enumerate(rules if isinstance(rules, list) else []):
+        if covers(r, body.get("role"), r.get("tool")) and r.get("required") and r.get("tool") not in (
+                body.get("tools") or []):
+            out.append(service.diag("policy", "missing_grant", f"rule {i + 1} of the Policy requires a Tool the Agent "
+                                    "does not pin", "pin the Tool, or bind a Policy that does not require it"))
     return out
 
 
@@ -354,7 +371,8 @@ def _agent_def(db, role_id: str) -> str | None:
 
 def check_dispatch(host: Any, hc: Any, request: dict[str, Any], box: Any) -> None:
     """Before the provider is invoked: the launching principal still may run, the Agent owns its Skill's markers, the
-    assembled request carries no other binding's marker and every required tool is effective."""
+    assembled request carries no other binding's marker, its Policy's budget is not used up and every required tool
+    is effective."""
     role = hc.handler.role
     meta = host.session.read(lambda db: db.execute("SELECT * FROM run_meta WHERE run_id=?", (box.root,)).fetchone())
 
@@ -371,9 +389,40 @@ def check_dispatch(host: Any, hc: Any, request: dict[str, Any], box: Any) -> Non
         if carries(request, foreign):
             raise Denied(f"the assembled request of {role.title} carries a private marker of another binding")
     host.session.read(check)
+    check_budget(host, hc, box.root, meta["budget_limit"])
     missing = [t for t in box.dropped if t["tool"] in (box.required or [])]
     if missing:
         raise Denied(f"{role.title} requires {missing[0]['name']}: {missing[0]['reason']}")
+
+
+POLICY_BUDGET_CODE = "policy_budget_exhausted"
+
+
+def policy_budget(db: Any, role_id: str) -> int | None:
+    """The `budget` of the Policy an Agent revision pins (both immutable, so as pinned as the release), or None."""
+    agent = release._rev(db, role_id.removeprefix("agent."))
+    pid = json.loads(agent["body"]).get("policy") if agent is not None else None
+    pol = release._rev(db, pid) if isinstance(pid, str) else None
+    b = json.loads(pol["body"]).get("budget") if pol is not None else None
+    return b if type(b) is int else None
+
+
+def check_budget(host: Any, hc: Any, root: str, launch: int) -> None:
+    """A Policy's `budget` bounds the activations of each Agent bound to it in one run (its root invocation tree):
+    the Agent's charged activations (`wf_charges`, once per operation however often it is retried) up to and
+    including this one. The run's launch budget bounds every activation of the tree on its own (`calls.charge`), so
+    the tighter of the two stops the Agent. Past the Policy's bound the run is `blocked` with
+    `policy_budget_exhausted` before the provider is called."""
+    limit = host.session.read(policy_budget, hc.handler.role.id)
+    if limit is None:
+        return
+    with host.db.read() as s:
+        used = s.scalar(select(func.count(func.distinct(WfCharge.op_id))).select_from(WfCharge).join(
+            WfOperation, WfOperation.op_id == WfCharge.op_id).where(
+            WfCharge.root_id == root, WfOperation.handler == hc.handler.name)) or 0
+    if used > limit:
+        raise Fail(POLICY_BUDGET_CODE, f"{hc.handler.role.title} used all {limit} activations its Policy's budget "
+                   f"allows in this run (the launch budget is {launch})", status="blocked")
 
 
 def check_reply(host: Any, hc: Any, box: Any, values: dict[str, Any]) -> None:
@@ -446,13 +495,209 @@ def permit_denial(t: dict[str, Any], args: dict[str, Any]) -> str | None:
     return None
 
 
-POLICY_KEYS = {"allow", "budget"}
+POLICY_KEYS = {"allow", "budget", "rules"}
+RULE_KEYS = ("role", "tool", "operations", "resources", "fields", "effect", "limits", "required")
+EFFECTS = ("read", "write")  # effect ceilings, narrowest first
+MAX_CALLS = DEFAULT_POLICY["maxToolCalls"]  # the host's bound on the tool calls of one provider call
+RULE_LIMITS = {"maxCalls": {"min": 0, "max": MAX_CALLS, "unit": "tool calls of one provider call under the rule"}}
 
 
-def policy_problems(body: dict[str, Any]) -> list[dict[str, Any]]:
-    """A Policy only restricts: it names no host grant, approval, execution identity or other selector."""
-    return [service.diag(k, "unknown_selector", f"a Policy has no {k!r}: it restricts allow and budget only",
-                         "remove it") for k in sorted(set(body) - POLICY_KEYS)]
+def policy_problems(body: dict[str, Any], db: Any = None, project: str | None = None) -> list[dict[str, Any]]:
+    """A Policy only restricts: it names no host grant, approval, execution identity or other selector; with the
+    store, its rules are checked against the project's Tools, operations and record types (`rule_problems`)."""
+    out = [service.diag(k, "unknown_selector", f"a Policy has no {k!r}: it restricts allow, budget and rules only",
+                        "remove it") for k in sorted(set(body) - POLICY_KEYS)]
+    return out + (rule_problems(db, project, body) if db is not None else [])
+
+
+# ---------------------------------------------------------------------- Policy rules
+# A rule restricts the tool calls of the Agents it covers: `role` (a Role revision; omitted: every role) and `tool`
+# (a Tool revision; omitted: every pinned Tool) select the calls; `operations`, `resources` ({input: [value or
+# "prefix*"]}), `fields` (a projection of the Tool's record result), `effect` (a ceiling, read < write) and `limits`
+# ({maxCalls}) restrict them. An omitted restriction inherits the host ceiling; an explicit empty list permits
+# nothing. With `rules` (also []) a call no rule permits is denied; without it the Policy restricts grants only.
+def _op(desc: dict[str, Any]) -> str:
+    return desc.get("action") or desc.get("ref") or ""
+
+
+def tool_shape(db, rev_id: str, body: dict[str, Any], descs: dict[str, Any]) -> dict[str, Any]:
+    """What a rule may say about one Tool revision: its operation and effect, its scope, its input ports and the
+    fields of its record result (None: its result is no record)."""
+    td = descs.get(body.get("capability")) or {}
+    inputs, result, _ = service.tool_ports(td, body) if td else ({}, None, None)
+    types = release.known_types(db)
+    for site, dep in release._pins(db, rev_id):
+        row = release._rev(db, dep) if site.startswith("type:") else None
+        if row is not None:
+            types[site[5:]] = json.loads(row["body"]).get("type")
+    t = types.get(result) if isinstance(result, str) else None
+    fields = [f.get("id") for f in t.get("fields") or []] if isinstance(t, dict) and t.get("kind") == "record" else None
+    return {"operation": _op(td), "capability": td.get("ref"), "effect": td.get("effect"),
+            "scope": body.get("scope", "read"), "inputs": dict(inputs), "result": result, "fields": fields}
+
+
+def _project_tools(db, project: str, refs: Any) -> dict[str, dict[str, Any]]:
+    descs, out = release.descriptors(db), {}
+    for r in refs:
+        row = service._project_rev(db, project, r, "tool")
+        if row is not None:
+            out[r] = {**tool_shape(db, r, json.loads(row["body"]), descs), "tool": r,
+                      "name": service.definition(db, row["def_id"])["name"], "number": row["number"]}
+    return out
+
+
+def static_denial(rule: dict[str, Any], op: str, scope: str) -> str | None:
+    """Why a rule permits no call of a Tool with this operation and scope, whatever the arguments (None: it may)."""
+    ops = rule.get("operations")
+    if isinstance(ops, list) and op not in ops:
+        return f"the rule allows {'only ' + ', '.join(map(str, ops)) if ops else 'no operation'}, not {op}"
+    eff = rule.get("effect")
+    if eff in EFFECTS and EFFECTS.index(scope if scope in EFFECTS else "write") > EFFECTS.index(eff):
+        return f"the rule's effect ceiling is {eff}: the Tool {scope}s"
+    empty = sorted(k for k, v in _part(rule, "resources").items() if v == [])
+    if empty:
+        return f"the rule's selector permits no {empty[0]}"
+    if _part(rule, "limits").get("maxCalls") == 0:
+        return "the rule allows 0 calls"
+    return None
+
+
+def _part(rule: dict[str, Any], key: str) -> dict[str, Any]:
+    return rule[key] if isinstance(rule.get(key), dict) else {}
+
+
+def covers(rule: Any, role: Any, tool: str) -> bool:
+    return isinstance(rule, dict) and rule.get("role") in (None, role) and rule.get("tool") in (None, tool)
+
+
+def rules_denial(rules: list[Any], role: Any, tool: str, name: str, op: str, scope: str) -> str | None:
+    """Why no rule permits any call of a pinned Tool (None: some rule may)."""
+    mine = [(i, r) for i, r in enumerate(rules) if covers(r, role, tool)]
+    if not mine:
+        return f"no rule of the policy covers {name}" if rules else "the policy's rules permit no tool call"
+    why = [f"rule {i + 1}: {w}" for i, r in mine if (w := static_denial(r, op, scope)) is not None]
+    return "; ".join(why) if len(why) == len(mine) else None
+
+
+def _matches(pattern: Any, value: Any) -> bool:
+    if isinstance(pattern, str) and pattern.endswith("*"):
+        return isinstance(value, str) and value.startswith(pattern[:-1])
+    return pattern == value
+
+
+def call_denial(rules: list[Any], role: Any, tool: str, name: str, op: str, scope: str, args: dict[str, Any],
+                used: dict[int, int]) -> tuple[int | None, str | None]:
+    """(the first rule permitting this call, None) or (None, why none does): the static restrictions, the resource
+    selector on the call's arguments and the rule's call limit (`used`: the calls each rule already permitted)."""
+    mine = [(i, r) for i, r in enumerate(rules) if covers(r, role, tool)]
+    if not mine:
+        return None, f"no rule of the policy covers {name}" if rules else "the policy's rules permit no tool call"
+    why = []
+    for i, r in mine:
+        w = static_denial(r, op, scope)
+        for port, pats in _part(r, "resources").items() if w is None else ():
+            if port not in args:
+                w = f"the call names no {port} (the rule selects it)"
+            elif not any(_matches(p, args[port]) for p in pats):
+                w = f"{port} {args[port]!r} is outside the rule's selector"
+            if w is not None:
+                break
+        cap = _part(r, "limits").get("maxCalls", MAX_CALLS)
+        if w is None and used.get(i, 0) >= cap:
+            w = f"the rule allows {cap} call{'s' if cap != 1 else ''}"
+        if w is None:
+            return i, None
+        why.append(f"rule {i + 1}: {w}")
+    return None, "; ".join(why)
+
+
+def projected(rule: dict[str, Any], result: Any) -> Any:
+    """A permitted call's result as the rule's field projection shows it (omitted: every field)."""
+    fields = rule.get("fields")
+    if not isinstance(fields, list) or not isinstance(result, dict):
+        return result
+    return {k: v for k, v in result.items() if k in fields}
+
+
+def rule_problems(db, project: str, body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The field-located problems of a Policy's rules: a malformed rule, an unknown selector (key, operation, resource
+    input or projected field), an effect outside read/write, a malformed limit, and a required rule that contradicts
+    its own restrictions or the Policy's allow list. A rule's role and tool are pins (`service.pins`)."""
+    rules, d = body.get("rules"), service.diag
+    if rules is None:
+        return []
+    if not isinstance(rules, list):
+        return [d("rules", "invalid_policy", "rules is a list of rules (an empty list permits no tool call)")]
+    tools = _project_tools(db, project, [r.get("tool") for r in rules if isinstance(r, dict)])
+    known_ops = sorted({_op(x) for x in release.descriptors(db).values() if x.get("kind") == "tool"})
+    allow = body.get("allow")
+    out = []
+    for i, r in enumerate(rules):
+        p = f"rules[{i}]"
+        if not isinstance(r, dict):
+            out.append(d(p, "invalid_policy", "a rule is an object"))
+            continue
+        out += [d(f"{p}.{k}", "unknown_selector", f"a rule has no {k!r}: it selects {', '.join(RULE_KEYS)}",
+                  "remove it") for k in sorted(set(r) - set(RULE_KEYS))]
+        t = tools.get(r.get("tool")) if r.get("tool") is not None else None
+        ops = r.get("operations")
+        if ops is not None and not (isinstance(ops, list) and all(isinstance(x, str) for x in ops)):
+            out.append(d(f"{p}.operations", "invalid_policy", "operations lists Tool operations"))
+        elif ops:
+            held = [t["operation"]] if t else known_ops
+            out += [d(f"{p}.operations[{j}]", "unknown_selector",
+                      f"{x} is not an operation of {t['name'] if t else 'an installed Tool'} ({', '.join(held)})")
+                    for j, x in enumerate(ops) if x not in held]
+        if r.get("effect") is not None and r["effect"] not in EFFECTS:
+            out.append(d(f"{p}.effect", "invalid_effect", "the effect ceiling is read or write"))
+        res = r.get("resources")
+        if res is not None:
+            if not (isinstance(res, dict) and all(isinstance(v, list) and all(
+                    isinstance(x, (str, int, float, bool)) for x in v) for v in res.values())):
+                out.append(d(f"{p}.resources", "invalid_selector",
+                             "a resource selector maps a Tool input to its allowed values (\"prefix*\" for a prefix)"))
+            elif res and t is None:
+                out.append(d(f"{p}.resources", "unknown_selector", "a resource selector names inputs of the rule's "
+                             "Tool", "select the Tool"))
+            else:
+                out += [d(f"{p}.resources.{k}", "unknown_selector", f"{k} is not an input of {t['name']} "
+                          f"({', '.join(sorted(t['inputs'])) or 'it declares none'})")
+                        for k in sorted(res) if k not in t["inputs"]]
+        fields = r.get("fields")
+        if fields is not None:
+            if not (isinstance(fields, list) and all(isinstance(x, str) for x in fields)):
+                out.append(d(f"{p}.fields", "invalid_policy", "fields lists record fields of the Tool's result"))
+            elif fields and (t is None or t["fields"] is None):
+                out.append(d(f"{p}.fields", "unknown_selector", "a projection names fields of the rule's Tool's record "
+                             "result" + (f": the result of {t['name']} is no record" if t else ""),
+                             "select a Tool with a record result"))
+            else:
+                out += [d(f"{p}.fields[{j}]", "unknown_selector", f"{x} is not a field of {t['result']}")
+                        for j, x in enumerate(fields) if x not in t["fields"]]
+        lim = r.get("limits")
+        if lim is not None:
+            if not isinstance(lim, dict):
+                out.append(d(f"{p}.limits", "invalid_limits", "limits is {maxCalls?: n}"))
+            else:
+                out += [d(f"{p}.limits.{k}", "invalid_limits", f"a rule has no limit {k!r} (limits: maxCalls)")
+                        for k in sorted(set(lim) - set(RULE_LIMITS))]
+                n = lim.get("maxCalls")
+                if n is not None and not (type(n) is int and 0 <= n <= MAX_CALLS):
+                    out.append(d(f"{p}.limits.maxCalls", "invalid_limits", f"maxCalls is 0..{MAX_CALLS} tool calls "
+                                 "(the host's bound)"))
+        req = r.get("required")
+        if req is not None and not isinstance(req, bool):
+            out.append(d(f"{p}.required", "invalid_policy", "required is true or false"))
+        elif req and r.get("tool") is None:
+            out.append(d(f"{p}.required", "contradictory_binding", "a required rule names the Tool it requires"))
+        elif req and t is not None:
+            why = static_denial(r, t["operation"], t["scope"]) or (
+                f"the allow list does not grant {t['scope']}" if isinstance(allow, list) and t["scope"] not in allow
+                else None)
+            if why is not None:
+                out.append(d(f"{p}.required", "contradictory_binding", f"{t['name']} is required but {why}",
+                             "relax the restriction, or make the rule optional"))
+    return out
 
 
 def tool_problems(body: dict[str, Any]) -> list[dict[str, Any]]:

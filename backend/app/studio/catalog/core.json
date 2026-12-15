@@ -11,6 +11,7 @@
   "Markdown": {"kind": "document", "mediaType": "text/markdown"},
   "UserRequest": {"kind": "record", "fields": [{"id": "text", "type": {"kind": "scalar", "base": "string"}, "required": true, "nullable": false, "visibility": "public"}]},
   "StatusMap": {"kind": "map", "value": {"ref": "RunStatus"}},
+  "EchoReply": {"kind": "record", "fields": [{"id": "ok", "type": {"kind": "scalar", "base": "boolean"}, "required": true, "nullable": false, "visibility": "public"}, {"id": "echo", "type": {"kind": "map", "value": {"kind": "scalar", "base": "string"}}, "required": false, "nullable": false, "visibility": "public"}]},
   "AttemptReceipt": {"kind": "record", "fields": [{"id": "op", "type": {"kind": "scalar", "base": "string"}, "required": true, "nullable": false, "visibility": "public"}, {"id": "role", "type": {"kind": "scalar", "base": "string"}, "required": true, "nullable": false, "visibility": "public"}, {"id": "attempt", "type": {"kind": "scalar", "base": "integer"}, "required": true, "nullable": false, "visibility": "public"}, {"id": "records", "type": {"kind": "list", "item": {"kind": "scalar", "base": "string"}}, "required": true, "nullable": false, "visibility": "public"}]}
  },
  "descriptors": [

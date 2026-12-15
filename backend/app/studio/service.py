@@ -672,6 +672,11 @@ def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[
     elif kind == "role":
         for i, t in enumerate(body.get("tools") or []):
             need(f"tools[{i}]", t, "tool")
+    elif kind == "policy" and isinstance(body.get("rules"), list):
+        for i, r in enumerate(body["rules"]):
+            for k in ("role", "tool"):
+                if isinstance(r, dict) and r.get(k) is not None:
+                    need(f"rules[{i}].{k}", r[k], k)
     for name in sorted(names - set(core)):
         rid = latest_type(db, project, name)
         if rid is not None:
@@ -968,7 +973,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                 if g in FORBIDDEN_GRANTS or g not in HOST_GRANTS:
                     out.append(diag("allow", "grant_escalation", f"grant {g} is wider than the local host profile"))
         from . import access
-        out += access.policy_problems(body)
+        out += access.policy_problems(body, db, project)
         b = body.get("budget")
         if b is not None and not (type(b) is int and 0 < b <= MAX_BUDGET):
             out.append(diag("budget", "invalid_budget", f"budget is 1..{MAX_BUDGET} activations"))
