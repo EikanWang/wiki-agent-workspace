@@ -51,6 +51,8 @@ case "${1:-}" in
     [ -n "$SANDBOX" ] || { echo "the installed service's UI is built by scripts/install.sh (scripts/setup.sh); build is for STUDIO_CANDIDATE sandboxes" >&2; exit 2; }
     mkdir -p "$DIR/workspace" "$DIR/state"
     chmod 700 "$DIR"
+    # bytecode left behind by a removed module never ships with the candidate
+    "$PY" -c 'import pathlib; [p.unlink() for p in pathlib.Path("backend").rglob("__pycache__/*.pyc") if not (p.parent.parent / (p.name.split(".")[0] + ".py")).exists()]'
     (cd frontend && npx tsc -p tsconfig.json --noEmit && npx vite build --outDir "$DIR/dist" --emptyOutDir)
     if [ ! -f "$DIR/config.toml" ]; then
       umask 077
