@@ -1,0 +1,59 @@
+# Agent Studio MS1 first-run record (U01)
+candidate: http://127.0.0.1:8790  store: diagnostic  started: 2026-12-15T11:10:57Z
+data: synthetic only (tests/fixtures/studio/wiki-corpus.json, perf-observations.json)
+
+## Candidate build and stores
+buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
+catalogSha256: 9e3768e8b3d12d7d61568081959e4f7e58695882a3322b7b25cea59296fb1aa2
+sourceRevision: 86c42ae90d664edf5409426c2355106ad9215c08
+dirty: False
+server health: defaultStore author-wiki, ok True
+store diagnostic: ready True, schema 7, store id efb4d794010c41fd9ed6a0981d54a898, catalogSha256 24ba2948f8219947f1dc4107a9990ba92ae0b6f23cb5d2da3be65311ef01e8c1
+installed packs: core, intake, perf, perftask, profile, wiki, wikitask
+reviewer principal: local-reviewer
+store author-wiki: 0 projects (expected 0: kept blank for U02)
+store author-perf: 0 projects (expected 0: kept blank for U02)
+[exit 0]
+
+## Wiki evidence review
+buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
+store: diagnostic  project: p2e3692a71e5622a
+agents (frozen): wiki.research rv_6a36e98d15ba438f, wiki.source_review rv_9b078c802379d944, wiki.write rv_fa4ef4b3b56115e6, wiki.final_review rv_54bc1734e22ba7ca, subject rv_7c94f305be992add
+workflow drawn in 43 saves, frozen: definition wo_85b54fa3807666 revision rv_70207ce318668b4e
+operator: sources E12@1 (release summary), E13@1 (R1 CI log)
+run: run-37e3a70b47bf8fb97354  (question input iv_fc9a969c35041072)
+Round 1 waits at SignOff: 'draft 1: C7 E12@1, C9 E12@1'
+operator: correction E12@2 (release summary), E14@1 (R2 CI log)
+reviewer: approves the Round-1 sign-off (won)
+Round 2 waits at SignOff: 'draft 2: C7 E12@2, C9 E14@1'  (Decide reopened both claims)
+reviewer: approves the Round-2 sign-off (won)
+run status: completed  exitReason: approved
+result: citations C7@E12@2 / C9@E14@1; unresolved []; document mentions E12@1: False
+expected oracle: completed / approved, C7@E12@2 / C9@E14@1, nothing unresolved, no E12@1
+observed oracle: completed / approved, C7@E12@2 / C9@E14@1, unresolved []
+[exit 0]
+
+## Performance optimizer
+buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
+store: diagnostic  project: p438969308a0e584
+operator: profiles b0/m1, measurements of b0, h1, m1, h2, m2 (synthetic fixture)
+agents (frozen): propose rv_c8c6bc023394203b, implement rv_42bcdcd113350f49
+workflow drawn in 91 saves, frozen: definition wo_a5cb6fff8fd6a8 revision rv_d308a70ba9026966
+run: run-fb90f1a849cb00417175  (initial input iv_b96bbef42d79be69)
+Round 1: reviewer approves 'run-fb90f1a849cb00417175:opt-1:h1' at Review (won)
+Round 1: the reviewer's reply at Observe is refused (422 external_event): only the provider's delivery resolves it
+Round 1: operator delivers pull_request.state_changed opt-1 (delivery opt-1-merged-20261215T111057-56cf6b, inbox consumed) with its row opt-1-merged (b0 + h1 -> m1); Observe resumed
+Round 2: reviewer approves 'run-fb90f1a849cb00417175:opt-2:h2' at Review (won)
+Round 2: operator delivers pull_request.state_changed opt-2 (delivery opt-2-merged-20261215T111057-56cf6b, inbox consumed) with its row opt-2-merged (m1 + h2 -> m2); Observe resumed
+run status: completed  exitReason: target_met
+result: b0 100 µs → verified m2 69 µs, reduction 31 %, promotions Round 1 opt-1 b0→m1 76 µs; Round 2 opt-2 m1→m2 69 µs
+expected oracle: completed / target_met, 100→76→69 µs, 2 promotions (opt-1 b0→m1, opt-2 m1→m2), 31 %
+observed oracle: completed / target_met, 100→76→69 µs, 2 promotions (opt-1 b0→m1, opt-2 m1→m2), 31 %
+[exit 0]
+
+## Author stores after the first run
+buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
+store author-wiki: 0 projects (expected 0: kept blank for U02)
+store author-perf: 0 projects (expected 0: kept blank for U02)
+API calls of this record: 256
+[exit 0]

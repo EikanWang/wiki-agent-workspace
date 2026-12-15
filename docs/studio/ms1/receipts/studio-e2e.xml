@@ -1,0 +1,84 @@
+<testsuites id="" name="" tests="29" failures="0" skipped="0" errors="0" time="281.80554700000005">
+<testsuite name="agentstudio_boundskill.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="1" failures="0" skipped="0" time="9.837" errors="0">
+<testcase name="Agent Studio Open bound Skill: the placed Agent of a frozen revision opens the Studio Skill revision it pins in the dock&apos;s package editor, not the newer one and not the workflow engine&apos;s bound Skill" classname="agentstudio_boundskill.spec.ts" time="9.837">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_catalog.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="2" failures="0" skipped="0" time="29.712" errors="0">
+<testcase name="Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; with its bytes gone the pin says missing_pin, nothing newer is substituted and no run starts; the same bytes resolve it again" classname="agentstudio_catalog.spec.ts" time="15.528">
+</testcase>
+<testcase name="Agent Studio catalog: NATIVE/CATALOG — a Skill&apos;s reverse dependencies are its callers; archived, it leaves the default list and still realises its run; a caller hidden from the reviewer leaves no name, id or count" classname="agentstudio_catalog.spec.ts" time="14.184">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_compose.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="2" failures="0" skipped="0" time="29.399" errors="0">
+<testcase name="Agent Studio composition: an Agent leaf is converted on the canvas, its child opens in the same workspace with the Agent as entry, Undo and Redo restore the node, selection, viewport and wires, and the call site adopts the next child revision and is rolled back by a new caller revision" classname="agentstudio_compose.spec.ts" time="18.015">
+</testcase>
+<testcase name="Agent Studio composition: nodes marked on the canvas are extracted into a child workflow the caller calls, and the project is exported and imported as a new project" classname="agentstudio_compose.spec.ts" time="11.384">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_controls.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="1" failures="0" skipped="0" time="15.048" errors="0">
+<testcase name="Agent Studio controls: UIX-01 — from blank, two inputs and two outputs, a Decision, Branch, Merge and a Loop with feedback; the reopened revision keeps four separate bound public data nodes, routes and slots survive export, it validates and runs on one canvas, and there is no Round stencil" classname="agentstudio_controls.spec.ts" time="15.048">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_data.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="3" failures="0" skipped="0" time="33.707" errors="0">
+<testcase name="Agent Studio data: DAT-01, DAT-04 and NATIVE/DATA — a row appended, a map entry, a document and an attachment become new value versions that survive a reload; the preview runs nothing and the Analyst still receives expected A" classname="agentstudio_data.spec.ts" time="10.875">
+</testcase>
+<testcase name="Agent Studio data: DAT-02, DAT-03 and UIX-02 — a reviewed projection change gives only its binding L2 in selection order; the inspector shows a type&apos;s impact, an optional field is adopted, a unit change is blocked at the port and the old run and the other site stay unchanged" classname="agentstudio_data.spec.ts" time="13.617">
+</testcase>
+<testcase name="Agent Studio data: DAT-07 — one collection of 100 rows stays one data node on one port; pinning a row is layout only; exposing it adds one typed projection task as a new revision and the run reads that row" classname="agentstudio_data.spec.ts" time="9.215">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_debugger.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="2" failures="0" skipped="0" time="13.203" errors="0">
+<testcase name="Agent Studio debugger: the panes agree at a pinned failed check while the other arm advances; a stale reply moves nothing; Live returns only when asked" classname="agentstudio_debugger.spec.ts" time="6.814">
+</testcase>
+<testcase name="Agent Studio debugger: Into / Over / Out are enabled from the server&apos;s step modes and post a step command with its mode" classname="agentstudio_debugger.spec.ts" time="6.389">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_designer.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="4" failures="0" skipped="0" time="38.392" errors="0">
+<testcase name="Agent Studio Designer: an incomplete draft is saved and reopened, blocked from running, completed by keyboard, frozen and run on the same canvas" classname="agentstudio_designer.spec.ts" time="8.274">
+</testcase>
+<testcase name="Agent Studio Designer: one shared value feeds two readers in every view; a disconnected reader blocks; layout-only changes keep the revision; the workspace is restored on return" classname="agentstudio_designer.spec.ts" time="10.092">
+</testcase>
+<testcase name="Agent Studio Designer: a debug run holds at a breakpoint and is continued from the run bar; the step modes the server does not offer stay disabled" classname="agentstudio_designer.spec.ts" time="7.539">
+</testcase>
+<testcase name="Agent Studio Designer: A1 — a placed leaf Agent shows its exact pins in the inspector; a new Skill, Role and Model are bound through Open bound component and pinned at the site; the run takes 3 and leaves 2 with outcome done" classname="agentstudio_designer.spec.ts" time="12.487">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_editors.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="4" failures="0" skipped="0" time="29.389" errors="0">
+<testcase name="Agent Studio editors: a Model pins the adapter&apos;s settings, an unsupported option is refused at its field, and the isolated prompt test calls the adapter once and records nothing" classname="agentstudio_editors.spec.ts" time="5.314">
+</testcase>
+<testcase name="Agent Studio editors: a Tool pins a registered operation with typed ports, a denied write dispatches nothing, a permitted test reaches only the isolated sink; a Policy shows each rule beside its effective result" classname="agentstudio_editors.spec.ts" time="10.38">
+</testcase>
+<testcase name="Agent Studio editors: a Type is one draft in form, table and raw views; its sample keeps zero and false, and null, absence and duplicate keys get distinct diagnostics" classname="agentstudio_editors.spec.ts" time="5.317">
+</testcase>
+<testcase name="Agent Studio editors: an Agent binds its typed ports, an outcome, a new Skill, Model, Role and Policy in its own form; a missing outcome blocks the freeze" classname="agentstudio_editors.spec.ts" time="8.378">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_interaction.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="4" failures="0" skipped="0" time="27.094" errors="0">
+<testcase name="Interaction Panel: each send from the composer is one run with the exact text and a result linked to its End operation" classname="agentstudio_interaction.spec.ts" time="7.613">
+</testcase>
+<testcase name="Interaction Panel: a buffer survives a project switch, is never offered to another target, and an older revision runs as itself" classname="agentstudio_interaction.spec.ts" time="8.463">
+</testcase>
+<testcase name="Interaction Panel: a question has its own answer box, an approval of the same run is listed apart and plain text only supplies data" classname="agentstudio_interaction.spec.ts" time="5.042">
+</testcase>
+<testcase name="Interaction Panel: access revoked during a wait clears the transcript and question and shows no stale copy" classname="agentstudio_interaction.spec.ts" time="5.976">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_skills.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="3" failures="0" skipped="0" time="17.751" errors="0">
+<testcase name="Agent Studio Skills: E01 and E05 — an imported package exported untouched keeps every byte and flag; one edit changes only its range; asset and mode changes each invalidate the check, late results stay with their snapshot, the original pin is kept" classname="agentstudio_skills.spec.ts" time="6.365">
+</testcase>
+<testcase name="Agent Studio Skills: E02 and E03 — a YAML error and a missing resource survive save and reopen and block export and adoption until repaired; one save wins per token, the other author keeps the buffer and reloads or saves separately; Undo restores the last edit" classname="agentstudio_skills.spec.ts" time="7.044">
+</testcase>
+<testcase name="Agent Studio Skills: E04 — an unsafe import fails before any draft is made or anything is written outside its target; the preview runs no script and makes no network request" classname="agentstudio_skills.spec.ts" time="4.342">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio_workspace.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="1" failures="0" skipped="0" time="17.97" errors="0">
+<testcase name="Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expanded, the caller followed and a Skill edited in one workspace that keeps its viewport, layout, focus and draft; half a Join gives a boundary error and the executable pin is unchanged" classname="agentstudio_workspace.spec.ts" time="17.97">
+</testcase>
+</testsuite>
+<testsuite name="agentstudio.spec.ts" timestamp="2026-12-15T11:25:09.607Z" hostname="" tests="2" failures="0" skipped="0" time="13.599" errors="0">
+<testcase name="Agent Studio: a workflow drawn from a blank project is frozen, run and stepped in a debug run" classname="agentstudio.spec.ts" time="10.889">
+</testcase>
+<testcase name="Agent Studio: a reset asks for the store, empties only that store; a bad principal token is refused" classname="agentstudio.spec.ts" time="2.71">
+</testcase>
+</testsuite>
+</testsuites>

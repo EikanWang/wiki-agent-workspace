@@ -1,0 +1,5 @@
+$ (cd HANDOFF_ROOT && python3 -B checks/review_evidence.py MS1 --candidate-only --build <buildSha256> --catalog <catalogSha256> --file docs/studio/ms1/TraceEvidence.csv)
+buildSha256 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
+catalogSha256 9e3768e8b3d12d7d61568081959e4f7e58695882a3322b7b25cea59296fb1aa2
+MS1 U01 only. Technical receipt structure verified for 228 rows. Four human rows are pending. MS1 remains open and MS2 stays locked.
+[exit 0]

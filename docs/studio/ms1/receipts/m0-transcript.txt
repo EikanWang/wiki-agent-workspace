@@ -1,0 +1,106 @@
+# M0 reproduction transcript
+handoff: /tmp/opencode/pkg/Agent_Studio_V15_4
+disposable M0: /tmp/opencode/m0-rc0SBJ
+python: Python 3.12.16, sqlite: 3.54.1
+
+## F01 bootstrap into an empty directory
+$ python3 -B /tmp/opencode/pkg/Agent_Studio_V15_4/reference/baseline/V13/bootstrap.py /tmp/opencode/m0-rc0SBJ
+Created 15 M0 files in /tmp/opencode/m0-rc0SBJ
+From that directory run python manage.py doctor and python manage.py init.
+[exit 0]
+generated source files: 15
+./AGENTS.md
+./db/migrations/001_catalog.sql
+./db/migrations/002_probe.sql
+./fixtures/seed.json
+./.gitignore
+./manage.py
+./README.md
+./studio/__init__.py
+./studio/server.py
+./studio/store.py
+./studio/worker.py
+./tests/test_foundation.py
+./web/app.js
+./web/index.html
+./web/style.css
+
+## F01 bootstrap refuses a non-empty directory (never over a candidate)
+$ python3 -B /tmp/opencode/pkg/Agent_Studio_V15_4/reference/baseline/V13/bootstrap.py /tmp/opencode/m0-rc0SBJ
+Nonempty target. No files written. Select a fresh working tree.
+[exit 1]
+
+## F01 doctor
+$ python3 manage.py doctor
+{"python": "3.12.16", "sqlite": "3.54.1", "json": true, "db": "/tmp/opencode/m0-rc0SBJ/var/m0.sqlite3", "profile": "local", "externalEffects": false}
+[exit 0]
+
+## F01 two initializations
+$ python3 manage.py init
+{"ready": true, "schema": 2, "store": "ad08dd80b4de4d04885f88d3ad0a8d1a", "pin": "probe.increment@1"}
+[exit 0]
+$ python3 manage.py init
+{"ready": true, "schema": 2, "store": "ad08dd80b4de4d04885f88d3ad0a8d1a", "pin": "probe.increment@1"}
+[exit 0]
+$ python3 manage.py status
+{"ready": true, "schema": 2, "store": "ad08dd80b4de4d04885f88d3ad0a8d1a", "pin": "probe.increment@1"}
+[exit 0]
+
+## F01 the M0 test suite
+test_bad_migration_and_drift (test_foundation.Foundation.test_bad_migration_and_drift) ... ok
+test_concurrent_submission (test_foundation.Foundation.test_concurrent_submission) ... ok
+test_fault_and_retry (test_foundation.Foundation.test_fault_and_retry) ... ok
+test_initialization_and_reentry (test_foundation.Foundation.test_initialization_and_reentry) ... ok
+test_no_implicit_setup (test_foundation.Foundation.test_no_implicit_setup) ... ok
+test_restart_two_processes (test_foundation.Foundation.test_restart_two_processes) ... ok
+test_seed_mismatch (test_foundation.Foundation.test_seed_mismatch) ... ok
+test_unmanaged_file_untouched (test_foundation.Foundation.test_unmanaged_file_untouched) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.357s
+
+OK
+
+## F02 key first with 7, then two restarts
+$ python3 manage.py enqueue --key first --value 7
+{"id": "c3e35179878a473fbf897a454ce2c1b1"}
+[exit 0]
+{"url": "http://127.0.0.1:8797", "ready": true, "schema": 2, "store": "ad08dd80b4de4d04885f88d3ad0a8d1a", "pin": "probe.increment@1"}
+[server 2688933 stopped]
+$ python3 manage.py read c3e35179878a473fbf897a454ce2c1b1
+{"id": "c3e35179878a473fbf897a454ce2c1b1", "value": 7, "ref": "probe.increment@1", "digest": "20a7e70127af6c530bc2d8ad07dbc15c56da1ff782f254155452b9c31e956684", "state": "completed", "result": 8, "events": [{"seq": 1, "kind": "queued"}, {"seq": 2, "kind": "completed"}]}
+[exit 0]
+{"url": "http://127.0.0.1:8797", "ready": true, "schema": 2, "store": "ad08dd80b4de4d04885f88d3ad0a8d1a", "pin": "probe.increment@1"}
+[server 2689295 stopped]
+{"url": "http://127.0.0.1:8797", "ready": true, "schema": 2, "store": "ad08dd80b4de4d04885f88d3ad0a8d1a", "pin": "probe.increment@1"}
+[server 2689472 stopped]
+$ python3 manage.py read c3e35179878a473fbf897a454ce2c1b1
+{"id": "c3e35179878a473fbf897a454ce2c1b1", "value": 7, "ref": "probe.increment@1", "digest": "20a7e70127af6c530bc2d8ad07dbc15c56da1ff782f254155452b9c31e956684", "state": "completed", "result": 8, "events": [{"seq": 1, "kind": "queued"}, {"seq": 2, "kind": "completed"}]}
+[exit 0]
+
+## F02 identical replay returns the same id; reuse with 8 conflicts
+$ python3 manage.py enqueue --key first --value 7
+{"id": "c3e35179878a473fbf897a454ce2c1b1"}
+[exit 0]
+$ python3 manage.py enqueue --key first --value 8
+startup or command failed: key already used with another value
+[exit 1]
+
+## F02 the browser probe (Playwright, Chromium headless) is visible through the CLI
+{"url": "http://127.0.0.1:8797", "ready": true, "schema": 2, "store": "ad08dd80b4de4d04885f88d3ad0a8d1a", "pin": "probe.increment@1"}
+browser: {"health":"Ready  /  Database revision 2  /  ad08dd80","result":"13","log":"749c6fa75f864af885abc053ab472831  /  completed","events":["queued","completed"],"errors":[],"id":"749c6fa75f864af885abc053ab472831"}
+[server 2689697 stopped]
+$ python3 manage.py read 749c6fa75f864af885abc053ab472831
+{"id": "749c6fa75f864af885abc053ab472831", "value": 12, "ref": "probe.increment@1", "digest": "20a7e70127af6c530bc2d8ad07dbc15c56da1ff782f254155452b9c31e956684", "state": "completed", "result": 13, "events": [{"seq": 1, "kind": "queued"}, {"seq": 2, "kind": "completed"}]}
+[exit 0]
+
+## Candidate (separate): stores at migration 007, read only
+{"ready": true, "schema": 7, "store": "0689820039c44939a37bea5b7b6dc290", "pin": "probe.increment@1"}
+author-wiki projects: {"projects": []}
+{"ready": true, "schema": 7, "store": "ef17ebd4d4f74914808bbd63b2aea7c8", "pin": "probe.increment@1"}
+author-perf projects: {"projects": []}
+{"ready": true, "schema": 7, "store": "efb4d794010c41fd9ed6a0981d54a898", "pin": "probe.increment@1"}
+diagnostic projects: {"projects": []}
+{"python": "3.14.4", "sqlite": "3.46.1", "json": true, "db": "/tmp/opencode/agent-studio-ms1/state/agent-studio/diagnostic.sqlite3", "profile": "local", "externalEffects": false}
+
+# end

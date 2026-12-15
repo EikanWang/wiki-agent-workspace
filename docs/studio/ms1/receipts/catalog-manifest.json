@@ -1,0 +1,179 @@
+{
+ "budgetCeiling": 512,
+ "files": [
+  {
+   "path": "backend/app/studio/catalog/core.json",
+   "sha256": "00c51c24c5c14e82831c17f9e893132f72e888b2cd85ec26556e7d16e1a75a86",
+   "size": 8750
+  },
+  {
+   "path": "backend/app/studio/catalog/intake.json",
+   "sha256": "78e6b8bb0357c49accf42b351887408340850c4b4a2cfc1a3f6d92abaa80a8fc",
+   "size": 24767
+  },
+  {
+   "path": "backend/app/studio/catalog/perf.json",
+   "sha256": "345515a142df3f3ca7c491dd17f14381def5db5c8e7e5b14599713fa778e6d74",
+   "size": 28947
+  },
+  {
+   "path": "backend/app/studio/catalog/perftask.json",
+   "sha256": "a6b62d946232fa95ff3131d3ed6bdac60aff815490ee7735e774705340a54a07",
+   "size": 7465
+  },
+  {
+   "path": "backend/app/studio/catalog/profile.json",
+   "sha256": "b08d70f98bbba56de0b18ae6da1b1226ddfadce3230556c2859403957a9daed8",
+   "size": 3402
+  },
+  {
+   "path": "backend/app/studio/catalog/wiki.json",
+   "sha256": "efb904f7bca05f6faf9f4d822babb41fd80779fcfcd14bb7623d7f3d7aa92013",
+   "size": 20583
+  },
+  {
+   "path": "backend/app/studio/catalog/wikitask.json",
+   "sha256": "cc463fb45e452bd895f3ce2dca735a0d67d9434767eb9702f325ac89c0af7da5",
+   "size": 4022
+  },
+  {
+   "path": "backend/app/studio/impls/__init__.py",
+   "sha256": "b7f5c6be737af220c0071a8092ca1b057ecc0fdbe678c38763862c2ae8d1cff1",
+   "size": 1994
+  },
+  {
+   "path": "backend/app/studio/impls/core.py",
+   "sha256": "90ba0cdf99362d503dcf73bb07a826826eb0b6b72e066ee77350b83db64330e3",
+   "size": 15010
+  },
+  {
+   "path": "backend/app/studio/impls/expr.py",
+   "sha256": "7df923f530125e6da9c44fe9de95abe1b0e2db281d04534b276f8095c54a6f2e",
+   "size": 14166
+  },
+  {
+   "path": "backend/app/studio/impls/intake.py",
+   "sha256": "fb5c77bdbd55193539340edc7044a0cda918fad7d171e55526bfd57277e05591",
+   "size": 30617
+  },
+  {
+   "path": "backend/app/studio/impls/perf.py",
+   "sha256": "c8ebfc2e798d82b0a05125ce13c797909562200882489be783fa796297033b25",
+   "size": 39151
+  },
+  {
+   "path": "backend/app/studio/impls/perftask.py",
+   "sha256": "40a8ad2a2028de13083f5a69a249028e2d42e473f5a2cecd6fb6f5dd3e322205",
+   "size": 5082
+  },
+  {
+   "path": "backend/app/studio/impls/profile.py",
+   "sha256": "46c74e7bd7a088edae0d1270b0110f0c7bde6961d76da8b5804048133910bda0",
+   "size": 9417
+  },
+  {
+   "path": "backend/app/studio/impls/wiki.py",
+   "sha256": "d1e90ee159b1438f4d3973662bbbfc8272221ae1282043e2eef50cf4022b4c90",
+   "size": 32643
+  },
+  {
+   "path": "backend/app/studio/impls/wikitask.py",
+   "sha256": "7699391d32bf24b55f20f90e67a95dad671402f76293470aaea6584b2a18e957",
+   "size": 3384
+  }
+ ],
+ "forbiddenGrants": [
+  "credentials",
+  "external_write",
+  "gpu",
+  "network"
+ ],
+ "format": "agent-studio-manifest@1",
+ "hostGrants": [
+  "answer",
+  "approve",
+  "local_write",
+  "read",
+  "sink_write",
+  "write"
+ ],
+ "implementations": [
+  "core.add",
+  "core.answer",
+  "core.decide",
+  "core.isolatedWrite",
+  "core.max",
+  "core.select",
+  "core.statusByReason",
+  "intake.append",
+  "intake.ask",
+  "intake.end",
+  "intake.gapResult",
+  "intake.gaps",
+  "intake.open",
+  "intake.parameters",
+  "intake.responseEnd",
+  "intake.seal",
+  "intake.textResponse",
+  "intake.validate",
+  "perf.attach",
+  "perf.check",
+  "perf.finish",
+  "perf.gain",
+  "perf.inspect",
+  "perf.link",
+  "perf.observe",
+  "perf.patch-sample",
+  "perf.profile",
+  "perf.resolve",
+  "perf.review",
+  "perf.sample",
+  "perf.select",
+  "perf.start",
+  "perf.stop",
+  "perf.validate",
+  "perf.verify",
+  "perftask.finish",
+  "perftask.profiles",
+  "perftask.respond",
+  "perftask.state",
+  "profile.pickRow",
+  "profile.project",
+  "wiki.assess",
+  "wiki.collect",
+  "wiki.decide",
+  "wiki.open",
+  "wiki.project",
+  "wiki.render",
+  "wikitask.question",
+  "wikitask.render",
+  "wikitask.respond"
+ ],
+ "kind": "catalog",
+ "network": false,
+ "packs": [
+  "core",
+  "intake",
+  "perf",
+  "perftask",
+  "profile",
+  "wiki",
+  "wikitask"
+ ],
+ "providers": [
+  "provider.expr",
+  "provider.intakeDouble",
+  "provider.intakeLocal",
+  "provider.perfDouble",
+  "provider.profileScripted",
+  "provider.tools",
+  "provider.wikiDouble"
+ ],
+ "tools": [
+  "tool.isolatedSink",
+  "tool.read",
+  "tool.signedRead",
+  "wiki.read",
+  "wiki.search"
+ ]
+}
