@@ -1254,7 +1254,9 @@ The Studio facts of a root run or fork (the engine's `wf_runs` row has the same 
 
 ### `dispatch_record`
 
-One provider dispatch attempt (immutable).
+One provider dispatch attempt (immutable): a request a provider saw (a test double's injected failure counts as
+its own). An attempt refused or failed before dispatch (no provider implementation, an access denial before the
+call, any error before it) has no row and no usage.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1266,7 +1268,7 @@ One provider dispatch attempt (immutable).
 | `provider` | TEXT | Provider descriptor ref. |
 | `model_ref` | TEXT | Model revision. |
 | `state` | TEXT | `succeeded`, `transient`, `permanent` or `invalid`. |
-| `error` | TEXT, nullable | Error code (`access_denied`, …). |
+| `error` | TEXT, nullable | Error code (`access_denied`, …); an unexpected exception is `permanent` with `unexpected_error: <class>`. |
 | `started_at`, `ended_at` | REAL | Unix times. |
 | `duration_ms` | INTEGER | Elapsed time. |
 | `inputs_digest` | TEXT | SHA-256 of the data handed to the provider. |

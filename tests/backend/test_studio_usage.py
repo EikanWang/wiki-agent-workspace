@@ -231,6 +231,54 @@ def test_usg06_explicit_zero_missing_and_overlapping_subsets(st):
     assert "subsetOf" not in m["input_tokens"] and "subsetOf" not in m["output_tokens"]
 
 
+class Broken(Metered):
+    def answer(self, meta, data, settings):
+        raise ValueError("a provider bug")
+
+
+def failed_chain(st, agents, name):
+    wf = st.freeze(st.draft("workflow", name, chain(agents)))
+    rid = st.launch(wf["revision"], {"count": st.input("count", "Integer", 20), "small": st.input("small", "Integer", 1)})
+    assert st.run(rid)["status"] == "failed", st.run(rid)
+    return rid
+
+
+def test_an_unexpected_provider_error_is_a_failed_attempt_with_its_error_class(st, monkeypatch):
+    """Regression: an exception other than a rejection, a transient failure or a denial left the attempt recorded as
+    `succeeded`. It is a failed (`permanent`) attempt naming the exception's class, with no usage."""
+    rev = agent(st, "Broken", [final(5)])
+    monkeypatch.setitem(impls.PROVIDERS, "test.metered", Broken)
+    rid = failed_chain(st, [rev], "Broken")
+    u = runs.usage(st.host, st.actor, rid)
+    assert {(a["state"], a["error"]) for a in u["attempts"]} == {("permanent", "unexpected_error: ValueError")}
+    assert u["metrics"]["input_tokens"]["projection"]["covered"] == 0
+
+
+def test_an_attempt_that_never_reached_a_provider_has_no_dispatch_record(st, monkeypatch):
+    """Regression: an attempt refused or failed before dispatch (no registered implementation, an access denial
+    before the call) wrote a dispatch record, so usage counted a request no provider saw."""
+    from backend.app.studio import access
+    from backend.app.workflows.isolation import Denied
+
+    rev = agent(st, "Unseen", [final(5)])
+    records = lambda: st.r(lambda db: db.execute("SELECT count(*) FROM dispatch_record").fetchone()[0])  # noqa: E731
+    before = records()
+    monkeypatch.delitem(impls.PROVIDERS, "test.metered")  # provider_unavailable
+    gone = failed_chain(st, [rev], "Unavailable")
+    assert "provider_unavailable" in json.dumps(st.run(gone))
+    monkeypatch.setitem(impls.PROVIDERS, "test.metered", Metered)
+
+    def deny(*_a, **_k):
+        raise Denied("refused before the call")
+    monkeypatch.setattr(access, "check_dispatch", deny)  # a pre-dispatch denial
+    denied = failed_chain(st, [rev], "Denied")
+    assert "access_denied" in json.dumps(st.run(denied))
+    assert records() == before
+    for rid in (gone, denied):
+        u = runs.usage(st.host, st.actor, rid)
+        assert u["attempts"] == [] and u["requests"]["hostCalls"] == 0 and u["metrics"] == {}
+
+
 def test_usg09_an_unenforceable_token_ceiling_is_refused_before_dispatch(st):
     wf = st.freeze(st.draft("workflow", "Chain", chain([agent(st, "Plain", [final(5)])])))
     ins = {"count": st.input("count", "Integer", 5), "small": st.input("small", "Integer", 1)}
@@ -314,7 +362,6 @@ def test_native_providers_descriptors_only_unimplemented_cannot_run_no_seeded_ro
     rid = st.launch(wf["revision"], {"count": st.input("count", "Integer", 5), "small": st.input("small", "Integer", 1)})
     r = st.run(rid)
     assert (r["status"], r["exitReason"]) == ("failed", "provider_unavailable")
-    assert st.r(lambda db: [tuple(x) for x in db.execute(
-        "SELECT state, error FROM dispatch_record WHERE run_id=?", (rid,))]) == [
-        ("permanent", "provider_unavailable: provider.metered@1 has no registered implementation")]
+    # no provider saw a request, so the attempt ledger has no record of it
+    assert st.r(lambda db: db.execute("SELECT count(*) FROM dispatch_record WHERE run_id=?", (rid,)).fetchone()[0]) == 0
     assert st.outputs(rid).get("o_left") is None
