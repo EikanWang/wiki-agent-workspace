@@ -209,8 +209,8 @@ branch with the run it was forked from by Round (inherited Rounds resolved from 
 steps, the first changed operand and each side's requested and effective exit.
 
 A Wait descriptor may name `deadlineBy`, a Number input (`port`) or a field of a record input (`port.field`)
-carrying an absolute deadline: a Wait reached again (another
-Round, another operation) then keeps that original deadline instead of starting a new one.
+carrying an absolute deadline: a Wait reached again (another Round, another operation) then keeps that original
+deadline instead of starting a new one.
 
 The debugger (`studio/debug.py`, routes in `studio/routes_debug.py` under `/api/v1/studio/stores/<store>`):
 
