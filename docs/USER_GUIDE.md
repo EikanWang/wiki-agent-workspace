@@ -1770,7 +1770,8 @@ network or a real model: Agents answer through deterministic local test provider
   - The **design bar** shows the project, the workflow, the draft generation and any unsaved changes, with New, Open,
     Undo, Redo, Save draft, Validate, Freeze, Run and Debug. It is the only bar: the canvas adds no draft banner,
     Publish button or second Undo / Redo here, and speaks of *frozen* revisions (Workflows keeps its own bar and
-    says *published*).
+    says *published*). It fits on one row; in a narrow window it wraps by whole groups (the buttons stay together),
+    and a long name or message is shortened (hover it for the full text).
   - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right. Its palette is
     one searchable list of the stencils and the project's definitions: each definition shows its kind, revision (or
     *draft*) and what it can be used for (a node, bound by an Agent, granted to an Agent, a port and data type);

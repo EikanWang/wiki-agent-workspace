@@ -20,6 +20,16 @@
 .as-diags { margin: 0; padding-left: 18px; font-size: 12px; }
 .as-run { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border, #8884); padding-top: 6px; }
 .as-topbar { flex-wrap: wrap; gap: 6px; }
+/* the design bar: groups wrap whole, never one orphaned button; the name and the status texts truncate (full text in
+   the title), and the last message takes what room is left */
+.as-d-bar { gap: 6px 10px; }
+.as-d-group { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
+.as-d-ident { flex: 0 1 auto; min-width: 0; }
+.as-d-bar .agentsys-name { flex: 0 1 auto; min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-d-state { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.as-d-state > span { overflow: hidden; text-overflow: ellipsis; }
+.as-d-status { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.as-d-status > * { display: block; overflow: hidden; text-overflow: ellipsis; }
 /* a disabled control under the pointer must not look live (the global .btn:hover highlights it) */
 .as-topbar .btn:not(.primary):disabled:hover { border-color: var(--border); }
 .as-d-body { display: flex; flex: 1; min-height: 240px; }

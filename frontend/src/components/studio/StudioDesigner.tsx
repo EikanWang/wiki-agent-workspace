@@ -137,6 +137,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const viewer = Object.keys(st.reg.principals ?? {})[0] ?? "";
   const generation = view?.draft?.generation ?? null;
   const unsaved = ed.dirty || (ed.edited && !ed.draft);
+  const genText = ed.draft && generation != null ? `draft generation ${generation}` : ed.draft ? "draft (not stored yet)" : "no draft";
   const running = replay && !!run;
   const rv = runView && runView.run === run ? runView : null;
   const errors = ed.diag.errors, warnings = ed.diag.warnings;
@@ -203,36 +204,45 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     <div ref={root} className="wf-view as-workflow as-designer" data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
       data-selection={running ? "run" : "design"} data-unsaved={unsaved ? "true" : "false"}>
       {!running ? (
-        <div className="agentsys-head as-topbar" role="toolbar" aria-label="Design" data-testid="as-design-bar">
-          <span className="small muted" data-testid="as-d-project">{projectName}</span>
-          <span className="agentsys-name" data-testid="as-title">{item.name}</span>
-          <label className="small muted">revision{" "}
-            <select value={ed.saved?.revision ?? ""} disabled={!ed.saved} onChange={(e) => void load(Number(e.target.value))} data-testid="as-revision">
-              {!ed.saved && <option value="">none (draft)</option>}
-              {st.view.revisions.map((r) => <option key={r.revision} value={r.number}>{r.number}</option>)}
+        <div className="agentsys-head as-topbar as-d-bar" role="toolbar" aria-label="Design" data-testid="as-design-bar">
+          {/* groups that wrap whole (never one orphaned button); the status texts truncate, their full text in the title */}
+          <span className="as-d-group as-d-ident" title={`${projectName} · ${item.name}`}>
+            <span className="small muted" data-testid="as-d-project">{projectName}</span>
+            <span className="agentsys-name" data-testid="as-title">{item.name}</span>
+          </span>
+          <span className="as-d-group as-d-state" title={`revision ${ed.saved ? ed.saved.revision : "none (draft)"} · ${genText} · ${unsaved ? "unsaved changes" : "saved"}`}>
+            <label className="small muted">revision{" "}
+              <select value={ed.saved?.revision ?? ""} disabled={!ed.saved} onChange={(e) => void load(Number(e.target.value))} data-testid="as-revision">
+                {!ed.saved && <option value="">none (draft)</option>}
+                {st.view.revisions.map((r) => <option key={r.revision} value={r.number}>{r.number}</option>)}
+              </select>
+            </label>
+            <span className="small" data-testid="as-d-generation" data-generation={generation ?? ""}>{genText}</span>
+            <span className={`small ${unsaved ? "error-text" : "muted"}`} data-testid="as-d-unsaved">{unsaved ? "unsaved changes" : "saved"}</span>
+          </span>
+          <span className="as-d-group ncv-seg" role="group" aria-label="Workflows">
+            {naming == null
+              ? <button className="btn small" onClick={() => setNaming("")} data-testid="as-d-new">New</button>
+              : <form className="as-row" onSubmit={(e) => { e.preventDefault(); if (naming.trim()) void create(naming.trim()); }}>
+                <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} placeholder="workflow name" aria-label="New workflow name" data-testid="as-d-new-name" size={12} />
+                <button className="btn small" disabled={!naming.trim()} data-testid="as-d-new-go">Create</button>
+              </form>}
+            <select value="" onChange={(e) => e.target.value && onOpen(e.target.value)} aria-label="Open a workflow" data-testid="as-d-open">
+              <option value="">Open…</option>
+              {flows.filter((f) => f.definition !== item.definition).map((f) => <option key={f.definition} value={f.definition}>{f.name}</option>)}
             </select>
-          </label>
-          <span className="small" data-testid="as-d-generation" data-generation={generation ?? ""}>{ed.draft && generation != null ? `draft generation ${generation}` : ed.draft ? "draft (not stored yet)" : "no draft"}</span>
-          <span className={`small ${unsaved ? "error-text" : "muted"}`} data-testid="as-d-unsaved">{unsaved ? "unsaved changes" : "saved"}</span>
-          {naming == null
-            ? <button className="btn small" onClick={() => setNaming("")} data-testid="as-d-new">New</button>
-            : <form className="as-row" onSubmit={(e) => { e.preventDefault(); if (naming.trim()) void create(naming.trim()); }}>
-              <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} placeholder="workflow name" aria-label="New workflow name" data-testid="as-d-new-name" size={12} />
-              <button className="btn small" disabled={!naming.trim()} data-testid="as-d-new-go">Create</button>
-            </form>}
-          <select value="" onChange={(e) => e.target.value && onOpen(e.target.value)} aria-label="Open a workflow" data-testid="as-d-open">
-            <option value="">Open…</option>
-            {flows.filter((f) => f.definition !== item.definition).map((f) => <option key={f.definition} value={f.definition}>{f.name}</option>)}
-          </select>
-          <button className="btn small" disabled={!ed.canUndo || !!ed.readOnly} onClick={() => ed.undo()} data-testid="as-d-undo" aria-keyshortcuts="Control+Z">Undo</button>
-          <button className="btn small" disabled={!ed.canRedo || !!ed.readOnly} onClick={() => ed.redo()} data-testid="as-d-redo" aria-keyshortcuts="Control+Y">Redo</button>
-          <button className="btn small" disabled={ed.busy || !!ed.readOnly || (!ed.edited && !ed.dirty)} onClick={() => void ed.saveDraft()} data-testid="as-d-save">Save draft</button>
-          <button className="btn small" onClick={() => { openDock("diagnostics"); setMsg({ text: ed.diag.state !== "ready" ? "checking…" : errors.length ? `${errors.length} diagnostics` : "valid" }); }} data-testid="as-d-validate">Validate</button>
-          <button className="btn small primary" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
-          <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
-          <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("debug"); openDock("runs"); }} data-testid="as-d-debug">Debug</button>
-          {run && <button className="btn small" onClick={() => setReplay(true)} data-testid="as-d-to-run">Run {short(run)}</button>}
-          <Status msg={msg} />
+          </span>
+          <span className="as-d-group" role="group" aria-label="Edit, freeze and run" data-testid="as-d-actions">
+            <button className="btn small" disabled={!ed.canUndo || !!ed.readOnly} onClick={() => ed.undo()} data-testid="as-d-undo" aria-keyshortcuts="Control+Z">Undo</button>
+            <button className="btn small" disabled={!ed.canRedo || !!ed.readOnly} onClick={() => ed.redo()} data-testid="as-d-redo" aria-keyshortcuts="Control+Y">Redo</button>
+            <button className="btn small" disabled={ed.busy || !!ed.readOnly || (!ed.edited && !ed.dirty)} onClick={() => void ed.saveDraft()} data-testid="as-d-save">Save draft</button>
+            <button className="btn small" onClick={() => { openDock("diagnostics"); setMsg({ text: ed.diag.state !== "ready" ? "checking…" : errors.length ? `${errors.length} diagnostics` : "valid" }); }} data-testid="as-d-validate">Validate</button>
+            <button className="btn small primary" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
+            <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
+            <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("debug"); openDock("runs"); }} data-testid="as-d-debug">Debug</button>
+            {run && <button className="btn small" onClick={() => setReplay(true)} data-testid="as-d-to-run">Run {short(run)}</button>}
+          </span>
+          <span className="as-d-status" title={msg?.text ?? ""}><Status msg={msg} /></span>
         </div>
       ) : (
         <div className="agentsys-head as-topbar" role="toolbar" aria-label="Run" data-testid="as-run-bar" data-run={run ?? ""} data-status={rv?.status ?? ""}>
