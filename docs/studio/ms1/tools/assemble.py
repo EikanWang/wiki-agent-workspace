@@ -28,6 +28,7 @@ INDEX = REC / "index.json"
 CHECKER_OUT = REC / "checker-output.txt"
 REVIEWER = "integrator-agent (self-check by the implementing agent; independent review pending)"
 GAPS = "known-gaps.md"
+FREEZE = "NATIVE/FREEZE"
 
 
 def sha(path: Path) -> str:
@@ -184,6 +185,21 @@ def main(handoff: Path) -> int:
                 uniq.append(a)
         index_rows[row["id"]] = {"status": status, "actual": text, "reviewer": REVIEWER, "observedAtUtc": observed,
                                  "exclusionRef": "", "planned": planned, "cited": cited, "artifacts": uniq}
+    freeze = index_rows.get(FREEZE)
+    if freeze is not None and freeze["planned"] == "pass":
+        # the frozen build is accepted only when every other technical row passes and no test of either suite failed
+        open_rows = sorted(i for i, r in index_rows.items() if i != FREEZE and r["status"] != "pass")
+        failed = sorted(k for k, (outcome, _) in tests.items() if outcome == "failed")
+        why = ([f"technical rows not pass: {', '.join(open_rows)}"] if open_rows else []) + (
+            [f"failed tests: {', '.join(failed)}"] if failed else [])
+        if why and freeze["status"] == "pass":
+            text = freeze["actual"] + " Observed problems on this build: " + "; ".join(why) + "."
+            freeze.update(status="fail", actual=text)
+            counts["pass"] -= 1
+            counts["fail"] = counts.get("fail", 0) + 1
+            for r in out_rows:
+                if r["id"] == FREEZE:
+                    r.update(status="fail", actual=text)
     index = {"milestone": "MS1", "buildSha256": build, "catalogSha256": catalog,
              "sourceRevision": source["sourceRevision"], "dirty": source["dirty"],
              "counts": dict(sorted(counts.items())), "rows": index_rows}
