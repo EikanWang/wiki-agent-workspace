@@ -233,9 +233,7 @@ a discarded `late` step and changes nothing.
 
 A Wait whose `timeoutSeconds` (the core Approval and Clarification: 86400) passes takes its `timeout` route: the
 server checks every 30 seconds and drives the run on; a reply sent after that is refused (409 `wait_closed`).
-Continuing a debug run held at an Approval never approves it. A reply to a Wait that listens for an outside event
-(the optimizer's Observe Wait, `pull_request.state_changed`) is delivered as that event, once per reply: the Wait
-reconciles against the newest recorded observation, so the reviewer confirms a merge the operator recorded.
+Continuing a debug run held at an Approval never approves it.
 
 **Usage** (`GET …/runs/{run}/usage`) gives, per metric, `[subtotal, covered, eligible, total]`: `eligible` attempts
 are those whose provider reports per request, `covered` those with a known value (a reported 0 is known), `subtotal`
