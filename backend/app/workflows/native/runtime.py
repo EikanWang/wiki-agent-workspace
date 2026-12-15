@@ -752,22 +752,12 @@ async def _handled(a: _Activation) -> None:
                 res = h.run(hc, values)
                 if inspect.isawaitable(res):
                     res = await res
-            if hc.now() >= hc.lease:  # a result at the deadline or later is expired: strictly before it counts
+            if engine.strict_deadline and hc.now() >= hc.lease:  # at the deadline or later: strictly before it counts
                 raise AttemptTimeout(hc, t0, policy["attemptTimeoutSeconds"], res, bound)
+            if hc.now() - t0 > policy["attemptTimeoutSeconds"]:
+                raise TransientError(f"the attempt took {hc.now() - t0:g} s (limit {policy['attemptTimeoutSeconds']} s)")
             outputs = _accept(a.reg, h, res)
-            for _ in range(8):
-                try:
-                    return _finish(a, h, res, outputs, hc)
-                except Conflict:
-                    fresh = _revalidate(a, h, hc, key)
-                    if fresh is None:
-                        raise
-                    run = fresh
-                    a = _Activation(engine, run)
-                    hc.run = run
-                    if hc.now() >= hc.lease:  # the head was reread, but the lease ran out meanwhile
-                        raise AttemptTimeout(hc, t0, policy["attemptTimeoutSeconds"], res, bound) from None
-            raise Conflict(run.id)
+            break
         except Rejected as exc:
             engine._terminal(run, "failed", exc.code, f"{a.path}: {exc}", op_id,
                              extra={"diagnostics": exc.diagnostics, "inputs": bound})
@@ -810,6 +800,20 @@ async def _handled(a: _Activation) -> None:
         except EffectUnknown as exc:
             engine._terminal(run, "blocked", EFFECT_UNKNOWN, f"{a.path}: {exc}", op_id, extra={"effectKey": exc.key})
             return
+    # The commit, outside the attempt: the attempt was answered in time, so nothing raised from here on dispatches it
+    # again. A lost commit (Conflict) is retried with this result when the host opted in and the reread run shows
+    # the activation is still the one to commit; any other error ends the step like any defect.
+    for _ in range(8):
+        try:
+            return _finish(a, h, res, outputs, hc)
+        except Conflict:
+            fresh = _revalidate(a, h, hc, key) if engine.revalidate_commits else None
+            if fresh is None:
+                raise
+            run = fresh
+            a = _Activation(engine, run)
+            hc.run = run
+    raise Conflict(run.id)
 
 
 def _forget_reply(engine: Any, op_id: str) -> None:
@@ -935,12 +939,13 @@ async def resume_wait(engine: Any, run: Any, wait_id: str, event_id: str, op_id:
         return False
     except Fail as exc:
         engine._fail(run, exc.code, f"{a.path}: {exc}", op_id, status=exc.status)
-        with engine.db.write() as s:  # the event decided the stop: it is consumed by this run, not left pending
-            from ...models import WfEvent
+        if engine.consume_failed_events:  # the event decided the stop: consumed by this run, not left pending
+            with engine.db.write() as s:
+                from ...models import WfEvent
 
-            ev = s.get(WfEvent, event_id)
-            if ev is not None and ev.status == "pending":
-                ev.status, ev.note, ev.handled_at, ev.run_id, ev.wait_id = "consumed", exc.code, utcnow(), run.id, wait_id
+                ev = s.get(WfEvent, event_id)
+                if ev is not None and ev.status == "pending":
+                    ev.status, ev.note, ev.handled_at, ev.run_id, ev.wait_id = "consumed", exc.code, utcnow(), run.id, wait_id
         return False
     except EffectUnknown as exc:
         engine._terminal(run, "blocked", EFFECT_UNKNOWN, f"{a.path}: {exc}", op_id, extra={"effectKey": exc.key})
@@ -1135,7 +1140,8 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
             s.add(WfTrace(invocation_id=iid, run_id=hc.run.id, request_json=_dumps([_traced(r) for r in requests]),
                           replies_json=_dumps(replies)))
             o = s.get(WfOperation, hc.op_id)
-            late = hc.lease is not None and hc.now() >= hc.lease  # an expired reply is never kept for a retry
+            # under a strict deadline an expired reply is never kept for the retry
+            late = engine.strict_deadline and hc.lease is not None and hc.now() >= hc.lease
             if outcome is not None and o is not None and not late:
                 ext = json.loads(o.external_json) if o.external_json else {}
                 ext["reply"] = {"key": key, "outcome": outcome, "data": parsed}
