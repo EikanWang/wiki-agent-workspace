@@ -3,8 +3,8 @@
    or, with a run selected, the run bar (run id, pinned revision, state, check verdict, Into, Over, Out, Continue,
    Stop, Follow live). The left column lists the project's reusable definitions (or the selected run's invocations),
    the centre is the shared native canvas — mounted once and kept: a selected run is replayed on the same graph — with
-   its inspector on the right, and the bottom dock (resizable) holds the diagnostics, the runs and the editor of a
-   definition opened from the left, so the canvas, its selection and its viewport stay where they were. */
+   its inspector on the right, and the bottom dock (resizable) holds the diagnostics, the runs, the debugger panes of
+   a selected run (StudioDebugPanes) and the editor of a definition opened from the left, so the canvas, its selection and its viewport stay where they were. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CanvasApi, CanvasApiContext } from "../canvasApi";
 import type { NRegistry, RunRow } from "../DataEditor";
@@ -12,12 +12,13 @@ import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type Source, useCanvas
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
+import StudioDebugPanes from "./StudioDebugPanes";
 import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
-type DockTab = "diagnostics" | "runs" | "component";
+type DockTab = "diagnostics" | "runs" | "component" | "debugger";
 /** What the author was looking at, per workflow, while the Designer was closed (a return restores it). */
 const memo = new Map<string, { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null }>();
 /** The step modes the server's debugger accepts on `/commands` (`{command: "step", mode}`); none: Into / Over / Out
@@ -191,8 +192,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           <span className="small" data-testid="as-r-state">{rv ? `${rv.status}${rv.gate ? ` · held at ${rv.gate.site}` : ""}` : "…"}</span>
           <span className="small" data-testid="as-r-verdict" data-failed={failed}>{verdict}</span>
           {(["into", "over", "out"] as const).map((m) => (
-            <button key={m} className="btn small" disabled={!rv?.gate || !modes.includes(m)} onClick={() => void command("step", m)} data-testid={`as-r-${m}`}
-              title={modes.includes(m) ? `Step ${m}` : "This server's debugger has no step modes yet (Step on the gate holds again before the next activation)"}>{m === "into" ? "Into" : m === "over" ? "Over" : "Out"}</button>
+            <button key={m} className="btn small" disabled={!rv?.gate || !modes.includes(m) || rv.gate.modes?.[m] === false} onClick={() => void command("step", m)} data-testid={`as-r-${m}`}
+              title={!modes.includes(m) ? "This server's debugger has no step modes yet (Step on the gate holds again before the next activation)" : rv?.gate?.modes?.[m] === false ? `Step ${m} is not available here (${rv.gate.outRefused ?? "no caller"})` : `Step ${m}`}>{m === "into" ? "Into" : m === "over" ? "Over" : "Out"}</button>
           ))}
           <button className="btn small" disabled={!rv?.gate} onClick={() => void command("continue")} data-testid="as-r-continue">Continue</button>
           <button className="btn small" disabled={!rv || TERMINAL.has(rv.status)} onClick={() => void command("stop")} data-testid="as-r-stop">Stop</button>
@@ -253,6 +254,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Dock">
           <button role="tab" aria-selected={dock === "diagnostics"} className={dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics">Diagnostics ({errors.length})</button>
           <button role="tab" aria-selected={dock === "runs"} className={dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs</button>
+          {running && <button role="tab" aria-selected={dock === "debugger"} className={dock === "debugger" ? "active" : ""} onClick={() => openDock("debugger")} data-testid="as-tab-debugger">Debugger</button>}
           {openItem && <button role="tab" aria-selected={dock === "component"} className={dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
           <button className="btn small" onClick={() => setDockOpen(!dockOpen)} aria-expanded={dockOpen} data-testid="as-dock-toggle">{dockOpen ? "▾ Hide" : "▴ Show"}</button>
         </div>
@@ -274,6 +276,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           <div hidden={dock !== "runs"}>
             <RunsPanel store={store} project={project} view={st.view} runs={rows} run={run} setRun={pickRun} mode={runMode} onView={setRunView} follow={follow} />
           </div>
+          {dock === "debugger" && running && <StudioDebugPanes store={store} run={run!} stamp={`${rv?.status ?? ""}|${rv?.gate?.gate ?? ""}|${(rv?.waits ?? []).length}`} done={!!rv && TERMINAL.has(rv.status)} />}
           {dock === "component" && openItem && <ComponentEditor key={`${store}|${openItem.definition}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged} />}
         </div>}
       </div>
