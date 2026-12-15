@@ -14,7 +14,7 @@ TABLES = {"blob": "blob is immutable", "dispatch_record": "a dispatch record is 
           "boundary": "a boundary is immutable", "check_result": "a verdict is immutable",
           "branch_origin": "a branch origin is immutable", "source_doc": "a source revision is append-only",
           "observation": "an observation is append-only", "local_artifact": "a local artifact is immutable",
-          "merge_receipt": "a merge receipt is immutable", "revision": "revision is immutable",
+          "merge_receipt": "a delivery receipt is immutable", "revision": "revision is immutable",
           "input_version": "run input is immutable", "usage_observation": "usage is append-only",
           "capability": "descriptor interface is frozen"}
 

@@ -130,7 +130,7 @@ ROWS = {
         "derived data, Check events carry no note, the fork preview slot is a placeholder unless review is held. "
         "API payloads only; the canvas presentation is owned by the ui package."),
     "V13/CAN-14": ("pass", t("test_can14_an_ordinary_true_boolean_has_no_promotion_authority"),
-                   "A literal true into core.promote@1 gives missing_grant at nodes.Promote.in.approval; launch "
+                   "A literal true into core.authorized-write@1 gives missing_grant at nodes.Promote.in.approval; launch "
                    "refuses it; forged past validation it fails missing_grant with 0 effects; the "
                    "core.grant-approval@1 decision with a true reply gives 1 effect, a false reply 0."),
     "V13/CMP-09": ("pass", t("test_cmp09_private_markers_of_a_called_analyst_stay_out_of_sibling_parent_preview_and_trace"),

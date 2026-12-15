@@ -925,7 +925,7 @@ def test_can11_values_case_selection_and_lineage_stay_out_of_author_traces_and_p
 def promotion(x, approval="plain"):
     nodes = {"R": agent_node(x.reviewer, {"draft": "d"}, {"review": "rv", "note": "nt", "secret": "sc", "feedback": "fb"},
                              {"done": {"node": "Ask" if approval == "granted" else "Promote"}}),
-             "Promote": {"kind": "task", "handler": "core.promote@1", "in": {"subject": "fb", "approval": "ok"},
+             "Promote": {"kind": "task", "handler": "core.authorized-write@1", "in": {"subject": "fb", "approval": "ok"},
                          "out": {"receipt": "receipt"}, "next": {"done": {"node": "End"}}},
              "End": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "fb"}, "out": {"text": "result"}}}
     data = {"d": {"type": "Text", "input": "draft"}, "rv": {"type": "Review"}, "nt": {"type": "Note"},

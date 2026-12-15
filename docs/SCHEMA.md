@@ -1017,7 +1017,7 @@ whole statement and its transaction fail); no Studio code updates or deletes the
 | `source_doc_immutable`, `source_doc_no_delete` | `UPDATE`, `DELETE` | `source_doc` | a source revision is append-only |
 | `observation_immutable`, `observation_no_delete` | `UPDATE`, `DELETE` | `observation` | an observation is append-only |
 | `local_artifact_immutable`, `local_artifact_no_delete` | `UPDATE`, `DELETE` | `local_artifact` | a local artifact is immutable |
-| `merge_receipt_immutable`, `merge_receipt_no_delete` | `UPDATE`, `DELETE` | `merge_receipt` | a merge receipt is immutable |
+| `merge_receipt_immutable`, `merge_receipt_no_delete` | `UPDATE`, `DELETE` | `merge_receipt` | a delivery receipt is immutable |
 
 ### `schema_migration`
 
