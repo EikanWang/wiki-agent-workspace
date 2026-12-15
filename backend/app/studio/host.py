@@ -34,6 +34,7 @@ from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
 from . import access, impls, release, service, usage
+from .ledger import RunLedger
 from .release import canonical, digest_of
 from .store import packages_root
 
@@ -454,12 +455,13 @@ class Artifacts:
 
 class World:
     """`Adapters.world` of a Studio run: what capability implementations may reach (the isolated sink, the run's
-    sealed artifacts and the host for trusted domain packs)."""
+    sealed artifacts, the typed read view of the core ledger and the host for trusted domain packs)."""
 
     def __init__(self, host: "Host"):
         self.host = host
         self.sink = IsolatedSink(host)
         self.artifacts = Artifacts(host)
+        self.ledger = RunLedger(host)
 
     def project_of(self, ctx: Any) -> str:
         root = ctx.run.root or ctx.run.id

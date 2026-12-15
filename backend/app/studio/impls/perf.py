@@ -494,9 +494,7 @@ def inspect(ctx, values):
 
 
 def _launcher(ctx: Any) -> str:
-    root = _root(ctx)
-    return _world(ctx).host.session.read(lambda db: (db.execute("SELECT actor FROM run_meta WHERE run_id=?",
-                                                                (root,)).fetchone() or [""])[0])
+    return _world(ctx).ledger.launcher(_root(ctx)) or ""
 
 
 @impl("perf.review")
@@ -579,9 +577,9 @@ def verify(ctx, values):
     mg = pair["merge"]
     key = f"{_root(ctx)}|{setup['providerAccount']}|{setup['repositoryId']}|{pair['optimization']}|{mg['commit']}"
     host = _world(ctx).host
-    if host.session.read(lambda db: db.execute(
-            "SELECT 1 FROM merge_receipt r JOIN local_artifact a ON a.artifact_id=r.artifact_id "
-            "WHERE r.delivery_key=? AND a.op_id<>?", (key, ctx.op_id)).fetchone()):
+    held = host.session.read(lambda db: db.execute("SELECT artifact_id FROM merge_receipt WHERE delivery_key=?",
+                                                   (key,)).fetchone())
+    if held and _world(ctx).ledger.artifact_operation(held[0]) != ctx.op_id:
         raise InvalidOutput(f"{mg['commit']} was already promoted")
     earlier = {m["sampleSet"] for m in st["measurements"]}
     m = _measure(ctx, st, mg["commit"], "merge")

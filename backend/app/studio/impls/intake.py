@@ -12,7 +12,6 @@ Agent cannot forge an intake state, a verdict or a TaskSpec.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from typing import Any
 
@@ -34,8 +33,8 @@ def _artifacts(ctx: Any) -> Any:
     return ctx.adapters.world.artifacts
 
 
-def _host(ctx: Any) -> Any:
-    return ctx.adapters.world.host
+def _ledger(ctx: Any) -> Any:
+    return ctx.adapters.world.ledger
 
 
 def _span(text: str, start: Any, end: Any) -> str | None:
@@ -58,30 +57,22 @@ def _bytes(text: str, i: int) -> int:
 def _request_version(ctx: Any, request: dict[str, Any]) -> str:
     """The immutable input version the run was launched with for this request value (the durable message
     identity); a request computed inside the graph has a content identity instead."""
-    root = ctx.run.root or ctx.run.id
     want = canonical(request)
-
-    def find(db):
-        row = db.execute("SELECT inputs FROM run_meta WHERE run_id=?", (root,)).fetchone()
-        for vid in (json.loads(row[0]) if row else {}).values():
-            iv = db.execute("SELECT value FROM input_version WHERE ver_id=?", (vid,)).fetchone()
-            if iv is not None and canonical(json.loads(iv[0])) == want:
-                return vid
-        return None
-    return _host(ctx).session.read(find) or "sha256:" + _digest(request)[:32]
+    for iv in _ledger(ctx).launch_inputs(ctx.run.root or ctx.run.id).values():
+        if canonical(iv.value) == want:
+            return iv.id
+    return "sha256:" + _digest(request)[:32]
 
 
 def _admitted(ctx: Any, answer: dict[str, Any]) -> bool:
     """The Answer names an admitted answer receipt of this run and the frozen message version it recorded."""
-    def check(db):
-        row = db.execute("SELECT body, state, kind FROM wait_admission WHERE adm_id=?", (answer.get("receipt"),)).fetchone()
-        if row is None or row["kind"] != "answer" or row["state"] not in ("admitted", "won"):
-            return False
-        body = json.loads(row["body"])
-        iv = db.execute("SELECT value FROM input_version WHERE ver_id=?", (answer.get("version"),)).fetchone()
-        return (body.get("version") == answer.get("version") and iv is not None
-                and json.loads(iv[0]).get("text") == answer.get("text"))
-    return bool(_host(ctx).session.read(check))
+    led = _ledger(ctx)
+    adm = led.admission(answer.get("receipt"))
+    if adm is None or adm.kind != "answer" or adm.state not in ("admitted", "won"):
+        return False
+    iv = led.input_version(answer.get("version"))
+    return (adm.body.get("version") == answer.get("version") and iv is not None
+            and isinstance(iv.value, dict) and iv.value.get("text") == answer.get("text"))
 
 
 # =========================================================================== the local interpreter
