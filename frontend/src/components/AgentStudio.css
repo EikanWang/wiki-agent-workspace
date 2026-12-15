@@ -7,6 +7,7 @@
 .as-body { display: flex; flex: 1; min-height: 0; }
 .as-components { width: 220px; flex: none; overflow: auto; border-right: 1px solid var(--border, #8884); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
 .as-new { display: flex; flex-direction: column; gap: 4px; }
+.as-components-fold { align-self: flex-end; }
 .as-main { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; }
 .as-workflow { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .as-runs, .as-editor { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
@@ -21,6 +22,7 @@
 .as-topbar { flex-wrap: wrap; gap: 6px; }
 .as-d-body { display: flex; flex: 1; min-height: 240px; }
 .as-d-left { width: 200px; flex: none; overflow: auto; border-right: 1px solid var(--border, #8884); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.as-designer .agentsys-inspector { width: 320px; }
 .as-d-canvas { flex: 1; min-width: 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 .as-dock { flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--border, #8884); min-height: 32px; }
 .as-dock-resize { height: 6px; cursor: row-resize; background: var(--border, #8882); }

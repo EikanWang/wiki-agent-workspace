@@ -96,7 +96,8 @@ test("Agent Studio Designer: an incomplete draft is saved and reopened, blocked 
   await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
   await openItem(view, "workflow", "Sum");
   await expect(wf).toHaveAttribute("data-draft", "true");
-  await expect(wf.getByTestId("wf-draft-banner")).toContainText("unpublished draft");
+  // the design bar says it (no second draft banner from the canvas)
+  await expect(wf.getByTestId("wf-draft-banner")).toHaveCount(0);
   await expect(wf.getByTestId("as-d-generation")).toHaveAttribute("data-generation", String(gen));
   await expect(wf.locator('[data-testid="ncv-diagnostic"][data-node="Sum"][data-port="right"]')).toBeVisible();
   // the dock's diagnostic selects the node
@@ -276,9 +277,11 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await wf.getByTestId("ncv-fold-all").click();
   await expect(op(wf, "Sum").locator('[data-testid="ncv-folded"][data-data="value"]')).toHaveCount(1);
   await expect(dat(wf, "value")).toHaveCount(0);
+  // the canvas may have fitted the graph when it opened: zoom in two steps from there
+  const zoomed = `${parseInt((await wf.getByTestId("ncv-zoom").textContent())!, 10) + 20}%`;
   await wf.getByTestId("ncv-zoom-in").click();
   await wf.getByTestId("ncv-zoom-in").click();
-  await expect(wf.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await expect(wf).toHaveAttribute("data-draft", "false");
 
   // the workspace on return: select Max, open the runs dock taller, focus Max, leave for another component, come back
@@ -299,7 +302,7 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "Max");
   await expect(dock).toHaveAttribute("data-tab", "runs");
   await expect(dock).toHaveAttribute("data-height", String(h0 + 80));
-  await expect(wf.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await expect(wf.getByTestId("dat-graph")).toHaveAttribute("data-mode", "control");
   await expect(op(wf, "Max")).toBeFocused();
 
@@ -311,7 +314,7 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
   await openItem(view, "workflow", "Shared");
   await expect(wf.getByTestId("dat-graph")).toHaveAttribute("data-mode", "control");
-  await expect(wf.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await expect(op(wf, "Sum").locator('[data-testid="ncv-folded"][data-data="value"]')).toHaveCount(1);
   await expect(wf).toHaveAttribute("data-saved", "1");
   now = await defOf(call, store, wf);

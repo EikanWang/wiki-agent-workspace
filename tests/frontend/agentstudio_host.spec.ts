@@ -1,0 +1,210 @@
+/** The Designer as a host of the shared canvas (review round 2 part B, items 5–8), asserted on the rendered page at
+ * 1680×1100 with the WAW sidebar open: one bar and Studio's words (no draft banner, Publish, "never published"
+ * notice or second Undo / Redo from the canvas; a selected run hides the edit-only tools), the canvas size, the
+ * graph kept in view, one searchable stencil and definitions panel, the component column folded away, the store,
+ * project and workflow restored after a reload, the picker inside the view with the sidebar folded and the
+ * "Interaction mode" label. The Workflows view keeps its own banner, Publish and Undo / Redo. */
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import fs from "fs";
+import path from "path";
+import { blankProject, create, input, login, op, place, selectNode, stencil } from "./agentstudio_helpers";
+
+test.use({ viewport: { width: 1680, height: 1100 } });
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+
+/** The reviewer's graph: two run inputs, Sum of them, its value returned by End. */
+async function flow(page: Page, view: Locator, name = "Flow"): Promise<Locator> {
+  const wf = await create(view, "workflow", name);
+  await input(wf, "a");
+  await input(wf, "b");
+  await place(page, wf, "core.add@1", "Sum");
+  await wf.getByTestId("ncv-in-left").selectOption("a");
+  await wf.getByTestId("ncv-in-right").selectOption("b");
+  await place(page, wf, "core.value-end@1", "End");
+  await wf.getByTestId("ncv-in-value").selectOption("value");
+  await selectNode(wf, "Sum");
+  await wf.getByTestId("ncv-route-kind-done").selectOption("node");
+  await wf.getByTestId("ncv-route-target-done").selectOption("End");
+  await expect(wf.getByTestId("ncv-diagnostics")).toHaveAttribute("data-state", "ready");
+  return wf;
+}
+/** Whether `inner` is drawn wholly inside `outer` (both visible on the page). */
+async function inside(outer: Locator, inner: Locator): Promise<boolean> {
+  const a = (await outer.boundingBox())!, b = (await inner.boundingBox())!;
+  return b.x >= a.x - 1 && b.y >= a.y - 1 && b.x + b.width <= a.x + a.width + 1 && b.y + b.height <= a.y + a.height + 1;
+}
+/** Reload the page and come back to Agent Studio (the app may open on another view). */
+async function reload(page: Page) {
+  await page.reload();
+  await expect(page.getByTestId("view-document").or(page.getByTestId("as-view")).first()).toBeVisible({ timeout: 15000 });
+  if (!(await page.getByTestId("as-view").isVisible())) await page.getByTestId("activity-agentstudio").click();
+  await expect(page.getByTestId("as-panel")).toBeVisible();
+}
+const width = async (l: Locator) => (await l.boundingBox())!.width;
+
+test("Agent Studio host canvas: the Designer has one bar in Studio's words — no canvas draft banner, Publish, never-published notice or second Undo/Redo, and a selected run hides Undo, Redo, Group into Loop and Delete; the Workflows view keeps its own", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call, errs } = await login(page);
+  const { view } = await blankProject(page, `uh-${Date.now().toString(36)}`);
+  const wf = await flow(page, view);
+  // a never-frozen draft: the design bar is the only bar
+  await expect(wf).toHaveAttribute("data-draft", "true");
+  for (const t of ["wf-draft-banner", "wf-save", "wf-save-draft", "wf-discard", "wf-discard-draft", "ncv-unsaved", "ncv-exec", "ncv-undo", "ncv-redo"]) await expect(wf.getByTestId(t)).toHaveCount(0);
+  await expect(wf).not.toContainText(/never published|unpublished|Publish/);
+  for (const t of ["as-d-undo", "as-d-redo", "as-d-save", "as-d-freeze"]) await expect(wf.getByTestId(t)).toHaveCount(1);
+  await expect(wf.getByTestId("as-d-undo")).toBeEnabled();
+
+  // Studio's words: a draft is frozen as a revision
+  await wf.getByTestId("as-d-save").click();
+  await expect(wf.getByTestId("ncv-notice")).toHaveText("Draft saved (unfrozen): it does not run until it is frozen as a revision.");
+  await wf.getByTestId("as-d-freeze").click();
+  await expect(wf).toHaveAttribute("data-saved", "1");
+  await expect(wf.getByTestId("as-msg").first()).toHaveText("Frozen as revision 1.");
+  await expect(wf.getByTestId("ncv-exec")).toHaveText("▶ Revision 1 is frozen: Runs start it.");
+  await selectNode(wf, "Sum");
+  await wf.getByTestId("ncv-in-right").selectOption("a");
+  await expect(wf.getByTestId("ncv-exec")).toHaveText("▶ Unfrozen changes: Runs start the frozen revision 1 until this graph is frozen.");
+  await wf.getByTestId("as-d-undo").click();
+  await expect(wf.getByTestId("ncv-exec")).toHaveText("▶ Revision 1 is frozen: Runs start it.");
+  await expect(wf).not.toContainText(/never published|unpublished|Publish/);
+
+  // in design selection the edit tools are there; in a selected run they are not
+  for (const t of ["ncv-group", "ncv-delete"]) await expect(wf.getByTestId(t)).toBeVisible();
+  await wf.getByTestId("as-d-run").click();
+  await wf.locator('[data-testid="as-run-input"][data-port="a"]').fill("2");
+  await wf.locator('[data-testid="as-run-input"][data-port="b"]').fill("9");
+  await wf.getByTestId("as-launch-go").click();
+  await expect(wf).toHaveAttribute("data-selection", "run");
+  await expect(wf.getByTestId("as-run-bar")).toBeVisible();
+  await expect(wf.getByTestId("ncv-replay-banner")).toBeVisible();
+  for (const t of ["ncv-undo", "ncv-redo", "ncv-group", "ncv-delete", "ncv-exec", "as-d-undo", "as-d-redo", "ncv-palette"]) await expect(wf.getByTestId(t)).toHaveCount(0);
+  await wf.getByTestId("as-r-design").click();
+  await expect(wf.getByTestId("ncv-group")).toBeVisible();
+
+  // the Workflows view (no host options) keeps its banner, Publish, never-published status and Undo / Redo
+  const id = `uh-waw-${Date.now().toString(36)}`;
+  const def = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "backend", "app", "workflows", "native", "canvas", "latency-canvas.json"), "utf-8"));
+  delete def.revision;
+  def.id = id;
+  expect((await call("PUT", `/workflows/${id}/draft`, { definition: def, layout: {}, baseRevision: 0, token: null })).status).toBe(200);
+  await page.getByTestId("activity-agentsys").click();
+  await page.locator(`[data-testid="wf-item"][data-wf="${id}"]`).click();
+  const waw = page.locator('[data-testid="wf-view"][data-native="true"]');
+  await expect(waw.getByTestId("dat-graph")).toBeVisible();
+  await expect(waw.getByTestId("wf-draft-banner")).toContainText("unpublished draft");
+  await expect(waw.getByTestId("wf-save")).toHaveText("Publish");
+  await expect(waw.getByTestId("ncv-exec")).toContainText("Blocked: this draft was never published");
+  for (const t of ["ncv-undo", "ncv-redo", "ncv-group", "ncv-delete"]) await expect(waw.getByTestId(t)).toBeVisible();
+  await expect(waw.getByTestId("ncv-palette-search")).toHaveCount(0);
+  await expect(waw.getByTestId("ncv-defs")).toHaveCount(0);
+  await call("DELETE", `/workflows/${id}`);
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio host canvas: at 1680 px with the sidebar open the canvas is wide enough, End is in view once placed, one searchable panel lists the stencils and definitions with kind, revision and usage, and the component column folds away", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { errs } = await login(page);
+  const { view } = await blankProject(page, `uw-${Date.now().toString(36)}`);
+  await expect(page.getByTestId("as-panel")).toBeVisible();
+  await create(view, "type", "MyType");
+  await create(view, "agent", "MyAgent");
+  const wf = await flow(page, view);
+  const box = wf.getByTestId("ncv-box");
+  // the canvas: wide, and the whole graph (End included) in view after placement
+  expect(await width(box)).toBeGreaterThanOrEqual(600);
+  for (const n of ["Sum", "End"]) expect(await inside(box, op(wf, n)), `${n} is inside the canvas viewport`).toBe(true);
+
+  // one panel: no second definitions list, the stencils and the definitions in the same searchable palette
+  await expect(wf.getByTestId("as-d-left")).toHaveCount(0);
+  const pal = wf.getByTestId("ncv-palette");
+  await expect(pal.getByTestId("ncv-palette-search")).toBeVisible();
+  const def = (name: string) => pal.locator(`[data-testid="ncv-def"][data-name="${name}"]`);
+  await expect(def("MyType").getByTestId("ncv-def-meta")).toHaveText("type · draft · port and data type");
+  await expect(def("MyAgent").getByTestId("ncv-def-meta")).toHaveText("agent · draft · freeze to place");
+  await expect(def("Flow").getByTestId("ncv-def-meta")).toHaveText("workflow · draft · open here");
+  await expect(def("Flow")).toHaveClass(/active/);
+  await pal.getByTestId("ncv-palette-search").fill("end");
+  await expect(stencil(wf, "core.value-end@1")).toBeVisible();
+  await expect(stencil(wf, "core.add@1")).toHaveCount(0);
+  await expect(stencil(wf, "data")).toHaveCount(0);
+  await expect(def("MyType")).toHaveCount(0);
+  await pal.getByTestId("ncv-palette-search").fill("data type");
+  await expect(def("MyType")).toBeVisible();
+  await expect(pal.getByTestId("ncv-stencil")).toHaveCount(0);
+  await pal.getByTestId("ncv-palette-search").fill("");
+  await expect(stencil(wf, "core.add@1")).toBeVisible();
+  // a definition opens in the dock from its row; the canvas stays
+  await def("MyType").getByTestId("ncv-def-open").click();
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "component");
+  await expect(wf.getByTestId("as-tab-component")).toHaveText("MyType");
+  await expect(op(wf, "End")).toBeVisible();
+
+  // the component column folds away while the workflow is open: the canvas gets its room
+  const before = await width(box);
+  await view.getByTestId("as-components-fold").click();
+  await expect(view.getByTestId("as-components")).toHaveCount(0);
+  await expect(view.getByTestId("as-components-unfold")).toBeVisible();
+  expect(await width(box)).toBeGreaterThanOrEqual(before + 180);
+  for (const n of ["Sum", "End"]) expect(await inside(box, op(wf, n))).toBe(true);
+  // it stays folded across a reload, and comes back on request
+  await reload(page);
+  await expect(view.getByTestId("as-components-unfold")).toBeVisible();
+  await view.getByTestId("as-components-unfold").click();
+  await expect(view.getByTestId("as-components")).toBeVisible();
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio host canvas: a reload restores the store, project, open workflow, selection and viewport, and with the sidebar folded the view offers the store and project picker", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { errs } = await login(page);
+  const store = `ur-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const wf = await flow(page, view);
+  const definition = (await wf.getAttribute("data-definition"))!;
+  await wf.getByTestId("as-d-save").click();
+  await expect(wf).toHaveAttribute("data-unsaved", "false");
+  const zoom = `${parseInt((await wf.getByTestId("ncv-zoom").textContent())!, 10) - 10}%`;
+  await wf.getByTestId("ncv-zoom-out").click();
+  await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoom);
+  await page.waitForTimeout(800); // the layout (the view) is stored with the draft
+  await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "Sum");
+
+  await reload(page);
+  await expect(view).toHaveAttribute("data-store", store);
+  await expect(view).toHaveAttribute("data-project", project);
+  await expect(view.getByTestId("as-empty")).toHaveCount(0);
+  await expect(wf).toHaveAttribute("data-definition", definition);
+  await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "Sum");
+  await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoom);
+  await expect(op(wf, "End")).toBeVisible();
+
+  // the sidebar folded: the store and project are picked inside the view
+  await expect(view.getByTestId("as-picker")).toHaveCount(0);
+  await page.getByTestId("toggle-sidebar").click();
+  await expect(page.getByTestId("as-panel")).toBeHidden();
+  const picker = view.getByTestId("as-picker");
+  await expect(picker).toBeVisible();
+  await expect(picker.getByTestId("as-picker-store")).toHaveValue(store);
+  await expect(picker.getByTestId("as-picker-project")).toHaveValue(project);
+  await picker.getByTestId("as-picker-project").selectOption("");
+  await expect(view.getByTestId("as-empty")).toContainText("Pick a store and a project above");
+  await picker.getByTestId("as-picker-project").selectOption(project);
+  await expect(view).toHaveAttribute("data-project", project);
+  await view.locator('[data-testid="as-item"][data-kind="workflow"][data-name="Flow"]').click();
+  await expect(wf).toHaveAttribute("data-definition", definition);
+  await page.getByTestId("toggle-sidebar").click();
+  await expect(view.getByTestId("as-picker")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio host canvas: the Run Time / Design Time group is labelled Interaction mode", async ({ page }) => {
+  const { errs } = await login(page);
+  const { view } = await blankProject(page, `um-${Date.now().toString(36)}`);
+  const mode = view.getByTestId("as-mode");
+  await expect(mode).toHaveAttribute("aria-label", "Interaction mode");
+  await expect(mode.getByTestId("as-mode-label")).toHaveText("Interaction mode");
+  await expect(page.getByRole("group", { name: "Interaction mode" })).toBeVisible();
+  await expect(mode.getByTestId("as-mode-runtime")).toHaveAttribute("aria-pressed", "true");
+  await expect(mode.getByTestId("as-mode-designtime")).toBeDisabled();
+  expect(errs).toEqual([]);
+});

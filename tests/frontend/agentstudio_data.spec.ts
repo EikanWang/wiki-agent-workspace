@@ -152,7 +152,7 @@ test("Agent Studio data: DAT-02, DAT-03 and UIX-02 — a reviewed projection cha
   await expect(site("Analysis")).toHaveAttribute("data-current", "true");
   await expect(site("Other analysis")).toHaveAttribute("data-pinned", "1");
   // add an optional field to the type in its own editor (the dock): compatible, nobody is re-pinned
-  await wf.locator('[data-testid="as-d-def"][data-kind="type"][data-name="KernelProfile"]').click();
+  await wf.locator('[data-testid="ncv-def"][data-kind="type"][data-name="KernelProfile"]').getByTestId("ncv-def-open").click();
   const ted = wf.getByTestId("as-editor");
   await expect(ted).toHaveAttribute("data-kind", "type");
   await ted.getByTestId("as-type-field-name").first().fill("host");
@@ -176,7 +176,7 @@ test("Agent Studio data: DAT-02, DAT-03 and UIX-02 — a reviewed projection cha
   await expect(site("Other analysis")).toHaveAttribute("data-pinned", "1");
 
   // change the unit of the selected latency: incompatible; the adoption is blocked at the port that reads the type
-  await wf.locator('[data-testid="as-d-def"][data-kind="type"][data-name="KernelProfile"]').click();
+  await wf.locator('[data-testid="ncv-def"][data-kind="type"][data-name="KernelProfile"]').getByTestId("ncv-def-open").click();
   await ted.locator('[data-testid="as-type-unit"][data-path="type.fields[0].type"]').fill("ms");
   await ted.getByTestId("as-freeze").click();
   await expect(shellMsg(ted)).toHaveText("revision 3 frozen");

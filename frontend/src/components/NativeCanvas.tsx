@@ -7,7 +7,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, post } from "../api";
-import { type BoundSite, CanvasApiContext, type ExposeAdded as Added } from "./canvasApi";
+import { type BoundSite, CANVAS_WORDS, CanvasApiContext, type CanvasWords, type ExposeAdded as Added, wordsOf } from "./canvasApi";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
@@ -659,7 +659,8 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
       const tok = live.current?.token ?? c.token;
       const r = await capi.saveDraft(id, { definition: c.def, layout: c.layout, baseRevision: c.base, token: tok });
       setW((x) => (x && x.stamp === c.stamp ? { ...x, draft: true, token: r.token, base: r.baseRevision ?? 0, stored: stable(c.def), storedLayout: stable(c.layout), stale: false } : x));
-      say({ text: `Draft saved (unpublished${r.valid ? "" : `, ${(r.errors ?? []).length} diagnostics`}): it does not run until it is published as a revision.` });
+      const w = wordsOf(capi);
+      say({ text: `Draft saved (${w.unpublished}${r.valid ? "" : `, ${(r.errors ?? []).length} diagnostics`}): it does not run until it is ${w.published} as a revision.` });
       opts.current.onChanged();
       return true;
     } catch (e) {
@@ -675,14 +676,14 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
     try {
       await chain.current;
       const r = await capi.publish(id, { definition: c.def, layout: c.layout, baseRevision: c.base });
-      opts.current.onMsg({ text: r.created ? `Published as revision ${r.definition.revision}.` : "No change: the latest revision is the same." });
+      opts.current.onMsg({ text: r.created ? `${upper(wordsOf(capi).published)} as revision ${r.definition.revision}.` : "No change: the latest revision is the same." });
       opts.current.reload();
       opts.current.onChanged();
       return true;
     } catch (e) {
       const ps = e instanceof ApiError && Array.isArray(e.details?.problems) ? e.details.problems as Problem[] : null;
       if (ps) setDiag({ key: stable(c.def), state: "ready", errors: ps, warnings: [] });
-      say({ text: `Not published — ${errText(e)}${e instanceof ApiError && e.code === "STALE_REVISION" ? " (this copy is kept in the editor)" : ""}`, error: true });
+      say({ text: `Not ${wordsOf(capi).published} — ${errText(e)}${e instanceof ApiError && e.code === "STALE_REVISION" ? " (this copy is kept in the editor)" : ""}`, error: true });
       return false;
     } finally { setBusy(false); }
   }, [capi, id]);
@@ -1539,9 +1540,13 @@ function ReplayPanel({ rp, def, sel }: { rp: Replay; def: WDef; sel: string | nu
 
 // --------------------------------------------------------------------------- the editor bar (draft, publish) and the canvas
 /** What the working copy is (a saved revision, unsaved changes or the stored draft) and what can be done with it. */
+const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 export function EditorBar({ ed }: { ed: Editor }) {
+  const own = !!useContext(CanvasApiContext).host?.ownBar;
   const n = ed.diag.errors.length, invalid = ed.diag.state !== "pending" && n > 0;
   if (ed.readOnly) return <div className="wfx-banner ncv-bar" role="status" data-testid="ncv-readonly"><span>{ed.readOnly}</span></div>;
+  // a host with its own bar (save, freeze, discard) keeps only the notice that the stored draft changed elsewhere
+  if (own) return ed.stale ? <div className="wfx-banner ncv-bar" role="status" data-testid="ncv-stale"><Stale ed={ed} /></div> : null;
   if (!ed.edited && !ed.stale) return null;
   return (
     <div className="wfx-banner ncv-bar" role="status" data-testid={ed.draft ? "wf-draft-banner" : "ncv-unsaved"} data-base={ed.base}>
@@ -1549,8 +1554,7 @@ export function EditorBar({ ed }: { ed: Editor }) {
         ? ed.saved ? <>This is an <b>unpublished draft of revision {ed.base}</b>: the saved revisions are unchanged{ed.dirty ? " (this copy has changes the stored draft does not have)" : ""}.</>
           : <>This is an <b>unpublished draft</b>: the workflow is not published yet{ed.dirty ? " (this copy has changes the stored draft does not have)" : ""}.</>
         : <>Unsaved changes to revision {ed.base}.</>} It does not run until it has no diagnostics and is published as a revision.</span>
-      {ed.stale && <span className="error-text" data-testid="wf-draft-stale">The draft changed elsewhere; this copy is kept here.{" "}
-        <button className="link-btn" onClick={() => ed.reload()} data-testid="wf-draft-reload">Reload the stored draft</button></span>}
+      {ed.stale && <Stale ed={ed} />}
       <button className="btn primary small" disabled={ed.busy || invalid || ed.diag.state === "pending"} onClick={() => void ed.publish()} data-testid="wf-save"
         title={invalid ? `Not publishable: ${n} diagnostics` : `Publish as revision ${ed.head + 1}`}>Publish</button>
       <button className="btn small" disabled={ed.busy || (ed.draft && !ed.dirty)} onClick={() => void ed.saveDraft()} data-testid="wf-save-draft" title="Store this graph as the unpublished draft (it may have diagnostics)">Save draft</button>
@@ -1559,14 +1563,18 @@ export function EditorBar({ ed }: { ed: Editor }) {
     </div>
   );
 }
-/** Whether the graph on screen can run, and which saved revision a run would start. */
-export function execOf(ed: Editor): { blocked: boolean; runs: number | null; text: string } {
+const Stale = ({ ed }: { ed: Editor }) => (
+  <span className="error-text" data-testid="wf-draft-stale">The draft changed elsewhere; this copy is kept here.{" "}
+    <button className="link-btn" onClick={() => ed.reload()} data-testid="wf-draft-reload">Reload the stored draft</button></span>
+);
+/** Whether the graph on screen can run, and which saved revision a run would start (in the host's words). */
+export function execOf(ed: Editor, w: CanvasWords = CANVAS_WORDS): { blocked: boolean; runs: number | null; text: string } {
   const n = ed.diag.errors.length, runs = ed.saved ? ed.saved.revision : null;
-  if (!ed.saved) return { blocked: true, runs, text: `Blocked: this draft was never published${n ? ` and has ${n} diagnostics` : ""} — nothing runs until it is published as a revision.` };
-  if (!ed.edited) return { blocked: false, runs, text: `Revision ${ed.saved.revision} is saved: Runs start it.` };
-  if (ed.diag.state === "pending") return { blocked: true, runs, text: `Checking the graph… Runs start the saved revision ${runs}.` };
-  if (n) return { blocked: true, runs, text: `Blocked: ${n} diagnostics — this graph cannot be published or run. Runs start the saved revision ${runs}, not this graph.` };
-  return { blocked: false, runs, text: `Unpublished changes: Runs start the saved revision ${runs} until this graph is published.` };
+  if (!ed.saved) return { blocked: true, runs, text: `Blocked: this draft was never ${w.published}${n ? ` and has ${n} diagnostics` : ""} — nothing runs until it is ${w.published} as a revision.` };
+  if (!ed.edited) return { blocked: false, runs, text: `Revision ${ed.saved.revision} is ${w.saved}: Runs start it.` };
+  if (ed.diag.state === "pending") return { blocked: true, runs, text: `Checking the graph… Runs start the ${w.saved} revision ${runs}.` };
+  if (n) return { blocked: true, runs, text: `Blocked: ${n} diagnostics — this graph cannot be ${w.published} or run. Runs start the ${w.saved} revision ${runs}, not this graph.` };
+  return { blocked: false, runs, text: `${upper(w.unpublished)} changes: Runs start the ${w.saved} revision ${runs} until this graph is ${w.published}.` };
 }
 
 export interface CanvasProps {
@@ -1579,10 +1587,18 @@ export interface CanvasProps {
   replay?: boolean; onReplay?: (on: boolean) => void;
   /** A host that follows `run` live: its state as last heard (a change reads the replay again) and where it is held. */
   followed?: string; pointer?: Pointer | null;
+  /** The host's reusable definitions, listed with the stencils in one searchable palette (default: none, and the
+      palette has no search). */
+  defs?: PaletteDef[];
 }
+/** A reusable definition in the palette: its kind, revision and what it may be used for. `stencil` places it as a
+    node (that stencil is shown once, in this row); `open` edits it where the host keeps it. */
+export interface PaletteDef { key: string; name: string; kind: string; revision: string; usage: string; stencil?: string; open?: () => void; active?: boolean; hint?: string }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
-export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer }: CanvasProps) {
+export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs }: CanvasProps) {
   const capi = useContext(CanvasApiContext);
+  const host = capi.host ?? {}, words = wordsOf(capi);
+  const [query, setQuery] = useState("");
   const [ownReplay, setOwnReplay] = useState(false);
   const replayOn = replay ?? ownReplay;
   const setReplayOn = (on: boolean) => { if (replay === undefined) setOwnReplay(on); onReplay?.(on); };
@@ -1604,7 +1620,8 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const calls = useCallInterfaces(def);
   const geo = useMemo(() => (def ? geometry(def, reg, layout, mode, !!overlay) : null), [def, reg, layout, mode, !!overlay, calls]);
   const problems = replaying ? [] : ed.diag.errors;
-  const exec = execOf(ed);
+  const exec = execOf(ed, words);
+  const hideEdit = replaying && !!host.hideEditTools;
 
   // pan is the scroll position of the box: restored when a graph is opened, stored (layout only) when it settles
   useEffect(() => { const b = box.current; if (b) { b.scrollLeft = view.x ?? 0; b.scrollTop = view.y ?? 0; } }, [ed.stamp]);
@@ -1622,13 +1639,30 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   };
   useEffect(() => () => window.clearTimeout(scrollT.current), []);
   const setView = (v: NonNullable<NLayout["view"]>) => ed.setLayout({ ...layout, view: { ...view, ...v } });
-  const fit = () => {
+  const fit = (most = 2) => {
     const b = box.current;
     if (!b || !geo) return;
-    setView({ zoom: clamp(Math.min(b.clientWidth / geo.width, b.clientHeight / geo.height)), x: 0, y: 0 });
+    setView({ zoom: clamp(Math.min(most, b.clientWidth / geo.width, b.clientHeight / geo.height)), x: 0, y: 0 });
     setSeek({ x: 0, y: 0, n: Date.now() });
   };
-  const selBox = geo && sel ? (sel.startsWith("data:") ? geo.dat[sel.slice(5)] : geo.op[sel]) : undefined;
+  const boxOf = (k: string | null) => (geo && k ? (k.startsWith("data:") ? geo.dat[k.slice(5)] : geo.op[k]) : undefined);
+  const selBox = boxOf(sel);
+  // keep in view (a host option): a graph opened without a stored viewport, a graph that was wholly in view and grew
+  // out of it (a placed node, a route that moves a node on), and a node placed outside the view are fitted (≤ 100%)
+  const [placed, setPlaced] = useState<string | null>(null);
+  const shown = useRef<{ stamp: number; w: number; h: number } | null>(null);
+  useEffect(() => {
+    const b = box.current;
+    if (!host.keepInView || !b || !geo || replaying || childOpen) return;
+    const fits = (x: number, y: number, w: number, h: number) => x * zoom >= b.scrollLeft && y * zoom >= b.scrollTop && (x + w) * zoom <= b.scrollLeft + b.clientWidth && (y + h) * zoom <= b.scrollTop + b.clientHeight;
+    const before = shown.current, p = boxOf(placed);
+    shown.current = { stamp: ed.stamp, w: geo.width, h: geo.height };
+    if (placed) setPlaced(null);
+    if (fits(0, 0, geo.width, geo.height)) return;
+    const opened = !before || before.stamp !== ed.stamp;
+    if (opened ? view.x == null && view.y == null && view.zoom == null : fits(0, 0, before.w, before.h) || (p && !fits(p.x, p.y, p.w, p.h))) fit(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geo, placed, ed.stamp]);
   const zoomSel = () => {
     const b = box.current;
     if (!b || !selBox) return;
@@ -1648,8 +1682,18 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
     ...reg.handlers.map((h) => ({ id: h.name, label: `${ICON[h.kind] ?? "◻"} ${h.title || h.name}`, hint: `${h.kind} handler ${h.name}${h.kind === "end" ? " (an End: it closes the workflow)" : ""}` })),
     ...(reg.calls ?? []).filter((c) => c.id !== ed.id).map((c) => ({ id: `call:${c.id}@${c.revision}`, label: `${ICON.workflowAgent} ${c.title} r${c.revision}`, hint: `A call of the workflow ${c.title} revision ${c.revision} (returns ${c.returns.join(", ")})` })),
     ...Object.entries(CONTROL).filter(([k]) => k !== "end").map(([k, label]) => ({ id: k, label: `${ICON[k] ?? "◻"} ${label}`, hint: `Control node: ${label} (no handler, role or Skill)` }))];
+  const claimed = new Set((defs ?? []).flatMap((d) => (d.stencil ? [d.stencil] : [])));
+  const needle = query.trim().toLowerCase();
+  const hit = (...t: string[]) => !needle || t.join(" ").toLowerCase().includes(needle);
+  const shownStencils = stencils.filter((s) => !claimed.has(s.id) && hit(s.id, s.label, s.hint));
+  const shownDefs = (defs ?? []).filter((d) => hit(d.name, d.kind, d.revision, d.usage));
+  const stencilButton = (id: string, label: string, hint: string) => (
+    <button key={id} className="btn small ncv-stencil" draggable title={`${hint}. Enter places it at the next free position${scope ? ` inside ${scope}` : ""}; drag to place it by hand.`}
+      onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${id}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(id, scope)} data-testid="ncv-stencil" data-stencil={id}>{label}</button>
+  );
   const put = (stencil: string, into: string, at?: { x: number; y: number }) => {
     const r = place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
+    if (!("error" in r) && r.sel) setPlaced(r.sel);
     if ("error" in r || !at || !r.sel) return ed.run(r);
     const l = r.sel.startsWith("data:") ? { ...layout, data: { ...(layout.data ?? {}), [leaf(r.sel)]: { ...(layout.data?.[leaf(r.sel)] ?? {}), x: Math.round(at.x - DW / 2), y: Math.round(at.y - DH / 2) } } }
       : { ...layout, nodes: { ...(layout.nodes ?? {}), [r.sel]: { x: Math.round(at.x - NW / 2), y: Math.round(at.y - 20) } } };
@@ -1717,26 +1761,41 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const childOpen = !replaying && (view.open ?? []).length > 0;
   return (
     <div className="agentsys-design ncv" onKeyDown={keys} data-testid="ncv" data-readonly={ro ? "true" : "false"}>
-      {!ro && (
-        <div className="ncv-palette" role="group" aria-label="Stencils: Enter places one, or drag it onto the canvas" data-testid="ncv-palette">
+      {(!ro || (defs && !replaying)) && (
+        <div className={`ncv-palette${defs ? " with-defs" : ""}`} role="group" aria-label="Stencils: Enter places one, or drag it onto the canvas" data-testid="ncv-palette">
           <div className="small muted">Stencils of <code>{reg.release}</code></div>
-          <label className="small">Place into
+          {defs && <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="search stencils and definitions" aria-label="Search stencils and definitions" data-testid="ncv-palette-search" />}
+          {!ro && <label className="small">Place into
             <select value={scopePick === "auto" || loops.includes(scopePick) ? scopePick : "auto"} onChange={(e) => setScopePick(e.target.value)} data-testid="ncv-place-scope">
               <option value="auto">{scope && scopePick === "auto" ? `the selected Loop (${scope})` : "the selection's scope"}</option>
               <option value="">the top level</option>
               {loops.map((l) => <option key={l} value={l}>Loop {l}</option>)}
             </select>
-          </label>
-          {stencils.map((s) => (
-            <button key={s.id} className="btn small ncv-stencil" draggable title={`${s.hint}. Enter places it at the next free position${scope ? ` inside ${scope}` : ""}; drag to place it by hand.`}
-              onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${s.id}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(s.id, scope)} data-testid="ncv-stencil" data-stencil={s.id}>{s.label}</button>
-          ))}
+          </label>}
+          {defs && <>
+            <div className="small muted ncv-pal-head">Definitions</div>
+            <ul className="ncv-defs" data-testid="ncv-defs">
+              {shownDefs.map((d) => (
+                <li key={d.key} className={`ncv-def${d.active ? " active" : ""}`} data-testid="ncv-def" data-kind={d.kind} data-name={d.name} data-stencil={d.stencil ?? ""}>
+                  {d.open ? <button className="link-btn ncv-def-name" onClick={d.open} title={d.hint} data-testid="ncv-def-open">{d.name}</button> : <span className="ncv-def-name" title={d.hint}>{d.name}</span>}
+                  <span className="small muted" data-testid="ncv-def-meta">{d.kind} · {d.revision} · {d.usage}</span>
+                  {d.stencil && !ro && stencilButton(d.stencil, "＋ place", `Place ${d.name} ${d.revision} as a node`)}
+                </li>
+              ))}
+              {!shownDefs.length && <li className="small muted">{query.trim() ? "No definition matches." : "No definition yet."}</li>}
+            </ul>
+            {!ro && <div className="small muted ncv-pal-head">Stencils</div>}
+          </>}
+          {!ro && shownStencils.map((s) => stencilButton(s.id, s.label, s.hint))}
+          {!ro && defs && !shownStencils.length && <div className="small muted">No stencil matches.</div>}
         </div>
       )}
       <div className="agentsys-canvas">
         <div className="agentsys-toolbar ncv-toolbar" role="toolbar" aria-label="Canvas tools">
-          <button className="btn small" disabled={ro || !ed.canUndo} onClick={ed.undo} title="Undo (Ctrl+Z)" data-testid="ncv-undo">↶ Undo</button>
-          <button className="btn small" disabled={ro || !ed.canRedo} onClick={ed.redo} title="Redo (Ctrl+Shift+Z or Ctrl+Y)" data-testid="ncv-redo">↷ Redo</button>
+          {!host.ownUndo && !hideEdit && <>
+            <button className="btn small" disabled={ro || !ed.canUndo} onClick={ed.undo} title="Undo (Ctrl+Z)" data-testid="ncv-undo">↶ Undo</button>
+            <button className="btn small" disabled={ro || !ed.canRedo} onClick={ed.redo} title="Redo (Ctrl+Shift+Z or Ctrl+Y)" data-testid="ncv-redo">↷ Redo</button>
+          </>}
           <span role="group" aria-label="View" className="ncv-seg">
             {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m} onClick={() => setView({ mode: m })} data-testid={`ncv-mode-${m}`}
               title={m === "combined" ? "Control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
@@ -1746,17 +1805,17 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
             <span className="small" data-testid="ncv-zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
             <button className="btn small" aria-label="Zoom in" onClick={() => setView({ zoom: clamp(zoom + 0.1) })} data-testid="ncv-zoom-in">+</button>
             <button className="btn small" disabled={!selBox} onClick={zoomSel} data-testid="ncv-zoom-sel">Zoom to selection</button>
-            <button className="btn small" onClick={fit} data-testid="ncv-fit">Fit to graph</button>
+            <button className="btn small" onClick={() => fit()} data-testid="ncv-fit">Fit to graph</button>
           </span>
           <span role="group" aria-label="Data nodes" className="ncv-seg">
             <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), true)} data-testid="ncv-fold-all" title="Fold every value (layout only): fields hidden; the Control view lists a produced value inside its producer">Fold all</button>
             <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), false)} data-testid="ncv-expand-all" title="Expand every value (layout only): its own data node, with its fields">Expand all</button>
           </span>
-          <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
-            title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>
-          {capi.library && <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
+          {!hideEdit && <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
+            title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>}
+          {capi.library && !hideEdit && <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
             title="Move the marked nodes of one scope (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>}
-          <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>
+          {!hideEdit && <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>}
           <label className="small ncv-seg">Replay run
             <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
               <option value="">off (edit)</option>
@@ -1774,13 +1833,13 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
               <select value={rp.replay.iteration} onChange={(e) => setIter(Number(e.target.value))} data-testid="ncv-iteration">{rp.replay.iterations.map((i) => <option key={i} value={i}>{i}</option>)}</select>
             </label>
             : <span className="small muted" data-testid="ncv-no-iterations">no Loop iterations</span>)}
-          <span className={`small ncv-exec${exec.blocked ? " blocked" : ""}`} role="status" data-testid="ncv-exec" data-blocked={exec.blocked ? "true" : "false"} data-runs={exec.runs ?? ""}>{exec.blocked ? "⛔ " : "▶ "}{exec.text}</span>
+          {!hideEdit && !(host.ownBar && !ed.saved) && <span className={`small ncv-exec${exec.blocked ? " blocked" : ""}`} role="status" data-testid="ncv-exec" data-blocked={exec.blocked ? "true" : "false"} data-runs={exec.runs ?? ""}>{exec.blocked ? "⛔ " : "▶ "}{exec.text}</span>}
         </div>
         {replaying && (
           <div className="wfx-banner" role="status" data-testid="ncv-replay-banner" data-revision={rp?.def?.revision ?? ""}>
             <span>{rp?.error ? <span className="error-text">The run could not be replayed — {rp.error}</span> : !rp?.def ? "Loading the run…"
               : <>Replay of run <code>{short(run)}</code> ({runRow?.status ?? rp.replay?.status ?? "?"}{rp.replay?.exitReason ? `, exit ${rp.replay.exitReason}` : ""}) on <b>revision {rp.def.revision}</b>, read-only
-                {ed.saved?.revision !== rp.def.revision || ed.edited ? ` — the run's own revision is shown, not the graph open in the editor (${ed.edited ? "unpublished changes" : `revision ${ed.saved?.revision}`})` : ""}.
+                {ed.saved?.revision !== rp.def.revision || ed.edited ? ` — the run's own revision is shown, not the graph open in the editor (${ed.edited ? `${words.unpublished} changes` : `revision ${ed.saved?.revision}`})` : ""}.
                 {" "}Dimmed nodes did not run in this iteration; only this iteration's values are shown.</>}</span>
           </div>
         )}
@@ -1795,7 +1854,7 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
         {!replaying && (
           <div className="ncv-diagnostics" role="region" aria-label="Diagnostics" data-testid="ncv-diagnostics" data-count={ed.diag.errors.length} data-state={ed.diag.state}>
             <div className="small"><b>Diagnostics</b> {ed.diag.state === "pending" ? "— checking…" : ed.diag.state === "error" ? <span className="error-text">— the graph could not be checked: {ed.diag.error}</span>
-              : ed.diag.errors.length ? `— ${ed.diag.errors.length}: the graph cannot be published or run` : "— none: the graph is valid"}</div>
+              : ed.diag.errors.length ? `— ${ed.diag.errors.length}: the graph cannot be ${words.published} or run` : "— none: the graph is valid"}</div>
             <ul className="wf-problems inline">
               {ed.diag.errors.map((p, i) => {
                 const w = whereOf(p), target = w.data && dataList(ed.def).some((d) => d.key === w.data) ? `data:${w.data}` : w.node && nodeAt(ed.def, w.node) ? w.node : null;

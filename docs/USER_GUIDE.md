@@ -1718,6 +1718,9 @@ network or a real model: Agents answer through deterministic local test provider
   directory; the status no longer shows the full path). **Add store** selects a new name; nothing is created until
   you initialize it.
 - **Projects.** **New project** starts empty. The project's components are listed by kind.
+- **Coming back.** After a reload, Agent Studio opens the same store, project and component again, and a workflow
+  keeps its selection and viewport. With the sidebar hidden, the view's head has its own **Store** and **Project**
+  pickers (creating stores and projects stays in the sidebar).
 - **Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role), name it and **Create**.
   Edit the draft, **Validate** (every problem points at its field), **Save draft**, then **Freeze revision**. A
   revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
@@ -1753,9 +1756,18 @@ network or a real model: Agents answer through deterministic local test provider
     **Reload** or **Save as separate draft**.
 - **Workflows open in the Designer.** It is one workspace per workflow:
   - The **design bar** shows the project, the workflow, the draft generation and any unsaved changes, with New, Open,
-    Undo, Redo, Save draft, Validate, Freeze, Run and Debug.
-  - The project's definitions are listed on the left, with a search box.
-  - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right.
+    Undo, Redo, Save draft, Validate, Freeze, Run and Debug. It is the only bar: the canvas adds no draft banner,
+    Publish button or second Undo / Redo here, and speaks of *frozen* revisions (Workflows keeps its own bar and
+    says *published*).
+  - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right. Its palette is
+    one searchable list of the stencils and the project's definitions: each definition shows its kind, revision (or
+    *draft*) and what it can be used for (a node, bound by an Agent, granted to an Agent, a port and data type);
+    click its name to open it (a workflow in the Designer, anything else in the dock), and place a frozen Agent or
+    another frozen workflow with **＋ place**.
+  - The graph is fitted into view when it opens without a stored viewport, and again when a placed node lands
+    outside the view (never zoomed in above 100%).
+  - **‹ Fold** folds the component list away while a workflow is open, so the canvas gets the width; the
+    **Components** strip brings it back. The choice is kept.
   - The **dock** at the bottom holds the diagnostics, the runs, the messages, the **Library** and the form of a
     definition you open from the left (with a run selected, also the Debugger). Drag its edge to resize it. Opening
     a component, following a caller or editing a Skill in the dock leaves the canvas as it is: the same zoom, scroll,
@@ -1795,8 +1807,8 @@ network or a real model: Agents answer through deterministic local test provider
     component's bytes are gone, the pin says **missing pin**: nothing newer is used instead, and launching that
     revision is refused until the same bytes are back.
 - **Running from the Designer.** Selecting a run swaps the design bar for the **run bar**: run id, pinned revision,
-  state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas, and
-  the left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
+  state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas
+  without the edit tools (Undo, Redo, Group into Loop, Extract, Delete), and a left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
   and the held step allows them (Out is off at the top-level workflow). **Design** returns to the draft.
   - With **Follow live** ticked, the canvas keeps up with the run without a reload. When the run stops at a
     breakpoint, the node it waits at gets a **▶ held before** pointer, and its inspector shows the input values that
@@ -1856,7 +1868,7 @@ network or a real model: Agents answer through deterministic local test provider
   - **Export / import** a project as one document (**Export / import project** under the component list). An import
     creates a new project and opens it; if any part is invalid, nothing is imported and every problem names its
     place in the document and a repair.
-- **Run Time / Design Time.** Only Run Time is available. Design Time is shown but disabled.
+- **Interaction mode** (Run Time / Design Time). Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,

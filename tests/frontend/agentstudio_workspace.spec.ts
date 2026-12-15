@@ -158,9 +158,11 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await selectNode(wf, "F");
   await expect(wf.getByTestId("ncv-arm-node-sum")).toHaveValue("Again");
   // the viewport and the layout: zoomed, scrolled, End moved
+  // the canvas may have fitted the graph when it opened: zoom in two steps from there
+  const zoomed = `${parseInt((await wf.getByTestId("ncv-zoom").textContent())!, 10) + 20}%`;
   await wf.getByTestId("ncv-zoom-in").click();
   await wf.getByTestId("ncv-zoom-in").click();
-  await expect(wf.getByTestId("ncv-zoom")).toHaveText("120%");
+  await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await op(wf, "End").scrollIntoViewIfNeeded();
   const end = (await op(wf, "End").locator("rect").first().boundingBox())!;
   await page.mouse.move(end.x + 20, end.y + 10);
@@ -182,7 +184,7 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await page.waitForTimeout(800);
   await expect(bar.getByTestId("as-d-unsaved")).toHaveText("saved");
   const draft = (await defOf(call, store, definition)).draft;
-  expect(draft.layout.view.zoom).toBe(1.2);
+  expect(`${Math.round(draft.layout.view.zoom * 100)}%`).toBe(zoomed);
   expect(draft.body.nodes.Again).toMatchObject({ kind: "loop", nodes: { S: { kind: "task" } } });
   expect(draft.layout.nodes.End).toBeTruthy();
   const seen = await sight(wf);
@@ -223,7 +225,7 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await same();
 
   // edit the Skill in the dock: a new package snapshot in the Skill's own draft
-  await wf.locator('[data-testid="as-d-def"][data-kind="skill"][data-name="Take skill"]').click();
+  await wf.locator('[data-testid="ncv-def"][data-kind="skill"][data-name="Take skill"]').getByTestId("ncv-def-open").click();
   form = wf.getByTestId("as-editor");
   await expect(form).toHaveAttribute("data-kind", "skill");
   const skp = form.getByTestId("skp-view");

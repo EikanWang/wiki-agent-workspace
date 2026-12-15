@@ -40,7 +40,7 @@ import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, us
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import AgentSystemView, { AgentSystemsPanel } from "./components/AgentSystems";
-import AgentStudioView, { AgentStudioPanel, type StudioNav } from "./components/AgentStudio";
+import AgentStudioView, { AgentStudioPanel, useStudioNav } from "./components/AgentStudio";
 import WorkflowView, { WorkflowsList } from "./components/Workflows";
 import SkillPackageEditor, { SkillPackagesList } from "./components/SkillPackageEditor";
 import LibraryView, { LIBRARY_ID, LibraryEntry } from "./components/Library";
@@ -756,7 +756,7 @@ export default function App() {
   }, []);
   const [agentSysVersion, setAgentSysVersion] = useState(0);
   const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
-  const [studioNav, setStudioNav] = useState<StudioNav>({ store: null, project: null, item: null });
+  const [studioNav, setStudioNav] = useStudioNav();
   const [studioVersion, setStudioVersion] = useState(0);
   const bumpStudio = useCallback(() => setStudioVersion((v) => v + 1), []);
   const [agentSysRenamed, setAgentSysRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
@@ -1557,7 +1557,7 @@ export default function App() {
         )}
         {view === "agentstudio" && authed && (
           <section className="center agentsys-center" data-testid="view-agentstudio">
-            <AgentStudioView nav={studioNav} onNav={setStudioNav} onChanged={bumpStudio} />
+            <AgentStudioView nav={studioNav} onNav={setStudioNav} onChanged={bumpStudio} listShown={sidebarOpen && listOpen && sidebarView === "agentstudio"} />
           </section>
         )}
         {view === "agentsys" && authed && (

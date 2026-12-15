@@ -6,6 +6,15 @@
 .ncv-palette select { border: 1px solid var(--border); border-radius: 6px; padding: 3px 4px; background: var(--bg); color: var(--fg); min-width: 0; }
 .ncv-stencil { text-align: left; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ncv-stencil:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.ncv-palette .ncv-stencil { flex: none; }
+.ncv-palette.with-defs { width: 196px; }
+.ncv-palette input[type="search"] { border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; background: var(--bg); color: var(--fg); min-width: 0; }
+.ncv-pal-head { margin-top: 4px; font-weight: 600; }
+.ncv-defs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.ncv-def { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; padding: 2px 4px; border-radius: 4px; }
+.ncv-def.active { background: var(--hover, rgba(127, 127, 127, 0.15)); }
+.ncv-def-name { text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.ncv-def .ncv-stencil { margin-left: auto; }
 .ncv-toolbar { gap: 6px 10px; }
 .ncv-seg { display: inline-flex; align-items: center; gap: 4px; }
 .ncv-seg select { border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; background: var(--bg); color: var(--fg); }
