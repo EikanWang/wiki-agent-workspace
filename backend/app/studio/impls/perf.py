@@ -199,6 +199,7 @@ class PerfDouble:
 
     reports = ("input_tokens", "output_tokens")
     double = True  # a deterministic test double (`impls.is_double`)
+    models = ("perf-double",)  # the model identities it serves (the first answers an unnamed request)
 
     def usage(self, request: dict[str, Any], reply: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"metric": "input_tokens", "report": "final", "value": tokens(request.get("data")), "unit": "token"},

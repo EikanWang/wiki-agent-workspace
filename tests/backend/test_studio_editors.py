@@ -91,9 +91,13 @@ async def test_native_model_pinned_settings_unsupported_option_rejected_and_isol
                                                           "inputs": {"remaining": 5, "width": 3}})
     assert t["ran"] is True and t["error"] is None and t["diagnostics"] == []
     assert t["outcome"] == "done" and t["values"] == {"taken": 3, "left": 2}
-    assert t["requested"] == {"provider": "provider.expr@1", "settings": {"seed": 7}}
+    # a body that pins none of the model fields resolves them to what the adapter declares
+    assert t["requested"] == {"provider": "provider.expr@1", "settings": {"seed": 7}, "model": "expr-local",
+                              "modalities": {"input": ["text"], "output": ["text"]}, "structuredOutput": True,
+                              "toolSupport": True, "limits": {"outputTokens": 65536, "timeMs": 600000},
+                              "connection": None}
     assert t["observed"]["provider"] == "provider.expr@1" and t["observed"]["capabilities"] == ["structured"]
-    assert t["declared"]["capabilities"] == ["structured", "text"]
+    assert t["declared"]["capabilities"] == ["structured", "text", "tools"]
     assert t["declared"]["settings"] == {"seed": "Integer", "transientFailures": "Integer", "permanentFailure": "Boolean"}
     assert {u["metric"] for u in t["usage"]} == {"input_tokens", "output_tokens"} and t["observed"]["usageReported"]
     assert t["isolated"] is True and t["recorded"] is False

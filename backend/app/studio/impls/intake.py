@@ -85,6 +85,7 @@ class LocalInterpreter:
     old and new]}. Spans inside a matched correction are not proposed again. No sentence is looked up."""
 
     reports = ("input_tokens", "output_tokens")
+    models = ("intake-local",)  # the model identities it serves (the first answers an unnamed request)
 
     def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         return "done", {"proposal": self._proposal(meta, data, self._candidates(meta, data))}
@@ -156,6 +157,7 @@ class IntakeDouble(LocalInterpreter):
     Only a double acts on them (`impls.is_double`); the real interpreter has no such settings."""
 
     double = True
+    models = ("intake-double",)  # the model identities it serves (the first answers an unnamed request)
 
     def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         if settings.get("malformed"):

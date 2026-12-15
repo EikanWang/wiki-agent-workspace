@@ -29,7 +29,7 @@ from .. import skill_packages as sp
 from ..errors import ApiError
 from ..workflows.native import grammar
 from ..workflows.native.types import BUILTIN, check as check_value
-from . import impls, release
+from . import impls, modelspec, release
 from .release import canonical, digest_of
 from .store import ROOT, atomic, connection, packages_root
 
@@ -258,6 +258,7 @@ def descriptor_problems(d: Any, types: dict[str, Any]) -> list[str]:
             out.append(f"{d['ref']}.deadlineBy: names a Number input, or a field of a record input (port.field), "
                        "carrying the absolute deadline")
     if kind == "provider":
+        out += modelspec.descriptor_problems(d)
         if d.get("usageScope", "request") not in ("request", "host"):
             out.append(f"{d['ref']}.usageScope: request (each call's usage is reported) or host (opaque)")
         for k, t in (d.get("settings") or {}).items():
@@ -318,8 +319,10 @@ def capabilities(db, actor: str, kind: str | None = None) -> list[dict[str, Any]
     for r in db.execute("SELECT ref, pack, kind, descriptor, digest FROM capability ORDER BY kind, ref"):
         if kind and r["kind"] != kind:
             continue
-        out.append({"ref": r["ref"], "pack": r["pack"], "kind": r["kind"], "digest": r["digest"],
-                    "descriptor": json.loads(r["descriptor"])})
+        d = json.loads(r["descriptor"])
+        out.append({"ref": r["ref"], "pack": r["pack"], "kind": r["kind"], "digest": r["digest"], "descriptor": d,
+                    **({"declared": modelspec.declared(d), "options": modelspec.options()}
+                       if r["kind"] == "provider" else {})})
     return out
 
 
@@ -681,6 +684,24 @@ def diag(path: str, code: str, message: str, repair: str | None = None) -> dict[
     return {"path": path, "code": code, "message": message, "severity": "error", **({"repair": repair} if repair else {})}
 
 
+def model_problems(db, pd: dict[str, Any], body: dict[str, Any], types: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every field of a Model body its adapter does not allow, at that field: an undeclared or mistyped setting, a
+    model identifier, modality, option or limit the adapter does not declare, a connection the host does not
+    authorize, and a `capabilities` subset beyond what the Model offers."""
+    out = _settings_problems(db, pd, body.get("settings") or {}, types) + modelspec.problems(pd, body, diag)
+    cs = body.get("capabilities")  # optional: the subset of the provider's capabilities this model offers
+    have = modelspec.tags(modelspec.declared(pd))
+    if cs is not None and not (isinstance(cs, list) and set(cs) <= set(have)):
+        out.append(diag("capabilities", "invalid_capabilities", f"capabilities lists some of {', '.join(have) or '(none)'}"))
+    return out
+
+
+def model_tags(pd: dict[str, Any], body: dict[str, Any]) -> set[str]:
+    """The capability tags a Model offers: what its pinned fields resolve to, narrowed by its `capabilities`."""
+    have = set(modelspec.tags(modelspec.spec(pd, body)))
+    return have & set(body["capabilities"]) if isinstance(body.get("capabilities"), list) else have
+
+
 def _settings_problems(db, pd: dict[str, Any], settings: Any, types: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     if not isinstance(settings, dict):
@@ -867,11 +888,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
         if pd is None or pd["kind"] != "provider":
             out.append(diag("provider", "unknown_provider", "select an installed provider"))
         else:
-            out += _settings_problems(db, pd, body.get("settings") or {}, types)
-            cs = body.get("capabilities")  # optional: the subset of the provider's capabilities this model offers
-            if cs is not None and not (isinstance(cs, list) and set(cs) <= set(pd.get("capabilities") or [])):
-                out.append(diag("capabilities", "invalid_capabilities",
-                                f"capabilities lists some of {', '.join(pd.get('capabilities') or []) or '(none)'}"))
+            out += model_problems(db, pd, body, types)
     elif kind == "agent":
         iface = body.get("interface") or {}
         for side in ("inputs", "outputs"):
@@ -909,12 +926,19 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
         elif needs and model is not None and json.loads(model["body"]).get("provider") in descs:
             mb = json.loads(model["body"])
             pd = descs[mb["provider"]]
-            have = set(pd.get("capabilities") or []) & set(mb.get("capabilities", pd.get("capabilities") or []))
+            have = model_tags(pd, mb)
             lack = sorted(set(needs) - have)
             if lack:
                 out.append(diag("model", "missing_capability", f"{model['name']} r{model['number']} ({pd['ref']}) lacks "
                                 f"{', '.join(lack)}, which this Agent needs",
                                 "select a model whose provider declares it, or remove the need"))
+        if model is not None and json.loads(model["body"]).get("provider") in descs and (
+                body.get("tools") or body.get("requiredTools")):
+            mb = json.loads(model["body"])
+            if not modelspec.spec(descs[mb["provider"]], mb)["toolSupport"]:
+                out.append(diag("tools", "tools_unsupported", f"{model['name']} r{model['number']} ({mb['provider']}) "
+                                f"has no tool support, so it cannot call the Tools this Agent binds",
+                                "bind a Model with tool support, or remove the Tools"))
         from . import access
         out += access.agent_problems(db, project, body, def_id)
         if not out:

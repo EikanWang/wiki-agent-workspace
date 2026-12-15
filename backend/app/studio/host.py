@@ -34,7 +34,7 @@ from ..workflows.engine import Engine
 from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
-from . import access, impls, release, service, usage
+from . import access, impls, modelspec, release, service, usage
 from .ledger import RunLedger
 from .release import canonical, digest_of
 from .store import packages_root
@@ -67,6 +67,7 @@ class LocalModel:
         prof = reg.model_profile(role.model)
         settings = dict(prof.get("settings") or {})
         pdesc = (reg.metadata.get("providers") or {}).get(prof.get("provider"))
+        limits = (prof.get("spec") or modelspec.spec(pdesc, prof))["limits"]
         attempt = int(hc.op_attempt or hc.run.attempt or 1)
         root = hc.run.root or hc.run.id
         t0 = time.time()
@@ -99,11 +100,23 @@ class LocalModel:
             try:
                 access.check_dispatch(self.host, hc, request, box)
                 invoked = True
+                c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
                 if getattr(inst, "uses_tools", False) and "toolbox" in inspect.signature(inst.answer).parameters:
                     outcome, values = inst.answer(meta, data, settings, toolbox=box)
                 else:
                     outcome, values = inst.answer(meta, data, settings)
+                # the Model's limits on this call: a late answer is discarded and retried, an oversized one rejected
+                took = round((hc.now() - c0) * 1000)
+                if limits.get("timeMs") is not None and took > limits["timeMs"]:
+                    state = "transient"
+                    raise TransientError(f"time_limit: the provider answered after {took} ms "
+                                         f"(the Model allows {limits['timeMs']} ms)")
+                n = modelspec.output_tokens(inst, request, values)
+                if limits.get("outputTokens") is not None and n > limits["outputTokens"]:
+                    raise Rejected("output_limit", f"the answer has {n} output tokens (the Model allows "
+                                   f"{limits['outputTokens']})", [{"path": "model.limits.outputTokens",
+                                                                   "code": "output_limit"}])
             except Rejected:
                 state = "invalid"
                 raise

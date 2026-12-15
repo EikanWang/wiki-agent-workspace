@@ -991,9 +991,26 @@
    "effect": "none",
    "label": "Performance test double",
    "description": "A deterministic local stand-in for the proposal and implementation roles. Its behaviour comes only from the pinned Skill's front matter (role propose: optional per-pass `passes` overrides; role implement: `heads` {base/plan: head}) and the data it is given. Test faults: transientFailures, permanentFailure.",
-   "capabilities": [
-    "structured"
-   ],
+   "capabilities": {
+    "models": [
+     "perf-double"
+    ],
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "structuredOutput": true,
+    "toolSupport": false,
+    "limits": {
+     "outputTokens": 65536,
+     "timeMs": 600000
+    },
+    "connection": "none"
+   },
    "settings": {
     "seed": "Integer",
     "transientFailures": "Integer",

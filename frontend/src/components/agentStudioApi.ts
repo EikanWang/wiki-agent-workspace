@@ -16,7 +16,18 @@ export interface Item { definition: string; kind: Kind; name: string; archived: 
 export interface Diag { path: string; code: string; message: string; severity?: string; repair?: string; line?: number; node?: string; port?: string; edge?: { from?: string; outcome?: string; to?: string } }
 export interface Draft { draft: string; definition: string; project: string; kind: Kind; name: string; generation: number; baseRevision: string | null; body: Record<string, unknown>; layout: NLayout | null; private: boolean; owner: string; discarded: boolean }
 export interface DefView { definition: string; project: string; kind: Kind; name: string; archived: boolean; revisions: RevRef[]; revision: string | null; number: number | null; body: Record<string, unknown> | null; layout: NLayout | null; draft: Draft | null }
-export interface Capability { ref: string; pack: string; kind: string; digest: string; descriptor: Record<string, unknown> }
+/** What a model adapter declares (a provider's `declared`, server `studio/modelspec.py`): its model identifiers (the
+    first is the default), modalities, structured output, tool support, limits (maxima) and connection use. */
+export interface ModelCaps {
+  models: string[]; modalities: { input: string[]; output: string[] }; structuredOutput: boolean; toolSupport: boolean;
+  limits: { outputTokens?: number; timeMs?: number }; connection: "none" | "optional" | "required"; legacy: boolean;
+}
+/** `declared` and `options` (the modality vocabulary and the connection references this host authorizes): providers
+    only. */
+export interface Capability {
+  ref: string; pack: string; kind: string; digest: string; descriptor: Record<string, unknown>; declared?: ModelCaps;
+  options?: { modalities: string[]; connections: string[] };
+}
 export interface Wait { wait: string; run: string; node: string; op: string; handler: string | null; callPath: string | null; round: number | null; prompt?: unknown; grant: string; reply: string; event?: string; label?: string }
 export interface Gate { gate: string; run: string; rule: string; site: string; phase: string; round: number | null; seq: number; modes?: Record<string, boolean>; outRefused?: string | null }
 export interface RunView {

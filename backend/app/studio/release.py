@@ -25,7 +25,7 @@ from ..workflows.native import grammar
 from ..workflows.native.registry import NativeHandler, NativeRegistry, NativeResult, NativeRole, Port
 from ..workflows.native.types import BUILTIN, BASES, check as check_value, resolve as resolve_type
 from ..workflows.registry import EventSpec
-from . import impls
+from . import impls, modelspec
 
 FAMILY = "studio"
 ADAPTER = "studio-local"  # the model adapter of every Studio profile: the store's local deterministic providers
@@ -530,7 +530,8 @@ def build(cl: Closure, packages: Path, read: Any, history: bool = False) -> Nati
     for rid, m in sorted(cl.models.items()):
         body = m["body"]
         profiles[model_ref(rid)] = {"adapter": ADAPTER, "provider": body.get("provider"),
-                                    "settings": copy.deepcopy(body.get("settings") or {})}
+                                    "settings": copy.deepcopy(body.get("settings") or {}),
+                                    "spec": modelspec.spec(cl.caps.get(body.get("provider") or ""), body)}
     reg = NativeRegistry(release, types, mode="fixture", family=FAMILY,
                          model={"id": f"{ADAPTER}@1", "externalTools": [], "profiles": profiles})
     reg.artifacts = LocalArtifacts(packages.with_name(packages.name.removesuffix(".packages")))

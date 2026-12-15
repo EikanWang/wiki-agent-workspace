@@ -175,9 +175,25 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   draft (its origin is the draft's base revision), new, or imported (folder or archive, refused before any draft is
   made when unsafe). **Adopt** writes exactly the checked snapshot into the Studio draft. A changed snapshot needs a
   new check, and the verification run is `409 VERIFICATION_UNAVAILABLE`.
-- **Model**: a provider descriptor (WAW's `ModelChoice` with a `source` over the host's providers) and the settings
-  it declares. An undeclared setting is `unsupported_setting` at
-  `settings.<name>`. `models/test` answers one prompt with explicit inputs.
+- **Model**: a provider descriptor (WAW's `ModelChoice` with a `source` over the host's providers, its model menu
+  over the identifiers the adapter declares) and the settings it declares, plus the pinned fields beside the
+  adapter (all optional; one the body omits resolves to what the adapter declares, `studio/modelspec.py`): `model`
+  (the model identifier, one the adapter declares), `modalities` `{input, output}` (of `text image audio file`),
+  `structuredOutput`, `toolSupport`, `limits` `{outputTokens, timeMs}` (at most the adapter's) and `connection` (a
+  reference the host authorizes; the local profile authorizes none, and the local doubles use none). Each value
+  the adapter does not allow is refused at its field: `unsupported_setting` at `settings.<name>`,
+  `unsupported_model` at `model`, `unsupported_modality` at `modalities.<side>`, `unsupported_option` at
+  `structuredOutput` / `toolSupport` / an unknown `limits.<name>`, `limit_exceeded` / `invalid_limit` at
+  `limits.<name>`, and `unsupported_connection` / `unauthorized_connection` / `missing_connection` at `connection`.
+  Such a draft does not freeze and its isolated test calls nothing. The revision pins the fields; the release's
+  model profile carries them resolved (`spec`), and each provider call honours them: an answer with more output
+  tokens than `limits.outputTokens` (the provider's own report, else the deterministic estimate) is rejected
+  (`output_limit`), and one that takes longer than `limits.timeMs` on the run's clock is discarded as a transient
+  failure (`time_limit`) and retried. An Agent that binds Tools to a Model without tool support has
+  `tools_unsupported` at `tools`. `models/test` answers one prompt with explicit inputs under the Model's limits;
+  its `comparison` has one row per capability (model identity, structured output, output modalities, tool support,
+  the two limits) with what the Model requests, what the adapter declares and what the call showed, `mismatch`
+  where the observation contradicts the declaration or the requested identity.
 - **Tool**: a registered operation, a scope (`read` or `write`; a write-effect capability under `read` is refused),
   optionally `permit` (`{argument: [allowed values]}`), typed ports, timeout and default arguments. `tools/preview` checks the
   arguments and shows the Policy decision. `tools/execute` runs a read, or a write that lands only in the isolated
@@ -230,9 +246,14 @@ Policy, a preview token or an old receipt).
   the memory keys, the tool manifest and the retrieved records. It stores no prompt content; the content of recent
   attempts is kept in memory only, for the host's own checks.
 
-An Agent may list the provider capabilities it needs (`"needs": ["text"]`); a model may offer a subset of its
-provider's capabilities (`"capabilities": ["structured"]`). An Agent whose model does not offer what it needs has
-`missing_capability` at `model`.
+Every provider descriptor declares its `capabilities`: `{models (the identifiers it serves, the first the default),
+modalities {input, output}, structuredOutput, toolSupport, limits {outputTokens, timeMs}, connection (none,
+optional or required)}`; a pack whose provider declares none is refused at install. A store installed by an older
+build keeps its providers' earlier list of tags (read as those tags, no identifier and no limit of their own).
+An Agent may list the provider capabilities it needs (`"needs": ["text"]`, of `structured`, the output modalities
+and `tools`); they are read from the Model's pinned fields, and a model may narrow them further
+(`"capabilities": ["structured"]`). An Agent whose model does not offer what it needs has `missing_capability` at
+`model`.
 
 Presence, null and projections:
 

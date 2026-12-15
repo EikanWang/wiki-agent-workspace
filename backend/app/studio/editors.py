@@ -2,9 +2,12 @@
 
 Isolated checks of one component, outside any run:
 
-- a Model's prompt test: the settings are checked against the provider's declared settings first (an unsupported
-  option is refused at its field and nothing is called), then the provider implementation answers one explicit
-  prompt (a Skill revision of the project) with explicit inputs; no run, dispatch record or usage row is written;
+- a Model's prompt test: the settings and the pinned fields (model identifier, modalities, structured output, tool
+  support, limits, connection) are checked against what the provider declares first (an unsupported option is
+  refused at its field and nothing is called), then the provider implementation answers one explicit prompt (a
+  Skill revision of the project) with explicit inputs under the Model's limits. Each capability is shown as
+  requested, declared and observed, with a mismatch flagged, and the requested model identity beside the one the
+  implementation answered as; no run, dispatch record or usage row is written;
 - a Tool's preview (its pinned contract, the arguments checked against its typed input ports, and the decision of
   the chosen Policy) and its execution: a read on the given arguments, or a write that lands only in the store's
   isolated sink. A write the Policy does not grant is denied before the implementation is called. Every execution,
@@ -24,8 +27,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import inspect
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +43,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.native.registry import Rejected
 from ..workflows.native.types import check as check_value
-from . import impls, release, service
+from . import impls, modelspec, release, service
 from .host import _record_tool_call
 from .release import canonical, digest_of
 
@@ -85,15 +90,19 @@ def model_test(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, 
     pd = descs.get(model.get("provider"))
     before = _counts(db)
     out: dict[str, Any] = {"requested": {"provider": model.get("provider"), "settings": model.get("settings") or {}},
-                           "declared": None, "observed": None, "ran": False, "error": None, "usage": [],
-                           "isolated": True}
+                           "declared": None, "observed": None, "comparison": [], "ran": False, "error": None,
+                           "usage": [], "isolated": True}
     if pd is None or pd.get("kind") != "provider":
         out["diagnostics"] = [service.diag("provider", "unknown_provider", "select an installed provider")]
         return out | {"providerCalls": 0}
-    out["declared"] = {"provider": pd["ref"], "label": pd.get("label"), "capabilities": list(pd.get("capabilities") or []),
+    dc, spec = modelspec.declared(pd), modelspec.spec(pd, model)
+    out["requested"] |= spec
+    out["declared"] = {"provider": pd["ref"], "label": pd.get("label"), "capabilities": modelspec.tags(dc),
+                       **{k: dc[k] for k in ("models", "modalities", "structuredOutput", "toolSupport", "limits",
+                                             "connection", "legacy")},
                        "settings": dict(pd.get("settings") or {}), "build": pd.get("pack") or "local"}
     settings = model.get("settings") or {}
-    diags = service._settings_problems(db, pd, settings, types)
+    diags = service.model_problems(db, pd, model, types)
     out["diagnostics"] = diags
     if diags:
         return out | {"providerCalls": 0}
@@ -109,11 +118,13 @@ def model_test(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, 
     inst = impl()
     out["ran"] = True
     values: dict[str, Any] | None = None
+    takes_tools = bool(getattr(inst, "uses_tools", False)) and "toolbox" in inspect.signature(inst.answer).parameters
+    t0 = time.monotonic()
     try:
         if impls.is_double(inst) and settings.get("permanentFailure"):
             raise Rejected("provider_failed", "the provider failed permanently (permanentFailure)",
                            [{"path": "settings.permanentFailure", "code": "provider_failed"}])
-        if getattr(inst, "uses_tools", False):
+        if takes_tools:
             outcome, values = inst.answer(meta, dict(data), dict(settings), toolbox=_NoTools())
         else:
             outcome, values = inst.answer(meta, dict(data), dict(settings))
@@ -124,20 +135,57 @@ def model_test(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, 
         raise
     except Exception as exc:  # noqa: BLE001 (a provider's own failure is the observation)
         out["error"] = {"code": "provider_failed", "message": str(exc)}
+    took = round((time.monotonic() - t0) * 1000)
     reports = list(getattr(inst, "reports", ()))
     if values is not None and hasattr(inst, "usage"):
         out["usage"] = inst.usage({"data": data}, {"data": values})
     else:
         out["usage"] = [{"metric": m, "report": "absent", "value": None, "unit": "token"} for m in reports]
+    tokens = modelspec.output_tokens(inst, {"data": data}, values) if values is not None else None
+    lim = spec["limits"]
+    if out["error"] is None and tokens is not None and lim.get("outputTokens") is not None and tokens > lim["outputTokens"]:
+        out["error"] = {"code": "output_limit", "message": f"the answer has {tokens} output tokens (the Model allows "
+                                                           f"{lim['outputTokens']})"}
+    if out["error"] is None and lim.get("timeMs") is not None and took > lim["timeMs"]:
+        out["error"] = {"code": "time_limit", "message": f"the provider answered after {took} ms (the Model allows "
+                                                         f"{lim['timeMs']} ms)"}
     seen = []
     if isinstance(values, dict):
         seen.append("structured")
         if any(isinstance(v, str) for v in values.values()):
             seen.append("text")
+    identity = modelspec.observed_identity(inst, spec["model"])
+    obs_out = ["text"] if "text" in seen else []
     out["observed"] = {"provider": pd["ref"], "implementation": pd.get("impl"), "capabilities": seen,
-                       "usageReported": any(u.get("value") is not None for u in out["usage"])}
+                       "model": identity, "structuredOutput": isinstance(values, dict) if values is not None else None,
+                       "modalities": {"output": obs_out}, "toolSupport": takes_tools, "outputTokens": tokens,
+                       "elapsedMs": took, "usageReported": any(u.get("value") is not None for u in out["usage"])}
+    out["comparison"] = _compare(dc, spec, out["observed"])
     assert _counts(db) == before  # an isolated test records no run, dispatch or usage
     return out | {"providerCalls": 1, "recorded": False}
+
+
+def _compare(dc: dict[str, Any], spec: dict[str, Any], ob: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per capability: what the Model requests, what the adapter declares, what the call showed, and
+    `mismatch` where the observation contradicts the declaration (or the request's model identity)."""
+    def row(cap, requested, declared, observed, bad):
+        state = "not observed" if observed is None else "mismatch" if bad else "match"
+        return {"capability": cap, "requested": requested, "declared": declared, "observed": observed, "state": state}
+    lim = spec["limits"]
+    return [
+        row("model", spec["model"], dc["models"], ob["model"], ob["model"] != spec["model"]),
+        row("structuredOutput", spec["structuredOutput"], dc["structuredOutput"], ob["structuredOutput"],
+            bool(ob["structuredOutput"]) and not dc["structuredOutput"]),
+        row("modalities.output", spec["modalities"]["output"], dc["modalities"]["output"],
+            ob["modalities"]["output"] if ob["structuredOutput"] is not None else None,
+            bool(set(ob["modalities"]["output"]) - set(dc["modalities"]["output"]))),
+        row("toolSupport", spec["toolSupport"], dc["toolSupport"], ob["toolSupport"],
+            ob["toolSupport"] != dc["toolSupport"]),
+        row("limits.outputTokens", lim.get("outputTokens"), dc["limits"].get("outputTokens"), ob["outputTokens"],
+            ob["outputTokens"] is not None and lim.get("outputTokens") is not None and ob["outputTokens"] > lim["outputTokens"]),
+        row("limits.timeMs", lim.get("timeMs"), dc["limits"].get("timeMs"), ob["elapsedMs"],
+            lim.get("timeMs") is not None and ob["elapsedMs"] > lim["timeMs"]),
+    ]
 
 
 class _NoTools:

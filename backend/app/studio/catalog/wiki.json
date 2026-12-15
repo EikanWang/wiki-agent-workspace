@@ -941,9 +941,26 @@
    "effect": "none",
    "label": "Wiki test double",
    "description": "A deterministic local test provider. Its behaviour comes from the pinned Skill's front matter (role, match, claims) and the data it is given; every source access goes through the Agent's granted tools. Test faults: omitDecision, borrowRead, overstate, transientFailures, permanentFailure.",
-   "capabilities": [
-    "structured"
-   ],
+   "capabilities": {
+    "models": [
+     "wiki-double"
+    ],
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "structuredOutput": true,
+    "toolSupport": true,
+    "limits": {
+     "outputTokens": 65536,
+     "timeMs": 600000
+    },
+    "connection": "none"
+   },
    "settings": {
     "seed": "Integer",
     "omitDecision": "Text",

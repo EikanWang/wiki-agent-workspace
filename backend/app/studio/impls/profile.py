@@ -144,6 +144,7 @@ class ScriptedAnalyst:
     analysis); the reply is {gapUs: latency − goal, usedIds: the row ids in the order received}."""
 
     reports = ("input_tokens", "output_tokens")
+    models = ("profile-scripted",)  # the model identities it serves (the first answers an unnamed request)
 
     def usage(self, request: dict[str, Any], reply: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"metric": "input_tokens", "report": "final", "value": tokens(request.get("data")), "unit": "token"},

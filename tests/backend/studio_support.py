@@ -26,6 +26,10 @@ outputs:
 Return `taken = min(remaining, width)` and `left = remaining - taken`.
 """
 
+# the capabilities a local test provider declares (every provider descriptor declares them: `studio/modelspec.py`)
+LOCAL_CAPS = {"models": ["test-local"], "modalities": {"input": ["text"], "output": ["text"]}, "structuredOutput": True,
+              "toolSupport": True, "limits": {"outputTokens": 65536, "timeMs": 600000}, "connection": "none"}
+
 TAKE_IFACE = {"inputs": {"remaining": "Integer", "width": "Integer"},
               "outputs": {"left": "Integer", "taken": "Integer"},
               "outcomes": {"done": ["left", "taken"]}}
