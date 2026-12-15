@@ -146,6 +146,9 @@ Policy, a preview token or an old receipt).
   a Branch selector or a child return (`restricted_transfer` / `restricted_disclosure`); reads show
   `{"restricted": "reviewer"}` without a digest to principals without `review`. A privileged action input that
   needs a grant (e.g. `core.promote@1`'s `approval`) accepts only a value carrying it (`core.grant-approval@1`).
+  A literal typed into a graph (a Data node value, a literal argument or field) is part of the revision source and
+  is not redacted, whatever its type (owner decision): anyone who may read the revision sees it. Bring restricted
+  data in as a run input or a produced value instead.
 - **Hiding.** `POST …/projects/{p}/visibility` `{principal, definition, visible}` hides a definition from one
   principal: it leaves catalog, palette, drafts, dependents, exports and runs (also as a called child: invocations,
   events, data, usage, tool log), with no name, id or count; its ids answer 404.

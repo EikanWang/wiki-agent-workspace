@@ -1774,7 +1774,9 @@ network or a real model: Agents answer through deterministic local test provider
 - **Private Skills.** Text listed under `private:` in a Skill's front matter, and its `private/` files, belong to the
   first Agent that uses the Skill. Another Agent using it, or a copy of it, is refused. That text never reaches
   another Agent and is hidden in run views unless you hold the **review** right. Values of a reviewer-only type are
-  shown as `restricted` in the same way.
+  shown as `restricted` in the same way. A value you type into the graph itself (a literal) is part of the
+  workflow's source and is not hidden: everyone who can read that revision sees it. Pass restricted data in as a
+  run input or let a step produce it.
 - **Hiding.** An owner can hide a component from another person: it disappears from their lists, exports and runs.
 - **Changing a binding.** A binding preview also lists the tools the site will have before and after the change,
   and what blocks it. Saving the change as a draft needs the edit right; activating it needs the admin right. If a
