@@ -101,7 +101,11 @@ ledger.** Concretely:
 | `__main__.py` | **kept, extended** | — | M0 CLI `doctor\|init\|status\|enqueue\|read\|serve-probe` plus `stores`, `packs`, `install-pack`, `projects`, `sources`, `manifest`. | done |
 | `impls/__init__.py`, `impls/core.py`, `catalog/core.json` | **kept** | `NativeResult` | Typed descriptors and their implementations (Legacy_Map allows developer-supplied capabilities). Modules are discovered (`pkgutil`), so the core names no pack. | done |
 | `impls/wiki.py`, `catalog/wiki.json` | **new pack** | `workflows.adapters.InvalidOutput`, `NativeResult`, `host.Toolbox` / `Artifacts` | Wiki evidence types, read-only source tools over `source_doc`, gate tasks, render End, test provider. Written for the V15.4 Wiki contract; no code from `workflows/wiki*.py`. | done |
-| `impls/perf.py`, `impls/intake.py` | **placeholders** | — | Performance pack (P01–P03) and natural-language intake (N02–N05) are not implemented. | gap |
+| `impls/perf.py` | **placeholder** | — | Performance pack (P01–P03) is not implemented. | gap |
+| `impls/intake.py`, `catalog/intake.json` | **new pack** | `NativeResult`, `InvalidOutput`, `host.Artifacts`, the native Wait handler and Loop feedback/publish | Natural-language intake: message/answer/contract/proposal/spec types, the deterministic interpreter provider (patterns from the pinned Skill), the trusted validator (byte-checked quotes, aliases, units, corrections, dispositions), the Clarification Wait and Append. | done |
+| `impls/wikitask.py`, `catalog/wikitask.json` | **new pack** | the `wiki` pack's types | Ready intake result → typed `WikiQuestion`, response formatters and End. | done |
+| `interaction.py`, `interaction_routes.py` | **new (delegating)** | `service.freeze_input` / `receipt`, `runs.launch`, `Engine.deliver_event` / `tick`, `wait_admission`, `turn` | Run Time messages, open questions, answer admission/resolution/fencing, transcript at a cut; the routes under `/api/v1/studio`. | done |
+| `frontend/src/components/StudioInteractionPanel.tsx`, `studioInteractionApi.ts` | **new (not mounted)** | `api.ts`, `agentStudioApi.ts` helpers | The Interaction Panel: explicit target, revision choice, transcript, question boxes, separately listed pending actions. | gap (mounting) |
 | `migrations/001–002`, `fixtures/seed.json` | **kept** | — | Pinned M0 catalog, probe and seed. | done |
 | `migrations/003–007` | **rewritten** | `wf_*` tables (§4) | Only the records WAW lacks. | done |
 | `frontend/src/components/AgentStudio.tsx`, `agentStudioApi.ts`, `AgentStudio.css` | **new (shell)** | `NativeCanvas` (via `CanvasApi`), `DataEditor`, `Confirm`, `api.ts` | Store/project/component shell, body editors, runs, debugger, fork. | done |
@@ -170,18 +174,18 @@ No grammar change is needed for MS1:
 | K02 | `skill_packages` (`build_tree`, `apply_ops`, `diagnose`, `identity`) | store-scoped Skill drafts and revisions (the `SkillPackageEditor` is not embedded: the Studio file editor is simpler) | done |
 | T01 | `wf_operations`, `wf_charges` | `dispatch_record`, `usage_observation` | done |
 | A04 | everything above | — | done |
-| N01 | data input nodes, End projection | Interaction Panel (sentence → typed input) | gap (inputs are JSON values) |
+| N01 | data input nodes, End projection, `service.freeze_input`, `request_receipt`, `runs.launch` | `interaction.py` (send, transcript), `interaction_routes.py`, `StudioInteractionPanel.tsx` (built, not mounted) | done (service); panel mounting open |
 | C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent | — | done |
 | C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets | — | done |
 | C04 | native schema-4 export/import, `grammar` | staged import to a draft | done |
-| N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
+| N02, N03 | Wait (`register_wait`/`deliver_event`), Loop feedback/publish, agent leaves, `wait_admission` | `intake` pack (interpreter provider, validator, Clarification Wait, Append), `interaction.py` (questions, admit, resolve, tick) | done |
 | D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
 | H01 | `Engine.start` | boundaries, fork preview/launch, `branch_origin` | done |
-| N04 | `engine.recover` | — | done for the generic restart cases; NL cases are a gap |
+| N04 | `engine.recover`, `calls.deliver`, `Engine.hold`, root/local budgets | `interaction.resolve` recovery of a consumed answer (T13c), fencing on revocation/cancel | done |
 | B01 | `NativeRegistry` from descriptors | 007, capability packs, source collections | done |
 | W01–W03 | agent leaves, Branch/Merge/Loop with feedback and publish, `InvalidOutput`, `Denied` | Wiki pack, `Toolbox` audit, `Artifacts`, `LocalArtifacts` | done |
 | P01–P03 | — | performance pack | gap |
-| N05 | workflowAgent calls, Branch | intake across both projects | gap |
+| N05 | workflowAgent calls, Branch, Merge, the `wiki` pack | `wikitask` glue pack (adapter, formatters, End) | done for the Wiki project; the performance project waits for P01–P03 |
 | U01 | the whole of the above, frozen | `manifest.py`, `scripts/studio-candidate.sh` | done (candidate) |
 | U02, U03 | — | human trials: rows stay `unverified` | open |
 

@@ -1731,6 +1731,14 @@ network or a real model: Agents answer through deterministic local test provider
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
   Rounds; pick one to fork the run from that Round with changed values (preview first).
+- **Messages instead of JSON.** A workflow whose input is a `UserMessage` can be started with a plain-text message
+  (`POST /api/v1/studio/stores/{store}/messages`, target `runtime`). Your text is kept exactly as written, sending
+  the same request again (after a lost response) returns the same run, and Design Time messages are refused without
+  changing anything. If the workflow interprets the message and something is missing or ambiguous, it asks a
+  question; answer it once (`…/runs/{run}/waits/{wait}/answers`) and the same run continues. A question left
+  unanswered past its deadline ends the run `partial` with the open fields listed; so does running out of replies.
+  Text in a message or an answer is only data: it never approves anything or grants access. The on-screen
+  Interaction Panel for this is built but not yet shown in the Studio view.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 

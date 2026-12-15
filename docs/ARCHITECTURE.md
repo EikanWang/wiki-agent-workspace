@@ -171,7 +171,10 @@ backend/app/
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
-                   boundaries and historical fork), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
+                   boundaries and historical fork), interaction.py + interaction_routes.py (Run Time messages frozen
+                   as UserMessage input versions and launched, clarification questions, one admitted answer per
+                   question resolved through deliver_event and fenced on revocation / cancel, the transcript at an
+                   event cut), impls/ + catalog/ (capability packs: core, wiki, intake, wikitask — typed descriptors
                    and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
                    (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
@@ -594,7 +597,9 @@ frontend/src/
     agent studio   AgentStudio (activity "Agent Studio": store picker, projects, components of eight kinds, the
                    workflow canvas, launch / runs / debugger / fork), agentStudioApi (store-scoped /studio calls,
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
-                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here)
+                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here);
+                   StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
+                   clarification answers over /studio/.../messages, questions, answers, transcript; not mounted yet)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
                    InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)
 tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fakes/: fake-opencode, fake-codex,
