@@ -5,6 +5,7 @@ A test capability pack (installed from a temporary catalog directory, like any p
 `provider.opaque@1` is one opaque host invocation (`usageScope: host`) with a matching visible-text tokenizer. The
 oracles are the V13 usage fixture's (`fixtures/usage.json`, `tools/check_usage.py`)."""
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -244,3 +245,57 @@ def test_usg09_an_unenforceable_token_ceiling_is_refused_before_dispatch(st):
     rid = st.launch(wf["revision"], ins, budget=1)
     assert (st.run(rid)["status"], st.run(rid)["exitReason"]) == ("blocked", "root_budget_exhausted")
     assert runs.usage(st.host, st.actor, rid)["budget"]["activations"] == {"limit": 1, "used": 1}
+
+
+# ---------------------------------------------------------------- providers and packs (NATIVE/PROVIDERS, task B01)
+def test_native_providers_descriptors_only_unimplemented_cannot_run_no_seeded_roles_and_writes_isolated(
+        st, tmp_path, monkeypatch):
+    shipped = sorted(Path(service.__file__).parent.joinpath("catalog").glob("*.json"))
+    assert [p.stem for p in shipped] == ["core", "wiki"]
+    for p in shipped:  # a pack is typed interfaces and their implementations' names: no graph, role or wiring
+        data = json.loads(p.read_text())
+        assert set(data) <= {"pack", "note", "types", "descriptors"}
+        assert {d["kind"] for d in data["descriptors"]} <= {"task", "end", "wait", "provider", "tool"}
+        assert all(d.get("sink") == "isolated" for d in data["descriptors"] if d["effect"] == "write")
+        assert not [d for d in data["descriptors"] if {"nodes", "graph", "agent", "skill", "model"} & set(d)]
+    temp = service.CATALOG_DIR
+    monkeypatch.setattr(service, "CATALOG_DIR", shipped[0].parent)
+    fresh = Studio()
+    try:
+        fresh.w(service.install_packs, fresh.actor, ["wiki"])
+        fresh.new_project("Fresh")
+        assert fresh.r(lambda db: db.execute("SELECT count(*) FROM definition").fetchone()[0]) == 0
+        # an installed interface is immutable in the store itself
+        with pytest.raises(Exception, match="descriptor interface is frozen"):
+            fresh.w(lambda db: db.execute("UPDATE capability SET descriptor='{}' WHERE ref='wiki.open@1'"))
+    finally:
+        fresh.close()
+        monkeypatch.setattr(service, "CATALOG_DIR", temp)
+
+    # a pack naming an implementation this build does not register, or an external write, is refused whole
+    def refused(desc, why):
+        before = st.r(lambda db: db.execute("SELECT count(*) FROM capability").fetchone()[0])
+        (service.CATALOG_DIR / "broken.json").write_text(json.dumps({"types": {}, "descriptors": [
+            {"ref": "provider.fine@1", "kind": "provider", "impl": "test.metered", "effect": "none", "label": "Fine",
+             "capabilities": ["structured"], "settings": {}}, desc]}))
+        with pytest.raises(ValueError, match=why):
+            st.w(service.install_packs, st.actor, ["broken"])
+        assert st.r(lambda db: db.execute("SELECT count(*) FROM capability").fetchone()[0]) == before
+        assert "broken" not in [p["pack"] for p in st.r(service.installed_packs)]
+    refused({"ref": "task.ghost@1", "kind": "task", "impl": "test.ghost", "effect": "none", "label": "Ghost",
+             "inputs": {}, "outputs": {}, "outcomes": {"done": []}}, "no registered implementation 'test.ghost'")
+    refused({"ref": "task.post@1", "kind": "task", "impl": "core.record", "effect": "write", "label": "Post",
+             "inputs": {"subject": "Text"}, "outputs": {"receipt": "Text"}, "outcomes": {"done": ["receipt"]}},
+            "writes only to the isolated sink")
+
+    # an installed provider whose implementation is gone cannot run: the call fails before any answer
+    rev = agent(st, "Orphan")
+    monkeypatch.delitem(impls.PROVIDERS, "test.metered")
+    wf = st.freeze(st.draft("workflow", "Orphan run", chain([rev])))
+    rid = st.launch(wf["revision"], {"count": st.input("count", "Integer", 5), "small": st.input("small", "Integer", 1)})
+    r = st.run(rid)
+    assert (r["status"], r["exitReason"]) == ("failed", "provider_unavailable")
+    assert st.r(lambda db: [tuple(x) for x in db.execute(
+        "SELECT state, error FROM dispatch_record WHERE run_id=?", (rid,))]) == [
+        ("permanent", "provider_unavailable: provider.metered@1 has no registered implementation")]
+    assert st.outputs(rid).get("o_left") is None
