@@ -880,6 +880,16 @@ class Engine:
     def _fail(self, run: RunView, code: str, message: str, op_id: str | None = None, status: str = "failed") -> None:
         self._terminal(run, status, code, message, op_id)
 
+    def end(self, run_id: str, reason: str, message: str, status: str = "failed") -> bool:
+        """End a run from outside its steps (a host's stop or cancel): the terminal status and exit reason with one
+        terminal transition, committed against the run's current sequence (Conflict if it moved meanwhile); False
+        if the run had already ended."""
+        run = self.load(run_id)
+        if run.status in TERMINAL:
+            return False
+        self._terminal(run, status, reason, message)
+        return True
+
     async def _end(self, run: RunView, n: dict[str, Any]) -> None:
         reg = self.reg(run)
         h = reg.handlers[n["handler"]]

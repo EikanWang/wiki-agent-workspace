@@ -127,8 +127,9 @@ def _release(host: Host, rev_id: str) -> tuple[str, str]:
         raise rejected("the revision cannot be realised", "unrealisable", exc.problems) from None
 
 
-def start_reserved(host: Host, rid: str) -> None:
-    """Start the engine run of a reserved launch exactly once (its id is the reservation's)."""
+def start_reserved(host: Host, rid: str, mark: bool = True) -> None:
+    """Start the engine run of a reserved launch exactly once (its id is the reservation's). `mark=False` leaves
+    the launch `launching` for a caller that finishes it later (a branch, until it was moved to its boundary)."""
     meta = host.session.read(lambda db: db.execute("SELECT * FROM run_meta WHERE run_id=?", (rid,)).fetchone())
     if meta is None or meta["state"] == "started":
         return
@@ -148,7 +149,8 @@ def start_reserved(host: Host, rid: str) -> None:
                               policy=pinned)
         except DefinitionError as exc:
             raise rejected("the run inputs do not fit the workflow", "invalid_inputs", exc.problems) from None
-    host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (rid,)))
+    if mark:
+        host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (rid,)))
 
 
 async def drive(host: Host, rid: str) -> str:
@@ -601,8 +603,7 @@ def cancel(host: Host, actor: str, rid: str) -> dict[str, Any]:
     meta_row(host, actor, rid, "run")
     for r in sorted(_tree(host, rid), key=lambda r: -r.depth):
         if r.status not in TERMINAL:
-            run = host.engine.load(r.id)
-            host.engine._terminal(run, "failed", "cancelled", f"{r.node}: cancelled by {actor}", None)
+            host.engine.end(r.id, "cancelled", f"{r.node}: cancelled by {actor}")
     return {"run": rid, "status": status_of(host, rid)}
 
 

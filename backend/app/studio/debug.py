@@ -377,7 +377,7 @@ def held_gates(host: Host, rid: str) -> list[dict[str, Any]]:
 def _stop(host: Host, rid: str, why: str) -> None:
     for r in sorted(runs._tree(host, rid), key=lambda r: -r.depth):
         if r.status not in runs.TERMINAL:
-            host.engine._terminal(host.engine.load(r.id), "failed", "cancelled", f"{r.node}: {why}", None)
+            host.engine.end(r.id, "cancelled", f"{r.node}: {why}")
 
 
 async def command(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:

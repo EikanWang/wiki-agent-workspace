@@ -50,6 +50,7 @@ RECOVER_NEW = [R + "test_recover_depth_nine_a_denied_sibling_grant_and_an_older_
                R + "test_recover_a_result_at_lease_expiry_is_retried_and_one_answered_before_it_commits_after_a_late_"
                    "reread",
                R + "test_recover_an_error_raised_while_committing_an_answered_attempt_never_dispatches_it_again",
+               R + "test_recover_a_replayed_fork_launch_and_a_recovery_racing_the_first_start_move_the_branch_once",
                R + "test_recover_a_result_in_the_wrong_unit_is_refused_without_a_retry",
                R + "test_recover_a_wait_across_restart_one_receipt_no_stale_grant_and_durable_order_picks_the_winner",
                R + "test_recover_a_repeat_requested_at_the_cap_is_shown_denied_with_explicit_exit_publications",
@@ -192,7 +193,8 @@ ROWS = {
                        "answered before the lease whose reread ended after it committed once (node 1, 1 provider "
                        "call). A TransientError, an AttemptTimeout or a defect raised while committing an answered "
                        "attempt failed the run handler_error with no retry, no output and 1 provider call, also after "
-                       "driving again. A pure check that timed out "
+                       "driving again. A replayed launch and a recovery racing the first start moved the branch once "
+                       "(one branch entry; the same rows as an undisturbed fork). A pure check that timed out "
                        "retried with the same inputs and its late "
                        "result was recorded and discarded (one accepted result). A result in ms for a µs port failed "
                        "unit_mismatch after 1 attempt with no retry and no output. A Wait survived a restart with the "

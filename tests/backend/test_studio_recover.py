@@ -3,8 +3,10 @@ another worker process. Faults are injected where a worker would see them: insid
 return, a stop, a clock at the lease), in a reply's durable order and in the grants between a pause and its resume.
 Graphs are authored by hand in blank projects, and the harness alone knows the oracles."""
 import asyncio
+import collections
 import dataclasses
 import json
+import threading
 import types
 
 import pytest
@@ -12,7 +14,7 @@ from sqlalchemy import select
 
 from backend.app.errors import ApiError
 from backend.app.models import WfData, WfOperation, WfRun, WfTransition, WfWait
-from backend.app.studio import access, runs, service
+from backend.app.studio import access, forks, runs, service
 from backend.app.studio.host import Host
 from backend.app.workflows.adapters import TransientError
 from backend.app.workflows.native import runtime
@@ -22,6 +24,7 @@ from test_studio_compose import chain_graph, model_calls, pair_inputs, publish_u
 from test_studio_debugger import cmd, counter_inputs, fork_calls, kinds, op_dispatches, plan
 from test_studio_isolation import Lab, attempts, grant, single_body, skill_text, tool_calls
 from test_studio_perf_recovery import Clock
+from test_studio_perf_rounds import Diag, end
 
 
 @pytest.fixture
@@ -441,3 +444,50 @@ def test_recover_stopping_a_run_while_its_worker_is_leased_gives_no_late_success
     # the other run, driven by the same worker, is untouched
     assert st.run(other)["status"] == "completed" and st.outputs(other) == {"left": 7, "taken": 2}
 
+
+# ---------------------------------------------------------------- a fork start raced by a replay and a recovery
+def branch_rows(st, child):
+    """The committed rows of a branch's run tree: its runs, transitions by kind, operations and data versions."""
+    with st.host.db.read() as s:
+        tree = [r.id for r in s.scalars(select(WfRun).where(WfRun.root_id == child))]
+        trs = list(s.scalars(select(WfTransition).where(WfTransition.run_id.in_(tree))))
+        n_ops = len(list(s.scalars(select(WfOperation).where(WfOperation.run_id.in_(tree)))))
+        n_data = len(list(s.scalars(select(WfData).where(WfData.run_id.in_(tree)))))
+    entries = [t for t in trs if t.kind == "enter" and (t.note or "").startswith("branch of ")]
+    return len(tree), len(entries), sorted(collections.Counter(t.kind for t in trs).items()), n_ops, n_data
+
+
+def test_recover_a_replayed_fork_launch_and_a_recovery_racing_the_first_start_move_the_branch_once(monkeypatch):
+    """While the first start of a confirmed branch is between its moved check and its move, a replay of the same
+    launch and a recovery run on other threads and a recovery on the same one: the branch is moved once, every
+    start returns the same branch, and it runs exactly like an undisturbed fork of the same Round."""
+    d = Diag({1: [99, 76], 2: [69]}, outer=2, local=2, levels=3)
+    st = d.st
+    try:
+        rid = d.launch(100)
+        p = runs.fork_preview(st.host, st.actor, rid, {"round": 2})
+        body = {"token": p["token"], "requestId": "race-1"}
+        real, racers, got, inner = forks._move, [], [], []
+
+        def move(host, owner, *rest):
+            if not racers:
+                racers.extend(threading.Thread(target=lambda f=f: got.append(f())) for f in (
+                    lambda: runs.fork_launch(st.host, st.actor, rid, body)["run"], lambda: forks.recover(st.host)))
+                for t in racers:
+                    t.start()
+                inner.extend(forks.recover(st.host))
+            return real(host, owner, *rest)
+        monkeypatch.setattr(forks, "_move", move)
+        child = runs.fork_launch(st.host, st.actor, rid, body)["run"]
+        for t in racers:
+            t.join(60)
+        assert racers and not any(t.is_alive() for t in racers)
+        # the replay returns the same branch; the other recovery found it moved (or had nothing left to start)
+        assert inner == [child] and child in got and all(x in (child, [], [child]) for x in got) and len(got) == 2
+        assert branch_rows(st, child)[1] == 1 and forks.recover(st.host) == []
+        monkeypatch.setattr(forks, "_move", real)
+        st.drive(child)
+        _, quiet = d.fork(rid, "race-2", round=2)
+        assert branch_rows(st, child) == branch_rows(st, quiet) and end(st, child) == end(st, quiet)
+    finally:
+        st.close()
