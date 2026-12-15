@@ -724,6 +724,13 @@ def test_native_exec_incompatible_units_unknown_pins_and_missing_sources_are_ref
         st.launch(wf["revision"], {"count": st.input("count", "Text", "eleven"), "small": st.input("small", "Integer", 2)})
     assert (e.value.status, e.value.location) == (422, "inputs.count")
     assert counts(st)["dispatch_record"] == before["dispatch_record"]
+    # a value in milliseconds wired to a unitless Integer port: the units differ and nothing converts them
+    st.component("type", "Millis", {"type": {"kind": "scalar", "base": "integer", "unit": "ms"}})
+    g = pair_graph(leaf(a), leaf(a))
+    g["data"]["count"]["type"] = "Millis"
+    v = refused_before_work(st, "Units", g)
+    assert [(c, p) for c, p, _ in diags(v)] == [("unit_mismatch", "nodes.A.in.remaining")]
+    assert "the units differ and nothing converts them implicitly" in diags(v)[0][2]
     v = refused_before_work(st, "Unknown pin", pair_graph(leaf("rv_unknown"), leaf(a)))
     assert ("missing_pin", "nodes.A.handler") in [(c, p) for c, p, _ in diags(v)]
     g = pair_graph(leaf(a), leaf(a))
