@@ -1264,7 +1264,13 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
           </fieldset>
         ))}
         <AddField label="New merged port (each case maps a value to it)" test="ncv-merge-port" placeholder="port name" disabled={ro}
-          onAdd={(name) => change((m, d) => { if (!ID.test(name) || has(m.out, name)) return `${name} is not a free port name`; const did = uid(dataIds(d), name); scopeAt(d, loop).data[did] = { type: newType }; m.out = { ...(m.out ?? {}), [name]: did }; })}>{typePick}</AddField>
+          onAdd={(name) => change((m, d) => {
+            if (!ID.test(name) || has(m.out, name)) return `${name} is not a free port name`;
+            // the first merged value replaces the control-only `completion` (a Merge carrying data has no completion)
+            const done = m.out?.completion;
+            if (done !== undefined) { delete m.out!.completion; if (done && !refsOf(d, done).length) delete scopeAt(d, loop).data[done]; }
+            const did = uid(dataIds(d), name); scopeAt(d, loop).data[did] = { type: newType }; m.out = { ...(m.out ?? {}), [name]: did };
+          })}>{typePick}</AddField>
       </>}
       {kind === "fork" && <>
         <Pick label="Matching Join (where the arms meet)" test="ncv-fork-join" value={n.join ?? ""} disabled={ro} none="— none —" options={nodeOpts(peers, "join")} onChange={(v) => change((m) => { m.join = v; })} />
@@ -1302,7 +1308,10 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
               <Pick label={<span>{x.name}{x.type ? <span className="muted"> ({x.type})</span> : null} →</span>} test={`ncv-out-${tid(x.name)}`} value={n.out?.[x.name] ?? ""} disabled={ro} none="— no data node —" options={opt(own, x.type)}
                 onChange={(v) => change((m) => { const o = { ...(m.out ?? {}) }; if (v) o[x.name] = v; else delete o[x.name]; m.out = o; })} />
               {n.out?.[x.name] && index.has(n.out[x.name]) && <button className="btn" aria-label={`Select the data node ${n.out[x.name]}`} onClick={() => ed.select(`data:${index.get(n.out![x.name])!.key}`)} data-testid={`ncv-out-open-${tid(x.name)}`}>Open</button>}
-              {kind === "merge" && x.name !== "completion" && <button className="btn" disabled={ro} aria-label={`Remove the port ${x.name}`} onClick={() => change((m) => { delete m.out![x.name]; for (const c of Object.values(m.cases ?? {})) delete c[x.name]; })}>Remove</button>}
+              {kind === "merge" && x.name !== "completion" && <button className="btn" disabled={ro} aria-label={`Remove the port ${x.name}`} onClick={() => change((m, d) => {
+                delete m.out![x.name]; for (const c of Object.values(m.cases ?? {})) delete c[x.name];
+                if (!Object.keys(m.out!).length) { const did = uid(dataIds(d), "completion"); scopeAt(d, loop).data[did] = { type: "Completion" }; m.out!.completion = did; }  // control only again
+              })}>Remove</button>}
             </span>
           ))}
         </fieldset>

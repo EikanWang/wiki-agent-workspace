@@ -71,7 +71,7 @@ export function AgentStudioPanel({ nav, version, onNav, onChanged }: { nav: Stud
         <div className="sidebar-section-title">Projects</div>
         <ul className="as-list" data-testid="as-projects">
           {(projects ?? []).map((p) => (
-            <li key={p.project}><button className={nav.project === p.project ? "active" : ""} onClick={() => onNav({ store, project: p.project, item: null })} data-testid="as-project" data-name={p.name}>{p.name}</button></li>
+            <li key={p.project}><button className={nav.project === p.project ? "active" : ""} onClick={() => onNav({ store, project: p.project, item: null })} data-testid="as-project" data-name={p.name} data-project={p.project}>{p.name}</button></li>
           ))}
           {projects && projects.length === 0 && <li className="muted small">No project yet.</li>}
         </ul>
