@@ -61,7 +61,8 @@ const ALL: Required<LibraryFeatures> = { viewer: true, drafts: true, fork: true,
 const connect = (base: string, headers?: () => Record<string, string>, features?: LibraryFeatures, onOpenCaller?: (c: Caller) => void): LibConn => ({
   get: <T,>(path: string) => api<T>("GET", base + path, undefined, { headers: headers?.() }),
   post: <T,>(path: string, body?: unknown) => api<T>("POST", base + path, body ?? {}, { headers: headers?.() }),
-  features: { ...ALL, ...features }, onOpenCaller,
+  features: { viewer: features?.viewer ?? ALL.viewer, drafts: features?.drafts ?? ALL.drafts, fork: features?.fork ?? ALL.fork,
+    visibility: features?.visibility ?? ALL.visibility }, onOpenCaller,
 });
 const LibCtx = createContext<LibConn>(connect(""));
 const useLib = () => useContext(LibCtx);
