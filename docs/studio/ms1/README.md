@@ -14,7 +14,7 @@ The operator guide for the feature is [../../AGENT_STUDIO.md](../../AGENT_STUDIO
 
 ## Status
 
-U01 is submitted as a runnable candidate (attempt 2). Every one of the 228 technical trace rows is `pass`, and
+U01 is submitted as a runnable candidate (attempt 3). Every one of the 228 technical trace rows is `pass`, and
 the handoff's candidate-only check exits 0 (`receipts/checker-output.txt`). MS1 stays open: the four human rows
 belong to U02 (independent author) and U03 (reviewer), which the owner arranges later. They are `unverified` with
 their later fields blank, as U01 requires.
@@ -77,16 +77,17 @@ their later fields blank, as U01 requires.
 | MS1-A10 (U03) | unverified |
 
 `receipts/known-gaps.md` cites no trace row. It records the residual observations from review round 2: the human
-gates, the shared engine's synchronous store work on the event loop, when the store's full integrity scan runs, and
-the store-wide lookup of artifact references in run inputs.
+gates, the shared engine's synchronous store work on the event loop, when the store's full integrity scan runs,
+the store-wide lookup of artifact references in run inputs, and the limits of the part B changes (stores created
+before this build, Model connections and time limits, the Policy budget and rules, browser-local navigation).
 
 ## Frozen candidate
 
 | Record | Value |
 |---|---|
-| Candidate commit (`sourceRevision`, clean tree) | `86c42ae90d664edf5409426c2355106ad9215c08` |
-| buildSha256 | `899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2` |
-| catalogSha256 | `9e3768e8b3d12d7d61568081959e4f7e58695882a3322b7b25cea59296fb1aa2` |
+| Candidate commit (`sourceRevision`, clean tree) | `73e0b0d185577b71171b4a1b8ba0e35223dbfbef` |
+| buildSha256 | `3b764da4b537cae3c12a82fe60c6c74a31e153728d129fbef28799ad102d7478` |
+| catalogSha256 | `879bf167650524b8712037a7f0d35f800dd4f0ac6f39c91a298a55282235ab5f` |
 | Stores (fresh ids, schema 7) | `author-wiki`, `author-perf` and `diagnostic`, each with `core` and every capability pack (`intake`, `perf`, `perftask`, `profile`, `wiki`, `wikitask`) and no projects in the author stores |
 | Candidate directory and port | `/tmp/opencode/agent-studio-ms1`, `127.0.0.1:8790` |
 
