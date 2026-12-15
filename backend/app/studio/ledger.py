@@ -1,8 +1,8 @@
 """The typed read view of the core ledger that domain packs may use (`World.ledger`).
 
 A pack never queries the core tables (`run_meta`, `input_version`, `wait_admission`, `local_artifact`) itself: it asks
-this accessor, so a change of the core schema stays inside the host. A pack's own domain table (for example perf's
-`merge_receipt`) stays the pack's.
+this accessor, so a change of the core schema stays inside the host. A pack's own domain tables (migration 007,
+beside `local_artifact`) stay the pack's.
 """
 
 from __future__ import annotations
