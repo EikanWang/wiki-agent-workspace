@@ -254,6 +254,22 @@ async def test_a1_the_provider_sees_only_the_agents_declared_inputs(api, monkeyp
     assert seen == [sorted(TAKE_IFACE["inputs"])] * 2  # remaining and width only; never count, small or large
 
 
+async def test_an_agent_pins_its_role_like_its_model_skill_and_tools(api):
+    h, p = await blank(api)
+    sk = await freeze(h, await draft(h, p, "skill", "Take skill", {"root": "take-width", "files": {"SKILL.md": {"text": TAKE_SKILL}}}))
+    mo = await freeze(h, await draft(h, p, "model", "Local", {"provider": "provider.expr@1", "settings": {}}))
+    ro = await freeze(h, await draft(h, p, "role", "Taker", {"title": "Taker", "tools": []}))
+    body = {"interface": TAKE_IFACE, "instructions": "", "model": mo["revision"], "skill": sk["revision"], "tools": [],
+            "policy": None, "role": "rv_missing"}
+    bad = await draft(h, p, "agent", "Take", body)
+    v = await h.ok("post", f"/drafts/{bad['draft']}/validate", {})
+    assert [(d["path"], d["code"]) for d in v["diagnostics"]] == [("role", "missing_pin")]
+    ok = await draft(h, p, "agent", "Take 2", dict(body, role=ro["revision"]))
+    rev = await freeze(h, ok)
+    pins = {x["site"]: x["revision"] for x in (await h.ok("get", f"/revisions/{rev['revision']}"))["pins"]}
+    assert pins == {"model": mo["revision"], "skill": sk["revision"], "role": ro["revision"]}
+
+
 # ====================================================================== the Skill package editor (K02, E01-E05)
 def sample_files(executable=False):
     return {"SKILL.md": {"base64": b64(VECTOR_SOURCE)}, "assets/x.bin": {"base64": b64(b"\x00\xff"), "executable": executable}}

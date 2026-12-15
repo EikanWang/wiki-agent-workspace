@@ -445,6 +445,11 @@ def _from_studio(db, actor: str, project: str, draft_id: str) -> tuple[dict[str,
     origin = json.loads(service.revision_row(db, actor, row["base_rev"])["body"]) if row["base_rev"] else head
     meta = {"kind": "studio", "label": f"{d['name']} (Studio Skill draft)", "studioDraft": draft_id,
             "definition": row["def_id"], "baseRevision": row["base_rev"]}
+    if not head["entries"]:
+        # a new Skill: an empty origin and a first SKILL.md named after the component (as WAW's New does)
+        root = re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", d["name"].lower())).strip("-")[:64] or "skill"
+        text = f"---\nname: {root}\ndescription: {json.dumps(d['name'], ensure_ascii=False)}\n---\n\n# {d['name']}\n\n"
+        return meta, (root, []), (root, [(sp.ENTRY, text.encode("utf-8"), False)])
     return meta, (origin["root"], _files(db, origin)), (head["root"], _files(db, head))
 
 

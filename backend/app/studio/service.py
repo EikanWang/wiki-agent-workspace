@@ -606,6 +606,8 @@ def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[
             need(f"tools[{i}]", t, "tool")
         if body.get("policy") is not None:
             need("policy", body.get("policy"), "policy")
+        if body.get("role") is not None:
+            need("role", body.get("role"), "role")
     elif kind == "type":
         names |= release.type_refs(body.get("type"))
     elif kind == "role":

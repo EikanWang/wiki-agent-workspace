@@ -7,8 +7,10 @@ import re
 REPO = Path(__file__).resolve().parents[2]
 STUDIO = REPO / "backend" / "app" / "studio"
 CORE = [STUDIO / n for n in ("__init__.py", "__main__.py", "host.py", "runs.py", "service.py", "release.py", "store.py",
-                             "routes.py", "impls/__init__.py", "impls/core.py", "impls/expr.py", "catalog/core.json")]
-UI = [REPO / "frontend" / "src" / "components" / n for n in ("AgentStudio.tsx", "agentStudioApi.ts")]
+                             "routes.py", "editors.py", "impls/__init__.py", "impls/core.py", "impls/expr.py", "catalog/core.json")]
+UI = [REPO / "frontend" / "src" / "components" / n for n in (
+    "AgentStudio.tsx", "agentStudioApi.ts", "studio/common.tsx", "studio/StudioRuns.tsx", "studio/StudioEditors.tsx",
+    "studio/TypeEditor.tsx", "studio/SkillEditor.tsx", "studio/StudioDesigner.tsx")]
 SCENARIO = re.compile(r"(?i)\b(wiki\w*|perf\w*|latency\w*|benchmark\w*|hotspot\w*|kernel\w*|citation\w*|counter\w*|"
                       r"u0[1-3]|s1|6[abc]|remaining|width|source_stale|labs?|demo\w*|fixtures?_\w+)\b")
 ALLOWED: set[str] = set()
