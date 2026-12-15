@@ -374,7 +374,7 @@ def launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, 
             and json.loads(p["body"]).get("rebind"):
         root_rev, rel = _candidate(host, actor, meta, json.loads(p["body"])["rebind"], tok)
 
-    def claim(db):
+    def consume(db):
         def make():
             p = db.execute("SELECT * FROM fork_preview WHERE token=? AND run_id=?", (tok, rid)).fetchone()
             if p is None or p["actor"] != actor:
@@ -406,7 +406,7 @@ def launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, 
             db.execute("UPDATE fork_preview SET consumed_by=? WHERE token=?", (child, tok))
             return {"run": child, "parent": rid, "boundary": b["boundary_id"], "round": b["round"]}
         return service.receipt(db, actor, "fork:" + rid, key, service.strip_key(body), make)
-    res = host.session.write(claim)
+    res = host.session.write(consume)
     start(host, res["run"])
     return dict(res, status=runs.status_of(host, res["run"]))
 
