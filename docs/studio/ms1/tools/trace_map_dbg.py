@@ -38,6 +38,7 @@ TRC03 = N + "test_trc03_the_round_2_current_76_links_to_round_1_verified_its_chi
 TRC04 = N + "test_trc04_the_parent_comparison_in_both_rounds_across_all_four_views_keeps_selection_and_cursor"
 DBG25 = N + "test_dbg25_a_carried_value_resolves_producer_mapping_child_predicate_and_path_across_the_cutoff"
 TRC11 = [N + "test_trc11_comparison_and_navigation_history_of_a_hidden_child_run_leak_nothing",
+         N + "test_trc11_the_general_comparison_aligns_rounds_with_the_fork_diffs_access_rules",
          "tests/backend/test_studio_isolation.py::"
          "test_trc11_revoking_review_and_hiding_a_child_leave_no_value_outcome_name_timing_or_count"]
 UIX04_UI = [E2E + "Agent Studio debugger: the panes agree at a pinned failed check while the other arm advances; a stale "
@@ -248,5 +249,8 @@ ROWS = {
                    "the reviewer: the invocation comparison is 404, no invocation id, name, revision, node, rationale "
                    "or value in any read, only root events, the producer stops at the projection with no child, "
                    "navigating to a child event is 404; inspection dispatched nothing (with the isolation test's run, "
-                   "events, data, tree, usage and export reads)."),
+                   "events, data, tree, usage and export reads). The comparison's Round alignment is the fork "
+                   "diff's: with review the first change is Peek R6 left (the restricted note vs the forged "
+                   "override); with read only, the same Rounds and nodes, no value, no change and no first change, "
+                   "nothing written; without read 403/404."),
 }

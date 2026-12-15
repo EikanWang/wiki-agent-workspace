@@ -8,13 +8,14 @@ import json
 import pytest
 
 from backend.app.errors import ApiError
-from backend.app.studio import access, debug, forks, service
+from backend.app.studio import access, debug, forks, runs, service
 
 from studio_support import Studio
 from test_studio_isolation import (CONFIDENTIAL, Restricted, dispatches, grant, inspect_all, launch,
                                    restricted_parent)
 from test_studio_perf_rounds import CHECK_FAULT, SEVEN, Diag, calls_of, counts, end
 from test_studio_perf_recovery import Clock
+from test_studio_perf_debug import GUESS, NOTE, Private
 
 
 def nav(st, rid, actor=None, **body):
@@ -61,6 +62,13 @@ def two():
     d.rid = d.launch(100)
     yield d
     d.st.close()
+
+
+@pytest.fixture
+def priv():
+    p = Private()
+    yield p
+    p.st.close()
 
 
 @pytest.fixture
@@ -290,3 +298,38 @@ def test_trc11_comparison_and_navigation_history_of_a_hidden_child_run_leak_noth
     # the owner still reads it all; inspecting invoked nothing
     assert any(e["run"] == inv for e in debug.cut(st.host, st.actor, rid)["events"])
     assert dispatches(st) == calls_before
+
+
+def test_trc11_the_general_comparison_aligns_rounds_with_the_fork_diffs_access_rules(priv):
+    """The comparison's `steps` are the fork diff's alignment, so they carry its access rules: `read` suffices, a
+    restricted operand (and one derived from it) is a placeholder that is never compared or named as a change."""
+    st, rid = priv.st, priv.rid
+    priv.grant("review")
+    p = runs.fork_preview(st.host, st.actor, rid, {"round": 6, "inputs": {"note": GUESS}})
+    fork = runs.fork_launch(st.host, st.actor, rid, {"token": p["token"], "requestId": "trc-11-cmp"})["run"]
+    st.drive(fork)
+
+    def shape(rounds, a, b):
+        return [(r["round"], r[a], r[b], r["missing"], [(x["node"], x["outcome"], x["changed"]) for x in r["steps"]])
+                for r in rounds]
+    full = debug.compare_runs(st.host, st.actor, {"a": rid, "b": fork})["steps"]
+    diff = forks.diff(st.host, st.actor, fork)
+    assert full["firstChange"] == {"round": 6, "node": "Peek", "port": "left", "a": NOTE, "b": GUESS}
+    assert shape(full["rounds"], "onlyA", "onlyB") == shape(diff["rounds"], "onlySource", "onlyFork")
+    # review and run revoked, read kept: the same alignment, no restricted value, no change and no first change
+    priv.grant("review", False)
+    priv.grant("run", False)
+    before = counts(st)
+    seen = debug.compare_runs(st.host, st.actor, {"a": rid, "b": fork})
+    steps = seen["steps"]
+    assert all(not x["changed"] for r in steps["rounds"] for x in r["steps"]) and steps["firstChange"] is None
+    assert [(r["round"], [x["node"] for x in r["steps"]]) for r in steps["rounds"]] == \
+        [(r["round"], [x["node"] for x in r["steps"]]) for r in full["rounds"]]
+    assert NOTE not in json.dumps(seen, default=str) and GUESS not in json.dumps(seen, default=str)
+    assert shape(steps["rounds"], "onlyA", "onlyB") == shape(forks.diff(st.host, st.actor, fork)["rounds"],
+                                                              "onlySource", "onlyFork")
+    assert counts(st) == before
+    priv.grant("read", False)
+    with pytest.raises(ApiError) as e:
+        debug.compare_runs(st.host, st.actor, {"a": rid, "b": fork})
+    assert e.value.status in (403, 404)
