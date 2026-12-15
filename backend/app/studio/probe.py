@@ -22,7 +22,7 @@ def enqueue(key,value,path=DB,*,expected_store=None):
         return {"id":_insert_probe(db,key,value,digest)}
 
 def tick(path=DB, fault=None,*,expected_store=None):
-    # Only pure, local arithmetic runs under the lock. Future slow adapters must claim, release and finalize.
+    # Only pure, local arithmetic runs under the lock. Future slow adapters must lease, release and finalize.
     with connection(path) as db:
         if not db.execute("SELECT 1 FROM probe_job WHERE state='ready' LIMIT 1").fetchone():
             return False
