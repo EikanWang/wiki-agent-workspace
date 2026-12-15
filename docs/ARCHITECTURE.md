@@ -172,7 +172,10 @@ backend/app/
                    across Rounds), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, narrowed by call-site limits, with
-                   secret references resolved only at use, IsolatedSink, Artifacts), runs.py
+                   secret references resolved only at use, IsolatedSink, Artifacts), access.py
+                   (current-permission checks: host grants and viewers, private Skill markers and their owner,
+                   restricted values, hidden definitions and runs, the access side of a binding preview, tool
+                   denials at dispatch and per call, the assembled-input record, export filtering), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans, boundaries and historical
                    fork; tick() drives runs whose Waits expired), debug.py (the debugger: gates via Engine.hold,
                    after-phase rules and crash faults via Engine.on_commit, step into / over / out intents, the

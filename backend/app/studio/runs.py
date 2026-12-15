@@ -25,7 +25,7 @@ from ..workflows.native import calls
 from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import all_nodes, inputs_of, optional_inputs
 from ..workflows.native.types import check as check_value
-from . import compose, release, service
+from . import access, compose, release, service
 from . import usage as usage_mod
 from .host import Host
 from .impls import expr
@@ -187,11 +187,16 @@ def meta_row(host: Host, actor: str, rid: str, cap: str = "read"):
         if row is None:
             raise missing("run not found")
         service.require_cap(db, actor, row["project_id"], cap)
+        if release._rev(db, row["root_rev"])["def_id"] in access.hidden(db, actor, row["project_id"]):
+            raise missing("run not found")
         return row
     return host.session.read(get)
 
 
-def viewer(actor: str) -> str:
+def viewer(actor: str, host: Host | None = None, project: str | None = None) -> str:
+    """The view `actor` reads restricted values in: with a project, its current grants decide (`access.viewer`)."""
+    if host is not None and project is not None:
+        return host.session.read(access.viewer, actor, project)
     return "reviewer" if actor == service.REVIEWER else "author"
 
 
@@ -218,15 +223,20 @@ def get_run(host: Host, actor: str, rid: str) -> dict[str, Any]:
                            "state": meta["state"]}
     if root is None:
         return dict(out, status="launching")
+    gone = access.hidden_runs(host, actor, meta, tree)
+    if gone:  # an invocation of a definition hidden from the actor leaves no entry and no charge in its views
+        tree = [r for r in tree if r.id not in gone]
+        with host.db.read() as s:
+            out["budget"]["used"] -= len(list(s.scalars(select(WfCharge.op_id).where(WfCharge.run_id.in_(list(gone))))))
     out |= {"status": root.status, "exitReason": root.exit_reason, "error": root.error_code,
             "node": root.node, "loop": root.loop_node, "round": root.iteration,
-            "outputs": _seen_outputs(host, root, actor),
+            "outputs": _seen_outputs(host, root, actor, meta["project_id"]),
             "invocations": [{"run": r.id, "parent": r.parent_id, "depth": r.depth, "callPath": r.call_path,
                              "status": r.status, "exitReason": r.exit_reason, "node": r.node, "round": r.iteration,
                              "workflow": host.session.read(_rev_of_realised, r.wf_id)} for r in tree if r.id != rid],
             **_gates(host, rid),
             "waits": waits(host, actor, rid)}
-    return out
+    return access.shown(host, actor, meta, out)
 
 
 def _gates(host: Host, rid: str) -> dict[str, Any]:
@@ -236,7 +246,7 @@ def _gates(host: Host, rid: str) -> dict[str, Any]:
     return {"gate": held[0] if held else None, "gates": held}
 
 
-def _seen_outputs(host: Host, root: WfRun, actor: str) -> Any:
+def _seen_outputs(host: Host, root: WfRun, actor: str, project: str) -> Any:
     raw = json.loads(root.output_json) if root.output_json else None
     if not isinstance(raw, dict):
         return raw
@@ -248,7 +258,7 @@ def _seen_outputs(host: Host, root: WfRun, actor: str) -> Any:
     shown = {}
     types = _end_types(d)
     for k, v in end.items():
-        shown[k] = nsvc.seen(reg, v, types.get(k, "Text"), viewer(actor)) if k in types else v
+        shown[k] = nsvc.seen(reg, v, types.get(k, "Text"), viewer(actor, host, project)) if k in types else v
     return dict(raw, outputs=shown)
 
 
@@ -279,8 +289,10 @@ def events(host: Host, actor: str, rid: str, after: int = 0, limit: int = 1000) 
     one, and its last checkpoint is never split (a page may hold more than `limit` transitions)."""
     from . import debug
 
-    meta_row(host, actor, rid)
+    meta = meta_row(host, actor, rid)
     tree = {r.id: r for r in _tree(host, rid)}
+    for gone in access.hidden_runs(host, actor, meta, list(tree.values())):
+        tree.pop(gone)
     with host.db.read() as s:
         rows = list(s.scalars(select(WfTransition).where(WfTransition.run_id.in_(list(tree)), WfTransition.id > after)
                               .order_by(WfTransition.id).limit(limit)))
@@ -296,23 +308,25 @@ def events(host: Host, actor: str, rid: str, after: int = 0, limit: int = 1000) 
                     "loop": t.loop_node, "round": t.iteration, "node": t.node, "handler": t.handler,
                     "attempt": t.attempt, "op": t.op_id, "outcome": t.outcome, "note": t.note,
                     "route": json.loads(t.route_json) if t.route_json else None})
-    return out
+    return access.shown(host, actor, meta, out)
 
 
 def data(host: Host, actor: str, rid: str, invocation: str | None = None) -> dict[str, Any]:
     """Every data version of the run (or one of its invocations), as the actor may see it (`native/service.run_data`)."""
-    meta_row(host, actor, rid)
-    target = _member(host, rid, invocation)
-    return nsvc.run_data(host.engine, target, viewer(actor))
+    meta = meta_row(host, actor, rid)
+    target = _member(host, rid, invocation, access.hidden_runs(host, actor, meta, _tree(host, rid)))
+    return access.shown(host, actor, meta, nsvc.run_data(host.engine, target, viewer(actor, host, meta["project_id"])))
 
 
 def round_view(host: Host, actor: str, rid: str, round_: int | None = None, loop: str | None = None,
                invocation: str | None = None) -> dict[str, Any]:
     """One Round as it was committed (`native/service.replay`): nothing newer than the Round is substituted."""
-    meta_row(host, actor, rid)
-    target = _member(host, rid, invocation)
+    meta = meta_row(host, actor, rid)
+    gone = access.hidden_runs(host, actor, meta, _tree(host, rid))
+    target = _member(host, rid, invocation, gone)
     try:
-        return nsvc.replay(host.engine, target, viewer(actor), round_, loop)
+        return access.shown(host, actor, meta, access.without_calls(nsvc.replay(
+            host.engine, target, viewer(actor, host, meta["project_id"]), round_, loop), gone))
     except nsvc.ServiceError as exc:
         raise ApiError(exc.status, exc.code.lower(), str(exc)) from None
 
@@ -320,8 +334,8 @@ def round_view(host: Host, actor: str, rid: str, round_: int | None = None, loop
 def invocation_tree(host: Host, actor: str, rid: str) -> dict[str, Any]:
     """The invocation tree of a run (`native/calls.tree`), each invocation naming the authored workflow revision it
     runs ({id: definition, revision: number}) instead of its realised id."""
-    meta_row(host, actor, rid)
-    tree = calls.tree(host.engine, rid)
+    meta = meta_row(host, actor, rid)
+    tree = calls.tree(host.engine, rid, access.visible_wf(host, actor, meta))
 
     def authored(node: dict[str, Any]) -> None:
         w = node.get("workflow")
@@ -331,13 +345,23 @@ def invocation_tree(host: Host, actor: str, rid: str) -> dict[str, Any]:
         for c in node.get("children") or []:
             authored(c)
     authored(tree)
-    return {"root": rid, "selected": rid, "tree": tree}
+    gone = access.hidden_runs(host, actor, meta, _tree(host, rid))
+    if gone:  # an invocation hidden from the actor leaves no node, count or charge in the tree
+
+        def prune(node: dict[str, Any]) -> None:
+            node["children"] = [c for c in node.get("children") or [] if not c.get("restricted")]
+            for c in node["children"]:
+                prune(c)
+        prune(tree)
+        with host.db.read() as s:
+            tree["activations"] -= len(list(s.scalars(select(WfCharge.op_id).where(WfCharge.run_id.in_(list(gone))))))
+    return access.shown(host, actor, meta, {"root": rid, "selected": rid, "tree": tree})
 
 
-def _member(host: Host, rid: str, invocation: str | None) -> str:
+def _member(host: Host, rid: str, invocation: str | None, hidden: set[str] = frozenset()) -> str:
     if invocation is None:
         return rid
-    if invocation not in {r.id for r in _tree(host, rid)}:
+    if invocation not in {r.id for r in _tree(host, rid)} or invocation in hidden:
         raise missing("no such invocation of this run")
     return invocation
 
@@ -345,15 +369,19 @@ def _member(host: Host, rid: str, invocation: str | None) -> str:
 def list_runs(host: Host, actor: str, project: str) -> list[dict[str, Any]]:
     def rows(db):
         service.require_cap(db, actor, project, "read")
-        return db.execute("SELECT run_id, root_rev, mode, origin, created_seq FROM run_meta WHERE project_id=? "
-                          "ORDER BY created_seq DESC", (project,)).fetchall()
+        gone = access.hidden(db, actor, project)
+        return [r for r in db.execute("SELECT m.run_id, m.root_rev, m.mode, m.origin, m.created_seq, r.def_id "
+                                      "FROM run_meta m JOIN revision r ON r.rev_id=m.root_rev WHERE m.project_id=? "
+                                      "ORDER BY m.created_seq DESC", (project,)).fetchall() if r[5] not in gone]
     return [{"run": r[0], "revision": r[1], "mode": r[2], "origin": r[3], "status": status_of(host, r[0])}
             for r in host.session.read(rows)]
 
 
 # ====================================================================== waits and replies
 def waits(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
-    ids = [r.id for r in _tree(host, rid)]
+    tree = _tree(host, rid)
+    gone = access.hidden_runs(host, actor, meta_row(host, actor, rid), tree)
+    ids = [r.id for r in tree if r.id not in gone]
     with host.db.read() as s:
         ws = list(s.scalars(select(WfWait).where(WfWait.run_id.in_(ids), WfWait.status == "active")))
     out = []
@@ -599,12 +627,15 @@ async def command(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dic
 
 
 def verdicts(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
-    meta_row(host, actor, rid)
-    ids = [r.id for r in _tree(host, rid)]
+    meta = meta_row(host, actor, rid)
+    tree = _tree(host, rid)
+    gone = access.hidden_runs(host, actor, meta, tree)
+    ids = [r.id for r in tree if r.id not in gone]
     rows = host.session.read(lambda db: db.execute(
         f"SELECT * FROM check_result WHERE run_id IN ({','.join('?' * len(ids))}) ORDER BY seq", ids).fetchall())
-    return [{"run": r["run_id"], "rule": r["rule_id"], "site": r["site"], "seq": r["transition_seq"],
-             "verdict": r["verdict"], "operands": json.loads(r["operands"])} for r in rows]
+    return access.shown(host, actor, meta, [{"run": r["run_id"], "rule": r["rule_id"], "site": r["site"],
+                                             "seq": r["transition_seq"], "verdict": r["verdict"],
+                                             "operands": json.loads(r["operands"])} for r in rows])
 
 
 # ====================================================================== Rounds and historical forks
@@ -670,6 +701,9 @@ def usage(host: Host, actor: str, rid: str, cut: int | None = None) -> dict[str,
                          "ORDER BY recorded_seq", (rid, cut, cut)).fetchall()
         return atts, obs, usage_mod.scopes(db, atts)
     atts, obs, scope = host.session.read(get)
+    gone = access.hidden_ops(host, actor, meta)
+    atts = [a for a in atts if a["op_id"] not in gone]  # no attempt, timing or usage of a hidden invocation
+    obs = [o for o in obs if o["attempt_id"] in {a["attempt_id"] for a in atts}]
     out = usage_mod.project(atts, obs, scope)
     return {"run": rid, "attempts": [{"attempt": a["attempt_id"], "op": a["op_id"], "attemptNo": a["attempt_no"],
                                       "call": a["call_no"], "provider": a["provider"], "model": a["model_ref"],

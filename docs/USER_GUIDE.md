@@ -1723,14 +1723,25 @@ network or a real model: Agents answer through deterministic local test provider
   **Archive** hides a component from pickers without breaking anything that pins it.
 - **Workflows** use the same canvas as Workflows: the palette lists the project's catalog (the store's capability
   packs plus the project's own Agents and workflows). Wire ports by dragging or with the keyboard.
-- **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy:
-  any other call stops the run `failed` / `access_denied`, and every call is recorded.
+- **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy
+  and what the host currently grants: any other call stops the run `failed` / `access_denied`, and every call is
+  recorded. Tools an Agent cannot work without go in its required tools; if they are not granted, validation says
+  `missing_grant`.
   - An Agent names the secrets it may use by reference (`"secrets": ["NAME"]`), never by value. The host keeps
     each value in the file `NAME` of the folder `<store>.sqlite3.secrets` beside the store, and gives it only to the tool call
     that names it. A value never shows in a body, a preview, a run record or an export.
   - An Agent node (or a call of a child workflow) can narrow the Agent's tools at that place:
     `"limits": {"tools": [...], "maxToolCalls": n}`. A refused call is recorded and never runs. A limit cannot add
     a tool the Agent does not have.
+- **Private Skills.** Text listed under `private:` in a Skill's front matter, and its `private/` files, belong to the
+  first Agent that uses the Skill. Another Agent using it, or a copy of it, is refused. That text never reaches
+  another Agent and is hidden in run views unless you hold the **review** right. Values of a reviewer-only type are
+  shown as `restricted` in the same way.
+- **Hiding.** An owner can hide a component from another person: it disappears from their lists, exports and runs.
+- **Changing a binding.** A binding preview also lists the tools the site will have before and after the change,
+  and what blocks it. Saving the change as a draft needs the edit right; activating it needs the admin right. If a
+  grant is revoked after the preview, the preview is out of date: preview again. A Policy is applied to a workflow
+  in two steps: first to the Agent (a new Agent revision), then to the workflow site that uses it.
 - **Optional inputs and null.** A run input marked `"required": false` may be left out; it is then absent, which is
   not the same as `null`. `null` is a value only for a type marked `"nullable": true`. The End
   `core.project@1` returns any values unchanged, with their own types and units.

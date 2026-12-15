@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import forks, observations, release, runs, service, store
+from . import access, forks, observations, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -515,6 +515,44 @@ async def fork_launch(name: str, rid: str, request: Request, body: dict[str, Any
     else:
         _after(ctx, name, h, res["run"])
     return dict(res, status=runs.status_of(h, res["run"]))
+
+
+# --------------------------------------------------------------------------- access (`access.py`)
+@router.get("/stores/{name}/projects/{project}/host-grants")
+def host_grants(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+
+    def get(db):
+        service.require_cap(db, _actor(request, h), project, "read")
+        return {"principal": access.HOST, "hostGrants": sorted(access.host_grants(db, project))}
+    return h.session.read(get)
+
+
+@router.post("/stores/{name}/projects/{project}/visibility")
+def set_visibility(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                   ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(access.set_visibility, _actor(request, h), project, body.get("principal"),
+                           body.get("definition"), bool(body.get("visible", False)))
+
+
+@router.get("/stores/{name}/revisions/{rev}/skill")
+def bound_skill(name: str, rev: str, request: Request, path: str = Query(...), digest: str | None = Query(None),
+                ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(access.bound_skill, _actor(request, h), rev, path, digest)
+
+
+@router.get("/stores/{name}/runs/{rid}/tools")
+def run_tools(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"calls": access.tool_log(h, _actor(request, h), rid)}
+
+
+@router.get("/stores/{name}/runs/{rid}/export")
+def export_run(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return access.export_run(h, _actor(request, h), rid)
 
 
 # --------------------------------------------------------------------------- app lifecycle

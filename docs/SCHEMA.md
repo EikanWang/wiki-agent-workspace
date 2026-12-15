@@ -1081,7 +1081,7 @@ The M0 diagnostic probe (migration 002): a keyed increment.
 |---|---|---|
 | `principal_id` | TEXT FK → `principal` | Grantee. |
 | `project_id` | TEXT FK → `project` | Project (`local`: store-wide, e.g. `admin` to create projects and install packs). |
-| `capability` | TEXT | `read`, `edit`, `run`, `debug`, `approve`, `answer`, `admin`, … |
+| `capability` | TEXT | `read`, `edit`, `run`, `debug`, `approve`, `answer`, `admin`; `review` (read restricted values and private markers); `hide:<def_id>` (that definition is hidden from the grantee). Rows of principal `local-host` record the project's host ceiling (`read`, `write`, …; a revoked row removes it). |
 | `granted_seq` | INTEGER | Clock value of the grant. |
 | `revoked` | INTEGER 0/1 | 1 once revoked (rows are kept). |
 
@@ -1450,17 +1450,18 @@ simulated rows are not stored here: they live in its `branch_origin.overrides`.
 
 ### `local_artifact`
 
-Records sealed by capabilities during a run: tool-call audit records and sealed artifacts.
+Records sealed by capabilities during a run: tool-call audit records, the assembled input of every provider
+attempt, binding-scoped memory and sealed artifacts.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `artifact_id` | TEXT PK | `tc_…` (audit record) or `la_…` (artifact). An `la_` id is a valid artifact reference (`{ref, version: 1, sha256}`) for the release resolver. |
+| `artifact_id` | TEXT PK | `tc_…` (audit record), `as_…` (assembled input), `me_…` (memory) or `la_…` (artifact). An `la_` id is a valid artifact reference (`{ref, version: 1, sha256}`) for the release resolver. |
 | `run_id` | TEXT | Root run. |
 | `op_id` | TEXT | Operation that wrote it. |
-| `kind` | TEXT | `tool_call`, or the artifact kind (`wiki_state`, `release_candidate`). |
+| `kind` | TEXT | `tool_call`, `assembled` (`{run, invocation, op, attempt, role, title, site, skill, invoked, state, messages, data, tools, memory, retrieved}`, host evidence never shown in ordinary views), `memory` (`{scope, key, value}`, readable only within its binding scope), or the artifact kind. |
 | `intent_key` | TEXT | Idempotency key (UNIQUE with run and kind): a replayed operation writes nothing twice. |
 | `body` | TEXT (JSON) | Audit record `{recordId, run, op, attempt, role, title, node, iteration, tool, capability, action, args, status, reason, result}` or the artifact content. |
-| `state` | TEXT | Audit record: `ok`, `failed` or `denied`; artifact: `sealed`. |
+| `state` | TEXT | Audit record: `ok`, `failed` or `denied`; assembled input: the attempt's state; memory and artifact: `sealed`. |
 | `seq` | INTEGER | Clock value. |
 
 ### `merge_receipt`

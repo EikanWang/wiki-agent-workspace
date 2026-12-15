@@ -175,7 +175,11 @@ def test_usg03_a_visible_estimate_names_its_tokenizer_and_omissions_and_keeps_no
     assert {(r["metric"], r["source"], r["report_id"]) for r in rows} == {
         ("input_tokens", "estimate:utf8-bytes-4@1", "estimate"), ("output_tokens", "estimate:utf8-bytes-4@1", "estimate")}
     assert all(type(r["value"]) is int for r in rows)
-    assert st.r(lambda db: db.execute("SELECT count(*) FROM local_artifact").fetchone()[0]) == before
+    # (the only new host record is the attempt's isolation record, which keeps digests and the tool manifest)
+    added = st.r(lambda db: [(r[0], json.loads(r[1])) for r in db.execute(
+        "SELECT kind, body FROM local_artifact ORDER BY seq").fetchall()[before:]])
+    assert [k for k, _ in added] == ["assembled"]
+    assert not {"messages", "data"} & set(added[0][1]) and "remaining" not in json.dumps(added[0][1])
 
 
 def test_usg04_cumulative_10_25_then_final_30_twice_counts_30_once(st):

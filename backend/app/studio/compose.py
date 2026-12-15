@@ -34,7 +34,7 @@ from typing import Any
 from ..errors import ApiError
 from ..workflows import agents
 from ..workflows.native import grammar
-from . import release, service
+from . import access, release, service
 from .release import digest_of
 from .service import bad, conflict, diag, errors_of, loads, rejected, strip_key
 
@@ -492,6 +492,7 @@ def preview_binding(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                                  "to": [realm.name(x) for x in pv["dependencies"]["to"]]},
                 "otherSites": others,
                 "authority": {"from": realm.authority(), "to": after_realm.authority()}}
+        acc = access.binding_access(db, project, holder_node(content, path), holder[nid], site)
     elif kind in ("agent", "role") and COMPONENT_SITE.fullmatch(site):
         if tgt["kind"] != cur["kind"]:
             raise rejected(f"{site} binds a {cur['kind']}: select a {cur['kind']} revision", "incompatible_kind",
@@ -502,15 +503,21 @@ def preview_binding(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         else:
             candidate[site] = tgt["rev_id"]
         out |= {"node": {"from": cur["rev_id"], "to": tgt["rev_id"]}}
+        acc = access.binding_access(db, project, content, candidate, def_id=def_id)
     else:
         raise rejected(f"{site} is not a site this preview rebinds", "unknown_site",
                        [diag("site", "unknown_site", "name a call site or a component pin")])
+    # the access rules (`access.binding_access`): the site's effective tool manifest now and after, and what blocks it
+    out["manifest"] = acc["manifest"]
+    diags += [d for d in acc["diagnostics"] if (d["path"], d["code"]) not in {(x["path"], x["code"]) for x in diags}]
     seen = {(x["path"], x["code"]) for x in diags}
     for e in service.validate_component(db, project, kind, candidate, actor, def_id):
         if (e["path"], e["code"]) not in seen and not (e["code"] == "route_repair"):
             diags.append(e)
     unchanged = candidate == content
-    token = digest_of({"head": head["rev_id"], "site": site, "target": tgt["rev_id"], "candidate": candidate})
+    # a later revocation (host ceiling, the actor's rights) makes the preview stale like a moved head
+    token = digest_of({"head": head["rev_id"], "site": site, "target": tgt["rev_id"], "candidate": candidate,
+                       "access": access.authority_state(db, actor, project)})
     return {**out, "diagnostics": diags, "unchanged": unchanged, "runnable": not errors_of(diags) and not unchanged,
             "token": token, "candidate": candidate}
 
@@ -526,7 +533,7 @@ def _commit(db, actor: str, head, pv: dict[str, Any], body: dict[str, Any], note
         raise conflict(f"{head['name']} is at revision {latest['number']}, not {head['number']}: preview again",
                        "stale_head", head={"revision": latest["rev_id"], "number": latest["number"]})
     if body.get("token") is not None and body["token"] != pv["token"]:
-        raise conflict("the preview no longer matches the head: preview again", "stale_preview")
+        raise conflict("the preview no longer matches the head or the current grants: preview again", "stale_preview")
     if pv["unchanged"]:
         raise rejected("the binding is unchanged", "unchanged", [diag(pv["site"], "unchanged", "nothing to adopt")])
     d = service.definition(db, head["def_id"])
@@ -540,6 +547,7 @@ def _commit(db, actor: str, head, pv: dict[str, Any], body: dict[str, Any], note
         saved = service.update_draft(db, actor, dr["draft"], {"generation": dr["generation"], "body": pv["candidate"]})
         return {**res, "activated": False, "draft": saved["draft"], "generation": saved["generation"],
                 "diagnostics": pv["diagnostics"]}
+    access.require_adopt(db, actor, head["project_id"])  # activation is not editing
     pub = service.publish_revision(db, actor, d, pv["candidate"], loads(head["layout"]), note)
     # content identical to an earlier revision is that revision (one digest per definition): the head does not move
     return {**res, "activated": pub["created"], "revision": pub["revision"], "number": pub["number"], "created": pub["created"],
@@ -592,9 +600,11 @@ def rollback(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
             candidate = copy.deepcopy(content)
             holder, nid = _at(candidate, m.group(1))
             holder[nid] = holder_node(old, m.group(1))
+            acc = access.binding_access(db, head["project_id"], holder_node(content, m.group(1)),
+                                        holder[nid], site)
             pv = {"site": site, "unchanged": candidate == content, "candidate": candidate,
-                  "diagnostics": service.validate_component(db, head["project_id"], "workflow", candidate, actor,
-                                                            head["def_id"]),
+                  "diagnostics": acc["diagnostics"] + service.validate_component(
+                      db, head["project_id"], "workflow", candidate, actor, head["def_id"]),
                   "token": None}
         else:
             pv = preview_binding(db, actor, {"revision": head["rev_id"], "site": site,
@@ -699,12 +709,20 @@ def library(db, actor: str, project: str, q: str | None = None, kind: str | None
 
 
 # ====================================================================== export and import
+def _exported(db, actor: str, project: str, doc: dict[str, Any]) -> dict[str, Any]:
+    """The one exit of every Studio export document: as `actor` may take it now (`access.filter_export`: nothing of a
+    definition hidden from them), then signed."""
+    doc = access.filter_export(db, actor, project, doc)
+    return dict(doc, digest=digest_of(doc))
+
+
 def export_project(db, actor: str, project: str) -> dict[str, Any]:
-    """Every definition of a project with all its revisions (body, layout, note) and the blobs its Skills hold, in a
-    store-independent document. References stay the store's ids; `import_project` maps them to the new ones."""
+    """Every definition of a project the actor may see, with all its revisions (body, layout, note) and the blobs its
+    Skills hold, in a store-independent document. References stay the store's ids; `import_project` maps them to the
+    new ones."""
     service.require_cap(db, actor, project, "read")
     name = db.execute("SELECT name FROM project WHERE project_id=?", (project,)).fetchone()[0]
-    return _document(db, project, name, None)
+    return _exported(db, actor, project, _document(db, actor, project, name, None))
 
 
 def export_revision(db, actor: str, rev_id: str) -> dict[str, Any]:
@@ -724,15 +742,16 @@ def export_revision(db, actor: str, rev_id: str) -> dict[str, Any]:
         todo += [x[0] for x in db.execute("SELECT rev_id FROM revision WHERE def_id=? AND number<?",
                                           (r["def_id"], r["number"]))]
         todo += [dep for _, dep in release._pins(db, rid)]
-    doc = {k: v for k, v in _document(db, row["project_id"], row["name"], upto).items() if k != "digest"}
+    doc = _document(db, actor, row["project_id"], row["name"], upto)
     doc["root"] = {"definition": row["def_id"], "revision": rev_id}
-    return dict(doc, digest=digest_of(doc))
+    return _exported(db, actor, row["project_id"], doc)
 
 
-def _document(db, project: str, name: str, upto: dict[str, int] | None) -> dict[str, Any]:
+def _document(db, actor: str, project: str, name: str, upto: dict[str, int] | None) -> dict[str, Any]:
+    gone = access.hidden(db, actor, project)  # (their Skills' blobs are not collected either)
     defs, blobs = [], {}
     for d in db.execute("SELECT * FROM definition WHERE project_id=? ORDER BY created_seq", (project,)).fetchall():
-        if upto is not None and d["def_id"] not in upto:
+        if d["def_id"] in gone or (upto is not None and d["def_id"] not in upto):
             continue
         revs = []
         for r in db.execute("SELECT * FROM revision WHERE def_id=? AND number<=? ORDER BY number",
@@ -745,8 +764,7 @@ def _document(db, project: str, name: str, upto: dict[str, int] | None) -> dict[
                          "note": r["note"]})
         defs.append({"key": d["def_id"], "kind": d["kind"], "name": d["name"], "archived": bool(d["archived"]),
                      "revisions": revs})
-    doc = {"format": FORMAT, "name": name, "definitions": defs, "blobs": blobs}
-    return dict(doc, digest=digest_of(doc))
+    return {"format": FORMAT, "name": name, "definitions": defs, "blobs": blobs}
 
 
 def _refs(v: Any, revs: set[str], defs: set[str], out: set[tuple[str, Any]]) -> None:

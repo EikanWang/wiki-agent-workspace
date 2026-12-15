@@ -18,6 +18,7 @@ notion of, through the engine's own extension points:
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import threading
@@ -31,7 +32,7 @@ from ..workflows.engine import Engine
 from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
-from . import impls, release, service, usage
+from . import access, impls, release, service, usage
 from .release import canonical, digest_of
 from .store import packages_root
 
@@ -61,7 +62,8 @@ class LocalModel:
         root = hc.run.root or hc.run.id
         t0 = time.time()
         state, error, reply, data = "succeeded", None, None, request.get("data") or {}
-        inst = None
+        inst = box = None
+        invoked = False
         try:
             impls.load()
             if pdesc is None or pdesc.get("impl") not in impls.PROVIDERS:
@@ -77,13 +79,18 @@ class LocalModel:
                 raise Rejected("provider_failed", "the provider failed permanently (permanentFailure)",
                                [{"path": "model.settings.permanentFailure", "code": "provider_failed"}])
             injected = max([int(settings.get("transientFailures") or 0)] +
-                           [int(f.get("transient") or 0) for f in self.host.faults if _fault_at(f, hc.run)])
+                           [int(f.get("transient") or 0) for f in self.host.faults if _fault_at(f, hc.run)
+                            and not f.get("after")])
             if transient < injected:
                 state = "transient"
                 raise TransientError(f"the provider failed transiently (call {transient + 1} of {injected} injected)")
             box = Toolbox(self.host, hc, root, attempt)
+            request["tools"] = box.manifest()
             try:
-                if getattr(inst, "uses_tools", False):
+                access.check_dispatch(self.host, hc, request, box)
+                invoked = True
+                # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
+                if getattr(inst, "uses_tools", False) and "toolbox" in inspect.signature(inst.answer).parameters:
                     outcome, values = inst.answer(meta, data, settings, toolbox=box)
                 else:
                     outcome, values = inst.answer(meta, data, settings)
@@ -94,6 +101,12 @@ class LocalModel:
                 state = "permanent"
                 error = "access_denied"
                 raise
+            access.check_reply(self.host, hc, box, values)
+            # a test fault after the provider answered (its tool calls done): the operation is retried
+            late = max([0] + [int(f.get("transient") or 0) for f in self.host.faults if f.get("after") and _fault_at(f, hc.run)])
+            if self.host.session.read(_transient_count, hc.op_id) < late:
+                state = "transient"
+                raise TransientError("the provider failed transiently after answering (injected)")
             reply = {"outcome": outcome, "data": box.stamp(values)}
             return reply
         except Rejected as exc:
@@ -102,8 +115,13 @@ class LocalModel:
         except TransientError as exc:
             error = str(exc)
             raise
+        except Denied:
+            state, error = "permanent", "access_denied"
+            raise
         finally:
             t1 = time.time()
+            if box is not None:
+                access.record_assembled(self.host, hc, box, request, invoked, error or state)
             self.host.session.write(_record_dispatch, {
                 "run": root, "op": hc.op_id, "attempt": attempt, "provider": prof.get("provider") or "",
                 "model": role.model, "state": state, "error": error, "t0": t0, "t1": t1, "data": data,
@@ -127,17 +145,26 @@ class Toolbox:
         grants = (hc.registry.metadata.get("agents") or {}).get(role.id) or {}
         self.tools: list[dict[str, Any]] = grants.get("tools") or []
         self.allow = grants.get("allow")
+        self.required = grants.get("required") or []
         self.secrets: set[str] = set(grants.get("secrets") or [])
         self.limits = call_limits(hc.registry, hc.run, hc.node)
         self.records: list[str] = []
+        self.recalled: list[dict[str, Any]] = []
+        self.retrieved: list[dict[str, Any]] = []
         self.ran = 0  # the calls that reached a tool (a refused call is not one)
         self._credential: str | None = None
         self._resolved: set[str] = set()
         self.project = host.session.read(lambda db: (db.execute("SELECT project_id FROM run_meta WHERE run_id=?",
                                                                 (root,)).fetchone() or [""])[0])
+        # the effective tools are decided now, from the current host grants (`access.effective`)
+        self.effective, self.dropped = access.effective(grants, host.session.read(access.host_grants, self.project))
 
     def actions(self) -> list[str]:
-        return sorted({t["descriptor"].get("action") or t["descriptor"]["ref"] for t in self.tools})
+        return sorted({t["action"] for t in self.effective})
+
+    def manifest(self) -> list[dict[str, Any]]:
+        """The tool manifest of this provider call: only the actions it may use."""
+        return [dict(t) for t in self.effective]
 
     def call(self, action: str, args: dict[str, Any], credential: str | None = None) -> dict[str, Any]:
         """Run the granted tool that carries out `action` (its descriptor's `action`, else its ref). An action the Agent
@@ -153,10 +180,9 @@ class Toolbox:
                        if isinstance(lim.get("tools"), list) and action not in lim["tools"]), None)
         cap = min([int(lim["maxToolCalls"]) for _, lim in self.limits if type(lim.get("maxToolCalls")) is int],
                   default=None)
-        if t is None:
-            status, reason = "denied", f"{self.title} holds no tool for {action}"
-        elif self.allow is not None and t["scope"] not in self.allow:
-            status, reason = "denied", f"the policy of {self.title} does not grant {t['scope']}"
+        reason = access.tool_denial(self, t, action, args)
+        if reason is not None:
+            status = "denied"
         elif narrow is not None:
             status, reason = "denied", narrow
         elif cap is not None and self.ran >= cap:
@@ -183,6 +209,42 @@ class Toolbox:
         if status == "denied":
             raise Denied(reason)
         return {"record": rec, "status": status, "reason": reason, "result": result}
+
+    def sink_write(self, args: dict[str, Any], tool: str = "tool") -> dict[str, Any]:
+        return access.sink_write(self, args, tool)
+
+    def private(self, path: str, skill: Any = None) -> str:
+        """A private file of the bound Skill (`access.private_file`); audited like a tool call."""
+        return self._audited("private", {"path": path, "skill": skill}, lambda: access.private_file(self, path, skill))
+
+    def remember(self, key: str, value: Any) -> dict[str, Any]:
+        return self._audited("memory.remember", {"key": key}, lambda: access.remember(self, key, value))
+
+    def recall(self, key: str) -> Any:
+        return self._audited("memory.recall", {"key": key}, lambda: access.recall(self, key), keep=False)
+
+    def artifact(self, ref: Any) -> Any:
+        return self._audited("artifact.read", {"ref": ref}, lambda: access.read_artifact(self, ref), keep=False)
+
+    def _audited(self, action: str, args: dict[str, Any], fn: Any, keep: bool = True) -> Any:
+        status, reason, result = "ok", None, None
+        try:
+            result = fn()
+        except Denied as exc:
+            status, reason = "denied", str(exc)
+        except LookupError as exc:
+            status, reason = "failed", str(exc)
+        rec = self.host.session.write(_record_tool_call, {
+            "run": self.root, "op": self.hc.op_id, "attempt": self.attempt, "n": len(self.records) + 1,
+            "role": self.role, "title": self.title, "node": self.hc.node, "iteration": self.hc.run.iteration,
+            "tool": None, "capability": None, "action": action, "args": args, "status": status, "reason": reason,
+            "result": result if keep and not isinstance(result, str) else None})
+        self.records.append(rec)
+        if status == "denied":
+            raise Denied(reason)
+        if status == "failed":
+            raise LookupError(reason)
+        return result
 
     def credential(self) -> str:
         """The value of the running call's secret reference, resolved by the host now (`Host.secret`)."""
@@ -425,6 +487,9 @@ class Host:
         # test-only fault hook: {site?, call?, transient: n} or {site?, call?, kind?, crash: before_commit | after_commit}
         self.faults: list[dict[str, Any]] = []
         self.gate_ttl: float | None = None  # seconds a debug gate stays valid (None: no expiry)
+        # the assembled content of recent provider attempts (messages, data, recalled memory), in memory only:
+        # isolation checks read it (`access.assembled`); the store keeps no prompt content
+        self.evidence: dict[str, dict[str, Any]] = {}
         self.clock: Any = SystemClock()  # the clock of every run of this store (wait deadlines); a test may replace it
         self.engine.hold = lambda run: bool(self.hold_fn and self.hold_fn(self, run))
         self.engine.on_commit = lambda *a: debug.on_commit(self, *a)

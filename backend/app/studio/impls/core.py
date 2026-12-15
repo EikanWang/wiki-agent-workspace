@@ -74,12 +74,14 @@ def decide(desc: dict[str, Any]):
     is the deciding principal."""
     decisions = desc["decisions"]
     port = next(iter(desc["outputs"]))
+    emit_value = desc.get("emit") == "value"  # the decision itself is the output (else the deciding principal)
 
     def resolve(ctx, values, payload):
         key = json.dumps(payload.get("value"))
         if key not in decisions:
             return None
-        return NativeResult(decisions[key], {port: str(payload.get("actor") or "")}, note=f"{decisions[key]} by {payload.get('actor') or 'reply'}")
+        out = payload.get("value") if emit_value else str(payload.get("actor") or "")
+        return NativeResult(decisions[key], {port: out}, note=f"{decisions[key]} by {payload.get('actor') or 'reply'}")
     return resolve
 
 
@@ -105,13 +107,69 @@ class ExpressionProvider:
     """The deterministic local provider: it evaluates the pinned Skill's declared output expressions.
 
     Skill front matter: `parameters` (the input names it reads), `requires` {name: Boolean expression} checked
-    before anything is produced, `outputs` {port: expression}, and optionally `outcome` or `outcomeWhen`
-    {outcome: Boolean expression} (the first that holds)."""
+    before anything is produced, `outputs` {port: expression, or {field: expression} for a record}, and
+    optionally `outcome` or `outcomeWhen` {outcome: Boolean expression} (the first that holds).
+
+    `steps` (optional) run in order before the outputs, each through the host's Toolbox and bound under its `as`
+    name: `call` (a tool action with `args` {name: expression}), `remember` (a key and a `value` expression),
+    `recall` (a key), `private` (a file of the bound Skill, optionally naming another `skill`) or `artifact` (an
+    expression giving a record reference). A refused step fails the call unless it is `optional` (then it is bound
+    to {status: denied, reason})."""
 
     reports = ("input_tokens", "output_tokens")
+    uses_tools = True
 
-    def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        return self.evaluate(meta, self.bind(meta, data))
+    def _steps(self, steps: Any, bound: dict[str, Any], toolbox: Any) -> None:
+        from ...workflows.isolation import Denied
+
+        if not isinstance(steps, list):
+            raise Rejected("invalid_skill", "steps is a list", [{"path": "steps", "code": "invalid_skill",
+                                                                 "message": "a list of steps"}])
+        if steps and toolbox is None:
+            raise Rejected("invalid_skill", "this provider call has no toolbox", [{"path": "steps", "code": "invalid_skill",
+                                                                                 "message": "no toolbox"}])
+
+        def ev(source: Any) -> Any:
+            try:
+                return expr.run(str(source), bound)
+            except expr.ExprError as e:
+                raise Rejected("expression_error", str(e), [{"path": "steps", "code": "expression_error",
+                                                             "message": str(e)}])
+        for i, st in enumerate(steps):
+            if not isinstance(st, dict):
+                continue
+            try:
+                if "call" in st:
+                    got = toolbox.call(str(st["call"]), {k: ev(v) for k, v in (st.get("args") or {}).items()})
+                elif "remember" in st:
+                    got = toolbox.remember(str(st["remember"]), ev(st.get("value", "null")))
+                elif "recall" in st:
+                    got = toolbox.recall(str(st["recall"]))
+                elif "private" in st:
+                    got = toolbox.private(str(st["private"]), st.get("skill"))
+                elif "artifact" in st:
+                    got = toolbox.artifact(ev(st["artifact"]))
+                else:
+                    raise Rejected("invalid_skill", f"step {i} names no action",
+                                   [{"path": f"steps[{i}]", "code": "invalid_skill", "message": "unknown step"}])
+            except Denied as exc:
+                if not st.get("optional"):
+                    raise
+                got = {"status": "denied", "reason": str(exc)}
+            except LookupError as exc:
+                if not st.get("optional"):
+                    raise Rejected("tool_failed", str(exc), [{"path": f"steps[{i}]", "code": "tool_failed",
+                                                              "message": str(exc)}])
+                got = {"status": "failed", "reason": str(exc)}
+            if st.get("as"):
+                bound[str(st["as"])] = got
+
+    def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any],
+               toolbox: Any = None) -> tuple[str, dict[str, Any]]:
+        # (spelled on the class: a test double may borrow this method without inheriting the rest)
+        bound = ExpressionProvider.bind(self, meta, data)
+        ExpressionProvider._steps(self, meta.get("steps") or [], bound, toolbox)
+        return ExpressionProvider.evaluate(self, meta, bound)
 
     def bind(self, meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
         """The declared parameters, after every `requires` rule holds."""
@@ -140,9 +198,11 @@ class ExpressionProvider:
         """The outcome and the declared output expressions over `bound`."""
         outputs = meta.get("outputs") or {}
         values: dict[str, Any] = {}
+        def value(source: Any) -> Any:  # a mapping of expressions is a record of their values
+            return {k: value(v) for k, v in source.items()} if isinstance(source, dict) else expr.run(str(source), bound)
         for port, source in outputs.items():
             try:
-                values[port] = expr.run(str(source), bound)
+                values[port] = value(source)
             except expr.ExprError as e:
                 raise Rejected("expression_error", f"{port}: {e}", [{"path": f"outputs.{port}", "code": "expression_error",
                                                                     "message": str(e)}])
@@ -218,7 +278,7 @@ def tool_read(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[st
 
 @tool("tool.isolatedSink")
 def isolated_sink(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
-    return ctx.sink_write(args)
+    return ctx.sink_write(args, config.get("ref") or "tool")
 
 
 @tool("tool.signedRead")

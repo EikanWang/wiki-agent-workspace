@@ -34,7 +34,8 @@ from .store import ROOT, atomic, connection, packages_root
 
 KINDS = ("workflow", "agent", "skill", "type", "model", "tool", "policy", "role")
 CAPS = ("read", "edit", "run", "debug", "approve", "answer", "admin")
-REVIEWER_CAPS = ("read", "approve", "answer")
+REVIEWER_CAPS = ("read", "approve", "answer", "review")
+VIEW_CAPS = ("review",)  # read restricted values (`access.viewer`); granted separately from CAPS
 HOST_GRANTS = {"read", "write", "approve", "local_write", "sink_write", "answer"}
 FORBIDDEN_GRANTS = {"network", "external_write", "credentials", "gpu"}
 OWNER, REVIEWER = "local-owner", "local-reviewer"
@@ -318,7 +319,10 @@ def list_projects(db, actor: str) -> list[dict[str, Any]]:
 
 def set_grant(db, actor: str, project: str, principal: str, capability: str, granted: bool) -> dict[str, Any]:
     require_cap(db, actor, project, "admin")
-    if capability not in CAPS:
+    if principal == "local-host":
+        from . import access
+        return access.set_host_grant(db, actor, project, capability, granted)
+    if capability not in CAPS + VIEW_CAPS:
         raise bad("unknown capability", location="capability")
     if not db.execute("SELECT 1 FROM principal WHERE principal_id=?", (principal,)).fetchone():
         raise missing("no such principal")
@@ -431,7 +435,8 @@ def draft_row(db, actor: str, draft_id: str, cap: str = "read"):
     if row is None:
         raise missing("draft not found")
     require_cap(db, actor, row["project_id"], cap)
-    if row["private"] and row["owner"] != actor:
+    from . import access
+    if (row["private"] and row["owner"] != actor) or row["def_id"] in access.hidden(db, actor, row["project_id"]):
         raise missing("draft not found")
     return row
 
@@ -550,7 +555,10 @@ def list_drafts(db, actor: str, project: str) -> list[dict[str, Any]]:
     require_cap(db, actor, project, "read")
     rows = db.execute("SELECT * FROM draft WHERE project_id=? AND discarded=0 AND (private=0 OR owner=?) "
                       "ORDER BY updated_seq DESC", (project, actor)).fetchall()
-    return [{k: v for k, v in draft_view(db, r).items() if k not in ("body", "layout")} for r in rows]
+    from . import access
+    gone = access.hidden(db, actor, project)
+    return [{k: v for k, v in draft_view(db, r).items() if k not in ("body", "layout")} for r in rows
+            if r["def_id"] not in gone]
 
 
 # ====================================================================== pins
@@ -814,6 +822,8 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                 out.append(diag("model", "missing_capability", f"{model['name']} r{model['number']} ({pd['ref']}) lacks "
                                 f"{', '.join(lack)}, which this Agent needs",
                                 "select a model whose provider declares it, or remove the need"))
+        from . import access
+        out += access.agent_problems(db, project, body, def_id)
         if not out:
             _, reg, _, probs = realise(db, project, kind, body)
             out += probs
@@ -829,14 +839,18 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                 out.append(diag("scope", "grant_escalation", "the capability does not permit writes"))
             if scope == "write" and actor is not None and "admin" not in caps(db, actor, project):
                 out.append(diag("scope", "unauthorized_write", "only a project admin may define a write tool"))
+            from . import access
+            out += access.tool_problems(body)
     elif kind == "policy":
-        allow = body.get("allow")
-        if not isinstance(allow, list):
+        allow = body.get("allow")  # omitted: the host ceiling; an empty list: nothing
+        if allow is not None and not isinstance(allow, list):
             out.append(diag("allow", "invalid_policy", "allow is a list of grants"))
         else:
-            for g in allow:
+            for g in allow or []:
                 if g in FORBIDDEN_GRANTS or g not in HOST_GRANTS:
                     out.append(diag("allow", "grant_escalation", f"grant {g} is wider than the local host profile"))
+        from . import access
+        out += access.policy_problems(body)
         b = body.get("budget")
         if b is not None and not (type(b) is int and 0 < b <= MAX_BUDGET):
             out.append(diag("budget", "invalid_budget", f"budget is 1..{MAX_BUDGET} activations"))
@@ -895,6 +909,8 @@ def revision_row(db, actor: str, rev_id: Any):
     if row is None:
         raise missing("revision not found")
     require_cap(db, actor, row["project_id"], "read")
+    from . import access
+    access.require_visible(db, actor, row["project_id"], row["def_id"])
     return row
 
 
@@ -927,9 +943,10 @@ def skill_file(db, actor: str, owner: str, path: str, draft: bool = False) -> di
 def catalog(db, actor: str, project: str, kind: str | None = None, q: str | None = None,
             include_archived: bool = False) -> list[dict[str, Any]]:
     require_cap(db, actor, project, "read")
-    out = []
+    from . import access
+    out, hidden = [], access.hidden(db, actor, project)
     for d in db.execute("SELECT * FROM definition WHERE project_id=? ORDER BY created_seq", (project,)).fetchall():
-        if (kind and d["kind"] != kind) or (q and q.lower() not in d["name"].lower()) or (d["archived"] and not include_archived):
+        if d["def_id"] in hidden or (kind and d["kind"] != kind) or (q and q.lower() not in d["name"].lower()) or (d["archived"] and not include_archived):
             continue
         revs = [{"revision": r["rev_id"], "number": r["number"], "digest": r["digest"]} for r in
                 db.execute("SELECT rev_id,number,digest FROM revision WHERE def_id=? ORDER BY number", (d["def_id"],))]
@@ -943,6 +960,8 @@ def definition_view(db, actor: str, def_id: str, number: int | None = None) -> d
     layout of revision `number` (default: the latest; none for a definition that was never frozen)."""
     d = definition(db, def_id)
     require_cap(db, actor, d["project_id"], "read")
+    from . import access
+    access.require_visible(db, actor, d["project_id"], def_id)
     revs = db.execute("SELECT * FROM revision WHERE def_id=? ORDER BY number", (def_id,)).fetchall()
     pick = next((r for r in revs if r["number"] == number), None) if number is not None else (revs[-1] if revs else None)
     if number is not None and pick is None:
@@ -1007,10 +1026,12 @@ def palette(db, actor: str, project: str) -> dict[str, Any]:
         out["types"].setdefault(row[0], json.loads(row[1])["type"])
     out["release"] = "studio@1"
     calls = []
+    from . import access
+    hidden = access.hidden(db, actor, project)
     for row in db.execute("SELECT d.def_id, d.name, r.number, r.body FROM revision r JOIN definition d USING(def_id) WHERE "
                           "d.project_id=? AND d.kind='workflow' AND d.archived=0 AND r.number=(SELECT max(number) FROM "
                           "revision WHERE def_id=d.def_id) ORDER BY d.created_seq", (project,)):
-        face = grammar.interface_of(json.loads(row["body"]))
+        face = grammar.interface_of(json.loads(row["body"])) if row["def_id"] not in hidden else None
         if face:
             ins, outs, returns = face
             calls.append({"id": row["def_id"], "revision": row["number"], "title": row["name"],
@@ -1022,16 +1043,17 @@ def palette(db, actor: str, project: str) -> dict[str, Any]:
 
 def reverse_dependencies(db, actor: str, rev_id: str) -> dict[str, Any]:
     r = revision_row(db, actor, rev_id)
-    out, hidden = [], 0
+    from . import access
+    out = []
     for row in db.execute("SELECT d.rev_id, d.site, r.project_id, r.def_id, r.number, df.name, df.kind FROM dependency d "
                           "JOIN revision r ON r.rev_id=d.rev_id JOIN definition df ON df.def_id=r.def_id "
                           "WHERE d.dep_rev=? ORDER BY r.created_seq", (r["rev_id"],)):
-        if "read" not in caps(db, actor, row["project_id"]):
-            hidden += 1
+        # a caller the actor may not see leaves no trace: no name, no count, no flag
+        if "read" not in caps(db, actor, row["project_id"]) or row["def_id"] in access.hidden(db, actor, row["project_id"]):
             continue
         out.append({"revision": row["rev_id"], "definition": row["def_id"], "number": row["number"], "name": row["name"],
                     "kind": row["kind"], "site": row["site"]})
-    return {"revision": rev_id, "dependents": out, "concealed": hidden > 0}
+    return {"revision": rev_id, "dependents": out}
 
 
 def archive(db, actor: str, def_id: str, archived: bool = True) -> dict[str, Any]:

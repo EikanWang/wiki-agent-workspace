@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from ..models import WfData, WfOperation, WfRun, WfTransition
 from ..workflows.native.types import check as check_value
-from . import observations, runs, service
+from . import access, observations, runs, service
 from .host import Host
 from .release import canonical, digest_of
 from .service import bad, conflict, missing, rejected
@@ -169,7 +169,9 @@ def preview(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str,
         db.execute("INSERT INTO fork_preview(token,run_id,actor,body,digest,expires_at,created_seq) VALUES(?,?,?,?,?,?,?)",
                    (tok, rid, actor, canonical(out), digest_of(out), time.time() + runs.FORK_TTL, service.tick(db)))
         return tok
-    return dict(out, token=host.session.write(put))
+    # what the actor may see of it now (restricted slot values, hidden child Agents: `access`)
+    shown = dict(out, slots=access.slot_view(host, actor, meta, host.engine.reg(d), d, st["loop"], out["slots"]))
+    return access.shown(host, actor, meta, dict(shown, token=host.session.write(put)))
 
 
 def launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
