@@ -13,7 +13,7 @@ export interface StoreStatus { name: string; path: string; exists: boolean; defa
 export interface Project { project: string; name: string; origin: string; capabilities: string[] }
 export interface RevRef { revision: string; number: number; digest: string; note?: string }
 export interface Item { definition: string; kind: Kind; name: string; archived: boolean; revisions: RevRef[] }
-export interface Diag { path: string; code: string; message: string; severity?: string; repair?: string; line?: number }
+export interface Diag { path: string; code: string; message: string; severity?: string; repair?: string; line?: number; node?: string; port?: string; edge?: { from?: string; outcome?: string; to?: string } }
 export interface Draft { draft: string; definition: string; project: string; kind: Kind; name: string; generation: number; baseRevision: string | null; body: Record<string, unknown>; layout: NLayout | null; private: boolean; owner: string; discarded: boolean }
 export interface DefView { definition: string; project: string; kind: Kind; name: string; archived: boolean; revisions: RevRef[]; revision: string | null; number: number | null; body: Record<string, unknown> | null; layout: NLayout | null; draft: Draft | null }
 export interface Capability { ref: string; pack: string; kind: string; digest: string; descriptor: Record<string, unknown> }
@@ -50,7 +50,7 @@ let issued = 0;
 export const requestId = (tag: string) => `${tag}-${Date.now().toString(36)}-${(issued++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** A Studio diagnostic as the canvas shows one. */
-export const asProblem = (d: Diag): Problem => ({ path: d.path, message: d.message, code: d.code, repair: d.repair });
+export const asProblem = (d: Diag): Problem => ({ path: d.path, message: d.message, code: d.code, repair: d.repair, node: d.node, port: d.port, edge: d.edge });
 const split = (ds: Diag[]) => ({ errors: ds.filter((d) => (d.severity ?? "error") === "error").map(asProblem), warnings: ds.filter((d) => d.severity && d.severity !== "error").map(asProblem) });
 /** A stored workflow body as the canvas edits it (the canvas names it; the store does not keep the name in the body). */
 export const asDef = (v: { definition: string; name: string }, body: Record<string, unknown> | null, number?: number | null): NativeDef =>
@@ -60,6 +60,21 @@ export const asBody = (d: WDef): Record<string, unknown> => {
   void _id; void _rev; void _title;
   return rest;
 };
+
+const layoutKey = (store: string, revision: string) => `waw.studio.layout.${store}.${revision}`;
+/** The layout a frozen revision is drawn with: the author's layout-only changes to it, else the one it was frozen with. */
+export function revisionLayout(store: string, revision: string | null, frozen: NLayout | null): NLayout {
+  if (revision) {
+    try {
+      const v = JSON.parse(localStorage.getItem(layoutKey(store, revision)) ?? "null");
+      if (v && typeof v === "object") return v as NLayout;
+    } catch { /* an unreadable copy is ignored */ }
+  }
+  return frozen ?? {};
+}
+function keepLayout(store: string, revision: string, layout: NLayout) {
+  try { localStorage.setItem(layoutKey(store, revision), JSON.stringify(layout)); } catch { /* storage full: not kept */ }
+}
 
 /** The canvas source of one project of one store. A canvas draft token is `<draft id>:<generation>`. */
 export function studioCanvasApi(store: string, project: string): CanvasApi {
@@ -97,6 +112,8 @@ export function studioCanvasApi(store: string, project: string): CanvasApi {
     saveLayout: async (id, layout) => {
       const v = await view(id);
       if (v.draft) await sput(`${base}/drafts/${cap(v.draft.draft)}`, { generation: v.draft.generation, layout });
+      // a frozen revision is immutable: a layout-only change to it is the author's own view of it (this browser)
+      else if (v.revision) keepLayout(store, v.revision, layout);
     },
     publish: async (id, b) => {
       const { v, d } = await save(id, b.definition, b.layout, null, b.baseRevision);
@@ -117,7 +134,7 @@ export function studioCanvasApi(store: string, project: string): CanvasApi {
     replay: (run, q) => sget<Replay>(`${base}/runs/${cap(run)}/rounds${q.iteration != null || q.loop ? "?" : ""}${[q.iteration != null ? `round=${q.iteration}` : "", q.loop ? `loop=${cap(q.loop)}` : ""].filter(Boolean).join("&")}`),
     child: async (r) => {
       const v = await view(r.id, r.revision);
-      return { definition: asDef(v, v.body, v.number), layout: v.layout };
+      return { definition: asDef(v, v.body, v.number), layout: revisionLayout(store, v.revision, v.layout) };
     },
     registry: () => sget<NRegistry>(`${base}/projects/${cap(project)}/palette`),
     runData: (run) => sget(`${base}/runs/${cap(run)}/data`),

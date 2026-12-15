@@ -141,7 +141,7 @@ export default function AgentStudioView({ nav, onNav, onChanged }: { nav: Studio
             {!sel && <div className="agentsys-empty muted">Select a component, or create one on the left.</div>}
             {flowItem && items && (
               <div className="as-keep" hidden={sel?.definition !== flowItem.definition} data-testid="as-designer-slot" data-shown={sel?.definition === flowItem.definition ? "true" : "false"}>
-                <StudioDesigner key={`${store}|${flowItem.definition}`} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={changed} onOpen={(id) => onNav({ ...nav, item: id })} />
+                <StudioDesigner key={`${store}|${flowItem.definition}`} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={changed} onOpen={(id) => onNav({ ...nav, item: id })} shown={sel?.definition === flowItem.definition} />
               </div>
             )}
             {sel && sel.kind !== "workflow" && items && <ComponentEditor key={`${store}|${sel.definition}`} store={store} project={project} item={sel} items={items} onChanged={changed} />}

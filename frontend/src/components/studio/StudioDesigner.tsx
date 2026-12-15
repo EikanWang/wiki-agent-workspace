@@ -10,13 +10,13 @@ import { type CanvasApi, CanvasApiContext } from "../canvasApi";
 import type { NRegistry, RunRow } from "../DataEditor";
 import { EditorBar, NativeCanvas, type DraftInfo, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
-  asDef, type DefView, type Draft, type Item, requestId, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
+  asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
 import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
 
-export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void }
+export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
 type DockTab = "diagnostics" | "runs" | "component";
 /** What the author was looking at, per workflow, while the Designer was closed (a return restores it). */
 const memo = new Map<string, { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null }>();
@@ -31,7 +31,7 @@ export default function StudioDesigner(p: DesignerProps) {
   return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} /></CanvasApiContext.Provider>;
 }
 
-function Designer({ store, project, projectName, item, items, onChanged, onOpen, capi }: DesignerProps & { capi: CanvasApi }) {
+function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi }: DesignerProps & { capi: CanvasApi }) {
   const key = `${store}|${item.definition}`;
   const kept = memo.get(key);
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
@@ -66,7 +66,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       const d = v.draft;
       const draft: DraftInfo | null = d ? { definition: asDef(v, d.body), layout: d.layout, baseRevision: v.revisions.find((r) => r.revision === d.baseRevision)?.number ?? null, token: `${d.draft}:${d.generation}` } : null;
       const head = Math.max(0, ...v.revisions.map((r) => r.number));
-      setSt({ view: v, reg: { ...reg, source: capi.key }, src: { stamp: ++stamp.current, id: item.definition, saved: v.body ? asDef(v, v.body, v.number) : null, layout: v.layout ?? {}, draft, head } });
+      setSt({ view: v, reg: { ...reg, source: capi.key }, src: { stamp: ++stamp.current, id: item.definition, saved: v.body ? asDef(v, v.body, v.number) : null, layout: revisionLayout(store, v.revision, v.layout), draft, head } });
       setView(v);
       await loadRuns();
     } catch (e) { setMsg({ text: `The workflow could not be loaded — ${errText(e)}`, error: true }); }
@@ -79,11 +79,17 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   // what the author looks at is kept for the return (the viewport is the layout's own)
   useEffect(() => { memo.set(key, { sel, dock, height, open: dockOpen, focus: focus.current }); }, [key, sel, dock, height, dockOpen]);
   const ready = !!st && !!ed;
+  // the focus comes back when the Designer is shown again (it stays mounted while another component is edited)
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !shown) return;
     const el = root.current;
     const f = focus.current ?? (sel ? `[data-testid="dat-op"][data-node="${CSS.escape(sel)}"]` : null);
     if (el && f) (el.querySelector(f) as HTMLElement | null)?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, shown]);
+  useEffect(() => {
+    if (!ready) return;
+    const el = root.current;
     const onFocus = (e: FocusEvent) => {
       const t = e.target as HTMLElement;
       const id = t.getAttribute?.("data-testid");

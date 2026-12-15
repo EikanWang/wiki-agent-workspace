@@ -122,7 +122,7 @@ export default function ComponentEditor({ store, project, item, items, onChanged
   const ctx: EditorCtx = { store, project, base, items, types, typeNames: names, caps, diags, body, set, view };
   const unsaved = edited > 0;
   return (
-    <div className="as-editor" data-testid="as-editor" data-kind={item.kind} data-draft={draft ? "true" : "false"} data-unsaved={unsaved ? "true" : "false"}>
+    <div className="as-editor" data-testid="as-editor" data-kind={item.kind} data-definition={item.definition} data-draft={draft ? "true" : "false"} data-unsaved={unsaved ? "true" : "false"}>
       <div className="agentsys-head">
         <span className="agentsys-name" data-testid="as-title">{item.name}</span>
         <span className="small muted" data-testid="as-editor-state">{item.kind} · {view.number ? `revision ${view.number}` : "never frozen"}{draft ? ` · draft generation ${draft.generation}` : ""}{unsaved ? " · unsaved changes" : ""}{view.archived ? " · archived" : ""}</span>
