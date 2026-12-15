@@ -1,0 +1,18 @@
+{
+ "rows": [
+  {
+   "path": "wiki/release-summary",
+   "revision": 1,
+   "scope": "R2",
+   "text": "Kernel K is enabled on Windows. The Windows CI kernel K suite passed for R2.",
+   "label": "E12"
+  },
+  {
+   "path": "wiki/r1-ci",
+   "revision": 1,
+   "scope": "R1",
+   "text": "The Windows CI kernel K suite passed for R1.",
+   "label": "E13"
+  }
+ ]
+}

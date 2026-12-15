@@ -161,6 +161,19 @@ backend/app/
                    with dedupe, recovery), isolation.py (per-role tool gateway and views), wiki.py / perf.py (the two
                    templates' handlers), fixtures.py (synthetic worlds), live.py (live adapters from [workflows]),
                    routes.py (/workflows API; lifespan start / stop, 30 s tick, merge polling), __main__.py (CLI)
+  studio/          Agent Studio (docs/AGENT_STUDIO.md; reuse map docs/studio/ms1/REUSE.md): a thin V15.4 layer over
+                   workflows/. store.py (one SQLite file per store, <state>/agent-studio/<store>.sqlite3: WAW's Alembic
+                   schema for the reused engine plus the Studio ledger migrations/001-007, STRICT, digest-pinned; status,
+                   reset), service.py (principals and grants, request receipts, projects, drafts with generations,
+                   immutable revisions and their pins, frozen inputs, capability packs, source collections),
+                   release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
+                   `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver), host.py (one
+                   workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
+                   Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
+                   (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
+                   boundaries and historical fork), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
+                   and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
+                   (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one
@@ -578,6 +591,10 @@ frontend/src/
                    FileViewer, MarkdownPreview, UmlDiagram, GraphView,
                    SequenceView; lazy-loaded)
     Local files    LocalPanel, LocalEditor, LocalChat
+    agent studio   AgentStudio (activity "Agent Studio": store picker, projects, components of eight kinds, the
+                   workflow canvas, launch / runs / debugger / fork), agentStudioApi (store-scoped /studio calls,
+                   `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
+                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
                    InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)
 tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fakes/: fake-opencode, fake-codex,

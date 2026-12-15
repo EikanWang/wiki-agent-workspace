@@ -173,6 +173,33 @@ def set_grant(name: str, project: str, request: Request, body: dict[str, Any] = 
                            body.get("capability"), bool(body.get("granted", True)))
 
 
+@router.get("/stores/{name}/packs")
+def packs(name: str, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return {"packs": h.session.read(service.installed_packs), "available": service.available_packs()}
+
+
+@router.post("/stores/{name}/packs")
+def install_packs(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                  ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(service.install_packs, _actor(request, h), list(body.get("packs") or []))
+
+
+@router.get("/stores/{name}/projects/{project}/sources")
+def project_sources(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(service.sources, _actor(request, h), project)
+
+
+@router.post("/stores/{name}/projects/{project}/sources")
+def add_sources(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                ctx: AppContext = Depends(require_auth_mutating)):
+    """Append revisions to the project's read-only local source collection (an operator action)."""
+    h = _host(ctx, name)
+    return h.session.write(service.add_sources, _actor(request, h), project, body)
+
+
 @router.get("/stores/{name}/projects/{project}/catalog")
 def project_catalog(name: str, project: str, request: Request, kind: str | None = None, q: str | None = None,
                     archived: bool = False, ctx: AppContext = Depends(require_auth)):

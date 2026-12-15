@@ -980,3 +980,493 @@ FROM messages m JOIN agent_sessions s ON s.id = m.session_id WHERE m.role = 'age
 -- the exact text a discussion was anchored to (then read snapshots/<document_id>/<sha>.md)
 SELECT document_id, orig_version_sha256, orig_quote FROM threads WHERE id = ?;
 ```
+
+---
+
+## Agent Studio stores
+
+Agent Studio (`backend/app/studio/`, see [AGENT_STUDIO.md](AGENT_STUDIO.md)) keeps each store in its own SQLite file,
+`<state_dir>/agent-studio/<store>.sqlite3`. The main database above is never used by it. A store file holds two
+ledgers side by side:
+
+- **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
+  tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
+  empty in a store.
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…007` (STRICT tables,
+  each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
+  tables below are those migrations. `tests/backend/test_studio_schema_doc.py` fails if one is not described here.
+
+Conventions: ids are short prefixed random strings (`p…` project, `rv_…` revision, `run-…` run). `*_seq` columns
+are values of the store's logical clock (`studio_clock`), which orders every Studio write. JSON columns are checked
+with `json_valid`. Immutable tables refuse `UPDATE` (and usually `DELETE`) by trigger.
+
+### `schema_migration`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `version` | INTEGER PK | Migration number (1…7). |
+| `name` | TEXT UNIQUE | Script name, e.g. `003_definitions`. |
+| `digest` | TEXT | SHA-256 of the exact script bytes applied. |
+
+### `installation`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `singleton` | INTEGER PK (=1) | One row. |
+| `store_id` | TEXT UNIQUE | The store identity: unchanged by re-initialization, new after reset. |
+
+### `project`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `project_id` | TEXT PK | Project id. `local` is the system project that holds store-wide grants. |
+| `name` | TEXT | Display name. |
+
+### `component_pin`
+
+M0 probe catalog pin (migration 001).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `project_id` | TEXT FK → `project` | Owning project. |
+| `ref` | TEXT | Pinned component ref (`probe.increment@1`). |
+| `kind` | TEXT | Component kind. |
+| `payload` | TEXT (JSON) | The pinned descriptor. |
+| `digest` | TEXT | SHA-256 of the payload. |
+
+### `probe_run`
+
+The M0 diagnostic probe (migration 002): a keyed increment.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT PK | Probe run id. |
+| `project_id` | TEXT | Project. |
+| `actor` | TEXT | Requesting principal. |
+| `request_key` | TEXT | Idempotency key (UNIQUE with project and actor). |
+| `value` | INTEGER 0…1000000 | Input value. |
+| `ref` | TEXT | Pinned component (FK with `project_id` → `component_pin`). |
+| `digest` | TEXT | Digest of the request (a reused key with other input conflicts). |
+| `state` | TEXT | `queued` or `completed`. |
+| `result` | INTEGER, nullable | `value + 1` once completed. |
+
+### `probe_job`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `run_id` | TEXT PK FK → `probe_run` | The probe run. |
+| `state` | TEXT | `ready` or `done`. |
+
+### `probe_event`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `run_id` | TEXT FK → `probe_run` | The probe run. |
+| `seq` | INTEGER > 0 | Event number within the run. |
+| `kind` | TEXT | `queued` or `completed`. |
+
+### `principal`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `principal_id` | TEXT PK | `local-owner`, `local-reviewer`, or a created principal. |
+| `display` | TEXT | Display name. |
+| `kind` | TEXT | `person`, `service` or `synthetic`. |
+| `token_digest` | TEXT UNIQUE, nullable | SHA-256 of the principal's `X-Studio-Token` (tokens themselves are in `<store>.sqlite3.principals.json`, mode 0600). |
+| `roles` | TEXT (JSON list) | Informational role names. |
+
+### `project_grant`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `principal_id` | TEXT FK → `principal` | Grantee. |
+| `project_id` | TEXT FK → `project` | Project (`local`: store-wide, e.g. `admin` to create projects and install packs). |
+| `capability` | TEXT | `read`, `edit`, `run`, `debug`, `approve`, `answer`, `admin`, … |
+| `granted_seq` | INTEGER | Clock value of the grant. |
+| `revoked` | INTEGER 0/1 | 1 once revoked (rows are kept). |
+
+### `project_meta`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `project_id` | TEXT PK FK → `project` | Project. |
+| `created_by` | TEXT | Creating principal. |
+| `origin` | TEXT | `blank` (New), `import` or `system`. |
+| `created_at` | REAL | Unix time of creation. |
+| `seq` | INTEGER | Clock value of creation (list order). |
+
+### `definition`
+
+One named component of a project.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `def_id` | TEXT PK | Definition id. |
+| `project_id` | TEXT FK → `project` | Project. |
+| `kind` | TEXT | `workflow`, `agent`, `skill`, `type`, `model`, `tool`, `policy` or `role`. |
+| `name` | TEXT | Name, UNIQUE per project and kind. |
+| `archived` | INTEGER 0/1 | Archived definitions are hidden from pickers; existing pins keep working. |
+| `created_by` | TEXT | Creating principal. |
+| `created_seq` | INTEGER | Clock value. |
+
+### `draft`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `draft_id` | TEXT PK | Draft id. |
+| `def_id` | TEXT FK → `definition` | The definition it edits. |
+| `project_id` | TEXT FK → `project` | Project. |
+| `owner` | TEXT | Principal who opened it. |
+| `private` | INTEGER 0/1 | 1: only the owner sees it. |
+| `generation` | INTEGER > 0 | Optimistic concurrency counter: a save names the generation it read (`stale_generation` otherwise). |
+| `base_rev` | TEXT FK → `revision`, nullable | The revision it was opened from / last frozen to. |
+| `body` | TEXT (JSON) | The component body being edited. |
+| `layout` | TEXT (JSON) | Canvas layout (node positions, User Output binding). |
+| `updated_seq` | INTEGER | Clock value of the last save. |
+| `discarded` | INTEGER 0/1 | 1 once discarded (`draft_discarded` on later saves). |
+
+### `revision`
+
+Immutable, numbered revisions of a definition (UPDATE and DELETE refused).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `rev_id` | TEXT PK | `rv_<sha16>`. |
+| `def_id` | TEXT FK → `definition` | Definition. |
+| `project_id` | TEXT FK → `project` | Project. |
+| `number` | INTEGER > 0 | 1, 2, … per definition (UNIQUE with `def_id`). |
+| `body` | TEXT (JSON) | Canonical component body; pins name other revisions by `rev_id`. |
+| `digest` | TEXT | SHA-256 of the canonical body. |
+| `layout` | TEXT (JSON) | Canvas layout at freeze. |
+| `created_by` | TEXT | Freezing principal. |
+| `created_seq` | INTEGER | Clock value. |
+| `note` | TEXT | Optional freeze note. |
+
+### `dependency`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `rev_id` | TEXT FK → `revision` | The pinning revision. |
+| `site` | TEXT | Where it pins (`model`, `skill`, `tools[0]`, `policy`, `node:Loop/Write`, `type:WikiState`, …). |
+| `dep_rev` | TEXT FK → `revision` | The pinned revision (indexed for reverse lookups: "who uses this?"). |
+
+### `blob`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `digest` | TEXT PK | SHA-256 of the bytes (content addressed; immutable). |
+| `size` | INTEGER | Byte length. |
+| `bytes` | BLOB | Content (Skill package files). |
+
+### `input_version`
+
+Frozen typed run inputs (immutable).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `ver_id` | TEXT PK | Input version id. |
+| `project_id` | TEXT FK → `project` | Project. |
+| `port` | TEXT | Run input name. |
+| `type` | TEXT | Catalog or project type name. |
+| `value` | TEXT (JSON) | The checked value. |
+| `digest` | TEXT | SHA-256 of the canonical value. |
+| `origin` | TEXT | `input`, `message` (a sentence in the Interaction Panel), `correction` or `simulation`. |
+| `base_ver` | TEXT FK → `input_version`, nullable | The version this one corrects. |
+| `provenance` | TEXT (JSON) | e.g. the project type revision, the message turn. |
+| `created_by` | TEXT | Principal. |
+| `created_seq` | INTEGER | Clock value. |
+
+### `request_receipt`
+
+Actor-scoped idempotency: a request id replays its first response.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `actor` | TEXT | Principal. |
+| `scope` | TEXT | Operation: `project`, `freeze:<draft>`, `input`, `launch`, `fork:<run>`, `sources`, …. |
+| `request_key` | TEXT | The client's `requestId`. |
+| `digest` | TEXT | Digest of the request body (same key, other body → `request_conflict`). |
+| `response` | TEXT (JSON) | The first response. |
+| `seq` | INTEGER | Clock value. |
+
+### `studio_clock`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `singleton` | INTEGER PK (=1) | One row. |
+| `seq` | INTEGER | The last clock value handed out. |
+
+### `capability`
+
+Installed typed descriptors of capability packs (`catalog/<pack>.json`); an installed interface never changes.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `ref` | TEXT PK | Descriptor ref (`core.add@1`, `wiki.decide@1`) or type name. |
+| `pack` | TEXT | Pack that installed it. |
+| `kind` | TEXT | `task`, `end`, `wait`, `provider`, `tool` or `type`. |
+| `descriptor` | TEXT (JSON) | The typed descriptor (ports, outcomes, statuses, settings, effect). |
+| `digest` | TEXT | SHA-256 of the canonical descriptor. |
+| `impl` | TEXT, nullable | Implementation name in `impls/`. |
+| `installed_seq` | INTEGER | Clock value. |
+
+### `release_build`
+
+A realised release (immutable): the closure of one launched workflow revision.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `release` | TEXT PK | `studio-<sha12>@1`. |
+| `project_id` | TEXT FK → `project` | Project. |
+| `root_rev` | TEXT FK → `revision` | The launched workflow revision. |
+| `manifest_digest` | TEXT | `NativeRegistry` digest of the release. |
+| `closure` | TEXT (JSON) | Every pinned revision and descriptor it was built from (rebuilt identically on restart). |
+| `created_seq` | INTEGER | Clock value. |
+
+### `realised_definition`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `wf_id` | TEXT PK | Realised workflow id `s-<sha16>` the engine runs. |
+| `release` | TEXT FK → `release_build` | Release. |
+| `rev_id` | TEXT FK → `revision` | The authored workflow revision it realises. |
+
+### `run_meta`
+
+The Studio facts of a root run or fork (the engine's `wf_runs` row has the same id).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `run_id` | TEXT PK | Run id. |
+| `project_id` | TEXT FK → `project` | Project. |
+| `root_rev` | TEXT FK → `revision` | Launched workflow revision. |
+| `release` | TEXT FK → `release_build` | Pinned release. |
+| `mode` | TEXT | `normal` or `debug`. |
+| `actor` | TEXT | Launching principal. |
+| `budget_limit` | INTEGER > 0 | Activation budget of the invocation tree. |
+| `inputs` | TEXT (JSON) | Run input name → `input_version.ver_id`. |
+| `plan_id` | TEXT, nullable | Debug plan (`debug_plan`). |
+| `origin` | TEXT | `launch` or `fork`. |
+| `session_id` | TEXT, nullable | Interaction Panel session. |
+| `state` | TEXT | `launching` (reserved, replayed after a crash) or `started`. |
+| `created_seq` | INTEGER | Clock value. |
+| `created_at` | REAL | Unix time. |
+
+### `dispatch_record`
+
+One provider dispatch attempt (immutable).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `attempt_id` | TEXT PK | Attempt id. |
+| `run_id` | TEXT | Invocation. |
+| `op_id` | TEXT | Engine operation (`wf_operations.op_id`). |
+| `attempt_no` | INTEGER > 0 | Transport attempt within the call (retries of a transient failure). |
+| `call_no` | INTEGER > 0 | Operation attempt (an engine retry after an invalid reply). |
+| `provider` | TEXT | Provider descriptor ref. |
+| `model_ref` | TEXT | Model revision. |
+| `state` | TEXT | `succeeded`, `transient`, `permanent` or `invalid`. |
+| `error` | TEXT, nullable | Error code (`access_denied`, …). |
+| `started_at`, `ended_at` | REAL | Unix times. |
+| `duration_ms` | INTEGER | Elapsed time. |
+| `inputs_digest` | TEXT | SHA-256 of the data handed to the provider. |
+| `recorded_seq` | INTEGER | Clock value. |
+
+### `usage_observation`
+
+Append-only usage reports of an attempt.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `obs_id` | TEXT PK | Observation id. |
+| `attempt_id` | TEXT FK → `dispatch_record` | Attempt. |
+| `run_id` | TEXT | Invocation. |
+| `metric` | TEXT | e.g. `input_tokens`, `output_tokens`. |
+| `report` | TEXT | `final`, `cumulative`, `delta` or `absent` (the provider reported nothing). |
+| `value` | INTEGER ≥ 0, nullable | NULL only for `absent`. |
+| `unit` | TEXT | e.g. `token`. |
+| `source` | TEXT | Who reported it (the provider implementation). |
+| `report_id` | TEXT | Report identity (a duplicate report is not counted twice). |
+| `recorded_seq` | INTEGER | Clock value. |
+
+### `turn`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `run_id` | TEXT FK → `run_meta` | Run. |
+| `turn_no` | INTEGER > 0 | Turn number. |
+| `kind` | TEXT | `message`, `answer` or `reply`. |
+| `ver_id` | TEXT FK → `input_version`, nullable | The input version a message became. |
+| `body` | TEXT (JSON) | Turn content. |
+| `seq` | INTEGER | Clock value. |
+
+### `effect_sink`
+
+Where a local write capability's effect lands (no external write exists).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `effect_id` | TEXT PK | Effect id. |
+| `run_id` | TEXT | Invocation. |
+| `tool` | TEXT | Capability that wrote it. |
+| `intent_key` | TEXT UNIQUE | The engine intent key (a replay writes nothing twice). |
+| `body` | TEXT (JSON) | The written record. |
+| `seq` | INTEGER | Clock value. |
+
+### `wait_admission`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `adm_id` | TEXT PK | Admission id. |
+| `run_id` | TEXT | Invocation. |
+| `op_id` | TEXT | The Wait's operation. |
+| `actor` | TEXT | Replying principal. |
+| `request_key` | TEXT | Reply request id (UNIQUE with op and actor). |
+| `digest` | TEXT | Digest of the reply. |
+| `kind` | TEXT | `approval` or `answer`. |
+| `body` | TEXT (JSON) | The reply. |
+| `state` | TEXT | `admitted`, `won` (at most one per Wait), `rejected` or `fenced`. |
+| `reason` | TEXT, nullable | Why rejected or fenced. |
+| `seq` | INTEGER | Clock value. |
+
+### `boundary`
+
+The safe restart boundary of a recorded Loop Round (immutable).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `boundary_id` | TEXT PK | Boundary id. |
+| `run_id` | TEXT | Invocation. |
+| `loop` | TEXT | Loop node. |
+| `round` | INTEGER > 0 | Round number. |
+| `transition_seq` | INTEGER | `wf_transitions.seq` at the Round's start. |
+| `state` | TEXT (JSON) | Slot values at the boundary. |
+| `digest` | TEXT | SHA-256 of the state. |
+| `charged` | INTEGER ≥ 0 | Budget charged before the boundary. |
+
+### `debug_plan`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `plan_id` | TEXT PK | Plan id. |
+| `project_id` | TEXT FK → `project` | Project. |
+| `rules` | TEXT (JSON) | Breakpoints and assertions `{id, kind, site, round?, call?, expr?}`. |
+| `digest` | TEXT | Digest of the rules (UNIQUE per project). |
+| `created_by` | TEXT | Principal. |
+| `created_seq` | INTEGER | Clock value. |
+
+### `gate`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `gate_id` | TEXT PK | Gate id. |
+| `run_id` | TEXT | Held invocation. |
+| `rule_id` | TEXT | Rule that held it (`step` for a step). |
+| `site` | TEXT | Site (`Loop/Review`). |
+| `phase` | TEXT | `before`, `after` or `step`. |
+| `round` | INTEGER, nullable | Round. |
+| `transition_seq` | INTEGER | Cut position. |
+| `state` | TEXT | `held` (at most one per run), `released` or `fenced`. |
+| `command` | TEXT (JSON), nullable | The `continue`/`step`/`stop` that released it. |
+| `created_seq`, `resolved_seq` | INTEGER | Clock values. |
+
+### `check_result`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `check_id` | TEXT PK | Verdict id. |
+| `run_id` | TEXT | Invocation. |
+| `rule_id` | TEXT | Assertion rule. |
+| `site` | TEXT | Site. |
+| `transition_seq` | INTEGER | Where it was evaluated. |
+| `verdict` | TEXT | `pass`, `fail` or `unknown` (immutable). |
+| `operands` | TEXT (JSON) | The values it saw. |
+| `seq` | INTEGER | Clock value. |
+
+### `fork_preview`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `token` | TEXT PK | Single-use preview token. |
+| `run_id` | TEXT | Parent run. |
+| `actor` | TEXT | Principal. |
+| `body` | TEXT (JSON) | Boundary, overrides and the effects that would be replayed or skipped. |
+| `digest` | TEXT | Digest of the body. |
+| `expires_at` | REAL | Unix time. |
+| `consumed_by` | TEXT, nullable | The fork run that used it. |
+| `created_seq` | INTEGER | Clock value. |
+
+### `branch_origin`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `child_run` | TEXT PK FK → `run_meta` | The fork. |
+| `parent_run` | TEXT FK → `run_meta` | Its parent. |
+| `boundary_id` | TEXT FK → `boundary` | Where it branched. |
+| `parent_digest` | TEXT | Boundary state digest. |
+| `overrides` | TEXT (JSON) | Slot overrides. |
+| `override_digest` | TEXT | Their digest. |
+| `launch_key` | TEXT | Launch request id. |
+| `created_seq` | INTEGER | Clock value. |
+
+### `domain_pack`
+
+| Column | Type | Meaning |
+|---|---|---|
+| `pack` | TEXT PK | Installed capability pack (`core`, `wiki`). |
+| `catalog_digest` | TEXT | SHA-256 of the pack's `catalog/<pack>.json` bytes. |
+| `installed_seq` | INTEGER | Clock value. |
+
+### `source_doc`
+
+A project's read-only local source collection (appended by the operator; runs only read it).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `project_id` | TEXT FK → `project` | Project. |
+| `doc_id` | TEXT | Source path (`wiki/release-summary`). |
+| `version` | INTEGER > 0 | Source revision. |
+| `body` | TEXT (JSON) | `{path, revision, scope, text, label}` (`label`: the evidence id shown to reviewers, e.g. `E12`). |
+| `digest` | TEXT | SHA-256 of the text. |
+| `current` | INTEGER 0/1 | 1 for the newest revision of the path. |
+| `installed_seq` | INTEGER | Clock value. |
+
+### `observation`
+
+Reserved for local measurement observations of a performance pack (not written in MS1).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `project_id` | TEXT FK → `project` | Project. |
+| `obs_id` | TEXT | Observation id. |
+| `kind` | TEXT | Observation kind. |
+| `body` | TEXT (JSON) | Observation. |
+| `digest` | TEXT | SHA-256 of the body. |
+| `installed_seq` | INTEGER | Clock value. |
+
+### `local_artifact`
+
+Records sealed by capabilities during a run: tool-call audit records and sealed artifacts.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `artifact_id` | TEXT PK | `tc_…` (audit record) or `la_…` (artifact). An `la_` id is a valid artifact reference (`{ref, version: 1, sha256}`) for the release resolver. |
+| `run_id` | TEXT | Root run. |
+| `op_id` | TEXT | Operation that wrote it. |
+| `kind` | TEXT | `tool_call`, or the artifact kind (`wiki_state`, `release_candidate`). |
+| `intent_key` | TEXT | Idempotency key (UNIQUE with run and kind): a replayed operation writes nothing twice. |
+| `body` | TEXT (JSON) | Audit record `{recordId, run, op, attempt, role, title, node, iteration, tool, capability, action, args, status, reason, result}` or the artifact content. |
+| `state` | TEXT | Audit record: `ok`, `failed` or `denied`; artifact: `sealed`. |
+| `seq` | INTEGER | Clock value. |
+
+### `merge_receipt`
+
+Reserved for simulated merge deliveries of a performance pack (not written in MS1).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `receipt_id` | TEXT PK | Receipt id. |
+| `artifact_id` | TEXT FK → `local_artifact` | Merged artifact. |
+| `delivery_key` | TEXT UNIQUE | Delivery key (a duplicate delivery is refused). |
+| `body` | TEXT (JSON) | Receipt. |
+| `seq` | INTEGER | Clock value. |

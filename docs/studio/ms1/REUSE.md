@@ -1,8 +1,8 @@
 # Agent Studio MS1: reuse map
 
 Agent Studio is built on WAW's generic workflow machinery. `backend/app/studio/` is a thin V15.4 layer. It holds
-the store and ledger semantics, run metering, Rounds and historical fork, the debugger gates, natural-language
-intake records, the U01 manifest, the M0 CLI and routes that delegate to the reused modules. This file names, for
+the store and ledger semantics, run metering, Rounds and historical fork, the debugger gates, capability packs and
+source collections, the U01 manifest, the M0 CLI and routes that delegate to the reused modules. This file names, for
 every studio module and every MS1 task, the WAW module it reuses, extends or replaces. Anything new has a one-line
 reason.
 
@@ -11,7 +11,8 @@ Domain-specific WAW parts are **not** product behaviour: `workflows/wiki*.py`, `
 `native/composition.py` and the `perf.*` / `sources.*` tools in `isolation.py`. A lab may re-register their handlers
 as ordinary typed catalog capabilities. Graphs are always drawn by hand from an empty project.
 
-Status values: **done** (in the tree and tested), **planned** (agreed, not yet written).
+Status values: **done** (in the tree and tested), **gap** (not implemented in this candidate; see the hand-off's
+known gaps).
 
 ## 1. Why reuse is possible
 
@@ -32,7 +33,8 @@ Four parts of WAW cover the rest:
 - **Database:** `Engine(db, releases=…)` takes any migrated `Database`.
 - **Proof:** the tests already build engines on temporary SQLite files (`tests/backend/test_workflows_native.py:28`).
 
-The ported standalone scheduler, compiler and type system were therefore duplicates. They are deleted (§3).
+The ported standalone scheduler, compiler, type system, registry, YAML reader and error class were therefore
+duplicates. They are deleted (§3).
 
 ## 2. The store conflict and its resolution
 
@@ -62,11 +64,15 @@ ledger.** Concretely:
    checked by `alembic_version` = WAW head. An unknown object, or a file with neither ledger, is still rejected.
 4. **Unused tables.** WAW tables the Studio never writes (documents, sessions and so on) stay empty in a store. A
    store is never opened by the main app as a workspace database.
-5. **What migrations 003–007 hold.** They are unreleased, so they are rewritten (Greenfield §7: "Reuse migrations
+5. **Workflow revisions are not `wf_definitions` rows.** A frozen workflow revision lives in 003 `revision`. At
+   launch `release.py` realises it and every workflow it calls as definitions `s-<sha16>` inside one immutable
+   release (004 `release_build`, `realised_definition`); the engine's resolver is given those realised
+   definitions, so composition resolves the pinned children without a second definition store.
+6. **What migrations 003–007 hold.** They are unreleased, so they are rewritten (Greenfield §7: "Reuse migrations
    003–005 while unreleased"). They now hold only the records WAW lacks. Each V15.4 record name maps to its
    realisation in §4, so the evidence can name the row that holds a fact.
-6. **Reset.** `store.reset` still refuses any file that is not a Studio store. It then deletes the file, `-wal`,
-   `-shm`, `.principals.json` and the store's Skill draft root, and re-initializes.
+7. **Reset.** `store.reset` still refuses any file that is not a Studio store. It then deletes the file, `-wal`,
+   `-shm`, `.principals.json` and the store's Skill package root (`<store>.sqlite3.packages`), and re-initializes.
 
 **Rejected alternatives.**
 - *Adapter tables mirroring `wf_*` inside the ledger* would duplicate every write.
@@ -75,112 +81,109 @@ ledger.** Concretely:
 
 ## 3. Studio modules
 
-| Module | Decision | WAW module | Reason / note | Status |
+| Module | Decision | WAW module reused | Reason / note | Status |
 |---|---|---|---|---|
-| `compiler.py` (853 lines) | **delete** | `workflows/definition.prepare` → `native/grammar.validate`, `interface_of`, `call_contract` | Duplicate of the V13 grammar. Its expression Decision and `userOutput` kind are dropped. Decisions use `op`; User Output is a designer binding of the End projection (§5). | planned |
-| `scheduler.py` (1084) | **delete** | `workflows/engine.Engine` (start, drive, `_commit`, recover, tick, deliver_event), `native/runtime.py`, `native/calls.py` | Duplicate scheduler. The debug gates and metering it held become two generic engine hooks (§6). | planned |
-| `typesys.py` (170) | **delete** | `native/types.py` (`resolve`, `check`, `redact`, `restricted_paths`) | Duplicate type checker. | planned |
-| `registry.py` (122) | **replace** with `studio/release.py` | `native/registry.NativeRegistry`, `NativeHandler`, `Port`, `NativeRole` | WAW releases are built in Python code. `release.py` builds a `NativeRegistry` from the store's typed descriptors and component revisions. This is new: WAW has no data-defined release (audit gap 1). | planned |
-| `yamlish.py` (134) | **delete** | `skill_packages.diagnose`, `identity` | Skill front matter and diagnostics already exist. | planned |
-| `errors.py` (36) | **delete** | `backend/app/errors.ApiError` (extended with optional `location` and `retryable`) | The V15.4 error envelope needs `location` and `retryable`. These two optional fields are added to ApiError rather than a second envelope class. | planned |
-| `expr.py` (414) | **keep (trimmed)** | — | Typed watch and assertion rules for the debugger (D02/D03). WAW has no expression language. It is used only by the debug-plan evaluator, never by graph routing. | planned |
-| `store.py` (336) | **extend** | `backend/app/db.Database` + `Database.migrate()` | Owns the V15.4 ledger, store paths, status and reset. It now opens each store as a WAW `Database` and runs Alembic first (§2). | planned |
-| `service.py` (1159) | **shrink** | `native/service.py` (`run_data`, `replay`, `compare_runs`, `save_value`), `library.find`, `engine.Resolver` | Keeps principals, capabilities, request receipts, projects, drafts and component revisions (003). Workflow revisions are written to `wf_definitions`, so composition resolves through `engine.Resolver`. Runs, values and events delegate to the engine. | planned |
-| `probe.py`, `probe_server.py`, `probe_web/` | **keep** | — | The M0 diagnostic protocol (F01/F02) must be reproducible apart from the candidate. WAW has no equivalent. | done |
-| `__main__.py` | **keep** | — | The M0 CLI `doctor\|init\|status\|enqueue\|read\|serve-probe`. | done |
-| `impls/core.py`, `catalog/core.json` | **keep** | `native/registry.NativeHandler` (wrapping) | Developer-supplied capability implementations and typed descriptors, which Legacy_Map allows. No graph, route or answer. | planned (re-wire to `release.py`) |
-| `impls/wiki.py`, `perf.py`, `intake.py` | **planned** | WAW domain handlers or tools may be re-registered here as typed capabilities | Lab capabilities for B01/W01/P01/N02. | planned |
-| `migrations/001–002` | **keep** | — | Pinned M0 catalog and probe (`store.BASE`). | done |
-| `migrations/003–007` | **rewrite** | `wf_*` tables (§4) | Only the records WAW lacks. | planned |
-| `fixtures/seed.json` | **keep** | — | M0 seed. | done |
-| new `studio/engine.py` | **new (wiring)** | `Engine(db, releases=…, adapters_factory=…)`, `delegation.may_call` pattern | Builds one engine per store with explicit releases: never `default_releases()`, so no wiki/perf/fixture release is loaded. Includes the local adapters and the policy hook. | planned |
-| new `studio/routes.py` | **new (routes)** | `deps.require_auth` / `require_auth_mutating`, `errors.ApiError`, `events.EventBus`, the ticker pattern of `workflows/routes.start/stop` | `/api/v1/studio/...` routes that delegate. | planned |
-| new `studio/rounds.py`, `fork.py` | **new** | read `wf_transitions` / `wf_data`; launch through `Engine.start` | Rounds view and historical fork (H01). WAW has neither (runtime audit §6). | planned |
-| new `studio/manifest.py` | **new** | — | U01 frozen manifest (buildSha256, catalogSha256). | planned |
+| `compiler.py` (853 lines, M0 port) | **deleted** | `workflows/definition.prepare` → `native/grammar.validate`, `interface_of`, `inputs_of` | Duplicate of the V13 grammar. Decisions use `op`; User Output is the End projection (§5). | done |
+| `scheduler.py` (1084) | **deleted** | `workflows/engine.Engine` (start, drive, recover, deliver_event), `native/runtime.py`, `native/calls.py` | Duplicate scheduler. Debug gates and metering became two generic engine extension points (§5). | done |
+| `typesys.py` (170) | **deleted** | `native/types.py` (`resolve`, `check`, `BUILTIN`, `BASES`) | Duplicate type checker. | done |
+| `registry.py` (122) | **replaced** by `release.py` | `native/registry.NativeRegistry`, `NativeHandler`, `NativeRole`, `Port`, `NativeResult`, `workflows/registry.EventSpec` | WAW releases are Python code; `release.py` builds a `NativeRegistry` from stored descriptors and revisions (WAW has no data-defined release). | done |
+| `yamlish.py` (134) | **deleted** | `skill_packages` (front matter, `diagnose`, `identity`, `build_tree`, `apply_ops`, `check_paths`) | Skill packages already exist. | done |
+| `errors.py` (36) | **deleted** | `backend/app/errors.ApiError` (+ optional `location`, `retryable`) | One error envelope. | done |
+| `expr.py` (414) | **moved** to `impls/expr.py` | — | The typed expression language of debug assertions and of the `provider.expr@1` test provider. WAW has none. Never used for graph routing. | done |
+| `store.py` | **extended** | `db.Database` + `Database.migrate()`, `config.load_settings().state_dir` | The V15.4 ledger (001–007), store paths, `check_engine_schema`, status and reset; each store is a WAW `Database` migrated first (§2). | done |
+| `service.py` | **kept, generic** | `skill_packages`, `native/grammar`, `native/types.check`, `errors.ApiError` | Principals, grants, request receipts, projects, drafts with generations, revisions with pins (`dependency`), component validation, frozen inputs, capability packs (`install_catalog`, `install_packs`), source collections (`add_sources`, `sources`), `Session` (one short transaction per call under the `Database.write_lock`). | done |
+| `release.py` | **new** | `NativeRegistry` family, `native/grammar`, `skill_packages.identity` | Closure of a frozen revision (`collect`: workflows, agents, skills, models, tools, policies, types, descriptors) → release `studio-<sha12>@1`; agent leaves `agent.<rev>`, `agent_grants` (tool descriptors + policy allow), `capability_handler`, `LocalArtifacts` (the release's artifact resolver over `local_artifact`). | done |
+| `host.py` | **new (wiring)** | `Engine(db, releases=…, adapters_factory=…)`, `Adapters`, `TransientError`, `isolation.Denied`, `Rejected` | One engine per store with explicit releases (never `default_releases()`). `LocalModel` (contextual model adapter: dispatch and usage records, transient/permanent faults), `Toolbox` (an Agent's granted tools; every call audited as `local_artifact` kind `tool_call`; refusal → `Denied` → `access_denied`; `stamp` overwrites a reply's `receipt` with the attempt's real records), `IsolatedSink`, `Artifacts` (sealed `la_…` records), `World`, `host.origins`. | done |
+| `runs.py` | **new (delegating)** | `Engine.start/drive/recover/deliver_event`, `native/service` (`run_data`), `native/calls`, `grammar.all_nodes`, `wf_*` models | Launch with reserved run id and receipts, status/outputs, events, values, Rounds, Waits and replies (005 `wait_admission`), debug plans and gates via `Engine.hold`, assertions, boundaries, fork preview/launch, usage. | done |
+| `routes.py` | **new (routes)** | `deps.require_auth` / `require_auth_mutating`, `errors.ApiError`, the engine-ticker pattern of `workflows/routes` | `/api/v1/studio/...`; SSE `runs/{id}/stream`; `_CREATING` lock serialises init/reset with status reads. | done |
+| `manifest.py` | **new** | — | Frozen build / catalog manifests (`buildSha256`, `catalogSha256`). | done |
+| `probe.py`, `probe_server.py`, `probe_web/` | **kept** | — | The M0 diagnostic protocol (F01/F02), reproducible apart from the candidate. | done |
+| `__main__.py` | **kept, extended** | — | M0 CLI `doctor\|init\|status\|enqueue\|read\|serve-probe` plus `stores`, `packs`, `install-pack`, `projects`, `sources`, `manifest`. | done |
+| `impls/__init__.py`, `impls/core.py`, `catalog/core.json` | **kept** | `NativeResult` | Typed descriptors and their implementations (Legacy_Map allows developer-supplied capabilities). Modules are discovered (`pkgutil`), so the core names no pack. | done |
+| `impls/wiki.py`, `catalog/wiki.json` | **new pack** | `workflows.adapters.InvalidOutput`, `NativeResult`, `host.Toolbox` / `Artifacts` | Wiki evidence types, read-only source tools over `source_doc`, gate tasks, render End, test provider. Written for the V15.4 Wiki contract; no code from `workflows/wiki*.py`. | done |
+| `impls/perf.py`, `impls/intake.py` | **placeholders** | — | Performance pack (P01–P03) and natural-language intake (N02–N05) are not implemented. | gap |
+| `migrations/001–002`, `fixtures/seed.json` | **kept** | — | Pinned M0 catalog, probe and seed. | done |
+| `migrations/003–007` | **rewritten** | `wf_*` tables (§4) | Only the records WAW lacks. | done |
+| `frontend/src/components/AgentStudio.tsx`, `agentStudioApi.ts`, `AgentStudio.css` | **new (shell)** | `NativeCanvas` (via `CanvasApi`), `DataEditor`, `Confirm`, `api.ts` | Store/project/component shell, body editors, runs, debugger, fork. | done |
 
 ## 4. V15.4 persistent records → where they live
 
 | V15.4 record (Greenfield §6) | Realised by | New? |
 |---|---|---|
-| grants, principals | 003 `principal`, `project_grant` | New. WAW is single-user; `?as=` principals are simulated. The WAW login maps to `local-owner`. |
-| draft (generation), component_revision, binding, layout_revision | 003 `definition`, `draft`, `revision`, `dependency` | New. `wf_drafts` holds one unscoped draft per workflow with a random token. V15.4 needs per-project drafts with a generation for all eight component kinds. |
-| workflow_revision | **`wf_definitions`** (+ 003 `revision.wf_definition_id`) | Reused, so `engine.Resolver` and `calls.launch` resolve pinned children. |
-| registry_release | **`NativeRegistry.manifest()/digest`** built by `studio/release.py`; descriptors in 003 `capability` | Reused digest. Descriptors are new because WAW has no data-defined catalog. |
-| artifact / blob | 003 `blob` | New. Bytes are content-addressed per store. |
-| input version / input_binding | 003 `input_version`, consumed as `Engine.start(values=…)`, recorded in `wf_runs.state_json.origin` | New table: `wf_values` is per-workflow and has no presence, classification or provenance. The binding itself is reused. |
-| run, invocation | **`wf_runs`** (`parent_id`, `root_id`, `call_key`, `depth`) + 004 `run_meta` (project, actor, request key, mode, debug plan) | Reused; `run_meta` is new for V15.4 scoping. |
-| operation, attempt | **`wf_operations`** + 004 `attempt` | Reused operation. `attempt` is new because T01 needs one timed row per dispatch. |
-| loop_instance, round, round_close | **`wf_transitions`** (`enter`/`repeat`/`exit`, iteration) + `wf_data` | Reused. `rounds.py` derives the Round view. |
+| grants, principals | 003 `principal`, `project_grant` | New. WAW is single-user; the WAW login maps to `local-owner`, other principals use `X-Studio-Token`. |
+| draft (generation), component_revision, binding, layout_revision | 003 `definition`, `draft`, `revision`, `dependency` | New: per-project drafts with a generation for all eight component kinds. |
+| workflow_revision | 003 `revision`, realised per release (004 `release_build`, `realised_definition`) | New storage, reused execution (the engine runs the realised definition). |
+| registry_release | `NativeRegistry.manifest()/digest` built by `release.py`; descriptors in 003 `capability` | Reused digest. Descriptors are new: WAW has no data-defined catalog. |
+| artifact / blob | 003 `blob`; run artifacts 007 `local_artifact` (resolver `release.LocalArtifacts`) | New. |
+| input version / input_binding | 003 `input_version`, consumed as `Engine.start(values=…)` | New table; the binding is reused. |
+| run, invocation | **`wf_runs`** + 004 `run_meta` | Reused; `run_meta` adds project, actor, mode, plan, budget. |
+| operation, attempt | **`wf_operations`** + 004 `dispatch_record` | Reused operation; one timed row per provider dispatch is new. |
+| loop_instance, round, round_close | **`wf_transitions`** + `wf_data` | Reused. `runs.round_view` derives the Round view. |
 | value_version | **`wf_data`** | Reused. |
-| event (commit_seq, ordinal) | **`wf_transitions`** (`seq` = commit_seq; ordinal = position within the commit) | Reused. |
+| event (commit_seq, ordinal) | **`wf_transitions`** | Reused. |
 | reservation / budget | **`wf_charges`** | Reused. |
-| usage | 004 `usage_observation`, `dispatch_record` | New: WAW has no metering. |
-| command_receipt | 003 `request_receipt` | New: actor-scoped requestId with digest. The global Idempotency-Key middleware has no in-flight lock. |
-| job / outbox | **engine drive tasks + `wf_intents`** | Reused. |
-| effect sink (local write tools) | 004 `effect_sink` | New: where a local write tool's effect lands, keyed by intent. |
-| interaction turns (N01/N03) | 004 `turn` | New: chats need a document anchor (infra audit §2). |
-| call_activation, return_seal, return_consumption | **`wf_runs.call_key`, `wf_returns`** | Reused. |
-| fork_activation, join_member, carry_mapping | **`wf_transitions` + `wf_runs.state_json`** | Reused. |
-| wait, inbox, wait_resolution | **`wf_waits`, `wf_events`** + 005 `wait_admission` | Reused. `wait_admission` is new: authenticated decisions and answers with actor and subject digest. |
-| boundary (H01 restart data) | 005 `boundary` | New. |
-| debug_plan, breakpoint_hit, assertion_result, pause_gate, checkpoint, branch_origin | 006 `debug_plan`, `gate`, `check_result`, `checkpoint`, `fork_preview`, `branch_origin` | New: WAW has no debugger. |
-| effect_intent / effect_receipt | **`wf_intents`** | Reused. |
-| source_revision, observation, local artifact, merge receipt, domain pack | 007 `source_doc`, `observation`, `local_artifact`, `merge_receipt`, `domain_pack` | New lab data. |
+| usage | 004 `usage_observation` | New: WAW has no metering. |
+| command_receipt | 003 `request_receipt` | New: actor-scoped `requestId` with digest. |
+| job / outbox | engine drive tasks + **`wf_intents`** | Reused. |
+| effect sink | 004 `effect_sink` | New: where a local write lands, keyed by intent. |
+| interaction turns | 004 `turn` | New (table only; the Interaction Panel is a gap). |
+| call_activation, return_seal | **`wf_runs.call_key`, `wf_returns`** | Reused. |
+| wait, inbox, wait_resolution | **`wf_waits`, `wf_events`** + 005 `wait_admission` | Reused; admissions are new. |
+| boundary | 005 `boundary` | New. |
+| debug_plan, breakpoint_hit, assertion_result, pause_gate, branch_origin | 006 `debug_plan`, `gate`, `check_result`, `fork_preview`, `branch_origin` | New: WAW has no debugger. |
+| source_revision, observation, local artifact, merge receipt, domain pack | 007 `source_doc`, `observation`, `local_artifact`, `merge_receipt`, `domain_pack` | New. `observation` and `merge_receipt` are unused in this candidate (performance gap). |
+| tool audit record | 007 `local_artifact` kind `tool_call` | New (no migration 008). |
 
 ## 5. Extensions to shared WAW modules
 
-These stay generic: no studio import in `backend/app/workflows`, and the default is the current behaviour, so the
-Workflows feature and its tests are unchanged.
+Generic, default-off: `backend/app/workflows` imports nothing from `studio`, and the Workflows feature and its tests
+are unchanged.
 
 | Extension | Module | Why |
 |---|---|---|
-| `Engine.hooks.attempt(run, op_id, attempt, t0, t1, result, error)` called around each dispatch | `native/runtime._handled` / `_agent` | T01 metering: attempts, timing, usage reported by the handler. |
-| `NativeResult.usage` (optional list of observations) | `native/registry.py` | A handler reports what it consumed. |
-| `Engine.hooks.gate(run, path, phase, values)` able to hold before dispatch or after accept, without committing | `native/runtime._handled` | D01–D03 breakpoints, steps and assertions. The default is no hook. |
-| `ApiError(location=…, retryable=…)` | `errors.py` | V15.4 error envelope. |
-| `Editor` persistence strategy for `useCanvasEditor`; export `Sheet` / `NativeCanvas` props for an injected `Editor` | `frontend/src/components/NativeCanvas.tsx` | The Studio canvas is NativeCanvas with Studio persistence, not a second canvas. |
-| keyboard port wiring (focus a port, pick a target, Enter) | `NativeCanvas.tsx` | A02/VIS keyboard parity. It also benefits Workflows. |
-| debugger overlay (cursor, breakpoint and cut marks) on `Replay`/`overlay` | `NativeCanvas.tsx` | D02 "the same graph in Debug". |
-| `apiBase` prop | `SkillPackageEditor.tsx` | The same editor against the store-scoped Skill draft routes. |
+| `Engine.hold` (a host predicate consulted before every step; a held run keeps its checkpoint) | `workflows/engine.py` | Breakpoints, steps and assertions (D01–D03). |
+| `Engine.start(run_id=…, policy=…)` | `workflows/engine.py`, `native/runtime.start` | A launch reserved before it starts replays under the same id; a run pins its own budget. |
+| `NativeContext.reply_outcome` | `native/runtime.py` | An Agent leaf's handler sees the outcome its accepted reply named. |
+| `_Boundary(context=…)` and adapters declaring `contextual` | `native/runtime.py` | The Studio model adapter knows the dispatch (run, operation, attempt) it records. |
+| `ApiError(location=…, retryable=…)`, `ApiError.body()` | `errors.py` | V15.4 error envelope. |
+| `Settings.studio_store` (`WAW_STUDIO_STORE`, `[studio] store`) | `config.py` | Default store. |
+| Studio routes mounted | `main.py` | `/api/v1/studio`. |
+| `CanvasApi` context (`canvasApi.ts`); `NativeCanvas` / `Composition` / `DataEditor` read it | `frontend/src/components/` | The Studio canvas is NativeCanvas with Studio persistence and palette, not a second canvas. |
+| Agent Studio activity | `App.tsx`, `ActivityOrder.tsx`, `Layout.tsx`, `Icons.tsx`, `api.ts` | Activity-bar entry and navigation. |
+| E2E against a separate build (`WAW_E2E_DIST`) | `tests/frontend/start_server.py` | Browser tests never rebuild the deployed `frontend/dist`. |
 
 No grammar change is needed for MS1:
 
-- **User Input** is a public run-input data node (`data.request.input = "request"`, type `UserRequest`),
-  Natural_Language NL-03.
-- **User Output** is the designer's binding of the End projection, stored in the layout (NL-09).
-- **Task Understanding** is an ordinary Agent leaf.
-- **Clarification** is a Wait.
+- **User Input** is a public run-input data node (`data.request.input = "request"`, type `UserRequest`).
+- **User Output** is the End projection.
+- **Task Understanding** is an ordinary Agent leaf; **Clarification** is a Wait (`core.clarify@1`).
 
 ## 6. MS1 tasks → reuse
 
-| Task | Reuses / extends | New in studio (reason) |
-|---|---|---|
-| F01, F02 | — | M0 probe, CLI and diagnostic store (protocol only exists in V15.4) |
-| A01 | `Database.migrate`, `wf_definitions`, `Engine.start` pins (`runtime.resolve_pins`), `native/types.check` for frozen inputs | ledger 003/004, principals, capabilities, receipts, policy check |
-| A02 | `NativeCanvas` (palette, Sheet, inspector, undo/redo, zoom), `DataEditor` value editors, `Library` list and `library.find` | `AgentStudio.tsx` shell and Studio `Editor` adapter |
-| A03 | `definition.prepare`/`grammar.validate`, `Engine.start/drive`, `native/runtime` | `release.py` (descriptor → NativeRegistry), run/event/result routes |
-| K01 | `native/registry.profile_settings`, `missing_capabilities`, `MODEL_ADAPTERS`; `isolation.Tool`/`ToolGateway`; `library.find` | Model/Tool/Policy/Role/Agent drafts and revisions (no WAW store), reverse dependencies over 003 `dependency` |
-| K02 | `skill_packages.DraftStore`, `apply_edits/apply_ops`, `diagnose`, `diff_trees`, `identity` (waw-package@1); `SkillPackageEditor.tsx` | Store-scoped draft root and publish as a store revision (WAW `_publish` refuses new packages) |
-| T01 | `wf_operations.attempts`, `wf_charges` | attempt hook, 004 `attempt`/`usage_observation`/`dispatch_record` |
-| A04 | everything above (6A counter drawn by hand) | — |
-| N01 | data input nodes, End projection | Interaction Panel, 004 `turn` |
-| C01 | `native/calls.py` (launch, seal, deliver, charge), `nesting.py`, `dependencies.py`, `library.preview/commit`-style receipts | adoption receipt over 003 |
-| C02 | `agents.py` switch/extract preview/commit logic, `Composition.tsx` (`CallInspector`, `ChildView`) | Studio receipts |
-| C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retry classification (`TransientError`), `COMPOSITION_POLICY` budgets | — |
-| N02 | agent leaves, projections (`trusted` handlers), `types.redact` | intake capabilities (TaskProposal validator) |
-| C04 | `grammar` export format (native schema 4), `engine.Resolver` closure | staged import to a draft |
-| N03 | Wait + `register_wait`/`resume_wait`/`expire_wait`, `deliver_event` | 005 `wait_admission` for answers (T13) |
-| D01 | `wf_transitions` cut by seq, `wf_intents` | 006 tables, gate hook, commands |
-| D02 | `native/service.replay`, `run_data`, `NativeCanvas` overlay | `expr.py` rules and watches |
-| D03 | engine retries, budgets, `_authorize` role isolation | debug plan assertions |
-| H01 | `Engine.start` (ordinary scheduler), `calls.child_id` | `fork.py` + 005 `boundary`, 006 `branch_origin` |
-| N04 | `engine.recover`, `types.redact`, the cuts above | — |
-| B01 | `NativeRegistry` from descriptors | 007 lab data, lab capability packs |
-| W01–W03 | `isolation.ToolGateway` (check chain, audit), agent leaves | Wiki lab capabilities (local search, versioned reads) |
-| P01–P03 | `wf_waits`, `wf_intents` (duplicate merge), `wf_charges` | Perf lab capabilities, simulated merge receipts |
-| N05 | workflowAgent calls, Branch | — |
-| U01 | the whole of the above, frozen | `manifest.py` |
-| U02, U03 | — | human trials: rows stay `unverified` |
+| Task | Reuses / extends | New in studio (reason) | Status |
+|---|---|---|---|
+| F01, F02 | — | M0 probe, CLI and diagnostic store | done |
+| A01 | `Database.migrate`, `Engine.start`, `native/types.check` | ledger 003/004, principals, grants, receipts | done |
+| A02 | `NativeCanvas` (palette, Sheet, inspector, undo/redo, keyboard), `DataEditor` | `AgentStudio.tsx` shell, `CanvasApi` adapter | done |
+| A03 | `grammar.validate`, `Engine.start/drive`, `native/runtime` | `release.py`, run/event/result routes | done |
+| K01 | `native/registry`, `isolation.Denied` | Model/Tool/Policy/Role/Agent revisions, reverse dependencies, `Toolbox` grants | done |
+| K02 | `skill_packages` (`build_tree`, `apply_ops`, `diagnose`, `identity`) | store-scoped Skill drafts and revisions (the `SkillPackageEditor` is not embedded: the Studio file editor is simpler) | done |
+| T01 | `wf_operations`, `wf_charges` | `dispatch_record`, `usage_observation` | done |
+| A04 | everything above | — | done |
+| N01 | data input nodes, End projection | Interaction Panel (sentence → typed input) | gap (inputs are JSON values) |
+| C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent | — | done |
+| C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets | — | done |
+| C04 | native schema-4 export/import, `grammar` | staged import to a draft | done |
+| N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
+| D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
+| H01 | `Engine.start` | boundaries, fork preview/launch, `branch_origin` | done |
+| N04 | `engine.recover` | — | done for the generic restart cases; NL cases are a gap |
+| B01 | `NativeRegistry` from descriptors | 007, capability packs, source collections | done |
+| W01–W03 | agent leaves, Branch/Merge/Loop with feedback and publish, `InvalidOutput`, `Denied` | Wiki pack, `Toolbox` audit, `Artifacts`, `LocalArtifacts` | done |
+| P01–P03 | — | performance pack | gap |
+| N05 | workflowAgent calls, Branch | intake across both projects | gap |
+| U01 | the whole of the above, frozen | `manifest.py`, `scripts/studio-candidate.sh` | done (candidate) |
+| U02, U03 | — | human trials: rows stay `unverified` | open |
 
 ## 7. Not reused, and why
 
@@ -190,4 +193,4 @@ No grammar change is needed for MS1:
 | `chats.py`, `conversations.py` | Messages need a document anchor. |
 | `workflows/registry.default_releases` | Loads reference@1/@4 (wiki4/perf4) and the fixture catalogue. The Studio engine passes explicit releases. |
 | `native/hostmodel.py` live path | `LIVE_FAMILIES = ("profile-demo",)`, and MS1 forbids real models. The Studio uses a local deterministic provider adapter. |
-| `library.py` index.json store | A global file, not per store. Its pure `find` filter is reused. |
+| `library.py` index.json store | A global file, not per store. Studio components are store-scoped revisions (003). |

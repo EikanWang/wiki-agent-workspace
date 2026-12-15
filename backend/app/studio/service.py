@@ -1085,11 +1085,15 @@ def install_packs(db, actor: str, packs: list[str]) -> dict[str, Any]:
     if not db.execute("SELECT 1 FROM project_grant WHERE principal_id=? AND capability='admin' AND revoked=0",
                       (actor,)).fetchone():
         raise forbidden("only a project admin may install capability packs")
-    known = sorted(p.stem for p in CATALOG_DIR.glob("*.json"))
+    known = available_packs()
     for p in packs:
         if p not in known:
             raise missing(f"{p} is not a capability pack of this build ({', '.join(known)})")
     return {"installed": install_catalog(db, tuple(packs)), "packs": installed_packs(db)}
+
+
+def available_packs() -> list[str]:
+    return sorted(p.stem for p in CATALOG_DIR.glob("*.json"))
 
 
 def installed_packs(db) -> list[dict[str, Any]]:

@@ -1706,6 +1706,37 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
   stops `blocked` with `root_budget_exhausted`. A workflow that another workflow calls cannot be deleted. Delete or
   switch its callers first.
 
+## Agent Studio (design, run and debug typed agent workflows)
+
+**Agent Studio** in the activity bar is a local designer and debugger for typed agent workflows that you build by
+hand, from an empty project. Its reference is [AGENT_STUDIO.md](AGENT_STUDIO.md). Nothing in it reaches the
+network or a real model: Agents answer through deterministic local test providers.
+
+- **Stores.** The side panel shows the selected store (`ready · schema 7` once initialized). A store is a separate
+  file with its own projects, components, runs and people. **Initialize** creates it. **Reset…** deletes and
+  re-creates it after you confirm. **Add store** selects a new name; nothing is created until you
+  initialize it.
+- **Projects.** **New project** starts empty. The project's components are listed by kind.
+- **Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role), name it and **Create**.
+  Edit the draft, **Validate** (every problem points at its field), **Save draft**, then **Freeze revision**. A
+  revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
+  **Archive** hides a component from pickers without breaking anything that pins it.
+- **Workflows** use the same canvas as Workflows: the palette lists the project's catalog (the store's capability
+  packs plus the project's own Agents and workflows). Wire ports by dragging or with the keyboard.
+- **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy:
+  any other call stops the run `failed` / `access_denied`, and every call is recorded.
+- **Run Time / Design Time.** Only Run Time is available. Design Time is shown but disabled.
+- **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
+  In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
+- **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
+  **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
+  Rounds; pick one to fork the run from that Round with changed values (preview first).
+- **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
+  store's `.principals.json`) into **token**.
+
+Capability packs and a project's source documents are installed by the operator with
+`python -m backend.app.studio` (see [AGENT_STUDIO.md](AGENT_STUDIO.md#capability-packs-and-source-collections)).
+
 ## Agents (monitor)
 
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in

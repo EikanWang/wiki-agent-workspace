@@ -276,3 +276,24 @@ def store_blobs(path):
     import sqlite3
     with sqlite3.connect(path) as db:
         return db.execute("SELECT count(*) FROM blob").fetchone()[0]
+
+
+async def test_packs_and_a_project_source_collection_through_the_routes(api):
+    await init(api)
+    h = Http(api)
+    got = await h.ok("get", "/packs")
+    assert [p["pack"] for p in got["packs"]] == ["core"] and "wiki" in got["available"]
+    before = (await h.ok("get", ""))["catalogSha256"]
+    await h.ok("post", "/packs", {"packs": ["wiki"]})
+    assert [p["pack"] for p in (await h.ok("get", "/packs"))["packs"]] == ["core", "wiki"]
+    assert (await h.ok("get", ""))["catalogSha256"] != before
+    assert (await h.ok("post", "/packs", {"packs": ["nope"]}, status=(404,)))["error"]["code"]
+    p = (await h.ok("post", "/projects", {"name": "Blank", "requestId": "p1"}))["project"]
+    row = {"path": "docs/a", "revision": 1, "scope": "R1", "text": "alpha", "label": "E1"}
+    await h.ok("post", f"/projects/{p}/sources", {"rows": [row], "requestId": "s1"})
+    await h.ok("post", f"/projects/{p}/sources", {"rows": [dict(row, revision=2, text="beta")], "requestId": "s2"})
+    docs = (await h.ok("get", f"/projects/{p}/sources"))["sources"]
+    assert [(d["revision"], d["current"], d["label"]) for d in docs] == [(1, False, "E1"), (2, True, "E1")]
+    # a revision is immutable: the same (path, revision) with other text conflicts
+    await h.ok("post", f"/projects/{p}/sources", {"rows": [dict(row, text="other")], "requestId": "s3"}, status=(409,))
+    assert (await h.ok("get", f"/projects/{p}/sources"))["sources"] == docs
