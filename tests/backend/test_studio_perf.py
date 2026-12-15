@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from backend.app.errors import ApiError
 from backend.app.studio import observations, runs, service
 from backend.app.studio.impls import perf as perfpack
 from backend.app.workflows.adapters import Adapters
@@ -102,25 +103,30 @@ class Perf:
         return asyncio.run(runs.reply(self.st.host, actor, rid, {"wait": w["wait"], "value": value,
                                                                  "requestId": key or self.st.key("rv")}))
 
+    def pr_row(self, pr, state, **body):
+        """The provider's reported state of an optimization pull request (an observation row)."""
+        row = {"repositoryId": SRC["repositoryId"], "branch": SRC["branch"], "pr": pr, "state": state, **body}
+        return {"id": f"{pr}-{state}-{self.st.key('s')}", "kind": "pull_request", "body": row}
+
     def pr_state(self, pr, state, **body):
         """The operator records the provider's reported state of an optimization pull request."""
-        row = {"repositoryId": SRC["repositoryId"], "branch": SRC["branch"], "pr": pr, "state": state, **body}
-        self.observe([{"id": f"{pr}-{state}-{self.st.key('s')}", "kind": "pull_request", "body": row}])
+        self.observe([self.pr_row(pr, state, **body)])
+
+    def merge_row(self, pr, **over):
+        p = {**PROVIDER[pr], **over}
+        return self.pr_row(pr, "merged", base=p["base"], head=p["head"], mergeCommit=p["mergeCommit"],
+                           checkSequence=p["checkSequence"], mergeSequence=p["mergeSequence"])
 
     def merge(self, pr, **over):
-        p = {**PROVIDER[pr], **over}
-        self.pr_state(pr, "merged", base=p["base"], head=p["head"], mergeCommit=p["mergeCommit"],
-                      checkSequence=p["checkSequence"], mergeSequence=p["mergeSequence"])
+        self.observe([self.merge_row(pr, **over)])
 
-    def deliver(self, rid, pr, delivery):
-        res = asyncio.run(self.st.host.engine.deliver_event("pull_request.state_changed", {
-            "providerAccount": SRC["providerAccount"], "repositoryId": SRC["repositoryId"], "optimizationPrId": pr,
-            "deliveryId": delivery}, self.channel(rid)))
-        self.st.drive(rid)
-        return res
-
-    def channel(self, rid):
-        return self.st.host.engine.load(rid).channel
+    def deliver(self, rid, pr, delivery, rows=None):
+        """The provider's notification through the operator's delivery inbox (with the rows it reports, if any)."""
+        return asyncio.run(runs.deliver(self.st.host, self.st.actor, self.st.project, {
+            "run": rid, "event": "pull_request.state_changed", "deliveryId": delivery,
+            "payload": {"providerAccount": SRC["providerAccount"], "repositoryId": SRC["repositoryId"],
+                        "optimizationPrId": pr},
+            **({"observations": rows} if rows else {}), "requestId": self.st.key("dl")}))
 
     def merged(self, rid, pr, delivery=None, **over):
         self.merge(pr, **over)
@@ -364,7 +370,8 @@ def test_p02_100_76_69_two_pairs_two_promotions_31_percent_each_merge_advances_o
     one = pf.deliver(rid, "opt-1", "d-opt-1")
     dup = pf.deliver(rid, "opt-1", "d-opt-1")
     other = pf.deliver(rid, "opt-1", "d-opt-1-redelivered")
-    assert one["resumed"] == [rid] and dup["duplicate"] is True and not dup["resumed"] and not other["resumed"]
+    assert one["resumed"] == [rid] and not other["resumed"]
+    assert dup["replayed"] is True and {k: v for k, v in dup.items() if k != "replayed"} == one
     assert len(receipts(st)) == 1
     # Round 2 is held before Propose: m1 was profiled afresh, separately from its merged-commit measurement
     at(st, rid, "Propose", 2)
@@ -694,7 +701,7 @@ def test_perf11_a_retargeted_pr_matches_the_same_wait_and_blocks(st, pf, state):
                     checkSequence=p["checkSequence"], mergeSequence=p["mergeSequence"])
     res = pf.deliver(rid, "opt-1", "d-retarget")
     assert blocked(st, rid) == ("blocked", "base_changed" if state == "open" else "unvalidated_merge")
-    ev = st.r(lambda db: db.execute("SELECT run_id, status FROM wf_events WHERE id=?", (res["event"],)).fetchone())
+    ev = st.r(lambda db: db.execute("SELECT run_id, status FROM wf_events WHERE id=?", (res["inboxEvent"],)).fetchone())
     assert ev[0] == rid  # the delivery matched the pair's own wait
     assert st.r(lambda db: db.execute("SELECT status FROM wf_waits WHERE id=?", (w["wait"],)).fetchone()[0]) != "timed_out"
     assert not any(e["kind"] == "timeout" for e in evs(st, rid))
@@ -758,6 +765,88 @@ def test_a_merge_without_review_of_the_merged_head_cannot_promote(st, pf):
     pf.merged(rid, "opt-1", head="h9")
     assert blocked(st, rid) == ("blocked", "unvalidated_merge")
     assert pf.state(rid)["promotions"] == [] and receipts(st) == []
+
+
+# ====================================================================== the provider's delivery inbox
+def admissions(st):
+    return st.r(lambda db: db.execute("SELECT count(*) FROM wait_admission").fetchone()[0])
+
+
+def inbox(st):
+    return st.r(lambda db: db.execute("SELECT id, status FROM wf_events ORDER BY inbox_seq").fetchall())
+
+
+def test_a_reply_cannot_resolve_the_observe_wait_and_changes_nothing(st, pf):
+    """Performance.md: Review does not synthesize a merge, and no reply resolves Observe. The reviewer's (or the
+    owner's) reply at Observe is refused before it is admitted; only the provider's delivery resumes it."""
+    wf = pf.workflow(pf.agents())
+    rid = pf.launch(wf)
+    pf.review(rid)
+    pf.merge("opt-1")  # the provider reports the merge; its notification is not delivered yet
+    w = pf.wait(rid, "Observe")
+    assert w["event"] == "pull_request.state_changed"
+    before = (st.run(rid), len(evs(st, rid)), admissions(st), inbox(st))
+    for actor in (REVIEWER, st.actor):
+        with pytest.raises(ApiError) as e:
+            asyncio.run(runs.reply(st.host, actor, rid, {"wait": w["wait"], "value": True,
+                                                         "requestId": st.key("rv")}))
+        assert (e.value.status, e.value.code) == (422, "external_event")
+    assert (st.run(rid), len(evs(st, rid)), admissions(st), inbox(st)) == before
+    assert pf.wait(rid, "Observe")["wait"] == w["wait"] and pf.state(rid)["promotions"] == []
+    res = pf.deliver(rid, "opt-1", "d-opt-1")
+    assert res["resumed"] == [rid] and len(pf.state(rid)["promotions"]) == 1
+
+
+def test_the_delivery_inbox_takes_declared_external_events_once_from_an_admin_and_audits_them(st, pf):
+    """The operator's fake-provider inbox: only an admin delivers, only an external event an installed Wait declares
+    with exactly its correlation fields, each deliveryId once. The merge row and its notification are admitted
+    together; delivered at Review (before Observe registers) the notification waits in the run's inbox."""
+    wf = pf.workflow(pf.agents())
+    rid = pf.launch(wf)
+    pay = {"providerAccount": SRC["providerAccount"], "repositoryId": SRC["repositoryId"], "optimizationPrId": "opt-1"}
+    row = pf.merge_row("opt-1")
+
+    def send(actor=None, **over):
+        body = {"run": rid, "event": "pull_request.state_changed", "payload": pay, "deliveryId": "d-opt-1",
+                "observations": [row], "requestId": st.key("dl"), **over}
+        return asyncio.run(runs.deliver(st.host, actor or st.actor, st.project, body))
+
+    def refused(status, code, **over):
+        with pytest.raises(ApiError) as e:
+            send(**over)
+        assert (e.value.status, e.value.code) == (status, code), e.value.message
+
+    stored = lambda: [o["id"] for o in st.r(observations.list_observations, st.actor, st.project,  # noqa: E731
+                                            "pull_request")["observations"]]
+    untouched = (inbox(st), stored(), st.run(rid)["status"])
+    refused(403, "access_denied", actor=REVIEWER)
+    refused(422, "unknown_event", event=runs.REPLY_EVENT,
+            payload={"waitKey": "x", "value": "true", "replyId": "r", "actor": "a"})
+    refused(422, "unknown_event", event="pull_request.merged")
+    refused(422, "bad_payload", payload={**pay, "head": "h1"})
+    refused(422, "bad_payload", payload={k: v for k, v in pay.items() if k != "optimizationPrId"})
+    refused(404, "not_found", run="run-elsewhere")
+    refused(400, "bad_request", requestId=None)
+    assert (inbox(st), stored(), st.run(rid)["status"]) == untouched
+
+    first = send(requestId="deliver-1")
+    assert (first["resumed"], first["inbox"], first["observations"]) == ([], "pending", [row["id"]])
+    assert (first["deliveredBy"], first["event"], first["run"]) == (st.actor, "pull_request.state_changed", rid)
+    again = send()
+    assert again["replayed"] is True and {k: v for k, v in again.items() if k != "replayed"} == first
+    assert send(requestId="deliver-1")["replayed"] is True
+    refused(409, "delivery_conflict", payload={**pay, "optimizationPrId": "opt-2"},
+            observations=[pf.merge_row("opt-2")])
+    refused(409, "request_conflict", requestId="deliver-1", deliveryId="d-other")
+    assert len(inbox(st)) == len(untouched[0]) + 1 and stored() == [row["id"]]
+    audit = st.r(lambda db: db.execute("SELECT actor, response FROM request_receipt WHERE scope=? AND request_key=?",
+                                       (f"delivery:{rid}", "d-opt-1")).fetchall())
+    assert [(a, json.loads(r)["inboxEvent"]) for a, r in audit] == [(runs.PROVIDER, first["inboxEvent"])]
+
+    pf.review(rid)  # Observe registers and takes the waiting notification: one promotion
+    assert st.r(lambda db: db.execute("SELECT status FROM wf_events WHERE id=?",
+                                      (first["inboxEvent"],)).fetchone()[0]) == "consumed"
+    assert len(pf.state(rid)["promotions"]) == 1 and pf.wait(rid, "Review")["round"] == 2
 
 
 # ====================================================================== stops and limits

@@ -1846,6 +1846,12 @@ network or a real model: Agents answer through deterministic local test provider
 - **Performance pack.** With the `perf` pack installed you can draw a profile / validate / review / merge optimizer
   from an empty project. Its measurements, profiles and pull-request states come from the project's observations
   (added by the operator); a merge is promoted only after the merged head was reviewed and verified, once per merge.
+  The reviewer approves at **Review**; **Observe** waits for the provider's pull-request notification and shows no
+  Approve button: a reply there is refused. The operator (or a test harness) delivers the notification, together
+  with the merged state it reports, through the project's delivery inbox
+  (`POST /api/v1/studio/stores/{store}/projects/{project}/deliveries`, an admin action; see
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#running-and-debugging)). Each delivery id counts once; sending it again returns
+  the first answer.
 - **Debugging.** The Studio API also has these debugger features (the panes for them are not in the Studio
   window yet; [AGENT_STUDIO.md](AGENT_STUDIO.md#running-and-debugging) lists the routes):
   - **Step Into / Over / Out** from a held gate, and a **hold** of the whole run.

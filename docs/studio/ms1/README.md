@@ -103,6 +103,12 @@ This command:
 
 - copies the manifests
 - reproduces M0 in a disposable directory ([tools/m0_reproduce.sh](tools/m0_reproduce.sh))
+- records the first run ([tools/first_run.py](tools/first_run.py)). It starts the sandbox candidate if it is not
+  running (and stops it again afterwards). Then, over HTTP and in the `diagnostic` store only, it creates two fresh
+  blank projects, draws, freezes and runs the evidence review (with a reviewer sign-off of each draft) and the
+  performance optimizer on the synthetic fixtures, and answers every Wait as the reviewer. It writes
+  `receipts/first-run.txt`: one section per check, each with the expected and the observed oracle, ending
+  `[exit 0]` or `[exit 1]`. The author stores stay without projects
 - runs the Studio backend tests with JUnit output and the Studio browser tests against the candidate's UI build
 - runs [tools/assemble.py](tools/assemble.py)
 

@@ -33,7 +33,7 @@ action:
 |---|---|
 | `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`, optionally `depends` {claim: [claims it depends on]} and `overstate` {claim, revision} to aim the `overstate` fault). |
-| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
+| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, delivered through the project's delivery inbox and reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
 `perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
 candidate End `perf.candidate-end@1`. Nothing reaches a real repository, device or PR. |
 | `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
@@ -58,7 +58,8 @@ Q2").
 A project's **observations** are what the outside world reports to a pack (`measurement`, `profile`, `branch`,
 `pull_request`, `fault`, `sample` rows `{id, kind, body}`). An admin appends them with
 `POST /api/v1/studio/stores/{store}/projects/{project}/observations` (`GET` lists them); a row is immutable and the
-newest row of a kind is the current state. Runs never write them.
+newest row of a kind is the current state. Runs never write them. A provider's notification and the rows it reports
+are delivered together through the delivery inbox (see [Running and debugging](#running-and-debugging)).
 
 A project can have a read-only **source collection** (versioned documents the source tools read). The operator
 appends revisions; runs never write it. A new revision of a path becomes its current revision; a `(path, revision)`
@@ -242,6 +243,28 @@ values per Round, usage per attempt, and the recorded Round boundaries; a bounda
 A task attempt that outlasts its descriptor's attempt timeout on the store clock is retried as a new attempt of the
 same operation on the same input versions; a result that arrives later for the timed-out attempt is recorded once as
 a discarded `late` step and changes nothing.
+
+A Wait that declares an external event (for example the perf Observe Wait, `pull_request.state_changed`) is
+resolved only by its provider's delivery, never by a reply: `POST runs/{run}/replies` to it is refused (422
+`external_event`) before anything is admitted, and the run view lists the Wait's `event` without reply controls.
+The provider side is the project's **delivery inbox**, an operator / test-harness action that needs `admin` on the
+project (authors and reviewers cannot use it):
+
+| Route | Body → response |
+|---|---|
+| `POST /api/v1/studio/stores/{store}/projects/{project}/deliveries` | `{run, event, payload, deliveryId, requestId, observations?}` → `{run, deliveryId, event, inboxEvent, inbox, resumed, observations, deliveredBy, status, seq}` |
+
+`event` must be an external event some installed Wait capability declares (`studio.reply`, and so approvals and
+answers, never are: 422 `unknown_event`), and `payload` holds exactly that event's correlation fields as text (422
+`bad_payload`), for example `{providerAccount, repositoryId, optimizationPrId}`. `run` names the project's run whose
+synthetic world (its event channel) receives it. The optional `observations` rows (as in `…/observations`) are
+recorded in the transaction that admits the delivery, so a merge's reported state and its notification land
+together. The event then enters the engine inbox under `deliveryId`: it resolves the matching Wait now, or stays
+`pending` for the Wait that registers later (the Observe inbox is durable from the pair's creation). A `deliveryId`
+enters a run's world once: a replay returns the first answer (`replayed: true`), the same id with another body is
+409 `delivery_conflict`; a `requestId` reused with another body is 409 `request_conflict`. Each delivery is kept as
+an audit record (who delivered what into which run, the inbox event and the runs it resumed); an interrupted delivery
+is completed by its replay.
 
 A Wait whose `timeoutSeconds` (the core Approval and Clarification: 86400) passes takes its `timeout` route: the
 server checks every 30 seconds and drives the run on; a reply sent after that is refused (409 `wait_closed`).
