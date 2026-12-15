@@ -85,12 +85,6 @@ ROWS = {
                    "Composite and non-Agent sites give not_a_leaf; the leaf resolves through the pinned child revision "
                    "(not the newer head) with ancestry; a wrong digest gives digest_mismatch; hidden child 404, "
                    "revoked read 403."),
-    "V13/TRC-11": ("pass", t(
-        "test_trc11_revoking_review_and_hiding_a_child_leave_no_value_outcome_name_timing_or_count"),
-        "The reviewer sees the restricted values and the Decision outcome; after revoking review both are "
-        "placeholders; with the child hidden, the invocation id, names, Decision node, attempts/durations and counts "
-        "are absent from run, events, data, tree, round view, usage, tool log, export and run list (budget used 2); no "
-        "dispatch happened during inspection and a new run assembles identical inputs."),
     "V13/E13": ("pass", t(
         "test_e13_a_wrong_digest_or_unauthorized_binding_is_rejected_and_no_marker_reaches_another_role_skill_or_run",
         "test_e13_e15_the_six_legacy_bindings_resolve_from_the_frozen_release_and_bad_bindings_are_refused"),
