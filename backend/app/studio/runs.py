@@ -159,14 +159,20 @@ async def drive(host: Host, rid: str) -> str:
 
 async def tick(host: Host) -> list[str]:
     """Time out the waits whose deadline passed on the store's clock and drive each run tree that moved (the
-    engine leaves a timed-out native run for its driver); the root runs driven."""
-    with host.db.read() as s:
-        before = {w.run_id for w in s.scalars(select(WfWait).where(WfWait.status == "active"))}
-        roots = {r.id: r.root_id or r.id for r in s.scalars(select(WfRun).where(WfRun.id.in_(before)))}
+    engine leaves a timed-out native run for its driver); the root runs driven. The store reads run in a worker
+    thread, the engine's tick and drives on its event loop."""
+    def waiting():
+        with host.db.read() as s:
+            before = {w.run_id for w in s.scalars(select(WfWait).where(WfWait.status == "active"))}
+            return {r.id: r.root_id or r.id for r in s.scalars(select(WfRun).where(WfRun.id.in_(before)))}
+
+    def running():
+        with host.db.read() as s:
+            return sorted({roots[r.id] for r in s.scalars(select(WfRun).where(WfRun.id.in_(list(roots))))
+                           if r.status == "running"})
+    roots = await asyncio.to_thread(waiting)
     await host.engine.tick()
-    with host.db.read() as s:
-        moved = sorted({roots[r.id] for r in s.scalars(select(WfRun).where(WfRun.id.in_(before)))
-                        if r.status == "running"})
+    moved = await asyncio.to_thread(running)
     for root in moved:
         await drive(host, root)
     return moved

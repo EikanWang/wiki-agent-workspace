@@ -22,6 +22,7 @@ outputs they observe, or not at all.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import json
@@ -385,7 +386,21 @@ async def command(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dic
     checked first (no debug right: nothing is said about the run). The command is recorded under its `requestId`
     in the transaction that releases the gate: a replay returns the first response, another command under that id
     is a conflict, a second command for a released gate is `gate_consumed`, an unknown gate `stale_command`, a
-    `head` older than the run's newest event `stale_head`. A command at or after the gate's expiry stops the run."""
+    `head` older than the run's newest event `stale_head`. A command at or after the gate's expiry stops the run.
+    The store work runs in worker threads; only the engine's drive runs on its event loop."""
+    res = await asyncio.to_thread(_release, host, actor, rid, body)
+    if res.get("expired"):
+        await asyncio.to_thread(_stop, host, rid, "the gate expired")
+        raise conflict("the gate expired: the run was stopped", "gate_expired")
+    if res["command"] == "stop":
+        await asyncio.to_thread(_stop, host, rid, f"stopped by {actor}")
+    else:
+        await runs.drive(host, rid)
+    return await asyncio.to_thread(_after_command, host, actor, rid, res)
+
+
+def _release(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Check one command (`command`) and record it in the transaction that releases its gate."""
     runs.meta_row(host, actor, rid, "debug")
     cmd = body.get("command")
     if cmd not in COMMANDS:
@@ -424,14 +439,10 @@ async def command(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dic
                        (canonical(meta | done), service.tick(db), gid))
             return {"run": rid, "gate": gid, "command": cmd, **({"mode": mode} if mode else {})}
         return service.receipt(db, actor, "debug:" + rid, key, service.strip_key(body), make)
-    res = host.session.write(release)
-    if res.get("expired"):
-        _stop(host, rid, "the gate expired")
-        raise conflict("the gate expired: the run was stopped", "gate_expired")
-    if cmd == "stop":
-        _stop(host, rid, f"stopped by {actor}")
-    else:
-        await runs.drive(host, rid)
+    return host.session.write(release)
+
+
+def _after_command(host: Host, actor: str, rid: str, res: dict[str, Any]) -> dict[str, Any]:
     gates = held_gates(host, rid)
     return dict(res, status=runs.status_of(host, rid), gate=gates[0] if gates else None, gates=gates,
                 step=step_status(host, actor, rid, checked=True))

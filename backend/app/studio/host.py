@@ -18,6 +18,7 @@ notion of, through the engine's own extension points:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -55,6 +56,11 @@ class LocalModel:
         self.host = host
 
     async def invoke(self, request: dict[str, Any], tools: Any, context: Any) -> dict[str, Any]:
+        """One provider call, in a worker thread: it reads and writes the store (the attempt ledger, the Toolbox) and
+        runs the provider's synchronous `answer`, so the engine's event loop only waits for it."""
+        return await asyncio.to_thread(self._invoke, request, tools, context)
+
+    def _invoke(self, request: dict[str, Any], tools: Any, context: Any) -> dict[str, Any]:
         hc = context
         reg: NativeRegistry = hc.registry
         role = hc.handler.role
@@ -411,11 +417,11 @@ class IsolatedSink:
                            (eid, run_id, tool, key, canonical(body), service.tick(db)))
                 return eid
             return row[0]
-        return {"effect": self.host.session.write(put)}
+        return {"effect": await asyncio.to_thread(self.host.session.write, put)}
 
     async def find(self, key: str) -> dict[str, Any] | None:
-        row = self.host.session.read(lambda db: db.execute("SELECT effect_id FROM effect_sink WHERE intent_key=?",
-                                                           (key,)).fetchone())
+        row = await asyncio.to_thread(self.host.session.read, lambda db: db.execute(
+            "SELECT effect_id FROM effect_sink WHERE intent_key=?", (key,)).fetchone())
         return {"effect": row[0]} if row else None
 
     def records(self, run_ids: list[str]) -> list[dict[str, Any]]:

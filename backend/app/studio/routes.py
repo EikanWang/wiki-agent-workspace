@@ -606,10 +606,13 @@ async def start(ctx: AppContext) -> None:
     checkpoints; then time out waits periodically (each opened store's engine `tick`)."""
     folder = Path(ctx.settings.state_dir) / "agent-studio"
     for path in sorted(folder.glob("*.sqlite3")) if folder.exists() else []:
-        try:
+        def open_store(path: Path = path) -> hostmod.Host:  # the store work in a worker thread, not the loop
             store.validated(path)
             h = hostmod.host_for(path)
             runs.recover(h)
+            return h
+        try:
+            h = await asyncio.to_thread(open_store)
             out = await h.engine.recover()
             if out.get("resumed") or out.get("matched"):
                 log.info("studio store %s: runs recovered: %s", path.name, out)

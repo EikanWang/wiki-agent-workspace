@@ -324,6 +324,57 @@ async def test_requests_check_a_large_store_once_until_its_file_changes(api, set
     assert (await b.ok("get", ""))["ready"] is False and len(fixed) == n + 1  # a failed file is not checked again
 
 
+async def test_async_paths_do_no_store_work_on_the_event_loop(running_app, settings, tmp_path, monkeypatch):
+    """Regression: async Studio code (the answer resolution and tick of the Interaction Panel, debugger commands, the
+    wait tick, the provider call, the isolated sink, startup recovery) read and wrote the store on the event loop, so
+    one slow store stalled every request. Every store read or write made directly by a Studio coroutine now runs in
+    a worker thread; this drives the routes that reach them and records any that does not."""
+    import inspect
+    import sys
+    from pathlib import Path
+
+    import test_studio_debugger
+    import test_studio_first_run
+    import test_studio_intake
+    from backend.app.db import Database
+    from backend.app.studio import host as hostmod
+    from backend.app.studio import runs, service
+
+    on_loop, STUDIO = [], Path(service.__file__).parent
+
+    def watch(cls, name):
+        real = getattr(cls, name)
+
+        def wrapped(*a, **k):
+            f = sys._getframe(1)
+            while f is not None and not f.f_code.co_flags & inspect.CO_COROUTINE:
+                f = f.f_back
+            if f is not None and Path(f.f_code.co_filename).parent == STUDIO:  # not the engine's, nor a task impl's
+                on_loop.append(f"{cls.__name__}.{name} in {f.f_code.co_name} ({sys._getframe(1).f_code.co_name})")
+            return real(*a, **k)
+        monkeypatch.setattr(cls, name, wrapped)
+    for cls, names in ((service.Session, ("read", "write", "reading")), (Database, ("read", "write", "session"))):
+        for name in names:
+            if hasattr(cls, name):
+                watch(cls, name)
+    api = (await running_app()).api
+
+    async def fresh():  # each scenario starts from a new author-a store
+        r = await api.post(f"{S}/stores/author-a/reset", json={"confirm": "author-a"})
+        assert r.status_code in (200, 404), r.text
+    for scenario in (test_author_and_run_through_the_api, test_a_background_launch_runs_to_completion,
+                     test_studio_intake.test_the_interaction_routes_send_ask_answer_and_read_the_transcript):
+        await fresh()
+        await scenario(api)
+    await fresh()
+    await test_principals_the_reviewer_approves_but_cannot_author(api, settings)
+    await test_studio_debugger.test_debugger_routes_step_inspect_compare_and_return_to_draft(running_app)
+    await test_studio_first_run.test_the_first_run_record_passes_against_an_in_process_server(api, settings, tmp_path)
+    for h in hostmod.open_hosts():
+        await runs.tick(h)
+    assert sorted(set(on_loop)) == [], "\n".join(sorted(set(on_loop)))
+
+
 async def test_the_token_file_is_created_0600_once_its_principals_commit(settings, monkeypatch):
     """Regression: the principals' token file was written inside the store transaction that created them, with the
     process umask and a later chmod: readable by others for a moment, and kept by an init that then rolled back."""
