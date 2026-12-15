@@ -211,6 +211,8 @@ def descriptor_problems(d: Any, types: dict[str, Any]) -> list[str]:
                 isinstance(d["decisions"], dict) and set(d["decisions"].values()) <= set(d.get("outcomes") or {}) - {"timeout"}):
             out.append(f"{d['ref']}.decisions: maps reply values to non-timeout outcomes")
     if kind == "provider":
+        if d.get("usageScope", "request") not in ("request", "host"):
+            out.append(f"{d['ref']}.usageScope: request (each call's usage is reported) or host (opaque)")
         for k, t in (d.get("settings") or {}).items():
             if t not in types:
                 out.append(f"{d['ref']}.settings.{k}: unknown type {t!r}")

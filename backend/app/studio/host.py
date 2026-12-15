@@ -24,12 +24,12 @@ from pathlib import Path
 from typing import Any
 
 from ..db import Database
-from ..workflows.adapters import Adapters, TransientError
+from ..workflows.adapters import Adapters, SystemClock, TransientError
 from ..workflows.engine import Engine
 from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
-from . import impls, release, service
+from . import impls, release, service, usage
 from .release import canonical, digest_of
 from .store import packages_root
 
@@ -108,7 +108,8 @@ class LocalModel:
                 "usage": inst.usage(request, reply) if inst is not None and hasattr(inst, "usage") and reply else
                 [{"metric": m, "report": "absent", "value": None, "unit": "token"}
                  for m in getattr(inst, "reports", ())] if inst is not None else [],
-                "source": pdesc.get("ref") if pdesc else "", "mode": settings.get("usageMode")})
+                "source": pdesc.get("ref") if pdesc else "", "mode": settings.get("usageMode"),
+                "estimate": usage.estimates(pdesc, data, reply)})
 
 
 class Toolbox:
@@ -210,11 +211,7 @@ def _record_dispatch(db, r: dict[str, Any]) -> None:
                "started_at,ended_at,duration_ms,inputs_digest,recorded_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (aid, r["run"], r["op"], r["attempt"], calls + 1, r["provider"], r["model"], r["state"], r["error"],
                 r["t0"], r["t1"], max(0, int((r["t1"] - r["t0"]) * 1000)), digest_of(r["data"]), seq))
-    for i, o in enumerate(shape_usage(r["usage"], r.get("mode"))):
-        db.execute("INSERT INTO usage_observation(obs_id,attempt_id,run_id,metric,report,value,unit,source,report_id,"
-                   "recorded_seq) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                   ("uo_" + service.new_id()[:16], aid, r["run"], o["metric"], o["report"], o.get("value"), o["unit"],
-                    r["source"], o.get("reportId") or f"r{i}", seq))
+    usage.record(db, aid, r["run"], r["source"], seq, shape_usage(r["usage"], r.get("mode")) + r.get("estimate", []))
 
 
 def shape_usage(obs: list[dict[str, Any]], mode: Any) -> list[dict[str, Any]]:
@@ -337,6 +334,7 @@ class Host:
         self.hold_fn: Any = runs.hold
         self.stepping: dict[str, tuple[str, int]] = {}  # root run → the checkpoint a `step` command left
         self.faults: list[dict[str, Any]] = []  # test-only fault hook: {site?, call?, transient: n}
+        self.clock: Any = SystemClock()  # the clock of every run of this store (wait deadlines); a test may replace it
         self.swept: dict[str, int] = {}  # run → the last transition its after-phase rules were evaluated on
         self.engine.hold = lambda run: bool(self.hold_fn and self.hold_fn(self, run))
         self._lock = threading.RLock()
@@ -348,7 +346,7 @@ class Host:
         return self.adapters()
 
     def adapters(self) -> Adapters:
-        return Adapters(mode="fixture", model=self.model, label="studio local", world=self.world)
+        return Adapters(mode="fixture", model=self.model, label="studio local", world=self.world, clock=self.clock)
 
     def _resolve(self, wf_id: str, revision: int) -> dict[str, Any] | None:
         return self.definitions.get(wf_id) if revision == 1 else None
