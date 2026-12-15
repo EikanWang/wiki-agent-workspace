@@ -51,7 +51,7 @@ class Metered(ExpressionProvider):
 class Opaque:
     """One opaque host invocation: it answers like the expression provider and exposes no usage at all."""
     reports = ()
-    answer = ExpressionProvider.answer
+    answer, bind, evaluate = ExpressionProvider.answer, ExpressionProvider.bind, ExpressionProvider.evaluate
 
 
 @pytest.fixture
