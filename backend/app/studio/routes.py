@@ -524,3 +524,7 @@ async def stop(ctx: AppContext) -> None:
     if t is not None:
         t.cancel()
         await asyncio.gather(t, return_exceptions=True)
+
+
+from .routes_debug import router as debug_router  # noqa: E402  (it reuses _host and _actor above)
+router.include_router(debug_router)

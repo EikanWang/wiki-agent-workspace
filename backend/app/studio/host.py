@@ -11,7 +11,8 @@ notion of, through the engine's own extension points:
 - the model adapter: one contextual adapter for every Studio profile, which runs the store's local provider
   implementation and records each dispatch attempt and its usage observations (`dispatch_record`,
   `usage_observation`) next to the engine's own `wf_invocations` / `wf_traces`;
-- `Engine.hold`: debug gates (`runs.hold`).
+- `Engine.hold` and `Engine.on_commit`: debug gates, step intents and after-phase rules (`debug.py`); the commit
+  observer also carries the test-only crash faults (`Host.faults`, `Crash`).
 """
 
 from __future__ import annotations
@@ -190,6 +191,29 @@ def _record_tool_call(db, r: dict[str, Any]) -> str:
     return rid
 
 
+class Crash(BaseException):
+    """A test-only injected process death (`Host.faults` entry `{"crash": "before_commit" | "after_commit", ...}`). It is
+    no `Exception`, so nothing in the engine handles it: a crash before the commit rolls the checkpoint back, one after
+    it leaves the checkpoint committed and its caller unaware."""
+
+
+def crash_due(host: "Host", run: Any, transitions: list[dict[str, Any]]) -> str | None:
+    """The phase of the first crash fault matching a checkpoint (`site`, `call`, transition `kind`), consumed once."""
+    from .runs import author_path
+
+    for f in list(host.faults):
+        if f.get("crash") not in ("before_commit", "after_commit"):
+            continue
+        if f.get("call", author_path(run.call_path)) != author_path(run.call_path):
+            continue
+        for t in transitions:
+            site = f"{t.get('loop_node')}/{t.get('node')}" if t.get("loop_node") else str(t.get("node"))
+            if f.get("site", site) == site and f.get("kind", t.get("kind")) == t.get("kind"):
+                host.faults.remove(f)
+                return f["crash"]
+    return None
+
+
 def _fault_at(f: dict[str, Any], run: Any) -> bool:
     from .runs import author_path
 
@@ -332,13 +356,15 @@ class Host:
         self.engine.resolver = self._resolve
         self.model = LocalModel(self)
         self.world = World(self)
-        from . import runs
+        from . import debug, runs
 
         self.hold_fn: Any = runs.hold
-        self.stepping: dict[str, tuple[str, int]] = {}  # root run → the checkpoint a `step` command left
-        self.faults: list[dict[str, Any]] = []  # test-only fault hook: {site?, call?, transient: n}
-        self.swept: dict[str, int] = {}  # run → the last transition its after-phase rules were evaluated on
+        # test-only fault hook: {site?, call?, transient: n} or {site?, call?, kind?, crash: before_commit | after_commit}
+        self.faults: list[dict[str, Any]] = []
+        self.gate_ttl: float | None = None  # seconds a debug gate stays valid (None: no expiry)
+        self.clock: Any = None  # the engines' clock for Studio runs (None: the system clock)
         self.engine.hold = lambda run: bool(self.hold_fn and self.hold_fn(self, run))
+        self.engine.on_commit = lambda *a: debug.on_commit(self, *a)
         self._lock = threading.RLock()
         for rel, root in self.session.read(lambda db: [(r[0], r[1]) for r in db.execute(
                 "SELECT release, root_rev FROM release_build ORDER BY created_seq")]):
@@ -348,7 +374,8 @@ class Host:
         return self.adapters()
 
     def adapters(self) -> Adapters:
-        return Adapters(mode="fixture", model=self.model, label="studio local", world=self.world)
+        extra = {"clock": self.clock} if self.clock is not None else {}
+        return Adapters(mode="fixture", model=self.model, label="studio local", world=self.world, **extra)
 
     def _resolve(self, wf_id: str, revision: int) -> dict[str, Any] | None:
         return self.definitions.get(wf_id) if revision == 1 else None

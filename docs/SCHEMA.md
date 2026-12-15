@@ -781,7 +781,7 @@ would exceed it blocks with `root_budget_exhausted` instead.
 | `id` | INTEGER, PK | Autoincrement. |
 | `run_id` | TEXT | The run. |
 | `seq` | INTEGER | 1, 2, … within the run. |
-| `at` | DATETIME | When it was committed. |
+| `at` | DATETIME | When it was committed: one value per checkpoint, so the transitions committed together share it (the Agent Studio debugger cuts history at whole checkpoints). |
 | `kind` | TEXT | `start`, `enter` (a loop), `node`, `repeat`, `exit`, `retry`, `wait`, `resume`, `timeout`, `event` (a late or historical event acknowledged), `call` (a child invocation created), `return` (a child result consumed), `duplicate` (a child result delivered again, ignored), `fail`, `block`, `end`. |
 | `loop_node`, `iteration`, `node` | TEXT, INTEGER, TEXT | Where it happened. |
 | `handler` | TEXT, nullable | The node's handler. |
@@ -1350,7 +1350,7 @@ The safe restart boundary of a recorded Loop Round (immutable).
 |---|---|---|
 | `plan_id` | TEXT PK | Plan id. |
 | `project_id` | TEXT FK → `project` | Project. |
-| `rules` | TEXT (JSON) | Breakpoints and assertions `{id, kind, site, round?, call?, expr?}`. |
+| `rules` | TEXT (JSON) | Breakpoints and assertions `{id, kind, site, round?, call?, workflow?, expr?, phase?, perAttempt?}`; a break's `expr` is a condition (it holds only when true). |
 | `digest` | TEXT | Digest of the rules (UNIQUE per project). |
 | `created_by` | TEXT | Principal. |
 | `created_seq` | INTEGER | Clock value. |
@@ -1360,14 +1360,14 @@ The safe restart boundary of a recorded Loop Round (immutable).
 | Column | Type | Meaning |
 |---|---|---|
 | `gate_id` | TEXT PK | Gate id. |
-| `run_id` | TEXT | Held invocation. |
-| `rule_id` | TEXT | Rule that held it (`step` for a step). |
+| `run_id` | TEXT | Held invocation, or `<root run>:*` for the run-wide hold of a run tree. |
+| `rule_id` | TEXT | First rule that held it, `step` for a step target or `hold` for the run-wide hold. |
 | `site` | TEXT | Site (`Loop/Review`). |
 | `phase` | TEXT | `before`, `after` or `step`. |
 | `round` | INTEGER, nullable | Round. |
 | `transition_seq` | INTEGER | Cut position. |
-| `state` | TEXT | `held` (at most one per run), `released` or `fenced`. |
-| `command` | TEXT (JSON), nullable | The `continue`/`step`/`stop` that released it. |
+| `state` | TEXT | `held` (at most one per run), `released`, or `fenced` (a command came at or after its expiry and the run was cancelled). |
+| `command` | TEXT (JSON), nullable | While held, the gate's facts: `root` (the root run of its tree), `reasons` (every matching rule, `step`), `scope` (`arm`, `invocation` or `run`), `attempt`, `expiresAt`, `interrupted` (a step it cut short), `stepFrom`; `inFlight` for the run-wide hold. Once released, also the command that released it: `command` (`continue`, `step` or `stop`), `mode` (`into`, `over`, `out`), `origin` (the activation a step starts from), `actor`, `requestId`. The live step intent of a run tree is its last released `step`. |
 | `created_seq`, `resolved_seq` | INTEGER | Clock values. |
 
 ### `check_result`

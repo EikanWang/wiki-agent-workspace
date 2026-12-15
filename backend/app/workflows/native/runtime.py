@@ -715,6 +715,8 @@ async def _handled(a: _Activation) -> None:
                                              decision_json=_dumps({"delaySeconds": delay, "nextAttempt": retries + 1}))])
             run = engine.load(run.id)
             a.run = hc.run = run
+            if engine.hold is not None and engine.hold(run):
+                return  # the host holds the next attempt before its dispatch; the next step resumes the retry
         except PackageError as exc:
             engine._fail(run, exc.code, f"{a.path}: {exc}", op_id)
             return

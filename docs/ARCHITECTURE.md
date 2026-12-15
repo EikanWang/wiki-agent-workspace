@@ -170,8 +170,11 @@ backend/app/
                    `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
-                   (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
-                   boundaries and historical fork), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
+                   (launch, events, values, Rounds, Waits and replies, debug plans, boundaries and historical
+                   fork), debug.py (the debugger: gates via Engine.hold, after-phase rules and crash faults via
+                   Engine.on_commit, step into / over / out intents, the run-wide hold, gate commands with receipts
+                   and expiry, commit cuts, pins, history, watches, producer chains, back to a draft, run comparison
+                   over native/service.compare_runs), routes_debug.py (its routes, mounted on routes.py), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
                    and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
                    (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,

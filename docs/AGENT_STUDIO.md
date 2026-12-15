@@ -75,6 +75,54 @@ run shows **step / continue / stop**; Waits show **Approve / Refuse** or an answ
 values per Round, usage per attempt, and the recorded Round boundaries; a boundary can be forked with overrides
 (preview first; the preview lists replayed and skipped effects).
 
+The debugger (`studio/debug.py`, routes in `studio/routes_debug.py` under `/api/v1/studio/stores/<store>`):
+
+- **Rules.** A rule matches a site (`Loop/A`), optionally one call path (`"call": "Loop[2]/A"`), one Round and one
+  workflow revision. Before rules see the bound inputs, after rules the committed outputs. A conditional break
+  (`expr`) holds only when its condition is true; an unknown operand never holds. Matching rules are evaluated in id
+  order, and one gate carries all of them (`reasons`). A retry attempt is held again only by a `perAttempt: true`
+  rule. An after-phase verdict or hold commits in the same transaction as the step's outputs.
+- **Gates.** A gate is held once per (rule, checkpoint) and labelled with its scope: `arm` (the Fork and arm),
+  `invocation` (call path and depth) or `run`. `POST runs/<id>/commands` takes `continue` or `stop` with a `gate`
+  and a `requestId`. A replay returns the first answer (`replayed`). A second command for the same gate is
+  `gate_consumed`, an unknown gate `stale_command`, an old `head` `stale_head`. A command at or after `expiresAt`
+  is `gate_expired`, which fences the gate and cancels the run. `GET runs/<id>/gates` lists the held gates.
+- **Step.** `POST runs/<id>/step` with `mode` `into`, `over` or `out` (Out is refused at the root with
+  `step_out_at_root`):
+  - Into a call stops at the child's first activation, before its dispatch.
+  - Into or Over a leaf stops at the successor and shows the leaf's committed result (`stepResult`).
+  - Over a call waits for the call's return.
+  - Out stops at the parent's successor after it consumed the child's result.
+  - Into a Fork holds the first newly enabled arm.
+
+  The step intent is stored with the releasing gate. An earlier rule interrupts and clears it (`interrupted`). A
+  Wait suspends it and keeps the Wait's original deadline across restarts. `GET runs/<id>/step` says where the step
+  stands: `held`, `interrupted`, `waiting`, `released`, `pending` or `ended` (with the terminal status).
+- **Run-wide hold.** `POST runs/<id>/hold` stops new dispatches in the whole run tree and lists the work already in
+  flight (`inFlight`). Waits still settle. Continue releases it.
+- **Cuts.** `GET runs/<id>/cut?at=` shows the run at one commit: its events, each invocation's position, the data
+  versions committed by then and the verdicts.
+  - Without `at`, the cut follows the latest commit (`live`).
+  - `POST runs/<id>/pin` returns an opaque `cut` token (run, cursor, optional `focus` version) that later reads
+    keep exactly. Only `newer` (activity after the cut) changes.
+  - `GET runs/<id>/history?at=&direction=prev|next` moves one commit back or forward.
+  - `GET runs/<id>/cuts/compare?a=&b=` lists what happened between two cuts.
+  - `POST runs/<id>/watch` reads committed values (`pending` when nothing is committed yet).
+  - `GET runs/<id>/producer/<version>` traces a value back through copies, parent projections, sealed child
+    results and computations, each with its control cause.
+  - Event pages never end inside a checkpoint.
+- **Back to a draft.** `POST runs/<id>/draft` opens a draft from the run's revision.
+- **Compare runs.** `POST /compare` with `a` and `b` takes a run id or `{run, callPath?, loop?, round?}`, so you can
+  compare two runs of the store, two invocations or two Rounds of one run. Each side needs read access. The result
+  aligns them by stable id:
+  - pins and data, with value, unit and type changes (a unit change is never compared as a value; a renamed label
+    is the same field)
+  - per-Round values and the first differing one
+  - added, skipped and rerouted work
+  - changed node mappings and handlers (`projections`)
+  - the verdicts of each rule by occurrence
+  - the final status of each side
+
 ## Command line
 
 ```text

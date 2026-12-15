@@ -1085,13 +1085,92 @@ def diff(a: Any, b: Any, t: Any, types: dict[str, Any], path: str = "") -> list[
     return [{"path": path, "change": "changed", "a": a, "b": b}]
 
 
-def compare_runs(eng: Any, a: str, b: str, viewer: str) -> dict[str, Any]:
+def type_changes(x: Any, y: Any, ta: dict[str, Any], tb: dict[str, Any], path: str = "") -> list[dict[str, Any]]:
+    """How the type `y` (named in `tb`) differs from `x` (in `ta`), matched by stable id: a record field by its id
+    (an added or removed field, a renamed label, a changed unit or kind), a collection item, a map value."""
+    try:
+        rx, ry = resolve(x, ta), resolve(y, tb)
+    except KeyError:
+        return [] if x == y else [{"path": path, "change": "type", "a": type_label(x), "b": type_label(y)}]
+    if rx.get("kind") != ry.get("kind") or (rx.get("kind") == "scalar" and rx.get("base") != ry.get("base")):
+        return [{"path": path, "change": "type", "a": type_label(x), "b": type_label(y)}]
+    k, out = rx.get("kind"), []
+    if k == "scalar" and rx.get("unit") != ry.get("unit"):
+        out.append({"path": path, "change": "unit", "a": rx.get("unit"), "b": ry.get("unit")})
+    elif k == "enum" and rx.get("values") != ry.get("values"):
+        out.append({"path": path, "change": "values", "a": rx.get("values"), "b": ry.get("values")})
+    elif k == "record":
+        fa, fb = {f["id"]: f for f in rx.get("fields") or []}, {f["id"]: f for f in ry.get("fields") or []}
+        for fid in [*fa, *(f for f in fb if f not in fa)]:
+            fp = f"{path}.{fid}" if path else fid
+            f, g = fa.get(fid), fb.get(fid)
+            if f is None or g is None:
+                out.append({"path": fp, "change": "added" if f is None else "removed"})
+                continue
+            if f.get("label") != g.get("label"):
+                out.append({"path": fp, "change": "label", "a": f.get("label"), "b": g.get("label")})
+            out += type_changes(f.get("type"), g.get("type"), ta, tb, fp)
+    elif k in ("collection", "list"):
+        out += type_changes(rx.get("item"), ry.get("item"), ta, tb, f"{path}[]")
+    elif k == "map":
+        out += type_changes(rx.get("value"), ry.get("value"), ta, tb, f"{path}{{}}")
+    return out
+
+
+def _activations(trs: list[Any]) -> dict[tuple[str, int, str], dict[str, Any]]:
+    """(loop, round, node) → how that activation ended: its last outcome and route and its attempts."""
+    out: dict[tuple[str, int, str], dict[str, Any]] = {}
+    for t in trs:
+        if not t.node or t.kind in ("start", "enter", "repeat", "exit"):
+            continue
+        e = out.setdefault((t.loop_node or "", t.iteration or 0, t.node), {"outcome": None, "route": None,
+                                                                             "attempts": 0})
+        e["attempts"] = max(e["attempts"], t.attempt or 0)
+        if t.outcome is not None:
+            e["outcome"], e["route"] = t.outcome, json.loads(t.route_json) if t.route_json else None
+    return out
+
+
+def _round_versions(d: dict[str, Any], sel: dict[str, Any] | None) -> dict[tuple[str, int, str], dict[str, Any]]:
+    out: dict[tuple[str, int, str], dict[str, Any]] = {}
+    for v in d["versions"]:
+        if sel is not None and (v["scope"] != sel.get("loop") or v["iteration"] != sel.get("round")):
+            continue
+        out[("", 0, v["data"]) if sel is not None else (v["scope"] or "", v["iteration"] or 0, v["data"])] = v
+    return out
+
+
+def _value_changes(x: dict[str, Any], y: dict[str, Any], ta: dict[str, Any], tb: dict[str, Any]
+                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(value changes, type changes) between two versions: values compare by the first run's type unless the units
+    or kinds differ, which makes them incomparable (one change of that kind, never a silent conversion)."""
+    tc = type_changes({"ref": x["type"]}, {"ref": y["type"]}, ta, tb) if (x["type"] != y["type"] or ta is not tb) \
+        else []
+    hard = [c for c in tc if c["change"] in ("type", "unit")]
+    if any(c["path"] == "" for c in hard):
+        return hard[:1], tc
+    return [*diff(x["value"], y["value"], {"ref": x["type"]}, ta), *(c for c in hard)], tc
+
+
+def compare_runs(eng: Any, a: str, b: str, viewer: str, rounds: tuple[dict[str, Any], dict[str, Any]] | None = None
+                 ) -> dict[str, Any]:
     """Two native runs by stable ID, as `viewer` sees them: two values are the same when what the viewer may see of
-    them is (a difference only in hidden content is not reported, nor is a different spelling of one number)."""
+    them is (a difference only in hidden content is not reported, nor is a different spelling of one number).
+
+    Beyond the final values: every version by (Loop, Round, data id) (`rounds`; with `rounds=(selA, selB)`, one local
+    Round `{loop, round}` of each, aligned by data id, `a` and `b` may then be one run), the activations by (Loop,
+    Round, node) — work added to the definition apart from work the other run skipped, and a changed outcome or
+    route — the type changes by field id (a renamed label keeps its identity; a changed unit is flagged and never
+    compared as a value) and the changed input and output projections of the nodes both definitions share."""
     da, db_ = run_data(eng, a, viewer), run_data(eng, b, viewer)
     with eng.db.read() as s:
         ra, _ = _native_run(s, a)
-    reg_a: NativeRegistry = eng.reg(json.loads(ra.definition_json))
+        rb, _ = _native_run(s, b)
+        ta = list(s.scalars(select(WfTransition).where(WfTransition.run_id == a).order_by(WfTransition.seq)))
+        tb = list(s.scalars(select(WfTransition).where(WfTransition.run_id == b).order_by(WfTransition.seq)))
+    def_a, def_b = json.loads(ra.definition_json), json.loads(rb.definition_json)
+    reg_a: NativeRegistry = eng.reg(def_a)
+    reg_b: NativeRegistry = eng.reg(def_b)
     pins = []
     for key in ("product", "schemaVersion", "workflow", "revision", "registry"):
         x, y = (da["identity"] or {}).get(key), (db_["identity"] or {}).get(key)
@@ -1113,16 +1192,18 @@ def compare_runs(eng: Any, a: str, b: str, viewer: str) -> dict[str, Any]:
     first = None
     for did in order:
         x, y = cur_a.get(did), cur_b.get(did)
+        tc: list[dict[str, Any]] = []
         if x and y:
-            ch = diff(x["value"], y["value"], {"ref": x["type"]}, reg_a.types) if x["type"] == y["type"] else \
-                [{"path": "", "change": "type", "a": x["type"], "b": y["type"]}]
+            ch, tc = _value_changes(x, y, reg_a.types, reg_b.types)
         else:
-            ch = [{"path": "", "change": "added" if y else "removed"}]
+            ch = [{"path": "", "change": "added", "b": y["value"]} if y else {"path": "", "change": "removed", "a": x["value"]}]
         if not ch:
-            data.append({"data": did, "same": True, "sha256": x["sha256"] if x["sha256"] == y["sha256"] else None})
+            data.append({"data": did, "same": True, "sha256": x["sha256"] if x["sha256"] == y["sha256"] else None,
+                         **({"typeChanges": tc} if tc else {})})
             continue
         e = {"data": did, "same": False, "a": x and {"version": x["id"], "sha256": x["sha256"], "producer": x["producer"]},
-             "b": y and {"version": y["id"], "sha256": y["sha256"], "producer": y["producer"]}, "changes": ch}
+             "b": y and {"version": y["id"], "sha256": y["sha256"], "producer": y["producer"]}, "changes": ch,
+             **({"typeChanges": tc} if tc else {})}
         data.append(e)
         valued = [c for c in ch if c["change"] != "order"]  # rows match by stable id: an order is not a value
         if first is None and valued:
@@ -1133,11 +1214,68 @@ def compare_runs(eng: Any, a: str, b: str, viewer: str) -> dict[str, Any]:
     ia, ib = inv(da), inv(db_)
     agent = [{"node": n, "same": (ia.get(n) or {}).get("inputSha256") == (ib.get(n) or {}).get("inputSha256"),
               "a": (ia.get(n) or {}).get("input"), "b": (ib.get(n) or {}).get("input")} for n in sorted(set(ia) | set(ib))]
+    va, vb = _round_versions(da, rounds and rounds[0]), _round_versions(db_, rounds and rounds[1])
+    per_round = []
+    for key in [*va, *(k for k in vb if k not in va)]:
+        x, y = va.get(key), vb.get(key)
+        e = {"loop": key[0] or None, "round": key[1], "data": key[2]}
+        if x and y:
+            ch, tc = _value_changes(x, y, reg_a.types, reg_b.types)
+            e |= {"same": not ch, "a": {"version": x["id"], "value": x["value"]},
+                  "b": {"version": y["id"], "value": y["value"]}, "changes": ch}
+        else:
+            e |= {"same": False, "a": x and {"version": x["id"], "value": x["value"]},
+                  "b": y and {"version": y["id"], "value": y["value"]},
+                  "changes": [{"path": "", "change": "added", "b": y["value"]} if y else
+                              {"path": "", "change": "removed", "a": x["value"]}]}
+        per_round.append(e)
+    nodes_a, nodes_b = all_nodes(def_a), all_nodes(def_b)
+    acts_a, acts_b = _activations(ta), _activations(tb)
+    if rounds:
+        acts_a = {("", 0, k[2]): v for k, v in acts_a.items() if (k[0], k[1]) == (rounds[0].get("loop"), rounds[0].get("round"))}
+        acts_b = {("", 0, k[2]): v for k, v in acts_b.items() if (k[0], k[1]) == (rounds[1].get("loop"), rounds[1].get("round"))}
+    work = []
+    for key in [*acts_a, *(k for k in acts_b if k not in acts_a)]:
+        loop, rnd, node = key
+        lp = (rounds[0].get("loop") if rounds else loop) or ""
+        path = f"{lp}/{node}" if lp and node != lp else node
+        x, y = acts_a.get(key), acts_b.get(key)
+        e = {"node": path, "round": rnd, "a": x, "b": y}
+        if path not in nodes_a:
+            work.append(e | {"change": "added"})
+        elif path not in nodes_b:
+            work.append(e | {"change": "removed"})
+        elif x is None or y is None:
+            work.append(e | {"change": "skipped", "skippedIn": "a" if x is None else "b"})
+        elif (x["outcome"], x["route"]) != (y["outcome"], y["route"]):
+            work.append(e | {"change": "route"})
+    types_ = []
+    for name in sorted({v["type"] for v in da["versions"]} & {v["type"] for v in db_["versions"]}):
+        tc = type_changes({"ref": name}, {"ref": name}, reg_a.types, reg_b.types)
+        if tc:
+            types_.append({"type": name, "changes": tc})
+    projections = []
+    for path in [p for p in nodes_a if p in nodes_b]:
+        for side in ("in", "out"):
+            x, y = nodes_a[path].get(side) or {}, nodes_b[path].get(side) or {}
+            ch = [{"port": port, "change": "added" if port not in x else "removed" if port not in y else "changed",
+                   "a": x.get(port), "b": y.get(port)} for port in [*x, *(q for q in y if q not in x)]
+                  if x.get(port) != y.get(port)]
+            if ch:
+                projections.append({"node": path, "side": side, "changes": ch})
+        for key in ("handler", "workflow"):
+            x, y = nodes_a[path].get(key), nodes_b[path].get(key)
+            if x != y:
+                projections.append({"node": path, "side": key, "changes": [{"change": "changed", "a": x, "b": y}]})
+    first_round = next(({k: e[k] for k in ("loop", "round", "data")} | c for e in per_round for c in e["changes"]
+                        if e["a"] and c["change"] not in ("order", "added", "removed") or
+                        e["a"] and e["b"] and c["change"] in ("added", "removed")), None)
     return {"a": a, "b": b, "viewer": viewer, "pins": pins, "bindings": bindings, "data": data, "firstDifference": first,
-            "agentInputs": agent}
+            "agentInputs": agent, "rounds": per_round, "firstRoundDifference": first_round, "work": work, "types": types_, "projections": projections,
+            "status": {"a": [da["status"], da["exitReason"]], "b": [db_["status"], db_["exitReason"]]}}
 
 
 __all__ = ["ORIGINS", "VIEWERS", "ServiceError", "commit_binding", "compare_runs", "data_home", "delete_values", "diff",
            "expose", "full", "get_value", "inputs_from_values", "list_values", "mapping", "preview", "preview_source",
-           "placeholder", "read_artifact", "redact_run", "redact_traces", "run_data", "run_viewer", "save_value", "seen", "type_draft", "value_json",
-           "viewer_of", "visibilities"]
+           "placeholder", "read_artifact", "redact_run", "redact_traces", "run_data", "run_viewer", "save_value", "seen", "type_changes",
+           "type_draft", "value_json", "viewer_of", "visibilities"]

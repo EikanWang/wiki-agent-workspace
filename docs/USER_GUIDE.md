@@ -1731,6 +1731,17 @@ network or a real model: Agents answer through deterministic local test provider
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
   Rounds; pick one to fork the run from that Round with changed values (preview first).
+- **Debugging.** The Studio API also has these debugger features (the panes for them are not in the Studio
+  window yet; [AGENT_STUDIO.md](AGENT_STUDIO.md#running-and-debugging) lists the routes):
+  - **Step Into / Over / Out** from a held gate, and a **hold** of the whole run.
+  - **Pin** a moment of the run: a pinned view never changes, it only shows that newer activity exists. Step back
+    or forward one commit, or return to the live view.
+  - **Watch** values and **find the producer** of a value.
+  - **Open a draft** from the run's revision.
+  - **Compare** two runs, invocations or Rounds by stable id: changed values, units and types, added or skipped
+    work, changed mappings and the verdicts of each check.
+  - Rules can be conditional (`"expr": "remaining == 7"`), limited to one call path (`"call": "Loop[2]/A"`), or set
+    to hold every retry attempt (`"perAttempt": true`).
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
   store's `.principals.json`) into **token**.
 
