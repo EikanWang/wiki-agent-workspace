@@ -53,11 +53,17 @@ ROWS = {
                              K + "test_wfa11_only_an_authorized_unexpired_decision_resumes_once"],
                     "Each of the four calls enters local Round 1 and exits at 2; each mapped a_left/b_left version "
                     "has the sha256 of its child's End output and the opId of exactly one outer Round and site; "
-                    "approve and refuse take different routes. Export (studio.workflow-export@1) then import "
-                    "gives a workflow whose run has the same outputs {left 0, taken 0} and invocation shape. A "
-                    "tampered bundle (bundle_changed), a missing pin (missing_pin), a cycle (call_cycle W (draft) → "
-                    "Enclosing r1 → W r1), an unreadable dependency (unauthorized_dependency) and a pin of another "
-                    "project (foreign_dependency) are each refused 422 import_rejected with no row written."),
+                    "approve and refuse take different routes. compose.export_revision (agent-studio-project@1 with "
+                    "root; definitions Take skill/model/agent, W, Enclosing, Outer r1) then preview (valid, nothing "
+                    "written; dependencies Loop/A and Loop/B → Enclosing r1) and import into the same project give a "
+                    "workflow whose run has the same outputs {left 0, taken 0} and invocation shape. A changed or "
+                    "unsigned document (digest_mismatch at digest), a missing pin (missing_pin at "
+                    "nodes.Loop/A.workflow), a changed pinned revision (dependency_changed), a taken name "
+                    "(name_taken), a cycle (call_cycle at nodes.Loop/A.workflow, steps Enclosing r1 at "
+                    "nodes.Loop/A.workflow, W r1 at nodes.Local/W.workflow), an unreadable dependency "
+                    "(unauthorized_dependency at both call sites) and a pin of another project (foreign_dependency) "
+                    "are each refused 422 import_invalid with no row written, and the preview reports the same "
+                    "diagnostics."),
     "NATIVE/PROVIDERS": ("pass", [U + "test_native_providers_descriptors_only_unimplemented_cannot_run_no_seeded_roles_and_writes_isolated"],
                          "Shipped packs (core, wiki) hold only types and descriptors (task/end/wait/provider/tool) and "
                          "no graph, agent, skill or model; a fresh store after install has zero definitions; an "
@@ -130,8 +136,9 @@ ROWS = {
                    "with a failed arm there is no Join, End or protected action."),
     # ------------------------------------------------------------------------------------------ nesting (C04)
     "V13/CMP-05": ("pass", [K + "test_cmp05_a_cycle_through_another_definition_is_refused_with_its_path_and_siblings_are_separate"],
-                   "call_cycle cycle ['B (draft)', 'A r1', 'C r1', 'B r1'] with message '... B (draft) → A r1 → C r1 "
-                   "→ B r1' and freeze refused; B at two sibling sites gives two invocations with their own "
+                   "call_cycle at the call site nodes.A.workflow with cycle steps [A r1, C r1, B r1] (each "
+                   "{definition, name, revision, site nodes.A.workflow}) and message '... B (this draft) → A r1 (at "
+                   "nodes.A.workflow) → C r1 (at nodes.A.workflow) → B r1 (at nodes.A.workflow)'; freeze refused; B at two sibling sites gives two invocations with their own "
                    "versions {remaining 11, left 9} and {remaining 9, left 7}."),
     "V13/CMP-07": ("pass", [K + "test_cmp07_crashes_around_a_child_reuse_its_invocation_and_map_one_output_set"],
                    "A crash after the child was created reuses the same child run; a crash after the child sealed "

@@ -176,7 +176,7 @@ No grammar change is needed for MS1:
 | N01 | data input nodes, End projection | Interaction Panel (sentence → typed input) | gap (inputs are JSON values) |
 | C01, C02 | `native/calls.py` (launch, seal, deliver, charge), workflowAgent, `agents.preview_call` / `preview_extract` / `_end_handler` | `compose.py`: conversion, extraction, per-site adoption with route repair and rollback, call-path checks at insertion / freeze / import / launch, library compatibility, export / import | done (editor undo/redo of a conversion: gap, panels not mounted) |
 | C03 | `native/runtime` decision/branch/merge/fork/join/loop/wait, retries, budgets, `Engine.tick` (wait expiry) | `runs.tick` (the store ticker drives runs whose Waits expired) | done |
-| C04 | native schema-4 graphs, `grammar` (call cycles, depth), `native/calls.py` | `transfer.py`: same-store export with pins, preview and import to a draft, refused whole; the call-cycle diagnostic names its path | done |
+| C04 | native schema-4 graphs, `grammar` (call cycles, depth), `native/calls.py` | `compose.py` export / import (one format `agent-studio-project@1`): revision export with its pins, import preview, import into a same-store project as a draft of a new or existing definition, signed digest, refused whole; the call-cycle diagnostic (`compose.call_path`) is located at the call site with its steps | done |
 | N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
 | D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
 | H01 | `Engine.start` | boundaries, fork preview/launch, `branch_origin` | done |

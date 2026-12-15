@@ -1762,7 +1762,7 @@ network or a real model: Agents answer through deterministic local test provider
   every claim that depends on them are reopened and researched again; a partial answer lists the open questions and
   which of them the final review judged not covered.
 - **Copy a workflow.** A workflow revision can be exported with the exact components it uses and imported into a
-  project of the same store as a draft (an API call for now: see
+  project of the same store as a draft, previewed first (an API call for now: see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#export-and-import)). A copy with a missing, changed, foreign or unreadable
   component, a taken name or a call back into itself is refused whole.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the

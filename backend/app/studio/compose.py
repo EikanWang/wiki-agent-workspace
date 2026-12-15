@@ -1,6 +1,7 @@
 """Agent Studio composition: turn an Agent leaf into a child workflow, extract a part of a graph as one, preview and
 commit the binding of one dependency site of a revision (adoption, route repair, rollback), verify call paths, search
-the library for what fits a site, and move a project between stores (export, import).
+the library for what fits a site, and export / import: a project to another store, or one revision with its pins
+into a project of the same store (preview first; refused whole).
 
 Nothing here has a grammar or a planner of its own. A Studio body is realised as a WAW native release (`release.py`)
 and handed to the reused composition previews of `workflows/agents.py` (`preview_call`, `preview_extract`,
@@ -683,10 +684,39 @@ def export_project(db, actor: str, project: str) -> dict[str, Any]:
     store-independent document. References stay the store's ids; `import_project` maps them to the new ones."""
     service.require_cap(db, actor, project, "read")
     name = db.execute("SELECT name FROM project WHERE project_id=?", (project,)).fetchone()[0]
+    return _document(db, project, name, None)
+
+
+def export_revision(db, actor: str, rev_id: str) -> dict[str, Any]:
+    """One revision as a project document: its `root` ({definition, revision} keys), and every definition it reaches
+    through its pins (also through earlier revisions) with its revisions up to the last one reached, so the numbers
+    and pins it was frozen with hold in the copy."""
+    row = service.revision_row(db, actor, rev_id)
+    upto: dict[str, int] = {}
+    todo, seen = [rev_id], set()
+    while todo:
+        rid = todo.pop()
+        if rid in seen:
+            continue
+        seen.add(rid)
+        r = release._rev(db, rid)
+        upto[r["def_id"]] = max(upto.get(r["def_id"], 0), r["number"])
+        todo += [x[0] for x in db.execute("SELECT rev_id FROM revision WHERE def_id=? AND number<?",
+                                          (r["def_id"], r["number"]))]
+        todo += [dep for _, dep in release._pins(db, rid)]
+    doc = {k: v for k, v in _document(db, row["project_id"], row["name"], upto).items() if k != "digest"}
+    doc["root"] = {"definition": row["def_id"], "revision": rev_id}
+    return dict(doc, digest=digest_of(doc))
+
+
+def _document(db, project: str, name: str, upto: dict[str, int] | None) -> dict[str, Any]:
     defs, blobs = [], {}
     for d in db.execute("SELECT * FROM definition WHERE project_id=? ORDER BY created_seq", (project,)).fetchall():
+        if upto is not None and d["def_id"] not in upto:
+            continue
         revs = []
-        for r in db.execute("SELECT * FROM revision WHERE def_id=? ORDER BY number", (d["def_id"],)).fetchall():
+        for r in db.execute("SELECT * FROM revision WHERE def_id=? AND number<=? ORDER BY number",
+                            (d["def_id"], upto[d["def_id"]] if upto is not None else 1 << 62)).fetchall():
             b = loads(r["body"])
             if d["kind"] == "skill":
                 for e in (b.get("entries") or {}).values():
@@ -743,77 +773,178 @@ def _types_of(body: dict[str, Any], kind: str) -> set[str]:
 
 
 def import_project(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Recreate an exported project as a new project of this store: every revision is checked by the ordinary
-    validation (`service.validate_component`) in dependency order and stored with its layout, or the whole import is
-    refused at the first offending revision with its paths and repairs. Nothing runs."""
-    doc = body.get("document")
+    """Import a document (one request key, one import). Without `project`: recreate the exported project as a new
+    project of this store; every revision is checked by the ordinary validation (`service.validate_component`) in
+    dependency order and stored with its layout, or the whole import is refused at the first offending revision with
+    its paths and repairs. With `project`: the document's `root` revision (`export_revision`) becomes a draft of that
+    project, of a new definition (`name`, else the root's name) or of the existing one `into`; see `_import_into`.
+    Nothing runs."""
+    return service.receipt(db, actor, "import", body.get("requestId"), strip_key(body), lambda: _import(db, actor, body))
 
-    def make():
-        nonlocal doc
-        if isinstance(doc, str):  # the document as exported text: a key written twice is an error, not a choice
-            doc, probs = _parse(doc)
-            if probs:
-                raise rejected("the document repeats a key", "import_invalid", probs)
-        probs = _shape(doc)
+
+def preview_import(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The same import, undone: `{valid, code, diagnostics, plan}`. Nothing stays written."""
+    db.execute("SAVEPOINT import_preview")
+    try:
+        res = _import(db, actor, body)
+        out = {"valid": True, "code": None, "diagnostics": [], "plan": res.get("plan")}
+    except ApiError as exc:
+        if exc.status != 422:
+            raise
+        out = {"valid": False, "code": exc.code, "diagnostics": exc.details.get("diagnostics") or [], "plan": None}
+    finally:
+        db.execute("ROLLBACK TO import_preview")
+        db.execute("RELEASE import_preview")
+    return out
+
+
+def _import(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
+    doc = body.get("document")
+    if isinstance(doc, str):  # the document as exported text: a key written twice is an error, not a choice
+        doc, probs = _parse(doc)
         if probs:
-            raise rejected("the document is not a project export", "import_invalid", probs)
-        dg = digest_of({k: v for k, v in doc.items() if k != "digest"})
-        if doc.get("digest") not in (None, dg):
-            raise rejected("the document was changed after export", "import_invalid",
-                           [diag("digest", "digest_mismatch", "the export digest does not match its content",
+            raise rejected("the document repeats a key", "import_invalid", probs)
+    probs = _shape(doc)
+    if probs:
+        raise rejected("the document is not a project export", "import_invalid", probs)
+    dg = digest_of({k: v for k, v in doc.items() if k != "digest"})
+    if doc.get("digest") not in (None, dg) or (body.get("project") is not None and doc.get("digest") is None):
+        raise rejected("the document was changed after export", "import_invalid",
+                       [diag("digest", "digest_mismatch", "the export digest does not match its content",
+                             "export the project again")])
+    if body.get("project") is not None:
+        return _import_into(db, actor, body, doc)
+    for k, b64 in (doc.get("blobs") or {}).items():
+        try:
+            data = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError):
+            data = b""
+        if hashlib.sha256(data).hexdigest() != k:
+            raise rejected("a blob does not match its digest", "import_invalid",
+                           [diag(f"blobs.{k}", "blob_mismatch", "the blob's bytes do not have this digest",
                                  "export the project again")])
-        for k, b64 in (doc.get("blobs") or {}).items():
-            try:
-                data = base64.b64decode(b64, validate=True)
-            except (binascii.Error, ValueError):
-                data = b""
-            if hashlib.sha256(data).hexdigest() != k:
-                raise rejected("a blob does not match its digest", "import_invalid",
-                               [diag(f"blobs.{k}", "blob_mismatch", "the blob's bytes do not have this digest",
-                                     "export the project again")])
-            service.put_blob(db, data)
-        order, cyc = _order(doc)
-        if cyc:
-            raise rejected("the document's calls form a cycle", "call_cycle", cyc)
-        pid = service.create_project(db, actor, body.get("name") or doc["name"])["project"]
-        defs_by_key = {d["key"]: d for d in doc["definitions"]}
-        dmap: dict[str, str] = {}
-        rmap: dict[str, str] = {}
-        for d in doc["definitions"]:
-            dr = service.create_draft(db, actor, {"project": pid, "kind": d["kind"], "name": d["name"]})
-            service.discard_draft(db, actor, dr["draft"])
-            dmap[d["key"]] = dr["definition"]
-        for dkey, rkey in order:
-            d = defs_by_key[dkey]
-            r = next(x for x in d["revisions"] if x["key"] == rkey)
-            where = f"definitions[{d['name']}].revisions[{r['number']}]"
-            content = _rewrite(r["body"], rmap, dmap)
-            try:
-                content = service._normalise(db, d["kind"], content)
-            except Exception as exc:
-                raise rejected(f"{where} is not a {d['kind']} body", "import_invalid",
-                               [diag(f"{where}.body", getattr(exc, "code", "invalid_body"), str(exc),
-                                     "export the project again")]) from None
-            diags = service.validate_component(db, pid, d["kind"], content, actor, dmap[dkey])
-            errs = errors_of(diags)
-            if errs:
-                raise rejected(f"{where} has errors: nothing was imported", "import_invalid",
-                               [dict(e, path=f"{where}.body.{e['path']}" if e["path"] else f"{where}.body",
-                                     repair=e.get("repair") or REPAIRS.get(e["code"], "correct it in the source "
-                                                                                     "project and export again"))
-                                for e in errs])
-            pub = service.publish_revision(db, actor, service.definition(db, dmap[dkey]), content, r.get("layout") or {},
-                                           r.get("note") or "")
-            if pub["number"] != r["number"]:
-                raise rejected(f"{where} repeats an earlier revision", "import_invalid",
-                               [diag(f"{where}.body", "duplicate_revision", "two revisions have the same content",
-                                     "export the project again")])
-            rmap[rkey] = pub["revision"]
-        for d in doc["definitions"]:
-            if d.get("archived"):
-                service.archive(db, actor, dmap[d["key"]], True)
-        return {"project": pid, "definitions": dmap, "revisions": rmap}
-    return service.receipt(db, actor, "import", body.get("requestId"), strip_key(body), make)
+        service.put_blob(db, data)
+    order, cyc = _order(doc)
+    if cyc:
+        raise rejected("the document's calls form a cycle", "call_cycle", cyc)
+    pid = service.create_project(db, actor, body.get("name") or doc["name"])["project"]
+    defs_by_key = {d["key"]: d for d in doc["definitions"]}
+    dmap: dict[str, str] = {}
+    rmap: dict[str, str] = {}
+    for d in doc["definitions"]:
+        dr = service.create_draft(db, actor, {"project": pid, "kind": d["kind"], "name": d["name"]})
+        service.discard_draft(db, actor, dr["draft"])
+        dmap[d["key"]] = dr["definition"]
+    for dkey, rkey in order:
+        d = defs_by_key[dkey]
+        r = next(x for x in d["revisions"] if x["key"] == rkey)
+        where = f"definitions[{d['name']}].revisions[{r['number']}]"
+        content = _rewrite(r["body"], rmap, dmap)
+        try:
+            content = service._normalise(db, d["kind"], content)
+        except Exception as exc:
+            raise rejected(f"{where} is not a {d['kind']} body", "import_invalid",
+                           [diag(f"{where}.body", getattr(exc, "code", "invalid_body"), str(exc),
+                                 "export the project again")]) from None
+        diags = service.validate_component(db, pid, d["kind"], content, actor, dmap[dkey])
+        errs = errors_of(diags)
+        if errs:
+            raise rejected(f"{where} has errors: nothing was imported", "import_invalid",
+                           [dict(e, path=f"{where}.body.{e['path']}" if e["path"] else f"{where}.body",
+                                 repair=e.get("repair") or REPAIRS.get(e["code"], "correct it in the source "
+                                                                                 "project and export again"))
+                            for e in errs])
+        pub = service.publish_revision(db, actor, service.definition(db, dmap[dkey]), content, r.get("layout") or {},
+                                       r.get("note") or "")
+        if pub["number"] != r["number"]:
+            raise rejected(f"{where} repeats an earlier revision", "import_invalid",
+                           [diag(f"{where}.body", "duplicate_revision", "two revisions have the same content",
+                                 "export the project again")])
+        rmap[rkey] = pub["revision"]
+    for d in doc["definitions"]:
+        if d.get("archived"):
+            service.archive(db, actor, dmap[d["key"]], True)
+    return {"project": pid, "definitions": dmap, "revisions": rmap,
+            "plan": {"name": body.get("name") or doc["name"],
+                     "definitions": [{"name": d["name"], "kind": d["kind"], "revisions": len(d["revisions"])}
+                                     for d in doc["definitions"]]}}
+
+
+def _import_into(db, actor: str, body: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
+    """The document's root revision as a draft of the store's project `project`. The copy keeps the exact revisions
+    the root pins, so each of them must be in this store with the exported content, belong to `project` and be
+    readable by the importer; the draft must validate (a call back into `into` is a cycle) and its name be free.
+    Every problem is listed and the import refused whole (`import_invalid`)."""
+    project = body["project"]
+    service.require_cap(db, actor, project, "edit")
+    revs = {r["key"]: (d, r) for d in doc["definitions"] for r in d["revisions"]}
+    root = doc.get("root") if isinstance(doc.get("root"), dict) else {}
+    if root.get("revision") not in revs:
+        raise rejected("the document has no root revision", "import_invalid",
+                       [diag("root", "invalid_document", "an import into a project takes one exported revision",
+                             "export the revision")])
+    d0, r0 = revs[root["revision"]]
+    if d0["kind"] != "workflow":
+        raise rejected("only a workflow revision is imported into a project", "import_invalid",
+                       [diag("root", "invalid_document", f"{d0['name']} is a {d0['kind']}", "export a workflow")])
+    content, out, deps = r0["body"], [], []
+    for site, ref in _sites(content):
+        row = release._rev(db, ref) if isinstance(ref, str) else (db.execute(
+            "SELECT r.*, d.kind, d.name FROM revision r JOIN definition d USING(def_id) WHERE d.def_id=? AND "
+            "r.number=?", (ref[0], ref[1])).fetchone() if isinstance(ref, tuple) else None)
+        if row is None:
+            out.append(diag(site, "missing_pin", f"{site} pins a revision this store does not have",
+                            "import into the store it was exported from"))
+            continue
+        label = f"{row['name']} r{row['number']}"
+        deps.append({"site": site, "revision": row["rev_id"], "kind": row["kind"], "name": row["name"],
+                     "number": row["number"]})
+        if "read" not in service.caps(db, actor, row["project_id"]):
+            out.append(diag(site, "unauthorized_dependency", f"{label} is not readable by {actor}",
+                            "ask for read access to its project"))
+        elif row["project_id"] != project:
+            out.append(diag(site, "foreign_dependency", f"{label} belongs to another project",
+                            "import into the project that holds the pinned revisions"))
+        elif row["rev_id"] not in revs or revs[row["rev_id"]][1]["body"] != loads(row["body"]):
+            out.append(diag(site, "dependency_changed", f"{label} has other content than the exported one",
+                            "export the revision again"))
+    into = body.get("into")
+    if into is not None:
+        dfn = db.execute("SELECT * FROM definition WHERE def_id=? AND project_id=? AND kind='workflow'",
+                         (into, project)).fetchone() if isinstance(into, str) else None
+        if dfn is None:
+            out.append(diag("into", "missing_definition", "into is a workflow definition of this project"))
+            into = None
+        name = dfn["name"] if dfn is not None else None
+    else:
+        name = body.get("name") or d0["name"]
+        if not (isinstance(name, str) and service.NAME.fullmatch(name)):
+            out.append(diag("name", "invalid_name", "name must be 1-80 letters, digits, spaces or ._-"))
+        elif db.execute("SELECT 1 FROM definition WHERE project_id=? AND kind='workflow' AND name=?",
+                        (project, name)).fetchone():
+            out.append(diag("name", "name_taken", f"a workflow named {name} exists", "choose another name"))
+    if not out:
+        out = errors_of(service.validate_component(db, project, "workflow", content, actor, def_id=into))
+    if out:
+        raise rejected("the import has errors: nothing was imported", "import_invalid", out, location=out[0]["path"])
+    spec = {"project": project, "body": content, "layout": r0.get("layout") or {}}
+    spec |= {"definition": into} if into else {"kind": "workflow", "name": name}
+    dr = service.create_draft(db, actor, spec)
+    return {"project": project, "draft": dr["draft"], "definition": dr["definition"], "generation": dr["generation"],
+            "plan": {"project": project, "name": name, "into": into, "dependencies": deps}}
+
+
+def _sites(body: dict[str, Any]) -> list[tuple[str, Any]]:
+    """The dependency sites of a workflow body: an Agent's revision id, a call's (definition, number)."""
+    out: list[tuple[str, Any]] = []
+    for path, n in release.handler_refs(body):
+        if n.get("kind") == "agent":
+            h = n.get("handler")
+            out.append((f"nodes.{path}.handler", h[6:] if isinstance(h, str) and h.startswith("agent.") else None))
+        elif n.get("kind") == "workflowAgent":
+            ref = n.get("workflow") if isinstance(n.get("workflow"), dict) else {}
+            out.append((f"nodes.{path}.workflow", (ref.get("id"), ref.get("revision"))))
+    return out
 
 
 class _Obj(dict):

@@ -101,7 +101,9 @@ transaction (a failure stores nothing).
 | `GET projects/{project}/library?q=&kind=&revision=&site=` | The project's definitions; with `revision` and `site`, each revision has `compatible` and `problems`. |
 | `POST projects/{project}/authority` `{body}` | Each Agent a body reaches, with its policy `allow`, tools and sites. |
 | `GET projects/{project}/export` | `agent-studio-project@1`: every definition, all revisions (body, layout, note), the Skill blobs and a digest. |
-| `POST imports` `{document, name, requestId}` | A new project from an export (object or exported text). Revisions are validated in dependency order; the first invalid one refuses the whole import with paths `definitions[<name>].revisions[<n>].body.<path>` and repairs. A call cycle is `call_cycle` with its path; a key written twice in the text is `duplicate_key`. |
+| `GET revisions/{rev}/export` | The same format for one revision: `root` and the definitions it reaches, up to the revisions reached ([Export and import](#export-and-import)). |
+| `POST imports/preview` | The import below, undone: `{valid, code, diagnostics, plan}`. |
+| `POST imports` `{document, name, requestId}` or `{project, document, name \| into, requestId}` | Without `project`: a new project from an export (object or exported text); with `project`: the document's root revision as a draft of that project ([Export and import](#export-and-import)). For a new project: Revisions are validated in dependency order; the first invalid one refuses the whole import with paths `definitions[<name>].revisions[<n>].body.<path>` and repairs. A call cycle is `call_cycle` with its path; a key written twice in the text is `duplicate_key`. |
 
 Call paths: `call_cycle` is reported at the call site whose path returns to the draft's own definition (any
 revision, any route, also one never taken), with the path in the message; more than `grammar.MAX_DEPTH` (8) nested
@@ -142,15 +144,23 @@ and `retries` (transient retries of one activation, 0..5, default 2: at most `re
 
 ## Export and import
 
-A workflow revision can be copied within its store: `GET /stores/{s}/revisions/{rev}/export` gives a signed
-bundle (`studio.workflow-export@1`: name, graph, layout and the exact revisions it pins, with their digests);
-`POST /stores/{s}/imports/preview` checks it against a project without writing anything; `POST /stores/{s}/imports`
-(`{project, bundle, name | into, requestId}`) creates a draft of a new definition (`name`) or a new draft of an
-existing one (`into`). The import is checked as a whole and refused (422 `import_rejected`, every diagnostic listed,
-nothing written) when the bundle was altered (`bundle_changed`), a pinned revision is missing or changed
-(`missing_pin`, `dependency_changed`), belongs to another project (`foreign_dependency`) or is not readable by the
-importer (`unauthorized_dependency`), the name is taken (`name_taken`) or the graph would call itself (`call_cycle`,
-with the path, e.g. `B (draft) → A r1 → C r1 → B r1`).
+There is one document format, `agent-studio-project@1`, and one set of routes (`compose.py`, table above).
+`GET /stores/{s}/projects/{p}/export` exports a whole project; `GET /stores/{s}/revisions/{rev}/export` exports one
+revision: the same document with a `root` ({definition, revision}) and only the definitions it reaches through its
+pins (also through their earlier revisions), each with its revisions up to the last one reached. Both are signed by
+`digest`; a document changed after export is refused (`digest_mismatch`).
+
+`POST /stores/{s}/imports` without `project` recreates the document as a new project (table above). With
+`{project, document, name | into, requestId}` it imports the document's root workflow revision into that project of
+the same store: as a draft of a new definition (`name`, else the root's name) or a new draft of the existing
+definition `into`. The copy keeps the exact revisions the root pins, so the import is checked as a whole and refused
+(422 `import_invalid`, every diagnostic listed at its call site, nothing written) when the document is unsigned or
+changed (`digest_mismatch`), a pinned revision is not in this store (`missing_pin`) or has other content than the
+exported one (`dependency_changed`), belongs to another project (`foreign_dependency`) or is not readable by the
+importer (`unauthorized_dependency`), the name is taken (`name_taken`) or the draft would call itself (`call_cycle`
+at the call site, with `cycle`: the steps {definition, name, revision, site}). `POST /stores/{s}/imports/preview`
+(same body, either mode) runs the import and undoes it: `{valid, code, diagnostics, plan}` (the plan lists the
+root's dependencies by site); nothing stays written.
 
 ## Command line
 
