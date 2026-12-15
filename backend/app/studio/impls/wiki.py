@@ -87,6 +87,7 @@ class WikiDouble:
 
     uses_tools = True
     reports = ("input_tokens", "output_tokens")
+    double = True  # a deterministic test double (`impls.is_double`)
 
     def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any], toolbox: Any):
         role = meta.get("role")

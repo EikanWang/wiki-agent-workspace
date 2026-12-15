@@ -36,9 +36,16 @@ action:
 | `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, delivered through the project's delivery inbox and reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
 `perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
 candidate End `perf.candidate-end@1`. Nothing reaches a real repository, device or PR. |
-| `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
+| `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`) and its test double `provider.intake-double@1` (the only one that acts on the test faults `malformed`, `forgeSpan`, `forgeValue`, `claimComplete`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
 | `wikitask` | The glue between a ready intake result and the `wiki` review: the trusted adapter to a typed `WikiQuestion`, the response formatters and the User Output End. |
 | `perftask` | The glue between a request and the `perf` optimizer: the `PerfProfile` / `PerfProfiles` types (an authorized measurement profile: its match fields, the goal / metric / bound fields and the environment), Keys `perftask.profiles@1` (the profiles' match keys for the validator; an optional Run Time pin narrows them to one, and a pin outside the list fails the run `access_denied` before any interpretation), the trusted adapter `perftask.state@1` (a ready TaskSpec of the profile the validator selected → the initial `PerfState`: metric, bound and unit must match the workload, else `invalid_goal`), the Finish `perftask.finish@1` (perf Finish plus its status and reason) and the formatter `perftask.respond@1`. No device is ever substituted: a request no authorized profile matches ends `partial` `profile_unavailable` with the optimizer undispatched. |
+
+Test faults act only on a deterministic test double (a provider implementation that declares `double = True`, such
+as `provider.expr@1`, `provider.tools@1` and the packs' `*-double` providers): a real provider's profile that carries
+`transientFailures`, `permanentFailure` or a pack's fault settings runs as if it did not, and the host's test-only
+fault hooks never reach it. A pack's recorded `fault` observations act only on a store whose host has the test-only
+flag `test_faults` set (no route or setting sets it), and a slow fault advances the run's virtual clock: nothing waits
+on the wall clock.
 
 A pack holds no graph: authors draw every workflow by hand from an empty project. A pack is only typed descriptors
 and the names of their implementations: installing one that names an implementation this build does not register,
@@ -56,7 +63,7 @@ questions and, when the final review judged some not covered, says so ("Final re
 Q2").
 
 A project's **observations** are what the outside world reports to a pack (`measurement`, `profile`, `branch`,
-`pull_request`, `fault`, `sample` rows `{id, kind, body}`). An admin appends them with
+`pull_request`, `fault` (test stores only), `sample` rows `{id, kind, body}`). An admin appends them with
 `POST /api/v1/studio/stores/{store}/projects/{project}/observations` (`GET` lists them); a row is immutable and the
 newest row of a kind is the current state. Runs never write them. A provider's notification and the rows it reports
 are delivered together through the delivery inbox (see [Running and debugging](#running-and-debugging)).
@@ -100,20 +107,57 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
 
   Data nodes with `input` are run inputs; the End's outputs are the run's result. The inspector of a placed Agent
   shows the revision and the exact pins it resolves. **Open bound component** opens the Agent's form in the dock, and
-  **Pin rN here** re-pins the site. Layout-only changes to a frozen revision are kept per browser in `localStorage`
+  **Pin rN here** re-pins the site. On a frozen revision, the canvas's **Open bound Skill** (`CanvasApi.openSkill`;
+  the workflow engine's bound Skill view is never asked) resolves the site through
+  `GET /studio/stores/{store}/revisions/{rev}/skill?path=` and opens exactly that Skill revision in the dock's
+  package editor, even when the Skill has a newer one. While the author's open draft of the Skill starts from
+  another revision, the package shown is the revision's own (`POST …/skill-packages/drafts` with
+  `{kind: "revision", revision}`: no Studio draft is made or changed) and Freeze / Adopt are off. Layout-only changes to a frozen revision are kept per browser in `localStorage`
   (`waw.studio.layout.<store>.<revision>`), because revisions are immutable. Selection, viewport and focus are
   restored on return. Into / Over / Out are enabled only when `GET /studio/health` lists them in
   `debugger.stepModes` (`["into", "over", "out"]`) and the held gate allows them (Out is off at a root activation);
   each one posts `{command: "step", gate, mode}` to the run's commands.
-- **Agent**: interface (typed inputs, outputs, outcomes; at least one outcome), instructions, and pins of a model, a
-  Skill, tools, a policy and optionally a Role. A tool call the policy's `allow` does not grant fails the run with
+
+  The workspace stays the same while the dock changes: expanding a placed Agent, following a caller from the
+  **Library** tab and editing a Skill all open in the dock, and the canvas element, its zoom, scroll, node positions,
+  selection, keyboard focus and the stored draft are left as they were. An extraction the boundary check refuses
+  (for example a Join without its Fork) shows `incomplete_boundary` with the nodes to add, keeps **Extract** disabled
+  and changes nothing (the store answers `not_extractable`).
+
+  The control nodes (Decision, Branch, Merge, Loop with slots and feedback) are placed from the palette; there is no
+  Round stencil. A Merge that carries data loses its control-only `completion` output when its first merged port is
+  added (the grammar requires every case to give each result port a value) and gets it back when its last merged
+  port is removed. The Studio profile allows one top-level Loop followed by End; other nodes go inside its body.
+- **Data** (`studio/data.py`, `StudioData.tsx`): select a data node to open the data inspector. A run input shows
+  every frozen value version of its port (`GET …/data/values?port=`) in WAW's typed value form (`DataEditor`'s
+  `ValueEditor`): append rows, add map entries, edit a document (its media type is kept) and attach an artifact
+  (`POST …/data/attachments`, shown by its metadata, never its bytes); **Freeze value** makes a new version based
+  on the shown one and changes no type or workflow revision. A literal projection is edited the same way, previewed
+  on chosen versions (`POST …/data/preview`: nothing runs and nothing is stored) and applied to the draft. For a
+  typed data node the inspector shows the type's impact on every site that pins it (`GET …/data/types/{T}/impact`)
+  and adopts a newer type revision for this workflow only (`…/adopt`); an incompatible change (a unit, a removed or
+  newly required field) is refused at each port that reads the type. A folded collection lists its rows: pinning
+  one is layout only, and exposing it to a free input port (`POST …/data/expose`) adds one typed projection task as
+  a new revision, never a port per row; a restricted field is refused (`restricted_transfer`).
+- **Catalog** (`studio/catalogview.py`, `StudioCatalog.tsx`): the Designer's **Library** tab is WAW's `LibraryView`
+  over the store (`…/components/library`, `…/components/library/skills/{definition}`,
+  `…/components/library/skills/archive`): each Skill with its revisions, status (draft, revision, unused,
+  archived) and callers (the Agent revisions that pin it); **Open caller** opens the caller in the dock. A caller
+  hidden from the viewer leaves no name, id or count. Archiving hides a revision from the default list; pins to it
+  still resolve. `GET /stores/{store}/runs/{rid}/pins` lists a run's pins with their resolution: `exact` (the
+  recorded revision and digest), or `missing_pin` when the bytes are gone; nothing newer is substituted and a launch
+  of that revision is refused. The palette leaves out hidden Agents and marks unavailable ones.
+- **Agent**: interface (typed inputs, outputs, outcomes; at least one outcome), instructions, and pins of a model
+  (WAW's `ModelPicker` with a `source` over the store's Model revisions), a Skill, tools, a policy and optionally a
+  Role. A tool call the policy's `allow` does not grant fails the run with
   `access_denied` (recorded). The Role pin is recorded only; it grants nothing at run time.
 - **Skill**: WAW's `SkillPackageEditor`, embedded with `apiBase` on the store's package drafts
   (`/studio/stores/{store}/projects/{project}/skill-packages/drafts…`). A package draft is made from a Studio Skill
   draft (its origin is the draft's base revision), new, or imported (folder or archive, refused before any draft is
   made when unsafe). **Adopt** writes exactly the checked snapshot into the Studio draft. A changed snapshot needs a
   new check, and the verification run is `409 VERIFICATION_UNAVAILABLE`.
-- **Model**: a provider descriptor and the settings it declares. An undeclared setting is `unsupported_setting` at
+- **Model**: a provider descriptor (WAW's `ModelChoice` with a `source` over the host's providers) and the settings
+  it declares. An undeclared setting is `unsupported_setting` at
   `settings.<name>`. `models/test` answers one prompt with explicit inputs.
 - **Tool**: a registered operation, a scope (`read` or `write`; a write-effect capability under `read` is refused),
   optionally `permit` (`{argument: [allowed values]}`), typed ports, timeout and default arguments. `tools/preview` checks the

@@ -927,6 +927,26 @@
    }
   },
   {
+   "ref": "provider.intake-double@1",
+   "kind": "provider",
+   "impl": "provider.intakeDouble",
+   "effect": "none",
+   "label": "Local request interpreter (test double)",
+   "description": "The local request interpreter as a deterministic test double of a misbehaving Agent: no network, key or model. Its test-fault settings act only on this double: malformed (an unparsed proposal), forgeSpan (the first candidate's span moved by one byte), forgeValue \"field=value\" (a value quoted as the whole last message), claimComplete (claims completeness), transientFailures (the first N calls of an operation fail transiently) and permanentFailure (every call fails, never retried).",
+   "capabilities": [
+    "structured"
+   ],
+   "settings": {
+    "seed": "Integer",
+    "malformed": "Boolean",
+    "forgeSpan": "Boolean",
+    "forgeValue": "Text",
+    "claimComplete": "Boolean",
+    "transientFailures": "Integer",
+    "permanentFailure": "Boolean"
+   }
+  },
+  {
    "ref": "intake.open@1",
    "kind": "task",
    "impl": "intake.open",

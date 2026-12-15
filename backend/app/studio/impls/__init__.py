@@ -33,6 +33,13 @@ def provider(name: str) -> Callable:
     return deco
 
 
+def is_double(provider: Any) -> bool:
+    """A provider implementation (class or instance) that declares itself a deterministic test double (`double =
+    True`: local, no network, key or model). Test-fault settings and host faults act only on such a provider; a
+    real provider never sees them act."""
+    return getattr(provider, "double", False) is True
+
+
 def tool(name: str) -> Callable:
     def deco(fn: Callable) -> Callable:
         assert name not in TOOLS, name

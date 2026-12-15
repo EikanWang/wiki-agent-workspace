@@ -172,7 +172,10 @@ backend/app/
                    across Rounds), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, narrowed by call-site limits, with
-                   secret references resolved only at use, IsolatedSink, Artifacts), access.py
+                   secret references resolved only at use, IsolatedSink, Artifacts; test faults act only on a provider
+                   that is a test double, `impls.is_double`), ledger.py (`World.ledger`: the typed read view of the
+                   core ledger — launcher, launch inputs, input versions, Wait admissions, an artifact's operation —
+                   so a pack never queries core tables), access.py
                    (current-permission checks: host grants and viewers, private Skill markers and their owner,
                    restricted values, hidden definitions and runs, the access side of a binding preview, tool
                    denials at dispatch and per call, the assembled-input record, export filtering), runs.py
@@ -203,7 +206,11 @@ backend/app/
                    simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask, perftask — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
                    (frozen build / catalog manifests), routes.py
-                   (/studio API), editors.py (isolated component checks: Model prompt test, Tool preview / execute
+                   (/studio API), data.py (value versions of run inputs, attachments, projection previews, a type's
+                   impact and its adoption refused at the port, one collection row exposed through a projection
+                   task), catalogview.py (the component library over the store: callers, archive, hidden callers
+                   left out; a run's pins resolved exactly or missing_pin, no fallback; the launch check),
+                   editors.py (isolated component checks: Model prompt test, Tool preview / execute
                    into the isolated sink, Policy preview, typed value check; the Skill package drafts of a project
                    on skill_packages.DraftStore and their adoption into a Studio Skill draft), __main__.py (CLI: M0
                    probe, stores, packs, sources, manifest), remote.py (the CLI's
@@ -628,10 +635,15 @@ frontend/src/
     agent studio   AgentStudio (activity "Agent Studio": store picker, projects, components of eight kinds, the
                    workflow canvas, launch / runs / debugger / fork), agentStudioApi (store-scoped /studio calls,
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
-                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here);
+                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here; its
+                   optional openSkill opens Open bound Skill's Skill in the Studio dock, and a source without the
+                   library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
-                   mounted, inspector, resizable dock with the StudioDebugPanes Debugger tab), StudioEditors (one
-                   form per component kind), TypeEditor,
+                   mounted, inspector, resizable dock with the StudioDebugPanes Debugger tab and the Library tab),
+                   StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
+                   TypeEditor, StudioData (the data inspector: DataEditor's ValueEditor on value versions, attachments,
+                   projection preview, type impact, row exposure), StudioCatalog (Library.tsx's LibraryView through
+                   its apiBase / headers / features / onOpenCaller props; RunPins),
                    SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common,
                    StudioComposition + compositionApi (convert, extract, per-site binding and project transfer,
                    mounted by StudioDesigner's inspector and AgentStudio's component list)

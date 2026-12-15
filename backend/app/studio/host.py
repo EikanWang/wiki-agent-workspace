@@ -34,6 +34,7 @@ from ..workflows.isolation import Denied
 from ..workflows.native.registry import NativeRegistry, Rejected
 from ..workflows.native.types import BUILTIN
 from . import access, impls, release, service, usage
+from .ledger import RunLedger
 from .release import canonical, digest_of
 from .store import packages_root
 
@@ -45,7 +46,8 @@ class LocalModel:
     """The model adapter of every Studio profile (`studio-local`): the provider implementation the profile's
     descriptor names, called with the pinned Skill's front matter, the leaf's input data and the profile settings.
     Deterministic test faults come from the settings (`transientFailures`: the first N calls of an operation fail
-    transiently; `permanentFailure`: every call fails and is never retried)."""
+    transiently; `permanentFailure`: every call fails and is never retried) and from `Host.faults`; they act only when
+    the provider is a deterministic test double (`impls.is_double`), never for a real provider."""
 
     contextual = True
 
@@ -75,13 +77,14 @@ class LocalModel:
             text, _ = reg.packages.load(request["skill"]["ref"], request["skill"]["digest"])
             meta = service.meta_of_text(text)
             transient = self.host.session.read(_transient_count, hc.op_id)
-            if settings.get("permanentFailure"):
+            double = impls.is_double(inst)
+            if double and settings.get("permanentFailure"):
                 state = "permanent"
                 raise Rejected("provider_failed", "the provider failed permanently (permanentFailure)",
                                [{"path": "model.settings.permanentFailure", "code": "provider_failed"}])
             injected = max([int(settings.get("transientFailures") or 0)] +
                            [int(f.get("transient") or 0) for f in self.host.faults if _fault_at(f, hc.run)
-                            and not f.get("after")])
+                            and not f.get("after")]) if double else 0
             if transient < injected:
                 state = "transient"
                 raise TransientError(f"the provider failed transiently (call {transient + 1} of {injected} injected)")
@@ -104,7 +107,8 @@ class LocalModel:
                 raise
             access.check_reply(self.host, hc, box, values)
             # a test fault after the provider answered (its tool calls done): the operation is retried
-            late = max([0] + [int(f.get("transient") or 0) for f in self.host.faults if f.get("after") and _fault_at(f, hc.run)])
+            late = max([0] + [int(f.get("transient") or 0) for f in self.host.faults if f.get("after") and _fault_at(f, hc.run)]
+                       ) if double else 0
             if self.host.session.read(_transient_count, hc.op_id) < late:
                 state = "transient"
                 raise TransientError("the provider failed transiently after answering (injected)")
@@ -469,12 +473,13 @@ class Artifacts:
 
 class World:
     """`Adapters.world` of a Studio run: what capability implementations may reach (the isolated sink, the run's
-    sealed artifacts and the host for trusted domain packs)."""
+    sealed artifacts, the typed read view of the core ledger and the host for trusted domain packs)."""
 
     def __init__(self, host: "Host"):
         self.host = host
         self.sink = IsolatedSink(host)
         self.artifacts = Artifacts(host)
+        self.ledger = RunLedger(host)
 
     def project_of(self, ctx: Any) -> str:
         root = ctx.run.root or ctx.run.id
@@ -502,6 +507,8 @@ class Host:
         self.hold_fn: Any = runs.hold
         # test-only fault hook: {site?, call?, transient: n} or {site?, call?, kind?, crash: before_commit | after_commit}
         self.faults: list[dict[str, Any]] = []
+        # test-only store flag (no route, setting or row sets it): while False a pack's recorded test faults are inert
+        self.test_faults = False
         self.gate_ttl: float | None = None  # seconds a debug gate stays valid (None: no expiry)
         # the assembled content of recent provider attempts (messages, data, recalled memory), in memory only:
         # isolation checks read it (`access.assembled`); the store keeps no prompt content
@@ -513,7 +520,7 @@ class Host:
         self._lock = threading.RLock()
         for rel, root in self.session.read(lambda db: [(r[0], r[1]) for r in db.execute(
                 "SELECT release, root_rev FROM release_build ORDER BY created_seq")]):
-            self.ensure_release(root)
+            self.ensure_release(root, history=True)  # a Skill whose bytes are gone: its runs stay readable
 
     def secret(self, name: str) -> str | None:
         """The value of a secret reference on this host (its file under `secrets_root`), else None. Only a tool call
@@ -534,10 +541,10 @@ class Host:
     def _resolve(self, wf_id: str, revision: int) -> dict[str, Any] | None:
         return self.definitions.get(wf_id) if revision == 1 else None
 
-    def ensure_release(self, rev_id: str) -> tuple[str, str]:
+    def ensure_release(self, rev_id: str, history: bool = False) -> tuple[str, str]:
         """Realise the workflow revision `rev_id` (registering its release once); (release, realised root id)."""
         with self._lock:
-            cl, reg = self.session.read(_closure_and_build, rev_id, self.path)
+            cl, reg = self.session.read(_closure_and_build, rev_id, self.path, history)
             if reg.release not in self.engine.releases:
                 for rid in cl.workflows:
                     d = release.realised_definition(cl, rid, reg.release)
@@ -545,6 +552,8 @@ class Host:
                     w = cl.workflows[rid]
                     self.origins[d["id"]] = {"id": w["def_id"], "revision": w["number"], "rev": rid}
                 self.engine.releases[reg.release] = reg
+            elif self.engine.releases[reg.release].metadata.get("unavailable") and not reg.metadata.get("unavailable"):
+                self.engine.releases[reg.release] = reg  # the bytes are back: the full release replaces the history one
             elif self.engine.releases[reg.release].digest != reg.digest:
                 raise RuntimeError(f"{reg.release} was realised with other content on this host")
             root = release.realised_id(rev_id, reg.release)
@@ -558,13 +567,13 @@ class Host:
         self.db.engine.dispose()
 
 
-def _closure_and_build(db, rev_id: str, path: Path):
+def _closure_and_build(db, rev_id: str, path: Path, history: bool = False):
     row = release._rev(db, rev_id)
     cl = release.collect(db, row["kind"], json.loads(row["body"]), release._pins(db, rev_id), rev_id)
     cl.workflows[rev_id].update(def_id=row["def_id"], number=row["number"])
     if cl.problems:
         raise release.RealiseError(cl.problems)
-    reg = release.build(cl, packages_root(path), service.reader(db))
+    reg = release.build(cl, packages_root(path), service.reader(db), history)
     return cl, reg
 
 

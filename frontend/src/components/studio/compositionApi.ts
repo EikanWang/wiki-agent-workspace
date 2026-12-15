@@ -14,7 +14,8 @@ export interface ConvertResult {
 }
 export interface ExtractResult {
   nodes: string[]; callNode: string; boundary: { entry: string[]; exit: string[]; inputs: string[]; outputs: string[] };
-  interface: { inputs: Record<string, string>; outputs: Record<string, string>; returns: string[] };
+  /** null when the selection has no callable interface (no installed End returns its outputs). */
+  interface: { inputs: Record<string, string>; outputs: Record<string, string>; returns: string[] } | null;
   diagnostics: Diag[]; before: Authority[]; after?: Authority[]; child?: ChildRef | Record<string, unknown>; generation?: number;
 }
 export interface Authority { agent: string; allow: string[] | null; tools: string[]; sites: string[] }
