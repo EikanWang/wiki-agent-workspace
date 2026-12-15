@@ -188,6 +188,41 @@ async def test_policy_preview_shows_effective_rules_and_permit_and_deny_make_zer
     assert counts(path) == before
 
 
+async def test_policy_vocabulary_comes_from_the_host_grant_registry_and_the_project_and_the_preview_applies_rules(api, settings):
+    h, p = await blank(api)
+    path = store_path(settings)
+    echo = await freeze(h, await draft(h, p, "tool", "Echo", {"capability": "tool.read-echo@1", "scope": "read",
+                                                              "inputs": {"query": "Text"}, "result": "EchoReply"}))
+    role = await freeze(h, await draft(h, p, "role", "Reader", {"title": "Reader", "tools": []}))
+    voc = await h.ok("get", f"/projects/{p}/policies/vocabulary")
+    grants = {g["grant"]: g for g in voc["grants"]}
+    assert {"read", "write", "sink_write"} <= set(grants) and grants["read"]["granted"] and not grants["read"]["never"]
+    assert grants["network"]["never"] and not grants["network"]["granted"]
+    assert [e["effect"] for e in voc["effects"]] == ["read", "write"]
+    assert [(r["revision"], r["label"]) for r in voc["roles"]] == [(role["revision"], "Reader · r1")]
+    [t] = voc["tools"]
+    assert (t["tool"], t["label"], t["operation"], t["scope"], t["inputs"], t["fields"]) == (
+        echo["revision"], "Echo · r1", "tool.read-echo@1", "read", {"query": "Text"}, ["ok", "echo"])
+    assert {o["operation"] for o in voc["operations"]} >= {"tool.read-echo@1", "tool.isolated-sink@1"}
+    assert {(x["name"], x["max"]) for x in voc["limits"]} == {("budget", 512), ("maxCalls", 20)}
+    # a rule built from the vocabulary, a permitted and a denied request; nothing is called
+    before = counts(path)
+    rule = {"role": role["revision"], "tool": echo["revision"], "operations": ["tool.read-echo@1"],
+            "resources": {"query": ["wiki/*"]}, "effect": "read", "fields": ["ok"], "limits": {"maxCalls": 3}}
+    pv = await h.ok("post", f"/projects/{p}/policies/preview", {"policy": {"allow": ["read"], "rules": [rule]}, "requests": [
+        {"tool": echo["revision"], "role": role["revision"], "args": {"query": "wiki/a"}},
+        {"tool": echo["revision"], "args": {"query": "wiki/a"}}]})
+    [r1] = [r for r in pv["rules"] if r.get("kind") == "rule"]
+    assert r1["denied"] is False and r1["effective"]["fields"] == ["ok"] and r1["effective"]["role"] == "Reader · r1"
+    assert [(r["decision"], r["reason"]) for r in pv["requests"]] == [
+        ("permit", "rule 1 permits it"), ("deny", "no rule of the policy covers Echo")]
+    assert pv["providerCalls"] == 0 and pv["dispatches"] == 0 and counts(path) == before
+    # the same rule with a field the result does not have is rejected at the field
+    d = await draft(h, p, "policy", "Bad field", {"allow": ["read"], "rules": [dict(rule, fields=["secret"])]})
+    v = await h.ok("post", f"/drafts/{d['draft']}/validate", {})
+    assert ("rules[0].fields[0]", "unknown_selector") in {(x["path"], x["code"]) for x in v["diagnostics"]}
+
+
 # ====================================================================== typed values (V13/DAT-06)
 FIELDS = {"kind": "record", "fields": [
     {"id": "count", "type": {"ref": "Integer"}, "required": True, "nullable": False},

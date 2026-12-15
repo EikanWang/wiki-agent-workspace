@@ -10,8 +10,10 @@ Isolated checks of one component, outside any run:
   isolated sink. A write the Policy does not grant is denied before the implementation is called. Every execution,
   also a denied one, leaves one audit record (`local_artifact`, kind `tool_call`), keyed by the request id so that a
   retried request finds its earlier record and sink write;
-- a Policy's preview: each requested rule beside its effective result on this host and the reason for a denial, and
-  the decision for each Tool request; a preview calls no provider and dispatches nothing;
+- a Policy's vocabulary (the host-grant registry, effects, the project's Roles and Tools, operations and limits) and
+  its preview: each requested grant and rule beside its effective result on this host and the reason for a denial,
+  and the decision for each Tool request (optionally as a Role, with arguments); a preview calls no provider and
+  dispatches nothing;
 - a typed value check (raw text included: a duplicate object key is a diagnostic, not a silently kept last value).
 
 And the Skill package editor (`skill_packages.DraftStore`, WAW's editor store, one per store and project): a package
@@ -38,7 +40,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.native.registry import Rejected
 from ..workflows.native.types import check as check_value
-from . import impls, release, service
+from . import access, impls, release, service
 from .host import _record_tool_call
 from .release import canonical, digest_of
 
@@ -175,7 +177,15 @@ def tool_contract(db, td: dict[str, Any], tb: dict[str, Any]) -> dict[str, Any]:
             "timeoutMs": tb.get("timeoutMs")}
 
 
-def tool_decision(td: dict[str, Any], tb: dict[str, Any], policy: dict[str, Any] | None) -> dict[str, Any]:
+def _tool_name(db, project: str, ref: Any) -> str | None:
+    row = service._project_rev(db, project, ref, "tool") if isinstance(ref, str) else None
+    return service.definition(db, row["def_id"])["name"] if row is not None else None
+
+
+def tool_decision(td: dict[str, Any], tb: dict[str, Any], policy: dict[str, Any] | None, tool: Any = None,
+                  args: Any = None, role: Any = None, name: str | None = None) -> dict[str, Any]:
+    """The decision on one Tool request: its scope, the Policy's allow list and, when the Policy has rules, the rule
+    that permits the call (`access.call_denial`; `tool`: the Tool revision, `role`: the caller's Role revision)."""
     scope = tb.get("scope", "read")
     allow = _allow(policy)
     if scope not in ("read", "write"):
@@ -185,6 +195,13 @@ def tool_decision(td: dict[str, Any], tb: dict[str, Any], policy: dict[str, Any]
     if allow is not None and scope not in allow:
         return {"decision": "deny", "code": "access_denied",
                 "reason": f"the policy does not grant {scope} (it allows {', '.join(allow) or 'nothing'})"}
+    rules = policy.get("rules") if isinstance(policy, dict) else None
+    if isinstance(rules, list):
+        i, why = access.call_denial(rules, role, tool if isinstance(tool, str) else "", name or td["ref"], access._op(td),
+                                    scope, args if isinstance(args, dict) else {}, {})
+        if why is not None:
+            return {"decision": "deny", "code": "access_denied", "reason": why}
+        return {"decision": "permit", "code": None, "reason": f"rule {i + 1} permits it", "rule": i + 1}
     return {"decision": "permit", "code": None, "reason": None if allow is not None else
             "no policy: the host ceiling applies"}
 
@@ -211,7 +228,9 @@ def tool_preview(db, actor: str, project: str, body: dict[str, Any]) -> dict[str
     before = _counts(db)
     tb, td, policy, args, diags = _tool_inputs(db, actor, project, body)
     out = {"contract": tool_contract(db, td, tb), "args": args, "diagnostics": diags, "valid": not diags,
-           "policy": {"allow": _allow(policy)}, **tool_decision(td, tb, policy), "providerCalls": 0, "executed": False}
+           "policy": {"allow": _allow(policy)}, **tool_decision(td, tb, policy, body.get("tool"), args,
+                                                                      name=_tool_name(db, project, body.get("tool"))),
+           "providerCalls": 0, "executed": False}
     assert _counts(db) == before
     return out
 
@@ -258,13 +277,16 @@ def tool_execute(host: Any, actor: str, project: str, body: dict[str, Any]) -> d
     if diags:
         raise service.rejected("the arguments do not match the tool's inputs", "invalid_arguments", diags)
     run = "tt_" + digest_of({"actor": actor, "project": project, "key": key})[:16]
-    dec = tool_decision(td, tb, policy)
+    dec = tool_decision(td, tb, policy, body.get("tool"), args,
+                        name=host.session.read(_tool_name, project, body.get("tool")))
     status, result, reason = ("denied", None, dec["reason"]) if dec["decision"] == "deny" else ("ok", None, None)
     box = _TestBox(host, project, run, td["ref"])
     if status == "ok":
         impls.load()
         try:
             result = impls.TOOLS[td["impl"]](box, dict(args), dict(td))
+            if dec.get("rule"):
+                result = access.projected(policy["rules"][dec["rule"] - 1], result)
         except LookupError as exc:
             status, reason = "failed", str(exc)
     rec = host.session.write(_record_tool_call, {
@@ -282,14 +304,112 @@ def tool_execute(host: Any, actor: str, project: str, body: dict[str, Any]) -> d
 
 
 # ====================================================================== Policy
+def _labels(db, actor: str, project: str, kind: str) -> list[dict[str, Any]]:
+    """The revisions of a kind the viewer may see (archived and hidden definitions left out), oldest first."""
+    hide = access.hidden(db, actor, project)
+    return [{"revision": r["rev_id"], "name": r["name"], "number": r["number"], "label": f"{r['name']} · r{r['number']}"}
+            for r in db.execute("SELECT r.rev_id, r.number, d.name, d.def_id FROM revision r JOIN definition d "
+                                "USING(def_id) WHERE d.project_id=? AND d.kind=? AND d.archived=0 "
+                                "ORDER BY d.name, r.number", (project, kind)) if r["def_id"] not in hide]
+
+
+def policy_vocabulary(db, actor: str, project: str) -> dict[str, Any]:
+    """What a Policy rule may name, as this host and project define it for the viewer: the host-grant registry (with
+    the current host ceiling), the effect ceilings, the registered Roles, the Tool revisions with their operation,
+    effect, scope, inputs and record result fields, the installed operations, the record types and the limits."""
+    service.require_cap(db, actor, project, "read")
+    ceiling = access.host_grants(db, project)
+    tools = [{**t, "label": f"{t['name']} · r{t['number']}"} for t in access._project_tools(
+        db, project, [x["revision"] for x in _labels(db, actor, project, "tool")]).values()]
+    ops: dict[str, dict[str, Any]] = {}
+    for d in _descs(db).values():
+        if d.get("kind") == "tool":
+            o = ops.setdefault(access._op(d), {"operation": access._op(d), "capabilities": [], "effects": []})
+            o["capabilities"].append(d["ref"])
+            o["effects"] = sorted(set(o["effects"]) | {d.get("effect") or "read"})
+    types = release.known_types(db)
+    for x in _labels(db, actor, project, "type"):
+        types[x["name"]] = json.loads(release._rev(db, x["revision"])["body"]).get("type")
+    records = [{"name": n, "fields": [f.get("id") for f in t.get("fields") or []]} for n, t in sorted(types.items())
+               if isinstance(t, dict) and t.get("kind") == "record"]
+    return {"grants": [{"grant": g, "granted": g in ceiling, "never": False} for g in sorted(service.HOST_GRANTS)]
+            + [{"grant": g, "granted": False, "never": True} for g in sorted(service.FORBIDDEN_GRANTS)],
+            "effects": [{"effect": e, "granted": e in ceiling} for e in access.EFFECTS],
+            "roles": _labels(db, actor, project, "role"), "tools": tools,
+            "operations": [ops[k] for k in sorted(ops)], "records": records,
+            "limits": [{"name": "budget", "scope": "policy", "min": 1, "max": service.MAX_BUDGET,
+                        "default": service.DEFAULT_BUDGET, "unit": "activations"},
+                       *({"name": k, "scope": "rule", "default": access.MAX_CALLS, **v}
+                         for k, v in access.RULE_LIMITS.items())],
+            "selector": {"prefix": "*"}, "ruleKeys": list(access.RULE_KEYS),
+            "viewer": {"actor": actor, "capabilities": sorted(service.caps(db, actor, project))}}
+
+
+def rule_result(rule: Any, i: int, tools: dict[str, Any], names: dict[str, str], ceiling: set[str],
+                allow: list[str] | None, diags: list[dict[str, Any]]) -> dict[str, Any]:
+    """One rule beside its effective result after the host ceiling and the allow list, the reason for each denial
+    (`denied`: the rule permits no call) and the restrictions it inherits."""
+    row: dict[str, Any] = {"rule": f"rule {i + 1}", "kind": "rule", "index": i, "requested": rule,
+                           "diagnostics": [x for x in diags if x["path"] == f"rules[{i}]"
+                                           or x["path"].startswith(f"rules[{i}].")]}
+    if not isinstance(rule, dict):
+        return {**row, "effective": None, "denied": True, "reason": "a rule is an object", "inherits": []}
+    blocking = [x["message"] for x in row["diagnostics"]]
+    narrowing, inherits = [], []
+    t = tools.get(rule.get("tool")) if rule.get("tool") is not None else None
+    if rule.get("tool") is not None and t is None:
+        blocking.append("its Tool is not a revision you can see in this project")
+    granted = [e for e in access.EFFECTS if e in ceiling and (allow is None or e in allow)]
+    asked = rule.get("effect") if rule.get("effect") in access.EFFECTS else None
+    rank = access.EFFECTS.index
+    effect = next((e for e in reversed(granted) if asked is None or rank(e) <= rank(asked)), None)
+    if effect is None:
+        blocking.append(f"no {asked or 'effect'} is granted now (host ceiling{' and allow list' if allow is not None else ''})")
+    elif asked is not None and effect != asked:
+        narrowing.append(f"{asked} is not granted now (host ceiling or allow list): the ceiling is {effect}")
+    ops = rule.get("operations")
+    if t is not None:
+        why = access.static_denial(rule, t["operation"], t["scope"])
+        if why is None and effect is not None and rank(t["scope"]) > rank(effect):
+            why = f"{t['name']} {t['scope']}s: the effective ceiling is {effect}"
+        if why is not None:
+            blocking.append(why)
+        operations = [t["operation"]] if ops is None or t["operation"] in ops else []
+    else:
+        operations = ops
+        why = access.static_denial({k: v for k, v in rule.items() if k not in ("operations", "effect")}, "", "read")
+        if why is not None or ops == []:
+            blocking.append(why or "the rule allows no operation")
+    fields = rule.get("fields")
+    if t is not None and t["fields"] is not None:
+        fields = list(t["fields"]) if fields is None else [f for f in fields if f in t["fields"]]
+    lim = rule.get("limits") if isinstance(rule.get("limits"), dict) else {}
+    calls = lim.get("maxCalls") if type(lim.get("maxCalls")) is int else access.MAX_CALLS
+    if asked is None:
+        inherits.append(f"effect: the host ceiling ({effect or 'nothing'})")
+    for k, what in (("role", "every role"), ("tool", "every pinned Tool"), ("operations", "every operation"),
+                    ("resources", "every resource"), ("fields", "every field")):
+        if rule.get(k) is None:
+            inherits.append(f"{k}: {what}")
+    if "maxCalls" not in lim:
+        inherits.append(f"maxCalls: the host bound ({access.MAX_CALLS})")
+    eff = {"role": names.get(rule["role"], "a Role you cannot see") if rule.get("role") else None,
+           "tool": t["label"] if t else None, "operations": operations, "effect": effect,
+           "resources": rule.get("resources"), "fields": fields, "limits": {"maxCalls": min(calls, access.MAX_CALLS)},
+           "required": bool(rule.get("required"))}
+    return {**row, "effective": eff, "denied": bool(blocking), "reason": "; ".join(dict.fromkeys(blocking + narrowing)) or None,
+            "inherits": inherits}
+
+
 def policy_preview(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]:
     service.require_cap(db, actor, project, "read")
     before = _counts(db)
     policy = _body_of(db, actor, project, body.get("policy"), "policy", "policy") or {}
     allow = policy.get("allow")
+    ceiling = access.host_grants(db, project)
     rules = []
     if allow is None:
-        rules.append({"rule": "allow", "requested": None, "effective": sorted(service.HOST_GRANTS),
+        rules.append({"rule": "allow", "requested": None, "effective": sorted(ceiling),
                       "reason": "no allow list: the host ceiling applies"})
     elif not isinstance(allow, list):
         rules.append({"rule": "allow", "requested": allow, "effective": [], "denied": True,
@@ -302,6 +422,8 @@ def policy_preview(db, actor: str, project: str, body: dict[str, Any]) -> dict[s
                 r = {"effective": None, "denied": True, "reason": f"{g} is never granted on the local host profile"}
             elif g not in service.HOST_GRANTS:
                 r = {"effective": None, "denied": True, "reason": f"{g} is not a grant of the local host"}
+            elif g not in ceiling:
+                r = {"effective": None, "denied": True, "reason": f"the host does not grant {g} now (revoked)"}
             else:
                 r = {"effective": g, "denied": False, "reason": None}
             rules.append({"rule": f"allow {g}", "requested": g, **r})
@@ -315,19 +437,39 @@ def policy_preview(db, actor: str, project: str, body: dict[str, Any]) -> dict[s
         rules.append({"rule": "budget", "requested": b, "effective": None, "denied": True,
                       "reason": f"the budget is 1..{service.MAX_BUDGET} activations"})
     effective = None if allow is None else [g for g in allow if isinstance(allow, list) and g in service.HOST_GRANTS]
+    listed = policy.get("rules")
+    names = {x["revision"]: x["label"] for x in _labels(db, actor, project, "role")}
+    visible = {x["revision"] for x in _labels(db, actor, project, "tool")}
+    if isinstance(listed, list):
+        refs = [r.get("tool") for r in listed if isinstance(r, dict) and r.get("tool") in visible]
+        tools = {k: {**t, "label": f"{t['name']} · r{t['number']}"} for k, t in access._project_tools(db, project, refs).items()}
+        diags = service.pins(db, project, "policy", policy)[1] + access.rule_problems(db, project, policy)
+        if not listed:
+            rules.append({"rule": "rules", "kind": "rules", "requested": [], "effective": [], "denied": True,
+                          "reason": "an empty rule list permits no tool call"})
+        rules += [rule_result(r, i, tools, names, ceiling, effective, diags) for i, r in enumerate(listed)]
+    elif listed is not None:
+        rules.append({"rule": "rules", "kind": "rules", "requested": listed, "effective": None, "denied": True,
+                      "reason": "rules is a list of rules"})
     requests = []
     descs = _descs(db)
     for i, t in enumerate(body.get("requests") or []):
-        tb = _body_of(db, actor, project, t.get("tool") if isinstance(t, dict) else t, "tool", f"requests[{i}]") or {}
-        if isinstance(t, dict) and t.get("scope"):
-            tb = {**tb, "scope": t["scope"]}
+        req = t if isinstance(t, dict) else {"tool": t}
+        tb = _body_of(db, actor, project, req.get("tool"), "tool", f"requests[{i}]") or {}
+        if req.get("scope"):
+            tb = {**tb, "scope": req["scope"]}
         td = descs.get(tb.get("capability"))
         if td is None or td.get("kind") != "tool":
             requests.append({"index": i, "decision": "deny", "code": "unknown_capability",
                              "reason": "not an installed tool capability"})
             continue
-        dec = tool_decision(td, tb, None if effective is None else {"allow": effective})
-        requests.append({"index": i, "capability": td["ref"], "scope": tb.get("scope", "read"), **dec})
+        scope = tb.get("scope", "read")
+        dec = tool_decision(td, tb, {"allow": effective, "rules": listed} if effective is not None else
+                            {"rules": listed} if isinstance(listed, list) else None,
+                            req.get("tool"), req.get("args"), req.get("role"), _tool_name(db, project, req.get("tool")))
+        if dec["decision"] == "permit" and scope not in ceiling:
+            dec = {"decision": "deny", "code": "access_denied", "reason": f"the host does not grant {scope} (revoked)"}
+        requests.append({"index": i, "capability": td["ref"], "scope": scope, **dec})
     after = _counts(db)
     assert after == before
     return {"rules": rules, "effective": effective, "requests": requests, "providerCalls": 0,
@@ -399,6 +541,12 @@ def post_policy_preview(name: str, project: str, request: Request, body: dict[st
                         ctx: AppContext = Depends(require_auth)):
     h, actor = _ctx(ctx, name, request)
     return h.session.read(policy_preview, actor, project, body)
+
+
+@router.get(P + "/policies/vocabulary")
+def get_policy_vocabulary(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h, actor = _ctx(ctx, name, request)
+    return h.session.read(policy_vocabulary, actor, project)
 
 
 @router.post(P + "/values/check")

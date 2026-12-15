@@ -449,7 +449,16 @@ def agent_grants(cl: Closure, body: dict[str, Any]) -> dict[str, Any]:
     secrets = sorted({x for x in body.get("secrets") or [] if isinstance(x, str) and SECRET_NAME.fullmatch(x)})
     # a Policy with no `allow` inherits the host ceiling (None); an explicit list (also empty) restricts
     allow = None if pol is None or pol["body"].get("allow") is None else list(pol["body"]["allow"])
-    return {"tools": tools, "allow": allow, "required": list(body.get("requiredTools") or []),
+    required = list(body.get("requiredTools") or [])
+    # a Policy with `rules` restricts each tool call (`access.call_denial`); a required rule's Tool is required
+    rules = pol["body"].get("rules") if pol is not None else None
+    extra: dict[str, Any] = {}
+    if isinstance(rules, list):
+        extra = {"rules": copy.deepcopy(rules), "role": body.get("role")}
+        pinned = {t["tool"] for t in tools}
+        required += [r["tool"] for r in rules if isinstance(r, dict) and r.get("required") and r.get("tool") in pinned
+                     and r.get("role") in (None, body.get("role")) and r["tool"] not in required]
+    return {"tools": tools, "allow": allow, "required": required, **extra,
             **({"secrets": secrets} if secrets else {})}
 
 
