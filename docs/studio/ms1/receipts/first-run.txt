@@ -1,14 +1,14 @@
 # Agent Studio MS1 first-run record (U01)
-candidate: http://127.0.0.1:8790  store: diagnostic  started: 2026-12-15T11:10:57Z
+candidate: http://127.0.0.1:8790  store: diagnostic  started: 2026-12-15T15:28:36Z
 data: synthetic only (tests/fixtures/studio/wiki-corpus.json, perf-observations.json)
 
 ## Candidate build and stores
-buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
-catalogSha256: 9e3768e8b3d12d7d61568081959e4f7e58695882a3322b7b25cea59296fb1aa2
-sourceRevision: 86c42ae90d664edf5409426c2355106ad9215c08
+buildSha256: 3b764da4b537cae3c12a82fe60c6c74a31e153728d129fbef28799ad102d7478
+catalogSha256: 879bf167650524b8712037a7f0d35f800dd4f0ac6f39c91a298a55282235ab5f
+sourceRevision: 73e0b0d185577b71171b4a1b8ba0e35223dbfbef
 dirty: False
 server health: defaultStore author-wiki, ok True
-store diagnostic: ready True, schema 7, store id efb4d794010c41fd9ed6a0981d54a898, catalogSha256 24ba2948f8219947f1dc4107a9990ba92ae0b6f23cb5d2da3be65311ef01e8c1
+store diagnostic: ready True, schema 7, store id b34d4d87b13f4c96a9d88e9bb2e90007, catalogSha256 5df1418aedd55696cf3d60e1e8e64a0a1edfe5b87d37a581095777c4449c9ebe
 installed packs: core, intake, perf, perftask, profile, wiki, wikitask
 reviewer principal: local-reviewer
 store author-wiki: 0 projects (expected 0: kept blank for U02)
@@ -16,12 +16,12 @@ store author-perf: 0 projects (expected 0: kept blank for U02)
 [exit 0]
 
 ## Wiki evidence review
-buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
-store: diagnostic  project: p2e3692a71e5622a
-agents (frozen): wiki.research rv_6a36e98d15ba438f, wiki.source_review rv_9b078c802379d944, wiki.write rv_fa4ef4b3b56115e6, wiki.final_review rv_54bc1734e22ba7ca, subject rv_7c94f305be992add
-workflow drawn in 43 saves, frozen: definition wo_85b54fa3807666 revision rv_70207ce318668b4e
+buildSha256: 3b764da4b537cae3c12a82fe60c6c74a31e153728d129fbef28799ad102d7478
+store: diagnostic  project: p5d171b767e3eff2
+agents (frozen): wiki.research rv_3e9badc7e2b5fc6d, wiki.source_review rv_b7d8375c5e148a98, wiki.write rv_0982e189221bd77e, wiki.final_review rv_c9365f94bcf5f6a0, subject rv_7fb9979fc42fff33
+workflow drawn in 43 saves, frozen: definition wo_a5033b41a0961d revision rv_cb09482cbb7b1379
 operator: sources E12@1 (release summary), E13@1 (R1 CI log)
-run: run-37e3a70b47bf8fb97354  (question input iv_fc9a969c35041072)
+run: run-6ebe5b3d71cb1c88f8fa  (question input iv_afcf2b7a128bdadf)
 Round 1 waits at SignOff: 'draft 1: C7 E12@1, C9 E12@1'
 operator: correction E12@2 (release summary), E14@1 (R2 CI log)
 reviewer: approves the Round-1 sign-off (won)
@@ -34,17 +34,17 @@ observed oracle: completed / approved, C7@E12@2 / C9@E14@1, unresolved []
 [exit 0]
 
 ## Performance optimizer
-buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
-store: diagnostic  project: p438969308a0e584
+buildSha256: 3b764da4b537cae3c12a82fe60c6c74a31e153728d129fbef28799ad102d7478
+store: diagnostic  project: pef02ecf1fdec83b
 operator: profiles b0/m1, measurements of b0, h1, m1, h2, m2 (synthetic fixture)
-agents (frozen): propose rv_c8c6bc023394203b, implement rv_42bcdcd113350f49
-workflow drawn in 91 saves, frozen: definition wo_a5cb6fff8fd6a8 revision rv_d308a70ba9026966
-run: run-fb90f1a849cb00417175  (initial input iv_b96bbef42d79be69)
-Round 1: reviewer approves 'run-fb90f1a849cb00417175:opt-1:h1' at Review (won)
+agents (frozen): propose rv_0c953010bedb16fe, implement rv_c25aa0cfe0e34b3e
+workflow drawn in 91 saves, frozen: definition wo_a173a9d7d3e85e revision rv_6beee6d5704e32eb
+run: run-9c7c6dc99bde426734cc  (initial input iv_a9c729b09ce56bd4)
+Round 1: reviewer approves 'run-9c7c6dc99bde426734cc:opt-1:h1' at Review (won)
 Round 1: the reviewer's reply at Observe is refused (422 external_event): only the provider's delivery resolves it
-Round 1: operator delivers pull_request.state_changed opt-1 (delivery opt-1-merged-20261215T111057-56cf6b, inbox consumed) with its row opt-1-merged (b0 + h1 -> m1); Observe resumed
-Round 2: reviewer approves 'run-fb90f1a849cb00417175:opt-2:h2' at Review (won)
-Round 2: operator delivers pull_request.state_changed opt-2 (delivery opt-2-merged-20261215T111057-56cf6b, inbox consumed) with its row opt-2-merged (m1 + h2 -> m2); Observe resumed
+Round 1: operator delivers pull_request.state_changed opt-1 (delivery opt-1-merged-20261215T152836-e5a546, inbox consumed) with its row opt-1-merged (b0 + h1 -> m1); Observe resumed
+Round 2: reviewer approves 'run-9c7c6dc99bde426734cc:opt-2:h2' at Review (won)
+Round 2: operator delivers pull_request.state_changed opt-2 (delivery opt-2-merged-20261215T152836-e5a546, inbox consumed) with its row opt-2-merged (m1 + h2 -> m2); Observe resumed
 run status: completed  exitReason: target_met
 result: b0 100 µs → verified m2 69 µs, reduction 31 %, promotions Round 1 opt-1 b0→m1 76 µs; Round 2 opt-2 m1→m2 69 µs
 expected oracle: completed / target_met, 100→76→69 µs, 2 promotions (opt-1 b0→m1, opt-2 m1→m2), 31 %
@@ -52,7 +52,7 @@ observed oracle: completed / target_met, 100→76→69 µs, 2 promotions (opt-1 
 [exit 0]
 
 ## Author stores after the first run
-buildSha256: 899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2
+buildSha256: 3b764da4b537cae3c12a82fe60c6c74a31e153728d129fbef28799ad102d7478
 store author-wiki: 0 projects (expected 0: kept blank for U02)
 store author-perf: 0 projects (expected 0: kept blank for U02)
 API calls of this record: 256

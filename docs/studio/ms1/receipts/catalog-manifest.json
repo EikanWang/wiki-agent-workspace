@@ -3,18 +3,18 @@
  "files": [
   {
    "path": "backend/app/studio/catalog/core.json",
-   "sha256": "00c51c24c5c14e82831c17f9e893132f72e888b2cd85ec26556e7d16e1a75a86",
-   "size": 8750
+   "sha256": "15000a77c2521f8a230672470ebbbc278cdd884dd18a4313a32a0562a228df16",
+   "size": 9423
   },
   {
    "path": "backend/app/studio/catalog/intake.json",
-   "sha256": "78e6b8bb0357c49accf42b351887408340850c4b4a2cfc1a3f6d92abaa80a8fc",
-   "size": 24767
+   "sha256": "f421926d1642d63cb4fee655ad2d07bcf05d3f970d1982b260f47ce3432c45a7",
+   "size": 25330
   },
   {
    "path": "backend/app/studio/catalog/perf.json",
-   "sha256": "345515a142df3f3ca7c491dd17f14381def5db5c8e7e5b14599713fa778e6d74",
-   "size": 28947
+   "sha256": "bdfbcf83f1e28b9b09a5360be5225f92062620fa2cd491091cdee0ca2308b84a",
+   "size": 29227
   },
   {
    "path": "backend/app/studio/catalog/perftask.json",
@@ -23,13 +23,13 @@
   },
   {
    "path": "backend/app/studio/catalog/profile.json",
-   "sha256": "b08d70f98bbba56de0b18ae6da1b1226ddfadce3230556c2859403957a9daed8",
-   "size": 3402
+   "sha256": "a1826e43f024157aedef63d6627d793b7eac914eb1e688473f153970a414eb00",
+   "size": 3687
   },
   {
    "path": "backend/app/studio/catalog/wiki.json",
-   "sha256": "efb904f7bca05f6faf9f4d822babb41fd80779fcfcd14bb7623d7f3d7aa92013",
-   "size": 20583
+   "sha256": "79382da63500bbc027a24155537e99bca57ff87ee259aca76b77898afa541c2a",
+   "size": 20862
   },
   {
    "path": "backend/app/studio/catalog/wikitask.json",
@@ -43,8 +43,8 @@
   },
   {
    "path": "backend/app/studio/impls/core.py",
-   "sha256": "90ba0cdf99362d503dcf73bb07a826826eb0b6b72e066ee77350b83db64330e3",
-   "size": 15010
+   "sha256": "c7c6b9a0aa39ab9eaea9fce1539b77deb096e2482ef0b6daf6e203c39ad534b1",
+   "size": 15215
   },
   {
    "path": "backend/app/studio/impls/expr.py",
@@ -53,13 +53,13 @@
   },
   {
    "path": "backend/app/studio/impls/intake.py",
-   "sha256": "fb5c77bdbd55193539340edc7044a0cda918fad7d171e55526bfd57277e05591",
-   "size": 30617
+   "sha256": "186902fb259ebf5a59768c58ed8bf322a53b74a436f32bc203b4643bef698154",
+   "size": 30826
   },
   {
    "path": "backend/app/studio/impls/perf.py",
-   "sha256": "c8ebfc2e798d82b0a05125ce13c797909562200882489be783fa796297033b25",
-   "size": 39151
+   "sha256": "b4bf55013977c0bf2c1c664bafa57003ba9fd6a47d383ab1b2759627daa1125d",
+   "size": 39254
   },
   {
    "path": "backend/app/studio/impls/perftask.py",
@@ -68,13 +68,13 @@
   },
   {
    "path": "backend/app/studio/impls/profile.py",
-   "sha256": "46c74e7bd7a088edae0d1270b0110f0c7bde6961d76da8b5804048133910bda0",
-   "size": 9417
+   "sha256": "a638f5836af28dea78f499e3b584f70d7e4afc5e9d6f5c67cb96758a3ce28fa5",
+   "size": 9525
   },
   {
    "path": "backend/app/studio/impls/wiki.py",
-   "sha256": "d1e90ee159b1438f4d3973662bbbfc8272221ae1282043e2eef50cf4022b4c90",
-   "size": 32643
+   "sha256": "d83f0700b9bde514a4e6f691c0d03606678f8e33d060962c104e472400842f26",
+   "size": 32746
   },
   {
    "path": "backend/app/studio/impls/wikitask.py",
