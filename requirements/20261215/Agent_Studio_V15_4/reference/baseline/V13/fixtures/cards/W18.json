@@ -1,0 +1,28 @@
+{
+  "card": "W18",
+  "version": 1,
+  "operation": "review.authorize",
+  "examples": [
+    {
+      "request": {
+        "evidence": "E1",
+        "scope": "A",
+        "candidate": "s2"
+      },
+      "response": {
+        "approval": "AP1",
+        "scope": "A"
+      }
+    },
+    {
+      "request": {
+        "evidence": "missing",
+        "scope": "A",
+        "candidate": "s2"
+      },
+      "response": {
+        "error": "insufficient_evidence"
+      }
+    }
+  ]
+}

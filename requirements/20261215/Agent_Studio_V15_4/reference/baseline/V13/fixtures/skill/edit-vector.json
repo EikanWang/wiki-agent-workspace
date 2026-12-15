@@ -1,0 +1,9 @@
+{
+  "source": "---\r\nname: sample\r\ndescription: Test edits.\r\n---\r\nCafé 🟢 draft.\r\n",
+  "originalFileSha256": "861cd540ed5e56f29e6aa517e199c3a9c3fa6a03f98f10a769d6badf275f8422",
+  "startByte": 61,
+  "endByte": 66,
+  "expected": "draft",
+  "replacement": "final",
+  "editedFileSha256": "1adc2b4d1b2525b75dfc298e4ff20c377034da14135e6f477685f121396a8357"
+}

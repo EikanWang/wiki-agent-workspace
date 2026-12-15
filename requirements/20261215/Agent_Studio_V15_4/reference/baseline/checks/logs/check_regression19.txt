@@ -1,0 +1,19 @@
+test_numeric_type_in_legacy_projection (__main__.EvidenceChecks.test_numeric_type_in_legacy_projection) ... ok
+test_only_agent_can_be_wrapped (__main__.EvidenceChecks.test_only_agent_can_be_wrapped) ... ok
+test_same_wrong_module_in_both_tables (__main__.EvidenceChecks.test_same_wrong_module_in_both_tables) ... ok
+test_swapped_pilot_member_in_both_tables (__main__.EvidenceChecks.test_swapped_pilot_member_in_both_tables) ... ok
+test_acknowledged_id_retries_read_only (__main__.LocalChecks.test_acknowledged_id_retries_read_only) ... ok
+test_committed_http_replay_after_restart (__main__.LocalChecks.test_committed_http_replay_after_restart) ... ok
+test_extra_catalog_columns_on_new_install (__main__.LocalChecks.test_extra_catalog_columns_on_new_install) ... ok
+test_extra_queue_columns_on_live_history (__main__.LocalChecks.test_extra_queue_columns_on_live_history) ... ok
+test_foreign_metadata_before_wal (__main__.LocalChecks.test_foreign_metadata_before_wal) ... ok
+test_group_rolls_back_lost_event (__main__.LocalChecks.test_group_rolls_back_lost_event) ... ok
+test_group_rolls_back_valid_but_changed_receipt (__main__.LocalChecks.test_group_rolls_back_valid_but_changed_receipt) ... ok
+test_reloaded_tab_retries_read_only (__main__.LocalChecks.test_reloaded_tab_retries_read_only) ... ok
+test_temporary_schema_cannot_advance_ledger (__main__.LocalChecks.test_temporary_schema_cannot_advance_ledger) ... ok
+test_upgrade_cannot_reassign_store (__main__.LocalChecks.test_upgrade_cannot_reassign_store) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 1.510s
+
+OK

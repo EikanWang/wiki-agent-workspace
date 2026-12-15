@@ -1,0 +1,18 @@
+test_concurrent_idempotency_and_conflict (__main__.StoreChecks.test_concurrent_idempotency_and_conflict) ... ok
+test_duplicate_store_header (__main__.StoreChecks.test_duplicate_store_header) ... ok
+test_nul_suffix_in_persisted_key (__main__.StoreChecks.test_nul_suffix_in_persisted_key) ... ok
+test_restart_same_origin_stale_store (__main__.StoreChecks.test_restart_same_origin_stale_store) ... ok
+test_schema_after_extension (__main__.StoreChecks.test_schema_after_extension) ... ok
+test_stale_tab_disables_resubmission (__main__.StoreChecks.test_stale_tab_disables_resubmission) ... ok
+test_store_change_during_service (__main__.StoreChecks.test_store_change_during_service) ... ok
+test_card_two_negative_examples (__main__.VerifierChecks.test_card_two_negative_examples) ... ok
+test_duplicate_card_fields (__main__.VerifierChecks.test_duplicate_card_fields) ... ok
+test_duplicate_case_shadow (__main__.VerifierChecks.test_duplicate_case_shadow) ... ok
+test_false_conversion_scenario (__main__.VerifierChecks.test_false_conversion_scenario) ... ok
+test_false_pilot_scenario (__main__.VerifierChecks.test_false_pilot_scenario) ... ok
+test_swapped_usage_labels (__main__.VerifierChecks.test_swapped_usage_labels) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.971s
+
+OK

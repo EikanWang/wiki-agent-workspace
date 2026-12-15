@@ -1,0 +1,5 @@
+PASS | new, empty and .git-only destinations | 15 files | overwrite rejected
+PASS | Python 3.12.16 | SQLite 3.53.1 | doctor, migration, seed, init twice, status
+PASS | offline queue, HTTP, worker, stop, restart | 7 -> 8 | same ID and two events
+PASS | 8 M0 tests | test_bad_migration_and_drift, test_concurrent_submission, test_fault_and_retry, test_initialization_and_reentry, test_no_implicit_setup, test_restart_two_processes, test_seed_mismatch, test_unmanaged_file_untouched
+Scope | local diagnostics only. No browser automation, live providers or product acceptance.

@@ -1,0 +1,40 @@
+{
+  "card": "W17",
+  "version": 1,
+  "operation": "diff.align",
+  "examples": [
+    {
+      "request": {
+        "left": [
+          76,
+          69
+        ],
+        "right": [
+          68
+        ],
+        "start": 6
+      },
+      "response": {
+        "first": 6,
+        "absent": [
+          7
+        ]
+      }
+    },
+    {
+      "request": {
+        "left": [
+          76,
+          69
+        ],
+        "right": [
+          68
+        ],
+        "start": 0
+      },
+      "response": {
+        "error": "invalid_scope"
+      }
+    }
+  ]
+}

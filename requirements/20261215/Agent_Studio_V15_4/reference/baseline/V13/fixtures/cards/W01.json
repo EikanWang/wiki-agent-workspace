@@ -1,0 +1,26 @@
+{
+  "card": "W01",
+  "version": 1,
+  "operation": "graph.edit",
+  "examples": [
+    {
+      "request": {
+        "edge": "repeat",
+        "to": "B"
+      },
+      "response": {
+        "target": "B",
+        "draft": 2
+      }
+    },
+    {
+      "request": {
+        "edge": "repeat",
+        "to": "unknown"
+      },
+      "response": {
+        "error": "invalid_target"
+      }
+    }
+  ]
+}

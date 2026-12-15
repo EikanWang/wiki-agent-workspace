@@ -1,0 +1,267 @@
+case_id,suite,module,source,line,scenario
+WFA-01,Conversion,05-Agents,acceptance/Conversion.md,7,"Convert the selected Validator with a 3 percent threshold, a custom prompt, model options, one Skill, allowed tools and an opaque extension."
+WFA-02,Conversion,05-Agents,acceptance/Conversion.md,8,"Convert an unsaved leaf, undo, redo and inject a failed write."
+WFA-03,Conversion,05-Agents,acceptance/Conversion.md,9,Convert two named inputs and two projected outputs with multiple consumers. Include an absent optional input and an explicit null.
+WFA-04,Conversion,05-Agents,acceptance/Conversion.md,10,"Convert a leaf with a secret reference, private trace and a call-specific tool limit. Request wider access in the child."
+WFA-05,Conversion,05-Agents,acceptance/Conversion.md,11,Add a saved Single Agent and create a new one in the child. Edit one binding.
+WFA-06,Conversion,05-Agents,acceptance/Conversion.md,12,"Save W, use it twice in workflow B, then embed B in C and invoke through the common service."
+WFA-07,Conversion,05-Agents,acceptance/Conversion.md,13,Convert done to completed and test a three-outcome handler without a complete translation.
+WFA-08,Conversion,05-Agents,acceptance/Conversion.md,14,"Insert Decision, Branch and Merge. Exercise both paths and remove a required producer on one."
+WFA-09,Conversion,05-Agents,acceptance/Conversion.md,15,"Run two parallel calls from one immutable snapshot. Reverse arrival order, duplicate a return and fail one arm."
+WFA-10,Conversion,05-Agents,acceptance/Conversion.md,16,"Trigger a transient failure inside an inner Loop, retry, then repeat the business step."
+WFA-11,Conversion,05-Agents,acceptance/Conversion.md,17,"Pause at approval, restart, send a wrong actor, stale approval, valid approval twice, rejection and expiry in independent runs."
+WFA-12,Conversion,05-Agents,acceptance/Conversion.md,18,Adopt W revision 2 at one site while a sibling and a running operation use revision 1. Roll back after an unrelated edit.
+WFA-13,Conversion,05-Agents,acceptance/Conversion.md,19,"Try self-reference, A to B to A, an alias loop, a cross-revision ancestor and a cycle in an inactive branch."
+WFA-14,Conversion,05-Agents,acceptance/Conversion.md,20,Reach a shared child by a short path and then at depth eight and nine.
+WFA-15,Conversion,05-Agents,acceptance/Conversion.md,21,"Interrupt conversion before commit and after commit before reply. Retry, reuse a key with a new digest and race a parent edit."
+WFA-16,Conversion,05-Agents,acceptance/Conversion.md,22,"Open schema 1–3 examples on their original loaders. Test conversion without composition, then migrate into a separately validated schema 4 copy."
+UIX-01,V11 Integration,06-Canvas,acceptance/Integration.md,9,"From blank, wire two inputs and two outputs, a Decision, Branch, Merge and a Loop with feedback. Reopen the revision."
+UIX-02,V11 Integration,06-Canvas,acceptance/Integration.md,10,"Select a document with metadata, add an optional field, change one projection, then change a selected unit incompatibly."
+UIX-03,V11 Integration,06-Canvas,acceptance/Integration.md,11,"Group a child Loop, expand the Agent, follow the caller, edit a Skill, then try extracting half a Join."
+UIX-04,V11 Integration,06-Canvas,acceptance/Integration.md,12,"Pin the failed event, switch the three views and delay an old reply while another arm advances. Return to live."
+NLP-01,V11 Integration,07-Runtime,acceptance/Integration.md,13,Invoke one child revision from two sites and again in a new outer Round. Also call a straight-line child.
+NLP-02,V11 Integration,07-Runtime,acceptance/Integration.md,14,"Navigate outer R6, build R5, Check attempt 2 to its producer and back."
+NLP-03,V11 Integration,07-Runtime,acceptance/Integration.md,15,Time out the first Check attempt and retry. Deliver the first result late.
+NLP-04,V11 Integration,07-Runtime,acceptance/Integration.md,16,"Compare the child seal, caller consumption and next entry cuts."
+NLP-05,V11 Integration,07-Runtime,acceptance/Integration.md,17,"Remove a feedback mapping, then request repeat at limit and separately reach the goal at that limit."
+NLP-06,V11 Integration,07-Runtime,acceptance/Integration.md,18,"Run a legal three-level call then introduce recursion, hidden state capture and a wider tool grant in separate drafts."
+TXN-01,V11 Integration,07-Runtime,acceptance/Integration.md,19,Kill the host on both sides of multi-output Check publication and resend the original command.
+TXN-02,V11 Integration,07-Runtime,acceptance/Integration.md,20,Crash after sealing a child. Race two return consumers on separate connections and restart.
+TXN-03,V11 Integration,07-Runtime,acceptance/Integration.md,21,Interrupt repeat after closing R6 before R7 insertion and again after commit before acknowledgment.
+TXN-04,V11 Integration,07-Runtime,acceptance/Integration.md,22,"Pause one parallel arm. Finish the other, reopen and deliver duplicates. Race final arrivals, then fail an arm in a fresh run."
+TXN-05,V11 Integration,07-Runtime,acceptance/Integration.md,23,"Lose acknowledgment after an external write and restart twice, once with a verified receipt and once without conclusive lookup."
+TXN-06,V11 Integration,07-Runtime,acceptance/Integration.md,24,"Deliver a valid early event, a wrong-head event and deadline ties in both commit orders. Revalidate."
+TXN-07,V11 Integration,07-Runtime,acceptance/Integration.md,25,Stop with a leased child and an in-flight write. Deliver a stale worker result. Restart during reconciliation.
+BRK-01,V11 Integration,09-Debugger,acceptance/Integration.md,26,"Set a before breakpoint on the full path, condition and branch. Visit a sibling, the matched Check and its retry."
+BRK-02,V11 Integration,09-Debugger,acceptance/Integration.md,27,Evaluate the required after-commit threshold at 76 µs and continue to 69 µs. Repeat with missing evidence and a warning.
+BRK-03,V11 Integration,09-Debugger,acceptance/Integration.md,28,"Step Into a workflow Agent, Over a retrying leaf and Out across a child return. Repeat with an intervening rule, wait and restart."
+BRK-04,V11 Integration,09-Debugger,acceptance/Integration.md,29,"Send competing resumes, replay a successful request, expire a second hold at equality and revoke access on a third."
+BRK-05,V11 Integration,09-Debugger,acceptance/Integration.md,30,"Step into a Fork, select one arm and then request a run-wide dispatch hold. Try Over with a sibling held."
+BRK-06,V11 Integration,09-Debugger,acceptance/Integration.md,31,"Select an inner event, attempt a fork, explicitly preview an earlier safe outer entry and confirm twice."
+INT-01,V11 Integration,11-Architecture,acceptance/Integration.md,32,Mark a cited source stale after approval of dependent claims. Then introduce a wording-only error. Attempt to expose private reviewer material.
+INT-02,V11 Integration,11-Architecture,acceptance/Integration.md,33,"Import legacy projects, reopen an incomplete historical trace, then open a nested run with a layout-only change."
+EXT-01,Architecture,11-Architecture,acceptance/Architecture.md,5,M1. Add L2 and adopt its mapping at one Analyst site.
+EXT-02,Architecture,11-Architecture,acceptance/Architecture.md,6,M1. Register a pure handler with existing port types and run from saved graph.
+EXT-03,Architecture,11-Architecture,acceptance/Architecture.md,7,M1. Remove that handler and reopen a caller.
+EXT-04,Architecture,11-Architecture,acceptance/Architecture.md,8,M2. Request an unsupported scheduling primitive.
+COM-01,Architecture,11-Architecture,acceptance/Architecture.md,9,M1. Call one test child through two isolated bindings.
+COM-02,Architecture,11-Architecture,acceptance/Architecture.md,10,M1. Attempt to widen a child permission.
+COM-03,Architecture,11-Architecture,acceptance/Architecture.md,11,M2. Execute eight levels then nine under the test depth limit.
+COM-04,Architecture,11-Architecture,acceptance/Architecture.md,12,M2. Crash after sealing a child return.
+EVO-01,Architecture,11-Architecture,acceptance/Architecture.md,13,M1. Capture feedback against round 6 and review the expected plan.
+EVO-02,Architecture,11-Architecture,acceptance/Architecture.md,14,M1. Run control and modified Skill from boundary 6.
+EVO-03,Architecture,11-Architecture,acceptance/Architecture.md,15,"M1. Attempt adoption after a failed assertion, stale approval or missing evidence."
+EVO-04,Architecture,11-Architecture,acceptance/Architecture.md,16,M1. Approve A with B sharing the old Skill and one active run.
+EVO-05,Architecture,11-Architecture,acceptance/Architecture.md,17,M1. Make an unrelated edit then restore A.
+EVO-06,Architecture,11-Architecture,acceptance/Architecture.md,18,M1. Fail the post-adoption check.
+EVO-07,Architecture,11-Architecture,acceptance/Architecture.md,19,M2. Attempt to let a diagnostic Agent approve its own change.
+MNT-01,Architecture,11-Architecture,acceptance/Architecture.md,20,"M1. Submit the same invalid binding via editor, import and launch."
+MNT-02,Architecture,11-Architecture,acceptance/Architecture.md,21,M1. Build each card in isolation with other teams replaced by fixtures.
+MNT-03,Architecture,11-Architecture,acceptance/Architecture.md,22,"M1. Load prior revision, interrupt migration and reopen."
+MNT-04,Architecture,11-Architecture,acceptance/Architecture.md,23,M1. Introduce an incompatible request in a provider change.
+MNT-05,Architecture,11-Architecture,acceptance/Architecture.md,24,M2. Run the supported legacy schema suite after upgrading the host.
+TST-01,Architecture,11-Architecture,acceptance/Architecture.md,25,M1. Run the full demonstration twice on independent clean stores.
+TST-02,Architecture,11-Architecture,acceptance/Architecture.md,26,M1. Interrupt launch and commit. Retry adoption after losing receipt.
+TST-03,Architecture,11-Architecture,acceptance/Architecture.md,27,M1. Repeat with opaque and reporting providers.
+TST-04,Architecture,11-Architecture,acceptance/Architecture.md,28,M1. Substitute a canned verdict for the revised Skill.
+TST-05,Architecture,11-Architecture,acceptance/Architecture.md,29,M1. Remove a mandatory test result or mark it unknown.
+USG-01,Evaluation,10-Evaluation,acceptance/Evaluation.md,7,P0a. Provider exposes no usage or internal calls.
+USG-02,Evaluation,10-Evaluation,acceptance/Evaluation.md,8,"P0a. Six of ten eligible calls report 8,000 in total."
+USG-03,Evaluation,10-Evaluation,acceptance/Evaluation.md,9,P0a. Matched tokenizer sees only user text and reply.
+USG-04,Evaluation,10-Evaluation,acceptance/Evaluation.md,10,"P0a. Receive cumulative 10, 25, final 30 twice."
+USG-05,Evaluation,10-Evaluation,acceptance/Evaluation.md,11,P0a. Failed attempt without usage followed by successful retry.
+USG-06,Evaluation,10-Evaluation,acceptance/Evaluation.md,12,"P0a. Explicit zero, missing, cached subset and reasoning subset."
+USG-07,Evaluation,10-Evaluation,acceptance/Evaluation.md,13,P0b. Replay five rounds and rerun two.
+USG-08,Evaluation,10-Evaluation,acceptance/Evaluation.md,14,P1. Receive delayed account-level invoice.
+USG-09,Evaluation,10-Evaluation,acceptance/Evaluation.md,15,P1. Request unsupported strict token ceiling.
+USG-10,Evaluation,10-Evaluation,acceptance/Evaluation.md,16,P1. Compare complete and partial token coverage.
+AST-01,Evaluation,10-Evaluation,acceptance/Evaluation.md,17,P0c. Reject 99 against 100 under a 3 percent rule.
+AST-02,Evaluation,10-Evaluation,acceptance/Evaluation.md,18,P0c. Remove required evidence then restrict access.
+AST-03,Evaluation,10-Evaluation,acceptance/Evaluation.md,19,P0c. Repeat rejected hypothesis with same context then change baseline.
+AST-04,Evaluation,10-Evaluation,acceptance/Evaluation.md,20,P0c. Evaluate a skipped optional branch and incompatible units.
+REG-01,Evaluation,10-Evaluation,acceptance/Evaluation.md,21,P0c. Capture a historical failure as a case.
+REG-02,Evaluation,10-Evaluation,acceptance/Evaluation.md,22,P0c. Change the tested Skill.
+REG-03,Evaluation,10-Evaluation,acceptance/Evaluation.md,23,P0c. Attempt to bless a failing output automatically.
+REG-04,Evaluation,10-Evaluation,acceptance/Evaluation.md,24,P1. Inject a deterministic policy violation and a noisy latency change.
+REG-05,Evaluation,10-Evaluation,acceptance/Evaluation.md,25,P1. Missing GPU or mismatched driver.
+EXP-01,Evaluation,10-Evaluation,acceptance/Evaluation.md,26,P1. Fork two arms from a single round boundary.
+EXP-02,Evaluation,10-Evaluation,acceptance/Evaluation.md,27,"P1. Baseline 100 and candidate 90, second pair incomplete."
+EXP-03,Evaluation,10-Evaluation,acceptance/Evaluation.md,28,P1. Concurrent variants exhaust the last reserved job.
+EXP-04,Evaluation,10-Evaluation,acceptance/Evaluation.md,29,P1. Change both model and Skill.
+EXP-05,Evaluation,10-Evaluation,acceptance/Evaluation.md,30,P1. Compare a conditional suffix trial with a full-policy trial.
+DIF-01,Evaluation,10-Evaluation,acceptance/Evaluation.md,31,P1. Equal 69 with goals 70 and 68 at the limit.
+DIF-02,Evaluation,10-Evaluation,acceptance/Evaluation.md,32,P1. Branch exits early and two independent arms diverge.
+DIF-03,Evaluation,10-Evaluation,acceptance/Evaluation.md,33,P2. Trace a changed output across an unknown external read.
+CST-01,Evaluation,10-Evaluation,acceptance/Evaluation.md,34,P2. Two overlapping ten-second jobs nested under a parent.
+CST-02,Evaluation,10-Evaluation,acceptance/Evaluation.md,35,P2. Missing spans or incompatible price scope.
+LAB-01,Evaluation,10-Evaluation,acceptance/Evaluation.md,36,P3. Reviewer receives incomplete redacted evidence.
+LAB-02,Evaluation,10-Evaluation,acceptance/Evaluation.md,37,P3. Potential reuse includes an unknown dependency.
+LAB-03,Evaluation,10-Evaluation,acceptance/Evaluation.md,38,P3. A live pause expires before approval.
+DBG-01,Debugger,09-Debugger,acceptance/Debugger.md,7,Scrub backward and jump through rounds 1-5 twice.
+DBG-02,Debugger,09-Debugger,acceptance/Debugger.md,8,Fork before 6 with sample 68.
+DBG-03,Debugger,09-Debugger,acceptance/Debugger.md,9,Fork before 6 unchanged.
+DBG-04,Debugger,09-Debugger,acceptance/Debugger.md,10,Fork after 6 with goal 68.
+DBG-05,Debugger,09-Debugger,acceptance/Debugger.md,11,Fork before 1.
+DBG-06,Debugger,09-Debugger,acceptance/Debugger.md,12,Select after a terminal round.
+DBG-07,Debugger,09-Debugger,acceptance/Debugger.md,13,Select local Round 2 in a nested loop.
+DBG-08,Debugger,09-Debugger,acceptance/Debugger.md,14,Set sample 79 at 6 with one local Round allowed.
+DBG-09,Debugger,09-Debugger,acceptance/Debugger.md,15,Set next goal 85 before 6.
+DBG-10,Debugger,09-Debugger,acceptance/Debugger.md,16,Change one Skill at one call site.
+DBG-11,Debugger,09-Debugger,acceptance/Debugger.md,17,Keep independent sibling inputs identical.
+DBG-12,Debugger,09-Debugger,acceptance/Debugger.md,18,Fork an unchanged child before 7.
+DBG-13,Debugger,09-Debugger,acceptance/Debugger.md,19,Start two sibling branches concurrently.
+DBG-14,Debugger,09-Debugger,acceptance/Debugger.md,20,Retry launch after lost response.
+DBG-15,Debugger,09-Debugger,acceptance/Debugger.md,21,Crash while committing a boundary.
+DBG-16,Debugger,09-Debugger,acceptance/Debugger.md,22,Lose a required snapshot blob.
+DBG-17,Debugger,09-Debugger,acceptance/Debugger.md,23,Preview while a write or join is unresolved.
+DBG-18,Debugger,09-Debugger,acceptance/Debugger.md,24,Revoke access after preview.
+DBG-19,Debugger,09-Debugger,acceptance/Debugger.md,25,"Inject bad port type, invalid Skill or budget override."
+DBG-20,Debugger,09-Debugger,acceptance/Debugger.md,26,Generate a patch on an isolated base.
+DBG-21,Debugger,09-Debugger,acceptance/Debugger.md,27,Reach a required merge gate in patch mode.
+DBG-22,Debugger,09-Debugger,acceptance/Debugger.md,28,Send duplicate mock merges and a parent event.
+DBG-23,Debugger,09-Debugger,acceptance/Debugger.md,29,Reject a mock PR and update its head.
+DBG-24,Debugger,09-Debugger,acceptance/Debugger.md,30,Run an authorized GPU benchmark with mock review.
+DBG-25,Debugger,09-Debugger,acceptance/Debugger.md,31,Follow a carried value through nested calls.
+DBG-26,Debugger,09-Debugger,acceptance/Debugger.md,32,Omit an external dependency version.
+DBG-27,Debugger,09-Debugger,acceptance/Debugger.md,33,Resume at a revalidation entry.
+DBG-28,Debugger,09-Debugger,acceptance/Debugger.md,34,Open a legacy trace without snapshots.
+DBG-29,Debugger,09-Debugger,acceptance/Debugger.md,35,Pin history while the parent advances.
+DBG-30,Debugger,09-Debugger,acceptance/Debugger.md,36,Compare different path lengths and equal latencies.
+LIB-01,Product,01-Library,acceptance/Product.md,7,Use one Skill in two permitted callers. Save a draft and create a new revision.
+LIB-02,Product,01-Library,acceptance/Product.md,8,Race two adoption previews from the same head. Retry the winning request after losing the reply.
+LIB-03,Product,01-Library,acceptance/Product.md,9,Archive a pinned component and reopen a historical run. Then make its bytes unavailable.
+LIB-04,Product,01-Library,acceptance/Product.md,10,Revoke visibility of one caller and inspect dependencies.
+ADP-01,Product,02-Adapters,acceptance/Product.md,11,Reuse one model profile in two roles with different tools.
+ADP-02,Product,02-Adapters,acceptance/Product.md,12,Change model revision to one lacking a required capability.
+ADP-03,Product,02-Adapters,acceptance/Product.md,13,Request a write under a read-only fixture and then use an authorized isolated sink.
+DAT-01,Product,04-Data,acceptance/Product.md,14,Load the profile project. Append L2 to the declared collection and keep the initial mapping.
+DAT-02,Product,04-Data,acceptance/Product.md,15,Give the Analyst access to L2 through a reviewed mapping change. Reverse the source row order.
+DAT-03,Product,04-Data,acceptance/Product.md,16,"Add an optional record field, then change the unit of the required latency field."
+DAT-04,Product,04-Data,acceptance/Product.md,17,"In the example edit a map, a Markdown document and a trace reference."
+DAT-05,Product,04-Data,acceptance/Product.md,18,Fork a simulated copy of an observed result and change the latency.
+DAT-06,Product,04-Data,acceptance/Product.md,19,"Supply zero, false, null, a missing required value and a duplicate collection key in separate inputs."
+DAT-07,Product,04-Data,acceptance/Product.md,20,"Fold 100 counters, pin one and expose its value to another consumer."
+DAT-08,Product,04-Data,acceptance/Product.md,21,"Select a restricted field via a raw map, alias and a child return."
+AGT-01,Product,05-Agents,acceptance/Product.md,22,Bind an analyst to one Skill and reuse it in two child invocations.
+AGT-02,Product,05-Agents,acceptance/Product.md,23,Replace a leaf with a child that returns completed and partial while the caller only handles done.
+AGT-03,Product,05-Agents,acceptance/Product.md,24,Open a composite then one of its nested leaves.
+AGT-04,Product,05-Agents,acceptance/Product.md,25,Adopt a revised child at one of two sibling call sites and restart during a run.
+VIS-01,Product,06-Canvas,acceptance/Product.md,26,Wire a multi-output node and consume one output twice. Switch all three canvas views.
+VIS-02,Product,06-Canvas,acceptance/Product.md,27,"Extract an eligible subgraph, then attempt to extract half of a fork."
+VIS-03,Product,06-Canvas,acceptance/Product.md,28,"Save a disconnected draft, reopen it and complete the required port using the keyboard."
+RUN-01,Product,07-Runtime,acceptance/Product.md,29,"Run the profile sample, latency canvas and count loop through the same UI and automated entry points."
+RUN-02,Product,07-Runtime,acceptance/Product.md,30,"Crash after selection, after an external effect and after a child seal."
+RUN-03,Product,07-Runtime,acceptance/Product.md,31,Deny a capability during a wait and duplicate its resume event.
+OBS-01,Product,08-Inspection,acceptance/Product.md,32,Inspect the nested optimization after completion.
+OBS-02,Product,08-Inspection,acceptance/Product.md,33,Compare profile runs A and B. Review the original after adopting the new mapping.
+OBS-03,Product,08-Inspection,acceptance/Product.md,34,Replay the same run twice and export a restricted viewer's trace.
+TRC-01,Inspection,08-Inspection,acceptance/Inspection.md,7,"Run the three-level project as A and select each outer iteration, then each child iteration."
+TRC-02,Inspection,08-Inspection,acceptance/Inspection.md,8,Inspect the rejected sample in A as an authorized auditor. Inspect the local check and then the parent.
+TRC-03,Inspection,08-Inspection,acceptance/Inspection.md,9,Start from the 76 µs current value in round 2. Navigate to its producer and back.
+TRC-04,Inspection,08-Inspection,acceptance/Inspection.md,10,Select the parent comparison in both rounds and switch among all four inspection views.
+TRC-05,Inspection,08-Inspection,acceptance/Inspection.md,11,Run B with goal 68. Compare A and B at the second outer iteration.
+TRC-06,Inspection,08-Inspection,acceptance/Inspection.md,12,Run C with the second local sample at 98. Inspect both local checks and the parent.
+TRC-07,Inspection,08-Inspection,acceptance/Inspection.md,13,Force two transient failures before a successful invocation. Restart after child sealing and submit a duplicate child return.
+TRC-08,Inspection,08-Inspection,acceptance/Inspection.md,14,"In a fork pause one arm at a Wait and finish the other. Resume, then repeat with a timeout."
+TRC-09,Inspection,08-Inspection,acceptance/Inspection.md,15,"While A runs, pin round 1 before compare, advance the worker and deliver a late response to an old view. Step forward and return to follow mode."
+TRC-10,Inspection,08-Inspection,acceptance/Inspection.md,16,"Compare two local Rounds, then align a run with an added field, changed unit, skipped node and renamed label."
+TRC-11,Inspection,08-Inspection,acceptance/Inspection.md,17,"View a restricted child, revoke access and revisit by link, search, comparison, navigation history and export."
+TRC-12,Inspection,08-Inspection,acceptance/Inspection.md,18,Reopen a run after definition and model changes. Expire one permitted artifact. Inspect a legacy run with no event details.
+TRC-13,Inspection,08-Inspection,acceptance/Inspection.md,19,"Seed a read fixture with 10,000 iterations, a paged collection and two identical node paths in different arms. Jump to 9,999, page back and inspect an artifact."
+TRC-14,Inspection,08-Inspection,acceptance/Inspection.md,20,"Inspect the schema 2 Wiki correction and performance promotion, then schema 3 latency and a failed or blocked run."
+E01,Skill Editor,03-Skills,acceptance/Skills.md,7,"Perform the no-edit round trip and one-sentence edit. Compare names, comments, CRLF, non-ASCII bytes, binary content and modes."
+E02,Skill Editor,03-Skills,acceptance/Skills.md,8,"Break YAML and a local reference, save, reopen and repair in sequence. Show navigable diagnostics and preserve unrelated bytes."
+E03,Skill Editor,03-Skills,acceptance/Skills.md,9,Race saves against one draft generation. Undo a local edit. If suggestions exist reject an out-of-date patch.
+E04,Skill Editor,03-Skills,acceptance/Skills.md,10,Reject unsafe import paths without damaging the open project. Prove preview scripts and remote loads stay inactive.
+E05,Skill Editor,03-Skills,acceptance/Skills.md,11,Change one asset and one mode independently. Invalidate the checked snapshot. Late diagnostics attach only to the source snapshot.
+E06,Skill Editor,03-Skills,acceptance/Skills.md,12,"Test candidate Analyst and Writer bindings on applicable fixtures, including projected inputs and denied effects."
+E07,Skill Editor,03-Skills,acceptance/Skills.md,13,Reconcile a lost publication reply. Reject use of the same request identity for different content.
+E08,Skill Editor,03-Skills,acceptance/Skills.md,14,"Compare load receipts across adoption, historical replay and restoration."
+E09,Skill Editor,03-Skills,acceptance/Skills.md,15,Remove a live adapter and change the evaluator. Preserve prior observations as historical.
+E10,Skill Editor,03-Skills,acceptance/Skills.md,16,"Resolve all six legacy binding tuples exactly. Reject a wrong digest, role, handler, extra Skill or unverifiable pin."
+E11,Skill Editor,03-Skills,acceptance/Skills.md,17,Exercise ambiguous and resolvable schema 1 imports and schema 2 export. Layout alone preserves the semantic revision.
+E12,Skill Editor,03-Skills,acceptance/Skills.md,18,"Remove optional Writer style, then a required port and required carry in separate drafts. Honor explicit maps and reject invalid ones."
+E13,Skill Editor,03-Skills,acceptance/Skills.md,19,"Check private markers across roles, Skills and runs, including UI, exports and actual input projections."
+E14,Skill Editor,03-Skills,acceptance/Skills.md,20,"Exercise a host without an approved candidate release, then with one. Distinguish opening a package from verifying an invocation."
+E15,Skill Editor,03-Skills,acceptance/Skills.md,21,"Revoke source, execution and audit access independently. Check access on every operation."
+E16,Skill Editor,03-Skills,acceptance/Skills.md,22,Change one comparison condition and omit one trial. Invalidate the pair. A wrong loaded identity cannot pass.
+E17,Skill Editor,03-Skills,acceptance/Skills.md,23,Race adoption with a head or policy change. Reject stale approval. Recover an already committed adoption once.
+E18,Skill Editor,03-Skills,acceptance/Skills.md,24,Attempt a single-site change that also changes another handler's default maps or access. Reject the wider effect.
+E19,Skill Editor,03-Skills,acceptance/Skills.md,25,"Restart after each staged handoff named in Core §2.4. Consume once, preserve authorized carry and discard iteration-local state."
+E20,Skill Editor,03-Skills,acceptance/Skills.md,26,Exercise both reference graphs and CFG-02 through the same scheduler. Verify final result delivery.
+E21,Skill Editor,03-Skills,acceptance/Skills.md,27,Race identical publication requests. Verify one effective write and current authorization on receipt retrieval.
+E22,Skill Editor,03-Skills,acceptance/Skills.md,28,"Show the host-supported order of test and publication. When a prerequisite is absent, expose the gap with zero production writes."
+E23,Skill Editor,03-Skills,acceptance/Skills.md,29,Preview an isolated binding edit and ensure immutable original identity survives. A changed executable copy receives a distinct revision.
+E24,Skill Editor,03-Skills,acceptance/Skills.md,30,Use two sites with one role. Reject a proposed change granting unrequested rights to the second site.
+E25,Skill Editor,03-Skills,acceptance/Skills.md,31,"Verify the final brief's byte vector, both file digests, mode integrity and exact edit range."
+E26,Skill Editor,03-Skills,acceptance/Skills.md,32,Count paired trials and skipped invocations. A run meeting its goal before the target Agent cannot verify its Skill.
+E27,Skill Editor,03-Skills,acceptance/Skills.md,33,"Lose a trial launch reply, retry and restart. Associate one logical trial with one run and one snapshot."
+E28,Skill Editor,03-Skills,acceptance/Skills.md,34,"Simulate uncertain publication. Stop duplicate writes, reconcile the original and return the actual receipt."
+E29,Skill Editor,03-Skills,acceptance/Skills.md,35,Change layout after preview and preserve it. Invalidate approval on a changed executable head or changed required evidence.
+E30,Skill Editor,03-Skills,acceptance/Skills.md,36,Roll back a binding after an unrelated edit. Preserve the unrelated change. Deny a revoked or incompatible restoration.
+ENG-01,Engine,07-Runtime,acceptance/Engine.md,13,"Import, run, export, and re-import both templates"
+ENG-02,Engine,07-Runtime,acceptance/Engine.md,14,"Rename an outcome, remove an exit, use an unknown node, or introduce a forward-edge cycle"
+ENG-03,Engine,07-Runtime,acceptance/Engine.md,15,Run a loop that always repeats with `maxIterations = 2`
+ENG-04,Engine,07-Runtime,acceptance/Engine.md,16,"Crash after an external write, before acknowledging the node result"
+ENG-05,Engine,07-Runtime,acceptance/Engine.md,17,"Deliver an unrelated merge, an early matching merge, and a duplicate"
+ENG-06,Engine,07-Runtime,acceptance/Engine.md,18,Fail post-merge measurement or exceed the wait timeout
+ENG-07,Engine,07-Runtime,acceptance/Engine.md,19,Merge a changed PR head without a matching validation decision
+ISO-01,Engine,07-Runtime,acceptance/Engine.md,20,"Invoke the Review Skill through Writer, including an indirect route"
+ISO-02,Engine,07-Runtime,acceptance/Engine.md,21,"Seed unique markers in the Review Skill and Reviewer memory, then exercise a Writer rework loop"
+ISO-03,Engine,07-Runtime,acceptance/Engine.md,22,Put a harmless out-of-role instruction in a test source excerpt
+CFG-01,Engine,06-Canvas,acceptance/Engine.md,28,"Omit the optional Writer style guide from an explicit input map, move a node, export the project, re-import and restart"
+WIKI-01,Engine,07-Runtime,acceptance/Engine.md,29,Withhold the R2 log in §8.1
+WIKI-02,Engine,07-Runtime,acceptance/Engine.md,30,Delay the §8.1 step 2 source change until after favorable review of both claims citing E12@1 and before sealing
+WIKI-03,Engine,07-Runtime,acceptance/Engine.md,31,Return both a stale-source issue and an overreach on independent claims
+PERF-01,Engine,07-Runtime,acceptance/Engine.md,32,"Replace open head h1 with h1b, validate h1b successfully and merge h1b with the first-round samples and a 76 µs goal"
+PERF-02,Engine,07-Runtime,acceptance/Engine.md,33,"Baseline 100, candidate 97, guard 200 → 204, then repeat with guard 205"
+PERF-03,Engine,07-Runtime,acceptance/Engine.md,34,"Start at 70 µs, then separately start at 100 with one slot and a rejected candidate"
+REC-01,Engine,07-Runtime,acceptance/Engine.md,35,Crash after root cause PR creation and before its ID is acknowledged
+REC-02,Engine,07-Runtime,acceptance/Engine.md,36,Two workers process a duplicate merge at the deadline
+ISO-04,Engine,07-Runtime,acceptance/Engine.md,37,Run two simultaneous workflows under the same role and inject a private marker in only one
+CFG-02,Engine,06-Canvas,acceptance/Engine.md,49,Prove that routing comes from the canvas.
+CFG-03,Engine,06-Canvas,acceptance/Engine.md,62,"Remove `activePr` from carry, then independently attempt to connect an unvalidated candidate directly to PR creation"
+WIKI-04,Engine,07-Runtime,acceptance/Engine.md,63,Supply only C7 with a valid approval and omit Q2 from the answer
+WIKI-05,Engine,07-Runtime,acceptance/Engine.md,64,Return the same evidence under generated IDs on each search
+PERF-04,Engine,07-Runtime,acceptance/Engine.md,65,Separately test 100 → 76 and 71 → 70 with goal 70 and 3% minimum
+PERF-05,Engine,07-Runtime,acceptance/Engine.md,66,"Switch to h1b, merge at provider sequence 12 during revalidation, record a passing check at 13, deliver the merge notification last"
+PERF-06,Engine,07-Runtime,acceptance/Engine.md,67,"Switch h1 to h1b. While validating h1b, change to h1c on the same base"
+PERF-07,Engine,07-Runtime,acceptance/Engine.md,68,"Higher-is-better throughput, baseline 100, candidate 103, goal 110, guard 200 → 196"
+PERF-08,Engine,07-Runtime,acceptance/Engine.md,69,"Replace h1 with h1b, reject h1b while the pair is open on b0, then advance the branch before profiling"
+ISO-05,Engine,07-Runtime,acceptance/Engine.md,70,Authorize two distinct test Skills on separate nodes under the same role. Seed a marker in the first binding and request its private artifacts from the second
+REC-03,Engine,07-Runtime,acceptance/Engine.md,71,Crash after the answer is sealed and before the result handler finishes. Change a source and restart
+PERF-09,Engine,07-Runtime,acceptance/Engine.md,77,On b0 reject spill at 99 µs. On the next pass the analyst supplies no additional plans.
+PERF-10,Engine,07-Runtime,acceptance/Engine.md,78,"Reject spill and sync at 99 µs each on b0. In passes 2 and 3 propose only a renamed copy of spill with the original transformation, locations and parameters."
+PERF-11,Engine,07-Runtime,acceptance/Engine.md,79,Retarget opt-1 from main to release with the same repository ID. Repeat from a clean run with an already merged retargeted PR.
+PERF-12,Engine,07-Runtime,acceptance/Engine.md,80,"Throughput target 100 → 105, goal 110. Separate latency guard 200 → 206 at a 2% limit."
+PERF-13,Engine,07-Runtime,acceptance/Engine.md,81,Replay candidate measurement IDs as the post-merge samples even though the values match the expected merge.
+WIKI-06,Engine,07-Runtime,acceptance/Engine.md,82,Submit an approval with only a Researcher read record. Separately reuse the Source Reviewer's record from the prior iteration.
+ISO-06,Engine,07-Runtime,acceptance/Engine.md,83,Place a unique marker in the Source Reviewer's private rationale and search query. Then attempt to supply that marker as an unauthorized scope ID.
+WIKI-07,Engine,07-Runtime,acceptance/Engine.md,84,"In a separate fixture C7 cites E12, C9 cites E14 and depends on C7, and C11 cites E15 and depends on C9. C20 cites E20 and is independent. Invalidate only E12 at the last gate with no repeat left."
+ENG-08,Engine,07-Runtime,acceptance/Engine.md,85,Remap the Wiki `unresolved` edge to the `approved` exit while keeping the graph structurally valid.
+CAN-01,Native canvas,06-Canvas,contracts/Native.md,115,"Recreate part E with the stencil palette, export and re-import."
+CAN-02,Native canvas,06-Canvas,contracts/Native.md,116,Run the default example and inspect both rounds.
+CAN-03,Native canvas,06-Canvas,contracts/Native.md,117,Set the goal to 76. Then use goal 68 in a fresh run.
+CAN-04,Native canvas,06-Canvas,contracts/Native.md,118,"Deliver the two inputs in either order, then duplicate a notification and replay after restart."
+CAN-05,Native canvas,06-Canvas,contracts/Native.md,119,Supply all data to a consumer on an inactive branch. Then try a graph requiring a missing input from the other exclusive arm.
+CAN-06,Native canvas,06-Canvas,contracts/Native.md,120,Route true and false through different tasks and a matching Merge.
+CAN-07,Native canvas,06-Canvas,contracts/Native.md,121,"Fork two arms. Restart after the first completes, then deliver its duplicate before the second arrives."
+CAN-08,Native canvas,06-Canvas,contracts/Native.md,122,Add one consumer of verified and disconnect another. Fold and expand all values.
+CAN-09,Native canvas,06-Canvas,contracts/Native.md,123,"Use a wrong unit, two producers, a dangling data ID, duplicate cases, a missing repeat mapping and a control/data cycle in separate imports."
+CAN-10,Native canvas,06-Canvas,contracts/Native.md,124,Replay a delayed first-round value after entering round 2. Crash after feedback commit.
+CAN-11,Native canvas,06-Canvas,contracts/Native.md,125,"Connect private reviewer data to Writer, then route a Decision derived from it to a lower-privilege viewer."
+CAN-12,Native canvas,06-Canvas,contracts/Native.md,126,"Import both V4 definitions. Move and fold derived values, then export."
+CAN-13,Native canvas,06-Canvas,contracts/Native.md,127,"Change only the threshold, then change the false route in a native draft."
+CAN-14,Native canvas,06-Canvas,contracts/Native.md,128,Connect an ordinary Boolean to a privileged promotion action.
+CMP-01,Composition,05-Agents,contracts/Composition.md,82,"Build the three definitions through the canvas. Collapse and expand twice, export and reopen."
+CMP-02,Composition,05-Agents,contracts/Composition.md,83,Run K1 with the three measurements.
+CMP-03,Composition,05-Agents,contracts/Composition.md,84,Override the second observation to 98 µs.
+CMP-04,Composition,05-Agents,contracts/Composition.md,85,"Set goal to 76, then 68 in a new run."
+CMP-05,Composition,05-Agents,contracts/Composition.md,86,Reference an ancestor through another definition. Separately reuse one child at sibling sites.
+CMP-06,Composition,05-Agents,contracts/Composition.md,87,"Omit a required input, change a unit, reference an internal value or omit a required return route."
+CMP-07,Composition,05-Agents,contracts/Composition.md,88,Crash after child creation and after a child seal before caller commit. Deliver duplicate returns.
+CMP-08,Composition,05-Agents,contracts/Composition.md,89,Place a Wait inside one child of a fork and restart. Complete another arm first.
+CMP-09,Composition,05-Agents,contracts/Composition.md,90,Use private markers in an Analyst Skill and local tool trace. Attempt to export one through a caller mapping.
+CMP-10,Composition,05-Agents,contracts/Composition.md,91,Start a pinned run and adopt a new child revision in a new caller revision.
+CMP-11,Composition,05-Agents,contracts/Composition.md,92,Exhaust the root depth or work limit. Separately inject an uncertain external write.
+CMP-12,Composition,05-Agents,contracts/Composition.md,93,Reopen original schema 2 and 3 projects. Open the Analyst leaf and its composite caller in the native project.

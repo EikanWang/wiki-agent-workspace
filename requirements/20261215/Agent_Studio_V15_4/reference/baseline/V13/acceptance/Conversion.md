@@ -1,0 +1,23 @@
+# Workflow Agent conversion acceptance | V13.0
+
+Use the ordinary product client, persistent store, scheduler and permission boundary. Run the supplied native fixture and a second graph authored from an empty canvas. Record before and after versions, UI selection, request IDs, invocation paths and effects. Each case is mandatory for the integrated release. A passing example or sample receipt cannot satisfy a case.
+
+| ID | Action | Observable result |
+|---|---|---|
+| WFA-01 | Convert the selected Validator with a 3 percent threshold, a custom prompt, model options, one Skill, allowed tools and an opaque extension. | Same workspace opens the child immediately with Add Node and the original Agent selected as entry. Compare complete effective configuration and overrides. No extra model request. |
+| WFA-02 | Convert an unsaved leaf, undo, redo and inject a failed write. | Valid edits survive the round trip. Restore exact prior node, viewport, selection and wires on undo. A failed save leaves no partial draft. |
+| WFA-03 | Convert two named inputs and two projected outputs with multiple consumers. Include an absent optional input and an explicit null. | Stable external IDs, presence semantics, units, projections and consumer set. Every transform runs once. Old and new public outcomes and data agree. |
+| WFA-04 | Convert a leaf with a secret reference, private trace and a call-specific tool limit. Request wider access in the child. | First step keeps the reference. Wrapper has no Skill, context or credentials. Effective authority cannot expand. A denied tool produces zero calls. |
+| WFA-05 | Add a saved Single Agent and create a new one in the child. Edit one binding. | Each site has a distinct ID and exact version. Input choices reference visible Data nodes. An unrelated caller retains its pin. |
+| WFA-06 | Save W, use it twice in workflow B, then embed B in C and invoke through the common service. | Same public request and receipt structure as a Single Agent. Each call gets a distinct invocation, state, inputs, outputs and trace path. |
+| WFA-07 | Convert done to completed and test a three-outcome handler without a complete translation. | First fixture reaches the original successor. Ambiguous case retains a draft and blocks activation until repaired. No automatic mapping of partial or rejection to success. |
+| WFA-08 | Insert Decision, Branch and Merge. Exercise both paths and remove a required producer on one. | Only the selected path executes. Missing output blocks validation before work. A valid merge produces one authorized version. |
+| WFA-09 | Run two parallel calls from one immutable snapshot. Reverse arrival order, duplicate a return and fail one arm. | Join produces a single deterministic named result on success. Failure fences the group and prevents partial success. |
+| WFA-10 | Trigger a transient failure inside an inner Loop, retry, then repeat the business step. | Same operation and input versions for retry, next attempt only. A repeat creates a fresh local Round. Parent numbering and shared budget remain correct. |
+| WFA-11 | Pause at approval, restart, send a wrong actor, stale approval, valid approval twice, rejection and expiry in independent runs. | Continue cannot approve. Only authorized unexpired decisions resume once. Rejection and expiry follow their own routes. No duplicate effect. |
+| WFA-12 | Adopt W revision 2 at one site while a sibling and a running operation use revision 1. Roll back after an unrelated edit. | New calls at the selected site use revision 2 until rollback. Existing runs and sibling remain at 1. Rollback creates a new parent revision and retains unrelated edits. |
+| WFA-13 | Try self-reference, A to B to A, an alias loop, a cross-revision ancestor and a cycle in an inactive branch. | Insertion, import, freeze and launch reject equivalent invalid paths. Report permitted path details. No work dispatch. Sibling reuse remains legal. |
+| WFA-14 | Reach a shared child by a short path and then at depth eight and nine. | Depth eight works under the fixture policy. The ninth is blocked even if the short path was cached. |
+| WFA-15 | Interrupt conversion before commit and after commit before reply. Retry, reuse a key with a new digest and race a parent edit. | Zero or one draft group, replay of identical IDs, digest conflict on changed request and no stale adoption. Independently saved pins remain readable. |
+| WFA-16 | Open schema 1–3 examples on their original loaders. Test conversion without composition, then migrate into a separately validated schema 4 copy. | Original bytes and historical pins remain unchanged. Unsupported execution is blocked. Migrated fixture uses the existing scheduler, sealed outputs and the correct public route. |
+

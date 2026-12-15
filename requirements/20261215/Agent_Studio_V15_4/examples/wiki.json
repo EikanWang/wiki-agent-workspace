@@ -1,0 +1,393 @@
+{
+  "format": "graph-lab/1",
+  "title": "Wiki · evidence and claim review",
+  "root": "main",
+  "graphs": {
+    "main": {
+      "id": "main",
+      "name": "Main",
+      "nodes": [
+        {
+          "id": "entry",
+          "kind": "input",
+          "name": "Input",
+          "x": 40,
+          "y": 66,
+          "inputs": {},
+          "routes": {
+            "next": "node1"
+          },
+          "values": {
+            "ask": {
+              "id": "Q2",
+              "scope": "R2",
+              "text": "Did Windows CI verify kernel K in R2?"
+            },
+            "hits": [
+              {
+                "id": "E12@1",
+                "source": "wiki/release-summary@1",
+                "question": {
+                  "id": "Q2",
+                  "scope": "R2",
+                  "text": "Did Windows CI verify kernel K in R2?"
+                },
+                "quote": "Kernel K is enabled on Windows. The Windows CI kernel K suite passed for R2."
+              },
+              {
+                "id": "E14@1",
+                "source": "wiki/r2-ci@1",
+                "question": {
+                  "id": "Q2",
+                  "scope": "R2",
+                  "text": "Did Windows CI verify kernel K in R2?"
+                },
+                "quote": "The Windows CI kernel K suite passed for R2 on the release build."
+              }
+            ],
+            "originals": [
+              {
+                "id": "E12@1",
+                "source": "wiki/release-summary@1",
+                "question": {
+                  "id": "Q2",
+                  "scope": "R2",
+                  "text": "Did Windows CI verify kernel K in R2?"
+                },
+                "quote": "Kernel K is enabled on Windows. The Windows CI kernel K suite passed for R2."
+              },
+              {
+                "id": "E14@1",
+                "source": "wiki/r2-ci@1",
+                "question": {
+                  "id": "Q2",
+                  "scope": "R2",
+                  "text": "Did Windows CI verify kernel K in R2?"
+                },
+                "quote": "The Windows CI kernel K suite passed for R2 on the release build."
+              }
+            ],
+            "current": [
+              {
+                "id": "E14@1",
+                "source": "wiki/r2-ci@1",
+                "question": {
+                  "id": "Q2",
+                  "scope": "R2",
+                  "text": "Did Windows CI verify kernel K in R2?"
+                },
+                "quote": "The Windows CI kernel K suite passed for R2 on the release build."
+              }
+            ],
+            "cursor": 0,
+            "hint": ""
+          }
+        },
+        {
+          "id": "output",
+          "kind": "result",
+          "name": "Result",
+          "x": 604,
+          "y": 107,
+          "inputs": {
+            "question": "entry.ask",
+            "status": "node1.status",
+            "answer": "node1.answer"
+          },
+          "routes": {}
+        },
+        {
+          "id": "node1",
+          "kind": "loop",
+          "name": "Find support",
+          "x": 322,
+          "y": 52,
+          "inputs": {
+            "ask": "entry.ask",
+            "hits": "entry.hits",
+            "originals": "entry.originals",
+            "current": "entry.current",
+            "cursor": "entry.cursor",
+            "hint": "entry.hint"
+          },
+          "routes": {
+            "next": "output"
+          },
+          "graph": "flow1",
+          "limit": 4,
+          "test": "status === \"approved\" || !more",
+          "carry": {
+            "cursor": "next"
+          },
+          "check": "(status === \"approved\") === (answer !== null)"
+        }
+      ]
+    },
+    "flow1": {
+      "id": "flow1",
+      "name": "Source pass",
+      "nodes": [
+        {
+          "id": "entry",
+          "kind": "input",
+          "name": "Input",
+          "x": 40,
+          "y": 160,
+          "inputs": {},
+          "routes": {
+            "next": "node1"
+          },
+          "values": {
+            "ask": null,
+            "hits": [],
+            "originals": [],
+            "current": [],
+            "cursor": 0,
+            "hint": ""
+          }
+        },
+        {
+          "id": "output",
+          "kind": "result",
+          "name": "Reviewed",
+          "x": 1450,
+          "y": 187,
+          "inputs": {
+            "status": "node5.status",
+            "answer": "node5.answer",
+            "next": "node1.next",
+            "more": "node1.more"
+          },
+          "routes": {}
+        },
+        {
+          "id": "node1",
+          "kind": "agent",
+          "name": "Researcher",
+          "x": 322,
+          "y": 186,
+          "inputs": {
+            "hits": "entry.hits",
+            "cursor": "entry.cursor"
+          },
+          "routes": {
+            "next": "node2"
+          },
+          "agent": "agent1"
+        },
+        {
+          "id": "node2",
+          "kind": "agent",
+          "name": "Source Reviewer",
+          "x": 604,
+          "y": 186,
+          "inputs": {
+            "ask": "entry.ask",
+            "candidate": "node1.candidate",
+            "originals": "entry.originals"
+          },
+          "routes": {
+            "next": "node3"
+          },
+          "agent": "agent2"
+        },
+        {
+          "id": "node3",
+          "kind": "branch",
+          "name": "Source usable?",
+          "x": 886,
+          "y": 227,
+          "inputs": {
+            "evidence": "node2.evidence"
+          },
+          "routes": {
+            "yes": "node5",
+            "no": "node4"
+          },
+          "test": "evidence !== null"
+        },
+        {
+          "id": "node4",
+          "kind": "result",
+          "name": "No support",
+          "x": 1168,
+          "y": 52,
+          "inputs": {
+            "status": "node2.onReject",
+            "answer": "node2.empty",
+            "next": "node1.next",
+            "more": "node1.more"
+          },
+          "routes": {}
+        },
+        {
+          "id": "node5",
+          "kind": "loop",
+          "name": "Repair wording",
+          "x": 1168,
+          "y": 320,
+          "inputs": {
+            "evidence": "node2.evidence",
+            "current": "entry.current",
+            "hint": "entry.hint"
+          },
+          "routes": {
+            "next": "output"
+          },
+          "graph": "flow2",
+          "limit": 2,
+          "test": "status !== \"rewrite\"",
+          "carry": {
+            "hint": "hint"
+          }
+        }
+      ]
+    },
+    "flow2": {
+      "id": "flow2",
+      "name": "Draft pass",
+      "nodes": [
+        {
+          "id": "entry",
+          "kind": "input",
+          "name": "Input",
+          "x": 40,
+          "y": 66,
+          "inputs": {},
+          "routes": {
+            "next": "node1"
+          },
+          "values": {
+            "evidence": null,
+            "current": [],
+            "hint": ""
+          }
+        },
+        {
+          "id": "output",
+          "kind": "result",
+          "name": "Result",
+          "x": 886,
+          "y": 66,
+          "inputs": {
+            "status": "node2.status",
+            "answer": "node2.answer",
+            "hint": "node1.hint"
+          },
+          "routes": {}
+        },
+        {
+          "id": "node1",
+          "kind": "agent",
+          "name": "Writer",
+          "x": 322,
+          "y": 66,
+          "inputs": {
+            "evidence": "entry.evidence",
+            "hint": "entry.hint"
+          },
+          "routes": {
+            "next": "node2"
+          },
+          "agent": "agent3"
+        },
+        {
+          "id": "node2",
+          "kind": "agent",
+          "name": "Final Reviewer",
+          "x": 604,
+          "y": 52,
+          "inputs": {
+            "evidence": "entry.evidence",
+            "current": "entry.current",
+            "draft": "node1.draft"
+          },
+          "routes": {
+            "next": "output"
+          },
+          "agent": "agent4"
+        }
+      ]
+    }
+  },
+  "skills": {
+    "skill1": {
+      "id": "skill1",
+      "name": "Researcher rule",
+      "params": [
+        "hits",
+        "cursor"
+      ],
+      "outputs": {
+        "candidate": "cursor < len(hits) ? hits[cursor] : null",
+        "next": "cursor + 1",
+        "more": "cursor + 1 < len(hits)"
+      }
+    },
+    "skill2": {
+      "id": "skill2",
+      "name": "Source Reviewer rule",
+      "params": [
+        "ask",
+        "candidate",
+        "originals"
+      ],
+      "outputs": {
+        "evidence": "candidate !== null && candidate.question === ask && contains(originals, candidate) && len(candidate.quote) > 0 ? candidate : null",
+        "onReject": "\"SOURCE_INVALID\"",
+        "empty": "null"
+      }
+    },
+    "skill3": {
+      "id": "skill3",
+      "name": "Writer rule",
+      "params": [
+        "evidence",
+        "hint"
+      ],
+      "outputs": {
+        "draft": "{question:evidence.question.id, text:hint === \"\" ? evidence.quote : hint, evidence:evidence.id, source:evidence.source}",
+        "hint": "\"\""
+      }
+    },
+    "skill4": {
+      "id": "skill4",
+      "name": "Final Reviewer rule",
+      "params": [
+        "evidence",
+        "current",
+        "draft"
+      ],
+      "outputs": {
+        "status": "!contains(current, evidence) ? \"SOURCE_STALE\" : draft === {question:evidence.question.id, text:evidence.quote, evidence:evidence.id, source:evidence.source} ? \"approved\" : \"rewrite\"",
+        "answer": "contains(current, evidence) && draft === {question:evidence.question.id, text:evidence.quote, evidence:evidence.id, source:evidence.source} ? draft : null"
+      }
+    }
+  },
+  "agents": {
+    "agent1": {
+      "role": "Read one ranked search hit. Preserve its exact revision and quoted text.",
+      "skill": "skill1",
+      "id": "agent1",
+      "name": "Researcher"
+    },
+    "agent2": {
+      "role": "Match the full submitted record against the permitted snapshots and requested question.",
+      "skill": "skill2",
+      "id": "agent2",
+      "name": "Source Reviewer"
+    },
+    "agent3": {
+      "role": "Draft one cited claim from approved evidence. A nonempty hint injects a test error once.",
+      "skill": "skill3",
+      "id": "agent3",
+      "name": "Writer"
+    },
+    "agent4": {
+      "role": "Recheck freshness and match the complete claim to the approved record. Withhold any unsupported text.",
+      "skill": "skill4",
+      "id": "agent4",
+      "name": "Final Reviewer"
+    }
+  }
+}

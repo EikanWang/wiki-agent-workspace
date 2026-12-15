@@ -1,0 +1,6 @@
+opaque [None, None, None, None]
+mixed [8000, 6, 10, None]
+retry [42, 1, 2, None]
+explicit zero [0, 1, 1, 0]
+missing [None, 0, 1, None]
+complete [30, 2, 2, 30]

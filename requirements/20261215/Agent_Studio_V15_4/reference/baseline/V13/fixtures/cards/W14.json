@@ -1,0 +1,25 @@
+{
+  "card": "W14",
+  "version": 1,
+  "operation": "skill.invoke",
+  "examples": [
+    {
+      "request": {
+        "pin": "s2",
+        "base": 80
+      },
+      "response": {
+        "plan": "fast"
+      }
+    },
+    {
+      "request": {
+        "pin": "unknown",
+        "base": 80
+      },
+      "response": {
+        "error": "unavailable"
+      }
+    }
+  ]
+}

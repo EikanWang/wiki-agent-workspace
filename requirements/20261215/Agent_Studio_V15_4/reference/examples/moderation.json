@@ -1,0 +1,145 @@
+{
+  "format": "graph-lab/1",
+  "title": "Message routing",
+  "root": "inbox",
+  "graphs": {
+    "inbox": {
+      "id": "inbox",
+      "name": "Dispatch a message",
+      "nodes": [
+        {
+          "id": "source",
+          "name": "Inputs",
+          "kind": "input",
+          "x": 60,
+          "y": 60,
+          "inputs": {},
+          "routes": {
+            "next": "screen"
+          },
+          "values": {
+            "message": "Urgent: room change"
+          }
+        },
+        {
+          "id": "settings",
+          "name": "Policy",
+          "kind": "data",
+          "x": 60,
+          "y": 330,
+          "inputs": {},
+          "routes": {},
+          "values": {
+            "needle": "urgent",
+            "deliver": "Deliver",
+            "hold": "Hold"
+          }
+        },
+        {
+          "id": "screen",
+          "name": "Screen text",
+          "kind": "agent",
+          "x": 342,
+          "y": 60,
+          "inputs": {
+            "text": "source.message",
+            "needle": "settings.needle"
+          },
+          "routes": {
+            "next": "route"
+          },
+          "agent": "reader",
+          "bp": true,
+          "check": "len(normalized) > 0"
+        },
+        {
+          "id": "route",
+          "name": "Needs review?",
+          "kind": "branch",
+          "x": 624,
+          "y": 60,
+          "inputs": {
+            "flag": "screen.review"
+          },
+          "routes": {
+            "yes": "review",
+            "no": "automatic"
+          },
+          "test": "flag"
+        },
+        {
+          "id": "review",
+          "name": "Human review",
+          "kind": "approval",
+          "x": 906,
+          "y": 60,
+          "inputs": {
+            "text": "screen.normalized"
+          },
+          "routes": {
+            "yes": "deliver",
+            "no": "hold"
+          }
+        },
+        {
+          "id": "automatic",
+          "name": "No review needed",
+          "kind": "result",
+          "x": 906,
+          "y": 330,
+          "inputs": {
+            "action": "settings.deliver",
+            "text": "screen.normalized"
+          },
+          "routes": {}
+        },
+        {
+          "id": "deliver",
+          "name": "Release",
+          "kind": "result",
+          "x": 1188,
+          "y": 60,
+          "inputs": {
+            "action": "settings.deliver",
+            "text": "screen.normalized"
+          },
+          "routes": {}
+        },
+        {
+          "id": "hold",
+          "name": "Hold",
+          "kind": "result",
+          "x": 1188,
+          "y": 330,
+          "inputs": {
+            "action": "settings.hold",
+            "text": "screen.normalized"
+          },
+          "routes": {}
+        }
+      ]
+    }
+  },
+  "agents": {
+    "reader": {
+      "id": "reader",
+      "name": "Message reader",
+      "role": "Identify messages for a human",
+      "skill": "classify"
+    }
+  },
+  "skills": {
+    "classify": {
+      "id": "classify",
+      "name": "Classify text",
+      "params": [
+        "text",
+        "needle"
+      ],
+      "outputs": {
+        "normalized": "lower(text)",
+        "review": "contains(lower(text), needle)"
+      }
+    }
+  }
+}

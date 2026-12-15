@@ -1,0 +1,26 @@
+{
+  "card": "W15",
+  "version": 1,
+  "operation": "sample.measure",
+  "examples": [
+    {
+      "request": {
+        "plan": "fast",
+        "base": 80
+      },
+      "response": {
+        "sample": 68,
+        "unit": "us"
+      }
+    },
+    {
+      "request": {
+        "plan": "unknown",
+        "base": 80
+      },
+      "response": {
+        "error": "no_sample"
+      }
+    }
+  ]
+}

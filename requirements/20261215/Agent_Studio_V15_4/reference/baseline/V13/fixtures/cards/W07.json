@@ -1,0 +1,26 @@
+{
+  "card": "W07",
+  "version": 1,
+  "operation": "history.read",
+  "examples": [
+    {
+      "request": {
+        "run": "R",
+        "cursor": 5
+      },
+      "response": {
+        "through": 5,
+        "value": 80
+      }
+    },
+    {
+      "request": {
+        "run": "R",
+        "cursor": 99
+      },
+      "response": {
+        "error": "bad_cursor"
+      }
+    }
+  ]
+}

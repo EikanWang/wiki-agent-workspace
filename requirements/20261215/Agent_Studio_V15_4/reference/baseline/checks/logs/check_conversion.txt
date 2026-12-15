@@ -1,0 +1,2 @@
+Schema 1 projection and negative mutations OK. Checked 25 integration template records.
+Conversion fixture OK. Closed schema 4 call, source fields, named ports, outcome, alias, sibling and depth checks. 16 evidence rows.

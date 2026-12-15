@@ -1,0 +1,29 @@
+{
+  "card": "W08",
+  "version": 1,
+  "operation": "branch.plan",
+  "examples": [
+    {
+      "request": {
+        "snapshot": "S5",
+        "from": 6,
+        "skill": "s2"
+      },
+      "response": {
+        "prefix": 5,
+        "entry": 6,
+        "pin": "s2"
+      }
+    },
+    {
+      "request": {
+        "snapshot": "S5",
+        "from": 5,
+        "skill": "s2"
+      },
+      "response": {
+        "error": "wrong_boundary"
+      }
+    }
+  ]
+}

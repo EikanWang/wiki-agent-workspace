@@ -1,0 +1,1 @@
+Structure OK: 22 cards, 42 mandatory cases and 6 gates.

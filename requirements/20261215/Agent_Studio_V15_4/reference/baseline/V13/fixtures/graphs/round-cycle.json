@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 4, "id":"round-cycle", "revision":1,
+  "registry":"composition-fixture@1", "entry":"attempts",
+  "returns":["completed","partial"],
+  "data":{
+    "base":{"type":"LatencyUs","input":"baseUs"},
+    "outer":{"type":"Iteration","input":"outerRound"},
+    "latest":{"type":"LatencyUs"}, "delta":{"type":"DeltaUs"},
+    "why":{"type":"ExitReason"}, "verified":{"type":"LatencyUs"}, "saved":{"type":"DeltaUs"}
+  },
+  "nodes":{
+    "attempts":{
+      "kind":"loop","entry":"build","maxIterations":2,"iteration":"attempt","slots":{},
+      "data":{
+        "attempt":{"type":"Iteration"}, "plan":{"type":"PlanRef"}, "patch":{"type":"PatchRef"},
+        "measured":{"type":"LatencyUs"}, "gain":{"type":"DeltaUs"}
+      },
+      "nodes":{
+        "build":{
+          "kind":"workflowAgent","workflow":{"id":"candidate","revision":1},
+          "in":{"baseUs":"base","outerRound":"outer","attempt":"attempt"},
+          "out":{"plan":"plan","patch":"patch"},"next":{"completed":{"node":"check"}}
+        },
+        "check":{
+          "kind":"task","handler":"demo.check",
+          "in":{"base":"base","plan":"plan","patch":"patch"},
+          "out":{"verified":"measured","saved":"gain"},
+          "next":{"accepted":{"exit":"accepted"},"rejected":{"repeat":"build"}}
+        }
+      },
+      "publish":{
+        "accepted":{"latency":"measured","saving":"gain"},
+        "budget_exhausted":{"latency":"measured","saving":"gain"}
+      },
+      "out":{"latency":"latest","saving":"delta","reason":"why"},
+      "next":{"accepted":"return","budget_exhausted":"return"}
+    },
+    "return":{
+      "kind":"end","handler":"demo.returnRound",
+      "in":{"latency":"latest","saving":"delta","reason":"why"},
+      "out":{"verifiedUs":"verified","savedUs":"saved"}
+    }
+  }
+}

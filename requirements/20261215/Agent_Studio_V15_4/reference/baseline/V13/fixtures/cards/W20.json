@@ -1,0 +1,29 @@
+{
+  "card": "W20",
+  "version": 1,
+  "operation": "binding.restore",
+  "examples": [
+    {
+      "request": {
+        "head": 2,
+        "site": "A",
+        "restore": "s1"
+      },
+      "response": {
+        "head": 3,
+        "site": "A",
+        "pin": "s1"
+      }
+    },
+    {
+      "request": {
+        "head": 2,
+        "site": "A",
+        "restore": "missing"
+      },
+      "response": {
+        "error": "missing_pin"
+      }
+    }
+  ]
+}

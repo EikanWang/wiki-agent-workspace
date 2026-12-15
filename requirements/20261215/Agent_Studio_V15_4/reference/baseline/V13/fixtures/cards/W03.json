@@ -1,0 +1,26 @@
+{
+  "card": "W03",
+  "version": 1,
+  "operation": "pin.resolve",
+  "examples": [
+    {
+      "request": {
+        "site": "A",
+        "skill": "s1"
+      },
+      "response": {
+        "pin": "s1",
+        "digest": "d1"
+      }
+    },
+    {
+      "request": {
+        "site": "A",
+        "skill": "missing"
+      },
+      "response": {
+        "error": "missing_pin"
+      }
+    }
+  ]
+}

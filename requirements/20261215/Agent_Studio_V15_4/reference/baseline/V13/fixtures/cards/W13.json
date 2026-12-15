@@ -1,0 +1,26 @@
+{
+  "card": "W13",
+  "version": 1,
+  "operation": "skill.revise",
+  "examples": [
+    {
+      "request": {
+        "base": "s1",
+        "plan": "fast"
+      },
+      "response": {
+        "candidate": "s2",
+        "digest": "d2"
+      }
+    },
+    {
+      "request": {
+        "base": "unknown",
+        "plan": "fast"
+      },
+      "response": {
+        "error": "missing_base"
+      }
+    }
+  ]
+}

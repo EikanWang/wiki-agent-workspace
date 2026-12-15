@@ -1,0 +1,892 @@
+[
+  [
+    "Release plan",
+    "Three milestones, one product",
+    "Start with a designer the owner can use. Add assisted editing and evaluation after the first acceptance. Test generality on an unfamiliar task before release.",
+    [
+      "Milestone",
+      "What the owner does",
+      "Decision follows"
+    ],
+    [
+      [
+        "MS1   /   MVP",
+        "Build and debug two systems",
+        "U03 independent review"
+      ],
+      [
+        "MS2   /   Upgrade",
+        "Review and undo a change",
+        "N06 and regression"
+      ],
+      [
+        "MS3   /   Release",
+        "Solve an unseen problem",
+        "L04 and full verification"
+      ]
+    ],
+    [
+      "Give the Agent one assignment",
+      "Send the complete ZIP and specify MS1 only. Each milestone has a plan, task list, evidence forms and decision record. S0 through S5 are engineering steps inside the MVP. The first owner decision is MS1."
+    ],
+    [
+      "Decide on a specific build",
+      "The reviewer checks the evidence. The owner records ACCEPT, RETURN or PENDING. Only acceptance unlocks the next assignment. A failure returns to the same milestone. Keep the failing trace and repeat the gate after repair."
+    ],
+    [
+      "Reading order",
+      "Pages 2–4 explain the gates, 5–13 the product and 14–16 delivery. Pages 17–20 show independent editing, historical forks, usage and traceability. Open Guide in the HTML and choose MS1 rehearsal to try them."
+    ],
+    "Milestones"
+  ],
+  [
+    "Milestone 1 of 3",
+    "MS1   /   Build both systems by hand",
+    "Freeze one local build and base catalog. Run the technical checks in separate stores. Give the author two empty stores and keep assisted graph generation disabled.",
+    [
+      "Checkpoint",
+      "Who demonstrates it",
+      "Evidence"
+    ],
+    [
+      [
+        "U01   /   Candidate",
+        "Integrator runs both suites",
+        "Frozen build and catalog"
+      ],
+      [
+        "U02   /   Author",
+        "Build both from blank",
+        "Two project histories"
+      ],
+      [
+        "U03   /   Review",
+        "Change inputs in secret",
+        "Independent outcomes"
+      ],
+      [
+        "MS1   /   Decision",
+        "Owner inspects the proof",
+        "Signed decision"
+      ]
+    ],
+    [
+      "Wiki evidence review",
+      "Ask about Windows and CI without naming the release. Restart during clarification, answer R2 and correct the source. Trace both reopened claims. Remove the CI log and confirm the answer identifies the gap."
+    ],
+    [
+      "Performance optimization",
+      "Follow 100 to 76 to 69 µs in the synthetic run. Inspect a breakpoint, a failed assertion and one nested Round. Set the target to 80 µs in a new run. It must stop at 76 while the older trace remains intact."
+    ],
+    [
+      "Stop at the first gate",
+      "Require 32 tasks and 14 groups. At U01 verify 228 technical rows. Keep four human rows open for U02 and U03. A candidate-only check leaves MS1 pending until the owner accepts the complete evidence."
+    ],
+    "MS1 plan"
+  ],
+  [
+    "Milestone 2 of 3",
+    "MS2   /   Review each proposed edit",
+    "Continue from the accepted MS1 revision. Upgrade a populated copy and start a clean store. The owner can now ask for a change and inspect what will be applied.",
+    [
+      "Task",
+      "Required capability",
+      "Proof on this build"
+    ],
+    [
+      [
+        "L01",
+        "Compatibility and recovery",
+        "Cumulative M0–M4"
+      ],
+      [
+        "Q01–Q03, L02",
+        "Evaluation and rollback",
+        "M5 and Pilot-42"
+      ],
+      [
+        "N06",
+        "Design Time editing",
+        "DT-01 through DT-07"
+      ],
+      [
+        "MS2   /   Decision",
+        "Repeat the MVP trials",
+        "Reviewed upgrade"
+      ]
+    ],
+    [
+      "Ask for a second reviewer",
+      "Select a draft. Request another reviewer after the Writer. Resolve ambiguity and inspect the graph diff. Discard once, then apply a fresh proposal. Check Undo and a stale edit. No proposal can approve or run the workflow."
+    ],
+    [
+      "Evaluate one component",
+      "Compare a revised Skill at an observed boundary. Review the outcome, adopt it at one site, verify in a fresh run and restore it. Show the other site and history stayed intact. Recheck the manual path with assistance disabled."
+    ],
+    [
+      "Stop after N06 and regression",
+      "Require all eight groups, 357 cumulative trace rows including 29 language cases, and M0–M5. The owner signs the final build before the team opens MS3 or reveals the withheld problem."
+    ],
+    "MS2 plan"
+  ],
+  [
+    "Milestone 3 of 3",
+    "MS3   /   Prove the system generalizes",
+    "An independent reviewer seals an unfamiliar task and its expected outcomes before the build freeze. Verify the commitment after freeze. Keep the answer key private until both trials finish.",
+    [
+      "Test",
+      "What changes",
+      "What stays fixed"
+    ],
+    [
+      [
+        "Manual design",
+        "Third task and two branches",
+        "Engine and catalog"
+      ],
+      [
+        "Mutation",
+        "One data connection",
+        "Independent oracle"
+      ],
+      [
+        "Assisted design",
+        "New draft and targeted edit",
+        "Separate launch required"
+      ],
+      [
+        "Portability",
+        "Second authorized store",
+        "Behavior and permissions"
+      ]
+    ],
+    [
+      "Keep independent evidence",
+      "Repeat both MVP trials with assistance disabled. Another tester builds the third system manually. Use a separate clean project for assisted creation and editing. Compare both branches and a changed wire against expected results."
+    ],
+    [
+      "Verify release boundaries",
+      "Recheck upgrade, interruption, restart, old histories and restricted import. Reconcile 266 inherited IDs, keeping three research cases separate. Recheck the joint pilot tests. List live integrations only when supported by their own evidence."
+    ],
+    [
+      "Stop at the release decision",
+      "Require L03 and L04, five new groups, 369 cumulative trace rows including 30 language cases, and M0–M6. Record the decision on the exact digest and covered profiles."
+    ],
+    "MS3 plan"
+  ],
+  [
+    "MS1 scope",
+    "Design two systems from scratch",
+    "Build a Wiki reviewer and an iterative performance optimizer from empty projects. Run each with an ordinary sentence, supply missing details and trace the answer back to its source.",
+    [
+      "Delivery",
+      "What you can check",
+      "Evidence required"
+    ],
+    [
+      [
+        "Rehearsal",
+        "Edit and run two local graphs",
+        "Offline HTML"
+      ],
+      [
+        "MVP candidate",
+        "Both run on one service",
+        "U01 and integration traces"
+      ],
+      [
+        "Authoring MVP",
+        "A person builds both unaided",
+        "U02, U03, owner ACCEPT"
+      ],
+      [
+        "General release",
+        "A third, withheld problem",
+        "MS3 ACCEPT after M6"
+      ]
+    ],
+    [
+      "Start with your own project",
+      "Choose New. The starting graph has an Input and a Result. Add operations from the left. Change selected fields on the right. Run from the top and inspect the resulting events below the same canvas."
+    ],
+    [
+      "Decide what the first product must do",
+      "Use local sources, controlled measurements and a simulated repository. Run Time questions belong in the MVP. Design Time proposals follow in MS2. Both modes use the same workspace."
+    ],
+    [
+      "Try it now",
+      "Open Guide in the offline file. Choose Practice for the first exercise. Examples creates an editable reference copy when you want to compare your design."
+    ],
+    "Practice"
+  ],
+  [
+    "How to compose",
+    "A workflow becomes a component",
+    "An Agent is called through named inputs and outputs. Its implementation can be a single Skill or a workflow of other Agents. A nested call has its own inputs, events and result.",
+    [
+      "Object",
+      "Edited in Design",
+      "Inspected in Debug"
+    ],
+    [
+      [
+        "Definition",
+        "Role, Skill or child graph",
+        "Pinned revision"
+      ],
+      [
+        "Call site",
+        "Input and output bindings",
+        "Concrete invocation"
+      ],
+      [
+        "Data node",
+        "Fields, text and references",
+        "Producer and consumers"
+      ],
+      [
+        "Route",
+        "Branch, repeat or exit",
+        "Observed control decision"
+      ]
+    ],
+    [
+      "Convert a Single Agent",
+      "Choose Convert to Workflow Agent. Keep the original configuration on the first step and open its child in place. Add an existing Agent, create another or call a reusable workflow. Keep the public interface explicit."
+    ],
+    [
+      "Choose what is shared",
+      "Two sites can use the same definition and receive different inputs. The product must preview adoption at each site and reject recursive references. The practice editor shares drafts directly. Use Make independent to fork one."
+    ],
+    [
+      "A useful separation",
+      "A control connection answers which operation runs next. A data connection answers what it reads. Moving a node on the canvas changes neither."
+    ],
+    "Designer"
+  ],
+  [
+    "Your first test",
+    "Change one wire and explain it",
+    "Create a Single Agent. Enter the number 17. Give the Skill output value the expression value * 3 + 2. Set a breakpoint and the assertion value === 53. Convert the call and enter its child.",
+    [
+      "Revision",
+      "Control execution",
+      "Value returned"
+    ],
+    [
+      [
+        "Original",
+        "First Agent computes 53",
+        "53   /   pass"
+      ],
+      [
+        "Extended",
+        "Second adds 10",
+        "63   /   fail"
+      ],
+      [
+        "Rewired",
+        "Both still execute",
+        "53   /   pass"
+      ]
+    ],
+    [
+      "Capture the failure",
+      "Run, step into the child and continue. After the first pass add a second Agent with value + 10. Run and continue past the breakpoint. The after-check sees 63. Continue again. Execution finishes while the failed assertion remains visible."
+    ],
+    [
+      "Change only Return",
+      "Select the first output and bind it to the Return input. Leave the control arrows in place. Run again. Select the second Agent event to verify it still computed 63. Reopen the failed run to inspect the old binding."
+    ],
+    [
+      "Why this test matters",
+      "A fixed visualization can replay a known answer. Here the author changes the producer, and one runner must account for both observed results."
+    ],
+    "Practice"
+  ],
+  [
+    "Run Time",
+    "Start with the user’s own words",
+    "In the same workspace, select Run Time, check the project and revision, then send a message. The user should not have to fill in a WikiQuestion or construct a PerfState.",
+    [
+      "Component",
+      "What the author chooses",
+      "What the user sees"
+    ],
+    [
+      [
+        "User Input Node",
+        "Text and permitted context",
+        "A message composer"
+      ],
+      [
+        "Understanding Agent",
+        "Model, Skill and fields",
+        "Interpreted values"
+      ],
+      [
+        "Validate",
+        "Types, sources and rules",
+        "What needs clarification"
+      ],
+      [
+        "User Output",
+        "Result and visibility",
+        "Answer, gaps and trace"
+      ]
+    ],
+    [
+      "Keep the original and the interpretation",
+      "Freeze the submitted text and permitted attachment references. Store the proposed fields separately. A trusted validator checks them before the business workflow can start. Select an interpreted field to see which message supplied it."
+    ],
+    [
+      "Make interpretation optional",
+      "A simple question can go straight to a response Agent. A structured client can supply typed inputs. An author can also insert a Task Understanding Agent and a clarification loop."
+    ],
+    [
+      "Try the same graph",
+      "Choose New, then Guide and Try input. In Run Time ask “Run this graph” and answer 17. Review and confirm. Return to Design and check that the input still defaults to 1. The exercise uses a small local parser."
+    ],
+    "Language"
+  ],
+  [
+    "Clarification",
+    "Ask, wait and validate again",
+    "A person asks whether kernel K supports Windows and whether CI verified it. The release is missing. Ask for that one fact and preserve the rest of the request.",
+    [
+      "Event",
+      "Observable result",
+      "Work allowed"
+    ],
+    [
+      [
+        "First message",
+        "K and Windows identified",
+        "No source search"
+      ],
+      [
+        "Clarification",
+        "Which release applies?",
+        "One durable Wait"
+      ],
+      [
+        "Reply",
+        "R2, on Windows.",
+        "Validate all fields again"
+      ],
+      [
+        "Validated task",
+        "Two R2 questions bound",
+        "One Wiki invocation"
+      ]
+    ],
+    [
+      "Keep the budget unambiguous",
+      "Three permitted replies allow four evaluations, including the first pass. A complete final reply can succeed. If uncertainty remains, report the gap and stop. Business Rounds and experiments begin only after validation."
+    ],
+    [
+      "Make recovery visible",
+      "Restart during the question. Restore the same question and deadline. A duplicate delivery must never start a second iteration. An ordinary message saying yes cannot authorize a review or release."
+    ],
+    [
+      "Performance example",
+      "If an RMSNorm request specifies BMG and no authorized BMG profile exists, surface the gap. Never report a synthetic device measurement as a BMG result."
+    ],
+    "Runtime"
+  ],
+  [
+    "Design Time",
+    "Review a proposed graph change",
+    "An author chooses Design Time and targets an editable draft. A request to change the graph produces a proposal. The draft changes only when the author explicitly applies the reviewed operation set.",
+    [
+      "Action",
+      "Editor behavior",
+      "What remains unchanged"
+    ],
+    [
+      [
+        "Request a graph",
+        "Ask about scope and limits",
+        "Draft and runs"
+      ],
+      [
+        "Preview changes",
+        "Highlight nodes and wires",
+        "Persisted graph"
+      ],
+      [
+        "Apply to draft",
+        "Commit one generation",
+        "Published versions"
+      ],
+      [
+        "Undo",
+        "Restore a new generation",
+        "Recorded run history"
+      ]
+    ],
+    [
+      "Make the request specific",
+      "Ask for wording errors to go back to the Writer. Review the changes to the route and the data it carries. Source problems must still reach the Researcher. If several sites match, clarify the target first."
+    ],
+    [
+      "Keep the two modes separate",
+      "A message in Run Time cannot edit a diagram. A Design Time proposal cannot answer a pending run, grant permissions or launch work. Stale or unauthorized proposals cannot be applied."
+    ],
+    [
+      "Try an edit on the canvas",
+      "In Design, open Guide and Try input. Refresh the target and choose Design Time. Ask “Set the default to 17”. Discard or apply the change. Check Undo. Full proposal support enters the product in MS2."
+    ],
+    "Design Time"
+  ],
+  [
+    "Wiki lab",
+    "Trace a disputed citation",
+    "Ask whether fictional kernel K supports Windows in R2 and whether Windows CI verified it. In the product, create four isolated roles. Bind the evidence, draft, reviewer findings and decisions to visible data nodes.",
+    [
+      "Role",
+      "Receives",
+      "Must produce"
+    ],
+    [
+      [
+        "Researcher",
+        "Question and open gaps",
+        "Versioned excerpts"
+      ],
+      [
+        "Source Reviewer",
+        "Originals and critical scope",
+        "A verdict for every item"
+      ],
+      [
+        "Writer",
+        "Approved, scoped material",
+        "Claims with citations"
+      ],
+      [
+        "Final Reviewer",
+        "Claims and independent reads",
+        "Findings and coverage"
+      ]
+    ],
+    [
+      "Inject a correction",
+      "Before final review, replace the original release summary with its correction. Both C7 and C9 must reopen. Round 2 should support C7 with E12@2 and C9 with E14@1. Follow each citation to the exact original."
+    ],
+    [
+      "Make a different mistake",
+      "With adequate evidence, inject an overstatement. Repeat writing without another search. When evidence and writing problems coexist, repair evidence first. Remove the new CI log and require an explicit unresolved question."
+    ],
+    [
+      "Practice in the HTML file",
+      "Wiki practice isolates the CI question. Look for SOURCE_STALE at R1.1, then E14@1 at R2.1. A nonempty hint adds a writer repair at R2.2."
+    ],
+    "Wiki product"
+  ],
+  [
+    "Performance lab",
+    "Rank again after each promotion",
+    "For the native lab use a synthetic target of 70 µs, a minimum gain of 3% and a maximum guard regression of 2%. Compare median samples from matching workloads. The initial target latency is 100 µs.",
+    [
+      "Observation",
+      "Decision",
+      "Verified baseline"
+    ],
+    [
+      [
+        "Initial profile",
+        "Choose register spill",
+        "b0    /    100 µs"
+      ],
+      [
+        "First merge",
+        "Verify and reprofile",
+        "m1    /    76 µs"
+      ],
+      [
+        "New profile",
+        "Choose synchronization",
+        "m1    /    76 µs"
+      ],
+      [
+        "Second merge",
+        "Target reached",
+        "m2    /    69 µs"
+      ]
+    ],
+    [
+      "Explain the 31% reduction",
+      "Compare each promotion to its immediate predecessor and the original 100 µs. Keep candidate and merge measurements distinct. An approval permits the next check. Only verification of the actual merged commit permits promotion."
+    ],
+    [
+      "Prove the rejection path",
+      "Replace the first candidate median with 99. The gain is only 1%. Keep the original baseline and select the next eligible plan. A guard of 204 passes its threshold against 200. A higher guard rejects."
+    ],
+    [
+      "Practice in the HTML file",
+      "Performance practice uses memory and compute scores. Change the first compute score to 31. The order reverses and the synthetic endpoint becomes 68 µs."
+    ],
+    "Performance product"
+  ],
+  [
+    "Debugger",
+    "Find one occurrence inside a loop",
+    "A Loop defines a bounded repeat. Each entry creates a Loop instance. Each iteration has a Round. Entering another workflow can create an inner Loop. Retrying a failed operation keeps its original inputs.",
+    [
+      "Selection",
+      "Use it to answer",
+      "Check"
+    ],
+    [
+      [
+        "Run and revision",
+        "Which graph executed?",
+        "Frozen bindings"
+      ],
+      [
+        "Call path and arm",
+        "Which use of this Agent?",
+        "Distinct invocation"
+      ],
+      [
+        "Loop and Round",
+        "Which input was carried?",
+        "Prior receipt"
+      ],
+      [
+        "Operation and attempt",
+        "What was retried?",
+        "Same input versions"
+      ]
+    ],
+    [
+      "Stop at one site",
+      "Set a before breakpoint at one selected call in outer Round 2. Inspect the input, step into the child and inspect its return. Fail an after-check deliberately. A sibling call to the same definition must not trigger the site rule."
+    ],
+    [
+      "Prove that history is trustworthy",
+      "Select the latest event first, then pin an earlier cut. Follow each input to its producer. Later output must stay hidden. Restart between child sealing and parent consumption and verify that the service consumes one result."
+    ],
+    [
+      "What the local page proves",
+      "The offline page demonstrates nested traces and local stepping. History lasts for the current tab. Export the project and the trace separately before closing it."
+    ],
+    "Runtime"
+  ],
+  [
+    "Delivery plan",
+    "Build one working path at a time",
+    "Start with the generated local service. Prove that an edit reaches the worker and returns to the same canvas. Add composition and debugging before the two business exercises.",
+    [
+      "Slice",
+      "Deliverable",
+      "Exit evidence"
+    ],
+    [
+      [
+        "S0 and S1",
+        "Boot, editors, usage",
+        "Two immutable results"
+      ],
+      [
+        "S2 and S3",
+        "Compose, debug and fork",
+        "R6 prefix stays fixed"
+      ],
+      [
+        "S4, S4W, S4P",
+        "Two tracks, one build",
+        "Typed and text traces"
+      ],
+      [
+        "S5",
+        "Blank author trial",
+        "Reviewed human evidence"
+      ]
+    ],
+    [
+      "Work in parallel after contracts settle",
+      "One owner maintains the schema, migration chain and scheduler. The two domain teams can test against the same registered contracts. Integrate them on one build before asking the author to begin."
+    ],
+    [
+      "Protect the MVP scope",
+      "MS2 adds reviewed Design Time proposals, governance and evaluation. MS3 repeats manual authoring and introduces an unseen domain. Keep all inherited release gates."
+    ],
+    [
+      "Give the implementation Agent the complete ZIP",
+      "Assign MS1 from START_AGENT.md. Bootstrap M0 at store 002 in a fresh directory. Verify the installed MVP at 007. K01 and T01 both need A02 and A03. Join K02 and T01 at A04."
+    ],
+    "Implementation"
+  ],
+  [
+    "Acceptance",
+    "Let the author prove the design",
+    "Freeze the application and capability catalog. Remove all project templates, traces and saved layouts. Provide authorized inputs, role packages and raw observations. The author decides how the pieces connect.",
+    [
+      "Challenge",
+      "Required change",
+      "Independent observation"
+    ],
+    [
+      [
+        "Wiki",
+        "Replace a trusted source",
+        "Affected claims reopen"
+      ],
+      [
+        "Performance",
+        "Alter one measured result",
+        "A different plan is tried"
+      ],
+      [
+        "Composition",
+        "Change one binding",
+        "Prior run is unchanged"
+      ],
+      [
+        "MS3 only",
+        "Withhold a third domain",
+        "No new core code"
+      ]
+    ],
+    [
+      "Separate the verdicts",
+      "U01 establishes a runnable candidate. U02 needs a real author. U03 needs an independent reviewer. A missing human record keeps MS1 open. The owner decides separately on this build before MS2 can start."
+    ],
+    [
+      "What to do when something fails",
+      "Record the first wrong value or transition, repair the reusable component, add a regression and rerun both workflows. Repeat on the same build before acceptance. Preserve the earlier failures in the report."
+    ],
+    [
+      "Final criterion",
+      "A new system made from registered capabilities requires no new canvas, execution path or debugger. An unfamiliar problem must be solvable through ordinary authoring."
+    ],
+    "Author trial"
+  ],
+  [
+    "Acceptance",
+    "Know which evidence counts",
+    "The new interaction requirements have their own acceptance register. A checked document tells the team what to test. Only results from the installed application can close a product gate.",
+    [
+      "Gate",
+      "Cases",
+      "What must be shown"
+    ],
+    [
+      [
+        "U01",
+        "RT-01 through RT-20",
+        "Two live message paths"
+      ],
+      [
+        "U02 and U03",
+        "HU-01 and HU-02",
+        "Independent human trial"
+      ],
+      [
+        "MS2   /   N06",
+        "DT-01 through DT-07",
+        "Reviewable draft edits"
+      ],
+      [
+        "MS3   /   L03",
+        "GX-01",
+        "A withheld design task"
+      ]
+    ],
+    [
+      "Test a language change",
+      "Keep the performance graph fixed. Set a goal of 70 microseconds in one conversation and 80 in another. In the supplied synthetic scenario the former reaches 69 after two promotions and the latter stops at 76 after one."
+    ],
+    [
+      "Verify the absence of side effects",
+      "For an invalid reply, forbidden attachment or stale edit, inspect durable receipts and application state. A grey button cannot prove that the server refused the operation."
+    ],
+    [
+      "Use the review register",
+      "Record each expected result, observation and evidence reference. Leave every untested product case open. The release also retains all prior gates."
+    ],
+    "NL cases"
+  ],
+  [
+    "MS1   /   Editors",
+    "Edit once, adopt at one site",
+    "Create a component in the library before wiring it. Open its pinned revision from the canvas, save a draft and inspect the effect on callers in the same workspace.",
+    [
+      "Definition",
+      "Make a change",
+      "Check the boundary"
+    ],
+    [
+      [
+        "Model and Tool",
+        "Bind different tool subsets",
+        "Inspect actual calls"
+      ],
+      [
+        "Policy and Skill",
+        "Narrow access, edit a file",
+        "Deny wider access"
+      ],
+      [
+        "Data",
+        "Add an optional field",
+        "Old projection is stable"
+      ],
+      [
+        "Agent and Workflow",
+        "Convert a leaf, then Undo",
+        "Restore draft and wires"
+      ]
+    ],
+    [
+      "Keep one shared definition",
+      "Reuse a Skill at two sites. Save a new revision. Both sites must still resolve the original pin. Adopt the change at one site. Inspect the effective package and prove that the other caller kept its earlier version."
+    ],
+    [
+      "Require an editor for each type",
+      "A selector cannot demonstrate creation. Save and reopen each kind, inspect validation, try a rejected edit and view usage sites. Archive a component and verify that an unauthorized caller stays hidden."
+    ],
+    [
+      "Try the local exercise",
+      "Choose MS1 rehearsal in Guide. Edit a definition and update one site. In the installed product also check exact file bytes, tool isolation and failed conversion recovery."
+    ],
+    "Component editors"
+  ],
+  [
+    "MS1   /   H01",
+    "Fork a historical Round",
+    "In a separate seven-Round diagnostic run, select the state immediately before Round 6. Preview the restart point and confirm a new run. Preserve the original timeline.",
+    [
+      "Selection",
+      "Fresh execution",
+      "Expected result"
+    ],
+    [
+      [
+        "Read history",
+        "No dispatch",
+        "Parent stays at 69 µs"
+      ],
+      [
+        "Before R6",
+        "R6 then R7 again",
+        "76 then 69 µs"
+      ],
+      [
+        "Change R6 to 68",
+        "Only R6 again",
+        "Goal met at 68 µs"
+      ],
+      [
+        "After R6, goal 68",
+        "Only R7 again",
+        "Partial at 69 µs"
+      ]
+    ],
+    [
+      "What the owner should see",
+      "Keep the source and child IDs visible. Compare the parent boundary with the first changed data and route. A repeated confirmation must return the original receipt. A missing snapshot or a revoked grant blocks launch."
+    ],
+    [
+      "Verify the first five Rounds",
+      "The original run retains its calls. The child inherits immutable references to that prefix. Its ledger must contain zero new calls there. Every reached operation after the boundary executes anew."
+    ],
+    [
+      "Three different operations",
+      "A parallel Fork starts arms within a run. Replay reads history. A historical fork launches another run from an authorized boundary. Try both R6 branches in MS1 rehearsal."
+    ],
+    "Historical fork"
+  ],
+  [
+    "MS1   /   T01",
+    "Count only the work you can verify",
+    "Record each dispatch at the start of the project. Attach later reports to their real scope and label every value by its source. The inspector distinguishes reported, estimated and unknown values.",
+    [
+      "Input",
+      "Display",
+      "Do not infer"
+    ],
+    [
+      [
+        "Explicit zero",
+        "0 reported",
+        "Missing report"
+      ],
+      [
+        "No usage field",
+        "Unknown · timing visible",
+        "Zero cost"
+      ],
+      [
+        "6 of 10 reported",
+        "8,000 subtotal · 6 of 10",
+        "Complete total"
+      ],
+      [
+        "10, 25, 30, 30",
+        "One final report of 30",
+        "Sum of snapshots"
+      ]
+    ],
+    [
+      "Account for retries and branches",
+      "A failed request with unknown usage remains visible when its retry reports 42. A child run lists inherited observations separately. The unchanged R6 fork has new work only in Rounds 6 and 7."
+    ],
+    [
+      "Handle incomplete information",
+      "Keep account invoices at account scope. A strict token limit requires enforceable support. Reject an unsupported limit before dispatch. The older inspection cut cannot acquire later information."
+    ],
+    [
+      "Who verifies it",
+      "T01 covers dispatch and the inspector. H01 verifies branch accounting. Q02 checks delayed reports, paired comparisons and the resource views claimed by the profile."
+    ],
+    "Usage"
+  ],
+  [
+    "Release review",
+    "Find the proof for any feature",
+    "Use the Coverage explorer in Guide. Search for DBG-03. Follow its feature, task, milestone and action to the receipt required on the candidate build.",
+    [
+      "Register",
+      "What it records",
+      "Review step"
+    ],
+    [
+      [
+        "Requirements",
+        "212 source entries",
+        "Find related features"
+      ],
+      [
+        "Features",
+        "60 capability entries",
+        "Find owner and scope"
+      ],
+      [
+        "Verification",
+        "372 check dispositions",
+        "Read the expected result"
+      ],
+      [
+        "TraceEvidence",
+        "232, 357, then 369 rows",
+        "Verify actual receipts"
+      ]
+    ],
+    [
+      "Read the totals correctly",
+      "The final 369 rows include the previous stages. Three research rows stay separate. Four conditional checks require either a pass or an authorized exclusion. One artifact can support several individually verified observations."
+    ],
+    [
+      "Reject incomplete proof",
+      "Each ID needs a matching observation in a receipt index, linked to hashed evidence from the frozen build and catalog. A reviewer checks the facts and the independence of human participants. The owner decides."
+    ],
+    [
+      "Separate tests from implementation",
+      "The ZIP checks its plans, exercises and diagnostic scaffold. Product acceptance remains open until the installed build supplies evidence. Use the same procedure for every milestone."
+    ],
+    "Coverage explorer"
+  ]
+]

@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 4,
+  "id": "candidate",
+  "revision": 2,
+  "registry": "composition-conversion@1",
+  "entry": "analyze",
+  "returns": [
+    "completed"
+  ],
+  "data": {
+    "base": {
+      "type": "LatencyUs",
+      "input": "baseUs"
+    },
+    "outer": {
+      "type": "Iteration",
+      "input": "outerRound"
+    },
+    "attemptNo": {
+      "type": "Iteration",
+      "input": "attempt"
+    },
+    "plan": {
+      "type": "PlanRef"
+    },
+    "patch": {
+      "type": "PatchRef"
+    },
+    "publicPlan": {
+      "type": "PlanRef"
+    },
+    "publicPatch": {
+      "type": "PatchRef"
+    }
+  },
+  "nodes": {
+    "analyze": {
+      "kind": "workflowAgent",
+      "workflow": {
+        "id": "analyze-wrapper",
+        "revision": 1
+      },
+      "in": {
+        "base": "base",
+        "outerRound": "outer",
+        "attempt": "attemptNo"
+      },
+      "out": {
+        "plan": "plan"
+      },
+      "next": {
+        "completed": {
+          "node": "implement"
+        }
+      }
+    },
+    "implement": {
+      "kind": "agent",
+      "handler": "demo.implement",
+      "role": "demo.engineer",
+      "skill": "demo.engineer@1",
+      "in": {
+        "base": "base",
+        "plan": "plan"
+      },
+      "out": {
+        "patch": "patch"
+      },
+      "next": {
+        "done": {
+          "node": "return"
+        }
+      }
+    },
+    "return": {
+      "kind": "end",
+      "handler": "demo.returnCandidate",
+      "in": {
+        "plan": "plan",
+        "patch": "patch"
+      },
+      "out": {
+        "plan": "publicPlan",
+        "patch": "publicPatch"
+      }
+    }
+  }
+}

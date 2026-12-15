@@ -1,0 +1,28 @@
+{
+  "card": "W05",
+  "version": 1,
+  "operation": "transition.commit",
+  "examples": [
+    {
+      "request": {
+        "run": "R",
+        "expected": 5,
+        "value": 76
+      },
+      "response": {
+        "seq": 6,
+        "next": 7
+      }
+    },
+    {
+      "request": {
+        "run": "R",
+        "expected": 4,
+        "value": 76
+      },
+      "response": {
+        "error": "stale_state"
+      }
+    }
+  ]
+}

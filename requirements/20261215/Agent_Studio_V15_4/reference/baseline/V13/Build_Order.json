@@ -1,0 +1,406 @@
+{
+  "release": "V13.0",
+  "root": "V13",
+  "authority": "Greenfield.md",
+  "applicationAcceptance": "unverified",
+  "execution": "Ordered integration. Independent contract tests may start earlier. Re-run earlier gates at each stage. Keep the entire extracted handoff together. M0 package checks read fixtures and acceptance tables from later stages without requiring their application implementations. Stage input lists identify starting files. Include their linked dependencies, all earlier stage inputs and the named work card fixtures.",
+  "stages": [
+    {
+      "id": "M0",
+      "title": "Foundation",
+      "requires": [],
+      "status": "diagnostic_verified_linux",
+      "moduleOrder": [],
+      "databaseSteps": [
+        "001",
+        "002"
+      ],
+      "workCards": [],
+      "handoffInputs": [
+        "bootstrap.py",
+        "tools/check_greenfield.py",
+        "tools/check_foundation16.py",
+        "tools/check_regression17.py",
+        "tools/check_regression18.py",
+        "tools/fixture_checks.py",
+        "reference/recovery.py",
+        "reference/join_fixture.py",
+        "reference/example.py",
+        "reference/schema.sql",
+        "reference/runtime.sql",
+        "reference/queries.sql",
+        "tools/check_pilot.py",
+        "tools/card_probe.py",
+        "tools/check_conversion.py",
+        "Parallel_Delivery.md",
+        "Workcards.csv",
+        "acceptance/M1_Evidence.csv",
+        "acceptance/M1.txt",
+        "reference/selection.json",
+        "tools/check_regression19.py",
+        "tools/check_regression20.py",
+        "acceptance/Cases.csv"
+      ],
+      "exitChecks": [
+        "Generate 15 files without overwriting a nonempty tree.",
+        "Run doctor, init and the eight foundation tests.",
+        "Restart twice and observe the same request ID, result 8 and two events."
+      ]
+    },
+    {
+      "id": "M1",
+      "title": "First authored run",
+      "requires": [
+        "M0"
+      ],
+      "status": "to_implement",
+      "moduleOrder": [
+        "11",
+        "01",
+        "04",
+        "02",
+        "03",
+        "05",
+        "06",
+        "07",
+        "08",
+        "10"
+      ],
+      "databaseSteps": [
+        "003",
+        "004"
+      ],
+      "workCards": [
+        "W01",
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W10",
+        "W13",
+        "W14"
+      ],
+      "handoffInputs": [
+        "fixtures/profile/README.md",
+        "contracts/Core.md",
+        "contracts/Native.md",
+        "contracts/Workbench.md",
+        "acceptance/Engine.md",
+        "contracts/Conversion.md",
+        "acceptance/Conversion.md",
+        "contracts/Shared.md",
+        "fixtures/profile/registry-1.json",
+        "fixtures/profile/registry-2.json",
+        "fixtures/profile/workflow-A.json",
+        "fixtures/profile/workflow-B.json",
+        "fixtures/profile/profile-analyst/SKILL.md",
+        "fixtures/profile/input-initial.json",
+        "fixtures/profile/input-expanded.json",
+        "fixtures/profile/input-reordered.json",
+        "fixtures/profile/expected-A.json",
+        "fixtures/profile/expected-B.json",
+        "contracts/Execution.md",
+        "acceptance/Product.md",
+        "fixtures/cards/W01.json",
+        "fixtures/cards/W02.json",
+        "fixtures/cards/W03.json",
+        "fixtures/cards/W04.json",
+        "fixtures/cards/W05.json",
+        "fixtures/cards/W10.json",
+        "fixtures/cards/W13.json",
+        "fixtures/cards/W14.json",
+        "tools/card_probe.py",
+        "modules/11-Architecture.md",
+        "modules/01-Library.md",
+        "modules/04-Data.md",
+        "modules/02-Adapters.md",
+        "modules/03-Skills.md",
+        "modules/05-Agents.md",
+        "modules/06-Canvas.md",
+        "modules/07-Runtime.md",
+        "modules/08-Inspection.md",
+        "modules/10-Evaluation.md",
+        "contracts/Composition.md",
+        "acceptance/Skills.md",
+        "fixtures/skill/sample/SKILL.md",
+        "fixtures/skill/edit-vector.json",
+        "fixtures/skill/sample/assets/x.bin",
+        "fixtures/conversion/legacy-manifest.json",
+        "fixtures/conversion/legacy-source.json"
+      ],
+      "exitChecks": [
+        "Resolve immutable definitions, project ports and enforce role grants.",
+        "Save profile B through a user edit without changing A.",
+        "CFG-02 returns 6 then 7, then 6 after reopening revision one.",
+        "An invalid mapping or an unauthorized invocation causes zero external calls.",
+        "Snapshot all leaf configuration and resolve the public Agent contract."
+      ]
+    },
+    {
+      "id": "M2",
+      "title": "Nested execution",
+      "requires": [
+        "M1"
+      ],
+      "status": "to_implement",
+      "moduleOrder": [
+        "05",
+        "06",
+        "07",
+        "08"
+      ],
+      "databaseSteps": [
+        "005"
+      ],
+      "workCards": [
+        "W06",
+        "W07"
+      ],
+      "handoffInputs": [
+        "contracts/Composition.md",
+        "contracts/Execution.md",
+        "acceptance/Inspection.md",
+        "contracts/Conversion.md",
+        "acceptance/Conversion.md",
+        "fixtures/conversion/binding.json",
+        "fixtures/conversion/child.json",
+        "fixtures/conversion/parent.json",
+        "contracts/Native.md",
+        "fixtures/graphs/candidate.json",
+        "fixtures/graphs/round-cycle.json",
+        "fixtures/graphs/optimize.json",
+        "fixtures/graphs/latency-canvas.json",
+        "fixtures/inspection/expected.json",
+        "tools/check_conversion.py",
+        "contracts/Workbench.md",
+        "fixtures/cards/W06.json",
+        "fixtures/cards/W07.json",
+        "tools/card_probe.py",
+        "modules/05-Agents.md",
+        "modules/06-Canvas.md",
+        "modules/07-Runtime.md",
+        "modules/08-Inspection.md",
+        "fixtures/graphs/skill-editor-probe.json"
+      ],
+      "exitChecks": [
+        "Reject cyclic references and over-depth calls before dispatch.",
+        "Isolate sibling calls, consume each return once and preserve data versions.",
+        "With goal 70 µs, start at 100, reject 99, accept 76 and finish at 69 in the second outer Round.",
+        "Convert a leaf, enter the editor and add or reuse nested pinned Agents. Reject cycles and incompatible interfaces.",
+        "Persist a human Wait, reject an unauthorized decision, replay the authorized receipt and prove one continuation after restart."
+      ]
+    },
+    {
+      "id": "M3",
+      "title": "Debug and recover",
+      "requires": [
+        "M2"
+      ],
+      "status": "to_implement",
+      "moduleOrder": [
+        "07",
+        "08",
+        "09",
+        "06"
+      ],
+      "databaseSteps": [
+        "006"
+      ],
+      "workCards": [
+        "W08",
+        "W09"
+      ],
+      "handoffInputs": [
+        "contracts/Execution.md",
+        "contracts/Workbench.md",
+        "acceptance/Debugger.md",
+        "reference/selection.json",
+        "contracts/Conversion.md",
+        "acceptance/Conversion.md",
+        "reference/README.md",
+        "reference/test_model.py",
+        "reference/test_join.py",
+        "reference/test_recovery.py",
+        "acceptance/Integration.md",
+        "fixtures/cards/W08.json",
+        "fixtures/cards/W09.json",
+        "tools/card_probe.py",
+        "modules/07-Runtime.md",
+        "modules/08-Inspection.md",
+        "modules/09-Debugger.md",
+        "modules/06-Canvas.md",
+        "reference/test_regression17.py",
+        "reference/test_regression18.py",
+        "reference/test_regression19.py",
+        "reference/test_regression20.py"
+      ],
+      "exitChecks": [
+        "Locate outer R6, inner R5, attempt 2 independently of display labels.",
+        "Separate the assertion at commit 50 from carry at 53.",
+        "Recover without a second R7, replay without dispatch and fork from safe boundaries.",
+        "Verify approval recovery, attempt identity and visibility across the original and converted call."
+      ]
+    },
+    {
+      "id": "M4",
+      "title": "Domain workflows",
+      "requires": [
+        "M3"
+      ],
+      "status": "to_implement",
+      "moduleOrder": [
+        "02",
+        "03",
+        "07",
+        "06",
+        "08"
+      ],
+      "databaseSteps": [
+        "007"
+      ],
+      "workCards": [
+        "W15"
+      ],
+      "handoffInputs": [
+        "contracts/Wiki.md",
+        "contracts/Performance.md",
+        "fixtures/graphs/wiki-evidence-review.json",
+        "fixtures/graphs/kernel-performance-optimization.json",
+        "contracts/Conversion.md",
+        "acceptance/Conversion.md",
+        "acceptance/Engine.md",
+        "fixtures/cards/W15.json",
+        "tools/card_probe.py",
+        "modules/02-Adapters.md",
+        "modules/03-Skills.md",
+        "modules/07-Runtime.md",
+        "modules/06-Canvas.md",
+        "modules/08-Inspection.md"
+      ],
+      "exitChecks": [
+        "Independently verify every source and substantive claim, route defects to their owner.",
+        "Validate an optimization, reconcile the merged head and reprofile before selecting the next opportunity.",
+        "Use the same scheduler and record actual permission checks.",
+        "Run the two unchanged schema 2 templates and separately test the schema 4 reviewer and performance calls in Conversion §9."
+      ]
+    },
+    {
+      "id": "M5",
+      "title": "Evaluation and Pilot-42",
+      "requires": [
+        "M4"
+      ],
+      "status": "to_implement",
+      "moduleOrder": [
+        "10",
+        "11",
+        "01",
+        "09"
+      ],
+      "databaseSteps": [
+        "008"
+      ],
+      "workCards": [
+        "W11",
+        "W12",
+        "W16",
+        "W17",
+        "W18",
+        "W19",
+        "W20",
+        "W21",
+        "W22"
+      ],
+      "handoffInputs": [
+        "acceptance/M1.txt",
+        "acceptance/Architecture.md",
+        "acceptance/Evaluation.md",
+        "Parallel_Delivery.md",
+        "acceptance/M1_Evidence.csv",
+        "contracts/Conversion.md",
+        "acceptance/Conversion.md",
+        "fixtures/usage.json",
+        "tools/check_usage.py",
+        "tools/check_pilot.py",
+        "fixtures/cards/W11.json",
+        "fixtures/cards/W12.json",
+        "fixtures/cards/W16.json",
+        "fixtures/cards/W17.json",
+        "fixtures/cards/W18.json",
+        "fixtures/cards/W19.json",
+        "fixtures/cards/W20.json",
+        "fixtures/cards/W21.json",
+        "fixtures/cards/W22.json",
+        "tools/card_probe.py",
+        "modules/10-Evaluation.md",
+        "modules/11-Architecture.md",
+        "modules/01-Library.md",
+        "modules/09-Debugger.md"
+      ],
+      "exitChecks": [
+        "Verify the paired candidate, one-site adoption, rollback and unrelated binding preservation.",
+        "Pass 42 pilot cases and G1 through G6 on the same build with two independent clean stores.",
+        "Adopt one reusable Workflow Agent revision and roll it back at only one site."
+      ]
+    },
+    {
+      "id": "M6",
+      "title": "Integrated product",
+      "requires": [
+        "M5"
+      ],
+      "status": "to_implement",
+      "moduleOrder": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "11"
+      ],
+      "databaseSteps": [],
+      "workCards": [],
+      "handoffInputs": [
+        "acceptance/Plan.md",
+        "acceptance/Integration.md",
+        "acceptance/Coverage.csv",
+        "acceptance/V11_Evidence.csv",
+        "contracts/Conversion.md",
+        "acceptance/Conversion.md",
+        "acceptance/Conversion_Evidence.csv",
+        "acceptance/Cases.csv",
+        "acceptance/Skills.md",
+        "fixtures/graphs/skill-editor-probe.json",
+        "fixtures/conversion/legacy-source.json",
+        "fixtures/conversion/legacy-manifest.json",
+        "tools/check_conversion.py",
+        "tools/check_pilot.py",
+        "fixtures/skill/sample/SKILL.md",
+        "fixtures/skill/sample/assets/x.bin",
+        "fixtures/skill/edit-vector.json",
+        "modules/01-Library.md",
+        "modules/02-Adapters.md",
+        "modules/03-Skills.md",
+        "modules/04-Data.md",
+        "modules/05-Agents.md",
+        "modules/06-Canvas.md",
+        "modules/07-Runtime.md",
+        "modules/08-Inspection.md",
+        "modules/09-Debugger.md",
+        "modules/10-Evaluation.md",
+        "modules/11-Architecture.md"
+      ],
+      "exitChecks": [
+        "Verify clean installation and populated-store upgrade.",
+        "Account for 266 case IDs. Pass the 25 integrated cases and applicable inherited suites with independent evidence.",
+        "Keep 3 LAB research cases and any live integration claims separate.",
+        "Require WFA-01 through WFA-16 including compatibility and conflict tests."
+      ]
+    }
+  ]
+}

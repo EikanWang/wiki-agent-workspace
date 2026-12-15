@@ -1,0 +1,22 @@
+test_adapter_must_return_json_array (__main__.FixtureChecks.test_adapter_must_return_json_array) ... ok
+test_bad_type_propagated_into_child (__main__.FixtureChecks.test_bad_type_propagated_into_child) ... ok
+test_skip_original_entry_in_both_callers (__main__.FixtureChecks.test_skip_original_entry_in_both_callers) ... ok
+test_swap_same_type_inputs_in_both_callers (__main__.FixtureChecks.test_swap_same_type_inputs_in_both_callers) ... ok
+test_unpaired_surrogate_cannot_reach_adapter (__main__.FixtureChecks.test_unpaired_surrogate_cannot_reach_adapter) ... ok
+test_missing_run_does_not_forget_another_tabs_newer_id (__main__.FormChecks.test_missing_run_does_not_forget_another_tabs_newer_id) ... ok
+test_poll_failure_displays_acknowledged_id_without_storage (__main__.FormChecks.test_poll_failure_displays_acknowledged_id_without_storage) ... ok
+test_documented_backup_cold_reopen_and_no_overwrite (__main__.MigrationChecks.test_documented_backup_cold_reopen_and_no_overwrite) ... ok
+test_fresh_partial_seed_cannot_commit (__main__.MigrationChecks.test_fresh_partial_seed_cannot_commit) ... ok
+test_populated_upgrade_preserves_queue_capacity (__main__.MigrationChecks.test_populated_upgrade_preserves_queue_capacity) ... ok
+test_queued_job_can_receive_a_second_event (__main__.MigrationChecks.test_queued_job_can_receive_a_second_event) ... ok
+test_seeded_queue_requires_writable_job (__main__.MigrationChecks.test_seeded_queue_requires_writable_job) ... ok
+test_unseeded_installation_can_still_be_seeded (__main__.MigrationChecks.test_unseeded_installation_can_still_be_seeded) ... ok
+test_worker_can_select_from_rebuilt_queue (__main__.MigrationChecks.test_worker_can_select_from_rebuilt_queue) ... ok
+test_duplicate_case_source (__main__.PackageChecks.test_duplicate_case_source) ... ok
+test_duplicate_gate_source (__main__.PackageChecks.test_duplicate_gate_source) ... ok
+test_missing_workcard_acceptance (__main__.PackageChecks.test_missing_workcard_acceptance) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.651s
+
+OK

@@ -1,0 +1,40 @@
+{
+  "scope": "New regression tests only. These groups can cover the same underlying defect. Each group ran against local snapshots of both editions.",
+  "results": [
+    {
+      "area": "foundation",
+      "suite": "V13/tools/check_regression20.py",
+      "tests": 17,
+      "failed_13_6": 16,
+      "failed_13_7": 0
+    },
+    {
+      "area": "reference",
+      "suite": "V13/reference/test_regression20.py",
+      "tests": 33,
+      "failed_13_6": 33,
+      "failed_13_7": 0
+    },
+    {
+      "area": "engine",
+      "suite": "checks/tests/engine20.test.cjs",
+      "tests": 20,
+      "failed_13_6": 17,
+      "failed_13_7": 0
+    },
+    {
+      "area": "editor",
+      "suite": "checks/tests/editor20.test.cjs",
+      "tests": 16,
+      "failed_13_6": 15,
+      "failed_13_7": 0
+    },
+    {
+      "area": "replay",
+      "suite": "checks/tests/replay20.test.cjs",
+      "tests": 21,
+      "failed_13_6": 21,
+      "failed_13_7": 0
+    }
+  ]
+}

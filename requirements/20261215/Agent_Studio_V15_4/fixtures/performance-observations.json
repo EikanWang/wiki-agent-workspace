@@ -1,0 +1,167 @@
+{
+  "format": "local-performance-observations/1",
+  "synthetic": true,
+  "source": {
+    "providerAccount": "fake-acct",
+    "repositoryId": "repo-1",
+    "name": "fixture/kernel",
+    "branch": "main"
+  },
+  "environment": {
+    "device": "fake-gpu-0",
+    "configuration": "cfg-1",
+    "driver": "test-driver-1",
+    "build": "test-build-1",
+    "runtime": "test-runtime-1"
+  },
+  "workloads": [
+    {
+      "id": "T",
+      "kind": "target",
+      "metric": "latency",
+      "unit": "us",
+      "direction": "lower",
+      "aggregation": "median"
+    },
+    {
+      "id": "G",
+      "kind": "guard",
+      "metric": "latency",
+      "unit": "us",
+      "direction": "lower",
+      "aggregation": "median"
+    }
+  ],
+  "profiles": [
+    {
+      "commit": "b0",
+      "signal": "register spill",
+      "observations": [
+        {
+          "key": "spill",
+          "recoverableUs": 24,
+          "predictedPercent": 24,
+          "feasible": true
+        },
+        {
+          "key": "sync",
+          "recoverableUs": 5,
+          "predictedPercent": 5,
+          "feasible": true
+        }
+      ]
+    },
+    {
+      "commit": "m1",
+      "signal": "synchronization wait",
+      "observations": [
+        {
+          "key": "sync",
+          "recoverableUs": 7,
+          "predictedPercent": 9,
+          "feasible": true
+        }
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "id": "read-b0",
+      "commit": "b0",
+      "phase": "baseline",
+      "T": [
+        99,
+        100,
+        101
+      ],
+      "G": [
+        200,
+        200,
+        200
+      ],
+      "correct": true
+    },
+    {
+      "id": "read-h1",
+      "commit": "h1",
+      "phase": "candidate",
+      "T": [
+        75,
+        76,
+        77
+      ],
+      "G": [
+        200,
+        200,
+        200
+      ],
+      "correct": true
+    },
+    {
+      "id": "read-m1",
+      "commit": "m1",
+      "phase": "merge",
+      "T": [
+        75,
+        76,
+        77
+      ],
+      "G": [
+        200,
+        200,
+        200
+      ],
+      "correct": true
+    },
+    {
+      "id": "read-h2",
+      "commit": "h2",
+      "phase": "candidate",
+      "T": [
+        68,
+        69,
+        70
+      ],
+      "G": [
+        200,
+        200,
+        200
+      ],
+      "correct": true
+    },
+    {
+      "id": "read-m2",
+      "commit": "m2",
+      "phase": "merge",
+      "T": [
+        68,
+        69,
+        70
+      ],
+      "G": [
+        200,
+        200,
+        200
+      ],
+      "correct": true
+    }
+  ],
+  "providerObservations": [
+    {
+      "base": "b0",
+      "head": "h1",
+      "mergeCommit": "m1",
+      "pr": "opt-1",
+      "checkSequence": 10,
+      "mergeSequence": 11
+    },
+    {
+      "base": "m1",
+      "head": "h2",
+      "mergeCommit": "m2",
+      "pr": "opt-2",
+      "checkSequence": 20,
+      "mergeSequence": 21
+    }
+  ]
+}

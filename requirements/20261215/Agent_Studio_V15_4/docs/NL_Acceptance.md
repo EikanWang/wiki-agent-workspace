@@ -1,0 +1,68 @@
+# Acceptance of natural-language interaction
+
+**V15.4 · 30 required cases, with separate milestone decisions**
+
+Run these cases on the installed application. [The review register](../plans/NL_Acceptance.csv) contains the same cases with task, scope, requirement IDs and empty evidence fields. Work in a copy. A passed fixture, demonstration or test of the package cannot satisfy a product case.
+
+| Gate | Blocking checks | Required distinction |
+|---|---|---|
+| Candidate U01 | RT-01 through RT-20 on one build | Two editable message entries and both original typed controls run on one engine. Design Time remains unavailable in the MVP profile. |
+| MS1 review · U03 | U01 plus HU-01 and HU-02 | A person builds both systems manually, then a separate reviewer verifies the observations. |
+| MS2 review · N06 | All prior evidence plus DT-01 through DT-07 | The authorized proposal path is enabled. Repeat RT-03 against the disabled profile and separately check enabled mode isolation. |
+| MS3 review · L04 | All earlier gates plus GX-01 and all inherited obligations | Repeat the manual proof with assistance disabled. Use another fresh project for the withheld assisted task. |
+
+Use a fresh project and authorized principals for each mutation unless the case explicitly depends on a previous event. Pin the executable and registry. Retain the graph or draft revision, actor, input versions, exact intervention, expected and observed output, authorized event cut, denied actions, dispatch counts, evidence hash and reviewer. Record model or interpreter revision. For each row with multiple interventions, report every subcase independently. One failed or missing subcase leaves the row open. Require human evidence only for the specified human gates. For each milestone, the owner must accept the reviewed build separately before the next assignment or release. Pending confirmation leaves the milestone open.
+
+**Negative proof.** Compare the worker ledger, run count, proposal writes, wait head, provider receipts and relevant scope digests before and after the action. A disabled button alone cannot establish that an unauthorized action has no effect. Use synthetic content. Save redacted evidence without private prompts or raw secrets.
+
+See [Natural Language](Natural_Language.md), [Runtime §7](Runtime.md), [Design Time](Design_Time.md), [Wiki](Wiki.md), [Performance](Performance.md) and the [author trial](Author_Trial.md).
+
+## Run Time
+
+| Case and task | Intervention | Observable pass condition | Evidence |
+|---|---|---|---|
+| RT-01 · N01 | In a blank graph wire User Input directly to a text Agent and User Output. Submit Chinese and English text, a newline and Unicode punctuation. | One run for each intentional send. Exact message survives. No interpretation node is required. The displayed result links to the matching operation. | Input versions and response event IDs |
+| RT-02 · N01 | Submit whitespace only to a text-required port, then a permitted attachment plus text. Try an oversize file, revoked context and an ungranted URL. | Invalid entries enqueue no work. Valid content is frozen with its authorized digest. No automatic URL fetch, code execution or unrelated history. | Draft diagnostics and dispatch ledger |
+| RT-03 · N01 | Switch projects while typing and select an older revision. Attempt a Design Time submission during MVP. | The original Run Time buffer survives. No silent target switch. Both UI and service prevent early proposals. Nothing is reinterpreted as a Run Time instruction. | Before and after project heads and run counts |
+| RT-04 · N01 | Lose the launch response, resend the exact request, then reuse its key with changed content. Start a deliberate second run. | One launch and immutable input binding for the retry. Changed reuse conflicts. A distinct request creates an independent run. The original cut is unchanged. | Request receipts and launch IDs |
+| RT-05 · N02 | Ask a complete question with explicit release, then paraphrase it. Replace the understanding leaf with a compatible Workflow Agent. | Both phrasings yield equivalent typed facts. No unnecessary question. Each valid submission has one business invocation. No engine edit or prompt lookup table. | Two proposals, pins and mapped input |
+| RT-06 · N02 | Submit two releases without precedence, then an explicit correction. Submit a bare goal of 70 with no metric or unit in a separate trial. | Ask about ambiguity. Preserve prior message versions. Resolve an explicit correction once. Do not silently invent units or override policy. | Validation differences and field origins |
+| RT-07 · N02 | Make the Agent claim complete with a required field absent. Forge a measurement or grant in text. Return a malformed proposal separately. | Trusted checks keep gaps open. No trusted value or permission is manufactured. Reject malformed technical output as a fault, never an empty valid task. | Validation reasons and zero prohibited operations |
+| RT-08 · N03 | Set reply limit two. Supply two partial replies whose combination is sufficient. In a second run supply all missing fields in one answer. | First run evaluates three times, asks twice and calls the domain once. Second asks only once. Both keep the same root run within their turns. No experiment or research charge during intake. | Turn sequence, Loop path and reservation counters |
+| RT-09 · N03 | Use zero allowed replies on an incomplete input. Then exhaust two replies on a fresh run. Test a final complete answer separately. | No question when N is zero. At most N questions and N+1 evaluations. Unresolved runs return partial clarification_limit with explicit gaps and zero business calls. Final success wins. | Wait count, final result and typed exit |
+| RT-10 · N03 | Race two respondents. Retry the accepted key with identical content and then changed content. Address the wrong question or run. | One admission, Answer and continuation. Same key reuses one receipt. Changed reuse conflicts. Stale or foreign requests have no effect. | T13a, T13b and T13c receipts |
+| RT-11 · N03 | Force both commit orders at the deadline and send a late reply. Cancel a separate waiting run. | First eligible admission committed in time wins. Timeout first yields partial clarification_timeout. Neither late reply nor a cancelled token restarts work. | Database order, deadlines and cancellation fence |
+| RT-12 · N04 | Inject each crash in Runtime §7. Repeat in a waiting child with another independent arm active. | Restore the same question and deadline. The second arm may progress. One accepted reply produces one repeat. Downstream scheduling and child consumption occur once. | Recovery log, held activation and child seals |
+| RT-13 · N04 | Answer a clarification with an approval payload. Target an approval with free text. Try Step, Continue and a provider callback as substitutes. | Wrong purposes cannot advance the target. Debug controls have no review authority. A valid plain-text answer can supply data only. Display separately scoped actions. | Denials and unchanged pending records |
+| RT-14 · N04 | Revoke access during a wait. Try a foreign session, an unapproved attachment and text asking to expose another Agent's Skill. In a separate run, revoke authority after answer admission at T13b but before resolution. | No disclosure, privileged dispatch or permission expansion. Recheck already-visible history, clear cached fields and deny protected access. No fallback using stale context. Fence the admitted slot at T15 with access_denied unless a stronger blocked reason applies. No usable binding or business dispatch. | Redacted UI, admission and revocation order, protected receipt, final reason and zero subsequent business calls |
+| RT-15 · N04 | Select an answer, a normalized field, an older event cut and the source of a response. Replay. Submit a post-dispatch correction. | Trace every visible field to permitted versions. No later reply appears at the old cut. Replay sends nothing. A correction creates a new run only on explicit submission. | Event cuts, navigation recording and dispatch count |
+| RT-16 · N04 | Set a tight root activation budget during clarification. Separately exercise a local repeat cap. | Root budget exhaustion blocks with root_budget_exhausted. A denied local repeat publishes its partial budget result. No phantom Round or extra business call. | Shared budget ledger and effective route |
+| RT-17 · N05 | Run the Wiki question without a release, restart, answer R2 and introduce the stale source. Withhold the new CI log on another run. | No search until ready. One Wiki invocation starts its own Round 1. Corrected C7 cites E12@2 and C9 cites E14@1. Missing verification leaves C7 and an explicit Q2 gap. | Source receipts, task version, claims and two response cuts |
+| RT-18 · N05 | Use the authorized fake profile and ask for optimization without a goal. Answer 70 microseconds, then repeat with 80. Try to approve via ordinary text. | No premature work or text approval. The 70 run produces verified synthetic results 100 to 76 to 69. The 80 run stops after 76. No earlier result changes. | Task parameters, subject receipts and matched measurements |
+| RT-19 · N05 | Request RMSNorm on BMG without an authorized BMG profile. Provide FP16, shape and target over two replies. | Trace the requested fields and sources. Return partial profile_unavailable and keep the optimizer undispatched. Never substitute fake-gpu-0. A separate forbidden profile test fails access checks. | Typed gaps and zero optimizer dispatches |
+| RT-20 · N05 | Rerun both original typed exercises and a direct-text graph without any task interpreter. | Existing input names, contracts, results and applicable entry permissions are preserved. Only user-wired graphs perform interpretation. | Typed and direct control runs |
+
+## Independent author and reviewer
+
+| Case and task | Intervention | Observable pass condition | Evidence |
+|---|---|---|---|
+| HU-01 · U02 | An independent person manually builds the two entry graphs and both domain workflows in clean stores, then uses ordinary sentences and follows the trace. | No template, generated wiring, raw graph input or programmer help. The person identifies one missing field, a later correction and a result source in each project. | Human observation and permitted recording |
+| HU-02 · U03 | An independent reviewer changes one field or external observation per system and tests a withheld paraphrase after the freeze. | One integrated build passes both paths. Human evidence is separate from automation and owner confirmation. No hard-coded message or output substitution. | Reviewed trial record and disclosure of open items |
+
+## Design Time
+
+| Case and task | Intervention | Observable pass condition | Evidence |
+|---|---|---|---|
+| DT-01 · N06 | In Design Time request a four-role Wiki workflow with ambiguous repair rules. Supply missing destinations and a positive bound. | One reviewable draft proposal shows source and wording routes with an explicit partial exit. No persisted graph change before Apply, no run and no runtime Wait. | Blank draft digest and proposal versions |
+| DT-02 · N06 | Request a change to only one of two callers. Clarify which site. Review the graph and permission diff, then discard. | Only the selected binding changes in preview. No shared definition mutation. Discard leaves the generation, runs and published revisions intact. | Site diff and unchanged draft hash |
+| DT-03 · N06 | Apply a valid, fully reviewed proposal. Replay the request after a lost response. Undo at the matching post-apply head. | A single application creates one new draft generation. Undo creates a fresh generation restoring the prior content. No freeze, publication or run. | Application, replay and undo receipts |
+| DT-04 · N06 | Change the draft manually, change a pin or revoke authority between preview and Apply. Try undo after a subsequent edit. | Reject stale or unauthorized writes. Require refreshed review or an explicit inverse proposal. No skipped validation or overwritten edit. | Conflict or denial response and current head |
+| DT-05 · N06 | Ask for an unbounded cycle, unknown tool, missing edge, incompatible unit, hidden privilege expansion or generated executable command. | Reject or clarify with a location. Invalid proposals cannot apply. No runtime or external action is performed. | Diagnostics, permissions and no-dispatch ledger |
+| DT-06 · N06 | Ask to change the workflow in Run Time. Submit a design question while a separate runtime Wait is open. Ask the designer to run and approve it. | Separate unsent buffers survive. Run Time cannot edit. Design Time cannot launch, approve, answer the pending Wait or reuse its conversation. Mode changes cannot transfer buffers. | Two separate scopes and unchanged Wait identity |
+| DT-07 · N06 | Crash before Apply commits and after commit before reply. Reload a proposal awaiting clarification. Replay a stale design answer. | No partial graph. Exactly one committed change and no duplicated provider call on read. A stale design answer cannot resolve a newer question. | Atomicity log and restored proposal state |
+
+## Generalization
+
+| Case and task | Intervention | Observable pass condition | Evidence |
+|---|---|---|---|
+| GX-01 · L03 | Repeat the manual trial with assisted design disabled. Then demonstrate creation and a targeted edit on a separate withheld third domain with assistance enabled. | Both tests pass independently on the frozen build. No new core code, fixed responses or hard-wired templates. Applying the proposal still requires separate launch. | Independent manual and assisted evidence on the release build |

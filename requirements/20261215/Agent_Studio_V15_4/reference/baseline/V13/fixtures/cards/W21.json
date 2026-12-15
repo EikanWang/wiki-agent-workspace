@@ -1,0 +1,27 @@
+{
+  "card": "W21",
+  "version": 1,
+  "operation": "feedback.verify",
+  "examples": [
+    {
+      "request": {
+        "feedback": "F1",
+        "run": "fresh",
+        "pass": true
+      },
+      "response": {
+        "state": "resolved"
+      }
+    },
+    {
+      "request": {
+        "feedback": "F1",
+        "run": "historic",
+        "pass": true
+      },
+      "response": {
+        "error": "fresh_run_required"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1817 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Studio · Designer &amp; Debugger</title><style>*{box-sizing:border-box}body{margin:0;--line:#dfe4ec;--mut:#586780;--blue:#2853c6;--nav:#15294b;--green:#007560;--wash:#f4f7fa;--red:#bb314a;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:#182a46;background:#fff;overflow:hidden;min-width:320px}
+button,input,select,textarea{font:inherit;color:inherit}button,select{cursor:pointer}button,input,select,textarea{border-radius:6px;border:1px solid var(--line);background:#fff;padding:6px 9px;max-width:100%;min-width:0}button{font-weight:550;white-space:nowrap;transition:background .12s}button:hover:not(:disabled){background:#edf3ff;color:#1949bd;border-color:#a2b6ed}button:disabled{cursor:default;opacity:.43}button:focus-visible,input:focus,select:focus,textarea:focus,summary:focus-visible{outline:2px solid #7494f9;outline-offset:1px}button.primary,button.on{background:var(--blue);color:white;border-color:transparent}button.primary:hover:not(:disabled){background:#1542b6;color:white}button.sub{color:#234bad;background:#edf2ff;border-color:#d6e1ff}button.ghost{border-color:transparent;background:transparent}button.danger,.red{color:var(--red)}button.tiny{padding:4px 7px;font-size:12px}button.icon{padding:3px 6px}button.wide{width:100%;margin:3px 0}button.link{background:none;border:0;padding:0;white-space:normal;color:var(--blue);text-align:left;overflow-wrap:anywhere}button.clip{overflow:hidden;text-overflow:ellipsis}
+svg.i{display:inline-block;vertical-align:-3px;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+h1,h2,h3,h4,p{margin:0}h2{font-size:15px}h3{font-size:13px}p{margin:5px 0}.m,small{color:var(--mut);font-size:12px}.green{color:var(--green)}.row,.bar,header,#tools,#nav,#strip,.cap{display:flex;align-items:center;gap:7px}.grow{flex:1;min-width:0}.row>*{min-width:0}.wrap{flex-wrap:wrap}.stretch{align-items:stretch}.space{height:10px}.div{height:20px;width:1px;background:#dce3ef;flex:none;margin:0 2px}
+header{background:var(--nav);color:white;height:55px;padding:0 15px;gap:10px}header h1{font-size:16px;white-space:nowrap;letter-spacing:-.4px}header button,header select{background:#ffffff0b;border-color:#ffffff2d;color:white}header select{max-width:30vw}header option{color:#1c3353;background:#fff}header .version{color:#a5bbe4;margin-right:10px;font-size:12px}header small{color:#bad0f3}#tools{height:48px;padding:0 14px;border-bottom:1px solid var(--line);overflow:auto;white-space:nowrap;scrollbar-width:thin}#tools .run{background:#056d5e;color:white;border-color:#056d5e}#tools .run:hover{background:#005449;color:white}#tools button{font-size:12px}#tools .pill{margin-right:4px}
+#desk{display:grid;grid-template-columns:205px minmax(0,1fr) 316px;height:calc(100dvh - 103px);position:relative}aside{overflow:auto;scrollbar-width:thin;min-width:0}#library{border-right:1px solid var(--line);padding:13px 11px}#inspector{border-left:1px solid var(--line);padding-bottom:35px;overflow-wrap:anywhere}
+.cap{font-size:10.5px;letter-spacing:1.1px;font-weight:750;color:var(--mut);text-transform:uppercase;justify-content:space-between;margin:12px 2px 6px}.cap:first-child{margin-top:2px}#library .tile{display:flex;background:white;align-items:center;gap:9px;padding:6px 7px;width:100%;border:1px solid transparent;text-align:left;font-size:12.5px;font-weight:500;overflow:hidden}#library .tile:hover{background:#f0f4fc}#library .tile .plus{color:#637da3}#library .tile.active{background:#e8efff;color:#2146ab}#library .tile strong{font-weight:600}#library .tile span.grow{overflow:hidden;text-overflow:ellipsis}#library .tile small{display:block;font-size:11px;text-overflow:ellipsis;overflow:hidden}
+.ico{display:inline-flex;justify-content:center;align-items:center;width:27px;height:27px;border-radius:7px;background:var(--tone);color:var(--ink);flex:none}
+.input,.data{--ink:#007563;--tone:#dbf5ee}.agent,.skill{--ink:#2b58c8;--tone:#e7efff}.workflow,.loop{--ink:#7243bb;--tone:#f0e8ff}.result{--ink:#315778;--tone:#e2eef6}.branch,.approval{--ink:#ab5c0b;--tone:#fff0d8}.parallel{--ink:#025f93;--tone:#d9f4ff}
+main{min-width:0;display:flex;flex-direction:column;min-height:0}#nav{border-bottom:1px solid var(--line);padding:0 10px;height:45px;flex:none;gap:5px;overflow:auto;scrollbar-width:thin;white-space:nowrap}#nav select{padding:4px 6px;flex:none;font-size:12px}#nav button{flex:none}#nav .crumbs{overflow:auto;white-space:nowrap;scrollbar-width:thin;flex:1}#nav .crumbs b{margin-right:8px}
+#view{position:relative;flex:1;overflow:auto;min-height:120px;background-color:#f6f8fc;background-image:radial-gradient(circle,#ced8e8 .85px,transparent 1px);background-size:19px 19px;overscroll-behavior:contain}#plane{position:relative;min-height:100%;min-width:100%}#map{position:absolute;transform-origin:top left;left:0;top:0}#map>svg{position:absolute;pointer-events:none;overflow:visible;left:0;top:0}
+.node{position:absolute;border:1.5px solid #c5d0e1;background:white;border-radius:12px;width:204px;box-shadow:0 3px 7px #1a366111;user-select:none;color:#192943}.node.sel{border-color:#2859cf;box-shadow:0 0 0 3px #3564c929,0 5px 12px #1a366115}.node.failed{border-color:#d7415c}.node.live{outline:3px solid #edab38;outline-offset:4px}.node .head{border-radius:11px 11px 0 0;display:flex;gap:8px;align-items:center;padding:9px 10px;height:56px;touch-action:none;cursor:grab;background:linear-gradient(116deg,var(--tone),#fff 90%)}.head b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.head small{display:block;font-size:10px;font-weight:750;letter-spacing:.65px;text-transform:uppercase;color:var(--ink)}.head .bp{border:none;padding:0 1px 3px;background:none;color:#b3c2d5;font-size:18px;line-height:1.15}.head .bp.set,.head .bp:hover{color:#d33150}
+.node button{font-size:12px;font-weight:600}.ports{display:flex;justify-content:space-between;gap:2px;margin-top:4px;padding:0 3px;min-height:27px}.ports>div{flex:1;min-width:0}.ports button{display:block;height:24px;margin:3px 0;padding:1px 4px;font:12px ui-monospace,Consolas,monospace;border:0;text-align:left;position:relative;max-width:100%;border-radius:5px;white-space:nowrap;overflow:visible;background:transparent}.ports button span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ports .out{text-align:right;margin-left:auto;background:#e7f2ff;color:#174da8}.ports button:before,.ctl:before,.receive:before{content:'';display:block;position:absolute;width:9px;height:9px;top:7px;border-radius:50%;background:#fff;border:2px solid #5283d8;box-sizing:border-box}.ports .out:before{right:-9px;background:#3a76d2}.ports .in:before{left:-9px}.ports .missing:before{border-color:#be3850}.ports .lit{outline:2px solid #ee9a23}.node .foot{display:flex;gap:5px;align-items:center;padding:2px 6px;height:31px;background:var(--wash);border-top:1px solid #e6eaf2;border-radius:0 0 11px 11px;margin-top:4px}.foot button{background:transparent;border:0;padding:2px}.foot small{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:11px}.node .entrytag{border:0;padding:0 6px;position:absolute;top:-23px;left:5px;color:#276753;background:#ddf6ee;font-size:11px}.ctl,.receive{position:absolute!important;font-size:10px!important;font-weight:bold!important;padding:0 3px!important;height:19px;border:1px solid #b5c3d5;background:white;z-index:2;line-height:16px}.ctl{right:-14px}.receive{left:-8px}.ctl:before,.receive:before{display:none}.ctl:hover,.receive:hover,.ctl.wired{background:#164cbd!important;color:white!important}.receive.active,.ports .in.active{background:#fff1cd;box-shadow:0 0 0 2px #efb64c}.node .open{display:block;width:calc(100% - 14px);margin:4px 7px 3px;background:var(--tone);color:var(--ink);border:0;font-size:12px;height:25px;padding:3px 6px;overflow:hidden;text-overflow:ellipsis}.node .badge{position:absolute;top:-24px;right:0;background:#e1f3e8;color:var(--green);border-radius:6px;font-size:11px;padding:2px 6px;box-shadow:0 0 0 1px #b3dac8}.node .badge.error{color:var(--red);background:#ffe7e8}
+#strip{border-block:1px solid var(--line);min-height:35px;padding:3px 12px;flex:none;flex-wrap:wrap;gap:5px;font-size:12px;background:#fff}#strip .msg{min-width:130px;flex:1;overflow-wrap:anywhere}#strip .line{display:inline-block;width:20px;border-top:2px solid #617493;margin:0 4px 3px}#strip .dash{border-top:2px dashed #3971ce}#dock{height:clamp(150px,26vh,323px);display:flex;min-height:0;flex-direction:column}#dock:empty{height:0}#dock .bar{padding:6px 9px;border-bottom:1px solid var(--line);overflow-x:auto;white-space:nowrap;flex:none}#dock button,#dock select{font-size:12px;padding:4px 7px}.events{overflow:auto;scrollbar-width:thin}.event{display:grid;grid-template-columns:40px minmax(65px,1fr) 90px minmax(75px,1fr) minmax(80px,1.3fr);align-items:center;min-width:430px;gap:8px;border-radius:0;width:100%;padding:5px 10px!important;text-align:left;border:0;border-bottom:1px solid #e9eef4;font-weight:460}.event span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.event.hd{position:sticky;top:0;background:var(--wash);color:var(--mut);font-size:11px}.event.chosen{background:#e3ecff;color:#1645b4}.event.bad{color:#ac2240}
+#inspector .panel{border-bottom:1px solid var(--line);padding:12px 15px}.panel .cap{margin:0 0 9px}.panel input:not([type=checkbox]),.panel textarea,.panel select{width:100%}.field{display:block;margin:8px 0}.field>span,.fieldLabel{display:block;color:#52647d;font-size:12px;margin:2px 0 3px}.panel .row{margin:4px 0}.panel .row .key{width:38%;flex:none}.panel textarea{resize:vertical;min-height:44px;display:block;line-height:1.4}.mono,code,pre{font:12.3px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap;margin:5px 0;padding:8px;background:#eef3fa;border-radius:6px;color:#244062;max-height:270px;overflow:auto}input[type=checkbox]{accent-color:var(--blue);vertical-align:middle}label.tick{cursor:pointer}.note,.warn{border-radius:6px;margin:8px 0;padding:8px 10px;font-size:12px;background:#eaf1ff;color:#2e5086}.warn{color:#934900;background:#fff1dc}.pill{padding:2px 7px;font-size:11px;border-radius:12px;font-weight:600;background:#e2f6ee;color:#006453}.pill.bad{background:#ffeaee;color:#b32641}.pill.wait{background:#fff1ce;color:#8b5000}.pill.grey{background:#edf1f6;color:#4f6074}.panel .chip{font-size:11px;padding:3px 5px;border-radius:5px;border:1px solid #ccdaed;margin:1px;background:#f7faff;display:inline-block}.panel h2{line-height:1.4}.rule{margin:12px 0;border-top:1px solid var(--line)}details{margin:8px 0}summary{cursor:pointer;color:#315289;font-weight:600;font-size:12px}dialog{border:1px solid var(--line);border-radius:15px;width:min(610px,95vw);max-height:90vh;color:inherit;box-shadow:0 25px 100px #06204f2d;padding:20px}dialog::backdrop{background:#0d234651}dialog textarea{width:100%;height:40vh;display:block}dialog h2{font-size:19px}dialog p{margin:12px 0}#toast{position:fixed;z-index:10;bottom:20px;left:50%;transform:translateX(-50%);border-radius:8px;max-width:85vw;background:#162845;color:white;padding:10px 18px;box-shadow:0 5px 14px #1327462d;pointer-events:none}
+@media(min-width:1580px){#desk{grid-template-columns:235px minmax(0,1fr) 345px}}
+@media(max-width:1210px){#desk{grid-template-columns:minmax(0,1fr) 296px}#library{display:none}body.showLib #library{display:block;position:absolute;width:220px;background:white;z-index:6;height:100%;box-shadow:8px 5px 24px #1c314520}#tools{gap:3px}.optional{display:none}}
+@media(max-width:770px){#desk{grid-template-columns:minmax(0,1fr)}#inspector{display:none}body.showIn #inspector{display:block;position:absolute;top:0;right:0;width:min(91vw,330px);height:100%;background:white;z-index:5;box-shadow:-8px 0 28px #2a436328}header{gap:4px;padding:0 6px}header h1{font-size:13px}header .version,header small,header .md,#strip .legend{display:none}header select{max-width:32vw}#tools{padding:0 6px}#nav{padding:0 6px}#dock{height:30vh}#tools button{flex:none}}
+@media(min-width:771px){.mobile{display:none}}
+@media(max-height:610px){#dock{height:120px}#nav{height:35px}header{height:45px}#desk{height:calc(100dvh - 93px)}}
+@media(min-width:1211px){.libraryClose{display:none}}
+#nav{height:42px}#library .tile small{font-size:11px}#library .tile .plus{flex-shrink:0}
+.node{width:222px}.head b{font-size:16px}.head small{font-size:11.8px}.node .head{height:63px;gap:8px;padding:10px 13px}.node .foot{height:34px}.foot small,.node .open{font-size:13.5px}.node .open{height:30px}.ports button{font:13px/1.4 ui-monospace,Consolas,monospace;height:26px}.ports>div:empty{flex:0}.ports .out{background:#e4edff;color:#174493}.ports button:before{top:8px}.node .badge{font-size:13px;top:-27px}.node .head .bp{font-size:21px}.node.sel .head .bp{color:#94a6c1}.node.sel .head .bp.set{color:#d33150}.node .ctl{right:-11px}.node .receive{left:-8px}.node .ctl,.node .receive{font-size:12px!important;min-width:18px}#library .tile{padding:5px 6px}.events{position:relative}.event.chosen.bad{color:#812a40;background:#ffe9ee}.panel select{font-size:12.5px}
+#tools .run{min-width:85px}.maphelp{position:absolute;left:20px;top:13px;z-index:3}#strip .msg{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.panel .row .grow,.panel h2{overflow-wrap:anywhere}.node .badge{pointer-events:none}#nav .crumbs .tiny{font-size:13px}
+
+
+#welcome{padding:14px 18px;background:#eef4ff;color:#15386a;align-items:center;gap:24px;border-bottom:1px solid #d7e4f7}#welcome:not([hidden]){display:flex}#welcome div{flex:1}#welcome p{margin:3px 0;color:#3a5577;font-size:12.5px}.node .foot small{font-size:12px}
+@media(max-width:770px){#welcome{padding:8px 12px;gap:7px}#welcome p{display:none}header .title{display:none}header h1{font-size:12px}header select{max-width:23vw}header button{padding:5px;flex-shrink:0}header{overflow-x:auto}#welcome strong{font-size:12px}#welcome button{font-size:12px}}
+</style></head><body>
+<header id="header"></header><div id="tools"></div>
+<div id="desk"><aside id="library"></aside><main><div id="nav"></div>
+<div id="view"><div id="plane"><div id="map"></div></div></div>
+<div id="strip"></div><div id="dock"></div></main><aside id="inspector"></aside></div>
+<input id="importFile" type="file" accept=".json,application/json" hidden>
+<dialog id="dialog"></dialog><div id="toast" role="status" hidden></div>
+<noscript>Open this local file in a browser with JavaScript enabled.</noscript>
+<script>/* A bounded expression language for the local graph runtime. No JavaScript evaluation. */
+(() => {
+  'use strict';
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const reserved = new Set(['__proto__', 'constructor', 'prototype']);
+  const validName = k => typeof k === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !reserved.has(k);
+  const isRecord = x => typeof x === 'object' && x !== null && !Array.isArray(x);
+  const error = (msg, pos) => { throw new Error('Expression' + (pos == null ? '' : ' at character ' + (pos + 1)) + ' — ' + msg); };
+  const finite = n => {
+    if (!Number.isFinite(n)) error('Expected a finite number');
+    return n;
+  };
+  const bool = x => {
+    if (typeof x !== 'boolean') error('Expected true or false');
+    return x;
+  };
+  const validString = s => {
+    if (/[\uD800-\uDFFF]/u.test(s)) error('Invalid Unicode string');
+    return s;
+  };
+  const key = k => {
+    if (typeof k !== 'string' || reserved.has(k)) error('Invalid or reserved field name');
+    return validString(k);
+  };
+  const precedence = new Map([
+    ['||',1], ['&&',2], ['==',3], ['===',3], ['!=',3], ['!==',3],
+    ['<',4], ['<=',4], ['>',4], ['>=',4], ['+',5], ['-',5],
+    ['*',6], ['/',6], ['%',6]
+  ]);
+  const arity = new Map([
+    ['min',[1,Infinity]], ['max',[1,Infinity]], ['len',[1,1]], ['round',[1,2]],
+    ['lower',[1,1]], ['upper',[1,1]], ['contains',[2,2]], ['sum',[1,1]],
+    ['abs',[1,1]], ['concat',[1,Infinity]], ['port',[1,1]]
+  ]);
+
+  function lex(s) {
+    if (typeof s !== 'string' || !s.trim()) error('Enter an expression');
+    if (s.length > 4096) error('Expression exceeds 4096 characters');
+    const tokens = [];
+    const pattern = /\s+|[A-Za-z_][A-Za-z0-9_]*|(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|===|!==|==|!=|<=|>=|&&|\|\||[()\[\]{}.,?:+\-*\/%!<>]/y;
+    let p = 0;
+    while (p < s.length) {
+      const at = p;
+      if (tokens.length >= 1024) error('Too many tokens', at);
+      if (s[p] === '"' || s[p] === "'") {
+        const q = s[p++];
+        let out = '';
+        while (p < s.length && s[p] !== q) {
+          const c = s[p++];
+          if (c.charCodeAt(0) < 32) error('Use escaped control characters', p-1);
+          if (c !== '\\') { out += c; continue; }
+          const escape = s[p++];
+          if (escape === 'u') {
+            const code = s.slice(p, p+4);
+            if (!/^[0-9a-fA-F]{4}$/.test(code)) error('Invalid Unicode escape', p-2);
+            out += String.fromCharCode(parseInt(code,16)); p += 4;
+          } else {
+            const escapes = {'"':'"',"'":"'","\\":"\\",'/':'/',n:'\n',b:'\b',r:'\r',t:'\t',f:'\f'};
+            if (!own(escapes, escape)) error('Invalid string escape', p-2);
+            out += escapes[escape];
+          }
+        }
+        if (s[p++] !== q) error('Unclosed string', at);
+        tokens.push({type:'string',value:validString(out),at});
+        continue;
+      }
+      pattern.lastIndex = p;
+      const match = pattern.exec(s);
+      if (!match) error('Unexpected character',p);
+      const t = match[0]; p = pattern.lastIndex;
+      if (/^\s/.test(t)) continue;
+      if (/^[A-Za-z_]/.test(t)) tokens.push({type:'id',value:t,at});
+      else if (/^\d/.test(t)) tokens.push({type:'number',value:finite(Number(t)),at});
+      else tokens.push({type:t,at});
+    }
+    tokens.push({type:'eof',at:s.length});
+    return tokens;
+  }
+
+  function parse(s,names) {
+    if (!Array.isArray(names) || names.some(name=>!validName(name))) error('Invalid parameter name');
+    const scope = new Set(names);
+    if (scope.size !== names.length) error('Duplicate parameter name');
+    const tokens = lex(s);
+    let i = 0;
+    const take = t => tokens[i].type === t && tokens[i++];
+    function expect(t) {
+      return take(t) || error(t==='eof'?'Unexpected token':'Expected '+t,tokens[i].at);
+    }
+    function binding(t) {
+      if (!scope.has(t.value)) error('Unknown port '+String(t.value).slice(0,80),t.at);
+      return {k:'var',v:t.value};
+    }
+    function expression(min,depth) {
+      if (depth > 64) error('Expression nesting exceeds 64',tokens[i].at);
+      const nested = (level=0) => expression(level,depth+1);
+      function series(close,read) {
+        const values = [];
+        if (!take(close)) {
+          do { values.push(read()); } while (take(','));
+          expect(close);
+        }
+        return values;
+      }
+      const first = tokens[i++];
+      let left;
+      if (first.type === '(') { left=nested(); expect(')'); }
+      else if (first.type==='!' || first.type==='-' || first.type==='+') left={k:'unary',op:first.type,r:nested(7)};
+      else if (first.type==='string' || first.type==='number') left={k:'lit',v:first.value};
+      else if (first.type==='[') left={k:'array',items:series(']',nested)};
+      else if (first.type==='{') {
+        const fields = new Set();
+        left={k:'record',items:series('}',()=>{
+          const name = key((take('id') || expect('string')).value);
+          if (fields.has(name)) error('Duplicate object field',tokens[i-1].at);
+          fields.add(name); expect(':'); return [name,nested()];
+        })};
+      } else if (first.type==='id') {
+        if (take('(')) {
+          if (!arity.has(first.value)) error('Unknown function '+first.value.slice(0,80),first.at);
+          if (first.value==='port') {
+            left=binding(expect('string')); expect(')');
+          } else {
+            const args=series(')',nested);
+            const [low,high]=arity.get(first.value);
+            if (args.length < low || args.length > high) error('Wrong argument count for '+first.value,first.at);
+            left={k:'call',name:first.value,args};
+          }
+        } else if (['true','false','null'].includes(first.value)) left={k:'lit',v:JSON.parse(first.value)};
+        else left=binding(first);
+      } else error('Expected an expression',first.at);
+
+      for (;;) {
+        if (take('.')) { left={k:'read',l:left,r:{k:'lit',v:key(expect('id').value)}}; continue; }
+        if (take('[')) {
+          const index=nested(); expect(']');
+          if (index.k==='lit' && typeof index.v==='string') key(index.v);
+          left={k:'read',l:left,r:index};continue;
+        }
+        const op=tokens[i].type, level=precedence.get(op);
+        if (level === undefined || level < min) break;
+        i++; left={k:'binary',l:left,op,r:nested(level+1)};
+      }
+      if (!min && take('?')) {
+        const yes=nested();expect(':');
+        left={k:'select',test:left,yes,no:nested()};
+      }
+      return left;
+    }
+    const tree=expression(0,0); expect('eof');
+    return tree;
+  }
+
+  function run(source,env) {
+    if (!isRecord(env)) error('Expected an object of bound ports');
+    const tree=parse(source,Object.keys(env));
+    let budget=2000000;
+    function spend(n=1) { if ((budget-=n)<0) error('Expression exceeded its work limit'); }
+    function text(s) {
+      if (typeof s!=='string') error('Expected text');
+      if (s.length>262144) error('Text exceeds the local size limit');
+      spend(s.length);return s;
+    }
+    function clone(value) {
+      let nodes=0,units=0;
+      function charge(s) {
+        if ((units+=s.length)>262144) error('JSON text exceeds the local size limit');
+        return validString(text(s));
+      }
+      function walk(v,d) {
+        spend();
+        if (++nodes>32768 || d>64) error('JSON exceeds the local shape limit');
+        if (typeof v==='string') return charge(v);
+        if (v===null || typeof v==='boolean') return v;
+        if (typeof v==='number') return finite(v);
+        if (!Array.isArray(v) && !isRecord(v)) error('Only JSON data is supported');
+        const list=Array.isArray(v), keys=Object.keys(v);
+        const proto=Object.getPrototypeOf(v);
+        if (!list && proto!==null && Object.getPrototypeOf(proto)!==null) error('Only JSON objects are supported');
+        if (keys.length>32768 || (list && keys.length!==v.length)) error('Invalid JSON container');
+        const result=list?[]:{};
+        for (const [index,k] of keys.entries()) {
+          if (list && String(index)!==k) error('Expected dense JSON array');
+          const desc=Object.getOwnPropertyDescriptor(v,k);
+          if (!own(desc,'value')) error('Expected plain JSON fields');
+          result[key(charge(k))]=walk(desc.value,d+1);
+        }
+        return result;
+      }
+      return walk(value,0);
+    }
+    const inputs=clone(env);
+    function equal(a,b) {
+      spend();
+      if (typeof a==='string' && typeof b==='string') spend(Math.min(a.length,b.length));
+      if (a===b) return true;
+      if (a===null || b===null || typeof a!=='object' || typeof b!=='object' || Array.isArray(a)!==Array.isArray(b)) return false;
+      const ks=Object.keys(a), bs=Object.keys(b);
+      spend(ks.length+bs.length);
+      return ks.length===bs.length && ks.every(k=>own(b,k) && equal(a[k],b[k]));
+    }
+    function invoke(name,a) {
+      const x=a[0], y=a[1];
+      switch (name) {
+        case 'len':
+          if (Array.isArray(x)) return x.length;
+          if (typeof x==='string') return Array.from(text(x)).length;
+          if (isRecord(x)) { const ks=Object.keys(x); spend(ks.length); return ks.length; }
+          error('len expects text, a list or a record'); break;
+        case 'upper': return text(text(x).toUpperCase());
+        case 'lower': return text(text(x).toLowerCase());
+        case 'contains':
+          if (typeof x==='string') return text(x).includes(text(y));
+          if (Array.isArray(x)) return x.some(v=>equal(v,y));
+          if (isRecord(x)) return own(x,key(text(y)));
+          error('contains expects text, a list or a record'); break;
+        case 'min': case 'max': case 'sum': {
+          const nums=a.length===1 && Array.isArray(x)?x:name==='sum'?null:a;
+          if (!nums || (name!=='sum' && !nums.length)) error('Expected a numeric list');
+          spend(nums.length);
+          if (name==='sum') return nums.reduce((total,v)=>finite(total+finite(v)),0);
+          const op=name==='max'?Math.max:Math.min;
+          return nums.reduce((v,n)=>op(v,finite(n)),finite(nums[0]));
+        }
+        case 'abs': return Math.abs(finite(x));
+        case 'round': {
+          const digits=a.length===1?0:y;
+          if (!Number.isInteger(digits) || digits<0 || digits>12) error('round precision must be 0 to 12');
+          const scale=10**digits;
+          return Math.round(finite(finite(x)*scale))/scale;
+        }
+        case 'concat': {
+          if (Array.isArray(x)) {
+            let n=0;
+            for (const v of a) {
+              if (!Array.isArray(v)) error('concat requires all lists or all scalar values');
+              n+=v.length;
+            }
+            if (n>32767) error('List exceeds the local size limit');
+            spend(n);
+            return a.flat(1);
+          }
+          const chunks=a.map(v=>{
+            if (v!==null && typeof v==='object') error('concat expects scalars or lists');
+            return text(String(v));
+          });
+          return text(chunks.join(''));
+        }
+      }
+      error('Unsupported function');
+    }
+    function evaluate(node,depth=0) {
+      spend();
+      if (depth>128) error('Expression tree exceeds 128 levels');
+      const val=child=>evaluate(child,depth+1);
+      switch(node.k) {
+        case 'lit':return node.v;
+        case 'var': return inputs[node.v];
+        case 'array':return node.items.map(val);
+        case 'record':return Object.fromEntries(node.items.map(([k,v])=>[k,val(v)]));
+        case 'call':return invoke(node.name,node.args.map(val));
+        case 'unary': {
+          const v=val(node.r);
+          return node.op==='!'?!bool(v):node.op==='-'?-finite(v):finite(v);
+        }
+        case 'select':return bool(val(node.test))?val(node.yes):val(node.no);
+        case 'read': {
+          const obj=val(node.l),field=val(node.r);
+          if (Array.isArray(obj)) {
+            if (!Number.isSafeInteger(field) || field<0 || field>=obj.length) error('List index is out of bounds');
+          } else {
+            if (!isRecord(obj)) error('Field selection requires a record or a list');
+            if (!own(obj,key(text(field)))) error('Missing field. Check the input binding');
+          }
+          return obj[field];
+        }
+        case 'binary': {
+          const x=val(node.l),op=node.op;
+          if (op==='&&') return bool(x) && bool(val(node.r));
+          if (op==='||') return bool(x) || bool(val(node.r));
+          const y=val(node.r);
+          if (op==='==' || op==='===') return equal(x,y);
+          if (op==='!=' || op==='!==') return !equal(x,y);
+          if (op==='+' && typeof x==='string' && typeof y==='string') return text(x+y);
+          finite(x); finite(y);
+          switch(op) {
+            case '+':return finite(x+y);
+            case '-':return finite(x-y);
+            case '*':return finite(x*y);
+            case '/':case '%':
+              if (y===0) error('Division by zero');
+              return finite(op==='/'?x/y:x%y);
+            case '<':return x<y;
+            case '>':return x>y;
+            case '<=':return x<=y;
+            case '>=':return x>=y;
+          }
+        }
+      }
+      error('Invalid expression');
+    }
+    return clone(evaluate(tree));
+  }
+  function check(source,names) { parse(source,names);return true; }
+  const api=Object.freeze({run,check});
+  globalThis.Expr=api;
+  if (typeof module!=='undefined' && module.exports) module.exports=api;
+})();
+</script><script>/* Shared, scenario-independent graph validator and scoped local execution model. */
+(() => {
+'use strict';
+const own=(o,k)=>o!=null && Object.hasOwn(o,k);
+const dict=o=>o!==null && typeof o==='object' && !Array.isArray(o);
+const keys=o=>dict(o)?Object.keys(o):[];
+const get=(o,k)=>own(o,k)?o[k]:undefined;
+const valid=k=>typeof k==='string' && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) && !['__proto__','prototype','constructor'].includes(k);
+const nodes=g=>Array.isArray(g?.nodes)?g.nodes:[];
+const pick=(g,kind)=>nodes(g).find(n=>n?.kind===kind);
+const same=(a,b)=>a.length===b.length && a.every(x=>b.includes(x));
+const agentOf=(p,n)=>get(p?.agents,n?.agent);
+const childId=(p,n)=>n?.kind==='loop'?n.graph:n?.kind==='parallel'?n.arms?.left:agentOf(p,n)?.graph;
+const childOf=(p,n)=>get(p?.graphs,childId(p,n));
+function params(p,n){
+ if(!['agent','parallel','loop'].includes(n?.kind))return [];
+ if(n.kind==='agent'&&agentOf(p,n)?.skill){
+  const a=get(p?.skills,agentOf(p,n).skill)?.params;
+  return Array.isArray(a)?[...a]:[];
+ }
+ return keys(pick(childOf(p,n),'input')?.values);
+}
+function outputs(p,g,n){
+ switch(n?.kind){
+ case 'input':case 'data':return keys(n.values);
+ case 'approval':return ['approved'];
+ case 'branch':return ['decision'];
+ case 'result':return keys(n.inputs);
+ case 'parallel':return ['left','right'];
+ case 'agent':
+  if(agentOf(p,n)?.skill)return keys(get(p?.skills,agentOf(p,n).skill)?.outputs);
+  return keys(pick(childOf(p,n),'result')?.inputs);
+ case 'loop':return keys(pick(childOf(p,n),'result')?.inputs);
+ default:return [];
+ }
+}
+const outcomes=n=>n.kind==='data'||n.kind==='result'?[]:n.kind==='branch'||n.kind==='approval'?['yes','no']:['next'];
+// On a DAG, the immediate dominator of a join is the deepest common ancestor
+// of its enabled predecessors. A compact tree avoids a growing set per node.
+function controlIndex(prev,entry){
+ const next=new Map(),remaining=new Map(),ready=[];
+ const parent=new Map(),level=new Map(),children=new Map();
+ for(const [id,ps] of prev){
+  next.set(id,[]);remaining.set(id,ps.size);
+  if(!ps.size)ready.push(id);
+ }
+ for(const [id,ps] of prev)for(const p of ps)next.get(p).push(id);
+ function common(a,b){
+  while(a!==b){
+   if(level.get(a)<level.get(b))b=parent.get(b);
+   else a=parent.get(a);
+  }
+  return a;
+ }
+ for(let i=0;i<ready.length;i++){
+  const id=ready[i],ps=[...prev.get(id)].filter(p=>level.has(p));
+  if(id===entry||ps.length){
+   const up=id===entry?null:ps.reduce(common);
+   parent.set(id,up);level.set(id,up===null?0:level.get(up)+1);children.set(id,[]);
+   if(up!==null)children.get(up).push(id);
+  }
+  remaining.delete(id);
+  for(const to of next.get(id)){
+   const count=remaining.get(to)-1;
+   remaining.set(to,count);
+   if(!count)ready.push(to);
+  }
+ }
+ // Preorder ranges answer every producer-availability check in constant time.
+ const begin=new Map(),end=new Map(),stack=level.has(entry)?[entry]:[];
+ while(stack.length){
+  const id=stack.at(-1);
+  if(begin.has(id)){end.set(id,begin.size);stack.pop();continue}
+  begin.set(id,begin.size);
+  for(const child of children.get(id))stack.push(child);
+ }
+ return {remaining,reachable:id=>begin.has(id),
+  dominates:(a,b)=>begin.get(a)<begin.get(b)&&begin.get(b)<end.get(a)};
+}
+function jsonShape(p){
+ const stack=new Set();
+ function visit(x){
+  if(x===null||typeof x==='boolean'||typeof x==='string'||Number.isFinite(x))return;
+  if(typeof x!=='object'||stack.has(x))throw Error('Expected JSON values without cycles or non-finite numbers.');
+  const array=Array.isArray(x);
+  if(array?Object.keys(x).length!==x.length:Object.prototype.toString.call(x)!=='[object Object]')throw Error('Expected a JSON record or list.');
+  stack.add(x);
+  for(const v of Object.values(x))visit(v);
+  stack.delete(x);
+ }
+ visit(p);
+}
+function validate(p){
+ const out=[];
+ const issue=(message,g,n)=>out.push({graph:g?.id||p?.root||'',node:n?.id||'',message});
+ const expr=(src,names,label,g,n)=>{
+  try{globalThis.Expr.check(src,names)}
+  catch(e){issue(label+' — '+e.message,g,n)}
+ };
+ if(!dict(p)||p.format!=='graph-lab/1'){
+  issue('Expected a graph-lab/1 project.');return out;
+ }
+ jsonShape(p);
+ for(const field of ['graphs','agents','skills']){
+  const records=p[field];
+  if(!dict(records)){issue('Missing '+field+' dictionary.');continue}
+  for(const [id,record] of Object.entries(records)){
+   if(!valid(id)||!dict(record)||id!==record.id)issue('Invalid '+field+' ID or mismatched dictionary key '+id+'.');
+   else if(own(record,'name')&&typeof record.name!=='string')issue('Invalid display name for '+id+'.');
+  }
+ }
+ if(out.length)return out;
+ if(!valid(p.root)||!own(p.graphs,p.root))issue('Choose an existing root workflow.');
+ for(const s of Object.values(p.skills)){
+  if(own(s,'mode')&&!['expression','handoff'].includes(s.mode))issue('Choose expression or handoff for Skill '+s.id+'.');
+  if(s.mode==='handoff'&&(typeof s.instructions!=='string'||!s.instructions.trim()))issue('Handoff Skill '+s.id+' needs instructions.');
+  if(!Array.isArray(s.params)||!s.params.every(valid)||new Set(s.params).size!==s.params.length){
+   issue('Skill '+s.id+' requires a list of unique parameter names.');continue;
+  }
+  if(!keys(s.outputs).length)issue('Skill '+s.id+' needs an output.');
+  for(const k of keys(s.outputs)){
+   if(!valid(k))issue('Invalid output name '+k+' for Skill '+s.id+'.');
+   else if(s.mode!=='handoff')expr(s.outputs[k],s.params,'Skill '+s.id+' · '+k);
+  }
+ }
+ for(const a of Object.values(p.agents)){
+  if(own(a,'role')&&typeof a.role!=='string')issue('Agent '+a.id+' needs a text role.');
+  const leaf=own(a,'skill');
+  if(leaf===own(a,'graph'))issue('Agent '+a.id+' must reference exactly one Skill or workflow.');
+  else if(leaf? !valid(a.skill)||!own(p.skills,a.skill): !valid(a.graph)||!own(p.graphs,a.graph))issue('Missing '+(leaf?'Skill':'workflow')+' for Agent '+a.id+'.');
+ }
+ const refs=new Map();
+ for(const g of Object.values(p.graphs)){
+  const ids=new Map(),calls=[];
+  refs.set(g.id,calls);
+  const bad=(n,m)=>issue(m,g,n);
+  for(const n of nodes(g)){
+   if(!dict(n)||!valid(n.id)||ids.has(n.id)){bad(n,'Duplicate or invalid node ID in '+g.id+'.');continue}
+   ids.set(n.id,n);
+  }
+  const all=[...ids.values()],steps=all.filter(n=>n.kind!=='data');
+  const entries=all.filter(n=>n.kind==='input'),ends=all.filter(n=>n.kind==='result');
+  if(entries.length!==1)bad(entries[0],'Workflow '+g.id+' needs exactly one Input.');
+  if(!ends.length)bad(entries[0],'Workflow '+g.id+' needs a Result.');
+  const prev=new Map(steps.map(n=>[n.id,new Set()]));
+  for(const n of all){
+   const problem=m=>bad(n,m);
+   if(!['input','data','agent','branch','loop','parallel','approval','result'].includes(n.kind)){
+    problem('Unknown node kind.');continue;
+   }
+   if(own(n,'name')&&typeof n.name!=='string')problem('Expected a display name.');
+   if(own(n,'bp')&&typeof n.bp!=='boolean')problem('Breakpoint must be on or off.');
+   for(const k of ['bpRound','checkRound'])if(own(n,k)&&(!Number.isSafeInteger(n[k])||n[k]<0))problem('Round filters must be nonnegative integers.');
+   const inputs=keys(n.inputs);
+   if(own(n,'inputs')&&!dict(n.inputs)||!inputs.every(valid))problem('Each named input must be a valid identifier.');
+   if(n.kind==='input'||n.kind==='data'){
+    if(inputs.length)problem('Data and Input nodes cannot read other nodes.');
+    if(!dict(n.values)||!keys(n.values).every(valid))problem('Expected named JSON values.');
+   }
+   if(n.kind==='agent'&&(!valid(n.agent)||!own(p.agents,n.agent)))problem('Select an existing Agent.');
+   if(n.kind==='loop'){
+    if(!Number.isSafeInteger(n.limit)||n.limit<1)problem('Choose a positive integer Round limit.');
+    if(!dict(n.carry))problem('Specify an explicit carry map, or {} to keep all inputs.');
+    for(const k of keys(n.carry)){
+     if(!inputs.includes(k)||!outputs(p,g,n).includes(n.carry[k]))problem('Invalid carry '+k+' from '+String(n.carry[k])+'.');
+    }
+    expr(n.test,outputs(p,g,n),'Stop condition',g,n);
+   }
+   if(n.kind==='parallel'){
+    if(!same(keys(n.arms),['left','right']))problem('Parallel requires two arms named left and right.');
+    else if(!same(params(p,n),keys(pick(get(p.graphs,n.arms.right),'input')?.values)))problem('Both parallel arms need the same input ports.');
+   }
+   if(['agent','loop','parallel'].includes(n.kind)){
+    const required=params(p,n);
+    if(!same(required,inputs))problem('Map exactly these input ports: '+(required.join(', ')||'(none)')+'.');
+    const subs=n.kind==='parallel'?[n.arms?.left,n.arms?.right]:n.kind==='loop'||agentOf(p,n)?.graph?[childId(p,n)]:[];
+    for(const id of subs){
+     if(!valid(id)||!own(p.graphs,id))problem('Select an existing child workflow.');
+     else calls.push({n,id});
+    }
+   }
+   if(own(n,'retries')&&(!Number.isSafeInteger(n.retries)||n.retries<0||n.retries>0&&(n.kind!=='agent'||!agentOf(p,n)?.skill)))problem('Retries require a Single Agent and a nonnegative integer.');
+   if(n.kind==='branch')expr(n.test,inputs,'Decision',g,n);
+   if(n.kind==='result'&&!same(inputs,keys(ends[0].inputs)))problem('Every Result in this graph must expose the same output names.');
+   if(own(n,'check')&&n.check!=='')expr(n.check,outputs(p,g,n),'Assertion',g,n);
+   if(own(n,'routes')&&!dict(n.routes)||!same(outcomes(n),keys(n.routes)))problem('Expected control routes: '+(outcomes(n).join(', ')||'(none)')+'.');
+   for(const k of outcomes(n)){
+    const dst=get(n.routes,k);
+    if(!prev.has(dst)||ids.get(dst).kind==='input')problem('Connect '+k+' to a valid execution node.');
+    else prev.get(dst).add(n.id);
+   }
+  }
+  // A source must dominate its reader, not merely be reachable by one selected arm.
+  const {remaining,reachable,dominates}=controlIndex(prev,entries[0]?.id);
+  if(remaining.size)bad(ids.get(remaining.keys().next().value),'Control cycle. Use a Loop with explicit carry.');
+  for(const n of steps){
+   if(!reachable(n.id)&&!remaining.has(n.id))bad(n,'Unreachable node. Connect a control route from the entry path.');
+   for(const key of keys(n.inputs)){
+    const ref=n.inputs[key],pair=typeof ref==='string'?ref.split('.'):[];
+    const [id,k]=pair,producer=ids.get(id);
+    if(pair.length!==2||!producer||!outputs(p,g,producer).includes(k))bad(n,'Choose a valid data source for '+key+'.');
+    else if(producer.kind!=='data'&&!dominates(id,n.id))bad(n,'Source '+ref+' is unavailable on at least one path to '+key+'.');
+   }
+  }
+ }
+ // The definition graph can be shared by siblings. Only a return to an ancestor is a cycle.
+ const open=new Set(),finished=new Set();
+ function walk(id){
+  if(finished.has(id))return;
+  open.add(id);
+  for(const {id:next,n} of refs.get(id)){
+   if(open.has(next))issue('Workflow call cycle through '+next+'. Use a bounded Loop.',p.graphs[id],n);
+   else walk(next);
+  }
+  open.delete(id);finished.add(id);
+ }
+ for(const id of refs.keys())walk(id);
+ return out;
+}
+function issues(project){
+ try{return validate(project)}
+ catch(e){return [{graph:'',node:'',message:e.message||'Invalid project data.'}]}
+}
+
+// Live stacks are intentionally separate from the JSON project and the read-only trace.
+const live=new WeakMap();
+const freeze=x=>{
+ if(x&&typeof x==='object'&&!Object.isFrozen(x)){
+  Object.freeze(x);for(const value of Object.values(x))freeze(value);
+ }
+ return x;
+};
+const map=(o,fn)=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,fn(v,k)]));
+const portRef=(event,port)=>({seq:event.seq,port});
+const refs=e=>map(e.outputs,(_,k)=>portRef(e,k));
+const boundValue=(run,b)=>live.get(run).log[b.seq-1].outputs[b.port];
+const top=run=>live.get(run).at(-1);
+function frame(graph,path,rounds,args){
+ const constants=graph.nodes.filter(n=>n.kind==='data');
+ return {g:graph,path,rounds,args,constants,node:constants.shift()||pick(graph,'input'),values:new Map(),
+  attempt:1,entered:false,call:null,after:null};
+}
+function locate(run){
+ const f=top(run),n=f.node;
+ let bindings={},inputs={};
+ if(n.kind==='input'||n.kind==='data'){
+  if(n.kind==='input'&&f.args!=null)bindings=f.args;
+  else inputs=n.values;
+ }else bindings=map(n.inputs||{},value=>{
+  const [id,k]=value.split('.');
+  return portRef(f.values.get(id),k);
+ });
+ if(n.kind!=='data'&&(n.kind!=='input'||f.args!=null))inputs=map(bindings,b=>boundValue(run,b));
+ return freeze({graph:f.g.id,node:n.id,path:f.path,depth:live.get(run).length-1,rounds:f.rounds,
+  attempt:f.attempt,inputs,bindings,sources:map(bindings,b=>b.seq),resuming:!!f.call});
+}
+function start(project){
+ const problems=issues(project);
+ if(problems.length)throw Error(problems[0].message);
+ const pinned=freeze(structuredClone(project));
+ const run={status:'ready',reason:'Ready',quality:'pending',current:null,result:null};
+ const stack=[frame(pinned.graphs[pinned.root],pinned.root,[],null)];
+ stack.log=[];stack.request=null;
+ let snapshot;
+ Object.defineProperties(run,{
+  project:{value:pinned,enumerable:true},
+  request:{enumerable:true,get(){return stack.request}},
+  events:{enumerable:true,get(){
+   if(snapshot?.length!==stack.log.length)snapshot=Object.freeze(stack.log.slice());
+   return snapshot;
+  }}
+ });
+ live.set(run,stack);
+ run.current=locate(run);
+ return run;
+}
+function log(run,phase,extra={}){
+ const history=live.get(run).log;
+ const e=freeze({...run.current,seq:history.length+1,phase,outputs:{},route:'',origins:{},check:null,message:'',...extra});
+ history.push(e);
+ return e;
+}
+function pause(run,reason){run.status='paused';run.reason=reason}
+function fail(run,message,extra={}){
+ live.get(run).request=null;
+ log(run,'error',{message,...extra});
+ run.status='failed';run.quality='failed';run.reason=message;
+}
+function boolean(test,record,kind){
+ const r=globalThis.Expr.run(test,record);
+ if(typeof r!=='boolean')throw Error(kind+' must produce a Boolean.');
+ return r;
+}
+function matchRound(filter,current){
+ return !filter||filter===current.rounds.at(-1);
+}
+// Commit the result exactly once. A failed assertion holds the committed state until resume.
+function commit(run,outputs,route='',origins={},phase='done',details={}){
+ const f=top(run),n=f.node;
+ let check=null,message=details.message||'';
+ if(n.check&&matchRound(n.checkRound,run.current)){
+  try{
+   check=boolean(n.check,outputs,'Assertion');
+   if(!check)message='Assertion failed · '+n.check;
+  }catch(e){check=false;message='Assertion error · '+e.message}
+ }
+ const e=log(run,phase,{...details,outputs,origins,route,check,message});
+ f.values.set(n.id,e);f.after=e;
+ if(check===false){
+  run.quality='failed';
+  pause(run,message);
+  return;
+ }
+ advance(run);
+}
+function advance(run){
+ const f=top(run),n=f.node,e=f.after;
+ f.after=null;
+ if(n.kind==='result'){
+  live.get(run).pop();
+  if(!top(run)){
+   run.status='completed';run.reason=run.quality==='failed'?'Completed with failed assertions':'Completed';
+   if(run.quality!=='failed')run.quality='passed';
+   run.result=e.outputs;run.current=null;
+   return;
+  }
+  top(run).call.receipt=e;
+ }else{
+  f.node=n.kind==='data'?(f.constants.shift()||pick(f.g,'input')):f.g.nodes.find(a=>a.id===n.routes[e.route]);
+  f.entered=false;f.attempt=1;f.call=null;
+ }
+ run.current=locate(run);
+}
+function open(run){
+ const f=top(run),n=f.node,c=f.call;
+ const loop=n.kind==='loop',parallel=n.kind==='parallel';
+ const id=parallel?n.arms[c.arm]:childId(run.project,n);
+ const path=f.path+'/'+n.id+(loop?'['+c.round+']':parallel?'['+c.arm+']':'')+':'+id;
+ const rounds=loop?[...f.rounds,c.round]:f.rounds;
+ log(run,'enter',{pathTo:path,childGraph:id,arm:c.arm||'',round:c.round||0,bindings:c.args,sources:map(c.args,b=>b.seq),
+  inputs:map(c.args,b=>boundValue(run,b)),message:loop?'Round '+c.round+' of '+n.limit:parallel?'Enter '+c.arm+' arm':'Enter workflow'});
+ live.get(run).push(frame(run.project.graphs[id],path,rounds,c.args));
+ run.current=locate(run);
+}
+function receive(run){
+ const f=top(run),n=f.node,c=f.call,e=c.receipt;
+ if(n.kind==='parallel'){
+  if(c.arm==='left'){
+   c.left=e;c.arm='right';c.receipt=null;open(run);
+  }else{
+   const armEvents={left:c.left,right:e};
+   commit(run,map(armEvents,r=>r.outputs),'next',{},'return',{
+    arms:map(armEvents,r=>r.seq),armBindings:map(armEvents,r=>refs(r)),message:'Both arms joined'
+   });
+  }
+  return;
+ }
+ if(n.kind==='loop'){
+  const detail={round:c.round,childSeq:e.seq,childBindings:refs(e)};
+  let stop;
+  try{stop=boolean(n.test,e.outputs,'Loop stop condition')}
+  catch(err){fail(run,err.message,detail);return}
+  if(!stop){
+   if(c.round>=n.limit){fail(run,'Loop limit reached at Round '+c.round+' without meeting the stop condition.',detail);return}
+   const next={...c.args};
+   for(const [k,o] of Object.entries(n.carry))next[k]=portRef(e,o);
+   log(run,'repeat',{...detail,route:'repeat',nextBindings:next,message:'Repeat after Round '+c.round});
+   c.args=next;c.round++;c.receipt=null;
+   open(run);return;
+  }
+ }
+ commit(run,e.outputs,'next',refs(e),'return',{childSeq:e.seq,round:c.round||0,message:n.kind==='loop'?'Stopped after Round '+c.round:'Workflow returned'});
+}
+// Handoffs are local envelopes. Only the host can elect to send one elsewhere.
+let serial=0;
+function requestId(){
+ const nonce=globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+ return 'req-'+(++serial).toString(36)+'-'+nonce;
+}
+function requestHandoff(run,a,s){
+ const request=freeze({id:requestId(),agent:a.id,skill:s.id,role:a.role||'',instructions:s.instructions,
+  inputs:run.current.inputs,outputs:keys(s.outputs)});
+ live.get(run).request=request;
+ run.status='waiting';run.reason='Awaiting handoff · '+(a.name||a.id);
+ log(run,'waiting',{agent:a.id,skill:s.id,requestId:request.id,message:run.reason});
+}
+// Reject invalid host responses before changing the pending request, status or trace.
+function verifyReply(request,value){
+ const seen=new Set();
+ function json(x){
+  if(x===null||typeof x==='boolean'||Number.isFinite(x))return;
+  if(typeof x==='string'&&!/[\uD800-\uDFFF]/u.test(x))return;
+  if(typeof x!=='object'||seen.has(x))throw Error('Expected a finite JSON value without cycles.');
+  const array=Array.isArray(x),proto=Object.getPrototypeOf(x);
+  if(!array&&proto!==null&&Object.getPrototypeOf(proto)!==null)throw Error('Expected a JSON record.');
+  const names=Reflect.ownKeys(x);
+  if(array&&names.length!==x.length+1)throw Error('Expected a dense JSON array.');
+  seen.add(x);
+  for(const k of names){
+   if(array&&k==='length')continue;
+   const d=Object.getOwnPropertyDescriptor(x,k);
+   if(typeof k!=='string'||/[\uD800-\uDFFF]/u.test(k)||!d.enumerable||!own(d,'value')||
+      array&&(!Number.isInteger(+k)||+k<0||+k>=x.length||String(+k)!==k))throw Error('Expected JSON data properties.');
+   json(d.value);
+  }
+  seen.delete(x);
+ }
+ if(!dict(value))throw Error('A handoff requires an object containing id and outputs or error.');
+ json(value);
+ if(!own(value,'id')||value.id!==request.id)throw Error('The response ID does not match the pending handoff.');
+ if(same(keys(value),['id','error'])){
+  if(typeof value.error!=='string'||!value.error.trim())throw Error('Supply a nonempty error message.');
+  return {id:value.id,error:value.error};
+ }
+ if(!same(keys(value),['id','outputs'])||!dict(value.outputs)||!same(keys(value.outputs),request.outputs))
+  throw Error('Return exactly these output ports: '+request.outputs.join(', ')+'.');
+ const copied=structuredClone(value.outputs);
+ return {id:value.id,outputs:Object.fromEntries(request.outputs.map(k=>[k,copied[k]]))};
+}
+function tick(run,approved){
+ const f=top(run),n=f.node,current=run.current;
+ if(f.call){receive(run);return}
+ if(!f.entered){
+  f.entered=true;
+  if(n.bp&&matchRound(n.bpRound,current)){
+   const message='Breakpoint before '+(n.name||n.id);
+   log(run,'before',{message});pause(run,message);return;
+  }
+ }
+ const args=current.inputs;
+ switch(n.kind){
+ case 'data':case 'input':commit(run,args,n.kind==='data'?'':'next',current.bindings);return;
+ case 'result':commit(run,args,'',current.bindings);return;
+ case 'approval':
+  if(typeof approved!=='boolean'){
+   run.reason='Awaiting approval · '+(n.name||n.id);
+   log(run,'waiting',{message:run.reason});run.status='waiting';
+  }else commit(run,{approved},approved?'yes':'no');
+  return;
+ case 'branch':{
+  const decision=boolean(n.test,args,'Branch condition');
+  commit(run,{decision},decision?'yes':'no',{},'done',{message:n.test+' → '+decision});return;
+ }
+ case 'agent':{
+  const a=agentOf(run.project,n);
+  if(a.skill){
+   const s=run.project.skills[a.skill];
+   if(s.mode==='handoff'){
+    if(!run.request){requestHandoff(run,a,s);return}
+    const details={requestId:approved.id,agent:a.id,skill:s.id};
+    live.get(run).request=null;
+    if(own(approved,'error')){
+     if(f.attempt>(n.retries||0)){fail(run,approved.error,details);return}
+     log(run,'retry',{...details,message:approved.error});
+     f.attempt++;run.current=locate(run);
+     requestHandoff(run,a,s);return;
+    }
+    commit(run,approved.outputs,'next',{},'done',details);return;
+   }
+   let results;
+   try{
+    results=map(s.outputs,(expression,k)=>{
+     try{return globalThis.Expr.run(expression,args)}
+     catch(e){throw Error(k+' · '+e.message)}
+    });
+   }catch(e){
+    if(f.attempt<=(n.retries||0)){
+     log(run,'retry',{message:e.message});f.attempt++;run.current=locate(run);return;
+    }
+    throw e;
+   }
+   commit(run,results,'next',{},'done',{agent:a.id,skill:s.id});return;
+  }
+  break;
+ }
+ }
+ f.call={args:current.bindings,round:n.kind==='loop'?1:0,arm:n.kind==='parallel'?'left':'',receipt:null};
+ open(run);
+}
+// Run to the next trap or until the requested frame boundary is reached.
+function move(run,mode='run',approved){
+ if(!live.has(run))throw Error('This is a recorded run. Start a new live run to execute.');
+ if(!['run','into','over','out'].includes(mode))throw Error('Unknown step command.');
+ if(run.request){
+  if(approved===undefined)return run;
+  approved=verifyReply(run.request,approved);
+ }else{
+  if(approved!=null&&typeof approved!=='boolean')throw Error('There is no pending handoff for this response.');
+  if(run.status==='completed'||run.status==='failed')return run;
+  if(run.status==='waiting'?(typeof approved!=='boolean'):(approved!=null))return run;
+ }
+ const depth=run.current.depth;
+ run.status='running';run.reason='';
+ if(top(run).after)advance(run);
+ while(run.status==='running'){
+  if(live.get(run).log.length>=20000){fail(run,'The local trace limit of 20,000 events was reached.');break}
+  try{tick(run,approved)}
+  catch(e){fail(run,e.message||'Operation failed.')}
+  approved=undefined;
+  if(run.status!=='running')break;
+  const next=run.current;
+  const over=mode==='over'&&(next.depth<depth||next.depth===depth&&!next.resuming&&next.attempt===1);
+  const out=mode==='out'&&next.depth<depth;
+  if(mode==='into'||over||out){
+   // A step landing on a breakpoint is one stop. Resume must not trigger it again.
+   const f=top(run);
+   if(!f.entered&&f.node.bp&&matchRound(f.node.bpRound,next))tick(run);
+   else pause(run,'Stepped '+mode+' · '+next.node);
+  }
+ }
+ return run;
+}
+const api=Object.freeze({issues,params,outputs,start,move});
+globalThis.Flow=api;
+if(typeof module!=='undefined'&&module.exports)module.exports=api;
+})();
+</script><script>/* Pure draft transformations. Run snapshots and undo history belong to the caller. */
+(() => {
+  'use strict';
+  const own = Object.hasOwn;
+  const copy = value => structuredClone(value);
+  const fail = message => { throw Error(message); };
+  function identifier(key) {
+    if (typeof key !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]*$/.test(key) ||
+        ['__proto__', 'prototype', 'constructor'].includes(key)) {
+      fail('Expected a safe identifier. Check port and node names.');
+    }
+    return key;
+  }
+  function fresh(table, base) {
+    identifier(base);
+    if (!own(table, base)) return base;
+    let serial = 2;
+    while (own(table, base + serial)) serial++;
+    return base + serial;
+  }
+  function item(table, id, kind) {
+    if (!table || !own(table, identifier(id)) || table[id]?.id !== id) fail('Missing ' + kind + ' ' + id);
+    return table[id];
+  }
+  function node(graph, id) {
+    identifier(id);
+    const matches = graph.nodes.filter(n => n.id === id);
+    if (matches.length !== 1) fail('Missing or ambiguous node ' + id);
+    return matches[0];
+  }
+  function entry(p, gid, id) {
+    const project = copy(p);
+    const graph = item(project.graphs, gid, 'graph');
+    return [project, graph, node(graph, id)];
+  }
+  const remap = (obj, fn) => Object.fromEntries(Object.entries(obj).map(([k, v]) => fn(k, v)));
+  const grid = i => ({x: 52 + i * 282, y: 110});
+
+  // Work uses local IDs. External endpoints keep the first selected call's ID.
+  function wrap(p, graph, work, name, bindings, outputs, keepCallerChecks) {
+    const head = work[0], tail = work.at(-1);
+    const ids = new Set(work.map(n => n.id));
+    const local = Object.fromEntries(work.map(n => [n.id, true]));
+    const incoming = fresh(local, 'input'), out = fresh(local, 'result');
+    const gid = fresh(p.graphs, 'workflow'), aid = fresh(p.agents, 'composite');
+    const values = remap(bindings, k => [identifier(k), null]);
+    const input = {id:incoming, name:'Call inputs', kind:'input', ...grid(0), inputs:{}, values, routes:{next:head.id}};
+    const result = {id:out, name:'Return', kind:'result', ...grid(work.length + 1), inputs:outputs, routes:{}};
+    const wrapper = {
+      id:head.id, name, kind:'agent', agent:aid, x:head.x ?? 52, y:head.y ?? 110,
+      inputs:bindings, routes:copy(tail.routes)
+    };
+    if (keepCallerChecks) {
+      for (const key of ['bp','check','bpRound','checkRound']) {
+        if (own(head, key)) wrapper[key] = head[key];
+        delete head[key];
+      }
+    }
+    for (const [i, n] of work.entries()) {
+      Object.assign(n, grid(i + 1));
+      // The callback uses the prepared boundary key for every crossing data edge.
+      n.inputs = remap(n.inputs ?? {}, (k, value) => [k, typeof value === 'string' ? value : incoming + '.' + value.boundary]);
+    }
+    tail.routes = {next:out};
+    p.graphs[gid] = {id:gid, name, nodes:[input, ...work, result]};
+    p.agents[aid] = {id:aid, name, graph:gid};
+    graph.nodes = graph.nodes.flatMap(n => n.id === head.id ? [wrapper] : ids.has(n.id) ? [] : [n]);
+    return p;
+  }
+
+  function convert(project, gid, nid) {
+    const [p, graph, n] = entry(project, gid, nid);
+    if (n.kind !== 'agent') fail('Choose a Single Agent to convert.');
+    const a = item(p.agents, n.agent, 'Agent');
+    if (!a.skill || a.graph) fail('Already a Workflow Agent. Open its graph to edit it.');
+    const skill = item(p.skills, a.skill, 'Skill');
+    const keys = skill.params.map(identifier);
+    if (new Set(keys).size !== keys.length || Object.keys(n.inputs ?? {}).some(k => !keys.includes(k))) {
+      fail('Repair the input signature before converting this Agent.');
+    }
+    // Keep all parameters distinct even if two caller ports share one producer.
+    const bindings = Object.fromEntries(keys.map(k => [k, own(n.inputs ?? {}, k) ? n.inputs[k] : '']));
+    const outputs = remap(skill.outputs, k => [identifier(k), nid + '.' + k]);
+    if (!Object.keys(outputs).length) fail('Define Skill outputs before converting.');
+    n.inputs = remap(bindings, k => [k, {boundary:k}]);
+    return wrap(p, graph, [n], n.name || a.name || n.id, bindings, outputs, true);
+  }
+
+  function linear(graph, ids) {
+    if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length) fail('Select one connected chain.');
+    const selected = new Set(ids);
+    for (const id of ids) {
+      const n = node(graph, id);
+      if (!['agent','loop','parallel'].includes(n.kind) || Object.keys(n.routes).length !== 1 || !n.routes.next) {
+        fail('Select only connected Agent, Loop or Parallel nodes with a single next route.');
+      }
+    }
+    const entrances = new Set();
+    for (const n of graph.nodes) {
+      if (!selected.has(n.id)) {
+        for (const to of Object.values(n.routes ?? {})) if (selected.has(to)) entrances.add(to);
+      }
+    }
+    if (entrances.size !== 1) fail('The selection needs one external entry node.');
+    let id = [...entrances][0];
+    const ordered = [];
+    while (selected.delete(id)) {
+      const n = node(graph, id);
+      ordered.push(n);
+      id = n.routes.next;
+    }
+    if (selected.size || ids.includes(id)) fail('The selection must form one linear path to an external exit.');
+    node(graph, id);
+    return ordered;
+  }
+  function extract(project, gid, ids, name) {
+    const p = copy(project), graph = item(p.graphs, gid, 'graph');
+    const work = linear(graph, ids), members = new Set(ids);
+    const bindings = {}, outputs = {}, published = new Map(), seen = new Set();
+    const outside = graph.nodes.filter(n => !members.has(n.id));
+    const outputsOf = producer => globalThis.Flow.outputs(p, graph, producer);
+    const source = ref => {
+      if (typeof ref !== 'string' || ref.split('.').length !== 2) fail('Complete the data bindings before extracting.');
+      const [id, port] = ref.split('.');
+      if (!outputsOf(node(graph, id)).includes(identifier(port))) fail('Unknown data output ' + ref);
+      return id;
+    };
+    for (const n of work) {
+      const required = globalThis.Flow.params(p, n);
+      if (required.length !== Object.keys(n.inputs ?? {}).length || !required.every(key => own(n.inputs ?? {}, key))) {
+        fail('Complete the input signature of ' + n.id + ' before extracting.');
+      }
+      for (const [k, ref] of Object.entries(n.inputs ?? {})) {
+        const from = source(ref);
+        if (members.has(from)) {
+          if (!seen.has(from)) fail('The selection reads a later step at ' + ref);
+          continue;
+        }
+        // Preserve aliases. Distinct crossing bindings with the same name
+        // receive unique keys in stable control order.
+        const key = fresh(bindings, k);
+        bindings[key] = ref;
+        n.inputs[k] = {boundary:key};
+      }
+      seen.add(n.id);
+    }
+    const crossing = [];
+    for (const n of outside) {
+      for (const [k, ref] of Object.entries(n.inputs ?? {})) {
+        if (typeof ref === 'string' && members.has(ref.split('.')[0])) {
+          source(ref);
+          crossing.push([n, k, ref]);
+        }
+      }
+    }
+    // The last step gets first choice of output names. Do not export unconsumed
+    // private data just because a user selected its producer.
+    for (const n of [...work].reverse()) {
+      for (const [,, ref] of crossing) {
+        if (!ref.startsWith(n.id + '.') || published.has(ref)) continue;
+        const key = fresh(outputs, ref.split('.')[1]);
+        outputs[key] = ref;
+        published.set(ref, work[0].id + '.' + key);
+      }
+    }
+    for (const [n, k, ref] of crossing) n.inputs[k] = published.get(ref);
+    return wrap(p, graph, work, String(name || '').trim() || 'Extracted workflow', bindings, outputs, false);
+  }
+
+  function fork(project, gid, nid) {
+    const [p,, site] = entry(project, gid, nid);
+    function duplicate(table, key, kind) {
+      const source = item(table, key, kind);
+      const id = fresh(table, key + 'Copy');
+      table[id] = {...copy(source), id, name:(source.name || source.id) + ' copy'};
+      return table[id];
+    }
+    if (site.kind === 'loop') {
+      site.graph = duplicate(p.graphs, site.graph, 'graph').id;
+    } else if (site.kind === 'agent') {
+      const next = duplicate(p.agents, site.agent, 'Agent');
+      if (!!next.skill === !!next.graph) fail('An Agent must bind exactly one Skill or graph.');
+      if (next.skill) next.skill = duplicate(p.skills, next.skill, 'Skill').id;
+      else next.graph = duplicate(p.graphs, next.graph, 'graph').id;
+      site.agent = next.id;
+    } else fail('Select an Agent call or Loop to fork.');
+    return p;
+  }
+
+  function rename(project, gid, nid, oldPort, newPort) {
+    const [p, graph, n] = entry(project, gid, nid);
+    identifier(oldPort); identifier(newPort);
+    if (!['input','data'].includes(n.kind) || !own(n.values, oldPort)) fail('Select an existing data field.');
+    if (oldPort === newPort) return p;
+    function rekey(obj) {
+      if (own(obj, newPort)) fail('Port ' + newPort + ' already exists. Choose another name.');
+      return remap(obj, (k, v) => [k === oldPort ? newPort : k, v]);
+    }
+    n.values = rekey(n.values);
+    if (n.check?.trim()) {
+      try { globalThis.Expr.check(n.check, Object.keys(n.values)); }
+      catch { fail('Update the assertion on ' + nid + ' before renaming this field.'); }
+    }
+    for (const target of graph.nodes) {
+      for (const [k, ref] of Object.entries(target.inputs ?? {})) {
+        if (ref === nid + '.' + oldPort) target.inputs[k] = nid + '.' + newPort;
+      }
+    }
+    if (n.kind === 'input') {
+      for (const owner of Object.values(p.graphs)) for (const call of owner.nodes) {
+        const parallel = call.kind === 'parallel' && Object.values(call.arms).includes(gid);
+        if (parallel && !Object.values(call.arms).every(g => g === gid)) {
+          fail('Both Parallel arms share an input signature. Rebind both arms before renaming.');
+        }
+        if (parallel || (call.kind === 'agent' && own(p.agents,call.agent) && p.agents[call.agent].graph === gid)
+                     || (call.kind === 'loop' && call.graph === gid)) {
+          call.inputs = rekey(call.inputs);
+          if (call.kind === 'loop' && call.carry) call.carry = rekey(call.carry);
+        }
+      }
+    }
+    return p;
+  }
+  globalThis.Edit = Object.freeze({convert, extract, fork, rename});
+  if (typeof module !== "undefined" && module.exports) module.exports = globalThis.Edit;
+})();
+</script><script>/* Project construction and authoring operations. No sample IDs are used in execution. */
+(() => {
+'use strict';
+const clone=x=>structuredClone(x);
+const read=(o,key,fallback)=>o!=null&&Object.hasOwn(o,key)?o[key]:fallback;
+const id=(keys,prefix)=>{const ids=new Set(keys);let i=1;while(ids.has(prefix+i))i++;return prefix+i};
+const node=(id,kind,name,x,y,extras={})=>({id,kind,name,x,y,inputs:{},routes:{},...extras});
+function baseGraph(gid,name,values){
+ return {id:gid,name,nodes:[node('entry','input','Input',54,76,{values:clone(values),routes:{next:'output'}}),node('output','result','Result',340,76,{inputs:Object.fromEntries(Object.keys(values).map(k=>[k,'entry.'+k]))})]}
+}
+function empty(name='Untitled system'){
+ return {format:'graph-lab/1',title:name,root:'main',graphs:{main:baseGraph('main','Main',{value:1})},skills:{},agents:{}}
+}
+function sample(){
+ const p=empty('Batch processing');
+ p.skills.take={id:'take',name:'Consume items',params:['remaining','size'],outputs:{remaining:'max(0, remaining - size)',size:'size'}};
+ p.agents.worker={id:'worker',name:'Batch worker',role:'Take one batch, stopping at zero.',skill:'take'};
+ p.graphs.cycle={id:'cycle',name:'Process pair',nodes:[
+ node('entry','input','Input',40,60,{values:{remaining:11,size:2},routes:{next:'first'}}),
+ node('first','agent','First batch',324,60,{agent:'worker',inputs:{remaining:'entry.remaining',size:'entry.size'},routes:{next:'second'}}),
+ node('second','agent','Second batch',608,60,{agent:'worker',inputs:{remaining:'first.remaining',size:'first.size'},routes:{next:'output'}}),
+ node('output','result','Result',892,60,{inputs:{remaining:'second.remaining'}})]};
+ p.skills.summary={id:'summary',name:'Format result',params:['remaining'],outputs:{text:'concat("Items left · ", remaining)'}};
+ p.agents.reporter={id:'reporter',name:'Reporter',role:'Present the remaining count.',skill:'summary'};
+ p.graphs.main.nodes=[
+ node('entry','input','Queue',40,60,{values:{remaining:11,size:2},routes:{next:'drain'}}),
+ node('drain','loop','Process pairs',324,60,{graph:'cycle',inputs:{remaining:'entry.remaining',size:'entry.size'},carry:{remaining:'remaining'},test:'remaining === 0',limit:8,routes:{next:'format'},check:'remaining === 0'}),
+ node('format','agent','Summarize',608,60,{agent:'reporter',inputs:{remaining:'drain.remaining'},routes:{next:'output'}}),
+ node('output','result','Result',892,60,{inputs:{text:'format.text'}})];
+ return p
+}
+function site(g,s){return g.nodes.find(q=>q.id===s)}
+function portRef(k){return ['true','false','null'].includes(k)?'port("'+k+'")':k}
+function createGraph(p,title,values){
+ const graph=id(Object.keys(p.graphs),'flow');p.graphs[graph]=baseGraph(graph,title,values);return graph
+}
+function newSkill(p,title,keys){
+ const s=id(Object.keys(p.skills),'skill');p.skills[s]={id:s,name:title,params:[...keys],outputs:keys.length?Object.fromEntries(keys.map(k=>[k,portRef(k)])):{value:'1'}};return s
+}
+function register(p,name,info){
+ const a=id(Object.keys(p.agents),'agent');p.agents[a]={role:'',...clone(info),id:a,name};return a
+}
+const outs=(p,g,n)=>{try{return Flow.outputs(p,g,n)}catch{return []}};
+const params=(p,n)=>{try{return Flow.params(p,n)}catch{return []}};
+function arrange(p,g){
+ let depths=new Map(g.nodes.map(n=>[n.id,0]));
+ const nodeH=n=>100+Math.max(1,outs(p,g,n).length,Object.keys(n.inputs||{}).length,params(p,n).length)*27+28*(n.kind==='agent'||n.graph||n.arms?1:0);
+ for(let i=0;i<g.nodes.length;i++){
+  let changed=false;
+  for(const n of g.nodes)for(const v of Object.values(n.routes||{})){
+   if(depths.has(v)&&depths.get(v)<=depths.get(n.id)){depths.set(v,Math.min(g.nodes.length-1,depths.get(n.id)+1));changed=true}
+  }
+  if(!changed)break
+ }
+ // Detached results remain visible next to the other terminal nodes while wiring.
+ const last=Math.max(1,...depths.values());
+ for(const n of g.nodes)if(n.kind==='result'&&!depths.get(n.id))depths.set(n.id,last);
+ const cols=new Map();
+ for(const n of g.nodes){
+  const d=depths.get(n.id);if(!cols.has(d))cols.set(d,[]);
+  cols.get(d).push(n)
+ }
+ let max=0;const heights=new Map();
+ for(const [d,col] of cols){let h=col.reduce((s,n)=>s+nodeH(n)+60,0);max=Math.max(h,max);heights.set(d,h)}
+ for(const [d,col] of cols){
+  let y=52+Math.round((max-heights.get(d))/2);
+  for(const n of col){n.x=40+d*282;n.y=y;y+=nodeH(n)+60}
+ }
+ return g
+}
+// A new producer on one branch cannot silently replace a binding at a shared successor.
+function bypasses(g,entry,inserted,consumer){
+ const index=new Map(g.nodes.map(n=>[n.id,n])),todo=[entry.id],seen=new Set([inserted.id]);
+ while(todo.length){
+  const key=todo.pop();
+  if(seen.has(key))continue;
+  if(key===consumer.id)return true;
+  seen.add(key);todo.push(...Object.values(index.get(key)?.routes||{}));
+ }
+ return false;
+}
+function insert(p,g,selected,type,ref,route){
+ const N=site(g,selected), start=g.nodes.find(n=>n.kind==='input');
+ if(!start)throw Error('Create an Input before adding nodes.');
+ if(type==='skill'&&!Object.hasOwn(p.skills,ref))throw Error('Choose an existing Skill.');
+ if(type==='agent'&&ref&&!Object.hasOwn(p.agents,ref))throw Error('Choose an existing Agent.');
+ if(type==='loop'&&ref&&!Object.hasOwn(p.graphs,ref))throw Error('Choose an existing loop body.');
+ let base=N;
+ if(!base||base.kind==='result'||base.kind==='data'){
+  base=g.nodes.find(n=>Object.values(n.routes||{}).includes(N?.id))||start;
+  route=Object.keys(base.routes||{}).find(r=>base.routes[r]===N?.id)
+ }
+ const routes=['approval','branch'].includes(base.kind)?['yes','no']:['next'];
+ if(!routes.includes(route))route=routes[0];
+ const former=read(base.routes,route,''),next=site(g,former),nx=()=>id(g.nodes.map(n=>n.id),'node');
+ const origin=N?.kind==='data'?N:base;
+ let keys=outs(p,g,origin);
+ let src=Object.fromEntries(keys.map(k=>[k,origin.id+'.'+k]));
+ const defaults=Object.fromEntries(keys.map(k=>[k,read(origin.values,k,0)]));
+ let n=node(nx(),type,'',base.x+282,base.y);
+ if(type==='data'){n.name='Data';n.values={value:1};n.x=base.x;n.y=base.y+264;g.nodes.push(n);arrange(p,g);return n}
+ if(type==='result'){
+  n.name='Result';n.inputs={...g.nodes.find(a=>a.kind==='result')?.inputs};g.nodes.push(n);arrange(p,g);return n
+ }
+ if(type==='agent'||type==='workflow'||type==='skill'){
+  n.kind='agent';
+  if(type==='workflow')n.agent=register(p,'Workflow '+n.id,{graph:createGraph(p,'Subworkflow',defaults)});
+  else if(type==='skill')n.agent=register(p,p.skills[ref].name+' agent',{skill:ref});
+  else n.agent=ref||register(p,'Agent '+(Object.keys(p.agents).length+1),{skill:newSkill(p,'Skill '+(Object.keys(p.skills).length+1),keys)});
+  n.name=p.agents[n.agent].name;
+ }else if(type==='branch'||type==='approval'){
+  n.name=type==='branch'?'Decision':'Approval';
+  if(type==='branch')n.test=keys.length?portRef(keys[0])+' !== null':'true';
+  n.inputs={...src};n.routes={yes:former||'',no:former||''}
+ }else if(type==='loop'){
+  n.name='Loop';n.graph=ref||createGraph(p,'Loop body',defaults);n.limit=5;n.test='true';
+  n.carry={};if(!ref)for(const k of keys)n.carry[k]=k
+ }else if(type==='parallel'){
+  n.name='Parallel';n.arms={left:createGraph(p,'Left arm',defaults),right:createGraph(p,'Right arm',defaults)}
+ }else throw Error('Unknown node type');
+ if(!['branch','approval'].includes(type)){
+  const required=params(p,n),spare=keys.filter(k=>!required.includes(k));
+  n.inputs=Object.fromEntries(required.map(k=>[k,Object.hasOwn(src,k)?src[k]:spare.length?src[spare.shift()]:'']));
+  n.routes={next:former||''}
+ }
+ base.routes??={};base.routes[route]=n.id;g.nodes.push(n);
+ const outputs=outs(p,g,n);
+ if(next&&!['branch','approval'].includes(type)&&!bypasses(g,start,n,next)){
+  for(const [key,v] of Object.entries(next.inputs||{})){
+   if(typeof v!=='string')continue;
+   let [source,port]=v.split('.');
+   if(source===base.id&&outputs.length&&(outputs.includes(port)||keys.length===1&&outputs.length===1))next.inputs[key]=n.id+'.'+(outputs.includes(port)?port:outputs[0])
+  }
+ }
+ arrange(p,g);return n
+}
+function remove(g,n){
+ if(n.kind==='input'||n.kind==='result'&&g.nodes.filter(x=>x.kind==='result').length<2)throw Error('Keep one input and at least one result.');
+ for(const other of g.nodes){
+  for(const [port,v] of Object.entries(other.inputs||{}))if(typeof v==='string'&&v.split('.')[0]===n.id)other.inputs[port]=read(n.inputs,v.split('.')[1],'');
+  for(const [r,v] of Object.entries(other.routes||{}))if(v===n.id)other.routes[r]=n.routes?.next||n.routes?.yes||''
+ }
+ g.nodes=g.nodes.filter(t=>t.id!==n.id)
+}
+globalThis.Model={clone,id,site,baseGraph,empty,sample,createGraph,register,newSkill,insert,arrange,remove,params,outs};
+if(typeof module!=='undefined'&&module.exports)module.exports=globalThis.Model;
+})();
+</script><script>globalThis.WorkbenchExamples={"eligibility": {"format": "graph-lab/1", "title": "Volunteer coverage", "root": "coverage", "graphs": {"coverage": {"id": "coverage", "name": "Coverage decision", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "local"}, "values": {"onDuty": 4, "localReserve": 1, "regionalReserve": 3}}, {"id": "settings", "name": "Policy", "kind": "data", "x": 60, "y": 330, "inputs": {}, "routes": {}, "values": {"minimum": 6, "yesLabel": "Ready", "noLabel": "Recruit"}}, {"id": "local", "name": "Local plan", "kind": "agent", "x": 342, "y": 60, "inputs": {"staff": "source.onDuty", "reserve": "source.localReserve", "required": "settings.minimum"}, "routes": {"next": "regional"}, "agent": "assess"}, {"id": "regional", "name": "Regional plan", "kind": "agent", "x": 624, "y": 60, "inputs": {"staff": "source.onDuty", "reserve": "source.regionalReserve", "required": "settings.minimum"}, "routes": {"next": "enough"}, "agent": "assess"}, {"id": "enough", "name": "Can we open?", "kind": "branch", "x": 906, "y": 60, "inputs": {"gap": "local.remaining"}, "routes": {"yes": "ready", "no": "recruit"}, "test": "gap === 0"}, {"id": "ready", "name": "Ready", "kind": "result", "x": 1188, "y": 60, "inputs": {"action": "settings.yesLabel", "localCount": "local.people", "regionalCount": "regional.people"}, "routes": {}}, {"id": "recruit", "name": "Recruit", "kind": "result", "x": 1188, "y": 330, "inputs": {"action": "settings.noLabel", "localCount": "local.people", "regionalCount": "regional.people"}, "routes": {}}]}, "plan": {"id": "plan", "name": "Evaluate one plan", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "count"}, "values": {"staff": 0, "reserve": 0, "required": 0}}, {"id": "count", "name": "Count people", "kind": "agent", "x": 342, "y": 60, "inputs": {"staff": "source.staff", "reserve": "source.reserve", "required": "source.required"}, "routes": {"next": "summary"}, "agent": "coordinator"}, {"id": "summary", "name": "Plan totals", "kind": "result", "x": 624, "y": 60, "inputs": {"people": "count.people", "remaining": "count.remaining"}, "routes": {}}]}}, "agents": {"assess": {"id": "assess", "name": "Plan assessment", "graph": "plan"}, "coordinator": {"id": "coordinator", "name": "Coordinator", "role": "Count the roster", "skill": "totals"}}, "skills": {"totals": {"id": "totals", "name": "Roster arithmetic", "params": ["staff", "reserve", "required"], "outputs": {"people": "staff + reserve", "remaining": "max(0, required - staff - reserve)"}}}}, "rewired": {"format": "graph-lab/1", "title": "Volunteer coverage", "root": "coverage", "graphs": {"coverage": {"id": "coverage", "name": "Coverage decision", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "local"}, "values": {"onDuty": 4, "localReserve": 1, "regionalReserve": 3}}, {"id": "settings", "name": "Policy", "kind": "data", "x": 60, "y": 330, "inputs": {}, "routes": {}, "values": {"minimum": 6, "yesLabel": "Ready", "noLabel": "Recruit"}}, {"id": "local", "name": "Local plan", "kind": "agent", "x": 342, "y": 60, "inputs": {"staff": "source.onDuty", "reserve": "source.localReserve", "required": "settings.minimum"}, "routes": {"next": "regional"}, "agent": "assess"}, {"id": "regional", "name": "Regional plan", "kind": "agent", "x": 624, "y": 60, "inputs": {"staff": "source.onDuty", "reserve": "source.regionalReserve", "required": "settings.minimum"}, "routes": {"next": "enough"}, "agent": "assess"}, {"id": "enough", "name": "Can we open?", "kind": "branch", "x": 906, "y": 60, "inputs": {"gap": "regional.remaining"}, "routes": {"yes": "ready", "no": "recruit"}, "test": "gap === 0"}, {"id": "ready", "name": "Ready", "kind": "result", "x": 1188, "y": 60, "inputs": {"action": "settings.yesLabel", "localCount": "local.people", "regionalCount": "regional.people"}, "routes": {}}, {"id": "recruit", "name": "Recruit", "kind": "result", "x": 1188, "y": 330, "inputs": {"action": "settings.noLabel", "localCount": "local.people", "regionalCount": "regional.people"}, "routes": {}}]}, "plan": {"id": "plan", "name": "Evaluate one plan", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "count"}, "values": {"staff": 0, "reserve": 0, "required": 0}}, {"id": "count", "name": "Count people", "kind": "agent", "x": 342, "y": 60, "inputs": {"staff": "source.staff", "reserve": "source.reserve", "required": "source.required"}, "routes": {"next": "summary"}, "agent": "coordinator"}, {"id": "summary", "name": "Plan totals", "kind": "result", "x": 624, "y": 60, "inputs": {"people": "count.people", "remaining": "count.remaining"}, "routes": {}}]}}, "agents": {"assess": {"id": "assess", "name": "Plan assessment", "graph": "plan"}, "coordinator": {"id": "coordinator", "name": "Coordinator", "role": "Count the roster", "skill": "totals"}}, "skills": {"totals": {"id": "totals", "name": "Roster arithmetic", "params": ["staff", "reserve", "required"], "outputs": {"people": "staff + reserve", "remaining": "max(0, required - staff - reserve)"}}}}, "moderation": {"format": "graph-lab/1", "title": "Message routing", "root": "inbox", "graphs": {"inbox": {"id": "inbox", "name": "Dispatch a message", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "screen"}, "values": {"message": "Urgent: room change"}}, {"id": "settings", "name": "Policy", "kind": "data", "x": 60, "y": 330, "inputs": {}, "routes": {}, "values": {"needle": "urgent", "deliver": "Deliver", "hold": "Hold"}}, {"id": "screen", "name": "Screen text", "kind": "agent", "x": 342, "y": 60, "inputs": {"text": "source.message", "needle": "settings.needle"}, "routes": {"next": "route"}, "agent": "reader", "bp": true, "check": "len(normalized) > 0"}, {"id": "route", "name": "Needs review?", "kind": "branch", "x": 624, "y": 60, "inputs": {"flag": "screen.review"}, "routes": {"yes": "review", "no": "automatic"}, "test": "flag"}, {"id": "review", "name": "Human review", "kind": "approval", "x": 906, "y": 60, "inputs": {"text": "screen.normalized"}, "routes": {"yes": "deliver", "no": "hold"}}, {"id": "automatic", "name": "No review needed", "kind": "result", "x": 906, "y": 330, "inputs": {"action": "settings.deliver", "text": "screen.normalized"}, "routes": {}}, {"id": "deliver", "name": "Release", "kind": "result", "x": 1188, "y": 60, "inputs": {"action": "settings.deliver", "text": "screen.normalized"}, "routes": {}}, {"id": "hold", "name": "Hold", "kind": "result", "x": 1188, "y": 330, "inputs": {"action": "settings.hold", "text": "screen.normalized"}, "routes": {}}]}}, "agents": {"reader": {"id": "reader", "name": "Message reader", "role": "Identify messages for a human", "skill": "classify"}}, "skills": {"classify": {"id": "classify", "name": "Classify text", "params": ["text", "needle"], "outputs": {"normalized": "lower(text)", "review": "contains(lower(text), needle)"}}}}, "nested": {"format": "graph-lab/1", "title": "Packing batches", "root": "packing", "graphs": {"packing": {"id": "packing", "name": "Complete an order", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "orderLoop"}, "values": {"packed": 0, "order": 11, "carton": 4, "perStep": 2}}, {"id": "orderLoop", "name": "Pack cartons", "kind": "loop", "x": 342, "y": 60, "inputs": {"start": "source.packed", "goal": "source.order", "size": "source.carton", "step": "source.perStep"}, "routes": {"next": "done"}, "graph": "carton", "carry": {"start": "packed"}, "limit": 4, "test": "packed >= goal"}, {"id": "done", "name": "Final count", "kind": "result", "x": 624, "y": 60, "inputs": {"packed": "orderLoop.packed", "goal": "orderLoop.goal"}, "routes": {}}]}, "carton": {"id": "carton", "name": "One carton", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "target"}, "values": {"start": 0, "goal": 1, "size": 1, "step": 1}}, {"id": "target", "name": "Set carton target", "kind": "agent", "x": 342, "y": 60, "inputs": {"start": "source.start", "size": "source.size"}, "routes": {"next": "fill"}, "agent": "planner"}, {"id": "fill", "name": "Fill carton", "kind": "agent", "x": 624, "y": 60, "inputs": {"value": "source.start", "target": "target.limit", "amount": "source.step"}, "routes": {"next": "receipt"}, "agent": "packer"}, {"id": "receipt", "name": "Carton receipt", "kind": "result", "x": 906, "y": 60, "inputs": {"packed": "fill.packed", "goal": "source.goal"}, "routes": {}}]}, "filling": {"id": "filling", "name": "Fill to target", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "lineLoop"}, "values": {"value": 0, "target": 1, "amount": 1}}, {"id": "lineLoop", "name": "Pack a pair", "kind": "loop", "x": 342, "y": 60, "inputs": {"current": "source.value", "until": "source.target", "increment": "source.amount"}, "routes": {"next": "finished"}, "graph": "line", "carry": {"current": "nextValue"}, "limit": 3, "test": "nextValue >= until"}, {"id": "finished", "name": "Packed", "kind": "result", "x": 624, "y": 60, "inputs": {"packed": "lineLoop.nextValue"}, "routes": {}}]}, "line": {"id": "line", "name": "One packing step", "nodes": [{"id": "source", "name": "Inputs", "kind": "input", "x": 60, "y": 60, "inputs": {}, "routes": {"next": "advance"}, "values": {"current": 0, "until": 1, "increment": 1}}, {"id": "advance", "name": "Add items", "kind": "agent", "x": 342, "y": 60, "inputs": {"number": "source.current", "amount": "source.increment"}, "routes": {"next": "stepEnd"}, "agent": "worker", "check": "quantity > 0"}, {"id": "stepEnd", "name": "Step receipt", "kind": "result", "x": 624, "y": 60, "inputs": {"nextValue": "advance.quantity", "until": "source.until"}, "routes": {}}]}}, "agents": {"planner": {"id": "planner", "name": "Carton planner", "role": "Find the next target", "skill": "plus"}, "packer": {"id": "packer", "name": "Carton crew", "graph": "filling"}, "worker": {"id": "worker", "name": "Item counter", "role": "Add one batch", "skill": "add"}}, "skills": {"plus": {"id": "plus", "name": "Carton target", "params": ["start", "size"], "outputs": {"limit": "start + size"}}, "add": {"id": "add", "name": "Increment", "params": ["number", "amount"], "outputs": {"quantity": "number + amount"}}}}};
+</script><script>(() => {
+'use strict';
+const $=id=>document.getElementById(id), E=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), {clone,site,outs,params}=Model, keys=Object.keys, vals=Object.values, entries=Object.entries, own=(o,k)=>Object.hasOwn(o,k), safe=(o,k)=>o&&own(o,k)?o[k]:undefined;
+const valid=k=>/^[A-Za-z_][A-Za-z_0-9]*$/.test(k)&&!['constructor','prototype','__proto__'].includes(k);
+const J=x=>JSON.stringify(x), fmt=x=>JSON.stringify(x,null,2), snip=(x,k=28)=>{let s=String(x??'');return s.length>k?s.slice(0,k-1)+'…':s}, show=x=>x===undefined?'—':typeof x==='string'?x:J(x), pre=x=>'<pre>'+E(fmt(x))+'</pre>';
+const icons={logo:'M3 3H10V10H3Z M14 14H21V21H14Z M10 6H18V14M6 10V18H14',input:'M3 5H13V19H3 M8 12H22M18 8L22 12L18 16',agent:'M5 7H19Q21 7 21 9V18H3V9Q3 7 5 7M8 11V14M16 11V14M12 7V3M10 3H14',workflow:'M3 4H10V10H3ZM14 4H21V10H14ZM9 15H16V21H9ZM6 10V13H18V10M12 13V15',loop:'M20 8A9 9 0 0 0 4 7L3 10M3 4V10H9M4 16A9 9 0 0 0 20 17L21 14M21 20V14H15',branch:'M12 2L22 12 12 22 2 12Z M12 8V13M12 16V16.1',parallel:'M4 5H16L13 2 M20 19H8L11 22 M16 5L13 8 M8 19L11 16M4 5V14M20 19V10',approval:'M4 3H20V21H4ZM8 12L11 15 17 8',data:'M3 6A9 3 0 1 0 21 6A9 3 0 1 0 3 6V18A9 3 0 1 0 21 18V6M3 12C3 16 21 16 21 12',skill:'M13 2L4 14H11L10 22L20 9H13Z',result:'M5 21V3M5 4H19L16 9L19 14H5',run:'M6 4L20 12 6 20Z',step:'M4 5L15 12 4 19ZM19 5V19',undo:'M3 10H15A6 6 0 0 1 15 22M3 10L9 4M3 10L9 16',redo:'M21 10H9A6 6 0 0 0 9 22M21 10L15 4M21 10L15 16',fit:'M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15',add:'M12 4V20M4 12H20',return:'M7 4L2 9L7 14M2 9H16A6 6 0 0 1 16 21H12',save:'M12 2V15M6 9L12 15 18 9M3 15V21H21V15',link:'M9 15L15 9M9 8L12 5Q19 -2 22 6Q23 9 17 14M15 16L12 19Q5 26 2 18Q1 15 7 10',inspect:'M3 3H21V21H3ZM14 3V21'};
+const I=(k)=>'<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[k]+'"/></svg>',ico=k=>'<span class="ico '+k+'">'+I(k)+'</span>';
+const labels={agent:'Single Agent',workflow:'Workflow Agent',input:'Input',data:'Data',result:'Result',loop:'Loop',branch:'Branch',approval:'Approval',parallel:'Parallel',skill:'Skill'};
+const B=(a,s,cl='',v='',t='',disabled=false)=>'<button type="button" data-act="'+a+'" data-id="'+E(v)+'" class="'+cl+'"'+(t?' title="'+E(t)+'" aria-label="'+E(t)+'"':'')+(disabled?' disabled':'')+'>'+s+'</button>';
+const opts=(list,v)=>list.map(a=>{let [k,t]=Array.isArray(a)?a:[a,a];return '<option value="'+E(k)+'"'+(String(v)===String(k)?' selected':'')+'>'+E(t)+'</option>'}).join('');
+const select=(name,list,v,label)=>'<select aria-label="'+E(label)+'" data-set="'+E(name)+'">'+opts(list,v)+'</select>';
+const input=(name,v,label,typ='text',more='')=>'<input type="'+typ+'" aria-label="'+E(label)+'" data-set="'+E(name)+'" value="'+E(v)+'" '+more+'>';
+const field=(s,h)=>'<label class="field"><span>'+E(s)+'</span>'+h+'</label>', row=s=>'<div class="row">'+s+'</div>',note=(s,bad=false)=>'<div class="'+(bad?'warn':'note')+'">'+s+'</div>',cap=(s,e='')=>'<div class="cap">'+E(s)+e+'</div>',panel=(s,h,extra='')=>'<section class="panel">'+(s?cap(s,extra):'')+h+'</section>',m=s=>'<p class="m">'+s+'</p>',pill=(s,c='')=>'<span class="pill '+c+'">'+E(s)+'</span>';
+const storage='agentstudio.workbench.v1',timestamp=()=>new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+let db={projects:[],idx:0},memory=false;
+try{let loaded=JSON.parse(localStorage.getItem(storage));if(loaded?.projects?.[loaded.idx]?.format==='graph-lab/1')db=loaded}catch{memory=true}
+if(!db.projects.length)db.projects=[Model.empty('My first system')];
+const sessions=new Map();
+let P=db.projects[db.idx],run=null,log=[],nextRun=1,pos=0,filter='',compare=null,fold=false,layer='Both',gid=P.root,selected='',path=[],group=[],link=null,scale=1,autofit=true,issues=[],leftMode='',side='',port='',undo=[],redo=[],drag=null,problemList=false,version=1,lastSaved='',timer;
+const paper=()=>run?.project||P,graph=()=>paper().graphs[gid],pick=()=>site(graph(),selected),kind=(n,p=paper())=>n.kind==='agent'&&safe(p.agents,n.agent)?.graph?'workflow':n.kind;
+const startId=g=>g.nodes.find(n=>n.kind==='input')?.id||g.nodes[0]?.id, loc=()=>run&&(pos?run.events[pos-1]:(run.status==='paused'&&run.events.at(-1)?.check===false?run.events.at(-1):run.current||run.events.at(-1))),upto=()=>pos||run?.events.length||0;
+const inputKeys=(p,n)=>[...new Set([...params(p,n),...keys(n.inputs)])];
+function toast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,3900)}
+function save(){
+ db.projects[db.idx]=P;
+ try{localStorage.setItem(storage,J(db));lastSaved=timestamp();memory=false}catch{memory=true}
+}
+function install(p){
+ db.projects.push(p);loadProject(db.projects.length-1)
+}
+function loadProject(i){
+ sessions.set(db.idx,{log,nextRun,undo,redo,version});
+ db.idx=i;P=db.projects[i];run=null;({log,nextRun,undo,redo,version}=sessions.get(i)||{log:[],nextRun:1,undo:[],redo:[],version:1});compare=null;pos=0;filter='';insertRoute='';
+ changeGraph(P.root,[],startId(P.graphs[P.root]));save();paint()
+}
+function changeGraph(id,trail=[],nid){
+ insertRoute='';
+ gid=id;path=trail;selected=nid||startId(graph());side='';port='';group=[];link=null;autofit=true;problemList=false;leftMode=''
+}
+function snapshot(){return {project:P,gid,selected,path:clone(path)}}
+function back(buf,target){
+ if(run||!buf.length)return;
+ target.push(snapshot());const s=buf.pop();P=s.project;changeGraph(s.gid,s.path,s.selected);version++;save();paint()
+}
+function commit(change,{focus,partial=false,fit=false}={}){
+ if(run)throw Error('Return to Design to edit. The selected run stays pinned.');
+ let p=clone(P),g=p.graphs[gid],n=site(g,selected),out=change(p,g,n);
+ if(out?.format==='graph-lab/1')p=out;
+ if(J(p)===J(P)){if(!partial)paint();return}
+ undo.push(snapshot());if(undo.length>60)undo.shift();redo=[];P=p;version++;link=null;problemList=false;
+ if(focus)focus();
+ if(!pick())selected=startId(graph());
+ save();if(fit)autofit=true;paint(partial)
+}
+function setSelected(id,show=true){insertRoute='';selected=id;side='';group=[];port='';problemList=false;if(show)document.body.classList.add('showIn');paint()}
+function modal(title,body,action,ok='Apply'){
+ const d=$('dialog');
+ d.innerHTML=row('<h2 class="grow">'+E(title)+'</h2>'+B('close','×','ghost','','Close'))+body+'<div class="space"></div><p class="red" id="dialogError"></p><div class="row"><span class="grow"></span>'+B('close',action?'Cancel':'Done','')+(action?B('accept',ok,'primary'):'')+'</div>';
+ d.accept=action;d.showModal();d.querySelector('input,textarea')?.focus()
+}
+function promptName(t,v,go,key=false){
+ modal(t,'<p><input style="width:100%" id="answer" aria-label="'+E(t)+'" value="'+E(v)+'"></p>'+m(key?'Use letters, digits and underscores. Begin with a letter or underscore.':'A display name can include spaces.'),()=>{
+ const x=$('answer').value.trim();if(!x||key&&!valid(x))throw Error('Enter a valid name.');go(x)
+ })
+}
+function download(obj,name){
+ const a=document.createElement('a'),url=URL.createObjectURL(new Blob([fmt(obj)],{type:'application/json'}));
+ a.href=url;a.download=name.replace(/[\\/:*?"<>|]/g,'_')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),20000)
+}
+function loadJSON(raw){
+ if(raw.length>3000000)throw Error('Use a project below 3 MB.');
+ const o=JSON.parse(raw,(k,v)=>{if(['__proto__','constructor','prototype'].includes(k))throw Error('Reserved identifier.');return v});
+ const p=o.project?.format==='graph-lab/1'?o.project:o;
+ if(!p||p.format!=='graph-lab/1'||typeof p.title!=='string'||!p.title.trim())throw Error('Use a graph-lab/1 project exported by Agent Studio.');
+ const errors=Flow.issues(p);
+ if(errors.length)throw Error('Import stopped. '+errors[0].message);
+ for(const g of vals(p.graphs)){
+  g.nodes.forEach((n,i)=>{n.inputs??={};n.routes??={};n.name||=n.id;if(!Number.isFinite(n.x)||n.x>30000||n.x<0)n.x=40+i*282;if(!Number.isFinite(n.y)||n.y>30000||n.y<0)n.y=60});
+  g.name||=g.id
+ }
+ for(const a of [...vals(p.agents),...vals(p.skills)])a.name||=a.id;
+ install(p);toast('Imported as a separate project.')
+}
+function showHelp(){
+ modal('One canvas, one running graph', '<p><b>1 · Start with a graph.</b> Select New, choose Input, then edit its JSON value. Select Single Agent. Its input and output connect on insertion. A new Skill starts by forwarding the named inputs.</p><p><b>2 · Define behavior.</b> Replace the Skill output expression with <code>value * 2 + 1</code>. Click outside the field to apply. Click an output chip and a named input to rewire data. Click a route arrow and then its destination card to rewire control.</p><p><b>3 · Compose.</b> Convert the Agent to a Workflow Agent or Shift-click adjacent actions and extract them. Reuse an Agent in the left library. Choose Make independent before changing a shared definition for one caller.</p><p><b>4 · Debug.</b> Click a node’s dot before running. Step Into, Over or Out. Click an event and then a source version. Return to Live to resume. Design returns to the draft. Prior runs retain the exact graph they executed in this tab.</p>'+note('Local prototype. Choose a pure Skill expression or Agent handoff. The browser pauses for a manual response. A host adapter can supply the same output programmatically. Parallel arms run in deterministic order. Drafts stay in this browser when storage is available. Export your project to keep a portable copy. There are no external tools or network calls.'))
+}
+selected=startId(graph());
+
+
+function topBar(){
+ $('header').innerHTML='<span style="color:#a9e7cf;transform:scale(1.35);display:flex">'+I('logo')+'</span><h1>Agent Studio</h1><span class="version">14</span>'+select('project',db.projects.map((p,i)=>[i,p.title+(db.projects.filter(x=>x.title===p.title).length>1?' · '+(i+1):'')]),db.idx,'Project')+B('new','＋ New','','','New project')+B('examples','Examples','', '', 'Open an editable example')+B('project','•••','','','Project settings')+'<span class="grow"></span><small>'+(memory?'In memory · export to keep':lastSaved?'Saved locally':'Local workspace')+'</small>'+B('import','Import','md')+B('export',I('save')+' Export')+B('help','?','','','Quick start');
+ const done=run&&['completed','failed','stopped'].includes(run.status),pending=run?.status==='waiting',h=!!pos;
+ const live=!!run&&!done;
+ $('tools').innerHTML=B('design','Design',run?'ghost':'on')+B('debug','Debug',run?'on':'ghost')+'<i class="div"></i>'+
+ (!run?B('palette',I('add')+' Add Node','sub')+B('undo',I('undo'),'ghost','','Undo',!undo.length)+B('redo',I('redo'),'ghost','','Redo',!redo.length)+B('arrange','Arrange','ghost')+B('validate',issues.length?issues.length+' issue'+(issues.length>1?'s':''):'✓ Valid',issues.length?'danger':'green ghost','','Validate entire project'):'<span class="pill '+(run.status==='failed'?'bad':!done?'wait':'')+'">'+E(run.status)+'</span>'+B('live',h?'Return to live':'Latest',h?'sub':'ghost','','Show latest event')+(live?B('stop','Stop','danger'):'')+B('trace',I('save')+' Trace','ghost','','Export run snapshot'))+
+ '<span class="grow"></span>'+(run&&pending?(run.request?B('respond','Supply output','run','','Reply to Agent request',h):B('approve','Approve','run','','Approve request',h)+B('reject','Reject','danger','','Reject request',h)):'')+
+ B('into',I('step')+' Into','',null,'Step into',h||pending||done)+B('over','Over','',null,'Step over',h||pending||done)+B('out','Out','',null,'Step out',h||!run||pending||done||!run.current?.depth)+B('run',I('run')+(live?' Continue':done?' Run again':' Run'),'run','','',h&&live||pending)+B('inspect',I('inspect'),'mobile','','Inspector')
+}
+function library(){
+ let p=paper(),tile=(a,k,v,name,sub='',add=false,cls='')=>B(a,ico(k)+'<span class="grow">'+E(name)+(sub?'<small>'+E(sub)+'</small>':'')+'</span>'+(add?'<span class="plus">＋</span>':''),'tile '+cls,v,(add?'Insert ':'')+name);
+ const left=$('library'),scroll=left.scrollTop;
+ if(run){
+  const locs=new Map();
+  for(const e of run.events.slice(0,upto()))locs.set(e.path,e);
+  left.innerHTML=cap('Run history')+log.map((r,i)=>tile('history','workflow',i,'Run '+r.num+' · r'+r.rev,r.status+' · '+r.stamp,false,run===r?'active':'')).reverse().join('')+cap('Calls & rounds')+Array.from(locs.values()).map(e=>tile('event',e.depth?'loop':'input',e.seq,p.graphs[e.graph].name,(e.rounds.length?'R'+e.rounds.join('.')+' · ':'')+e.path,false,e.path===loc()?.path?'active':'')).join('')+note('Select an event to see the exact graph and data at that point. Earlier runs stay in this tab.');left.scrollTop=scroll;return
+ }
+ const sites=vals(p.graphs).flatMap(g=>g.nodes);
+ left.innerHTML=cap('Add node',B('hideLib','×','ghost tiny libraryClose','','Close library'))+
+ ['agent','workflow','data','branch','loop','approval','parallel','result'].map(k=>tile('insert',k,k,labels[k],'',true)).join('')+
+ '<div class="rule"></div>'+cap('Reusable agents')+(vals(p.agents).map(a=>tile('reuse',a.graph?'workflow':'agent',a.id,a.name+(vals(p.agents).filter(v=>v.name===a.name).length>1?' · '+a.id:''),(a.graph?'Workflow':'Single')+' · '+sites.filter(n=>n.agent===a.id).length+' sites',true)).join('')||m('Create a Single or Workflow Agent above.'))+
+ cap('Skills',B('newSkill','＋','tiny ghost','','Create Skill'))+vals(p.skills).map(s=>tile('addSkill','skill',s.id,s.name,'Use in a new Agent',true)).join('')+
+ cap('Graphs',B('newGraph','＋','tiny ghost','','Create reusable graph'))+vals(p.graphs).map(g=>tile('graph','workflow',g.id,g.name,g.id===p.root?'Entry graph':g.nodes.length+' nodes',false,g.id===gid?'active':'')).join('')+m('Add after the selected node. Shift-click a chain to extract an Agent.');left.scrollTop=scroll
+}
+function nav(){
+ const g=graph();
+ $('nav').innerHTML=(run?'<span class="crumbs" title="'+E(loc()?.path)+'">'+E(loc()?.path)+' · '+E(g.name)+'</span>':'<div class="crumbs">'+path.map((v,i)=>B('back',E(paper().graphs[v.graph].name),'tiny ghost',i)+' / ').join('')+B('graphEdit',E(g.name)+' ▾','ghost tiny','','Graph settings')+'</div>')+select('layer',['Both','Control','Data'],layer,'Visible connections')+B('minus','−','tiny ghost','','Zoom out')+B('fit',I('fit')+' <span id="scale">'+Math.round(scale*100)+'%</span>','tiny ghost','','Fit graph')+B('plus','＋','tiny ghost','','Zoom in')
+}
+function draw(refit=false){
+ const g=graph(),p=paper(),current=loc(),evt=new Map();
+ let welcome=$('welcome');
+ if(!welcome){welcome=document.createElement('div');welcome.id='welcome';$('view').before(welcome)}
+ const blank=!run&&g.nodes.length===2&&g.nodes.some(n=>n.kind==='input')&&g.nodes.some(n=>n.kind==='result');
+ welcome.hidden=!blank;
+ if(blank)welcome.innerHTML='<div><strong>Build a workflow</strong><p>Set the input value, then insert an Agent. Click a blue output and a named input to change a data connection.</p></div>'+B('after','＋ Add first node','primary',startId(g));
+ if(run)for(const e of run.events.slice(0,upto()))if(e.path===current?.path)evt.set(e.node,e);
+ const block=g.nodes.map(n=>{
+  const k=kind(n),id=n.id,output=n.kind==='result'?[]:outs(p,g,n),inputs=inputKeys(p,n);
+  const e=evt.get(id),selectedHere=selected===id||group.includes(id),failure=issues.some(t=>t.node===id&&t.graph===gid)||e?.check===false||e?.phase==='error';
+  const rowPort=(k,out,active,txt,title)=>B(out?'source':'destination','<span>'+E(txt)+'</span>',(out?'out':'in')+(active?' active':'')+(out?link?.from===id&&link.key===k||selected===id&&port===k?' lit':'':!safe(n.inputs,k)?' missing':''),id+'.'+k,title);
+  let description=n.kind==='loop'?'Until '+n.test:n.kind==='agent'?(p.skills[p.agents[n.agent]?.skill]?.name||p.agents[n.agent]?.name):n.kind==='branch'?n.test:n.kind==='parallel'?'Join both arms':n.kind==='result'?(e?.outputs?show(e.outputs):inputs.length+' returned'):n.kind==='approval'?'Human decision':output.length+' values';
+  let badge=e?'<span class="badge '+(failure?'error':'')+'">#'+e.seq+' '+E(e.check===false?'check failed':e.phase)+'</span>':'';
+  return '<div role="group" aria-label="'+E(n.name)+'" data-node="'+id+'" class="node '+k+(selectedHere?' sel':'')+(failure?' failed':'')+(current?.node===id?' live':'')+'" style="left:'+n.x+'px;top:'+n.y+'px">'+badge+
+  '<div class="head" tabindex="0">'+ico(k)+'<div class="grow"><small>'+labels[k]+'</small><b title="'+E(n.name)+'">'+E(n.name)+'</b></div>'+(run?(n.bp?'<span class="red">●</span>':''):B('bp','●','bp'+(n.bp?' set':''),id,(n.bp?'Remove':'Set')+' breakpoint on '+n.name))+'</div>'+
+  (!['data','input'].includes(n.kind)?B('target','›','receive'+(link?.type==='control'?' active':''),id,'Control in · '+n.name).replace('<button','<button style="top:19px"'):'')+
+  keys(n.routes).map((r,i)=>B('route',r==='next'?'→':r,'ctl'+(link?.from===id&&link.key===r?' wired':''),id+'.'+r,'Control '+r+' · '+n.name).replace('<button','<button style="top:'+(keys(n.routes).length===1?19:6+i*23)+'px"')).join('')+
+  '<div class="ports"><div>'+inputs.map(t=>rowPort(t,false,link?.type==='data',t,'Bind '+n.name+' · '+t+' ← '+(safe(n.inputs,t)||'unbound'))).join('')+'</div><div>'+output.map(t=>{
+   const v=e?.outputs&&own(e.outputs,t)?e.outputs[t]:((n.kind==='data'||n.kind==='input')&&!run?safe(n.values,t):undefined);
+   return rowPort(t,true,false,t+(v!==undefined?' · '+snip(show(v),14):''),'Output '+n.name+' · '+t+(v!==undefined?' = '+show(v):''))}).join('')+'</div></div>'+
+  (['workflow','loop','parallel'].includes(k)&&!run?B('child',k==='parallel'?'Open left arm ↗':k==='loop'?'Open loop body ↗':'Open workflow ↗','open',id):'')+
+  '<div class="foot"><small title="'+E(description)+'">'+E(description)+'</small>'+(n.check?'<span class="green" title="'+E(n.check)+'">◇</span>':'')+(!run&&n.kind!=='result'?B('after','＋','icon',id,'Add after '+n.name):'')+'</div></div>'
+ }).join('');
+ const map=$('map');map.innerHTML='<svg id="wires" width="100%" height="100%"></svg>'+block;
+ let w=0,h=0;
+ for(const el of map.querySelectorAll('.node')){w=Math.max(w,el.offsetLeft+el.offsetWidth+42);h=Math.max(h,el.offsetTop+el.offsetHeight+50)}
+ const v=$('view');if(autofit||refit)scale=Math.min(1.12,Math.max(.64,Math.min((v.clientWidth-8)/w,(v.clientHeight-6)/h)));
+ map.style.width=w+'px';map.style.height=h+'px';map.style.transform='scale('+scale+')';
+ const mw=w*scale,mh=h*scale;
+ map.style.left=Math.max(0,(v.clientWidth-mw)/2)+'px';map.style.top=Math.max(0,(v.clientHeight-mh)/2)+'px';
+ $('plane').style.width=Math.ceil(mw)+'px';$('plane').style.height=Math.ceil(mh)+'px';$('scale').textContent=Math.round(scale*100)+'%';
+ if(refit){v.scrollLeft=0;v.scrollTop=0}
+ lines();
+ const sel=map.querySelector('.node.sel');
+ if(sel&&autofit&&!refit){const a=sel.getBoundingClientRect(),b=v.getBoundingClientRect();if(a.left<b.left+5||a.right>b.right-5)v.scrollLeft+=a.left-b.left-(b.width-a.width)/2;if(a.top<b.top||a.bottom>b.bottom)v.scrollTop+=a.top-b.top-(b.height-a.height)/2}
+
+}
+function lines(){
+ const map=$('map'),rect=map.getBoundingClientRect();
+ let s='<defs>'+['#647a99','#4580d6','#cf6008'].map((c,i)=>'<marker id="arr'+i+'" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="'+c+'"/></marker>').join('')+'</defs>';
+ const coords=(act,key,out)=>{const el=map.querySelector('[data-act="'+act+'"][data-id="'+CSS.escape(key)+'"]');if(!el)return;const r=el.getBoundingClientRect();return [((out?r.right:r.left)-rect.left)/scale,((r.top+r.bottom)/2-rect.top)/scale]};
+ function wire(a,b,type,hi){
+  if(!a||!b)return;let [x,y]=a,[u,v]=b,d=Math.max(32,(u-x)*.44);
+  let cmd='M'+x+' '+y+' C'+(x+d)+' '+y+','+(u-d)+' '+v+','+(u-2)+' '+v;
+  if(u-x<26){let h=Math.max(y,v)+129+type*13;cmd='M'+x+' '+y+' C'+(x+44)+' '+y+','+(x+46)+' '+h+','+(x+14)+' '+h+' H'+(u-14)+' C'+(u-46)+' '+h+','+(u-44)+' '+v+','+(u-2)+' '+v}
+  const idx=hi?2:type;s+='<path fill="none" d="'+cmd+'" stroke="'+['#647a99','#4580d6','#cf6008'][idx]+'" stroke-width="'+(hi?2.7:2)+'" marker-end="url(#arr'+idx+')" '+(type?'stroke-dasharray="5 4"':'')+'/>'
+ }
+ const c=loc();
+ for(const n of graph().nodes){
+  if(layer!=='Data')for(const [r,v] of entries(n.routes))if(v)wire(coords('route',n.id+'.'+r,true),coords('target',v,false),0,c?.node===n.id&&c?.route===r);
+  if(layer!=='Control')for(const [k,v] of entries(n.inputs))if(v)wire(coords('source',v,true),coords('destination',n.id+'.'+k,false),1,link?.type==='data'&&link.from+'.'+link.key===v||c?.node===n.id&&!!c?.bindings?.[k])
+ }
+ $('wires').innerHTML=s
+}
+
+
+const used=(g,n,k)=>g.nodes.flatMap(a=>entries(a.inputs).filter(([t,r])=>r===n.id+'.'+k).map(([t])=>[a.id,a.name+' · '+t]));
+function sources(g,n){return [['','Choose output…'],...g.nodes.flatMap(v=>v===n||v.kind==='result'?[]:outs(P,g,v).map(k=>[v.id+'.'+k,v.name+' · '+k+'  ['+v.id+']']))]}
+function inspectNode(){
+ const g=graph(),n=pick(),p=paper(),k=kind(n),flex=['result','branch','approval'].includes(n.kind),data=n.values,agent=safe(p.agents,n.agent),s=safe(p.skills,agent?.skill);
+ let out=panel('',row(ico(k)+'<div class="grow"><div class="m">'+labels[k]+' · '+E(n.id)+'</div><h2>'+E(n.name)+'</h2></div>'+B('hideIn','×','ghost mobile'))+field('Node name',input('name',n.name,'Node name'))+
+ (group.length>1?B('extract','Extract '+group.length+' as Agent','wide sub'):''));
+ if(link){
+  const src=site(g,link.from);
+  out+=panel('Connect '+link.type,note(E(src.name)+' · '+E(link.key)+' → '+(link.type==='data'?'choose an input on a card or below.':'choose a destination card.'))+
+  select('connectTarget',[['','Destination…'],...g.nodes.filter(v=>v!==src).flatMap(v=>link.type==='control'?['data','input'].includes(v.kind)?[]:[[v.id,v.name]]:inputKeys(P,v).map(t=>[v.id+'.'+t,v.name+' · '+t]))],'','Connect to')+B('cancelLink','Cancel link','tiny wide'))
+ }
+ if(['input','data'].includes(n.kind)){
+  out+=panel(n.kind==='input'?'Input values':'Data values',m(n.kind==='input'&&gid!==P.root?'The caller supplies these values. Field names define the public inputs.':'Enter JSON, including arrays, objects or quoted text.')+keys(data).map(t=>'<div class="row"><b class="grow mono">'+E(t)+'</b>'+B('renameField','Rename','tiny ghost',t)+B('delField','×','tiny ghost danger',t,'Remove '+t)+'</div><textarea spellcheck="false" rows="'+Math.min(7,fmt(data[t]).split('\n').length)+'" class="mono" aria-label="Value '+t+'" data-set="value:'+t+'">'+E(fmt(data[t]))+'</textarea>').join('')+B('plusField','＋ Add field','wide sub'))
+ }
+ if(n.kind==='agent'){
+  const all=vals(P.graphs).flatMap(a=>a.nodes),count=all.filter(x=>x.agent===n.agent).length;
+  out+=panel('Agent definition',select('agent',vals(P.agents).map(a=>[a.id,a.name+' · '+a.id]),n.agent,'Agent definition')+m(count+' call site'+(count!==1?'s':'')+' · edits apply to this shared definition.')+
+  (agent?field('Library name',input('agentName',agent.name,'Agent name'))+(s?field('Role description',input('role',agent.role||'','Role description')):'')+B('fork','Make independent','wide')+(s?B('convert','Convert to Workflow Agent','wide sub'):B('child','Open workflow ↗','wide sub',n.id)):'')) 
+ }
+ if(n.kind==='loop'){
+  out+=panel('Loop body',select('body',vals(P.graphs).map(a=>[a.id,a.name+' · '+a.id]),n.graph,'Body graph')+B('child','Open loop body ↗','wide sub',n.id)+B('fork','Make independent','wide'))
+ }
+ if(n.kind==='parallel'){
+  out+=panel('Parallel arms',m('Both arms receive the same named inputs. This local runner schedules left then right and joins their returns.')+['left','right'].map(r=>field(r,select('arm:'+r,vals(P.graphs).map(a=>[a.id,a.name]),n.arms[r],r+' graph'))+B('child','Open '+r+' arm ↗','wide',n.id+'.'+r)).join(''))
+ }
+ if(n.kind!=='input'&&n.kind!=='data'){
+  const ps=inputKeys(p,n),src=sources(g,n);
+  out+=panel(n.kind==='result'?'Return bindings':'Input bindings',ps.map(t=>{
+    const required=params(p,n).includes(t);let ref=safe(n.inputs,t)||'';
+    return '<div class="row"><b class="mono grow">'+E(t)+'</b>'+(flex?B('renameIn','Rename','tiny ghost',t):'')+(!required?B('delIn','×','tiny ghost danger',t,'Remove input '+t):'')+'</div>'+select('bind:'+t,src.some(x=>x[0]===ref)?src:[['','Missing · '+ref],...src.slice(1)],ref,'Source for '+t)
+   }).join('')+(flex?B('plusIn','＋ Add port','wide sub'):'')+(!ps.length?m('No inputs assigned.'):''))
+ }
+ if(s){
+  out+=panel('Skill',select('skill',vals(P.skills).map(v=>[v.id,v.name+' · '+v.id]),s.id,'Skill')+m('Shared by '+vals(P.agents).filter(v=>v.skill===s.id).length+' Agent definitions.')+
+  field('Execution',select('mode',[['expression','Local expression'],['handoff','Agent handoff']],s.mode||'expression','Skill execution'))+
+  (s.mode==='handoff'?field('Instructions','<textarea rows="4" data-set="instructions" aria-label="Skill instructions">'+E(s.instructions)+'</textarea>')+m('The browser pauses for a named JSON response. The optional host runner uses the adapter you supply.'):'')+
+  field('Skill name',input('skillName',s.name,'Skill name'))+field('Inputs · comma separated',input('params',s.params.join(', '),'Skill parameters'))+
+  keys(s.outputs).map(t=>row('<b class="grow mono">'+E(t)+'</b>'+B('renameOut','Rename','tiny ghost',t)+B('delOut','×','tiny danger ghost',t,'Remove output '+t))+(s.mode==='handoff'?'':'<textarea class="mono" spellcheck="false" rows="2" aria-label="Expression '+t+'" data-set="expr:'+t+'">'+E(s.outputs[t])+'</textarea>')).join('')+
+  B('plusOut','＋ Add output','wide sub')+B('expressions','Expression help','tiny link')+field('Additional attempts',input('retries',n.retries||0,'Additional attempts','number','min="0" max="20"')))
+ }
+ if(n.kind==='branch')out+=panel('Branch',field('Boolean on named inputs',input('test',n.test,'Branch condition'))+B('expressions','Expression help','tiny link'));
+ if(n.kind==='loop'){
+  const os=outs(p,g,n);
+  out+=panel('Stop & carry',field('Exit when true · use body outputs',input('test',n.test,'Exit condition'))+
+  field('Maximum rounds',input('limit',n.limit,'Maximum rounds','number','min="1"'))+
+  m('Bind each next input to a body output or keep the initial value.')+keys(n.inputs).map(t=>field('Next '+t,select('carry:'+t,[['','Keep initial input'],...os],safe(n.carry,t)||'','Feedback for '+t))).join('')+B('expressions','Expression help','tiny link'))
+ }
+ if(n.kind!=='result'&&n.kind!=='data'){
+  out+=panel('Control flow',keys(n.routes).map(r=>field(r,select('control:'+r,[['','Not connected'],...g.nodes.filter(v=>v!==n&&!['input','data'].includes(v.kind)).map(v=>[v.id,v.name+' · '+v.id])],n.routes[r],'Route '+r))+(r==='next'?'':B('routeAdd','Insert on '+r+' →','tiny sub',r))).join(''))
+ }
+ if(n.kind!=='result'){
+  out+=panel('Output data',outs(p,g,n).map(t=>{let dest=used(g,n,t);return '<div class="row"><b class="grow mono">'+E(t)+'</b>'+B('source',I('link')+' Wire','tiny',n.id+'.'+t)+'</div>'+(dest.length?dest.map(([uid,title])=>B('select','→ '+E(title),'tiny link',uid)).join('<br>'):m('No data consumers.'))}).join(''))
+ }
+ out+=panel('Debug rules','<label class="tick"><input type="checkbox" data-set="bp" '+(n.bp?'checked':'')+'> Break before execution</label>'+
+ (n.bp?field('Local round · 0 for every round',input('bpRound',n.bpRound||0,'Breakpoint round','number','min="0"')):'')+
+ field('Assert after execution',input('check',n.check||'','Assertion','text','placeholder="Boolean expression"'))+m('Output keys · '+E(outs(p,g,n).join(', ')||'none'))+
+ (n.check?field('Local round · 0 for every round',input('checkRound',n.checkRound||0,'Assertion round','number','min="0"')):'')+
+ B('expressions','Expression help','tiny link'));
+ if(n.kind!=='input')out+=panel('',B('remove','Remove node','danger wide'));
+ return out
+}
+function inspectGraph(){
+ const g=graph();
+ return panel('Graph',field('Graph name',input('graphName',g.name,'Graph name'))+m('Graph ID · '+E(g.id))+
+ B('asAgent','Use as Workflow Agent','wide sub')+B('root','Set as entry graph','wide','','',gid===P.root)+B('delGraph','Remove unused graph','wide danger','','',gid===P.root))+
+ panel('Call sites',vals(P.graphs).flatMap(f=>f.nodes.filter(n=>n.graph===gid||n.arms&&vals(n.arms).includes(gid)||P.agents[n.agent]?.graph===gid).map(n=>B('jump',E(f.name)+' / '+E(n.name),'link',f.id+'.'+n.id))).join('<br>')||m('No callers.'))+
+ panel('Project',B('project','Manage project','wide')+B('allJson','Inspect project JSON','wide')+B('clean','Review unused components','wide'))
+}
+function references(e){
+ return entries(e.bindings||{}).map(([k,v])=>row('<span class="mono grow">'+E(k)+'</span>'+B('event','← #'+v.seq+' · '+E(v.port),'link',v.seq))).join('')
+}
+function runtimeInspect(){
+ const e=loc(),n=pick(),r=run;if(!e)return panel('Run',E(r.reason));
+ const isLive=!pos&&r.current&&['paused','waiting','ready'].includes(r.status);
+ const header=panel('Run '+r.num+' · revision '+r.rev,row(pill(r.status,r.status==='failed'?'bad':isLive?'wait':'')+pill('Checks · '+r.quality,r.quality==='failed'?'bad':'grey'))+
+ (pos?note('Inspecting event #'+pos+'. Current execution stays at the live position.'):note(E(r.reason||'Ready to step.'),r.status==='failed'))+
+ (r.status==='waiting'&&!pos?(r.request?pre(r.request)+B('respond','Supply Agent output','wide primary'):row(B('approve','Approve','primary')+B('reject','Reject','danger'))):'')+
+ (r.status==='completed'&&!pos?'<b>Run result</b>'+pre(r.result):'')+(pos?B('live','Return to live','wide sub'):''));
+ let body=panel('Execution',row(ico(kind(n))+'<h2>'+E(n.name)+'</h2>')+m(E(e.path))+
+ row(pill(e.phase||'next','grey')+pill('Attempt '+(e.attempt||1),'grey')+(e.rounds?.length?pill('R'+e.rounds.join(' · R'),'grey'):''))+
+ (e.message?m(E(e.message)):'')+(e.route?m('Control → '+E(e.route)):'')+(e.check!=null?note('Assertion '+(e.check?'passed':'failed')+' · '+E(n.check),!e.check):'')+
+ (n.test?m('Predicate · <code>'+E(n.test)+'</code>'):'')+
+ (n.agent?m('Definition · '+E(r.project.agents[n.agent].name)):''));
+ if(n.agent&&r.project.agents[n.agent].skill){
+ const s=r.project.skills[r.project.agents[n.agent].skill];body+=s.mode==='handoff'?panel('Agent handoff',pre({role:r.project.agents[n.agent].role,instructions:s.instructions,required:keys(s.outputs),request:e.requestId})):panel('Computation',pre(s.outputs));
+ }
+ body+=panel('Inputs',references(e)+pre(e.inputs||{}));
+ if(e.outputs)body+=panel('Outputs',pre(e.outputs)+entries(e.origins||{}).map(([t,v])=>B('event',E(t)+' ← #'+v.seq+' · '+E(v.port),'tiny link',v.seq)).join('<br>')+
+ entries(e.armBindings||{}).map(([arm,ports])=>entries(ports).map(([t,v])=>B('event',E(arm+'.'+t)+' ← #'+v.seq+' · '+E(v.port),'tiny link',v.seq)).join('<br>')).join('<br>'));
+ if(e.nextBindings)body+=panel('Next round bindings', entries(e.nextBindings).map(([k,b])=>row('<span class="mono grow">'+E(k)+'</span>'+B('event','← #'+b.seq+' · '+E(b.port),'link',b.seq))).join(''));
+ if(e.seq){
+  let reads=r.events.slice(0,upto()).filter(t=>vals(t.bindings).some(b=>b.seq===e.seq)||vals(t.origins||{}).some(b=>b.seq===e.seq)||vals(t.armBindings||{}).some(b=>vals(b).some(x=>x.seq===e.seq)));
+  const previous=r.events.slice(0,e.seq-1).reverse().find(t=>t.graph===e.graph&&t.node===e.node&&t.phase===e.phase&&t.path.replace(/\[\d+\]/g,'[]')===e.path.replace(/\[\d+\]/g,'[]')&&J(t.rounds)!==J(e.rounds));
+  body+=panel('Compare events',B('compare',compare===e.seq?'Unpin #'+e.seq:'Pin #'+e.seq+' for comparison','wide',e.seq)+(previous?B('compare','Compare to R'+previous.rounds.join('.')+' · #'+previous.seq,'wide sub',previous.seq):'')+
+  (compare&&compare!==e.seq?'<b>Event #'+compare+' · '+E(r.events[compare-1].node)+'</b>'+pre(r.events[compare-1].outputs)+'<b>Event #'+e.seq+'</b>'+pre(e.outputs):''));
+  body+=panel('Consumers by this event',reads.map(t=>B('event','#'+t.seq+' · '+E(t.path)+' / '+E(t.node),'link',t.seq)).join('<br>')||m('No later read is visible at this point.'));
+ }
+ return header+body
+}
+function sideBar(){
+ const el=$('inspector'),key=[gid,selected,problemList,side,!!run,run?.num,pos].join('|'),scroll=key===el.dataset.key?el.scrollTop:0;
+ el.dataset.key=key;
+ el.innerHTML=run?runtimeInspect():problemList?panel('Project validation',issues.map((i,j)=>note(B('issue',E(i.message),'link',j)+m(E([i.graph,i.node].filter(Boolean).join(' / '))),true)).join('')||note('All definitions and bindings validate. Use Run or Step Into to test the entry graph.')):side==='graph'?inspectGraph():inspectNode();
+ el.scrollTop=scroll
+}
+
+
+let savedDesign,insertRoute='';
+function bottom(){
+ const s=$('strip'),dock=$('dock');
+ if(!run){
+  dock.innerHTML='';s.innerHTML=link?'<b class="msg">Select a '+(link.type==='control'?'destination node':'named input port')+' for '+E(link.from+'.'+link.key)+'</b>'+B('cancelLink','Cancel','tiny'):group.length>1?'<span class="msg">'+group.length+' nodes selected</span>'+B('extract','Extract as Agent','tiny sub'):'<span class="legend"><i class="line"></i> Control &nbsp;<i class="line dash"></i> Data </span><span class="grow"></span><span class="m">'+graph().nodes.length+' nodes · r'+version+'</span>'+(log.length?B('history','Runs ('+log.length+')','tiny sub',0):'')+B('help','How to wire','tiny ghost');return
+ }
+ const r=run,events=r.events,c=loc();
+ s.innerHTML='<b>Run '+r.num+'</b>'+pill(r.quality==='pending'?'Pending':'Checks '+r.quality,r.quality==='failed'?'bad':'grey')+'<span class="msg">'+E(pos?'Event #'+pos+' · '+c.path:snip(r.reason,90))+'</span>'+B('fold',fold?'Show trace ↑':'Hide trace ↓','tiny ghost');
+ if(fold){dock.innerHTML='';return}
+ const rounds=new Map();for(const e of events)if(e.rounds.length)rounds.set(e.path,'R'+e.rounds.join('.')+' · '+r.project.graphs[e.graph].name+' · '+e.path);
+ const list=events.filter(e=>!filter||filter==='!'&&(e.phase==='error'||e.check===false)||filter===e.path);
+ const focusSeq=pos||events.length;
+ let focusAt=list.findIndex(e=>e.seq===focusSeq),start=Math.max(0,Math.min(list.length-350,(focusAt<0?list.length:focusAt)-165));
+ dock.innerHTML='<div class="bar"><b>Trace</b>'+select('history',log.map((q,i)=>[i,'Run '+q.num+' · r'+q.rev]),log.indexOf(r),'Select run')+
+ select('round',[['','All rounds'],['!','Failures'],...rounds],filter,'Round filter')+'<span class="grow"></span>'+B('prev','‹','',null,'Previous event',!list.some(e=>e.seq<focusSeq))+B('next','›','',null,'Next event',!list.some(e=>e.seq>focusSeq))+'</div>'+
+ '<div class="events" id="eventList"><div class="event hd"><span>#</span><span>Node</span><span>Phase</span><span>Round / call</span><span>Output / control</span></div>'+
+ list.slice(start,start+350).map(e=>{
+  let value=keys(e.outputs).length?J(e.outputs):e.message;
+  return B('event','<span>'+e.seq+'</span><span>'+E(site(r.project.graphs[e.graph],e.node)?.name)+'</span><span>'+E(e.phase)+(e.check===false?' · ✕':e.check===true?' · ✓':'')+'</span><span>'+E(e.rounds.length?'R'+e.rounds.join('.')+' / '+r.project.graphs[e.graph].name:'Root / '+r.project.graphs[e.graph].name)+'</span><span>'+E((e.route?e.route+' · ':'')+snip(value,120))+'</span>','event'+(e.seq===focusSeq?' chosen':'')+(e.check===false||e.phase==='error'?' bad':''),e.seq,'Event '+e.seq+' · '+e.path+' · '+e.node+' · '+snip(value,160))
+ }).join('')+(list.length?'':m('No events in this selection.'))+'</div>';
+ const target=dock.querySelector('.chosen');if(target)$('eventList').scrollTop=target.offsetTop-$('eventList').offsetTop-$('eventList').clientHeight/2
+}
+function paint(partial=false){
+ issues=run?[]:Flow.issues(P);
+ if(!partial){topBar();library();nav();sideBar();bottom()}else{saveIndicators();const btn=$('tools').querySelector('[data-act="validate"]');if(btn){btn.textContent=issues.length?issues.length+' issues':'✓ Valid';btn.className=issues.length?'danger':'green ghost'}library()}
+ draw()
+}
+function saveIndicators(){const s=$('header').querySelector('small');if(s)s.textContent=memory?'In memory · export':'Saved locally'}
+function goRun(r,i=0){
+ if(!run)savedDesign={gid,selected,path:clone(path)};
+ const switched=run!==r;run=r;pos=i;let c=loc();if(!c)throw Error('This run has no visible step.');
+ if(switched||c.graph!==gid)autofit=true;
+ if(switched){compare=null;filter=''}
+ gid=c.graph;selected=c.node;path=[];link=null;group=[];problemList=false;fold=false;side='';paint()
+}
+function launch(step='run',decision=undefined){
+ if(!run||['completed','failed','stopped'].includes(run.status)){
+  if(run)design();
+  if(issues.length){problemList=true;sideBar();document.body.classList.add('showIn');toast('Fix validation issues before running.');return}
+  const r=Flow.start(P);Object.assign(r,{num:nextRun++,rev:version,stamp:timestamp()});log.unshift(r);goRun(r)
+ }
+ pos=0;filter='';
+ Flow.move(run,step,decision);goRun(run);
+ if(run.status==='waiting'||run.status==='failed'||run.quality==='failed')document.body.classList.add('showIn')
+}
+function design(){
+ if(!run)return;
+ run=null;pos=0;filter='';compare=null;
+ const prior=savedDesign?.gid&&P.graphs[savedDesign.gid]?savedDesign:{gid:P.root,path:[]};
+ changeGraph(prior.gid,prior.path,prior.selected);paint()
+}
+function gotoEvent(i){
+ const e=run.events[i-1];if(!e)return;
+ if(filter&&filter!==e.path&&filter!=='!')filter='';
+ if(filter==='!'&&e.phase!=='error'&&e.check!==false)filter='';
+ goRun(run,i)
+}
+function goChild(n,arm='left'){
+ const g=graph(),sub=n.kind==='parallel'?n.arms[arm]:n.graph||safe(P.agents,n.agent)?.graph;
+ if(!sub||!P.graphs[sub])return;
+ if(path.some(x=>x.graph===sub)||sub===gid)throw Error('Circular call. Select a different definition.');
+ changeGraph(sub,[...path,{graph:g.id,node:n.id}]);document.body.classList.remove('showIn');paint()
+}
+function newNode(t,ref){
+ let id;
+ commit((p,g)=>{let n=Model.insert(p,g,selected,t,ref,insertRoute||undefined);id=n.id},{fit:true,focus:()=>{selected=id;group=[];side='';port='';insertRoute=''}});
+ document.body.classList.remove('showLib');document.body.classList.add('showIn');
+ if(t==='result')toast('Connect a control route to this result.');else if(t==='parallel')toast('Choose the joined outputs in the downstream input bindings.')
+}
+function addMenu(after,r=''){
+ if(after){selected=after;group=[];side=''}insertRoute=r;
+ document.body.classList.remove('showIn');
+ if(innerWidth<=1210){document.body.classList.add('showLib');paint();return}
+ modal('Add after '+pick().name+(r?' · '+r:''),m('A new node is inserted on the selected control route.')+'<div class="row wrap">'+['agent','workflow','data','branch','loop','parallel','approval','result'].map(k=>B('choice',I(k)+' '+labels[k],'',k)).join('')+'</div>'+cap('Existing agents')+'<div class="row wrap">'+vals(P.agents).map(a=>B('choice',E(a.name)+(a.graph?' · Workflow':' · Single')+' / '+E(a.id),'sub','reuse.'+a.id)).join('')+'</div>'+cap('Existing Skills')+'<div class="row wrap">'+vals(P.skills).map(a=>B('choice',E(a.name)+' / '+E(a.id),'','skill.'+a.id)).join('')+'</div>')
+}
+function connect(v){
+ if(!link)return;
+ const [id,k]=v.split('.'),from=link.from,key=link.key,type=link.type;
+ if(id===from)throw Error('Use Loop carry for feedback.');
+ commit((p,g)=>{
+  const n=site(g,id);if(type==='control'){if(['input','data'].includes(n.kind))throw Error('Choose a processing node.');site(g,from).routes[key]=id}
+  else{if(!k)throw Error('Choose an input port.');n.inputs[k]=from+'.'+key}
+ },{focus:()=>{selected=id;side='';port=''}});link=null;paint()
+}
+function updateBindings(p,n){
+ const old=n.inputs;n.inputs=Object.fromEntries(params(p,n).map(k=>[k,safe(old,k)||'']));
+ if(n.kind==='loop')n.carry=Object.fromEntries(entries(n.carry||{}).filter(([k])=>own(n.inputs,k)));
+}
+function sync(p,fn){
+ for(const g of vals(p.graphs))for(const n of g.nodes)if(fn(n))updateBindings(p,n)
+}
+function renameReferences(p,fn,old,key){
+ for(const g of vals(p.graphs))for(const n of g.nodes)if(fn(n))for(const x of g.nodes)for(const [k,v] of entries(x.inputs))if(v===n.id+'.'+old)x.inputs[k]=n.id+'.'+key;
+}
+function rename(obj,k,v){
+ if(k===v)return obj;
+ if(own(obj,v))throw Error('This key already exists.');
+ return Object.fromEntries(entries(obj).map(([name,value])=>[name===k?v:name,value]))
+}
+function apply(el){
+ const [a,k]=el.dataset.set.split(':'),value=el.type==='checkbox'?el.checked:el.value;
+ if(a==='project'){if(+value!==db.idx)loadProject(+value);return}
+ if(a==='layer'){layer=value;draw();return}
+ if(a==='history'){goRun(log[+value]);return}
+ if(a==='round'){filter=value;const e=run.events.filter(e=>!filter||filter==='!'&&(e.check===false||e.phase==='error')||e.path===filter).at(-1);if(e)goRun(run,e.seq);else bottom();return}
+ if(a==='connectTarget'){if(value)connect(value);return}
+ const partial=['name','role','check','checkRound','bpRound','retries','limit','expr','value','test','skillName','agentName','instructions'].includes(a);
+ commit((p,g,n)=>{
+  let ag=p.agents[n.agent],s=p.skills[ag?.skill];
+  if(['graphName','name','agentName','skillName'].includes(a)&&!value.trim())throw Error('A name is required.');
+  switch(a){
+   case 'value':n.values[k]=JSON.parse(value,(key,v)=>{if(['__proto__','prototype','constructor'].includes(key)||typeof v==='number'&&!Number.isFinite(v))throw Error('Invalid JSON field or number.');return v});break;
+   case 'name':case 'bp':case 'test':case 'check':n[a]=value;break;
+   case 'retries':case 'limit':case 'checkRound':case 'bpRound':if(!/^\d+$/.test(value))throw Error('Enter a nonnegative integer.');n[a]=Number(value);break;
+   case 'control':n.routes[k]=value;break;
+   case 'bind':n.inputs[k]=value;break;
+   case 'body':n.graph=value;updateBindings(p,n);break;
+   case 'arm':n.arms[k]=value;updateBindings(p,n);break;
+   case 'carry':n.carry??={};if(value)n.carry[k]=value;else delete n.carry[k];break;
+   case 'graphName':g.name=value;break;
+   case 'agent':n.agent=value;if(p.agents[value].graph)n.retries=0;updateBindings(p,n);break;
+   case 'agentName':ag.name=value;break;
+   case 'role':ag.role=value;break;
+   case 'skill':ag.skill=value;sync(p,x=>x.agent===ag.id);break;
+   case 'skillName':s.name=value;break;
+   case 'mode':s.mode=value;if(value==='handoff')s.instructions||='Return the requested outputs from the supplied inputs.';break;
+   case 'instructions':s.instructions=value;break;
+   case 'expr':s.outputs[k]=value;break;
+   case 'params':{
+    const ps=value.trim()?value.split(',').map(q=>q.trim()):[];
+    if(ps.some(q=>!valid(q))||new Set(ps).size!==ps.length)throw Error('Use unique input names.');
+    s.params=ps;sync(p,x=>p.agents[x.agent]?.skill===s.id);break
+   }
+  }
+ },{partial});
+ if(partial){
+  bottom();
+  for(const which of ['undo','redo']){const b=$('tools').querySelector('[data-act="'+which+'"]');if(b)b.disabled=!(which==='undo'?undo:redo).length}
+  if(a==='name')$('inspector').querySelector('h2').textContent=value;
+  if(a==='check'&&!!value!==!!$('inspector').querySelector('[data-set="checkRound"]'))sideBar()
+ }
+}
+function handlePort(a,t){
+ const plus=a.startsWith('plus'),renameKey=a.startsWith('rename'),type=a.replace(/^(plus|rename|del)/,'');
+ const step=v=>commit((p,g,n)=>{
+  const obj=type==='Field'?n.values:type==='In'?n.inputs:p.skills[p.agents[n.agent].skill].outputs;
+  if(plus){if(own(obj,v))throw Error('Duplicate field.');obj[v]=type==='Field'?0:type==='In'?'':'1'}
+  else if(renameKey){
+   if(type==='Field')return Edit.rename(p,gid,n.id,t,v);
+   if(type==='In')n.inputs=rename(obj,t,v);
+   else{const s=p.skills[p.agents[n.agent].skill];s.outputs=rename(obj,t,v);renameReferences(p,x=>p.agents[x.agent]?.skill===s.id,t,v)}
+  }else{
+   if(type==='Out'&&keys(obj).length===1)throw Error('A Skill needs at least one output.');
+   delete obj[t]
+  }
+  if(type==='Field'&&n.kind==='input')sync(p,x=>x.graph===gid||x.arms?.left===gid||p.agents[x.agent]?.graph===gid);
+ },{fit:true});
+ if(plus||renameKey)promptName((plus?'Add ':'Rename ')+({Field:'field',In:'input',Out:'output'}[type]),t||'',step,true);else step()
+}
+
+
+function action(a,v){
+ const [id,key]=v.split('.'),n=pick(),g=graph();
+ const d=$('dialog');
+ if(['close','accept','choice'].includes(a)){
+  if(a==='accept')d.accept?.();d.close();if(a==='choice')newNode(id==='reuse'?'agent':id,key);return
+ }
+ if(/^(plus|rename|del)(In|Field|Out)$/.test(a))return handlePort(a,v);
+ switch(a){
+ case 'help':showHelp();break;
+ case 'expressions':modal('Pure expressions','<p>Use the named inputs of this node. Loop stop conditions and assertions read output names.</p><pre>value * 2 + 1\nmax(0, remaining - size)\nscore >= 80 && approved\nconcat("Hello ", record.name)\n{total: sum(items), count: len(items)}</pre><p>Expressions accept JSON, field lookup, arithmetic, comparisons, boolean operations and conditional values. Functions include len, sum, lower, upper, abs, min, max, round, contains and concat.</p>'+note('There is no implicit access to other nodes, tools, prompts or external state.'));break;
+ case 'examples':modal('Open an editable project',m('Each example creates a separate copy. Edit, rewire and debug it with the same tools as a blank project.')+[['batch','Batch processing','Open the loop body to inspect two calls to one Agent.'],['eligibility','Volunteer coverage','Calculate assignments with a shared Agent.'],['rewired','Volunteer coverage · alternative','One changed data connection changes the outcome.'],['moderation','Text moderation','Classify text and wait for human approval.'],['nested','Carton packing','Follow two levels of loops inside a Workflow Agent.']].map(([k,name,text])=>'<div style="padding:8px 0">'+B('openExample',E(name)+' →','sub',k)+m(text)+'</div>').join(''));break;
+ case 'openExample':d.close();install(v==='batch'?Model.sample():clone(globalThis.WorkbenchExamples[v]));break;
+ case 'project':modal('Project settings',field('Project name','<input id="ptitle" value="'+E(P.title)+'" style="width:100%">')+m('Entry graph · '+E(P.graphs[P.root].name)+' &nbsp; / &nbsp; '+keys(P.graphs).length+' graphs · '+keys(P.agents).length+' Agents · '+keys(P.skills).length+' Skills.')+note('Drafts are stored in this browser. Run history stays in this tab. Download a trace before reloading or closing it.')+'<div class="row wrap">'+B('sample','New sample copy')+B('copy','Duplicate project')+B('export','Download JSON')+'</div>',()=>{let name=$('ptitle').value.trim();if(!name)throw Error('Enter a project name.');if(run)design();commit(p=>{p.title=name})},'Rename');break;
+ case 'new':promptName('Create empty project','Untitled '+db.projects.length,x=>install(Model.empty(x)));break;
+ case 'sample':case 'copy':d.close();{const p=a==='sample'?Model.sample():clone(P);if(a==='copy')p.title+=' copy';install(p)}break;
+ case 'export':download(paper(),paper().title);break;
+ case 'trace':download({project:run.project,number:run.num,revision:run.rev,events:run.events,status:run.status,quality:run.quality,result:run.result},P.title+'-run-'+run.num);break;
+ case 'import':$('importFile').click();break;
+ case 'allJson':modal('Project JSON',m('Advanced editing. Apply validates the definition and creates a separate copy.')+'<textarea class="mono" spellcheck="false" aria-label="Project JSON" id="rawJson">'+E(fmt(P))+'</textarea>',()=>loadJSON($('rawJson').value),'Import copy');break;
+ case 'undo':back(undo,redo);break;case 'redo':back(redo,undo);break;
+ case 'arrange':commit((p,g)=>{Model.arrange(p,g)},{fit:true});break;
+ case 'inspector':case 'inspect':document.body.classList.toggle('showIn');break;
+ case 'hideIn':document.body.classList.remove('showIn');break;
+ case 'hideLib':document.body.classList.remove('showLib');insertRoute='';break;
+ case 'validate':problemList=!problemList;side='';sideBar();document.body.classList.add('showIn');break;
+ case 'issue':{const i=issues[+v];let badSkill=Object.keys(P.skills).find(k=>i.message.startsWith('Skill '+k+' '));const caller=badSkill&&vals(P.graphs).find(g=>g.nodes.some(n=>P.agents[n.agent]?.skill===badSkill));if(caller)changeGraph(caller.id,[],caller.nodes.find(n=>P.agents[n.agent]?.skill===badSkill).id);else if(i.graph&&P.graphs[i.graph])changeGraph(i.graph,[],site(P.graphs[i.graph],i.node)?.id);else problemList=false;paint();toast(i.message)}break;
+ case 'minus':case 'plus':autofit=false;scale=Math.min(1.8,Math.max(.3,scale+(a==='plus'?.1:-.1)));draw();break;
+ case 'fit':autofit=true;draw(true);break;
+ case 'graphEdit':side='graph';problemList=false;sideBar();document.body.classList.add('showIn');break;
+ case 'graph':case 'jump':if(!run){changeGraph(id,[],key);document.body.classList.remove('showLib');paint()}break;
+ case 'root':commit(p=>{p.root=gid});break;
+ case 'delGraph':commit(p=>{if(p.root===gid||vals(p.agents).some(a=>a.graph===gid)||vals(p.graphs).some(z=>z.nodes.some(q=>q.graph===gid||vals(q.arms||{}).includes(gid))))throw Error('Remove all references before deleting this graph.');delete p.graphs[gid]},{focus:()=>changeGraph(P.root)});break;
+ case 'clean':{
+  const refs=vals(P.graphs).flatMap(g=>g.nodes).map(n=>n.agent),a=vals(P.agents).filter(q=>!refs.includes(q.id)),b=vals(P.skills).filter(q=>!vals(P.agents).some(n=>n.skill===q.id));
+  modal('Unused components',m('Remove an unused definition from the draft. Undo restores it. Referenced components are protected.')+
+  a.map(q=>B('forget','Remove Agent · '+E(q.name)+' / '+E(q.id),'danger wide clip','agents.'+q.id)).join('')+b.map(q=>B('forget','Remove Skill · '+E(q.name)+' / '+E(q.id),'danger wide clip','skills.'+q.id)).join('')+(!a.length&&!b.length?m('No unused Agents or Skills.'):''));break
+ }
+ case 'forget':d.close();commit(p=>{delete p[id][key]});break;
+ case 'newGraph':promptName('New reusable graph','Workflow '+(keys(P.graphs).length+1),name=>{let child;commit(p=>{child=Model.createGraph(p,name,{value:1});Model.register(p,name,{graph:child})},{focus:()=>changeGraph(child)})});break;
+ case 'newSkill':promptName('Create and bind a Skill','My Skill',name=>{let key;commit(p=>{key=Model.newSkill(p,name,['value'])});newNode('skill',key)});break;
+ case 'asAgent':promptName('Publish in local Agent library',g.name,name=>{commit(p=>{Model.register(p,name,{graph:gid})});toast('Added to Reusable Agents. Use it in a different graph.')});break;
+ case 'palette':case 'after':addMenu(v);break;
+ case 'routeAdd':addMenu(n.id,v);break;
+ case 'insert':case 'reuse':case 'addSkill':if(!run)newNode(a==='insert'?v:a==='reuse'?'agent':'skill',a==='insert'?undefined:v);break;
+ case 'remove':commit((p,g,n)=>{Model.remove(g,n);Model.arrange(p,g)},{fit:true});break;
+ case 'child':goChild(site(g,id),key);break;
+ case 'back':{const x=path[+v];changeGraph(x.graph,path.slice(0,+v),x.node);paint()}break;
+ case 'convert':commit(p=>Edit.convert(p,gid,n.id),{focus:()=>{const ref=P.agents[pick().agent].graph;changeGraph(ref,[...path,{graph:gid,node:n.id}],P.graphs[ref].nodes[1].id)}});toast('Original Agent retained as the first action. Use Add Node to extend it.');break;
+ case 'extract':promptName('Name the reusable workflow','New workflow',name=>{const ids=[...group];let first=g.nodes.find(n=>ids.includes(n.id)&&!g.nodes.some(x=>ids.includes(x.id)&&x.routes.next===n.id));commit(p=>Edit.extract(p,gid,ids,name),{fit:true,focus:()=>{group=[];selected=first?.id}})});break;
+ case 'fork':commit(p=>Edit.fork(p,gid,n.id));toast('This call now has its own definition. Nested references stay shared.');break;
+ case 'bp':if(!run){selected=v;side='';commit((p,g,n)=>{n.bp=!n.bp})}break;
+ case 'select':setSelected(v);break;
+ case 'source':case 'route':{
+  if(run){goNode(id);break}
+  selected=id;group=[];port=key;side='';problemList=false;
+  link=link?.from===id&&link.key===key&&link.type===(a==='source'?'data':'control')?null:{type:a==='source'?'data':'control',from:id,key};paint();break
+ }
+ case 'cancelLink':link=null;port='';paint();break;
+ case 'destination':case 'target':if(run)goNode(id);else if(link&&(a==='target')===(link.type==='control'))connect(v);else setSelected(id);break;
+ case 'design':design();break;
+ case 'debug':if(!run){if(log.length&&log[0].rev===version&&!['completed','stopped','failed'].includes(log[0].status))goRun(log[0]);else if(issues.length){problemList=true;sideBar();document.body.classList.add('showIn')}else{let r=Flow.start(P);Object.assign(r,{num:nextRun++,rev:version,stamp:timestamp()});log.unshift(r);goRun(r)}}break;
+ case 'run':case 'into':case 'over':case 'out':launch(a);break;
+ case 'respond':{
+  const req=run.request;
+  if(!req||pos)throw Error('Return to a live Agent request.');
+  modal('Supply Agent output',m('The runner provides exactly this request to the adapter. You can also supply the result manually here.')+pre(req)+m('Enter the response object. Match all output names exactly.')+'<textarea class="mono" id="reply" aria-label="Agent response" style="height:130px">'+E(fmt(Object.fromEntries(req.outputs.map(k=>[k,null]))))+'</textarea>',()=>launch('run',{id:req.id,outputs:JSON.parse($('reply').value)}),'Submit & continue');break
+ }
+ case 'approve':case 'reject':launch('run',a==='approve');break;
+ case 'stop':run.status='stopped';run.reason='Stopped by user';if(!run.events.length)log=log.filter(t=>t!==run);run.current=null;design();break;
+ case 'live':filter='';goRun(run);break;
+ case 'fold':fold=!fold;bottom();draw();break;
+ case 'event':gotoEvent(+v);break;
+ case 'compare':compare=compare===+v?null:+v;sideBar();break;
+ case 'history':goRun(log[+v]);document.body.classList.remove('showLib');break;
+ case 'prev':case 'next':{
+  const steps=run.events.filter(e=>!filter||filter==='!'&&(e.phase==='error'||e.check===false)||filter===e.path);
+  const target=a==='prev'?steps.reverse().find(e=>e.seq<upto()):steps.find(e=>e.seq>upto());if(target)gotoEvent(target.seq);break
+ }
+ }
+}
+function goNode(id){
+ const e=run.events.slice(0,upto()).reverse().find(e=>e.path===loc()?.path&&e.node===id);
+ if(e)gotoEvent(e.seq);else toast('This node has no event at the selected position.')
+}
+function guard(fn){try{return fn()}catch(e){if($('dialog').open&&$('dialogError'))$('dialogError').textContent=e.message;else toast(e.message)}}
+document.addEventListener('click',ev=>guard(()=>{
+ const btn=ev.target.closest('[data-act]');if(btn){if(!btn.disabled)action(btn.dataset.act,btn.dataset.id);return}
+ const n=ev.target.closest('[data-node]');if(!n)return;
+ if(moved){moved=false;return}
+ const id=n.dataset.node;
+ if(run){goNode(id);return}
+ if(link?.type==='control'){connect(id);return}
+ if(ev.shiftKey){
+  group=group.length?group.slice():[selected];if(group.includes(id))group=group.filter(t=>t!==id);else group.push(id);selected=group.at(-1)||id;side='';paint();return
+ }
+ link=null;setSelected(id)
+}));
+document.addEventListener('focusout',ev=>{
+ const t=ev.target;
+ if(t.tagName!=='TEXTAREA'||!t.dataset.set||t.value===t.defaultValue)return;
+ try{apply(t);t.defaultValue=t.value}catch(e){toast(e.message+' Change discarded.');paint()}
+});
+document.addEventListener('change',ev=>{
+ const t=ev.target;
+ if(!t.dataset.set||t.tagName==='TEXTAREA')return;
+ try{apply(t)}catch(e){toast(e.message+' Change discarded.');paint()}
+});
+$('importFile').onchange=async ev=>{const file=ev.target.files[0];ev.target.value='';if(!file)return;try{if(file.size>3000000)throw Error('Use a JSON project below 3 MB.');loadJSON(await file.text())}catch(e){modal('Import failed',note(E(e.message),true))}};
+document.addEventListener('keydown',e=>{
+ if($('dialog').open){if(e.key==='Enter'&&e.target.tagName==='INPUT')guard(()=>action('accept',''));return}
+ if(e.key==='Escape'){link=null;group=[];port='';insertRoute='';document.body.classList.remove('showLib','showIn');paint();return}
+ if(e.target.matches('input,textarea,select')){if(e.key==='Enter'&&(e.target.tagName==='INPUT'||e.ctrlKey||e.metaKey)){e.preventDefault();e.target.blur()}return}
+ if(e.key==='Enter'&&e.target.classList.contains('head')){let id=e.target.closest('.node').dataset.node;if(run)goNode(id);else setSelected(id);return}
+ const cmd=e.ctrlKey||e.metaKey;
+ if(cmd&&e.key.toLowerCase()==='z'){e.preventDefault();action(e.shiftKey?'redo':'undo','')}
+ if(cmd&&e.key.toLowerCase()==='s'){e.preventDefault();action('export','')}
+ if(['F5','F10','F11'].includes(e.key)) {e.preventDefault();if(!pos&&run?.status!=='waiting'&&(e.key==='F5'||!run||!['stopped','completed','failed'].includes(run.status)))guard(()=>action(e.key==='F5'?'run':e.key==='F10'?'over':e.shiftKey?'out':'into',''))}
+});
+let moved=false;
+$('map').addEventListener('pointerdown',ev=>{
+ moved=false;if(run||ev.button!==0||ev.target.closest('button')||!ev.target.closest('.head'))return;
+ const el=ev.target.closest('.node'),n=site(graph(),el.dataset.node);
+ drag={el,x:ev.clientX,y:ev.clientY,left:n.x,top:n.y,id:n.id}
+});
+document.addEventListener('pointermove',ev=>{
+ if(!drag)return;
+ const dx=(ev.clientX-drag.x)/scale,dy=(ev.clientY-drag.y)/scale;if(!moved&&Math.abs(dx)+Math.abs(dy)<5)return;
+ moved=true;drag.el.style.left=Math.max(24,Math.round(drag.left+dx))+'px';drag.el.style.top=Math.max(35,Math.round(drag.top+dy))+'px';lines()
+});
+document.addEventListener('pointerup',ev=>{if(!drag)return;const d=drag;drag=null;if(moved){
+ selected=d.id;side='';commit((p,g,n)=>{n.x=d.el.offsetLeft;n.y=d.el.offsetTop});setTimeout(()=>moved=false,0)
+}});
+document.addEventListener('pointercancel',()=>{drag=null;moved=false;draw()});
+window.addEventListener('resize',()=>draw());
+save();paint()
+})();
+
+</script>
+</body></html>

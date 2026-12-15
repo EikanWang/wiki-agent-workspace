@@ -1,0 +1,26 @@
+{
+  "card": "W10",
+  "version": 1,
+  "operation": "usage.normalize",
+  "examples": [
+    {
+      "request": {
+        "attempt": "j6",
+        "tokens": null
+      },
+      "response": {
+        "tokens": null,
+        "kind": "unknown"
+      }
+    },
+    {
+      "request": {
+        "attempt": "j6",
+        "tokens": -1
+      },
+      "response": {
+        "error": "invalid_count"
+      }
+    }
+  ]
+}

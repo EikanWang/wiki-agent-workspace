@@ -1,0 +1,194 @@
+{
+  "format": "graph-lab/1",
+  "title": "Volunteer coverage",
+  "root": "coverage",
+  "graphs": {
+    "coverage": {
+      "id": "coverage",
+      "name": "Coverage decision",
+      "nodes": [
+        {
+          "id": "source",
+          "name": "Inputs",
+          "kind": "input",
+          "x": 60,
+          "y": 60,
+          "inputs": {},
+          "routes": {
+            "next": "local"
+          },
+          "values": {
+            "onDuty": 4,
+            "localReserve": 1,
+            "regionalReserve": 3
+          }
+        },
+        {
+          "id": "settings",
+          "name": "Policy",
+          "kind": "data",
+          "x": 60,
+          "y": 330,
+          "inputs": {},
+          "routes": {},
+          "values": {
+            "minimum": 6,
+            "yesLabel": "Ready",
+            "noLabel": "Recruit"
+          }
+        },
+        {
+          "id": "local",
+          "name": "Local plan",
+          "kind": "agent",
+          "x": 342,
+          "y": 60,
+          "inputs": {
+            "staff": "source.onDuty",
+            "reserve": "source.localReserve",
+            "required": "settings.minimum"
+          },
+          "routes": {
+            "next": "regional"
+          },
+          "agent": "assess"
+        },
+        {
+          "id": "regional",
+          "name": "Regional plan",
+          "kind": "agent",
+          "x": 624,
+          "y": 60,
+          "inputs": {
+            "staff": "source.onDuty",
+            "reserve": "source.regionalReserve",
+            "required": "settings.minimum"
+          },
+          "routes": {
+            "next": "enough"
+          },
+          "agent": "assess"
+        },
+        {
+          "id": "enough",
+          "name": "Can we open?",
+          "kind": "branch",
+          "x": 906,
+          "y": 60,
+          "inputs": {
+            "gap": "local.remaining"
+          },
+          "routes": {
+            "yes": "ready",
+            "no": "recruit"
+          },
+          "test": "gap === 0"
+        },
+        {
+          "id": "ready",
+          "name": "Ready",
+          "kind": "result",
+          "x": 1188,
+          "y": 60,
+          "inputs": {
+            "action": "settings.yesLabel",
+            "localCount": "local.people",
+            "regionalCount": "regional.people"
+          },
+          "routes": {}
+        },
+        {
+          "id": "recruit",
+          "name": "Recruit",
+          "kind": "result",
+          "x": 1188,
+          "y": 330,
+          "inputs": {
+            "action": "settings.noLabel",
+            "localCount": "local.people",
+            "regionalCount": "regional.people"
+          },
+          "routes": {}
+        }
+      ]
+    },
+    "plan": {
+      "id": "plan",
+      "name": "Evaluate one plan",
+      "nodes": [
+        {
+          "id": "source",
+          "name": "Inputs",
+          "kind": "input",
+          "x": 60,
+          "y": 60,
+          "inputs": {},
+          "routes": {
+            "next": "count"
+          },
+          "values": {
+            "staff": 0,
+            "reserve": 0,
+            "required": 0
+          }
+        },
+        {
+          "id": "count",
+          "name": "Count people",
+          "kind": "agent",
+          "x": 342,
+          "y": 60,
+          "inputs": {
+            "staff": "source.staff",
+            "reserve": "source.reserve",
+            "required": "source.required"
+          },
+          "routes": {
+            "next": "summary"
+          },
+          "agent": "coordinator"
+        },
+        {
+          "id": "summary",
+          "name": "Plan totals",
+          "kind": "result",
+          "x": 624,
+          "y": 60,
+          "inputs": {
+            "people": "count.people",
+            "remaining": "count.remaining"
+          },
+          "routes": {}
+        }
+      ]
+    }
+  },
+  "agents": {
+    "assess": {
+      "id": "assess",
+      "name": "Plan assessment",
+      "graph": "plan"
+    },
+    "coordinator": {
+      "id": "coordinator",
+      "name": "Coordinator",
+      "role": "Count the roster",
+      "skill": "totals"
+    }
+  },
+  "skills": {
+    "totals": {
+      "id": "totals",
+      "name": "Roster arithmetic",
+      "params": [
+        "staff",
+        "reserve",
+        "required"
+      ],
+      "outputs": {
+        "people": "staff + reserve",
+        "remaining": "max(0, required - staff - reserve)"
+      }
+    }
+  }
+}

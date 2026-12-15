@@ -1,0 +1,27 @@
+{
+  "card": "W06",
+  "version": 1,
+  "operation": "boundary.read",
+  "examples": [
+    {
+      "request": {
+        "run": "R",
+        "before": 6
+      },
+      "response": {
+        "snapshot": "S5",
+        "base": 80,
+        "through": 5
+      }
+    },
+    {
+      "request": {
+        "run": "R",
+        "before": 9
+      },
+      "response": {
+        "error": "no_boundary"
+      }
+    }
+  ]
+}

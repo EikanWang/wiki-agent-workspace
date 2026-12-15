@@ -1,0 +1,309 @@
+{
+  "product": "Visual Programming Environment for Agent Systems",
+  "release": "V13.0",
+  "baseline": "V12.0",
+  "date": "2026-12-14",
+  "defaultGraphSchema": 4,
+  "profiles": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "cases": {
+    "inherited": 250,
+    "added": 16,
+    "total": 266,
+    "pilot": 42,
+    "jointGates": 6,
+    "legacyIntegration": 25
+  },
+  "modules": [
+    {
+      "id": "01",
+      "path": "modules/01-Library.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Version resolution",
+          "change": "Keep immutable definition revisions, binding pins and layout revisions independent. Resolve the run digest once. Reopening a historical selection must never follow a newer catalog head."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 builds a local version catalog, draft generations, permission checks and immutable binding resolution. M5 adds scoped adoption and rollback."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Pin distinct Single and Workflow definitions by project and revision. Keep a reverse index over exact bindings and adopt changes at selected sites only."
+        }
+      ]
+    },
+    {
+      "id": "02",
+      "path": "modules/02-Adapters.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Execution adapter",
+          "change": "Report the exact role, scope, tool grant, provider effect identity and observation availability. Revoke before any fresh dispatch and reconcile a possibly sent request before retrying."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 defines adapter contracts and scripted providers. M4 adds raw Wiki and performance observations without embedding route decisions."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Resolve model and tool bindings at the original leaf. The Workflow Agent has no separate model session and no implied grants."
+        }
+      ]
+    },
+    {
+      "id": "03",
+      "path": "modules/03-Skills.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Skill boundary",
+          "change": "Pin the selected package per authorized leaf call site. Record its loader receipt, isolate its context and reject the propagation of Skill text, credentials or private scratch data through child ports."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 builds the editor, package store and pinned invocation adapter. Exercise local verification through module 07 and report live support separately."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Retain the exact Skill revision and private configuration on Step 1. A wrapper cannot inherit or propagate the active Skill."
+        }
+      ]
+    },
+    {
+      "id": "04",
+      "path": "modules/04-Data.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Editable data",
+          "change": "Expose field-level evolution in the right inspector. Require projections for cross-scope reads. Show immutable versions plus carry, derivation and consumer links at the selected commit."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 implements editable data definitions, typed projections, immutable values and artifact storage using the project database and private file roots."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Preserve stable port IDs and explicit mappings across conversion. Seal named outputs once and preserve missing, null and projected values."
+        }
+      ]
+    },
+    {
+      "id": "05",
+      "path": "modules/05-Agents.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Nested calls",
+          "change": "Pin child definitions and public outputs. Allocate a child invocation exactly once per caller operation. Enforce independent local numbering, no recursive ancestor call and single return consumption."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 builds isolated leaf Agents. M2 adds composite Agents, immutable child bindings and bounded delegation."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Implement the Composite Pattern and Convert to Workflow Agent command. Keep the full original leaf at entry, expose Add Node and permit nested version-pinned reuse."
+        }
+      ]
+    },
+    {
+      "id": "06",
+      "path": "modules/06-Canvas.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Workspace",
+          "change": "Build the single workspace and apply UIX-01 through UIX-04. A nested Loop is an editable region that must preserve its interface during lowering. Keep the inspector and history in the parent shell."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 extends the single HTML shell with stencils, graph edits and shared validation. M2 adds nested editing. M3 binds debugging to the same canvas."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Enter the child canvas on conversion and select Step 1. Add existing, new and nested Agents, paired control regions and approval waits. Restore caller focus on return."
+        }
+      ]
+    },
+    {
+      "id": "07",
+      "path": "modules/07-Runtime.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Scheduling",
+          "change": "Implement T01–T15 in one scheduler. Cover NLP-01 through NLP-06 and TXN-01 through TXN-07. Test each publication set before and after commit. Separate business repeats, transport retries and new runs."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 builds a graph scheduler and durable outbox. M2 adds nested activations. M3 completes recovery. M4 installs both domain workflows through that scheduler."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Lower the common invocation contract to existing leaf or schema 4 child operations. Validate the active path and enforce one continuation per activation."
+        }
+      ]
+    },
+    {
+      "id": "08",
+      "path": "modules/08-Inspection.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Selection",
+          "change": "Pin owner and view run, event, cut and optional version. Recheck visibility for each projection. Test stale responses, child seal versus parent return and the absence of future versions in every panel."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 records operation inputs and outputs. M2 indexes data, computation and control history. M3 binds all three projections to the same commit cut."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Correlate original site, converted call, child invocation, local Round and attempt. Keep each historical snapshot pinned to its own versions."
+        }
+      ]
+    },
+    {
+      "id": "09",
+      "path": "modules/09-Debugger.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Live controls",
+          "change": "Implement BRK-01 through BRK-06. Persist rules, hit sets, held continuations, steps and receipts. Keep read navigation independent of live control. A historical selection conveys no dispatch authority."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M3 implements pause, stepping, assertions, historical selection and safe forks against the scheduler developed in M1 and M2."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Leave boundary checks on the public result. Rebind private probes explicitly. Debug Continue cannot approve a human Wait."
+        }
+      ]
+    },
+    {
+      "id": "10",
+      "path": "modules/10-Evaluation.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Assertion outcome",
+          "change": "Publish check facts with the committed output. Link the rule, exact observed version and applicability. Compute the aggregate verdict independently of execution. A successful later Round cannot erase an earlier required failure."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 captures usage at dispatch. M5 implements paired trials, reviewed cases and regression checks. M6 verifies release evidence."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Compare the original and converted public outputs, grants, invocation counts and budgets. Separate wrapper overhead from model work."
+        }
+      ]
+    },
+    {
+      "id": "11",
+      "path": "modules/11-Architecture.md",
+      "history": [
+        {
+          "revision": 1,
+          "release": "V11.0",
+          "area": "Integration decision",
+          "change": "Preserve M1 and its six joint checks. Track INT-01 and INT-02 and collect the full additional evidence set. Require cross-module evidence before claiming integrated debugging."
+        },
+        {
+          "revision": 2,
+          "release": "V12.0",
+          "area": "Development from an empty repository",
+          "change": "M1 establishes shared contracts and test isolation. M5 verifies Pilot-42 and G1–G6. M6 verifies integrated behavior and fresh installation."
+        },
+        {
+          "revision": 3,
+          "release": "V13.0",
+          "area": "Workflow Agent conversion",
+          "change": "Verify the sixteen conversion cases on the integrated build. Preserve prior test IDs, pilot membership and independent release evidence."
+        }
+      ]
+    }
+  ],
+  "changes": [
+    "Restore the complete product blueprint to the PDF.",
+    "Bundle the full module, contract and acceptance texts in the English reading edition.",
+    "Map each case to its chapter, engineering owner, stage and validation path.",
+    "Include the existing Studio entry points and distinguish illustration from product evidence."
+  ],
+  "versionPolicy": "Guide revisions retain product V13.0 and graph schema 4. The case inventory includes 225 original cases, 25 V11 integration cases and 16 V13 conversion cases. The three LAB entries remain research. Pilot-42 selects existing IDs. Joint gates G1 through G6 are separate.",
+  "foundation": {
+    "generator": "bootstrap.py",
+    "guide": "Greenfield.md",
+    "check": "tools/check_greenfield.py",
+    "databaseVersion": 2,
+    "delivered": "M0",
+    "remaining": [
+      "M1",
+      "M2",
+      "M3",
+      "M4",
+      "M5",
+      "M6"
+    ]
+  }
+}

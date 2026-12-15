@@ -1,0 +1,2 @@
+﻿id,task,requirements,action,expected,evidence,slice,status,observed,buildSha256,evidenceRef,reviewer
+GX-01,L03,NL-04 NL-11 NL-12,Repeat the manual trial with assisted design disabled. Then demonstrate creation and a targeted edit on a separate withheld third domain with assistance enabled.,"Both tests pass independently on the frozen build. No new core code, fixed responses or hard-wired templates. Applying the proposal still requires separate launch.",Independent manual and assisted evidence on the release build,G2,unverified,,,,

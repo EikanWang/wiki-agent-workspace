@@ -1,0 +1,180 @@
+{
+  "purpose": "Synthetic inspection assertions for the schema 4 composition project. Exclude from execution inputs.",
+  "root": "optimize@1",
+  "limit": 2,
+  "minGainPercent": 3,
+  "runs": [
+    {
+      "id": "A",
+      "goal": 70,
+      "start": 100,
+      "status": "completed",
+      "reason": "target_met",
+      "rounds": [
+        {
+          "round": 1,
+          "input": 100,
+          "source": "startUs",
+          "verified": 76,
+          "saved": 24,
+          "childReturn": "completed",
+          "decision": false,
+          "requested": "repeat",
+          "effective": "repeat",
+          "attempts": [
+            {
+              "local": 1,
+              "plan": "layout",
+              "observed": 99,
+              "verified": 100,
+              "saved": 0,
+              "outcome": "rejected",
+              "requested": "repeat",
+              "effective": "repeat"
+            },
+            {
+              "local": 2,
+              "plan": "spill",
+              "observed": 76,
+              "verified": 76,
+              "saved": 24,
+              "outcome": "accepted",
+              "requested": "accepted",
+              "effective": "accepted"
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "input": 76,
+          "source": "tune[1].verified",
+          "verified": 69,
+          "saved": 7,
+          "childReturn": "completed",
+          "decision": true,
+          "requested": "target_met",
+          "effective": "target_met",
+          "attempts": [
+            {
+              "local": 1,
+              "plan": "sync",
+              "observed": 69,
+              "verified": 69,
+              "saved": 7,
+              "outcome": "accepted",
+              "requested": "accepted",
+              "effective": "accepted"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "goal": 68,
+      "start": 100,
+      "status": "partial",
+      "reason": "budget_exhausted",
+      "rounds": [
+        {
+          "round": 1,
+          "input": 100,
+          "source": "startUs",
+          "verified": 76,
+          "saved": 24,
+          "childReturn": "completed",
+          "decision": false,
+          "requested": "repeat",
+          "effective": "repeat",
+          "attempts": [
+            {
+              "local": 1,
+              "plan": "layout",
+              "observed": 99,
+              "verified": 100,
+              "saved": 0,
+              "outcome": "rejected",
+              "requested": "repeat",
+              "effective": "repeat"
+            },
+            {
+              "local": 2,
+              "plan": "spill",
+              "observed": 76,
+              "verified": 76,
+              "saved": 24,
+              "outcome": "accepted",
+              "requested": "accepted",
+              "effective": "accepted"
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "input": 76,
+          "source": "tune[1].verified",
+          "verified": 69,
+          "saved": 7,
+          "childReturn": "completed",
+          "decision": false,
+          "requested": "repeat",
+          "effective": "budget_exhausted",
+          "attempts": [
+            {
+              "local": 1,
+              "plan": "sync",
+              "observed": 69,
+              "verified": 69,
+              "saved": 7,
+              "outcome": "accepted",
+              "requested": "accepted",
+              "effective": "accepted"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "goal": 70,
+      "start": 100,
+      "status": "partial",
+      "reason": "round_exhausted",
+      "rounds": [
+        {
+          "round": 1,
+          "input": 100,
+          "source": "startUs",
+          "verified": 100,
+          "saved": 0,
+          "childReturn": "partial",
+          "decision": null,
+          "requested": "round_exhausted",
+          "effective": "round_exhausted",
+          "attempts": [
+            {
+              "local": 1,
+              "plan": "layout",
+              "observed": 99,
+              "verified": 100,
+              "saved": 0,
+              "outcome": "rejected",
+              "requested": "repeat",
+              "effective": "repeat"
+            },
+            {
+              "local": 2,
+              "plan": "spill",
+              "observed": 98,
+              "verified": 100,
+              "saved": 0,
+              "outcome": "rejected",
+              "requested": "repeat",
+              "effective": "budget_exhausted"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

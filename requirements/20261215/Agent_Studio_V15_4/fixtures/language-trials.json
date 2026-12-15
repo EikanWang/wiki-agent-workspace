@@ -1,0 +1,101 @@
+{
+  "format": "author-trial/1",
+  "description": "External tester inputs and independent expected observations. Never install as provider responses or graph definitions.",
+  "examples": [
+    {
+      "case": "RT-17",
+      "profile": "authorized-wiki",
+      "messages": [
+        "Does kernel K support Windows, and did CI verify it?",
+        "R2, on Windows."
+      ],
+      "observations": {
+        "questions": 1,
+        "businessCallsBeforeReady": 0,
+        "businessCalls": 1,
+        "scope": "R2",
+        "businessRounds": 2,
+        "citations": {
+          "C7": "E12@2",
+          "C9": "E14@1"
+        }
+      }
+    },
+    {
+      "case": "RT-18",
+      "profile": "fake-gpu-0",
+      "messages": [
+        "Optimize the kernel in the local test profile.",
+        "Target median latency at most 70 microseconds."
+      ],
+      "observations": {
+        "questions": 1,
+        "businessCallsBeforeReady": 0,
+        "businessCalls": 1,
+        "targetUs": 70,
+        "promotions": 2,
+        "finalMedianUs": 69
+      }
+    },
+    {
+      "case": "RT-18",
+      "profile": "fake-gpu-0",
+      "messages": [
+        "Optimize the kernel in the local test profile.",
+        "Target median latency at most 80 microseconds."
+      ],
+      "observations": {
+        "questions": 1,
+        "businessCallsBeforeReady": 0,
+        "businessCalls": 1,
+        "targetUs": 80,
+        "promotions": 1,
+        "finalMedianUs": 76
+      }
+    },
+    {
+      "case": "RT-19",
+      "profile": null,
+      "messages": [
+        "Optimize RMSNorm on BMG.",
+        "FP16, shape [4096, 8192].",
+        "Target median latency at most 70 microseconds."
+      ],
+      "observations": {
+        "questions": 2,
+        "businessCallsBeforeReady": 0,
+        "businessCalls": 0,
+        "execution": "partial",
+        "reason": "profile_unavailable",
+        "experiments": 0
+      }
+    },
+    {
+      "case": "DT-01",
+      "target": "empty-draft",
+      "messages": [
+        "Build an evidence workflow that retries review.",
+        "Use the four approved evidence roles. Send evidence faults to research and wording faults to writing. Allow at most six business rounds and return partial if coverage is incomplete."
+      ],
+      "observations": {
+        "draftWritesBeforeApply": 0,
+        "runCount": 0,
+        "requiresExplicitApply": true
+      }
+    },
+    {
+      "case": "DT-02",
+      "target": "two-site-draft",
+      "messages": [
+        "Change the target to 80.",
+        "Only the second site's editable latency target, in microseconds."
+      ],
+      "observations": {
+        "draftWritesBeforeApply": 0,
+        "runCount": 0,
+        "changedSitesInPreview": 1,
+        "afterDiscard": "unchanged"
+      }
+    }
+  ]
+}

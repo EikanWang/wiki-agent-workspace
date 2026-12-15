@@ -1,0 +1,408 @@
+{
+  "format": "graph-lab/1",
+  "title": "Performance • Rank the next bottleneck",
+  "root": "main",
+  "graphs": {
+    "main": {
+      "id": "main",
+      "name": "Main",
+      "nodes": [
+        {
+          "id": "entry",
+          "kind": "input",
+          "name": "Input",
+          "inputs": {},
+          "routes": {
+            "next": "optimize"
+          },
+          "values": {
+            "state": {
+              "base": "B0",
+              "us": 100,
+              "guard": 200,
+              "tried": [],
+              "trials": 0
+            },
+            "policy": {
+              "goal": 70,
+              "minGain": 3,
+              "maxGuard": 2,
+              "budget": 4
+            }
+          },
+          "x": 40,
+          "y": 66
+        },
+        {
+          "id": "optimize",
+          "kind": "loop",
+          "name": "Optimize",
+          "inputs": {
+            "state": "entry.state",
+            "policy": "entry.policy"
+          },
+          "routes": {
+            "next": "output"
+          },
+          "graph": "trial",
+          "test": "reason !== \"repeat\"",
+          "limit": 6,
+          "carry": {
+            "state": "state"
+          },
+          "x": 322,
+          "y": 52
+        },
+        {
+          "id": "output",
+          "kind": "result",
+          "name": "Result",
+          "inputs": {
+            "state": "optimize.state",
+            "reason": "optimize.reason"
+          },
+          "routes": {},
+          "x": 604,
+          "y": 66
+        }
+      ]
+    },
+    "trial": {
+      "id": "trial",
+      "name": "One Round",
+      "nodes": [
+        {
+          "id": "entry",
+          "kind": "input",
+          "name": "Input",
+          "inputs": {},
+          "routes": {
+            "next": "profile"
+          },
+          "values": {
+            "state": {
+              "base": "B0",
+              "us": 100,
+              "guard": 200,
+              "tried": [],
+              "trials": 0
+            },
+            "policy": {
+              "goal": 70,
+              "minGain": 3,
+              "maxGuard": 2,
+              "budget": 4
+            }
+          },
+          "x": 40,
+          "y": 80
+        },
+        {
+          "id": "catalog",
+          "kind": "data",
+          "name": "Fixture",
+          "inputs": {},
+          "routes": {},
+          "values": {
+            "scores": {
+              "B0": {
+                "memory": 25,
+                "compute": 12
+              },
+              "B1": {
+                "memory": 3,
+                "compute": 11
+              },
+              "BC": {
+                "memory": 18,
+                "compute": 4
+              }
+            },
+            "observations": {
+              "B0": {
+                "memory": {
+                  "base": "B0",
+                  "plan": "memory",
+                  "head": "B1",
+                  "us": 76,
+                  "guard": 200,
+                  "correct": true
+                },
+                "compute": {
+                  "base": "B0",
+                  "plan": "compute",
+                  "head": "BC",
+                  "us": 88,
+                  "guard": 200,
+                  "correct": true
+                }
+              },
+              "B1": {
+                "memory": {
+                  "base": "B1",
+                  "plan": "memory",
+                  "head": "BM",
+                  "us": 74,
+                  "guard": 200,
+                  "correct": true
+                },
+                "compute": {
+                  "base": "B1",
+                  "plan": "compute",
+                  "head": "B2",
+                  "us": 69,
+                  "guard": 200,
+                  "correct": true
+                }
+              },
+              "BC": {
+                "memory": {
+                  "base": "BC",
+                  "plan": "memory",
+                  "head": "B3",
+                  "us": 68,
+                  "guard": 200,
+                  "correct": true
+                },
+                "compute": {
+                  "base": "BC",
+                  "plan": "compute",
+                  "head": "B4",
+                  "us": 90,
+                  "guard": 200,
+                  "correct": true
+                }
+              }
+            }
+          },
+          "x": 40,
+          "y": 294
+        },
+        {
+          "id": "profile",
+          "kind": "agent",
+          "name": "Profile",
+          "inputs": {
+            "state": "entry.state",
+            "scores": "catalog.scores"
+          },
+          "routes": {
+            "next": "rank"
+          },
+          "agent": "profile",
+          "x": 322,
+          "y": 159
+        },
+        {
+          "id": "rank",
+          "kind": "agent",
+          "name": "Rank",
+          "inputs": {
+            "state": "entry.state",
+            "policy": "entry.policy",
+            "covered": "profile.covered",
+            "memory": "profile.memory",
+            "compute": "profile.compute"
+          },
+          "routes": {
+            "next": "eligible"
+          },
+          "agent": "rank",
+          "x": 604,
+          "y": 132
+        },
+        {
+          "id": "eligible",
+          "kind": "branch",
+          "name": "Experiment?",
+          "inputs": {
+            "plan": "rank.plan"
+          },
+          "routes": {
+            "yes": "measure",
+            "no": "idle"
+          },
+          "test": "plan === \"memory\" || plan === \"compute\"",
+          "x": 886,
+          "y": 200
+        },
+        {
+          "id": "idle",
+          "kind": "result",
+          "name": "No experiment",
+          "inputs": {
+            "state": "entry.state",
+            "reason": "rank.plan"
+          },
+          "routes": {},
+          "x": 1168,
+          "y": 52
+        },
+        {
+          "id": "measure",
+          "kind": "agent",
+          "name": "Measure",
+          "inputs": {
+            "state": "entry.state",
+            "plan": "rank.plan",
+            "observations": "catalog.observations"
+          },
+          "routes": {
+            "next": "gate"
+          },
+          "agent": "measure",
+          "x": 1168,
+          "y": 266
+        },
+        {
+          "id": "gate",
+          "kind": "agent",
+          "name": "Validate",
+          "inputs": {
+            "state": "entry.state",
+            "policy": "entry.policy",
+            "plan": "rank.plan",
+            "sample": "measure.sample"
+          },
+          "routes": {
+            "next": "advance"
+          },
+          "agent": "gate",
+          "x": 1450,
+          "y": 146
+        },
+        {
+          "id": "advance",
+          "kind": "agent",
+          "name": "Advance",
+          "inputs": {
+            "state": "entry.state",
+            "policy": "entry.policy",
+            "plan": "rank.plan",
+            "sample": "measure.sample",
+            "verdict": "gate.verdict"
+          },
+          "routes": {
+            "next": "result"
+          },
+          "agent": "advance",
+          "x": 1732,
+          "y": 132
+        },
+        {
+          "id": "result",
+          "kind": "result",
+          "name": "Trial result",
+          "inputs": {
+            "state": "advance.state",
+            "reason": "advance.reason"
+          },
+          "routes": {},
+          "x": 2014,
+          "y": 187
+        }
+      ]
+    }
+  },
+  "agents": {
+    "profile": {
+      "id": "profile",
+      "name": "Profile",
+      "role": "Read estimated recoverable microseconds for the current baseline and mask rejected plans.",
+      "skill": "profileSkill"
+    },
+    "rank": {
+      "id": "rank",
+      "name": "Rank",
+      "role": "Stop when required or select the largest eligible estimated saving. Compute wins a tie.",
+      "skill": "rankSkill"
+    },
+    "measure": {
+      "id": "measure",
+      "name": "Measure",
+      "role": "Read the matching synthetic experiment result or supply a named sample through handoff.",
+      "skill": "measureSkill"
+    },
+    "gate": {
+      "id": "gate",
+      "name": "Validate",
+      "role": "Check identity, correctness, measured improvement and guard regression independently of ranking.",
+      "skill": "gateSkill"
+    },
+    "advance": {
+      "id": "advance",
+      "name": "Advance",
+      "role": "Update a simulation baseline only after a successful gate. A rejected plan is ineligible on the same baseline.",
+      "skill": "advanceSkill"
+    }
+  },
+  "skills": {
+    "profileSkill": {
+      "id": "profileSkill",
+      "name": "Profile rule",
+      "params": [
+        "state",
+        "scores"
+      ],
+      "outputs": {
+        "covered": "contains(scores, state.base)",
+        "memory": "!contains(scores, state.base) || contains(state.tried, \"memory\") ? 0 : scores[state.base].memory",
+        "compute": "!contains(scores, state.base) || contains(state.tried, \"compute\") ? 0 : scores[state.base].compute"
+      }
+    },
+    "rankSkill": {
+      "id": "rankSkill",
+      "name": "Rank rule",
+      "params": [
+        "state",
+        "policy",
+        "covered",
+        "memory",
+        "compute"
+      ],
+      "outputs": {
+        "plan": "state.us <= 0 || state.guard <= 0 || policy.goal <= 0 || policy.minGain <= 0 || policy.maxGuard < 0 || policy.budget < 0 || policy.budget % 1 !== 0 || state.trials < 0 || state.trials % 1 !== 0 ? \"invalid_inputs\" : state.us <= policy.goal ? \"target_met\" : state.trials >= policy.budget ? \"experiment_budget_exhausted\" : !covered ? \"coverage_missing\" : 100 * max(memory, compute) < policy.minGain * state.us ? \"no_candidate\" : memory > compute ? \"memory\" : \"compute\""
+      }
+    },
+    "measureSkill": {
+      "id": "measureSkill",
+      "name": "Measure rule",
+      "params": [
+        "state",
+        "plan",
+        "observations"
+      ],
+      "outputs": {
+        "sample": "observations[state.base][plan]"
+      }
+    },
+    "gateSkill": {
+      "id": "gateSkill",
+      "name": "Validate rule",
+      "params": [
+        "state",
+        "policy",
+        "plan",
+        "sample"
+      ],
+      "outputs": {
+        "verdict": "sample.base !== state.base || sample.plan !== plan || sample.head === state.base || sample.head === \"\" || concat(\"\", sample.head) !== sample.head || sample.us <= 0 || sample.guard <= 0 || (sample.correct !== true && sample.correct !== false) ? \"invalid_measurement\" : !sample.correct ? \"incorrect\" : 100 * (state.us - sample.us) < policy.minGain * state.us ? \"insufficient_gain\" : 100 * (sample.guard - state.guard) > policy.maxGuard * state.guard ? \"guard_regression\" : \"accepted\""
+      }
+    },
+    "advanceSkill": {
+      "id": "advanceSkill",
+      "name": "Advance rule",
+      "params": [
+        "state",
+        "policy",
+        "plan",
+        "sample",
+        "verdict"
+      ],
+      "outputs": {
+        "state": "verdict === \"accepted\" ? {base: sample.head, us: sample.us, guard: sample.guard, tried: [], trials: state.trials + 1} : {base: state.base, us: state.us, guard: state.guard, tried: concat(state.tried, [plan]), trials: state.trials + 1}",
+        "reason": "verdict === \"invalid_measurement\" ? \"invalid_measurement\" : verdict === \"accepted\" && sample.us <= policy.goal ? \"target_met\" : state.trials + 1 >= policy.budget ? \"experiment_budget_exhausted\" : \"repeat\""
+      }
+    }
+  }
+}

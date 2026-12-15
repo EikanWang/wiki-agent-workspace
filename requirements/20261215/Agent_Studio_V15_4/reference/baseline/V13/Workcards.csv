@@ -1,0 +1,23 @@
+ID,Area,Owner role,Outcome,Interface,Independent acceptance
+W01,Canvas,Author,Edit one repeat edge without changing pins,graph.edit,Check saved mapping and undo
+W02,Graph,Validator,Validate a draft against a fixed catalog,graph.validate,Reject bad limits before dispatch
+W03,Catalog,Resolver,Resolve one immutable Skill,pin.resolve,No fallback to latest
+W04,Runtime,Dispatcher,Dispatch one operation with a durable key,work.dispatch,Duplicate request returns existing job
+W05,Runtime,Committer,"Commit event, state and next job together",transition.commit,Interrupt commit and check atomicity
+W06,Storage,Snapshot,Read one sealed boundary,boundary.read,Missing snapshot causes zero calls
+W07,Inspector,History,Show authorized history at a cursor,history.read,No later value or dispatch
+W08,Debugger,Fork,Plan a prefix-only fork,branch.plan,No inherited suffix work
+W09,Effects,Workspace,Create an isolated diff,patch.create,No provider writes
+W10,Adapters,Meter,Normalize a missing usage field,usage.normalize,Preserve explicit zero separately
+W11,Feedback,Capture,Attach feedback to one event,feedback.append,Reject unauthorized evidence
+W12,QA,CaseStore,Save one reviewed expectation,case.save,Protect previous expected result
+W13,Skills,Revision,Create a separate Skill revision,skill.revise,No automatic adoption
+W14,Adapters,Analyst,Read the pinned fixture Skill,skill.invoke,Original pin returns slow at 80
+W15,Adapters,Profiler,Return an external observation only,sample.measure,Never return a verdict
+W16,Evaluation,Checks,Evaluate the reviewed condition,case.evaluate,A failed case cannot pass
+W17,Comparison,Diff,Align two suffix paths,diff.align,Show missing work explicitly
+W18,Policy,Approval,Bind reviewer approval to exact scope,review.authorize,Reject stale or widened authority
+W19,Catalog,Adoption,Adopt a reviewed binding atomically,binding.commit,Retry a lost receipt without another revision
+W20,Catalog,Rollback,Restore one site as a new revision,binding.restore,Preserve unrelated edits
+W21,Feedback,Verification,Resolve feedback from a fresh run,feedback.verify,A failed fresh check reopens the issue
+W22,QA,Gate,Evaluate a release manifest,release.evaluate,Unknown or absent results block release

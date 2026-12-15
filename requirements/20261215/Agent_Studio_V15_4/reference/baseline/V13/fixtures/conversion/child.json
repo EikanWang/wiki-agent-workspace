@@ -1,0 +1,61 @@
+{
+  "id": "analyze-wrapper",
+  "revision": 1,
+  "registry": "composition-conversion@1",
+  "schemaVersion": 4,
+  "entry": "work",
+  "returns": [
+    "completed"
+  ],
+  "data": {
+    "arg0": {
+      "type": "LatencyUs",
+      "input": "base"
+    },
+    "arg1": {
+      "type": "Iteration",
+      "input": "outerRound"
+    },
+    "arg2": {
+      "type": "Iteration",
+      "input": "attempt"
+    },
+    "internalPlan": {
+      "type": "PlanRef"
+    },
+    "sealedPlan": {
+      "type": "PlanRef"
+    }
+  },
+  "nodes": {
+    "work": {
+      "kind": "agent",
+      "handler": "demo.analyze",
+      "role": "demo.analyst",
+      "skill": "demo.analyst@1",
+      "in": {
+        "base": "arg0",
+        "outerRound": "arg1",
+        "attempt": "arg2"
+      },
+      "out": {
+        "plan": "internalPlan"
+      },
+      "next": {
+        "done": {
+          "node": "seal"
+        }
+      }
+    },
+    "seal": {
+      "kind": "end",
+      "handler": "fixture.sealPlan",
+      "in": {
+        "plan": "internalPlan"
+      },
+      "out": {
+        "plan": "sealedPlan"
+      }
+    }
+  }
+}

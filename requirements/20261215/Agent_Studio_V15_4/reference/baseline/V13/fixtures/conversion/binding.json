@@ -1,0 +1,61 @@
+{
+  "scope": "fixture",
+  "source": {
+    "id": "candidate",
+    "revision": 1,
+    "site": [
+      "analyze"
+    ]
+  },
+  "candidate": {
+    "id": "candidate",
+    "revision": 2,
+    "site": [
+      "analyze"
+    ]
+  },
+  "singleAgent": {
+    "id": "analysis",
+    "revision": 7,
+    "leaf": {
+      "handler": "demo.analyze",
+      "role": "demo.analyst",
+      "skill": "demo.analyst@1"
+    }
+  },
+  "workflowAgent": {
+    "id": "analysis-composite",
+    "revision": 1,
+    "workflow": {
+      "id": "analyze-wrapper",
+      "revision": 1
+    }
+  },
+  "publicOutcomeByReturn": {
+    "completed": "done"
+  },
+  "originalStep": [
+    "analyze",
+    "work"
+  ],
+  "registry": {
+    "release": "composition-conversion@1",
+    "inheritsExactSignatures": "composition-fixture@1",
+    "add": {
+      "fixture.sealPlan": {
+        "kind": "end",
+        "input": {
+          "plan": "PlanRef"
+        },
+        "output": {
+          "plan": "PlanRef"
+        },
+        "operation": "identity",
+        "returns": [
+          "completed"
+        ],
+        "effects": []
+      }
+    }
+  }
+}

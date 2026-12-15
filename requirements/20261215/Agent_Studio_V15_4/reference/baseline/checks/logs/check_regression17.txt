@@ -1,0 +1,16 @@
+test_card_versions_and_usage_are_strictly_typed (__main__.Regressions.test_card_versions_and_usage_are_strictly_typed) ... ok
+test_detect_installed_index_drift (__main__.Regressions.test_detect_installed_index_drift) ... ok
+test_empty_and_failing_upgrade_group (__main__.Regressions.test_empty_and_failing_upgrade_group) ... ok
+test_evidence_template_is_create_only (__main__.Regressions.test_evidence_template_is_create_only) ... ok
+test_first_install_drift (__main__.Regressions.test_first_install_drift) ... ok
+test_http_contract (__main__.Regressions.test_http_contract) ... ok
+test_partial_catalog_upgrade (__main__.Regressions.test_partial_catalog_upgrade) ... ok
+test_pilot_input_shape_and_store_ids (__main__.Regressions.test_pilot_input_shape_and_store_ids) ... ok
+test_pin_types_and_wrapper_fields (__main__.Regressions.test_pin_types_and_wrapper_fields) ... ok
+test_schema_one_type (__main__.Regressions.test_schema_one_type) ... ok
+test_ui_retry_key_and_stale_result (__main__.Regressions.test_ui_retry_key_and_stale_result) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.416s
+
+OK

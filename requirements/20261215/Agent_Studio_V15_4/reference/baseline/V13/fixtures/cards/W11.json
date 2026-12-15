@@ -1,0 +1,28 @@
+{
+  "card": "W11",
+  "version": 1,
+  "operation": "feedback.append",
+  "examples": [
+    {
+      "request": {
+        "event": "R.6",
+        "expected": "fast",
+        "observed": "slow"
+      },
+      "response": {
+        "feedback": "F1",
+        "revision": 1
+      }
+    },
+    {
+      "request": {
+        "event": "hidden",
+        "expected": "fast",
+        "observed": "slow"
+      },
+      "response": {
+        "error": "denied"
+      }
+    }
+  ]
+}

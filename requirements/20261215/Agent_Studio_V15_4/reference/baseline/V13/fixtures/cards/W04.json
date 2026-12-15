@@ -1,0 +1,28 @@
+{
+  "card": "W04",
+  "version": 1,
+  "operation": "work.dispatch",
+  "examples": [
+    {
+      "request": {
+        "run": "R",
+        "plan": "P2",
+        "op": "op6"
+      },
+      "response": {
+        "job": "J6",
+        "op": "op6"
+      }
+    },
+    {
+      "request": {
+        "run": "R",
+        "plan": "invalid",
+        "op": "op6"
+      },
+      "response": {
+        "error": "invalid_plan"
+      }
+    }
+  ]
+}

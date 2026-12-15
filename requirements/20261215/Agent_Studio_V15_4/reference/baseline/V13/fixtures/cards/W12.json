@@ -1,0 +1,26 @@
+{
+  "card": "W12",
+  "version": 1,
+  "operation": "case.save",
+  "examples": [
+    {
+      "request": {
+        "feedback": "F1",
+        "reviewed": true
+      },
+      "response": {
+        "case": "C1",
+        "version": 1
+      }
+    },
+    {
+      "request": {
+        "feedback": "F1",
+        "reviewed": false
+      },
+      "response": {
+        "error": "needs_review"
+      }
+    }
+  ]
+}

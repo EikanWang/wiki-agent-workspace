@@ -1,0 +1,26 @@
+{
+  "card": "W02",
+  "version": 1,
+  "operation": "graph.validate",
+  "examples": [
+    {
+      "request": {
+        "draft": 2,
+        "limit": 3
+      },
+      "response": {
+        "plan": "P2",
+        "limit": 3
+      }
+    },
+    {
+      "request": {
+        "draft": 2,
+        "limit": 0
+      },
+      "response": {
+        "error": "invalid_limit"
+      }
+    }
+  ]
+}

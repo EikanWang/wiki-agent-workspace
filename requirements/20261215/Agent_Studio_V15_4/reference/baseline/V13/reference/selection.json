@@ -1,0 +1,40 @@
+{
+  "exampleOnly": true,
+  "selection": {
+    "viewRun": "A",
+    "ownerRun": "A",
+    "eventId": "e50.1",
+    "asOfCommit": 50,
+    "focusVersion": "verified:R6.5"
+  },
+  "expectedResolution": {
+    "path": [
+      {"invocation": "root", "loopInstance": "L0", "loopDef": "optimizer@1/tune", "roundId": "R6", "localNo": 6},
+      {"invocation": "I6", "loopInstance": "L6", "loopDef": "engineer@1/build", "roundId": "R6.5", "localNo": 5}
+    ],
+    "nodeDef": "engineer@1/Check",
+    "branchRef": "main",
+    "operation": "check:R6.5",
+    "attempt": 2,
+    "eventKind": "assertion",
+    "verdict": "fail"
+  },
+  "breakpoint": {
+    "id": "b1@1",
+    "planRef": "kernel-demo@1",
+    "path": [
+      {"loopDef": "optimizer@1/tune", "localNo": 6},
+      {"callSite": "optimizer@1/Engineer", "loopDef": "engineer@1/build", "localNo": 5}
+    ],
+    "branchRef": "main",
+    "nodeDef": "engineer@1/Check",
+    "phase": "before",
+    "predicate": {"source": "input", "port": "base", "op": "eq", "value": 80, "unit": "µs"},
+    "hitPolicy": "once_per_operation"
+  },
+  "assertion": {
+    "id": "check1@1", "selectorRef": "b1@1", "inherit": ["planRef", "path", "branchRef", "nodeDef"],
+    "phase": "after_commit", "source": "output", "port": "verified", "op": "lte", "value": 70,
+    "unit": "µs", "severity": "required", "onFailure": "pause_before_next_dispatch"
+  }
+}

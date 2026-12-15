@@ -1,0 +1,7 @@
+﻿task,slice,proof,status,reviewer,buildSha256,catalogSha256,observedAtUtc,runOrTestRef,expected,actual,artifact,artifactSha256,defectRef
+L01,G1,historical-gates,unverified,,,,,,Pass cumulative M0 to M4 on a clean checkout and populated upgrade. Each prior gate has its own application evidence.,,,,
+Q01,G1,feedback-case,unverified,,,,,,"A reviewed failure is reproducible. Missing evidence cannot pass, a failed result cannot approve itself and a changed dependency cannot silently update the expected value.",,,,
+Q02,G1,comparison-ledger,unverified,,,,,,"Differentiate elapsed and device time, inherited and fresh work, and missing and partial pairs. Show the first change in input or route. Enforce shared budgets. Test declared P2 scope.",,,,
+Q03,G1,adoption-governance,unverified,,,,,,Reject stale or widened approvals. Retry a lost receipt. Reopen failed verification. Restore a site through a new revision while preserving unrelated edits. A deterministic policy failure blocks release.,,,,
+L02,G1,pilot-evidence,unverified,,,,,,"All mandatory pilot, integration and conversion checks have reviewed evidence on the candidate build. Trial fork has no prefix dispatch and no real writes.",,,,
+N06,G1,design-proposals,unverified,,,,,,"DT-01 through DT-07 pass. No unauthorized mutation, runtime side effect or use of an unreviewed proposal. Rerun MS1 and M0–M5 on the final candidate. Stop for the MS2 owner decision.",,,,

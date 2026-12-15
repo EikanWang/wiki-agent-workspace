@@ -1,0 +1,25 @@
+{
+  "card": "W22",
+  "version": 1,
+  "operation": "release.evaluate",
+  "examples": [
+    {
+      "request": {
+        "required": 2,
+        "passed": 2
+      },
+      "response": {
+        "ready": true
+      }
+    },
+    {
+      "request": {
+        "required": 2,
+        "passed": 1
+      },
+      "response": {
+        "error": "incomplete"
+      }
+    }
+  ]
+}

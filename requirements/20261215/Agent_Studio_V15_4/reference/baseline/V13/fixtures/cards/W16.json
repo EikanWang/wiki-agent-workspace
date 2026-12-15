@@ -1,0 +1,28 @@
+{
+  "card": "W16",
+  "version": 1,
+  "operation": "case.evaluate",
+  "examples": [
+    {
+      "request": {
+        "case": "C1",
+        "plan": "fast",
+        "verified": 68
+      },
+      "response": {
+        "verdict": "pass",
+        "evidence": "E1"
+      }
+    },
+    {
+      "request": {
+        "case": "C1",
+        "plan": "fast",
+        "verified": null
+      },
+      "response": {
+        "error": "unknown_evidence"
+      }
+    }
+  ]
+}

@@ -1,0 +1,137 @@
+#forge{--sub:#59657c;--p:#6043cc;--line:#dfe3ed;--mint:#11796f;--ink:#202740;--red:#b93944;color:var(--ink);height:100dvh;min-height:590px;display:flex;flex-direction:column;background:#fff;font-size:14px;line-height:1.4;overflow:hidden}
+#forge *{box-sizing:border-box;min-width:0}
+#forge button{flex-shrink:0;padding:7px 11px;font-size:14px;line-height:20px;min-height:34px;gap:7px;border-radius:7px;white-space:nowrap}
+#forge :is(input,select,textarea){font-size:14px;padding:8px 10px;margin:0;line-height:20px}
+#forge select{padding-right:30px;text-overflow:ellipsis}
+#forge :focus-visible{outline:2px solid #9076f5;outline-offset:1px}
+#forge label{font-size:13px;color:#4b5871;gap:5px;font-weight:550}
+#forge :is(label input,label select,textarea){font-weight:400;color:var(--ink)}
+#forge small{font-size:13px;color:var(--sub);display:block;overflow-wrap:anywhere;font-weight:400}
+#forge .fgrow{flex:1 1 auto}
+#forge :is(.ftop,.fbar,.ftabs,.flegend,.fcrumb,.fhead,.fstatus,.fguide,.fdatum,.fpair,.frule,.fkind,.fout,.fbrand){display:flex;align-items:center;gap:10px}
+.ftop,.fbar,.ftabs,.fcrumb{border-bottom:1px solid var(--line);flex:none}
+#forge .ftop{min-height:62px;padding:9px 20px;gap:8px}
+#forge .fbrand{font-size:18px;font-weight:690;letter-spacing:-.6px;white-space:nowrap;margin-right:12px}
+.fbrand>span{background:#6043cc;color:#fff;display:grid;place-items:center;border-radius:10px;width:33px;height:33px}
+#forge .fproject{font-weight:600;width:207px;font-size:15px;background-color:#f7f8fc;border-color:#ebedf5}
+#forge .fmock{color:#626c83;font-size:13px;white-space:nowrap}
+#forge .fdiv{height:24px;width:1px;background:var(--line);margin:0 5px}
+#forge :is(.fghost,.flink,.fdanger,.ficon,.fmini,.funder,.fmsg){border-color:transparent;background:transparent;padding:5px 8px;color:#49546c}
+#forge .ficon,#forge .fmini{padding:4px 7px}
+#forge .fbar{padding:7px 20px;gap:6px}
+#forge .fbar>select{width:112px;font-size:14px;border-color:transparent;font-weight:550;color:#48536f}
+#forge .fbar button span{font-size:12px;border-radius:5px;background:#edf0f7;padding:0 6px;font-weight:650}
+#forge .fbar button[data-act=checks] svg{color:var(--mint);stroke-width:2.5}
+#forge .fbar button[data-act=palette]{background:#f0edff;color:var(--p);border:1px solid #e4ddff}
+#forge .fred,.fsquare{width:10px;height:10px;border-radius:100%;background:#de4956;display:inline-block;flex:none}
+.fsquare{border-radius:1px}
+#forge .fworkspace{display:grid;grid-template-columns:minmax(0,1fr) clamp(320px,26vw,418px);min-height:0;flex:1}
+#forge .fboard,#forge .fside{display:flex;flex-direction:column;min-height:0}
+#forge .fside{border-left:1px solid var(--line);background:#fff}
+#forge .fcrumb,#forge .ftabs{height:43px;padding:0 16px;gap:4px;overflow-x:auto}
+#forge .fcrumb button{font-size:14px;padding-left:0;color:#3e465f}
+#forge .fcrumb button svg{color:var(--p)}
+#forge .fpill{display:inline-flex;align-items:center;color:#58647b;background:#f2f4f9;border-radius:6px;font-size:12px;font-weight:550;line-height:18px;padding:2px 7px;white-space:nowrap;flex:none}
+#forge .funder{border-radius:0;border-bottom:2px solid var(--p);height:100%;color:var(--p)}
+#forge :is(.ftabs,.fstatus)>button:not(.funder,.fmsg,.fdanger){border:0;color:#59657c;background:transparent}
+#forge #fscroll{position:relative;flex:1;min-height:0;overflow:auto;display:flex;background-color:#f8f9fd;background-image:radial-gradient(#dbe0ef .95px,transparent 1px);background-size:17px 17px;overscroll-behavior:contain}
+#forge #fsize{position:relative;margin:auto;flex:none}
+#forge #fscene{transform-origin:top left;position:absolute;top:0;left:0}
+.fwires{position:absolute;top:0;left:0;overflow:visible;pointer-events:none}
+#forge .ftile{position:absolute;display:flex;flex-direction:column;width:226px;height:110px;border:1px solid #cbd3e4;border-radius:12px;background:white;box-shadow:0 2px 4px #2737640a,0 4px 10px #28437706;--nc:#7d54cd}
+#forge .fk-data{--nc:#097b75;background:#f8fffd;border-color:#a4d7cf}
+#forge .fk-agent{--nc:#5542bb}
+#forge .fk-end{--nc:#128064}
+#forge :is(.fk-loop,.fk-branch,.fk-decision){--nc:#a35a1c;background:#fffdf9;border-color:#e5d6c7}
+#forge .ftile:hover{border-color:#9380e5}
+#forge .ftile.fsel{box-shadow:0 0 0 2px #7053db,0 4px 16px #5b3adc1a;border-color:white}
+#forge .ftile.fhit{box-shadow:0 0 0 2px #e2942e,0 4px 16px #c37c1126}
+#forge .ftile.fbad{box-shadow:0 0 0 2px #d74851,0 4px 16px #cb3e521c}
+#forge .ffade{opacity:.44}
+#forge .fnode{height:80px;width:100%;align-items:stretch;justify-content:flex-start;gap:1px;flex-direction:column;border:none;background:transparent;color:var(--ink);text-align:left;cursor:grab;touch-action:none;padding:8px 13px 4px;user-select:none}
+#forge .fnode:active{cursor:grabbing}
+#forge .fkind{color:var(--nc);font-size:12px;letter-spacing:.4px;font-weight:650;gap:5px;text-transform:uppercase;line-height:18px}
+#forge .fnode strong{font-size:17px;line-height:23px;letter-spacing:-.25px}
+#forge .fnode strong,#forge .fval,#forge .flog>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#forge .fval{font-size:14px;color:var(--sub);font-weight:430}
+#forge .fbreak{position:absolute;right:3px;top:2px;background:none;border:none;padding:5px;min-height:27px;width:29px}
+#forge .fbreak i{width:13px;height:13px;border:1.7px solid #b6bece;border-radius:50%}
+#forge .fbreak.fon i{background:#df4554;border-color:#df4554;box-shadow:0 0 0 4px #fdedf0}
+#forge .fbreak:hover i{border-color:#d53846;background:#f49ca5}
+#forge .fout{justify-content:space-between;border-top:1px solid #e8ebf3;background:#f5f7fb88;border-radius:0 0 12px 12px;padding:0 8px;height:28px}
+#forge .fport{font-size:13px;color:#18766f;background:none;border:0;min-height:24px;padding:2px 4px;gap:5px;font-weight:530}
+#forge .fport.fgood{color:#4d449c}
+#forge .flegend{height:39px;flex:none;border-top:1px solid var(--line);padding:0 16px;gap:13px;color:#58647a;font-size:13px}
+#forge .flegend i{display:inline-block;margin-right:5px;width:20px;border-top:2px solid #7965cc;vertical-align:middle}
+#forge .flegend span:nth-child(2) i{border-top:2px dashed #148985}
+#forge .flegend .fmini{padding:2px 5px;min-height:25px}
+#forge .fbody{padding:17px 18px 26px;display:flex;flex-direction:column;gap:14px;overflow:auto;overscroll-behavior:contain}
+#forge .fbody>*{flex-shrink:0}
+#forge .fhead{justify-content:space-between;font-size:15px;overflow-wrap:anywhere}
+#forge .fbody>.fhead:first-child{font-size:19px;letter-spacing:-.3px}
+#forge .fbody>.fhead:not(:first-child){border-top:1px solid #e6e9f0;padding-top:14px;margin-top:2px}
+#forge .fpair{gap:8px}
+#forge .fpair button{flex:1;font-size:13px;padding:6px 4px}
+#forge .fhint{color:var(--sub);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+#forge .frow{display:flex;align-items:end;gap:7px}
+#forge .frow label{flex:1}
+#forge .frow label:nth-child(2){flex:1.65}
+#forge .fsub{font-weight:550;color:#424f68}
+#forge .fmeta{background:#f6f8fb;padding:10px 12px;display:grid;gap:7px;font-size:13px;border-radius:8px;color:#69728b}
+#forge .fmeta div{display:flex;justify-content:space-between;gap:8px}
+#forge .fmeta b{font-weight:550;color:#37435d;text-align:right}
+#forge .fdatum{color:#17776b;font-size:14px;overflow-wrap:anywhere}
+#forge .flink{color:var(--p);font-size:13px}
+#forge .fdanger,#forge .ffail{color:var(--red)}
+#forge .fc{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:500}
+#forge input[type=checkbox]{accent-color:var(--p);width:16px;height:16px}
+#forge .fgroup,#forge .frule,#forge .fverdict{border:1px solid var(--line);border-radius:10px;padding:12px}
+#forge .fgroup{display:grid;gap:12px}
+#forge .frule{justify-content:space-between;padding:9px}
+#forge .frulebtn,#forge .fstencil{white-space:normal;text-align:left;align-items:flex-start;flex-direction:column;gap:3px;overflow-wrap:anywhere}
+#forge .frulebtn{flex:1;border:0;padding:3px 5px}
+#forge .fediting{border-color:#8a74d9}
+#forge .fstencil{position:relative;padding:10px 12px 10px 46px}
+#forge .fstencil svg{position:absolute;top:15px;left:15px;color:var(--p)}
+#forge .fbody pre,#forge .fbody textarea{font:13px/1.55 ui-monospace,Consolas,monospace;padding:11px 13px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px;margin:0}
+#forge .fbody pre{background:#f3f5fb;max-height:300px;overflow:auto;color:#33405c}
+#forge .fverdict .fhead{font-size:14px;margin-bottom:4px}
+#forge .fpill.pass,#forge .fverdict.pass{color:#126a56;background:#e7f8f0;border-color:#bfe8d7}
+#forge .fpill.fail,#forge .fverdict.fail{color:#ab3540;background:#fff0f1;border-color:#f5cacf}
+#forge .falert,#forge .fpill.unknown,#forge .fverdict.unknown,#forge .fpause{color:#935110;background:#fff4e1;border-color:#f3d7a4}
+#forge .falert{padding:10px;border-radius:8px;overflow-wrap:anywhere}
+#forge .fbottom{position:relative;border-top:1px solid #cfd5e5;box-shadow:0 -2px 7px #27376406;flex:none;display:flex;flex-direction:column;min-height:105px;max-height:55vh}
+#forge .fopen{height:var(--fh)}
+#forge .fstatus{padding:0 15px;gap:4px;min-height:45px;border-bottom:1px solid #eef0f6;overflow:auto}
+#forge .fresize{position:absolute;height:9px;top:-5px;width:100%;cursor:ns-resize;touch-action:none}
+#forge .fresize:after{content:"";width:44px;height:3px;background:#c5cbdb;border-radius:4px;display:block;margin:3px auto}
+#forge .fdock{overflow:auto;padding:9px 20px;flex:1}
+#forge .fguide{min-height:39px;color:var(--sub);gap:14px;flex-wrap:wrap}
+#forge .fguide strong,#forge .fguide svg{color:var(--p)}
+#forge .fguide span{padding-left:14px;border-left:1px solid #d8deec}
+#forge .frounds{display:flex;gap:9px}
+#forge .frnd{gap:10px;min-width:104px;flex:1 0 auto}
+#forge .frnd span{color:var(--sub);font-weight:450;max-width:170px;overflow:hidden;text-overflow:ellipsis}
+#forge .frnd.fchosen{background:#f1eeff;border-color:#8774db;color:#593ecc}
+#forge .flog{width:100%;justify-content:flex-start;gap:18px;border:0;border-bottom:1px solid #ebedf3;border-radius:0;text-align:left;font-weight:450}
+#forge .flog span:not(.fpill){flex:1}
+#forge .fmsg{font-size:13px;max-width:49vw;white-space:normal;text-align:right;overflow-wrap:anywhere}
+#forge button:hover:not(:disabled,.primary,.fnode,.fbreak){color:#573acb;background:#f1eeff}
+@media(max-width:1100px){#forge .fmock,#forge .fmicro{display:none}#forge .ftop{gap:4px;padding:8px 10px}#forge .fproject{width:186px}#forge .fbrand{margin-right:4px}#forge .ftop button{padding:6px 8px}}
+@media(max-width:920px){#forge .ftop,#forge .fbar{overflow-x:auto;flex:none}#forge .fbrand,#forge .fproject,#forge .fbar select{flex:none}#forge .fworkspace{grid-template-columns:minmax(0,1fr) 300px}#forge .fstatus{gap:0}#forge .fmsg{max-width:300px}#forge .fbody{padding:13px}#forge .fguide{gap:6px;font-size:13px}#forge .fguide span{padding-left:6px}}
+@media(max-width:730px){#forge{height:auto;min-height:100vh;overflow:visible}#forge .ftop,#forge .fbar{flex-wrap:wrap;gap:4px;padding:7px 9px}#forge .ftop .fgrow,#forge .fdiv,#forge .fbar .fgrow{display:none}#forge .fbrand{font-size:16px}#forge .fworkspace{display:contents}#forge .fboard{height:430px;order:1}#forge .fbottom{order:2;max-height:350px}#forge .fside{order:3;border:0;border-top:1px solid var(--line)}#forge .fbody{overflow:visible}#forge .flegend{gap:6px;padding:0 6px}#forge .fstatus{flex-wrap:wrap;padding:5px 8px}#forge .fstatus button{font-size:13px;padding:4px 6px}#forge .fstatus .fgrow{display:none}#forge .fmsg{max-width:100%;text-align:left}#forge .fdock{padding:8px;max-height:210px}#forge .fguide span{border:0}#forge .ftop button,#forge .fbar button{font-size:13px;padding:5px 8px}}
+
+
+#forge .wfbar{display:flex;gap:8px;align-items:center;margin:0 0 12px}
+#forge .wfbar button{flex:1 1 auto;white-space:normal}
+#forge .fcrumb .soft{padding:5px 9px}
+#forge .fk-approval .fkind{color:#975208}
+#forge .fk-join .fkind{color:#116c65}
+#forge .fhead .fpill{max-width:64%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#forge .fside .fstencil{min-height:66px}
+#forge .fport.funknown{color:#905307}
+#forge .fport.fskipped{color:#58647d}
+#forge .fverdict.skipped{border-left:3px solid #9ba5bb}
+#forge .fwires>path{pointer-events:stroke;cursor:help}
+#forge .fwires>path:hover{stroke-width:4px}
+#forge .fmeta b{overflow-wrap:anywhere}

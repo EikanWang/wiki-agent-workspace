@@ -1,0 +1,5 @@
+Verified all 18 Round entries and results, commit visibility, threshold restoration and prediction isolation.
+Checked 272 source contracts, invalid addresses, page lookups and exact profile projections.
+Checked 74 versions, 86 direct derivations, 86 reads, scoped Round comparisons and Wiki exit conditions.
+Checked 199 event views, 9439 trace links, 627 case-specific choices and independent release gates.
+Guide passed for 197 original presets, 60 printed defaults, 89 content pages, 520 exact IDs and state transitions.

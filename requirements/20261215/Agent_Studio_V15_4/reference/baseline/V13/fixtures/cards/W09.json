@@ -1,0 +1,26 @@
+{
+  "card": "W09",
+  "version": 1,
+  "operation": "patch.create",
+  "examples": [
+    {
+      "request": {
+        "base": "tree5",
+        "plan": "fast"
+      },
+      "response": {
+        "patch": "patch6",
+        "remoteWrites": 0
+      }
+    },
+    {
+      "request": {
+        "base": "stale",
+        "plan": "fast"
+      },
+      "response": {
+        "error": "base_mismatch"
+      }
+    }
+  ]
+}

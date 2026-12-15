@@ -1,0 +1,45 @@
+{
+  "id": "wiki-evidence-review",
+  "revision": 4,
+  "schemaVersion": 1,
+  "sourceSha256": "73c661ff38d5322cbdaebaf8647624cfb6e9b3f251915d899cfa986ede23c150",
+  "registry": "reference@4",
+  "bindings": [
+    {
+      "path": [
+        "review_loop",
+        "research"
+      ],
+      "handler": "wiki.research",
+      "role": "wiki.research",
+      "skill": "wiki.research@1"
+    },
+    {
+      "path": [
+        "review_loop",
+        "source_review"
+      ],
+      "handler": "wiki.source_review",
+      "role": "wiki.source_review",
+      "skill": "wiki.source_review@2"
+    },
+    {
+      "path": [
+        "review_loop",
+        "write"
+      ],
+      "handler": "wiki.write",
+      "role": "wiki.write",
+      "skill": "wiki.write@2"
+    },
+    {
+      "path": [
+        "review_loop",
+        "final_review"
+      ],
+      "handler": "wiki.final_review",
+      "role": "wiki.final_review",
+      "skill": "wiki.final_review@2"
+    }
+  ]
+}

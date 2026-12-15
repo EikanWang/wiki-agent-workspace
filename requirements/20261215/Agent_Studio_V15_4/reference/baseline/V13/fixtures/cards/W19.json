@@ -1,0 +1,29 @@
+{
+  "card": "W19",
+  "version": 1,
+  "operation": "binding.commit",
+  "examples": [
+    {
+      "request": {
+        "head": 1,
+        "approval": "AP1",
+        "site": "A"
+      },
+      "response": {
+        "head": 2,
+        "site": "A",
+        "pin": "s2"
+      }
+    },
+    {
+      "request": {
+        "head": 0,
+        "approval": "AP1",
+        "site": "A"
+      },
+      "response": {
+        "error": "stale_head"
+      }
+    }
+  ]
+}

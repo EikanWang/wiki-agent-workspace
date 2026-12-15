@@ -1,0 +1,213 @@
+﻿id,title,features,source,scope
+V13/R01-01,Start a design review,F-AUTHOR F-INSPECT F-CLAIMS,reference/baseline/pages/R01-01.html,Source card
+V13/R01-02,Convert to Workflow Agent,F-CONVERT,reference/baseline/pages/R01-02.html,Source card
+V13/R01-03,"Loop instances, Rounds and attempts",F-LOOP F-NEST,reference/baseline/pages/R01-03.html,Source card
+V13/R01-04,Prove release readiness,F-FROZEN F-RELEASE,reference/baseline/pages/R01-04.html,Source card
+V13/R02-01,Product charter / V13.0 baseline,F-BOOT,reference/baseline/pages/R02-01.html,Source card
+V13/R02-02,What teams agree on first,F-STORE,reference/baseline/pages/R02-02.html,Source card
+V13/R02-03,First product acceptance / Pilot-42,F-PILOT,reference/baseline/pages/R02-03.html,Source card
+V13/R02-04,Full product scope,F-RELEASE,reference/baseline/pages/R02-04.html,Source card
+V13/R02-05,How to navigate,F-FREEZE,reference/baseline/pages/R02-05.html,Source card
+V13/R03-01,What counts as an atomic deliverable,F-STORE,reference/baseline/pages/R03-01.html,Source card
+V13/R03-02,Prevent accidental dependencies,F-EXEC,reference/baseline/pages/R03-02.html,Source card
+V13/R03-03,Day-one parallel work,F-BOOT,reference/baseline/pages/R03-03.html,Source card
+V13/R03-04,Necessary coordination,F-FREEZE,reference/baseline/pages/R03-04.html,Source card
+V13/R03-05,Contract evolution,F-STORE,reference/baseline/pages/R03-05.html,Source card
+V13/R04-01,EXT / registry and adapter maintainers,F-PROVIDERS F-MODEL F-TOOL,reference/baseline/pages/R04-01.html,Source card
+V13/R04-02,First change probe,F-DATA,reference/baseline/pages/R04-02.html,Source card
+V13/R04-03,Second change probe,F-PROVIDERS,reference/baseline/pages/R04-03.html,Source card
+V13/R04-04,Limits of the extension contract,F-EXEC,reference/baseline/pages/R04-04.html,Source card
+V13/R04-05,Failure and removal,F-CATALOG,reference/baseline/pages/R04-05.html,Source card
+V13/R05-01,COM / graph and runtime maintainers,F-WORKFLOW,reference/baseline/pages/R05-01.html,Source card
+V13/R05-02,Pilot-42 contract probe,F-AGENT,reference/baseline/pages/R05-02.html,Source card
+V13/R05-03,Nested execution,F-NEST,reference/baseline/pages/R05-03.html,Source card
+V13/R05-04,Depth and cycles,F-WORKFLOW,reference/baseline/pages/R05-04.html,Source card
+V13/R05-05,Later integration gate,F-PORT,reference/baseline/pages/R05-05.html,Source card
+V13/R06-01,"EVO / feedback, evaluation and revision maintainers",F-FEEDBACK F-SKILL,reference/baseline/pages/R06-01.html,Source card
+V13/R06-02,Turn feedback into a change,F-FEEDBACK,reference/baseline/pages/R06-02.html,Source card
+V13/R06-03,Adopt deliberately,F-ADOPT,reference/baseline/pages/R06-03.html,Source card
+V13/R06-04,Rollback is a new change,F-ADOPT,reference/baseline/pages/R06-04.html,Source card
+V13/R06-05,Close and reopen,F-ADOPT,reference/baseline/pages/R06-05.html,Source card
+V13/R07-01,MNT / Module maintainers and integration lead,F-EXEC F-POLICY F-STORE,reference/baseline/pages/R07-01.html,Source card
+V13/R07-02,Persistence,F-DURABLE,reference/baseline/pages/R07-02.html,Source card
+V13/R07-03,Change impact,F-CATALOG,reference/baseline/pages/R07-03.html,Source card
+V13/R07-04,Compatibility and diagnostics,F-LOAD,reference/baseline/pages/R07-04.html,Source card
+V13/R07-05,Operational ownership,F-RELEASE,reference/baseline/pages/R07-05.html,Source card
+V13/R08-01,TST / Work card owners and independent reviewers,F-FREEZE F-PILOT,reference/baseline/pages/R08-01.html,Source card
+V13/R08-02,Three levels of evidence,F-FREEZE F-PILOT,reference/baseline/pages/R08-02.html,Source card
+V13/R08-03,Fault boundaries,F-RECOVER F-ADOPT,reference/baseline/pages/R08-03.html,Source card
+V13/R08-04,External observability,F-USAGE F-LEDGER,reference/baseline/pages/R08-04.html,Source card
+V13/R08-05,Regression discipline,F-FEEDBACK F-CI F-RELEASE,reference/baseline/pages/R08-05.html,Source card
+V13/R09-01,Step 1 / Create and inspect,F-PILOT F-INSPECT,reference/baseline/pages/R09-01.html,Source card
+V13/R09-02,Step 2 / Change a single binding,F-SKILL F-EVAL,reference/baseline/pages/R09-02.html,Source card
+V13/R09-03,Step 3 / Fork and challenge,F-FORK F-PAIR,reference/baseline/pages/R09-03.html,Source card
+V13/R09-04,Step 4 / Promote and roll back,F-ADOPT F-EVAL,reference/baseline/pages/R09-04.html,Source card
+V13/R09-05,Step 5 / Release evidence,F-PILOT,reference/baseline/pages/R09-05.html,Source card
+V13/R10-01,Pilot-42 / Required for a pilot,F-PILOT,reference/baseline/pages/R10-01.html,Source card
+V13/R10-02,Pilot-42 / Explicit limits,F-PILOT,reference/baseline/pages/R10-02.html,Source card
+V13/R10-03,Integration / Expand only proven interfaces,F-RELEASE,reference/baseline/pages/R10-03.html,Source card
+V13/R10-04,Research / Invest from observed need,F-LAB,reference/baseline/pages/R10-04.html,Source card
+V13/R10-05,Decision rights,F-REVIEW,reference/baseline/pages/R10-05.html,Source card
+V13/R11-01,Product requirements and investment plan / V13.0 baseline,F-AUTHOR,reference/baseline/pages/R11-01.html,Source card
+V13/R11-02,Committed design,F-FORK,reference/baseline/pages/R11-02.html,Source card
+V13/R11-03,Recommended sequence,F-FREEZE,reference/baseline/pages/R11-03.html,Source card
+V13/R11-04,How to read this document,F-RELEASE,reference/baseline/pages/R11-04.html,Source card
+V13/R11-05,Readiness,F-RELEASE,reference/baseline/pages/R11-05.html,Source card
+V13/R12-01,P0a / Run a graph that an author can change,F-WIRE F-LOOP F-LOAD,reference/baseline/pages/R12-01.html,Source card
+V13/R12-02,P0b / Explain and branch a multi-round run,F-FORK F-LEDGER,reference/baseline/pages/R12-02.html,Source card
+V13/R12-03,P0c / Protect the first fix,F-FEEDBACK,reference/baseline/pages/R12-03.html,Source card
+V13/R12-04,P1 / Scale comparison safely,F-PAIR,reference/baseline/pages/R12-04.html,Source card
+V13/R12-05,P2 and P3 / Expand only when justified,F-P2 F-LAB,reference/baseline/pages/R12-05.html,Source card
+V13/R13-01,"Prioritize blockers, then compare incremental returns",F-EVAL,reference/baseline/pages/R13-01.html,Source card
+V13/R13-02,Measure before expanding,F-METER,reference/baseline/pages/R13-02.html,Source card
+V13/R13-03,Worked example / Planning assumptions only,F-METER,reference/baseline/pages/R13-03.html,Source card
+V13/R13-04,Keep units honest,F-USAGE F-LEDGER,reference/baseline/pages/R13-04.html,Source card
+V13/R13-05,Decision review,F-REVIEW,reference/baseline/pages/R13-05.html,Source card
+V13/R14-01,Explain a result,F-INSPECT,reference/baseline/pages/R14-01.html,Source card
+V13/R14-02,Run a component twice,F-AGENT,reference/baseline/pages/R14-02.html,Source card
+V13/R14-03,Workflow author,F-CANVAS,reference/baseline/pages/R14-03.html,Source card
+V13/R14-04,Component owner,F-CATALOG,reference/baseline/pages/R14-04.html,Source card
+V13/R14-05,Reviewer,F-INSPECT,reference/baseline/pages/R14-05.html,Source card
+V13/R14-06,The first product demonstration,F-DATA F-INSPECT,reference/baseline/pages/R14-06.html,Source card
+V13/R14-07,Scope of this release,F-RELEASE,reference/baseline/pages/R14-07.html,Source card
+V13/R15-01,Change the view,F-INSPECT,reference/baseline/pages/R15-01.html,Source card
+V13/R15-02,Follow a measurement through the graph,F-MEASURE F-INSPECT,reference/baseline/pages/R15-02.html,Source card
+V13/R15-03,Follow a dashed edge,F-INSPECT,reference/baseline/pages/R15-03.html,Source card
+V13/R15-04,Compare 76 with a 70 µs ceiling,F-CONTROL F-LOOP F-LOAD,reference/baseline/pages/R15-04.html,Source card
+V13/R15-05,Computation,F-EXEC,reference/baseline/pages/R15-05.html,Source card
+V13/R15-06,Data,F-DATA,reference/baseline/pages/R15-06.html,Source card
+V13/R15-07,Control,F-CONTROL,reference/baseline/pages/R15-07.html,Source card
+V13/R15-08,Loop,F-LOOP,reference/baseline/pages/R15-08.html,Source card
+V13/R15-09,When a node can run,F-EXEC,reference/baseline/pages/R15-09.html,Source card
+V13/R16-01,Extend a record or append a row,F-DATA,reference/baseline/pages/R16-01.html,Source card
+V13/R16-02,Measured latency,F-DATA F-MEASURE,reference/baseline/pages/R16-02.html,Source card
+V13/R16-03,Bandwidth,F-DATA,reference/baseline/pages/R16-03.html,Source card
+V13/R16-04,Occupancy,F-DATA,reference/baseline/pages/R16-04.html,Source card
+V13/R16-05,L2 hit rate,F-DATA,reference/baseline/pages/R16-05.html,Source card
+V13/R16-06,Trace attachment,F-DATA,reference/baseline/pages/R16-06.html,Source card
+V13/R16-07,Count the consumer ports,F-DATA F-WIRE,reference/baseline/pages/R16-07.html,Source card
+V13/R16-08,Scalar or record,F-DATA,reference/baseline/pages/R16-08.html,Source card
+V13/R16-09,Collection or map,F-DATA,reference/baseline/pages/R16-09.html,Source card
+V13/R16-10,Document,F-DATA,reference/baseline/pages/R16-10.html,Source card
+V13/R16-11,Artifact,F-DATA,reference/baseline/pages/R16-11.html,Source card
+V13/R16-12,A correction has a history,F-STORE,reference/baseline/pages/R16-12.html,Source card
+V13/R17-01,Package a workflow,F-WORKFLOW,reference/baseline/pages/R17-01.html,Source card
+V13/R17-02,A component name and an execution record,F-AGENT,reference/baseline/pages/R17-02.html,Source card
+V13/R17-03,Outer Round 1 / Local Round 1,F-NEST,reference/baseline/pages/R17-03.html,Source card
+V13/R17-04,Outer Round 1 / Local Round 2,F-NEST,reference/baseline/pages/R17-04.html,Source card
+V13/R17-05,Outer Round 2 / Local Round 1,F-NEST,reference/baseline/pages/R17-05.html,Source card
+V13/R17-06,Check a 1% gain against 3%,F-GUARD,reference/baseline/pages/R17-06.html,Source card
+V13/R17-07,Failure stays visible,F-NEST F-INSPECT,reference/baseline/pages/R17-07.html,Source card
+V13/R18-01,Answer the Windows question,F-CLAIMS,reference/baseline/pages/R18-01.html,Source card
+V13/R18-02,C7 · Support,F-CLAIMS,reference/baseline/pages/R18-02.html,Source card
+V13/R18-03,C9 · CI result,F-CLAIMS,reference/baseline/pages/R18-03.html,Source card
+V13/R18-04,Withhold the R2 CI log,F-REPAIR,reference/baseline/pages/R18-04.html,Source card
+V13/R18-05,Researcher,F-SOURCES,reference/baseline/pages/R18-05.html,Source card
+V13/R18-06,Source Reviewer,F-SOURCES,reference/baseline/pages/R18-06.html,Source card
+V13/R18-07,Writer,F-CLAIMS,reference/baseline/pages/R18-07.html,Source card
+V13/R18-08,Final Reviewer,F-CLAIMS F-REPAIR,reference/baseline/pages/R18-08.html,Source card
+V13/R18-09,Runtime,F-ISOLATE F-CLAIMS,reference/baseline/pages/R18-09.html,Source card
+V13/R18-10,What crosses a role boundary,F-ISOLATE,reference/baseline/pages/R18-10.html,Source card
+V13/R19-01,Move the history cursor,F-INSPECT,reference/baseline/pages/R19-01.html,Source card
+V13/R19-02,Observe the first local candidate,F-NEST,reference/baseline/pages/R19-02.html,Source card
+V13/R19-03,Data / Find the carried input,F-INSPECT,reference/baseline/pages/R19-03.html,Source card
+V13/R19-04,Computation / Inspect the candidate,F-INSPECT,reference/baseline/pages/R19-04.html,Source card
+V13/R19-05,Control / Follow the repeat,F-INSPECT F-RANK,reference/baseline/pages/R19-05.html,Source card
+V13/R19-06,Run A / Outer Round 2,F-INSPECT,reference/baseline/pages/R19-06.html,Source card
+V13/R19-07,Run B / Outer Round 2,F-INSPECT,reference/baseline/pages/R19-07.html,Source card
+V13/R19-08,Inspect history without changing it,F-INSPECT,reference/baseline/pages/R19-08.html,Source card
+V13/R20-01,Review the design,F-AUTHOR,reference/baseline/pages/R20-01.html,Source card
+V13/R20-02,1 Evolve a profile,F-DATA F-INSPECT,reference/baseline/pages/R20-02.html,Source card
+V13/R20-03,2 Reuse a component,F-WORKFLOW F-AGENT,reference/baseline/pages/R20-03.html,Source card
+V13/R20-04,3 Run a nested loop,F-NEST,reference/baseline/pages/R20-04.html,Source card
+V13/R20-05,4 Verify a decision,F-REPAIR F-GUARD,reference/baseline/pages/R20-05.html,Source card
+V13/R20-06,5 Explain an iteration,F-INSPECT,reference/baseline/pages/R20-06.html,Source card
+V13/R20-07,What can authors reuse?,F-CATALOG F-MODEL F-TOOL,reference/baseline/pages/R20-07.html,Source card
+V13/R20-08,What can they edit?,F-SKILL F-DATA,reference/baseline/pages/R20-08.html,Source card
+V13/R20-09,How do components connect?,F-AGENT F-WORKFLOW,reference/baseline/pages/R20-09.html,Source card
+V13/R20-10,How do we verify a run?,F-EXEC F-INSPECT,reference/baseline/pages/R20-10.html,Source card
+V13/R20-11,How to read the engineering package,F-BOOT,reference/baseline/pages/R20-11.html,Source card
+V13/R21-01,Start a new execution at Round 6,F-FORK,reference/baseline/pages/R21-01.html,Source card
+V13/R21-02,Record / Replay / Fork,F-FORK,reference/baseline/pages/R21-02.html,Source card
+V13/R21-03,Where changes take effect,F-FORK,reference/baseline/pages/R21-03.html,Source card
+V13/R21-04,What stays fixed,F-FORK,reference/baseline/pages/R21-04.html,Source card
+V13/R21-05,Release boundary,F-INSPECT F-STEP F-FORK,reference/baseline/pages/R21-05.html,Source card
+V13/R22-01,"One history for the graph, timeline and inspector",F-INSPECT,reference/baseline/pages/R22-01.html,Source card
+V13/R22-02,Prepare a branch,F-FORK,reference/baseline/pages/R22-02.html,Source card
+V13/R22-03,Validate before starting,F-FORK,reference/baseline/pages/R22-03.html,Source card
+V13/R22-04,Compare outcomes,F-DIFF F-LEDGER,reference/baseline/pages/R22-04.html,Source card
+V13/R22-05,Explain the evidence,F-INSPECT F-FORK,reference/baseline/pages/R22-05.html,Source card
+V13/R23-01,Keep restart boundaries separate from the viewing cursor,F-FORK,reference/baseline/pages/R23-01.html,Source card
+V13/R23-02,Trace identity,F-INSPECT F-PATCH,reference/baseline/pages/R23-02.html,Source card
+V13/R23-03,Dependency ledger,F-FORK,reference/baseline/pages/R23-03.html,Source card
+V13/R23-04,External dependencies,F-FORK,reference/baseline/pages/R23-04.html,Source card
+V13/R23-05,Consistency,F-RECOVER,reference/baseline/pages/R23-05.html,Source card
+V13/R24-01,Give each fork a new identity and isolated workspace,F-FORK,reference/baseline/pages/R24-01.html,Source card
+V13/R24-02,No suffix cache,F-FORK,reference/baseline/pages/R24-02.html,Source card
+V13/R24-03,Patch mode by default,F-PATCH,reference/baseline/pages/R24-03.html,Source card
+V13/R24-04,Mock PR mode,F-PATCH,reference/baseline/pages/R24-04.html,Source card
+V13/R24-05,Measurement and failure,F-PATCH,reference/baseline/pages/R24-05.html,Source card
+V13/R25-01,Seven-Round fixture / Target at most 70 µs,F-FORK,reference/baseline/pages/R25-01.html,Source card
+V13/R25-02,Experiment A / Change the sixth candidate,F-FORK,reference/baseline/pages/R25-02.html,Source card
+V13/R25-03,"Experiment B / Same output, fresh execution",F-FORK,reference/baseline/pages/R25-03.html,Source card
+V13/R25-04,Experiment C / Change only the goal,F-FORK,reference/baseline/pages/R25-04.html,Source card
+V13/R25-05,Release evidence,F-FORK F-PILOT,reference/baseline/pages/R25-05.html,Source card
+V13/R26-01,Capability detection is per request and per metric,F-USAGE,reference/baseline/pages/R26-01.html,Source card
+V13/R26-02,"Reported, estimated and unknown",F-USAGE,reference/baseline/pages/R26-02.html,Source card
+V13/R26-03,Do not turn partial data into a total,F-USAGE,reference/baseline/pages/R26-03.html,Source card
+V13/R26-04,"Streaming, retries and billing",F-USAGE F-METER,reference/baseline/pages/R26-04.html,Source card
+V13/R26-05,Fallback and budget behavior,F-USAGE,reference/baseline/pages/R26-05.html,Source card
+V13/R27-01,Mark the first violated expectation on the canvas,F-ASSERT,reference/baseline/pages/R27-01.html,Source card
+V13/R27-02,Three examples,F-ASSERT,reference/baseline/pages/R27-02.html,Source card
+V13/R27-03,Verdicts,F-ASSERT,reference/baseline/pages/R27-03.html,Source card
+V13/R27-04,Save as test,F-FEEDBACK,reference/baseline/pages/R27-04.html,Source card
+V13/R27-05,Minimum suite,F-FEEDBACK,reference/baseline/pages/R27-05.html,Source card
+V13/R28-01,Start from a question and a pinned baseline,F-PAIR,reference/baseline/pages/R28-01.html,Source card
+V13/R28-02,Execution policy,F-PAIR,reference/baseline/pages/R28-02.html,Source card
+V13/R28-03,Measure the right effect,F-PAIR,reference/baseline/pages/R28-03.html,Source card
+V13/R28-04,Scope of the claim,F-PAIR,reference/baseline/pages/R28-04.html,Source card
+V13/R28-05,Minimal release,F-PAIR,reference/baseline/pages/R28-05.html,Source card
+V13/R29-01,First divergence / P1,F-DIFF,reference/baseline/pages/R29-01.html,Source card
+V13/R29-02,Propagation view / P2,F-P2,reference/baseline/pages/R29-02.html,Source card
+V13/R29-03,Resource view / P2,F-P2,reference/baseline/pages/R29-03.html,Source card
+V13/R29-04,Example,F-P2,reference/baseline/pages/R29-04.html,Source card
+V13/R29-05,Decision support,F-PAIR F-METER,reference/baseline/pages/R29-05.html,Source card
+V13/R30-01,Offline checks first,F-CI,reference/baseline/pages/R30-01.html,Source card
+V13/R30-02,Live evaluation lane,F-CI,reference/baseline/pages/R30-02.html,Source card
+V13/R30-03,Failure triage,F-CI,reference/baseline/pages/R30-03.html,Source card
+V13/R30-04,Promotion policy,F-CI F-ADOPT,reference/baseline/pages/R30-04.html,Source card
+V13/R30-05,Operational boundary,F-CI,reference/baseline/pages/R30-05.html,Source card
+V13/R31-01,Reviewer Agent / Read only,F-LAB,reference/baseline/pages/R31-01.html,Source card
+V13/R31-02,Required watches and breakpoints,F-STEP,reference/baseline/pages/R31-02.html,Source card
+V13/R31-03,Fine-grained reuse,F-LAB,reference/baseline/pages/R31-03.html,Source card
+V13/R31-04,Required stepping,F-STEP,reference/baseline/pages/R31-04.html,Source card
+V13/R31-05,Research exit criteria,F-LAB,reference/baseline/pages/R31-05.html,Source card
+V13/R32-01,Author demonstration,F-LOAD F-PILOT F-INSPECT F-ISOLATE,reference/baseline/pages/R32-01.html,Source card
+V13/R32-02,Debugger demonstration,F-FORK,reference/baseline/pages/R32-02.html,Source card
+V13/R32-03,Platform portability,F-USAGE,reference/baseline/pages/R32-03.html,Source card
+V13/R32-04,Experiment demonstration,F-FEEDBACK F-PAIR F-DIFF F-CI,reference/baseline/pages/R32-04.html,Source card
+V13/R32-05,Evidence to ship,F-RELEASE,reference/baseline/pages/R32-05.html,Source card
+NL/NL-01,Mode isolation,F-DESIGN F-INPUT F-INTAKE F-MODES,docs/Natural_Language.md,Language requirement
+NL/NL-02,Interaction Panel,F-AUTHOR F-INPUT,docs/Natural_Language.md,Language requirement
+NL/NL-03,User Input Node,F-AUTHOR F-DESIGN F-INPUT F-INTAKE,docs/Natural_Language.md,Language requirement
+NL/NL-04,Task Understanding Agent,F-ASSIST F-AUTHOR F-INTENT F-LANG,docs/Natural_Language.md,Language requirement
+NL/NL-05,Validation,F-INTAKE F-INTENT F-LANG,docs/Natural_Language.md,Language requirement
+NL/NL-06,Resolution policy,F-CLARIFY F-INTENT F-LANG,docs/Natural_Language.md,Language requirement
+NL/NL-07,Bounded interaction,F-CLARIFY F-INTAKE,docs/Natural_Language.md,Language requirement
+NL/NL-08,One engine,F-CLARIFY F-INTAKE F-LANG,docs/Natural_Language.md,Language requirement
+NL/NL-09,User Output,F-CLARIFY F-INTAKE F-LANG F-REVIEW,docs/Natural_Language.md,Language requirement
+NL/NL-10,Debugger,F-INPUT F-INTAKE F-REVIEW,docs/Natural_Language.md,Language requirement
+NL/NL-11,Design Time,F-ASSIST F-DESIGN F-MODES,docs/Natural_Language.md,Language requirement
+NL/NL-12,Acceptance,F-ASSIST F-AUTHOR F-LANG F-REVIEW,docs/Natural_Language.md,Language requirement
+V14/A1,§6A step 1,F-WIRE,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/A2,§6A step 2,F-WIRE,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/A3,§6A step 3,F-WIRE,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/A4,§6A step 4,F-LOAD,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/B1,§6B test 1,F-LOOP,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/B2,§6B test 2,F-ASSERT,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/B3,§6B test 3,F-STEP,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/C1,Nested calls,F-NEST,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/C2,Approval and parallel paths,F-CONTROL,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/C3,Isolation,F-ISOLATE,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/C4,Recovery,F-RECOVER,reference/docs/Unified_Product.md,V14 §6 scenario
+V14/C5,Portability,F-UNSEEN,reference/docs/Unified_Product.md,V14 §6 scenario
