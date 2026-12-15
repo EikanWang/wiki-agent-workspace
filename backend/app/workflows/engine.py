@@ -290,6 +290,15 @@ class Engine:
         # `on_round(session, run, entry)` with entry {loop, iteration, node, state, seq}; what it writes commits or
         # rolls back with the entry. None by default.
         self.on_round: Callable[[Any, RunView, dict[str, Any]], None] | None = None
+        # Native runtime semantics a host may opt into; off by default, where the engine's own semantics hold.
+        # `strict_deadline`: an attempt's deadline is a lease: a result counts only strictly before it; one at it or
+        # later is late, recorded and discarded, and its reply is never reused by the retry.
+        self.strict_deadline = False
+        # `revalidate_commits`: a commit lost to another writer of the run is retried with the same result when the
+        # reread run shows the activation is still the one to commit (no second dispatch).
+        self.revalidate_commits = False
+        # `consume_failed_events`: an event whose resolution fails the run is consumed by it, not left pending.
+        self.consume_failed_events = False
 
     def reg(self, run: RunView | dict[str, Any]) -> Registry:
         rel = run.registry if isinstance(run, RunView) else release_of(run)

@@ -302,7 +302,10 @@ The list also has the fields and views the inputs can draw on. The inspectors ar
   effect. If the provider can't say whether the effect exists, the run ends `blocked / effect_unknown`.
 - **Policy** (pinned with the run): 2 retries with delays of 1 s and 2 s, 60 s per attempt and 20 tool calls per
   invocation. Fixture runs count these on the virtual clock. Exhausted retries fail with `retry_exhausted`, and too
-  many tool calls with `tool_limit`.
+  many tool calls with `tool_limit`. An attempt that took more than 60 s is retried (exactly 60 s is in time). An
+  error while committing an answered attempt fails the run `handler_error` and never sends the attempt again. Agent
+  Studio's host opts into stricter rules on the same engine (`Engine.strict_deadline`, `revalidate_commits`,
+  `consume_failed_events`, see [AGENT_STUDIO.md](AGENT_STUDIO.md)). The Workflows view keeps the rules above.
 - **Waits and the inbox.** The wait is registered before the run yields. Every delivery goes into the inbox with
   its provider account and delivery ID, and is deduplicated on them. An event that arrived early is kept and
   matched. A delivery first recorded after the deadline cannot reopen the run. A notification only prompts the

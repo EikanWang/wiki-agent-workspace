@@ -755,7 +755,7 @@ def compare_runs(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]
     metas = [runs.meta_row(host, actor, ra), runs.meta_row(host, actor, rb)]
     whos = {runs.viewer(actor, host, m["project_id"]) for m in metas}
     who = "reviewer" if whos == {"reviewer"} else "author"
-    out = nsvc.compare_runs(host.engine, a, b, who, (sa, sb) if sa else None)
+    out = nsvc.compare_runs(host.engine, a, b, who, (sa, sb) if sa else None, detail=True)
 
     def verdicts(root: str, run: str) -> dict[tuple[str, str, int], dict[str, Any]]:
         got: dict[tuple[str, str, int], dict[str, Any]] = {}

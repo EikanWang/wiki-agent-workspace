@@ -495,6 +495,9 @@ class Host:
         self.engine.hold = lambda run: bool(self.hold_fn and self.hold_fn(self, run))
         self.engine.on_commit = lambda *a: debug.on_commit(self, *a)
         self.engine.on_round = runs.record_boundary
+        # Studio's runtime contract (Runtime.md): a result counts strictly before its lease, a lost commit is
+        # revalidated instead of dispatched again, an event that fails its run is consumed
+        self.engine.strict_deadline = self.engine.revalidate_commits = self.engine.consume_failed_events = True
         self._lock = threading.RLock()
         for rel, root in self.session.read(lambda db: [(r[0], r[1]) for r in db.execute(
                 "SELECT release, root_rev FROM release_build ORDER BY created_seq")]):

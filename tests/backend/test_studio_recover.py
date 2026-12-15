@@ -5,6 +5,7 @@ Graphs are authored by hand in blank projects, and the harness alone knows the o
 import asyncio
 import dataclasses
 import json
+import types
 
 import pytest
 from sqlalchemy import select
@@ -13,6 +14,7 @@ from backend.app.errors import ApiError
 from backend.app.models import WfData, WfOperation, WfRun, WfTransition, WfWait
 from backend.app.studio import access, runs, service
 from backend.app.studio.host import Host
+from backend.app.workflows.adapters import TransientError
 from backend.app.workflows.native import runtime
 from studio_support import (Studio, TAKE_SKILL, agent_node, approval_graph, call, leaf, loop_graph, s1_graph,
                             w_graph)
@@ -176,8 +178,11 @@ def test_recover_a_sibling_return_during_an_adapter_call_is_revalidated_without_
 
 
 @pytest.mark.parametrize("reread", [False, True])
-def test_recover_a_result_returned_at_lease_expiry_is_rejected_even_after_rereading_the_head(lab, adapter,
-                                                                                             monkeypatch, reread):
+def test_recover_a_result_at_lease_expiry_is_retried_and_one_answered_before_it_commits_after_a_late_reread(
+        lab, adapter, monkeypatch, reread):
+    """A result at exactly the lease is expired: discarded, asked again. A result answered before the lease whose
+    commit lost to a sibling's return is committed on the reread head even when the reread ends after the lease:
+    the attempt was answered, so the commit never dispatches it again."""
     st = lab
     st.host.clock = clock = Clock()
     wf = mixed_fork(st)
@@ -201,15 +206,56 @@ def test_recover_a_result_returned_at_lease_expiry_is_rejected_even_after_reread
     finally:
         for h in other:
             h.close()
-    assert st.run(rid)["status"] == "completed"
+    assert st.run(rid)["status"] == "completed" and st.outputs(rid) == {"left": 9, "taken": 2}
     op = f"{rid}:-:0:R"
     with st.host.db.read() as s:
         trs = list(s.scalars(select(WfTransition).where(WfTransition.op_id == op).order_by(WfTransition.seq)))
+    if reread:
+        # the answered attempt committed once: no retry, one provider call, one output version
+        assert other and [(t.kind, t.attempt) for t in trs] == [("node", 1)]
+        assert versions_of(st, rid, "r_left") == ["9"] and op_dispatches(st, op) == 1 and ops(st, rid)["R"] == ("done", 1)
+        return
     assert [(t.kind, t.attempt) for t in trs] == [("retry", 1), ("node", 2)]
     timeout = json.loads(trs[0].decision_json)["timeout"]
     assert timeout["discarded"] is True and timeout["arrivedAt"] == timeout["deadline"]
     # the expired result wrote nothing: one output version, from the second attempt; two provider calls in all
     assert versions_of(st, rid, "r_left") == ["9"] and op_dispatches(st, op) == 2 and ops(st, rid)["R"] == ("done", 2)
+
+
+def commit_error(st, node, exc):
+    """Raise `exc` inside the checkpoint transaction that commits `node`'s result (once): a commit-time error."""
+    real, raised = st.host.engine.on_commit, []
+
+    def hook(s, run, transitions, *rest):
+        if not raised and any(t.get("kind") == "node" and t.get("node") == node for t in transitions):
+            raised.append(node)
+            raise exc
+        return real(s, run, transitions, *rest)
+    st.host.engine.on_commit = hook
+    return raised
+
+
+@pytest.mark.parametrize("exc", [
+    TransientError("the store was busy"),
+    runtime.AttemptTimeout(types.SimpleNamespace(now=lambda: 61.0, op_attempt=1), 0.0, 60, None, {}),
+    RuntimeError("a defect in the commit")], ids=["transient", "attempt-timeout", "defect"])
+def test_recover_an_error_raised_while_committing_an_answered_attempt_never_dispatches_it_again(lab, exc):
+    """TransientError, AttemptTimeout or anything else raised by the commit of an answered attempt: the run fails
+    handler_error with nothing of the result written; the provider was called once and no retry was recorded."""
+    st = lab
+    a = st.take_agent()
+    wf = st.freeze(st.draft("workflow", "Flat", s1_graph(a["agent"]["revision"])))
+    raised = commit_error(st, "B", exc)
+    rid = st.launch(wf["revision"], counter_inputs(st, large=5))
+    op = f"{rid}:-:0:B"
+    r = st.run(rid)
+    assert raised == ["B"] and (r["status"], r["exitReason"]) == ("failed", "handler_error")
+    assert op_dispatches(st, op) == 1 and ops(st, rid)["B"] == ("failed", 1)
+    with st.host.db.read() as s:
+        kinds_ = [t.kind for t in s.scalars(select(WfTransition).where(WfTransition.op_id == op))]
+    assert "retry" not in kinds_ and "node" not in kinds_ and versions_of(st, rid, "b_left") == []
+    st.drive(rid)  # driving again does not ask again
+    assert op_dispatches(st, op) == 1
 
 
 # ---------------------------------------------------------------- a pure call's stale result and a wrong unit
@@ -394,3 +440,4 @@ def test_recover_stopping_a_run_while_its_worker_is_leased_gives_no_late_success
     assert (seen["a_left"], seen["a_taken"]) == (9, 2) and "b_left" not in seen
     # the other run, driven by the same worker, is untouched
     assert st.run(other)["status"] == "completed" and st.outputs(other) == {"left": 7, "taken": 2}
+
