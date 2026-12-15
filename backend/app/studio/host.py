@@ -189,6 +189,7 @@ class Toolbox:
         self.retrieved: list[dict[str, Any]] = []
         self.ran = 0  # the calls that reached a tool (a refused call is not one)
         self._credential: str | None = None
+        self.current: dict[str, Any] | None = None  # the granted tool entry of the running call
         self._resolved: set[str] = set()
         self.project = host.session.read(lambda db: (db.execute("SELECT project_id FROM run_meta WHERE run_id=?",
                                                                 (root,)).fetchone() or [""])[0])
@@ -233,7 +234,7 @@ class Toolbox:
             self.ran += 1
             if rule is not None:
                 self.rule_calls[rule] = self.rule_calls.get(rule, 0) + 1
-            self._credential = credential
+            self._credential, self.current = credential, t
             try:
                 result = impls.TOOLS[t["descriptor"]["impl"]](self, dict(args), dict(t["descriptor"]))
                 if rule is not None:
@@ -241,7 +242,7 @@ class Toolbox:
             except LookupError as exc:
                 status, reason = "failed", str(exc)
             finally:
-                self._credential = None
+                self._credential, self.current = None, None
             result, reason = self._redact(result), self._redact(reason)
         rec = self.host.session.write(_record_tool_call, {
             "run": self.root, "op": self.hc.op_id, "attempt": self.attempt, "n": len(self.records) + 1,

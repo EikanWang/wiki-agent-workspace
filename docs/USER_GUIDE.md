@@ -1713,7 +1713,7 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 hand, from an empty project. Its reference is [AGENT_STUDIO.md](AGENT_STUDIO.md). Nothing in it reaches the
 network or a real model: Agents answer through deterministic local test providers.
 
-- **Stores.** The side panel shows the selected store (`ready · schema 7` once initialized). A store is a separate
+- **Stores.** The side panel shows the selected store (`ready · schema 8` once initialized). A store is a separate
   file with its own projects, components, runs and people. **Initialize** creates it. **Reset…** deletes and
   re-creates it after you confirm (the dialog names its file, `agent-studio/<store>.sqlite3` in the state
   directory; the status no longer shows the full path). **Add store** selects a new name; nothing is created until
@@ -1722,7 +1722,7 @@ network or a real model: Agents answer through deterministic local test provider
 - **Coming back.** After a reload, Agent Studio opens the same store, project and component again, and a workflow
   keeps its selection and viewport. With the sidebar hidden, the view's head has its own **Store** and **Project**
   pickers (creating stores and projects stays in the sidebar).
-- **Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role), name it and **Create**.
+- **Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role, source), name it and **Create**.
   Edit the draft, **Validate** (every problem points at its field), **Save draft**, then **Freeze revision**. A
   revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
   **Archive** hides a component from pickers without breaking anything that pins it.
@@ -1740,7 +1740,17 @@ network or a real model: Agents answer through deterministic local test provider
   - **Tool**: pick a registered operation and set its scope, typed ports, timeout and default arguments. **Preview**
     checks the arguments and shows what the chosen Policy decides. **Execute** runs a read on those arguments, or
     sends a write to the store's isolated sink only. A write the Policy does not grant is denied and dispatches
-    nothing.
+    nothing. For the source operations (**List source files**, **Read source file**, **Search source files**) you
+    can also tick the Sources this Tool sees besides the project-wide ones.
+  - **Source**: a folder that the source tools list, read and search. Give its **location**: `/path` or `~/path` on
+    this server, or `machine:/path` on a machine you added in the Machines view (reached over ssh). **include** and
+    **exclude** take one pattern per line (`*.md` within one folder, `**/*.md` in every folder, `docs/` for
+    everything under `docs`); a new Source includes everything except `.git`. **Who sees it**: *project* (every
+    source tool in the project) or *pinned* (only a Tool or an Agent that ticks it under its Sources). The folder is
+    read each time a tool runs, not copied when you freeze, so keep its content stable while runs that read it
+    matter. Tools name a file as `<Source name>/<path in the folder>`: they never leave the folder (no `..`, no
+    symlink out of it), skip binary files and read text files up to 1 MiB. An existing store gets the source tools
+    after **Initialize** (it shows *migration required* until then).
   - **Policy**: pick the host grants it allows (the list comes from the host; tick **inherit the host ceiling** to
     allow whatever the host grants now) and a budget: how many times each Agent bound to the Policy may be
     activated in one run (a retry counts once). The activation past it stops the run **blocked** with
@@ -1761,6 +1771,7 @@ network or a real model: Agents answer through deterministic local test provider
     pin. An Agent without an outcome cannot be frozen. An Agent can only call the tools it pins, within its policy:
     any other call stops the run `failed` / `access_denied`, and every call is recorded. The Role pin is recorded in
     the revision and grants no tools at run time; a Policy rule can name the Role to restrict that Agent's calls.
+    An Agent's **Sources** are pinned Sources that all its source tools see.
   - **Skill**: WAW's Skill package editor (the same as under Skills), working on this project's package drafts. It
     has the package tree, exact bytes, the diff against the revision you started from, diagnostics with their
     `SKILL.md` lines, check, export and safe import. **Adopt** copies the checked snapshot into the Skill's draft

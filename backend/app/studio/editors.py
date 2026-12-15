@@ -45,7 +45,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.native.registry import Rejected
 from ..workflows.native.types import check as check_value
-from . import access, impls, modelspec, release, service
+from . import access, impls, modelspec, release, service, sources
 from .host import _record_tool_call
 from .release import canonical, digest_of
 
@@ -287,8 +287,9 @@ class _TestBox:
     """What a tool implementation is given in an isolated tool test: the store and the project, no Agent. A write
     goes only to the isolated sink, keyed by the test's request."""
 
-    def __init__(self, host: Any, project: str, run: str, tool: str):
+    def __init__(self, host: Any, project: str, run: str, tool: str, current: dict[str, Any] | None = None):
         self.host, self.project, self.root, self.tool = host, project, run, tool
+        self.current = current  # {"sources": the Source revisions the tested Tool pins}
         self.writes: list[str] = []
 
     def sink_write(self, args: dict[str, Any], tool: str | None = None) -> dict[str, Any]:
@@ -328,7 +329,8 @@ def tool_execute(host: Any, actor: str, project: str, body: dict[str, Any]) -> d
     dec = tool_decision(td, tb, policy, body.get("tool"), args,
                         name=host.session.read(_tool_name, project, body.get("tool")))
     status, result, reason = ("denied", None, dec["reason"]) if dec["decision"] == "deny" else ("ok", None, None)
-    box = _TestBox(host, project, run, td["ref"])
+    pins = tb.get("sources") if isinstance(tb.get("sources"), list) else []
+    box = _TestBox(host, project, run, td["ref"], {"sources": host.session.read(sources.pinned, project, pins)})
     if status == "ok":
         impls.load()
         try:

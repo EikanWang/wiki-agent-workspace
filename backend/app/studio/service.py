@@ -30,10 +30,11 @@ from ..errors import ApiError
 from ..workflows.native import grammar
 from ..workflows.native.types import BUILTIN, check as check_value
 from . import impls, modelspec, release
+from . import sources as folders
 from .release import canonical, digest_of
 from .store import ROOT, atomic, connection, packages_root
 
-KINDS = ("workflow", "agent", "skill", "type", "model", "tool", "policy", "role")
+KINDS = ("workflow", "agent", "skill", "type", "model", "tool", "policy", "role", "source")
 CAPS = ("read", "edit", "run", "debug", "approve", "answer", "admin")
 REVIEWER_CAPS = ("read", "approve", "answer", "review")
 VIEW_CAPS = ("review",)  # read restricted values (`access.viewer`); granted separately from CAPS
@@ -273,6 +274,7 @@ def install_catalog(db, packs=("core",)) -> list[str]:
     seq = tick(db)
     out = []
     for pack in packs:
+        added = False
         raw = (CATALOG_DIR / f"{pack}.json").read_bytes()
         data = json.loads(raw)
         types = {**BUILTIN, **release.core_types(db)}
@@ -285,28 +287,38 @@ def install_catalog(db, packs=("core",)) -> list[str]:
         types.update(data.get("types", {}))
         for name, t in sorted(data.get("types", {}).items()):
             desc = {"ref": name, "kind": "type", "label": name, "type": t}
-            _install(db, pack, desc, seq)
+            added |= _install(db, pack, desc, seq)
             out.append(name)
         for d in sorted(data.get("descriptors", []), key=lambda d: d["ref"]):
             probs = descriptor_problems(d, types)
             if probs:
                 raise ValueError("; ".join(probs))
-            _install(db, pack, d, seq)
+            added |= _install(db, pack, d, seq)
             out.append(d["ref"])
-        db.execute("INSERT OR IGNORE INTO domain_pack(pack,catalog_digest,installed_seq) VALUES(?,?,?)",
+        # a later build may add descriptors to an installed pack: the pack row then records the bytes it installed
+        db.execute("INSERT INTO domain_pack(pack,catalog_digest,installed_seq) VALUES(?,?,?) ON CONFLICT(pack) DO "
+                   + ("UPDATE SET catalog_digest=excluded.catalog_digest" if added else "NOTHING"),
                    (pack, hashlib.sha256(raw).hexdigest(), seq))
     return out
 
 
-def _install(db, pack: str, d: dict[str, Any], seq: int) -> None:
+def missing_descriptors(db, pack: str = "core") -> list[str]:
+    """The descriptors of a pack of this build that the store has not installed yet."""
+    have = {r[0] for r in db.execute("SELECT ref FROM capability")}
+    data = json.loads((CATALOG_DIR / f"{pack}.json").read_bytes())
+    return sorted(set(data.get("types", {})) - have | {d["ref"] for d in data.get("descriptors", [])} - have)
+
+
+def _install(db, pack: str, d: dict[str, Any], seq: int) -> bool:
     dg = digest_of(d)
     row = db.execute("SELECT digest FROM capability WHERE ref=?", (d["ref"],)).fetchone()
     if row is not None:
         if row[0] != dg:
             raise ValueError(f"{d['ref']} is installed with another interface (a change is a new version)")
-        return
+        return False
     db.execute("INSERT INTO capability(ref,pack,kind,descriptor,digest,impl,installed_seq) VALUES(?,?,?,?,?,?,?)",
                (d["ref"], pack, d["kind"], canonical(d), dg, d.get("impl"), seq))
+    return True
 
 
 def catalog_digest(db) -> str:
@@ -499,7 +511,8 @@ def empty_body(kind: str) -> dict[str, Any]:
             "model": {"provider": None, "settings": {}},
             "tool": {"capability": None, "scope": "read"},
             "policy": {"allow": ["read"], "budget": DEFAULT_BUDGET},
-            "role": {"title": "", "tools": []}}[kind]
+            "role": {"title": "", "tools": []},
+            "source": folders.empty()}[kind]
 
 
 def _normalise(db, kind: str, content: Any, base: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -667,6 +680,11 @@ def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[
             need("policy", body.get("policy"), "policy")
         if body.get("role") is not None:
             need("role", body.get("role"), "role")
+        for i, t in enumerate(body["sources"] if isinstance(body.get("sources"), list) else []):
+            need(f"sources[{i}]", t, "source")
+    elif kind == "tool":
+        for i, t in enumerate(body["sources"] if isinstance(body.get("sources"), list) else []):
+            need(f"sources[{i}]", t, "source")
     elif kind == "type":
         names |= release.type_refs(body.get("type"))
     elif kind == "role":
@@ -946,6 +964,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                                 "bind a Model with tool support, or remove the Tools"))
         from . import access
         out += access.agent_problems(db, project, body, def_id)
+        out += _source_pin_problems(body)
         if not out:
             _, reg, _, probs = realise(db, project, kind, body)
             out += probs
@@ -964,6 +983,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
             out += tool_problems(td, body, types)
             from . import access
             out += access.tool_problems(body)
+            out += _source_pin_problems(body, td)
     elif kind == "policy":
         allow = body.get("allow")  # omitted: the host ceiling; an empty list: nothing
         if allow is not None and not isinstance(allow, list):
@@ -980,7 +1000,23 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
     elif kind == "role":
         if not isinstance(body.get("tools", []), list):
             out.append(diag("tools", "invalid_role", "tools is a list of tool revisions"))
+    elif kind == "source":
+        out += folders.problems(body)
     return out
+
+
+def _source_pin_problems(body: dict[str, Any], td: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """A Tool or Agent pins Sources as a list of Source revisions; a Tool may pin them only when its operation reads
+    Sources (`sources: true` of its descriptor)."""
+    pins = body.get("sources")
+    if pins is None:
+        return []
+    if not isinstance(pins, list):
+        return [diag("sources", "invalid_sources", "sources is a list of Source revisions")]
+    if pins and td is not None and not td.get("sources"):
+        return [diag("sources", "unused_sources", f"{td['ref']} reads no Source, so it cannot use the pinned Sources",
+                     "pick a source operation (source.list, source.read, source.search), or remove the Sources")]
+    return []
 
 
 def validate_draft(db, actor: str, draft_id: str) -> dict[str, Any]:

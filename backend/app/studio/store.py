@@ -225,6 +225,13 @@ def history_digest(db):
             digest.update(json.dumps(tuple(row),separators=(",",":")).encode())
     return digest.digest()
 
+def _rebuilds(db, steps):
+    """Whether a pending migration replaces a table (DROP TABLE)."""
+    done=0
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migration'").fetchone():
+        done=db.execute("SELECT count(*) FROM schema_migration").fetchone()[0]
+    return any(line.split()[:2]==["DROP","TABLE"] for step in steps[done:] for line in step[3].splitlines())
+
 def migrate(path=None, folder=MIGRATIONS):
     path=path or default_db()
     doctor()
@@ -255,6 +262,10 @@ def migrate(path=None, folder=MIGRATIONS):
     with connection(path) as db:
         check_engine_schema(db)
         require(db.execute("PRAGMA journal_mode=WAL").fetchone()[0]=="wal","WAL required")
+        if _rebuilds(db,steps):
+            # SQLite's table rebuild (a CHECK cannot be altered): no enforcement while a table is replaced, then
+            # PRAGMA foreign_key_check below refuses the commit if any key is broken
+            db.execute("PRAGMA foreign_keys=OFF")
         with atomic(db):
             db.execute(LEDGER)
             count=current(db,steps)
@@ -411,7 +422,8 @@ def seed(path=None):
         if len(steps) >= 7:
             from . import service
             tokens=service.seed_principals(db, service.read_tokens(path))
-            if not db.execute("SELECT 1 FROM capability LIMIT 1").fetchone():
+            # a new store gets the core pack; an older one the core descriptors this build added
+            if service.missing_descriptors(db, "core"):
                 service.install_catalog(db, ("core",))
         meta=check_store(db)[0]
     if tokens:  # only once the principals' digests are committed

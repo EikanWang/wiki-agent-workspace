@@ -294,3 +294,33 @@ def signed_read(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[
     key = ctx.credential()
     body = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     return {"ok": True, "echo": args, "signature": hmac.new(key.encode(), body, hashlib.sha256).hexdigest()}
+
+
+def _sources(ctx: Any) -> list[dict[str, Any]]:
+    """The Sources the running call sees (`sources.visible`): the project's project-scope Sources and those pinned by
+    the calling Tool or its Agent."""
+    from .. import sources
+
+    pins = (getattr(ctx, "current", None) or {}).get("sources") or []
+    return ctx.host.session.read(sources.visible, ctx.project, pins)
+
+
+@tool("source.list")
+def source_list(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    from .. import sources
+
+    return sources.list_files(_sources(ctx), args)
+
+
+@tool("source.read")
+def source_read(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    from .. import sources
+
+    return sources.read_file(_sources(ctx), args)
+
+
+@tool("source.search")
+def source_search(ctx: Any, args: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    from .. import sources
+
+    return sources.search_files(_sources(ctx), args)

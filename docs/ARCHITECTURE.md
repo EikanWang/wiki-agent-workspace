@@ -163,7 +163,7 @@ backend/app/
                    routes.py (/workflows API; lifespan start / stop, 30 s tick, merge polling), __main__.py (CLI)
   studio/          Agent Studio (docs/AGENT_STUDIO.md; reuse map docs/studio/ms1/REUSE.md): a thin V15.4 layer over
                    workflows/. store.py (one SQLite file per store, <state>/agent-studio/<store>.sqlite3: WAW's Alembic
-                   schema for the reused engine plus the Studio ledger migrations/001-007, STRICT, digest-pinned; status,
+                   schema for the reused engine plus the Studio ledger migrations/001-008, STRICT, digest-pinned; status,
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
                    release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
@@ -173,7 +173,9 @@ backend/app/
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, narrowed by call-site limits, with
                    secret references resolved only at use, IsolatedSink, Artifacts; test faults act only on a provider
-                   that is a test double, `impls.is_double`), ledger.py (`World.ledger`: the typed read view of the
+                   that is a test double, `impls.is_double`), sources.py (Source components: the folders, local or
+                   `<machine>:/path` over ssh, that the core source tools list / read / search live, and which
+                   Sources a call sees), ledger.py (`World.ledger`: the typed read view of the
                    core ledger — launcher, launch inputs, input versions, Wait admissions, an artifact's operation —
                    so a pack never queries core tables), access.py
                    (current-permission checks: host grants and viewers, private Skill markers and their owner,

@@ -1,4 +1,4 @@
-"""docs/SCHEMA.md ("Agent Studio stores") must describe every table and column of the Studio ledger (001-007)."""
+"""docs/SCHEMA.md ("Agent Studio stores") must describe every table and column of the Studio ledger (001-008)."""
 import re
 import sqlite3
 
@@ -15,8 +15,10 @@ def test_every_studio_ledger_table_and_column_is_documented(tmp_path):
     part = text[text.index("## Agent Studio stores"):]
     sections = {m.group(1): m.start() for m in re.finditer(r"^### `([a-z_]+)`", part, re.M)}
     scripts = "".join(p.read_text() for p in sorted((store.ROOT / "migrations").glob("*.sql")))
-    tables = ["schema_migration", *re.findall(r"CREATE TABLE (\w+)", scripts)]
     db = sqlite3.connect(path)
+    head = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    # a rebuild creates a table under a temporary name and renames it: only the tables at head are documented
+    tables = ["schema_migration", *[t for t in re.findall(r"CREATE TABLE (\w+)", scripts) if t in head]]
     missing = []
     for t in tables:
         if t not in sections:

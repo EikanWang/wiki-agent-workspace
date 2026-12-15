@@ -84,7 +84,7 @@ def test_a01_a_populated_store_initializes_again_with_its_identity_and_content(s
     hostmod.forget(st.path)  # the process stops; the operator runs init again on the populated store
     store.initialize(st.path)
     after = store.status(st.path)
-    assert (after["store"], after["schema"]) == (before["store"], 7)
+    assert (after["store"], after["schema"]) == (before["store"], 8)
     st.restart()
     assert st.r(lambda db: db.execute("SELECT rev_id, digest FROM revision ORDER BY rev_id").fetchall()) == revs
     assert st.r(service.get_revision, st.actor, a["agent"]["revision"])["number"] == 1

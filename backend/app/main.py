@@ -237,6 +237,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ctx.extra["machines"] = MachineRegistry(ctx)  # the app's own machines join [[development.hosts]] (DevSettings.host)
     ctx.extra["machines"].load()
     ctx.jobs.machines = ctx.extra["machines"]
+    from .studio import sources as studio_sources
+
+    studio_sources.MACHINES = ctx.extra["machines"]  # Agent Studio Sources on a machine (`<machine>:/path`)
     from .machines import rtmux
 
     ctx.terminals.remote_for = lambda name: rtmux.for_machine(ctx.extra["machines"].dev, name, tmux.socket, settings.tmux_history_limit)

@@ -150,6 +150,7 @@ export default function ComponentEditor({ store, project, item, items, onChanged
       {item.kind === "tool" && <ToolForm c={ctx} />}
       {item.kind === "policy" && <PolicyForm c={ctx} />}
       {item.kind === "role" && <RoleForm c={ctx} />}
+      {item.kind === "source" && <SourceForm c={ctx} />}
       {item.kind === "agent" && <AgentForm c={ctx} />}
       {item.kind === "type" && <TypeEditor c={ctx} />}
       {item.kind === "skill" && <SkillEditor store={store} project={project} item={item} view={view} pinned={!!pinned} onAdopted={async (text) => { await load(); onChanged(); setMsg({ text }); }} />}
@@ -387,7 +388,7 @@ function ToolForm({ c }: { c: EditorCtx }) {
   const req = useRef(0);
   const tool = useMemo(() => {
     const b: Body = { capability, scope };
-    for (const k of ["inputs", "result", "timeoutMs", "args"]) if (c.body[k] !== undefined) b[k] = c.body[k];
+    for (const k of ["inputs", "result", "timeoutMs", "args", "sources"]) if (c.body[k] !== undefined) b[k] = c.body[k];
     return b;
   }, [c.body, capability, scope]);
   useEffect(() => {
@@ -401,6 +402,7 @@ function ToolForm({ c }: { c: EditorCtx }) {
     return () => window.clearTimeout(t);
   }, [tool, policy, c.base, c.project]);
   const contract = pv?.contract;
+  const readsSources = tools.find((t) => t.ref === capability)?.descriptor.sources === true;
   const fixed = contract?.typesFrom === "operation";
   const inputs: Record<string, string> = contract?.inputs ?? Object.fromEntries(ports);
   const setArg = (k: string, v: unknown) => { const a = { ...args }; if (v === undefined) delete a[k]; else a[k] = v; c.set({ ...c.body, args: a }); };
@@ -462,6 +464,10 @@ function ToolForm({ c }: { c: EditorCtx }) {
             onChange={(e) => { const b = { ...c.body }; if (e.target.value === "") delete b.timeoutMs; else b.timeoutMs = Number(e.target.value); c.set(b); }} size={8} data-testid="as-tool-timeout" aria-label="Timeout in milliseconds" />
         </label>
         <FieldDiags list={c.diags} path="timeoutMs" />
+        {(readsSources || strs(c.body.sources).length > 0) && <div className="as-block" data-testid="as-tool-sources">
+          <div className="small muted">Sources (pinned-scope Sources this Tool also sees; project-scope Sources are always seen)</div>
+          <SourcePins c={c} />
+        </div>}
         <div className="as-block" data-testid="as-tool-args">
           <div className="small muted">Default arguments</div>
           {Object.keys(inputs).length ? Object.entries(inputs).map(([k, t]) => {
@@ -721,6 +727,67 @@ function RoleForm({ c }: { c: EditorCtx }) {
   );
 }
 
+// --------------------------------------------------------------------------- Source
+const SOURCE_SCOPES: [string, string][] = [["project", "project: every source tool of the project sees it"], ["pinned", "pinned: only the Tools and Agents that pin it"]];
+function GlobList({ c, field }: { c: EditorCtx; field: "include" | "exclude" }) {
+  const list = strs(c.body[field]);
+  const [text, setText] = useState(list.join("\n"));
+  useEffect(() => { // changed from outside (another revision, a reload): show it
+    if (text.split("\n").map((x) => x.trim()).filter(Boolean).join("\n") !== list.join("\n")) setText(list.join("\n"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list.join("\n")]);
+  return (
+    <label className="small as-block">{field} (one glob per line: <code>*</code> and <code>?</code> within a folder, <code>**</code> across folders)
+      <textarea rows={3} value={text} data-testid={`as-source-${field}`} aria-label={`Source ${field} patterns`}
+        onChange={(e) => { setText(e.target.value); c.set({ ...c.body, [field]: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) }); }} />
+      <FieldDiags list={c.diags} path={field} />
+    </label>
+  );
+}
+function SourceForm({ c }: { c: EditorCtx }) {
+  const str = (k: string) => (typeof c.body[k] === "string" ? (c.body[k] as string) : "");
+  const scope = str("scope") || "project";
+  return (
+    <div className="as-form" data-testid="as-source-form">
+      <fieldset className="wf-fieldset">
+        <legend>Folder</legend>
+        <label className="small as-block">location (<code>/path</code> or <code>~/path</code> on this server, <code>machine:/path</code> on a machine of the Machines view)
+          <input value={str("location")} onChange={(e) => c.set({ ...c.body, location: e.target.value })} placeholder="/srv/docs or machine:/srv/docs" data-testid="as-source-location" aria-label="Source location" />
+        </label>
+        <FieldDiags list={c.diags} path="location" />
+        <div className="small muted">The folder is read when a tool runs: keep its content stable while the runs that read it matter.</div>
+        <GlobList c={c} field="include" />
+        <GlobList c={c} field="exclude" />
+      </fieldset>
+      <fieldset className="wf-fieldset">
+        <legend>Who sees it</legend>
+        <select value={scope} onChange={(e) => c.set({ ...c.body, scope: e.target.value })} data-testid="as-source-scope" aria-label="Source scope">
+          {SOURCE_SCOPES.concat(SOURCE_SCOPES.some(([k]) => k === scope) ? [] : [[scope, scope]]).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+        </select>
+        <FieldDiags list={c.diags} path="scope" />
+        <label className="small as-block">description
+          <textarea rows={2} value={str("description")} onChange={(e) => c.set({ ...c.body, description: e.target.value })} data-testid="as-source-description" aria-label="Source description" />
+        </label>
+        <FieldDiags list={c.diags} path="description" />
+      </fieldset>
+    </div>
+  );
+}
+function SourcePins({ c }: { c: EditorCtx }) {
+  const pinned = strs(c.body.sources);
+  const all = revisions(c.items, "source");
+  const set = (next: string[]) => { const b = { ...c.body }; if (next.length) b.sources = next; else delete b.sources; c.set(b); };
+  return (
+    <div className="as-block" data-testid="as-sources">
+      {all.map((s) => <label key={s.revision} className="small as-input"><input type="checkbox" checked={pinned.includes(s.revision)} data-testid="as-source-pin" data-label={s.label}
+        onChange={() => set(pinned.includes(s.revision) ? pinned.filter((x) => x !== s.revision) : [...pinned, s.revision])} />{s.label}</label>)}
+      {pinned.filter((r) => !all.some((s) => s.revision === r)).map((r) => <span key={r} className="small error-text">{r} (not in this project)</span>)}
+      {!all.length && <span className="small muted">No Source revision in this project yet.</span>}
+      <FieldDiags list={c.diags} path="sources" />
+    </div>
+  );
+}
+
 // --------------------------------------------------------------------------- Agent
 function PortList({ c, side }: { c: EditorCtx; side: "inputs" | "outputs" }) {
   const iface = obj(c.body.interface);
@@ -800,6 +867,7 @@ function AgentForm({ c }: { c: EditorCtx }) {
         <label className="small as-input">Role <RevSelect items={c.items} kind="role" value={c.body.role} onChange={pin("role")} test="as-agent-role" /></label><FieldDiags list={c.diags} path="role" />
         <label className="small as-input">Policy <RevSelect items={c.items} kind="policy" value={c.body.policy} onChange={pin("policy")} test="as-agent-policy" /></label><FieldDiags list={c.diags} path="policy" />
         <div className="small muted">Tools</div><ToolPins c={c} />
+        <div className="small muted">Sources (pinned-scope Sources its source tools also see)</div><SourcePins c={c} />
       </fieldset>
       <label className="small as-block">instructions
         <textarea rows={4} value={typeof c.body.instructions === "string" ? c.body.instructions : ""} onChange={(e) => c.set({ ...c.body, instructions: e.target.value })} data-testid="as-agent-instructions" />

@@ -43,7 +43,7 @@ action:
 
 | Pack | Provides |
 |---|---|
-| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
+| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the folder tools `source.list@1` / `source.read@1` / `source.search@1` (see **Source** under [Authoring](#authoring)), the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`, optionally `depends` {claim: [claims it depends on]} and `overstate` {claim, revision} to aim the `overstate` fault). |
 | `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, delivered through the project's delivery inbox and reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
 `perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
@@ -80,8 +80,9 @@ A project's **observations** are what the outside world reports to a pack (`meas
 newest row of a kind is the current state. Runs never write them. A provider's notification and the rows it reports
 are delivered together through the delivery inbox (see [Running and debugging](#running-and-debugging)).
 
-A project can have a read-only **source collection** (versioned documents the source tools read). The operator
-appends revisions; runs never write it. A new revision of a path becomes its current revision; a `(path, revision)`
+A project can have a read-only **source collection** (versioned documents the `wiki` pack's source tools read). The
+operator appends revisions; runs never write it. To point tools at a folder from the UI instead, author a
+**Source** component (see [Authoring](#authoring)). A new revision of a path becomes its current revision; a `(path, revision)`
 is immutable.
 
 ```bash
@@ -97,8 +98,8 @@ The same is available as `GET|POST /api/v1/studio/stores/{store}/packs` and
 
 ## Authoring
 
-In a project, **Create** a component of one of eight kinds: workflow, agent, skill, type, model, tool, policy,
-role. Each opens a draft; **Validate** shows typed diagnostics at their location, **Save draft** keeps it (a stale
+In a project, **Create** a component of one of nine kinds: workflow, agent, skill, type, model, tool, policy,
+role, source. Each opens a draft; **Validate** shows typed diagnostics at their location, **Save draft** keeps it (a stale
 generation is refused), **Freeze revision** makes an immutable numbered revision, **Dependents** lists who pins a
 revision and **Archive** hides a definition from pickers without breaking pins.
 
@@ -181,7 +182,8 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
 - **Agent**: interface (typed inputs, outputs, outcomes; at least one outcome), instructions, and pins of a model
   (WAW's `ModelPicker` with a `source` over the store's Model revisions), a Skill, tools, a policy and optionally a
   Role. A tool call the policy's `allow` does not grant fails the run with
-  `access_denied` (recorded). The Role pin is recorded only; it grants nothing at run time.
+  `access_denied` (recorded). The Role pin is recorded only; it grants nothing at run time. Optional `sources`
+  pins Source revisions that every source tool of the Agent also sees.
 - **Skill**: WAW's `SkillPackageEditor`, embedded with `apiBase` on the store's package drafts
   (`/studio/stores/{store}/projects/{project}/skill-packages/drafts…`). A package draft is made from a Studio Skill
   draft (its origin is the draft's base revision), new, or imported (folder or archive, refused before any draft is
@@ -210,7 +212,25 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
 - **Tool**: a registered operation, a scope (`read` or `write`; a write-effect capability under `read` is refused),
   optionally `permit` (`{argument: [allowed values]}`), typed ports, timeout and default arguments. `tools/preview` checks the
   arguments and shows the Policy decision. `tools/execute` runs a read, or a write that lands only in the isolated
-  sink. A denied write calls nothing and leaves one audit record.
+  sink. A denied write calls nothing and leaves one audit record. A Tool of a source operation (`sources: true` in
+  its descriptor) may pin Source revisions (`sources`) it also sees; pinning them on any other operation is
+  `unused_sources`. The isolated test sees the project-scope Sources and the ones the tested Tool pins.
+- **Source**: a folder the source tools read live at each call (the author keeps its content stable):
+  `{location, include, exclude, scope, description?}` (`studio/sources.py`). `location` is `/path` or `~/path` on
+  this server or `<machine>:/path` on a machine of the Machines view (over the app's ssh connection; a bastion is
+  refused). `include` / `exclude` are glob lists on the path inside the folder (`*` and `?` stay within one folder,
+  `**` crosses folders, a trailing `/` is everything below); new Sources take `["**"]` and `[".git/**"]`. `scope:
+  project` makes the latest revision of the Source (not archived) visible to every source tool of the project;
+  `scope: pinned` only to a Tool that pins it or to the tools of an Agent that pins it, at the pinned revision (a
+  pinned revision wins over the latest one). Diagnostics: `missing_location`, `invalid_location`,
+  `unknown_machine`, `invalid_globs`, `invalid_scope` and the warning `missing_folder` (the local folder does not
+  exist now). Tool paths are `<source name>/<path in the folder>`: `source.list@1` (`prefix?`, `limit?` ≤ 1000)
+  returns the visible Sources and their files; `source.read@1` (`path`) returns one UTF-8 text file (≤ 1 MiB) with
+  its `sha256` and `modified` time; `source.search@1` (`terms`, `prefix?`, `limit?` ≤ 200) returns the lines that
+  contain any term, case-insensitive (binary files and files over 1 MiB are skipped). A path with `..`, an absolute
+  path, a symlink that leads out of the folder, a file outside `include` / inside `exclude` or an unknown Source
+  fails the call; at most 20000 files of a folder are looked at per call (`truncated`). A store made before
+  migration 008 gets the three tools when it is initialized again.
 - **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing), a `budget` and optional tool
   `rules`. The budget (1..512) bounds the activations of each Agent bound to the Policy in one run (its invocation
   tree, counted from `wf_charges`, so a retried operation counts once); the run's launch budget bounds the whole

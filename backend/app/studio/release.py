@@ -148,12 +148,13 @@ class Closure:
         self.caps: dict[str, dict[str, Any]] = {}  # capability ref → descriptor
         self.tools: dict[str, dict[str, Any]] = {}  # tool rev_id → {"body", "name"}
         self.policies: dict[str, dict[str, Any]] = {}
+        self.sources: dict[str, dict[str, Any]] = {}  # Source rev_id → {"body", "name", "number"} (pinned ones)
         self.core_types: dict[str, Any] = {}
         self.problems: list[dict[str, Any]] = []
 
     def identity(self) -> dict[str, Any]:
         extra = {k: {r: digest_of(v["body"]) for r, v in getattr(self, k).items()}
-                 for k in ("tools", "policies") if getattr(self, k)}
+                 for k in ("tools", "policies", "sources") if getattr(self, k)}
         return {**extra, "workflows": {k: digest_of(v["body"]) for k, v in self.workflows.items()},
                 "agents": {k: digest_of(v["body"]) for k, v in self.agents.items()},
                 "skills": {k: tree_identity(v["body"])["digest"] for k, v in self.skills.items()},
@@ -240,6 +241,11 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
                 if site2.startswith("type:"):
                     type_pin(site2[5:], dep, f"{site}→{site2}")
 
+    def source_pin(rid: str) -> None:
+        row = _rev(db, rid)
+        if row is not None and row["kind"] == "source":
+            cl.sources[rid] = {"body": json.loads(row["body"]), "name": row["name"], "number": row["number"]}
+
     def visit(k: str, rid: str, b: dict[str, Any], ps: list[tuple[str, str]], number: int | None = None,
               def_id: str | None = None, name: str | None = None) -> None:
         if rid in seen:
@@ -275,6 +281,10 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
                 cap = db_body.get("capability")
                 if cap in caps and caps[cap]["kind"] == "tool":
                     cl.caps[cap] = caps[cap]
+                for _, src in _pins(db, dep):  # the Sources the Tool revision pins
+                    source_pin(src)
+            elif row["kind"] == "source":
+                source_pin(dep)
             elif row["kind"] == "policy":
                 cl.policies[dep] = {"body": db_body}
             elif row["kind"] in ("workflow", "agent"):
@@ -437,14 +447,21 @@ def agent_grants(cl: Closure, body: dict[str, Any]) -> dict[str, Any]:
     """What an Agent may do at dispatch: its pinned Tool revisions (each with the installed capability descriptor and
     the granted scope) and its policy's grants. Nothing else is reachable from a provider call."""
     tools = []
+    own = [r for r in body.get("sources") or [] if isinstance(r, str)]
     for rid in body.get("tools") or []:
         t = cl.tools.get(rid)
         if t is None:
             continue
         desc = cl.caps.get(t["body"].get("capability") or "")
         if desc is not None:
-            tools.append({"tool": rid, "name": t["name"], "scope": t["body"].get("scope", "read"),
-                          "permit": copy.deepcopy(t["body"].get("permit") or {}), "descriptor": copy.deepcopy(desc)})
+            entry = {"tool": rid, "name": t["name"], "scope": t["body"].get("scope", "read"),
+                     "permit": copy.deepcopy(t["body"].get("permit") or {}), "descriptor": copy.deepcopy(desc)}
+            # a source operation also sees the Source revisions its Tool and its Agent pin (`sources.visible`)
+            pinned = [r for r in dict.fromkeys([*(t["body"].get("sources") or []), *own]) if r in cl.sources]
+            if desc.get("sources") and pinned:
+                entry["sources"] = [{"source": r, "name": cl.sources[r]["name"], "number": cl.sources[r]["number"],
+                                     "body": copy.deepcopy(cl.sources[r]["body"])} for r in pinned]
+            tools.append(entry)
     pol = cl.policies.get(body.get("policy") or "")
     secrets = sorted({x for x in body.get("secrets") or [] if isinstance(x, str) and SECRET_NAME.fullmatch(x)})
     # a Policy with no `allow` inherits the host ceiling (None); an explicit list (also empty) restricts

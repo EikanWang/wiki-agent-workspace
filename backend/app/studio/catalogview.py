@@ -30,8 +30,8 @@ from ..skill_packages import identity as tree_identity
 from . import access, release, service
 from .service import diag, loads, missing, rejected
 
-KINDS = ["workflow", "agent", "skill", "model", "type", "tool", "policy", "role"]
-CLOSURE_KINDS = ("workflows", "agents", "skills", "models", "tools", "policies")
+KINDS = ["workflow", "agent", "skill", "model", "type", "tool", "policy", "role", "source"]
+CLOSURE_KINDS = ("workflows", "agents", "skills", "models", "tools", "policies", "sources")
 
 
 # ====================================================================== availability

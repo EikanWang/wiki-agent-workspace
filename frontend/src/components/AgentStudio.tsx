@@ -28,7 +28,7 @@ export function useStudioNav(): [StudioNav, (n: StudioNav) => void] {
   const set = useCallback((n: StudioNav) => { setNav(n); writePersistentState("studio.nav", n.store ? n : null); }, []);
   return [nav, set];
 }
-const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles" };
+const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles", source: "Sources" };
 
 // --------------------------------------------------------------------------- the sidebar: stores and projects
 export function AgentStudioPanel({ nav, version, onNav, onChanged }: { nav: StudioNav; version: number; onNav: (n: StudioNav) => void; onChanged: () => void }) {

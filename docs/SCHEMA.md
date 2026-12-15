@@ -994,9 +994,11 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…007` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…008` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
-  tables below are those migrations. `tests/backend/test_studio_schema_doc.py` fails if one is not described here.
+  tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
+  its `kind` also accepts `source`; the runner turns foreign-key enforcement off around a rebuild and checks
+  `PRAGMA foreign_key_check` before it commits. `tests/backend/test_studio_schema_doc.py` fails if one is not described here.
 
 Conventions: ids are short prefixed random strings (`p…` project, `rv_…` revision, `run-…` run). `*_seq` columns
 are values of the store's logical clock (`studio_clock`), which orders every Studio write. JSON columns are checked
@@ -1025,7 +1027,7 @@ whole statement and its transaction fail); no Studio code updates or deletes the
 
 | Column | Type | Meaning |
 |---|---|---|
-| `version` | INTEGER PK | Migration number (1…7). |
+| `version` | INTEGER PK | Migration number (1…8). |
 | `name` | TEXT UNIQUE | Script name, e.g. `003_definitions`. |
 | `digest` | TEXT | SHA-256 of the exact script bytes applied. |
 
@@ -1124,7 +1126,7 @@ One named component of a project.
 |---|---|---|
 | `def_id` | TEXT PK | Definition id. |
 | `project_id` | TEXT FK → `project` | Project. |
-| `kind` | TEXT | `workflow`, `agent`, `skill`, `type`, `model`, `tool`, `policy` or `role`. |
+| `kind` | TEXT | `workflow`, `agent`, `skill`, `type`, `model`, `tool`, `policy`, `role` or `source` (a folder the source tools read; since 008). |
 | `name` | TEXT | Name, UNIQUE per project and kind. |
 | `archived` | INTEGER 0/1 | Archived definitions are hidden from pickers; existing pins keep working. |
 | `created_by` | TEXT | Creating principal. |
