@@ -15,14 +15,19 @@ ROWS = {
         "test_policy_trial2_a_new_policy_revision_changes_only_the_adopted_site",
         "test_policy_trial3_revocation_makes_a_preview_stale_and_no_policy_or_edit_only_actor_restores_it",
         "test_policy_an_edited_policy_cannot_elevate_grants_and_selectors_and_limits_are_checked"),
+        "Every binding change goes through compose (preview_binding / commit_binding, with access.binding_access "
+        "giving the effective manifest and blocking diagnostics): a Policy is adopted in two reviewed steps, the "
+        "Agent's policy pin (a new Agent revision) and then the workflow site. "
         "Trial 1: Read only and Test sink are separate library definitions, inspected after restart; previews of the "
         "same read+write differ only by the dropped sink write and invoke no provider; Read only gives 'ok denied' "
         "and 0 sink rows, Test sink gives 1 receipt over a retried attempt (second call duplicate). Trial 2: a "
         "write-removing Policy revision changes neither site on save; a required write blocks adoption "
-        "(missing_grant); repaired, adoption at S1 drops the sink from S1 only and S2 keeps its pin and both tools "
+        "(missing_grant, commit refused binding_invalid); repaired, adoption at S1 drops the sink from S1 only and "
+        "S2 keeps its pin and both tools "
         "after restart (1 receipt). Trial 3: revoking host write makes the open preview stale (409 stale_preview); "
         "the older permissive Policy dispatches no write; a re-enabled write revision adopted without the grant adds "
-        "no receipt; an edit-only actor gets 403 on adopt and on restoring the grant. Edited policies with "
+        "no receipt; an edit-only actor gets 403 on commit (activation needs admin) and on restoring the grant; the "
+        "stored attempt record keeps digests and the manifest, no prompt content. Edited policies with "
         "external_write/credentials give grant_escalation, unknown selectors unknown_selector, budget 0 "
         "invalid_budget; an omitted allow inherits the current ceiling, [] permits nothing."),
     "NATIVE/ASSERT": ("pass", t(
@@ -85,18 +90,26 @@ ROWS = {
         "The reviewer sees the restricted values and the Decision outcome; after revoking review both are "
         "placeholders; with the child hidden, the invocation id, names, Decision node, attempts/durations and counts "
         "are absent from run, events, data, tree, round view, usage, tool log, export and run list (budget used 2); no "
-        "dispatch happened during inspection and a new run assembles identical inputs. Studio has no separate "
-        "comparison/navigation-history endpoint: those ways back are the run list, events and tree."),
+        "dispatch happened during inspection and a new run assembles identical inputs. Run comparison and "
+        "navigation history are pending (PENDING below)."),
     "V13/E13": ("pass", t(
-        "test_e13_a_wrong_digest_or_unauthorized_binding_is_rejected_and_no_marker_reaches_another_role_skill_or_run"),
+        "test_e13_a_wrong_digest_or_unauthorized_binding_is_rejected_and_no_marker_reaches_another_role_skill_or_run",
+        "test_e13_e15_the_six_legacy_bindings_resolve_from_the_frozen_release_and_bad_bindings_are_refused"),
         "Wrong digest gives 409 digest_mismatch; a copy of the Review Skill gives unauthorized_binding; no marker in "
         "the Writer's actual inputs, a concurrent Writer run, the Writer Skill, the fork preview, author views or "
         "exports; the Reviewer's own input and the reviewer's read keep the exact quotation; revoking review hides "
-        "it. The legacy §4.2 rows are out of scope (see report)."),
-    "V13/E15": ("pass", t("test_e15_each_operation_checks_current_permission_and_revocation_blocks_cached_access"),
+        "it. §4.2 natively: the six bindings built as Studio Agents in two Loops (review_loop, optimization_loop) "
+        "resolve from the runs' frozen release to exactly the table's (path, handler, role, Skill@revision, outcome, "
+        "next node), the handler from the bound Agent and the role from its bound Skill (experiment: "
+        "perf.implement_plan / perf.implement), and the runs take those outcomes to those nodes; a wrong digest at "
+        "both graphs' leaves gives 409 digest_mismatch; the Write Agent taking the Final review Skill gives "
+        "unauthorized_binding (commit binding_invalid), a copy too, and both graphs stay at revision 1."),
+    "V13/E15": ("pass", t("test_e15_each_operation_checks_current_permission_and_revocation_blocks_cached_access",
+                          "test_e13_e15_the_six_legacy_bindings_resolve_from_the_frozen_release_and_bad_bindings_are_refused"),
                 "Run right revoked after launch: dispatch refused (invoked False, 0 effects), relaunch 403; host write "
                 "revoked mid-run: refused, run right intact; reviewer read revoked: every run read 403, approve "
-                "intact; hidden Skill 404 by id and file; a cached fork preview token fails 403 once run is revoked."),
+                "intact; hidden Skill 404 by id and file; a cached fork preview token fails 403 once run is revoked. "
+                "§4.2: the six legacy bindings resolve natively from the frozen release (see E13)."),
     "V13/ISO-01": ("pass", t("test_iso01_writer_binding_the_review_skill_or_a_copy_is_denied_and_the_reviewer_succeeds"),
                    "Direct and nested forged Writer bindings fail access_denied with invoked False; the Reviewer's "
                    "direct invocation completes."),
@@ -138,4 +151,12 @@ ROWS = {
         "fails with invoked False; adding an optional field to Brief leaves the projection {'topic': 'notes'} for "
         "the old and the re-pinned revision; after revoking review the reviewer's reads no longer contain the "
         "restricted value."),
+}
+
+# Refs this package still owes once another package merges (not yet in ROWS: the integrator re-checks them).
+PENDING = {
+    "V13/TRC-11": "after dbg merges run comparison and navigation history (backend/app/studio/debug.py, "
+                  "routes_debug.py), test_trc11_revoking_review_and_hiding_a_child_leave_no_value_outcome_name_timing_"
+                  "or_count must also read the comparison of the hidden-child run with another run and its "
+                  "navigation history, as the author and as the reviewer after revoking review.",
 }

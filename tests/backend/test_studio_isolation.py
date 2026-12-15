@@ -1493,6 +1493,144 @@ def test_e13_a_wrong_digest_or_unauthorized_binding_is_rejected_and_no_marker_re
     assert exact in views(st, service.REVIEWER, rid)
 
 
+# The six leaf bindings of V13 `modules/03-Skills.md` §4.2 rebuilt natively (Traceability: the legacy reference@4
+# graphs are MS2): (node path, handler, role, Skill revision, outcome, next node). The names are this test's only.
+LEGACY_42 = [
+    ("review_loop/research", "wiki.research", "wiki.research", "wiki.research@1", "done", "source_review"),
+    ("review_loop/source_review", "wiki.source_review", "wiki.source_review", "wiki.source_review@2", "done",
+     "source_gate"),
+    ("review_loop/write", "wiki.write", "wiki.write", "wiki.write@2", "done", "final_review"),
+    ("review_loop/final_review", "wiki.final_review", "wiki.final_review", "wiki.final_review@2", "done", "review_gate"),
+    ("optimization_loop/propose", "perf.propose", "perf.propose", "perf.propose@1", "done", "select"),
+    ("optimization_loop/experiment", "perf.implement_plan", "perf.implement", "perf.implement@1", "candidate",
+     "validate"),
+]
+FINAL_MARK = "MARK-FINAL-REVIEW-3c8e"
+
+
+def legacy_skill(st, name, number, role, outcome, private=None):
+    """Skill `name` frozen up to revision `number`, each declaring `role` in its front matter (as the shipped packs'
+    Skills do); it passes its `item` on and reports ok."""
+    root = name.replace(".", "-").replace("_", "-")
+
+    def text(n):
+        fm = {"name": root, "description": f"The {role} role, revision {n}.", "role": role, "parameters": ["item"],
+              "outputs": {"text": "item", "ok": "true"}, "outcome": outcome, **({"private": private} if private else {})}
+        return "---\n" + yaml.safe_dump(fm, sort_keys=False) + f"---\n# {name}\nRevision {n}.\n"
+    rev = st.skill(name, text(1))
+    for n in range(2, number + 1):
+        rev = st.freeze(st.w(service.create_draft, st.actor, {"project": st.project, "definition": rev["definition"],
+                                                             "body": {"root": root, "files": {"SKILL.md": {"text": text(n)}}}}))
+    assert rev["number"] == number
+    return rev
+
+
+def legacy_graph(loop, sites, gates):
+    """One Loop `loop` of Agent sites [(node, Agent revision, outcome, next)] and Branch gates {gate: (true next,
+    false repeat)}; the first site reads the run input, each later one the previous site's text, each gate the ok of
+    the site before it. A gate's `true` to `None` exits `approved`."""
+    data, nodes, prev = {"round": {"type": "Iteration"}}, {}, None
+    for node, rev, outcome, nxt in sites:
+        data[f"{node}_text"], data[f"{node}_ok"] = {"type": "Text"}, {"type": "Boolean"}
+        nodes[node] = agent_node(rev, {"item": f"{prev}_text" if prev else "item"},
+                                 {"text": f"{node}_text", "ok": f"{node}_ok"}, {outcome: {"node": nxt}})
+        prev = node
+    for gate, (yes, no) in gates.items():
+        before = next(n for n, _, _, nxt in sites if nxt == gate)
+        data[f"{gate}_case"] = {"type": "Text"}
+        nodes[gate] = {"kind": "branch", "in": {"selector": f"{before}_ok"}, "out": {"selected": f"{gate}_case"},
+                       "next": {"true": {"node": yes} if yes else {"exit": "approved"}, "false": {"repeat": no}}}
+    first, last = sites[0][0], sites[-1][0]
+    return {"schemaVersion": 4, "registry": "studio@1", "entry": loop, "returns": ["completed"],
+            "data": {"item": {"type": "Text", "input": "item"}, "r_text": {"type": "Text"},
+                     "why": {"type": "ExitReason"}, "result": {"type": "Text"}},
+            "nodes": {loop: {"kind": "loop", "entry": first, "maxIterations": 2, "iteration": "round", "slots": {},
+                             "data": data, "nodes": nodes,
+                             "publish": {"approved": {"text": f"{last}_text"}, "budget_exhausted": {"text": f"{first}_text"}},
+                             "out": {"text": "r_text", "reason": "why"},
+                             "next": {"approved": "End", "budget_exhausted": "End"}},
+                      "End": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "r_text"},
+                              "out": {"text": "result"}}}}
+
+
+def resolved_bindings(st, rid):
+    """The leaf bindings of a run's frozen release, read from what the engine runs (the pinned realised definition
+    and its registry), never from names: (node path, the bound Agent, the role its bound Skill package declares, that
+    Skill's definition @ revision, each outcome, its next node)."""
+    d = st.host.engine.load(rid).definition
+    reg = st.host.engine.reg(d)
+    out = []
+    for loop_id, loop in d["nodes"].items():
+        for node, n in (loop.get("nodes") or {}).items():
+            if n.get("kind") != "agent":
+                continue
+            h = reg.handlers[n["handler"]]
+            pkg = reg.packages.get(h.role.skill)
+            front = yaml.safe_load((pkg.root / "SKILL.md").read_text().split("---")[1])
+            srev = st.r(service.get_revision, st.actor, h.role.skill.removeprefix("skill."))
+            agent = st.r(service.get_revision, st.actor, n["handler"].removeprefix("agent."))
+            assert n["skill"] == h.role.skill and agent["body"]["skill"] == srev["revision"]
+            for outcome, route in n["next"].items():
+                out.append((f"{loop_id}/{node}", agent["name"], front["role"], f"{srev['name']}@{srev['number']}",
+                            outcome, route["node"]))
+    return out
+
+
+def test_e13_e15_the_six_legacy_bindings_resolve_from_the_frozen_release_and_bad_bindings_are_refused(st):
+    lab = Lab(st)
+    want = {row[0]: row for row in LEGACY_42}
+    agents = {}
+    for path, handler, role, skill, outcome, _ in LEGACY_42:
+        name, number = skill.split("@")
+        sk = legacy_skill(st, name, int(number), role, outcome, [FINAL_MARK] if role == "wiki.final_review" else None)
+        body = lab.agent_body({"item": "Text"}, {"text": "Text", "ok": "Boolean"}, sk["revision"])
+        body["interface"]["outcomes"] = {outcome: ["text", "ok"]}
+        agents[path] = st.component("agent", handler, body)["revision"]
+    site = {p: (p.split("/")[1], agents[p], want[p][4], want[p][5]) for p in want}
+    review = lab.workflow("wiki-evidence-review", legacy_graph("review_loop", [site[p] for p in list(want)[:4]], {
+        "source_gate": ("write", "research"), "review_gate": (None, "research")}))
+    perf = lab.workflow("kernel-performance-optimization", legacy_graph(
+        "optimization_loop", [site[p] for p in list(want)[4:]], {"select": ("experiment", "propose"),
+                                                                 "validate": (None, "propose")}))
+    st.restart()  # resolved from the stored revisions, not from this process
+    got, walked = [], []
+    for wf in (review, perf):
+        rid = launch(st, wf, item="x")
+        assert status(st, rid) == ("completed", "approved") and st.outputs(rid)["text"] == "x"
+        got += resolved_bindings(st, rid)
+        # the resolved outcome and next node are also what ran: each leaf left by its outcome to its next node
+        walked += [(f"{e['loop']}/{e['node']}", e["outcome"], e["route"]["node"]) for e in st.events(rid)
+                   if e["kind"] == "node" and (e["handler"] or "").startswith("agent.")]
+    assert sorted(got) == sorted(LEGACY_42) and len(got) == 6  # (the realised definition orders nodes by name)
+    assert walked == [(p, o, n) for p, _, _, _, o, n in LEGACY_42]
+    # handler and role are separate bindings: the experiment's Agent is not its Skill's role
+    exp = next(r for r in got if r[0] == "optimization_loop/experiment")
+    assert (exp[1], exp[2]) == ("perf.implement_plan", "perf.implement")
+    # a wrong package digest is refused at the leaf; the right one resolves through the frozen revision
+    for wf, path in ((review, "review_loop/source_review"), (perf, "optimization_loop/experiment")):
+        b = st.r(access.bound_skill, st.actor, wf["revision"], [path])
+        assert b["skill"] == st.r(service.get_revision, st.actor, agents[path])["body"]["skill"]
+        assert st.r(access.bound_skill, st.actor, wf["revision"], [path], b["digest"]) == b
+        with pytest.raises(ApiError) as e:
+            st.r(access.bound_skill, st.actor, wf["revision"], [path], "sha256:" + "0" * 64)
+        assert (e.value.status, e.value.code) == (409, "digest_mismatch")
+    # an unauthorized binding on those graphs: the Write Agent taking the Final review Skill (its private marker) ...
+    final_skill = st.r(service.get_revision, st.actor, agents["review_loop/final_review"])["body"]["skill"]
+    pv = bind(st, agents["review_loop/write"], "skill", final_skill)
+    assert ("skill", "unauthorized_binding") in blocking(pv)
+    with pytest.raises(ApiError) as e:
+        commit(st, agents["review_loop/write"], "skill", final_skill, pv["token"])
+    assert e.value.code == "binding_invalid"
+    # ... or a copy of it, bound into the review graph's write site, is refused before anything is written
+    copy_ = st.skill("wiki.final_review copy", st.r(service.skill_file, st.actor, final_skill, "SKILL.md", False)["text"])
+    assert ("skill", "unauthorized_binding") in errors(st, "agent", "Forged writer", lab.agent_body(
+        {"item": "Text"}, {"text": "Text", "ok": "Boolean"}, copy_["revision"]))
+    again = {r[0]: r for r in resolved_bindings(st, launch(st, review, item="y"))}
+    assert again["review_loop/write"] == want["review_loop/write"]
+    heads = [st.r(service.definition_view, st.actor, w["definition"])["revisions"][-1]["number"] for w in (review, perf)]
+    assert heads == [1, 1]
+
+
 def test_native_assert_a_copied_marker_a_forbidden_field_and_an_ungranted_tool_are_blocked(st, monkeypatch):
     p = Pair(st)
     # a copied Skill marker: refused at validation and, written past it, before the provider is invoked

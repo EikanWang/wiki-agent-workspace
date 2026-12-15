@@ -98,10 +98,14 @@ Policy, a preview token or an old receipt).
   answer`) is revocable per project: `GET/POST /studio/stores/{s}/projects/{p}/host-grants`
   (`POST …/grants` with principal `local-host`). An Agent's effective tools are its pinned tools ∩ its Policy ∩ the
   ceiling; `requiredTools` that are not effective give `missing_grant` (validation) or deny the dispatch.
-- **Binding changes.** `POST …/bindings/preview` `{revision, site, policy}` shows a site's manifest before / after,
-  what is dropped and what blocks it, with a token; `POST …/bindings/adopt` (admin) with that token writes a new
-  Agent revision and a new workflow revision rebinding only that site. A changed grant or head makes the token
-  stale (409 `stale_preview`); a blocked change is `missing_grant`.
+- **Binding changes.** Every binding change goes through the compose routes (`POST revisions/{rev}/binding/preview`,
+  then `POST revisions/{rev}/binding` with the token, see Composition). The preview applies these access rules: its
+  `manifest` shows the site's effective tools before / after, what is dropped and what blocks it (`missing_grant`,
+  `unauthorized_binding`, …). Committing needs `edit` for a draft (`asDraft`) and `admin` to activate a new
+  revision; a blocked change is refused (`binding_invalid`). A changed grant, a revoked right or a moved head makes
+  the token stale (409 `stale_preview` / `stale_head`). A Policy reaches a workflow site in two reviewed steps: the
+  Agent's `policy` pin (a new Agent revision), then the site `nodes.<path>.handler` (a new workflow revision that
+  rebinds only that site).
 - **Private markers.** A Skill's front matter `private:` list and the lines (≥ 6 characters) of its `private/`
   files are its markers; they belong to the first Agent that binds the Skill (copies included). Another Agent
   binding such a Skill is `unauthorized_binding` and is refused again at dispatch. Markers never reach another
@@ -115,8 +119,12 @@ Policy, a preview token or an old receipt).
   events, data, usage, tool log), with no name, id or count; its ids answer 404.
 - **Reads.** `GET …/revisions/{rev}/skill?path=C1.A&digest=` resolves the Skill a leaf site binds through the
   pinned child revisions (`digest_mismatch`, `not_a_leaf`); `GET …/runs/{rid}/tools` is the tool audit;
-  `GET …/runs/{rid}/export` and `GET …/revisions/{rev}/export` export as the actor may see them now (no prompts,
-  memory, credentials or markers). Other exporters filter their documents through `access.filter_export`.
+  `GET …/runs/{rid}/export` exports a run as the actor may see it now (no prompts, memory, credentials or markers).
+  Project and revision exports (Export and import) leave through one exit: `access.filter_export` drops every
+  definition hidden from the actor, and every revision of one, with no placeholder, before the document is signed.
+- **Assembled input.** Each provider attempt stores a record of what it was given: digests of its messages and data,
+  the memory keys, the tool manifest and the retrieved records. It stores no prompt content; the content of recent
+  attempts is kept in memory only, for the host's own checks.
 
 An Agent may list the provider capabilities it needs (`"needs": ["text"]`); a model may offer a subset of its
 provider's capabilities (`"capabilities": ["structured"]`). An Agent whose model does not offer what it needs has

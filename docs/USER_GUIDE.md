@@ -1738,6 +1738,10 @@ network or a real model: Agents answer through deterministic local test provider
   another Agent and is hidden in run views unless you hold the **review** right. Values of a reviewer-only type are
   shown as `restricted` in the same way.
 - **Hiding.** An owner can hide a component from another person: it disappears from their lists, exports and runs.
+- **Changing a binding.** A binding preview also lists the tools the site will have before and after the change,
+  and what blocks it. Saving the change as a draft needs the edit right; activating it needs the admin right. If a
+  grant is revoked after the preview, the preview is out of date: preview again. A Policy is applied to a workflow
+  in two steps: first to the Agent (a new Agent revision), then to the workflow site that uses it.
 - **Optional inputs and null.** A run input marked `"required": false` may be left out; it is then absent, which is
   not the same as `null`. `null` is a value only for a type marked `"nullable": true`. The End
   `core.project@1` returns any values unchanged, with their own types and units.
