@@ -1721,10 +1721,48 @@ network or a real model: Agents answer through deterministic local test provider
   Edit the draft, **Validate** (every problem points at its field), **Save draft**, then **Freeze revision**. A
   revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
   **Archive** hides a component from pickers without breaking anything that pins it.
-- **Workflows** use the same canvas as Workflows: the palette lists the project's catalog (the store's capability
-  packs plus the project's own Agents and workflows). Wire ports by dragging or with the keyboard.
-- **Agents** pin a model, a Skill, tools and a policy. An Agent can only call the tools it pins, within its policy:
-  any other call stops the run `failed` / `access_denied`, and every call is recorded.
+- **Each kind has its own form.** You never write a component as JSON.
+  - **Model**: pick the adapter and fill in the settings it declares. If you add a setting the adapter does not
+    support, the form marks it at that field and refuses to freeze. **Test** sends one prompt (a Skill of the
+    project) with the inputs you give. It shows what the adapter declares beside what it actually returned and
+    records no run.
+  - **Tool**: pick a registered operation and set its scope, typed ports, timeout and default arguments. **Preview**
+    checks the arguments and shows what the chosen Policy decides. **Execute** runs a read on those arguments, or
+    sends a write to the store's isolated sink only. A write the Policy does not grant is denied and dispatches
+    nothing.
+  - **Policy**: shows each rule you asked for beside the result it actually has, plus a permit / deny preview that
+    calls no provider.
+  - **Type**: one draft in three views: form (the type tree), table (its fields) and raw (the stored definition). Its
+    sample value keeps `0` and `false`. Null, a missing required field and duplicate keys each get their own
+    diagnostic.
+  - **Role** and **Agent**: typed inputs, outputs and outcomes, plus the Model, Skill, Tools, Policy and Role they
+    pin. An Agent without an outcome cannot be frozen. An Agent can only call the tools it pins, within its policy:
+    any other call stops the run `failed` / `access_denied`, and every call is recorded. The Role pin is recorded in
+    the revision but grants no tools at run time.
+  - **Skill**: WAW's Skill package editor (the same as under Skills), working on this project's package drafts. It
+    has the package tree, exact bytes, the diff against the revision you started from, diagnostics with their
+    `SKILL.md` lines, check, export and safe import. **Adopt** copies the checked snapshot into the Skill's draft
+    byte for byte; then you freeze it as usual. Any change after a check (a file, an asset, an executable flag) needs
+    a new check before Adopt. If two tabs save the same package, one save wins. The other tab keeps its text and can
+    **Reload** or **Save as separate draft**.
+- **Workflows open in the Designer.** It is one workspace per workflow:
+  - The **design bar** shows the project, the workflow, the draft generation and any unsaved changes, with New, Open,
+    Undo, Redo, Save draft, Validate, Freeze, Run and Debug.
+  - The project's definitions are listed on the left, with a search box.
+  - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right.
+  - The **dock** at the bottom holds the diagnostics, the runs and the form of a definition you open from the left.
+    Drag its edge to resize it.
+  - Click a diagnostic to select the node it points at. An incomplete draft can be saved and reopened, but it cannot
+    be frozen or run until its diagnostics are gone.
+  - Select a placed Agent to see the exact Skill, Model, Role, Policy and Tools it pins and its ports. **Open bound
+    component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision.
+  - Moving nodes, folding and zooming change only the layout. On a frozen revision they are kept in this browser
+    only, are not shared and make no new revision.
+  - When you come back to a workflow, its selection, viewport and keyboard focus are as you left them.
+- **Running from the Designer.** Selecting a run swaps the design bar for the **run bar**: run id, pinned revision,
+  state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas, and
+  the left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes.
+  **Design** returns to the draft.
 - **Run Time / Design Time.** Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
