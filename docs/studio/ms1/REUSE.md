@@ -11,8 +11,8 @@ Domain-specific WAW parts are **not** product behaviour: `workflows/wiki*.py`, `
 `native/composition.py` and the `perf.*` / `sources.*` tools in `isolation.py`. A lab may re-register their handlers
 as ordinary typed catalog capabilities. Graphs are always drawn by hand from an empty project.
 
-Status values: **done** (in the tree and tested), **gap** (not implemented in this candidate; see the hand-off's
-known gaps).
+Status values: **done** (in the tree and tested on this candidate), **open** (a human trial the owner arranges
+later). Residual observations that cite no trace row are in `receipts/known-gaps.md`.
 
 ## 1. Why reuse is possible
 
@@ -138,12 +138,12 @@ ledger.** Concretely:
 | command_receipt | 003 `request_receipt` | New: actor-scoped `requestId` with digest. |
 | job / outbox | engine drive tasks + **`wf_intents`** | Reused. |
 | effect sink | 004 `effect_sink` | New: where a local write lands, keyed by intent. |
-| interaction turns | 004 `turn` | New (table only; the Interaction Panel is a gap). |
+| interaction turns | 004 `turn` | New: the Interaction Panel's message, reply and answer turns. |
 | call_activation, return_seal | **`wf_runs.call_key`, `wf_returns`** | Reused. |
 | wait, inbox, wait_resolution | **`wf_waits`, `wf_events`** + 005 `wait_admission` | Reused; admissions are new. |
 | boundary | 005 `boundary` | New. |
 | debug_plan, breakpoint_hit, assertion_result, pause_gate, branch_origin | 006 `debug_plan`, `gate`, `check_result`, `fork_preview`, `branch_origin` | New: WAW has no debugger. |
-| source_revision, observation, local artifact, merge receipt, domain pack | 007 `source_doc`, `observation`, `local_artifact`, `merge_receipt`, `domain_pack` | New. `observation` and `merge_receipt` are unused in this candidate (performance gap). |
+| source_revision, observation, local artifact, merge receipt, domain pack | 007 `source_doc`, `observation`, `local_artifact`, `merge_receipt`, `domain_pack` | New. `observation` holds the operator's performance observations and `merge_receipt` the verified merges. |
 | tool audit record | 007 `local_artifact` kind `tool_call` | New (no migration 008). |
 | assembled input, binding memory | 007 `local_artifact` kinds `assembled`, `memory` | New (no migration 008). |
 | host grants, review right, hidden definitions | 003 `project_grant` (`local-host` rows, `review`, `hide:<definition>`) | Reused table; no new column. |

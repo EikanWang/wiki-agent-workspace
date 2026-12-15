@@ -14,23 +14,84 @@ The operator guide for the feature is [../../AGENT_STUDIO.md](../../AGENT_STUDIO
 
 ## Status
 
-U01 is submitted as a runnable candidate. **It is not complete.** The handoff's candidate-only check exits
-non-zero (`receipts/checker-output.txt`), because not every technical row is `pass`.
-U02 and U03 are not started: they need two independent people and the owner's decision.
+U01 is submitted as a runnable candidate (attempt 2). Every one of the 228 technical trace rows is `pass`, and
+the handoff's candidate-only check exits 0 (`receipts/checker-output.txt`). MS1 stays open: the four human rows
+belong to U02 (independent author) and U03 (reviewer), which the owner arranges later. They are `unverified` with
+their later fields blank, as U01 requires.
 
-<!-- STATUS-TABLE -->
+| Trace rows (228 technical + 4 human) | pass | fail | blocked | unverified |
+|---|---|---|---|---|
+| Technical (`TraceEvidence.csv`) | 228 | 0 | 0 | 0 |
+| Human (NATIVE/AUTHOR, NATIVE/REVIEW, NL/HU-01, NL/HU-02) | 0 | 0 | 0 | 4 (blank, as required at U01) |
 
-The unimplemented parts are listed in `receipts/known-gaps.md`. The main ones:
+| Task | Status | Trace rows (pass / fail / blocked / unverified) |
+|---|---|---|
+| F01 | pass | 1 / 0 / 0 / 0 |
+| F02 | pass | 1 / 0 / 0 / 0 |
+| A01 | pass | 1 / 0 / 0 / 0 |
+| A02 | pass | 12 / 0 / 0 / 0 |
+| A03 | pass | 1 / 0 / 0 / 0 |
+| K01 | pass | 9 / 0 / 0 / 0 |
+| K02 | pass | 7 / 0 / 0 / 0 |
+| T01 | pass | 8 / 0 / 0 / 0 |
+| A04 | pass | 4 / 0 / 0 / 0 |
+| N01 | pass | 5 / 0 / 0 / 0 |
+| C01 | pass | 7 / 0 / 0 / 0 |
+| C02 | pass | 16 / 0 / 0 / 0 |
+| C03 | pass | 18 / 0 / 0 / 0 |
+| N02 | pass | 4 / 0 / 0 / 0 |
+| C04 | pass | 18 / 0 / 0 / 0 |
+| N03 | pass | 5 / 0 / 0 / 0 |
+| D01 | pass | 6 / 0 / 0 / 0 |
+| D02 | pass | 25 / 0 / 0 / 0 |
+| D03 | pass | 16 / 0 / 0 / 0 |
+| H01 | pass | 26 / 0 / 0 / 0 |
+| N04 | pass | 6 / 0 / 0 / 0 |
+| B01 | pass | 1 / 0 / 0 / 0 |
+| W01 | pass | 1 / 0 / 0 / 0 |
+| W02 | pass | 2 / 0 / 0 / 0 |
+| W03 | pass | 8 / 0 / 0 / 0 |
+| P01 | pass | 1 / 0 / 0 / 0 |
+| P02 | pass | 1 / 0 / 0 / 0 |
+| P03 | pass | 12 / 0 / 0 / 0 |
+| N05 | pass | 5 / 0 / 0 / 0 |
+| U01 | pass | 1 / 0 / 0 / 0 |
+| U02 | unverified | human trial, owner-deferred (2 rows) |
+| U03 | unverified | human trial, owner-deferred (2 rows) |
 
-- the performance pack (P01–P03)
-- natural-language intake (N01 panel, N02–N05, RT-01..RT-20)
-- the seven-Round diagnostic fixture
-- component conversion and adoption
-- several debugger panes
+| Acceptance group | Status |
+|---|---|
+| MS1-A01 (F01 F02) | pass |
+| MS1-A02 (A01 A02 A03 A04 N01) | pass |
+| MS1-A11 (K01 A02 A03 C01 C02) | pass |
+| MS1-A12 (K02 D03 A04) | pass |
+| MS1-A13 (T01 A04) | pass |
+| MS1-A03 (C01 C02 C03 C04) | pass |
+| MS1-A04 (N02 N03 N04) | pass |
+| MS1-A05 (D01 D02 D03) | pass |
+| MS1-A14 (H01 D03 T01) | pass |
+| MS1-A06 (B01 W01 W02 W03) | pass |
+| MS1-A07 (B01 P01 P02 P03) | pass |
+| MS1-A08 (N05 U01) | pass |
+| MS1-A09 (U02) | unverified |
+| MS1-A10 (U03) | unverified |
+
+`receipts/known-gaps.md` cites no trace row. It records the residual observations from review round 2: the human
+gates, the shared engine's synchronous store work on the event loop, when the store's full integrity scan runs, and
+the store-wide lookup of artifact references in run inputs.
 
 ## Frozen candidate
 
-<!-- FROZEN -->
+| Record | Value |
+|---|---|
+| Candidate commit (`sourceRevision`, clean tree) | `86c42ae90d664edf5409426c2355106ad9215c08` |
+| buildSha256 | `899810be8e832e2f51e12a7cabffac62b4a282bed5b03ead27596055c88196d2` |
+| catalogSha256 | `9e3768e8b3d12d7d61568081959e4f7e58695882a3322b7b25cea59296fb1aa2` |
+| Stores (fresh ids, schema 7) | `author-wiki`, `author-perf` and `diagnostic`, each with `core` and every capability pack (`intake`, `perf`, `perftask`, `profile`, `wiki`, `wikitask`) and no projects in the author stores |
+| Candidate directory and port | `/tmp/opencode/agent-studio-ms1`, `127.0.0.1:8790` |
+
+The build was rebuilt into a second directory from the same commit and gave the same buildSha256 and
+catalogSha256.
 
 `buildSha256` is the SHA-256 of the exact bytes of `receipts/build-manifest.json`.
 That manifest lists every tracked backend, frontend-source, lock, script, harness and fixture file, plus the UI
@@ -84,6 +145,9 @@ For each author trial:
 
 4. At the first final-review stop of the correction scenario, the observer appends
    `tests/fixtures/studio/wiki-sources-correction.json` the same way.
+5. For the performance trial, the operator records the synthetic observations of
+   `tests/fixtures/studio/perf-observations.json` and, after each approved promotion, delivers the merge
+   notification. Both are admin API calls (`receipts/known-gaps.md`, Human gates).
 
 The `diagnostic` store is for the integrator's technical runs only. Never use it for an author trial.
 

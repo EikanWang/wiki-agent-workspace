@@ -21,25 +21,18 @@ reason when the goal is met, the inventory is empty or the budget is spent.
 
 ## What you have
 
-The store `author-perf` has the `core` pack only: Integer, Text and Boolean records, arithmetic tasks, Ends,
-Approval and Clarification Waits, the isolated local write, the expression test provider and the Skill, Model,
-Tool and Policy editors.
+- **The store `author-perf`.** It has the same catalog as every store: `core` and every capability pack of the
+  build. This trial needs `core`, `perf` and, for a request-driven start, `perftask`; you choose what to use. The
+  `perf` pack contains the optimizer's types, the trusted tasks (Start, Profile, Select, Check, Validate, Inspect,
+  Verify, Resolve), the Review Wait (an approval by another principal), the Observe Wait (resolved only by the
+  merge notification the operator delivers), the Ends (Finish and the timeout Stop) and the local test provider
+  `provider.perf-double@1` for the propose and implement roles. Nothing in the store is a graph or a role.
+- **The project's observations.** The operator records them after you create the project: the synthetic profiles
+  and measurements of `tests/fixtures/studio/perf-observations.json` (target `T` and guard `G`, baseline `b0`).
+  When the reviewer has approved a promotion, the operator delivers the provider's merge notification with its
+  merged state. Runs only read the observations; nothing reaches a real repository, device or pull request.
 
-**Limitation of this candidate.** The performance capability pack is not implemented: there are no profile,
-measure, rank, guard or merge-verification capabilities, no target or guard workloads, and no observation service.
-The P-A to P-E scenarios therefore cannot be run on this build. See `receipts/known-gaps.md`, section
-"Performance pack".
-
-The author can still:
-
-- build the control structure (a bounded Loop with a goal Decision, an Approval Wait before promotion, and an End
-  with completed and partial results) from core capabilities and Agents whose Skills compute with expressions
-- run it on typed values
-- debug it
-
-Record this as a partial trial. It does not satisfy U02.
-
-## Scenarios (for a later candidate with the performance pack)
+## Scenarios
 
 | ID | Scenario |
 |---|---|

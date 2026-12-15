@@ -62,7 +62,6 @@ and which binding or limit you changed.
 - Break at one call inside outer Round 2, fail an assertion after commit, then continue.
 - Fork a recorded Round with a changed value.
 - Read usage per attempt.
-- Create a Model, Tool, Policy, Skill, Data type, Agent and Workflow, and reopen each one.
+- Create a Model, Tool, Policy, Skill, Data type, Agent and Workflow, and reopen each one.- Convert a leaf to a child workflow, preview an adoption, and step into, over and out of a call.
 
-Some of the cross-cutting controls are not in this candidate: conversion of a leaf to a child workflow, adoption
-previews, and step into, over and out. See `receipts/known-gaps.md`. Record where you could not proceed.
+Record where you could not proceed.
