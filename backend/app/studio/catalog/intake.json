@@ -1,0 +1,1235 @@
+{
+ "pack": "intake",
+ "note": "Natural-language intake: typed message, state, proposal, validation, clarification, task and response records; a local interpreter driven by the pinned Skill; the trusted Open, Validate, Seal, Limit, Unavailable, Append and Expire tasks; the clarification Wait; the response End. No graph, wiring, sentence or answer.",
+ "types": {
+  "UserMessage": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "attachmentRefs",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "contextRefs",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "locale",
+     "type": {
+      "ref": "Text"
+     },
+     "required": false,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "MessageView": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "version",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "kind",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questionId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "MessageHistory": {
+   "kind": "list",
+   "item": {
+    "ref": "MessageView"
+   }
+  },
+  "IntakeRef": {
+   "kind": "artifact"
+  },
+  "TaskSpecRef": {
+   "kind": "artifact"
+  },
+  "SlotTag": {
+   "kind": "enum",
+   "values": [
+    "uninitialized",
+    "active"
+   ]
+  },
+  "IntakeState": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "ref",
+     "type": {
+      "ref": "IntakeRef"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "answers",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "unresolved",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "IntakeSlot": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "tag",
+     "type": {
+      "ref": "SlotTag"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "state",
+     "type": {
+      "ref": "IntakeState"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "FieldKind": {
+   "kind": "enum",
+   "values": [
+    "text",
+    "set",
+    "quantity"
+   ]
+  },
+  "ContractField": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "label",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "kind",
+     "type": {
+      "ref": "FieldKind"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "required",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "values",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "aliases",
+     "type": {
+      "kind": "map",
+      "value": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "pattern",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "unit",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "units",
+     "type": {
+      "kind": "map",
+      "value": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "corrections",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "IntakeContract": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "taskType",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "revision",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "maxReplies",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "windowSeconds",
+     "type": {
+      "ref": "Count"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "fields",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "ContractField"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "profileFields",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "TaskProfile": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "fields",
+     "type": {
+      "kind": "map",
+      "value": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "TaskProfiles": {
+   "kind": "list",
+   "item": {
+    "ref": "TaskProfile"
+   }
+  },
+  "FieldCandidate": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "field",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "value",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "unit",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "quote",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "version",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "start",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "end",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "transform",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "correction",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "replaces",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "TaskProposal": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "taskType",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "candidates",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "FieldCandidate"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "uncertainties",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questions",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "complete",
+     "type": {
+      "ref": "Boolean"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "Disposition": {
+   "kind": "enum",
+   "values": [
+    "ready",
+    "ask",
+    "limit",
+    "unavailable"
+   ]
+  },
+  "ClarificationRequest": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "fields",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "editable",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "prompt",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "stateVersion",
+     "type": {
+      "ref": "Count"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "turnsLeft",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "deadline",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ValidationReport": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "ref",
+     "type": {
+      "ref": "IntakeRef"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "disposition",
+     "type": {
+      "ref": "Disposition"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "fields",
+     "type": {
+      "kind": "map",
+      "value": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "missing",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "conflicts",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "diagnostics",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "question",
+     "type": {
+      "ref": "ClarificationRequest"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "spec",
+     "type": {
+      "ref": "TaskSpecRef"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "deadline",
+     "type": {
+      "ref": "Number"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    }
+   ]
+  },
+  "ResultTag": {
+   "kind": "enum",
+   "values": [
+    "ready",
+    "incomplete"
+   ]
+  },
+  "IntakeResult": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "tag",
+     "type": {
+      "ref": "ResultTag"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "spec",
+     "type": {
+      "ref": "TaskSpecRef"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "gaps",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reason",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "Answer": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "attachmentRefs",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questionId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "version",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "receipt",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "TaskParameters": {
+   "kind": "map",
+   "value": {
+    "ref": "Text"
+   }
+  },
+  "UserResponse": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "citations",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "unresolved",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "outcome",
+     "type": {
+      "ref": "RunStatus"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "reason",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sources",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  }
+ },
+ "descriptors": [
+  {
+   "ref": "provider.intake-local@1",
+   "kind": "provider",
+   "impl": "provider.intakeLocal",
+   "effect": "none",
+   "label": "Local request interpreter",
+   "description": "A deterministic local interpreter: no network, key or model. It proposes field candidates from separately matched spans of the message history, using only the pinned Skill's front matter (taskType; fields {field: [regular expressions with a group v and optionally u]}; values {field: {lower-case spelling: value}}; units {spelling: unit}; corrections {field: [expressions with groups old and new]}). Keywords match without case when the expression says so; identifiers keep their case. It never sets a verdict. Test faults (settings): malformed, forgeSpan, forgeValue, claimComplete.",
+   "capabilities": [
+    "structured"
+   ],
+   "settings": {
+    "seed": "Integer",
+    "malformed": "Boolean",
+    "forgeSpan": "Boolean",
+    "forgeValue": "Text",
+    "claimComplete": "Boolean",
+    "transientFailures": "Integer",
+    "permanentFailure": "Boolean"
+   }
+  },
+  {
+   "ref": "intake.open@1",
+   "kind": "task",
+   "impl": "intake.open",
+   "effect": "none",
+   "label": "Open",
+   "description": "First pass (uninitialized slot): builds the intake state from the immutable request and the pinned contract with zero replies. Repeat (active slot): unwraps the carried state and verifies the same request and contract. Emits the state and the restricted message history (the request and the admitted answers only).",
+   "inputs": {
+    "request": "UserMessage",
+    "slot": "IntakeSlot",
+    "contract": "IntakeContract"
+   },
+   "outputs": {
+    "state": "IntakeState",
+    "history": "MessageHistory"
+   },
+   "outcomes": {
+    "done": [
+     "state",
+     "history"
+    ]
+   }
+  },
+  {
+   "ref": "intake.validate@1",
+   "kind": "task",
+   "impl": "intake.validate",
+   "effect": "none",
+   "label": "Validate",
+   "description": "The trusted validator: checks every candidate's span against the exact message bytes, its field, value, allowed values and unit; combines turns, applies explicit corrections and derives the missing and conflicting fields itself. Complete: seals the TaskSpec (ready) or, when the contract names profile fields and no supplied profile matches, unavailable. Incomplete: ask within the reply limit, else limit. The clarification deadline is fixed at the first question and never extended.",
+   "inputs": {
+    "state": "IntakeState",
+    "proposal": "TaskProposal",
+    "contract": "IntakeContract",
+    "profiles": "TaskProfiles"
+   },
+   "outputs": {
+    "report": "ValidationReport",
+    "disposition": "Disposition",
+    "key": "Text"
+   },
+   "outcomes": {
+    "done": [
+     "report",
+     "disposition",
+     "key"
+    ]
+   }
+  },
+  {
+   "ref": "intake.seal@1",
+   "kind": "task",
+   "impl": "intake.seal",
+   "effect": "none",
+   "label": "Seal",
+   "description": "Wraps the validator's sealed TaskSpec in the ready result.",
+   "inputs": {
+    "report": "ValidationReport"
+   },
+   "outputs": {
+    "result": "IntakeResult"
+   },
+   "outcomes": {
+    "done": [
+     "result"
+    ]
+   }
+  },
+  {
+   "ref": "intake.limit@1",
+   "kind": "task",
+   "impl": "intake.gapResult",
+   "effect": "none",
+   "label": "Limit",
+   "description": "The incomplete result after the last allowed reply: the unresolved fields, no TaskSpec.",
+   "inputs": {
+    "report": "ValidationReport"
+   },
+   "outputs": {
+    "result": "IntakeResult"
+   },
+   "outcomes": {
+    "done": [
+     "result"
+    ]
+   },
+   "reason": "clarification_limit"
+  },
+  {
+   "ref": "intake.unavailable@1",
+   "kind": "task",
+   "impl": "intake.gapResult",
+   "effect": "none",
+   "label": "Unavailable",
+   "description": "The incomplete result of a complete task with no matching supplied profile: no TaskSpec, no substitute.",
+   "inputs": {
+    "report": "ValidationReport"
+   },
+   "outputs": {
+    "result": "IntakeResult"
+   },
+   "outcomes": {
+    "done": [
+     "result"
+    ]
+   },
+   "reason": "profile_unavailable"
+  },
+  {
+   "ref": "intake.expire@1",
+   "kind": "task",
+   "impl": "intake.gapResult",
+   "effect": "none",
+   "label": "Expire",
+   "description": "The incomplete result of a question whose deadline won: the open fields, no TaskSpec.",
+   "inputs": {
+    "report": "ValidationReport"
+   },
+   "outputs": {
+    "result": "IntakeResult"
+   },
+   "outcomes": {
+    "done": [
+     "result"
+    ]
+   },
+   "reason": "clarification_timeout"
+  },
+  {
+   "ref": "intake.ask@1",
+   "kind": "wait",
+   "impl": "intake.ask",
+   "effect": "none",
+   "label": "Ask",
+   "description": "Registers the validator's question (purpose clarification) and waits for one admitted answer from the Run Time answers route; the Answer binds the admitted receipt. Its deadline is the report's absolute deadline.",
+   "inputs": {
+    "key": "Text",
+    "report": "ValidationReport"
+   },
+   "outputs": {
+    "answer": "Answer"
+   },
+   "outcomes": {
+    "answered": [
+     "answer"
+    ],
+    "timeout": []
+   },
+   "event": "studio.reply",
+   "eventCorrelation": [
+    "waitKey"
+   ],
+   "dedupe": [
+    "replyId"
+   ],
+   "correlateBy": {
+    "waitKey": "key"
+   },
+   "timeoutSeconds": 900,
+   "reply": "Answer",
+   "grant": "answer",
+   "purpose": "clarification",
+   "deadlineFrom": "report.deadline",
+   "questionFrom": "report.question"
+  },
+  {
+   "ref": "intake.append@1",
+   "kind": "task",
+   "impl": "intake.append",
+   "effect": "none",
+   "label": "Append",
+   "description": "Consumes the admitted Answer once: the next state (one more reply, the answer's message version and question) as an active slot, and the incomplete fallback for a denied repeat.",
+   "inputs": {
+    "state": "IntakeState",
+    "report": "ValidationReport",
+    "answer": "Answer"
+   },
+   "outputs": {
+    "next": "IntakeSlot",
+    "fallback": "IntakeResult"
+   },
+   "outcomes": {
+    "done": [
+     "next",
+     "fallback"
+    ]
+   }
+  },
+  {
+   "ref": "intake.end@1",
+   "kind": "end",
+   "impl": "intake.end",
+   "effect": "none",
+   "label": "Prepare task End",
+   "description": "Returns ready (true only for a ready result at the ready exit) and the result, whose reason becomes the Loop's exit reason. Ready is completed, anything else partial.",
+   "inputs": {
+    "result": "IntakeResult",
+    "reason": "ExitReason"
+   },
+   "outputs": {
+    "ready": "Boolean",
+    "result": "IntakeResult"
+   },
+   "outcomes": {
+    "end": [
+     "ready",
+     "result"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  },
+  {
+   "ref": "intake.parameters@1",
+   "kind": "task",
+   "impl": "intake.parameters",
+   "effect": "none",
+   "label": "Task parameters",
+   "description": "Unwraps a ready result's sealed TaskSpec into its normalized parameter values. An incomplete result is refused.",
+   "inputs": {
+    "result": "IntakeResult"
+   },
+   "outputs": {
+    "params": "TaskParameters"
+   },
+   "outcomes": {
+    "done": [
+     "params"
+    ]
+   }
+  },
+  {
+   "ref": "intake.gaps@1",
+   "kind": "task",
+   "impl": "intake.gaps",
+   "effect": "none",
+   "label": "Gap response",
+   "description": "Formats an incomplete result as a partial response with its reason and unresolved fields. A ready result is refused.",
+   "inputs": {
+    "result": "IntakeResult"
+   },
+   "outputs": {
+    "response": "UserResponse"
+   },
+   "outcomes": {
+    "done": [
+     "response"
+    ]
+   }
+  },
+  {
+   "ref": "intake.text-response@1",
+   "kind": "task",
+   "impl": "intake.textResponse",
+   "effect": "none",
+   "label": "Text response",
+   "description": "Formats the text of a ready task's business result as a completed response.",
+   "inputs": {
+    "text": "Text",
+    "result": "IntakeResult"
+   },
+   "outputs": {
+    "response": "UserResponse"
+   },
+   "outcomes": {
+    "done": [
+     "response"
+    ]
+   }
+  },
+  {
+   "ref": "intake.proposal-end@1",
+   "kind": "end",
+   "impl": "core.select",
+   "effect": "none",
+   "label": "Proposal End",
+   "description": "Returns a TaskProposal with status completed (the End of a workflow-backed interpreter).",
+   "inputs": {
+    "proposal": "TaskProposal"
+   },
+   "outputs": {
+    "proposal": "TaskProposal"
+   },
+   "outcomes": {
+    "end": [
+     "proposal"
+    ]
+   },
+   "statuses": [
+    "completed"
+   ]
+  },
+  {
+   "ref": "intake.response-end@1",
+   "kind": "end",
+   "impl": "intake.responseEnd",
+   "effect": "none",
+   "label": "User Output",
+   "description": "Returns the response; the run status is its outcome (completed or partial).",
+   "inputs": {
+    "response": "UserResponse"
+   },
+   "outputs": {
+    "response": "UserResponse"
+   },
+   "outcomes": {
+    "end": [
+     "response"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  }
+ ]
+}

@@ -766,6 +766,10 @@ def register_wait(a: _Activation) -> None:
     kept = deadline is not None
     if deadline is None:
         deadline = engine.adapters(run.id).clock.now().timestamp() + cfg["timeoutSeconds"]
+        port, _, field = (cfg.get("deadlineFrom") or "").partition(".")
+        given = (refs[port].value or {}).get(field) if port in refs and isinstance(refs[port].value, dict) else None
+        if isinstance(given, (int, float)) and not isinstance(given, bool):
+            deadline = float(given)  # an absolute deadline the wait's input carries (fixed once by its producer)
     engine._op_started(run, a.path, h, a.op_id)
     a.commit(dict(status="waiting"),
              [dict(kind="wait", loop_node=run.loop, iteration=run.iteration, node=run.node, handler=h.name, op_id=a.op_id,
