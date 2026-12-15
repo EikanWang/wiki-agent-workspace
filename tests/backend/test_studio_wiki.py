@@ -201,6 +201,17 @@ def searches(st, rid, role_name):
             if json.loads(b)["title"] == role_name and json.loads(b)["action"] == "search"]
 
 
+def reply(st, rid, wait, value, key):
+    return asyncio.run(runs.reply(st.host, st.actor, rid, {"wait": wait, "value": value, "requestId": key}))
+
+
+def event(st, rid, subject, value, reply_id):
+    """A reply event delivered straight to the engine, correlated by the Wait's subject."""
+    return asyncio.run(st.host.engine.deliver_event(runs.REPLY_EVENT, {"waitKey": subject, "value": value,
+                                                                       "replyId": reply_id, "actor": st.actor},
+                                                    f"fixture:{rid}"))
+
+
 def result(st, rid):
     r = st.run(rid)
     return r["status"], r["exitReason"], st.outputs(rid)
@@ -395,6 +406,87 @@ def test_wiki02_claims_a_favorable_review_before_sealing_cannot_release_the_stal
     assert [(c["claimId"], c["citation"]) for c in out["citations"]] == [("C7", "E12@2"), ("C9", "E14@1")]
     assert "E12@1" not in json.dumps(out)
     assert calls(st, rid) == {"Search": 2, "Check": 2, "Write": 2, "Review": 2}
+
+
+SUBJECT_SKILL = """---
+name: sign-off-subject
+description: Name the reviewed draft revision and what each claim cites.
+parameters: [draft]
+outputs:
+  subject: 'concat("draft ", draft.revision, ": ", draft.claims[0].claimId, " ", draft.claims[0].citations[0], ", ",
+    draft.claims[1].claimId, " ", draft.claims[1].citations[0])'
+---
+# Sign-off subject
+"""
+
+
+def signoff_graph(a, subject_agent):
+    """The S4W table with a human sign-off of each reviewed draft: after Collect, a Subject step names the draft
+    revision and its citations and an Approval Wait (`core.approval@1`, correlated by that subject) waits for a
+    reviewer. Every route of the Wait goes on to Decide, the only gate that seals: it re-checks every cited source
+    revision whatever the reviewer decided."""
+    g = review_graph(a)
+    loop = g["nodes"]["Loop"]
+    loop["data"] |= {"so_subject": {"type": "Text"}, "so_reviewer": {"type": "Text"}}
+    body = loop["nodes"]
+    body["Collect"]["next"] = {"done": {"node": "Subject"}}
+    body["Subject"] = agent(subject_agent, {"draft": "w_draft"}, {"subject": "so_subject"}, "SignOff")
+    body["SignOff"] = {"kind": "wait", "handler": "core.approval@1", "in": {"subject": "so_subject"},
+                       "out": {"reviewer": "so_reviewer"},
+                       "next": {r: {"node": "DraftMerge"} for r in ("approved", "refused", "timeout")}}
+    return g
+
+
+def test_wiki02_claims_a_late_approval_after_the_invalidation_is_refused_or_has_no_effect(st, wk, seen):
+    wk.sources("initial")
+    subj = st.agent("Subject", {"inputs": {"draft": "DraftRevision"}, "outputs": {"subject": "Text"},
+                                "outcomes": {"done": ["subject"]}}, SUBJECT_SKILL)["agent"]["revision"]
+    wf = st.freeze(st.draft("workflow", "Wiki review with sign-off", signoff_graph(wk.agents(), subj)))
+    rid = launch(st, wf)
+    [w1] = st.run(rid)["waits"]
+    assert (w1["node"], w1["round"], w1["prompt"]) == ("SignOff", 1, "draft 1: C7 E12@1, C9 E12@1")
+    wk.sources("correction")  # E12 changes to revision 2: both claims now cite a stale revision
+
+    # (my first reading, kept) the Round-1 approval arrives after the source changed but before the gate: it is
+    # admitted and wins its Wait, yet the gate reopens both claims and seals nothing
+    first = reply(st, rid, w1["wait"], True, "approve-r1")
+    assert first["state"] == "won"
+    assert claim_status(states(st, rid)[0]) == {"C7": ("open", ["E12@1"]), "C9": ("open", ["E12@1"])}
+    assert sealed(st, rid) == [(1, "need_evidence", [], ["Q1", "Q2"])]
+    [w2] = st.run(rid)["waits"]
+    assert (w2["node"], w2["round"], w2["prompt"]) == ("SignOff", 2, "draft 2: C7 E12@2, C9 E14@1")
+
+    # after the invalidation: every approval of the stale state is refused or has no effect
+    before = st.r(lambda db: db.execute("SELECT adm_id, state FROM wait_admission ORDER BY seq").fetchall())
+    replayed = reply(st, rid, w1["wait"], True, "approve-r1")  # the earlier approval receipt, replayed
+    assert replayed == {"admission": first["admission"], "state": "won", "replayed": True}
+    with pytest.raises(ApiError) as e:  # a new approval of the closed Round-1 sign-off
+        reply(st, rid, w1["wait"], True, "approve-r1-again")
+    assert (e.value.status, e.value.code) == (409, "wait_closed")
+    with pytest.raises(ApiError) as e:  # the old receipt aimed at the current sign-off
+        reply(st, rid, w2["wait"], True, "approve-r1")
+    assert (e.value.status, e.value.code) == (409, "request_conflict")
+    # a reply event correlated with the stale subject reaches no Wait
+    assert event(st, rid, "draft 1: C7 E12@1, C9 E12@1", True, "stale-subject").get("resumed") == []
+    st.drive(rid)
+    assert st.r(lambda db: db.execute("SELECT adm_id, state FROM wait_admission ORDER BY seq").fetchall()) == before
+    assert st.run(rid)["status"] == "waiting" and [w["wait"] for w in st.run(rid)["waits"]] == [w2["wait"]]
+    assert len(states(st, rid)) == 1 and sealed(st, rid) == [(1, "need_evidence", [], ["Q1", "Q2"])]
+    assert claim_status(states(st, rid)[0]) == {"C7": ("open", ["E12@1"]), "C9": ("open", ["E12@1"])}
+
+    # the reopened claims cite only the new revisions; only the current sign-off continues the run
+    [w_r2] = [c for c in seen if c["node"] == "Write" and c["round"] == 2]
+    assert [(c["claimId"], c["citations"]) for c in w_r2["reply"]["data"]["draft"]["claims"]] == [
+        ("C7", ["E12@2"]), ("C9", ["E14@1"])]
+    assert reply(st, rid, w2["wait"], True, "approve-r2")["status"] == "completed"
+    assert claim_status(states(st, rid)[1]) == {"C7": ("approved", ["E12@2"]), "C9": ("approved", ["E14@1"])}
+    assert sealed(st, rid) == [(1, "need_evidence", [], ["Q1", "Q2"]),
+                               (2, "approved", [("C7", ["E12@2"]), ("C9", ["E14@1"])], [])]
+    status, reason, out = result(st, rid)
+    assert (status, reason) == ("completed", "approved")
+    assert [(c["claimId"], c["citation"]) for c in out["citations"]] == [("C7", "E12@2"), ("C9", "E14@1")]
+    assert "E12@1" not in json.dumps(out)
+    assert calls(st, rid) == {"Search": 2, "Check": 2, "Write": 2, "Review": 2, "Subject": 2}
 
 
 def test_wiki03_repair_mixed_findings_research_first_and_the_writing_finding_is_kept_until_reviewed(st, seen):

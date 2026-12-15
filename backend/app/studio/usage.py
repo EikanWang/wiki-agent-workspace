@@ -152,11 +152,20 @@ def requests(atts: list[Any], scope: dict[str, str]) -> dict[str, Any]:
     return {"hostCalls": len(atts), "opaqueCalls": host, "providerRequests": None if host else len(atts)}
 
 
-def limit_problems(limits: Any, providers: dict[str, dict[str, Any]], max_budget: int) -> list[dict[str, Any]]:
+def attempt_bounds(max_budget: int, default_retries: int, max_retries: int) -> list[dict[str, Any]]:
+    """The attempt bounds the engine enforces, each selectable by a launch field. There is no time bound."""
+    return [{"field": "budget", "unit": "activation", "min": 1, "max": max_budget, "enforcedBy": "engine",
+             "meaning": "node activations of the run's invocation tree"},
+            {"field": "retries", "unit": "retry", "min": 0, "max": max_retries, "default": default_retries,
+             "enforcedBy": "engine",
+             "meaning": "transient retries of one activation: at most retries + 1 attempts each"}]
+
+
+def limit_problems(limits: Any, providers: dict[str, dict[str, Any]], bounds: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Requested hard limits that this release cannot enforce. No provider of this build enforces a token ceiling,
-    so every token limit is refused before anything is dispatched; the diagnostic offers the bounds the engine does
-    enforce for explicit selection (the root's node-activation budget, each activation at most `retries + 1`
-    attempts)."""
+    so every token limit is refused before anything is dispatched; the diagnostic offers the attempt bounds the
+    engine does enforce (`bounds`: the activation budget and the retry limit) for explicit selection. No time bound
+    is offered."""
     if limits is None:
         return []
     if not isinstance(limits, dict):
@@ -169,11 +178,7 @@ def limit_problems(limits: Any, providers: dict[str, dict[str, Any]], max_budget
             out.append({"path": f"limits.{k}", "code": "unenforceable_limit",
                         "message": f"a {'strict ' if strict else ''}{k} ceiling cannot be enforced by "
                                    f"{', '.join(names)}: none can bound the tokens of a request before it is sent",
-                        "providers": names,
-                        "alternatives": [{"field": "budget", "unit": "activation", "min": 1, "max": max_budget,
-                                          "enforcedBy": "engine",
-                                          "meaning": "node activations of the root invocation, each with a bounded "
-                                                     "number of attempts"}]})
+                        "providers": names, "alternatives": [dict(x) for x in bounds], "timeBound": None})
         else:
             out.append({"path": f"limits.{k}", "code": "unknown_limit", "message": f"{k} is not a limit of a launch"})
     return out

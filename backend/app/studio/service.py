@@ -42,6 +42,7 @@ NAME = re.compile(r"[A-Za-z][A-Za-z0-9 _.-]{0,79}")
 REQUEST_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
 DEFAULT_BUDGET = 100
 MAX_BUDGET = 512
+DEFAULT_RETRIES, MAX_RETRIES = 2, 5  # transient retries of one activation (each makes at most retries + 1 attempts)
 RUN_INPUT_LIMIT = 256 * 1024
 DRAFT_LIMIT = 2_000_000
 CATALOG_DIR = ROOT / "catalog"

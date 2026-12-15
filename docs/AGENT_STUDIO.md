@@ -42,7 +42,9 @@ installed descriptor never changes. A run whose provider's implementation is no 
 
 In the wiki review, the Decide gate re-checks every cited source revision: a claim whose source changed reopens
 together with every claim that depends on it (a dependency cycle in a draft fails the run `invalid_output`), and a
-favourable review that finished before the change cannot release it. Source findings go to research before writing
+favourable review that finished before the change cannot release it, nor can a person's approval of the earlier
+draft at a sign-off Wait, before or after the gate (a replayed approval returns its first answer, a new one to the
+closed Wait is refused with 409 `wait_closed`, a reply naming the stale subject reaches no Wait). Source findings go to research before writing
 findings, and a writing finding is kept until a current review clears it. A partial result lists its unresolved
 questions and, when the final review judged some not covered, says so ("Final review (round N) judged not covered:
 Q2").
@@ -102,9 +104,10 @@ reasoning output are subsets, shown on their own.
 
 A launch may ask for hard `limits`, e.g. `{"tokens": {"max": 1000, "strict": true}}`. No provider of this build can
 bound tokens before a request is sent, so such a launch is refused before anything runs (422
-`unenforceable_limit` at `limits.tokens`, naming the providers) and the diagnostic offers the activation `budget`
-(the bound the engine enforces: node activations of the run, each with a bounded number of attempts). There is no
-time bound.
+`unenforceable_limit` at `limits.tokens`, naming the providers). The diagnostic's `alternatives` list the attempt
+bounds the engine enforces, each a launch field: `budget` (node activations of the run's invocation tree, 1..512)
+and `retries` (transient retries of one activation, 0..5, default 2: at most `retries + 1` attempts each).
+`timeBound` is null: no time bound is offered.
 
 ## Export and import
 
