@@ -60,6 +60,14 @@ def test_a04_flat_counter_then_rewire_only_b_width(st):
     d = st.draft_from(w1["revision"])
     assert d["body"]["nodes"]["B"]["in"]["width"] == "small"
     assert st.run(first)["release"] != st.run(second)["release"]
+    # the provider, its implementation and the Agent, Skill and model pins are the same in both releases
+    def closure(rid):
+        rel = st.run(rid)["release"]
+        return json.loads(st.r(lambda db: db.execute("SELECT closure FROM release_build WHERE release=?",
+                                                     (rel,)).fetchone()[0]))
+    c1, c2 = closure(first), closure(second)
+    assert all(c1[k] == c2[k] and c1[k] for k in ("agents", "skills", "models", "caps"))
+    assert c1["workflows"] != c2["workflows"]
 
 
 def test_a03_one_launch_per_request_id_and_frozen_inputs(st):
@@ -180,6 +188,10 @@ def test_d03_one_transient_fault_retries_the_same_operation(st):
     assert len(failed) == 1
     same = [a for a in atts if a["op"] == failed[0]["op"]]
     assert [(a["attemptNo"], a["state"]) for a in same] == [(1, "transient"), (2, "succeeded")]
+    # both attempts of the one operation were handed the same frozen inputs
+    digests = st.r(lambda db: [r[0] for r in db.execute(
+        "SELECT inputs_digest FROM dispatch_record WHERE op_id=? ORDER BY attempt_no", (failed[0]["op"],))])
+    assert len(digests) == 2 and digests[0] == digests[1]
     assert len({a["op"] for a in atts}) == 6  # three outer Rounds, two sites, one call each
     retry = [e for e in st.events(rid) if e["kind"] == "retry"]
     assert len(retry) == 1 and retry[0]["op"] == failed[0]["op"]
