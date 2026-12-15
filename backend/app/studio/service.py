@@ -146,7 +146,7 @@ def caps(db, actor: str, project: str) -> set[str]:
 
 def require_cap(db, actor: str, project: Any, cap: str) -> None:
     have = caps(db, actor, project) if isinstance(project, str) else set()
-    if not have:
+    if not have - set(VIEW_CAPS):  # a view right alone (reading restricted values) shows no project
         raise missing("project not found")
     if cap not in have:
         raise forbidden(f"{cap} is not granted on this project")
