@@ -33,7 +33,99 @@ S_23 = ("e2e:Agent Studio Skills: E02 and E03 — a YAML error and a missing res
 S_4 = ("e2e:Agent Studio Skills: E04 — an unsafe import fails before any draft is made or anything is written outside "
        "its target; the preview runs no script and makes no network request")
 
+DA = "tests/backend/test_studio_data.py::"
+CA = "tests/backend/test_studio_catalog.py::"
+ISO = "tests/backend/test_studio_isolation.py::"
+D_DATA1 = ("e2e:Agent Studio data: DAT-01, DAT-04 and NATIVE/DATA — a row appended, a map entry, a document and an "
+           "attachment become new value versions that survive a reload; the preview runs nothing and the Analyst still "
+           "receives expected A")
+D_DATA2 = ("e2e:Agent Studio data: DAT-02, DAT-03 and UIX-02 — a reviewed projection change gives only its binding L2 in "
+           "selection order; the inspector shows a type's impact, an optional field is adopted, a unit change is blocked "
+           "at the port and the old run and the other site stay unchanged")
+D_DATA7 = ("e2e:Agent Studio data: DAT-07 — one collection of 100 rows stays one data node on one port; pinning a row is "
+           "layout only; exposing it adds one typed projection task as a new revision and the run reads that row")
+K_LIB3 = ("e2e:Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; with its bytes gone the pin says "
+          "missing_pin, nothing newer is substituted and no run starts; the same bytes resolve it again")
+K_CAT = ("e2e:Agent Studio catalog: NATIVE/CATALOG — a Skill's reverse dependencies are its callers; archived, it leaves "
+         "the default list and still realises its run; a caller hidden from the reviewer leaves no name, id or count")
+U_CTRL = ("e2e:Agent Studio controls: UIX-01 — from blank, two inputs and two outputs, a Decision, Branch, Merge and a "
+          "Loop with feedback; the reopened revision keeps four separate bound public data nodes, routes and slots "
+          "survive export, it validates and runs on one canvas, and there is no Round stencil")
+U_WS = ("e2e:Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expanded, the caller followed and a "
+        "Skill edited in one workspace that keeps its viewport, layout, focus and draft; half a Join gives a boundary "
+        "error and the executable pin is unchanged")
+
 ROWS = {
+    # ------------------------------------------------------------------ data inspector (A02, DAT) and catalog (K01)
+    "NATIVE/DATA": ("pass", [D_DATA1, DA + "test_dat04_a_map_a_document_and_a_trace_survive_reopen_reach_no_analyst_and_preview_executes_nothing"],
+                    "In the Designer's data inspector (WAW's typed value form): the declared counters collection gets "
+                    "a third row (v2, based on v1), the record's extra map gets dtype=fp16, the Markdown document is "
+                    "edited (media type text/markdown kept) and a new trace attachment is made (v3, based on v2). "
+                    "Reopened, v3 shows all three and v1 still has 2 rows and 1 map entry, its stored value equal to "
+                    "before; the run of v3 gives expected A's terminal output and its invocations never contain fp16; "
+                    "no type or workflow revision was made."),
+    "V13/DAT-01": ("pass", [D_DATA1, DA + "test_dat01_appending_a_row_makes_a_new_value_version_and_the_analyst_payload_stays_expected_a"],
+                   "Appending l2_hit to the profile's counters and freezing it says \"value version 2 of profile frozen "
+                   "(based on v1): no type or workflow revision changed\"; the listed values are [[1, null], [2, v1]], "
+                   "the project's revisions are unchanged and the run of v2 under the initial mapping equals expected "
+                   "A's terminal output."),
+    "V13/DAT-02": ("pass", [D_DATA2, DA + "test_dat02_a_reviewed_map_change_gives_only_that_binding_l2_in_selection_order"],
+                   "The literal map's requiredIds gets l2_hit in the typed form; the preview on the reordered sample "
+                   "(v3) gives expected B's Analyst view, on v1 it says missing_selected_id; applied and frozen as "
+                   "revision 2, the runs on v3 (reordered) and v2 both equal expected B (selection order, not source "
+                   "order) while revision 1 on v3 still equals expected A."),
+    "V13/DAT-03": ("pass", [D_DATA2, DA + "test_dat03_an_optional_field_is_compatible_and_a_unit_change_blocks_adoption_at_the_port"],
+                   "KernelProfile r2 adds optional host: the impact lists Analysis pinned to r1, compatible, "
+                   "\"host added (optional) · compatible\"; adopting it makes revision 3 of Analysis only, Other analysis "
+                   "stays pinned to r1. r3 changes latencyUs to ms: the impact says unit µs → ms, incompatible, and "
+                   "Adopt is blocked with incompatible_type at nodes.project.in.source (the go-to selects project); no "
+                   "revision is made."),
+    "V13/UIX-02": ("pass", [D_DATA2],
+                   "Selecting the profile data node (a record with its Markdown document and metadata) shows the "
+                   "type's impact per site; the optional field and the projection change are made as in DAT-02/DAT-03; "
+                   "the incompatible unit change is blocked at the port (project.source, incompatible_type); the old "
+                   "run's outputs are byte-equal to before and Other analysis is still pinned to KernelProfile r1."),
+    "V13/DAT-04": ("pass", [D_DATA1, DA + "test_dat04_a_map_a_document_and_a_trace_survive_reopen_reach_no_analyst_and_preview_executes_nothing"],
+                   "The map entry, the Markdown document (with a <script> and a shell line) and the trace reference "
+                   "survive save and reopen (same values, same ref, the bytes not shown). The preview of the projection "
+                   "site starts no run and gives expected A's view; the script never ran (window flag undefined); the "
+                   "run's Analyst invocation contains none of them."),
+    "V13/DAT-07": ("pass", [D_DATA7, DA + "test_dat07_one_collection_of_100_rows_pinning_is_layout_and_expose_adds_one_typed_projection",
+                            DA + "test_dat07_a_restricted_row_field_is_never_exposed"],
+                   "100 counters are one data node (\"100 rows keyed by id\"); pinning c042 changes no revision (layout "
+                   "only). Exposing it to check.counter previews \"No port per row is created\" and commits revision 2 "
+                   "with exactly one added task profile.row@1 (a RowPick literal in, a Counter out) wired to "
+                   "check.counter, the source still one KernelProfile input; the run completes. Exposing a restricted "
+                   "field is refused with 403 restricted_transfer and nothing is written."),
+    "V13/LIB-03": ("pass", [K_LIB3, CA + "test_lib03_an_archived_pin_reopens_exactly_then_missing_bytes_give_missing_pin_and_no_fallback"],
+                   "With the pinned Skill revision archived, its run reopens with every pin resolved exactly (the "
+                   "recorded revision and digest). With the Skill's bytes removed the pin reads missing_pin, the "
+                   "newer Skill revision is not substituted and launching that revision starts no run; restoring the "
+                   "same bytes resolves it again."),
+    "NATIVE/CATALOG": ("pass", [K_CAT, CA + "test_catalog_archive_reverse_dependencies_and_a_hidden_caller_leave_no_name_or_count",
+                                ISO + "test_lib04_a_hidden_caller_leaves_no_name_count_or_fragment_in_views_and_exports"],
+                       "The Designer's Library tab (WAW's LibraryView) lists a Skill with \" 2 callers\" and both Agent "
+                       "callers; Open caller opens one in the dock. For a reviewer who cannot see one caller, the "
+                       "library shows \" 1 caller\" and the page text and HTML hold no name, definition or revision "
+                       "of the hidden one; the run's pins still resolve exactly. Archived (by the owner, through the "
+                       "library route; LIB-03 archives in the UI), the Skill leaves the default list, is listed as "
+                       "archived with Archived checked, and a new run still pins it exactly (archived: true)."),
+    # ------------------------------------------------------------------ controls and workspace (C03, A02)
+    "V13/UIX-01": ("pass", [U_CTRL],
+                   "From a blank project: inputs x, y; a Loop with slot acc (initial x, feedback m) around a Decision, "
+                   "a Branch and a Merge; outputs left and taken through a pair End. The reopened revision keeps four "
+                   "separate public data nodes, each bound; routes and slots are equal after export and import into a "
+                   "copy; it validates (0 diagnostics) and runs on the same canvas element ((1,4) gives left 20, taken "
+                   "10; (9,4) gives 72, 36); the palette has no Round stencil."),
+    "V13/UIX-03": ("pass", [U_WS],
+                   "Beside a frozen, run Fork/Join workflow, a sum arm is grouped into a child Loop in the draft (the "
+                   "arm enters it), zoomed to 120%, End moved and the draft saved. The Agent is expanded in the dock, "
+                   "its Skill's caller followed from the Library tab, and the Skill edited (a new package snapshot); "
+                   "after each, and after leaving and returning, the canvas element is the same, zoom, scroll, node "
+                   "positions and selection are unchanged, the stored draft's generation, body and layout are equal "
+                   "and A keeps the keyboard focus. Shift-selecting the Loop and J gives incomplete_boundary "
+                   "(\"select A, F too\") and Extract stays disabled; the store refuses it (not_extractable); "
+                   "revision 1 is unchanged and runs again with the same pins and outputs."),
     # ------------------------------------------------------------------ Designer and canvas (A02, C03)
     "NATIVE/CANVAS": ("pass", [D_DRAFT],
                       "In the Studio Designer (NativeCanvas, kept mounted): a draft with Sum.right unbound is saved "

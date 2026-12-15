@@ -24,7 +24,17 @@ export interface CanvasApi {
   registry: (release: string) => Promise<NRegistry>;
   runData: (run: string, viewer: string) => Promise<{ versions: { id: string; value?: unknown }[] }>;
   invocations: (run: string, viewer: string) => Promise<{ root: string; tree: unknown }>;
+  /** A source without the library's routes may still expose one keyed row of a collection to another consumer (a
+      new revision of `id` with a visible projection task); absent: the library's `/workflows/{id}/expose`. */
+  expose?: (id: string, body: { source: string; field: string; row: string; consumer: string; revision: number; dryRun: boolean }) => Promise<{ definition: { revision: number }; added: ExposeAdded }>;
+  /** Opens the Skill a saved Agent node binds (Open bound Skill) where this source keeps its Skills. Absent: a source
+      with the library opens the workflow engine's own bound Skill (SkillPackageEditor's bound view); one without it
+      offers no Open bound Skill. */
+  openSkill?: (ref: BoundSite) => void;
 }
+/** An Agent node of a saved revision: `nodePath` is the node's path on the canvas (a Loop's body under its id). */
+export interface BoundSite { workflow: string; revision: number; nodePath: string[] }
+export interface ExposeAdded { node: string; handler: string; literal: string; data: string; consumer: string; row: string }
 
 const cap = encodeURIComponent;
 const qs = (q: Record<string, string | number | null | undefined>) => {

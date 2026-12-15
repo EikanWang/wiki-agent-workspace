@@ -43,12 +43,25 @@ function availableProviders() {
   return provList;
 }
 
+/** Another product's own list of adapters (default off: the app's agents, models and defaults). Nothing is implied:
+ * there is no default provider and no reset, the menu always shows (with `placeholder` for none and a provider the
+ * list lacks marked not installed), choosing one replaces the whole value, and the model menu appears only when
+ * `models` gives a list whose provider can select a model. */
+export interface ModelChoiceSource {
+  providers: { name: string; label?: string }[];
+  models?: (provider: string) => Promise<ModelList>;
+  placeholder?: string;
+  /** test id and accessible label of the provider menu */
+  test?: string;
+  label?: string;
+}
+
 /**
  * Model and reasoning level for a question, in every agent dialog. It starts on the default — the session's model
  * (or the provider's configured default) — and shows what that is; choosing another runs the discussion in a
  * session with that model (a new one unless the session already uses it), so other discussions keep theirs.
  */
-export default function ModelChoice({ value, onChange, session, provider, providers, systems }: {
+export default function ModelChoice({ value, onChange, session, provider, providers, systems, source }: {
   value: ModelChoiceValue | null;
   onChange: (v: ModelChoiceValue | null) => void;
   /** the session the question would use by default (its model is the default shown) */
@@ -59,23 +72,51 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   providers?: string[];
   /** the agent menu also offers the agent systems (they answer wiki discussions and folder chats) */
   systems?: boolean;
+  source?: ModelChoiceSource;
 }) {
   const [avail, setAvail] = useState<{ names: string[]; dflt: string | null } | null>(null);
   const [teams, setTeams] = useState<SystemItem[]>([]);
-  useEffect(() => { if (!providers) void availableProviders().then(setAvail).catch(() => undefined); }, [providers]);
+  useEffect(() => { if (!providers && !source) void availableProviders().then(setAvail).catch(() => undefined); }, [providers]);
   useEffect(() => { if (systems) void agentSystems().then(setTeams).catch(() => undefined); }, [systems]);
-  const provs = providers ?? avail?.names;
-  const baseProvider = session?.provider ?? provider ?? avail?.dflt ?? provs?.[0] ?? null;
+  const provs = source ? source.providers.map((p) => p.name) : providers ?? avail?.names;
+  const baseProvider = source ? null : session?.provider ?? provider ?? avail?.dflt ?? provs?.[0] ?? null;
   const prov = value?.provider ?? baseProvider;
+  const fetchModels = source ? source.models : models;
   const [list, setList] = useState<ModelList | null>(null);
   const [custom, setCustom] = useState(false);
   useEffect(() => {
     setList(null);
-    if (!prov) return;
+    if (!prov || !fetchModels) return;
     let alive = true;
-    models(prov).then((l) => { if (alive) setList(l); }).catch(() => undefined);
+    fetchModels(prov).then((l) => { if (alive) setList(l); }).catch(() => undefined);
     return () => { alive = false; };
-  }, [prov]);
+  }, [prov, fetchModels]);
+  if (source) {
+    const known = !prov || provs?.includes(prov);
+    const ids = list?.can_select_model ? list.models : [];
+    const efforts = list ? variantsFor(list, value?.model ?? list.default_model) : [];
+    return (
+      <span className="model-choice" data-testid="model-choice">
+        <select value={prov ?? ""} onChange={(e) => onChange(e.target.value ? { provider: e.target.value } : null)} data-testid={source.test ?? "model-choice-provider"} aria-label={source.label}>
+          <option value="">{source.placeholder ?? "—"}</option>
+          {!known && prov && <option value={prov}>{prov} (not installed)</option>}
+          {source.providers.map((p) => <option key={p.name} value={p.name}>{p.label ?? p.name}</option>)}
+        </select>
+        {prov && ids.length > 0 && (
+          <select value={value?.model ?? ""} onChange={(e) => onChange({ provider: prov, model: e.target.value || undefined, variant: value?.variant })} data-testid="model-choice-model">
+            <option value="">Default{list?.default_model ? ` (${list.default_model})` : ""}</option>
+            {ids.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+        )}
+        {prov && efforts.length > 0 && (
+          <select value={value?.variant ?? ""} onChange={(e) => onChange({ provider: prov, model: value?.model, variant: e.target.value || undefined })} title="Reasoning level" data-testid="model-choice-effort">
+            <option value="">Effort: default</option>
+            {efforts.map((v) => <option key={v} value={v}>Effort: {v}</option>)}
+          </select>
+        )}
+      </span>
+    );
+  }
   if (!prov) return null;
   const team = value?.agent_system ? teams.find((t) => t.id === value.agent_system) : undefined;
   const pickAgent = (v: string) => {

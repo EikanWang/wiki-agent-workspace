@@ -797,6 +797,22 @@ test("Open bound Skill is offered on the saved Agent node only, and never for an
   await expect(view.getByTestId("ncv-skill-unresolved")).toHaveCount(0);
   expect(errs).toEqual([]);
 });
+test("Open bound Skill on the Workflows canvas opens the workflow host's bound Skill of the saved node", async ({ page }) => {
+  const { view, errs } = await install(page, "skill-editor-probe");
+  const asked: string[] = [];
+  page.on("request", (r) => { if (r.url().includes("/skill-packages/bound")) asked.push(new URL(r.url()).pathname); });
+  await selectNode(view, "tune/measure");
+  await view.getByTestId("ncv-open-skill").click();
+  const bound = page.locator('[data-testid="skp-view"][data-mode="bound"]');
+  await expect(bound.getByTestId("skp-title")).toHaveText("fixture.measure_agent@1");
+  const cell = (k: string) => bound.getByTestId(`skp-binding-${k}`).locator("td");
+  await expect(cell("host")).toHaveText("local");
+  await expect(cell("workflow")).toHaveText("skill-editor-probe");
+  await expect(cell("revision")).toHaveText("1");
+  await expect(cell("node")).toHaveText("tune / measure");
+  expect(asked).toContain("/api/v1/skill-packages/bound");
+  expect(errs).toEqual([]);
+});
 
 // --------------------------------------------------------------------------- undo, delete, zoom
 test("undo and redo, the delete confirmation with what it takes along, zoom to selection and fit", async ({ page }) => {

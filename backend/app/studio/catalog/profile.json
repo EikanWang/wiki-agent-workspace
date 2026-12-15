@@ -1,0 +1,132 @@
+{
+ "pack": "profile",
+ "note": "Profile analysis: the trusted projection task (a reviewed map narrows a record to the fields and keyed rows it selects, in selection order), the row projection that exposes one keyed row to another consumer, and a deterministic test provider for the analyst role. No graph, wiring, sample or answer.",
+ "types": {
+  "ProjectionMap": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "include",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "requiredIds",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "itemFields",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "RowPick": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "field",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "key",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  }
+ },
+ "descriptors": [
+  {
+   "ref": "profile.project@1",
+   "kind": "task",
+   "impl": "profile.project",
+   "effect": "none",
+   "trusted": true,
+   "label": "Project",
+   "description": "The trusted projection: checks the full source record against its type, then copies only the map's include fields, the keyed rows whose key is in requiredIds (in that order, never by position) with only itemFields. A selected key the source lacks fails before anything downstream runs. Its ports are the ones a node binds: the source, one ProjectionMap literal and one output of the projected type.",
+   "ports": "site",
+   "siteOutputs": true,
+   "inputs": {},
+   "outputs": {},
+   "outcomes": {
+    "done": []
+   },
+   "selection": "ProjectionMap"
+  },
+  {
+   "ref": "profile.row@1",
+   "kind": "task",
+   "impl": "profile.pickRow",
+   "effect": "none",
+   "trusted": true,
+   "label": "Pick row",
+   "description": "Exposes one keyed row of a public collection field of the source (a RowPick literal: field, key, id) as a value of the row type. Its ports are the ones a node binds.",
+   "ports": "site",
+   "siteOutputs": true,
+   "inputs": {},
+   "outputs": {},
+   "outcomes": {
+    "done": []
+   },
+   "selection": "RowPick",
+   "expose": "row"
+  },
+  {
+   "ref": "provider.profile-scripted@1",
+   "kind": "provider",
+   "impl": "provider.profileScripted",
+   "effect": "none",
+   "label": "Scripted analyst",
+   "description": "A deterministic local stand-in for the analyst role: it answers {gapUs, usedIds} from the data it was given (latency minus goal, the row ids in the order received). The Skill front matter may name the ports (measured, goal, output). Test faults: transientFailures, permanentFailure.",
+   "capabilities": [
+    "structured"
+   ],
+   "settings": {
+    "seed": "Integer",
+    "transientFailures": "Integer",
+    "permanentFailure": "Boolean"
+   }
+  }
+ ]
+}

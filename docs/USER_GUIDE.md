@@ -1750,15 +1750,44 @@ network or a real model: Agents answer through deterministic local test provider
     Undo, Redo, Save draft, Validate, Freeze, Run and Debug.
   - The project's definitions are listed on the left, with a search box.
   - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right.
-  - The **dock** at the bottom holds the diagnostics, the runs and the form of a definition you open from the left.
-    Drag its edge to resize it.
+  - The **dock** at the bottom holds the diagnostics, the runs, the messages, the **Library** and the form of a
+    definition you open from the left (with a run selected, also the Debugger). Drag its edge to resize it. Opening
+    a component, following a caller or editing a Skill in the dock leaves the canvas as it is: the same zoom, scroll,
+    node positions, selection, keyboard focus and draft.
   - Click a diagnostic to select the node it points at. An incomplete draft can be saved and reopened, but it cannot
     be frozen or run until its diagnostics are gone.
   - Select a placed Agent to see the exact Skill, Model, Role, Policy and Tools it pins and its ports. **Open bound
-    component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision.
+    component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision. On a
+    frozen revision, **Open bound Skill** opens in the dock the exact Skill revision this Agent pins, with its files,
+    even if the Skill has a newer revision. If you have an open draft of the Skill that starts from another revision,
+    the files shown are the pinned revision's and **Freeze** is off there; open the Skill from the definitions to
+    work on your draft.
   - Moving nodes, folding and zooming change only the layout. On a frozen revision they are kept in this browser
     only, are not shared and make no new revision.
   - When you come back to a workflow, its selection, viewport and keyboard focus are as you left them.
+  - **Control nodes.** Place a Decision, Branch, Merge or Loop from the palette (there is no Round stencil). Adding
+    the first merged port to a Merge removes its plain `completion` output, since every branch must now give the
+    merged value; removing the last merged port brings `completion` back. A Loop holds the rest of the graph: put
+    Decisions, Branches and Merges inside its body, followed by the End.
+  - **Data inspector.** Select a data node:
+    - A run input lists its frozen **value versions**. Edit one in the typed form (add a row, a map entry, change a
+      document) or **Attach** a file (it is shown by its reference, never by its bytes), then **Freeze value**: a new
+      version based on the one shown. No type or workflow revision changes.
+    - A fixed value (a literal) such as a selection can be edited the same way, **Previewed** on chosen input
+      versions (nothing runs) and **Applied** to the draft.
+    - A typed data node shows the **impact** of the type's newer revisions on every workflow and Agent that pins it.
+      **Adopt** re-pins this workflow only, as a new revision. A change that does not fit (another unit, a removed
+      or newly required field) is refused at the port that reads it; click it to select that node.
+    - A large collection is one data node: its rows are listed with a filter. **Pin** keeps a row in view (layout
+      only). **Expose** wires one row to an input of another node through one small projection step, as a new
+      revision; it never adds a port per row.
+  - **Library tab.** Lists the project's Skills with their revisions, status and callers (the Agents that pin
+    them). **Open caller** opens the caller in the dock. **Archive** hides a revision from the default list (tick
+    **Archived** to see it); runs and Agents that pin it keep working. A caller hidden from you is not shown or
+    counted.
+  - **Run pins.** A selected run lists the exact revision and digest of each component it pinned. If a pinned
+    component's bytes are gone, the pin says **missing pin**: nothing newer is used instead, and launching that
+    revision is refused until the same bytes are back.
 - **Running from the Designer.** Selecting a run swaps the design bar for the **run bar**: run id, pinned revision,
   state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas, and
   the left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
@@ -1801,7 +1830,8 @@ network or a real model: Agents answer through deterministic local test provider
     not converted: nothing is mapped to success for you.
   - **Extract** nodes as a child workflow: mark them with Shift+click, then **Extract** in the inspector (save the
     draft first if the inspector asks). A selection that cuts a Fork / Join or Branch / Merge is refused, and the
-    missing nodes are named.
+    missing nodes are named; **Extract** stays disabled and the draft, the layout and the frozen revision are left
+    as they were.
   - **Adopt another revision at one place.** Select a call (or Agent) node of a frozen revision with no unsaved
     edits. Pick a revision from the library (each is marked compatible or not for that place), preview what changes (what is kept, which other places keep their revision, the authority before
     and after), then **Adopt**: a new revision of the caller changes only that place. Runs already going keep what
