@@ -26,6 +26,28 @@ fi
 echo "M0 reproduction"
 "$TOOLS/m0_reproduce.sh" "$HANDOFF" "$CAND" >"$OUT/m0-transcript.txt" 2>&1
 
+echo "first run (the sandbox candidate over HTTP, in its diagnostic store)"
+PORT=$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["server"]["port"])' "$CAND/config.toml")
+export STUDIO_PORT="$PORT"
+up() { curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1; }
+STARTED=
+if ! up; then
+  scripts/studio-candidate.sh start >"$CAND/first-run-server.log" 2>&1 &
+  STARTED=$!
+  for _ in $(seq 120); do up && break; kill -0 "$STARTED" 2>/dev/null || break; sleep 0.5; done
+fi
+if up && scripts/studio-candidate.sh status; then
+  python3 -B "$TOOLS/first_run.py" --out "$OUT/first-run.txt" >/dev/null
+  echo "[first run exit $?]"
+else
+  echo "the candidate server did not start (see $CAND/first-run-server.log)" >&2
+  printf '# Agent Studio MS1 first-run record (U01)\n\n## Candidate build and stores\nthe candidate server did not start\n[exit 1]\n' >"$OUT/first-run.txt"
+fi
+if [ -n "$STARTED" ]; then
+  kill "$STARTED" 2>/dev/null
+  wait "$STARTED" 2>/dev/null
+fi
+
 echo "studio backend tests"
 .venv/bin/python -m pytest tests/backend/test_studio_*.py tests/backend/test_schema_doc.py tests/backend/test_docs.py \
   tests/backend/test_skill_packages.py tests/backend/test_workflows*.py tests/backend/test_workflow_*.py -v --timeout 300 \

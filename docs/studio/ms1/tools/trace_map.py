@@ -294,12 +294,18 @@ ROWS = {
     "NL/RT-19": ("fail", [GAP_NL, GAP_PERF], NL + " " + PERF),
     "NL/RT-20": ("fail", [GAP_NL], NL),
     "NATIVE/FREEZE": ("pass", [("manifests", ""), ("m0", "## Candidate (separate): stores at migration 007, read only"),
+                               ("firstrun", "## Candidate build and stores"), ("firstrun", "## Wiki evidence review"),
+                               ("firstrun", "## Performance optimizer"),
+                               ("firstrun", "## Author stores after the first run"),
                                "tests/backend/test_studio_perf_rounds.py::test_seven_rounds_130_to_69_with_a_retried_check_and_a_retained_failed_assertion"],
                       "One frozen build and catalog (manifests attached) built from a clean commit; the candidate's "
                       "stores author-wiki and author-perf (core and every pack, no project) and a separate diagnostic "
                       "store, fresh ids, prepared outside every technical test; the Studio and workflow regression "
                       "suites and every Studio browser spec ran on this build (JUnit receipts), RT-01..RT-20 and the "
-                      "seven-Round fork fixture among them; the candidate-only check output is "
+                      "seven-Round fork fixture among them; the first-run record (receipts/first-run.txt) drew, froze "
+                      "and ran the evidence review and the optimizer through the running candidate's HTTP API in its "
+                      "diagnostic store to their oracles (C7@E12@2 / C9@E14@1; 100 to 76 to 69 us, two promotions), "
+                      "leaving both author stores without projects; the candidate-only check output is "
                       "receipts/checker-output.txt. Assembled as pass only when every other technical row passes and "
                       "no test of either suite failed."),
     # ------------------------------------------------------------------ MS1-A11 components (K01)
