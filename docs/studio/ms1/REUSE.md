@@ -101,7 +101,10 @@ ledger.** Concretely:
 | `__main__.py` | **kept, extended** | — | M0 CLI `doctor\|init\|status\|enqueue\|read\|serve-probe` plus `stores`, `packs`, `install-pack`, `projects`, `sources`, `manifest`. | done |
 | `impls/__init__.py`, `impls/core.py`, `catalog/core.json` | **kept** | `NativeResult` | Typed descriptors and their implementations (Legacy_Map allows developer-supplied capabilities). Modules are discovered (`pkgutil`), so the core names no pack. | done |
 | `impls/wiki.py`, `catalog/wiki.json` | **new pack** | `workflows.adapters.InvalidOutput`, `NativeResult`, `host.Toolbox` / `Artifacts` | Wiki evidence types, read-only source tools over `source_doc`, gate tasks, render End, test provider. Written for the V15.4 Wiki contract; no code from `workflows/wiki*.py`. | done |
-| `impls/perf.py`, `impls/intake.py` | **placeholders** | — | Performance pack (P01–P03) and natural-language intake (N02–N05) are not implemented. | gap |
+| `impls/perf.py`, `catalog/perf.json` | **new pack** | `NativeResult`, `Rejected`, `engine.Fail`, `adapters.TransientError`, the generic Wait (`register_wait` / `resume_wait`) | Performance capabilities (P01–P03) over project observations, merge receipts in `merge_receipt`; nested Round sample / gain capabilities. Written for V15.4; no code, workflow or template from `workflows/perf4.py` / `fixtures_perf4.py`. | done |
+| `observations.py` | **new** | — | Project observations (`observation`): append-only admin rows, the newest of a kind is the current state; a branch's simulated rows. | done |
+| `forks.py` | **new (moved from `runs.py`)** | `wf_data`, `wf_runs`, `wf_transitions` | Historical fork: before / after / inner selection, typed slot / input / observation overrides, snapshot verification, one branch per request id, lineage (inherited vs fresh), the branch-vs-source diff. | done |
+| `impls/intake.py` | **placeholder** | — | Natural-language intake (N02–N05) is not implemented. | gap |
 | `migrations/001–002`, `fixtures/seed.json` | **kept** | — | Pinned M0 catalog, probe and seed. | done |
 | `migrations/003–007` | **rewritten** | `wf_*` tables (§4) | Only the records WAW lacks. | done |
 | `frontend/src/components/AgentStudio.tsx`, `agentStudioApi.ts`, `AgentStudio.css` | **new (shell)** | `NativeCanvas` (via `CanvasApi`), `DataEditor`, `Confirm`, `api.ts` | Store/project/component shell, body editors, runs, debugger, fork. | done |
@@ -176,11 +179,11 @@ No grammar change is needed for MS1:
 | C04 | native schema-4 export/import, `grammar` | staged import to a draft | done |
 | N02, N03 | Wait (`register_wait`/`deliver_event`) | Task Understanding intake capabilities | gap (Clarification Wait works generically) |
 | D01–D03 | `wf_transitions` cut, `Engine.hold`, `native/service.run_data` | 006 tables, gates, commands, assertions | done |
-| H01 | `Engine.start` | boundaries, fork preview/launch, `branch_origin` | done |
+| H01 | `Engine.start` | boundaries, `forks.py` (before / after / inner selection, slot / input / simulated observation overrides, lineage, branch-vs-source diff), `branch_origin`; the seven-Round diagnostic fixture in `test_studio_perf_rounds.py` | done |
 | N04 | `engine.recover` | — | done for the generic restart cases; NL cases are a gap |
 | B01 | `NativeRegistry` from descriptors | 007, capability packs, source collections | done |
 | W01–W03 | agent leaves, Branch/Merge/Loop with feedback and publish, `InvalidOutput`, `Denied` | Wiki pack, `Toolbox` audit, `Artifacts`, `LocalArtifacts` | done |
-| P01–P03 | — | performance pack | gap |
+| P01–P03 | the generic Wait with `deadlineBy`, `merge_receipt`, `observation` | performance pack (`impls/perf.py`, `catalog/perf.json`, `observations.py`) | done |
 | N05 | workflowAgent calls, Branch | intake across both projects | gap |
 | U01 | the whole of the above, frozen | `manifest.py`, `scripts/studio-candidate.sh` | done (candidate) |
 | U02, U03 | — | human trials: rows stay `unverified` | open |

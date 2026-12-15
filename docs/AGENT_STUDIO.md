@@ -34,7 +34,14 @@ action:
 | `core` | Integer/Text/Boolean records, arithmetic tasks, Ends, Approval and Clarification Waits, an isolated local write, the expression test provider `provider.expr@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`). |
 
+| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1` and the End `perf.gain-end@1`. Nothing reaches a real repository, device or PR. |
+
 A pack holds no graph: authors draw every workflow by hand from an empty project.
+
+A project's **observations** are what the outside world reports to a pack (`measurement`, `profile`, `branch`,
+`pull_request`, `fault`, `sample` rows `{id, kind, body}`). An admin appends them with
+`POST /api/v1/studio/stores/{store}/projects/{project}/observations` (`GET` lists them); a row is immutable and the
+newest row of a kind is the current state. Runs never write them.
 
 A project can have a read-only **source collection** (versioned documents the source tools read). The operator
 appends revisions; runs never write it. A new revision of a path becomes its current revision; a `(path, revision)`
@@ -74,6 +81,22 @@ with an activation budget. A debug run takes rules:
 run shows **step / continue / stop**; Waits show **Approve / Refuse** or an answer field. The run view lists events,
 values per Round, usage per attempt, and the recorded Round boundaries; a boundary can be forked with overrides
 (preview first; the preview lists replayed and skipped effects).
+
+A **fork preview** (`POST runs/{id}/fork/preview`) names `round` and `side` (`before` restarts at that Round's entry;
+`after` needs the committed repeat into the next Round, so a terminal Round only offers its own start) or `select`
+(`{run}` of a nested invocation: the preview offers the enclosing outer Round and how much work it repeats, and
+returns no token). Overrides are typed and bounded: `overrides` (Loop slot values at the boundary), `inputs` (run
+inputs from the boundary forward; earlier decisions keep their values) and `observations` (simulated rows only the
+branch reads, labelled `simulated`). Anything else (a budget, a Skill) is refused before anything is written, and so
+is a boundary whose recorded versions are missing or corrupted (`missing_snapshot`). Confirming (`POST runs/{id}/fork`
+with the token and a request id) creates one branch per request id, also when retried after the token expired; a
+consumed token conflicts. `GET runs/{id}/fork/lineage` shows a branch's parent, boundary, overrides, the imported
+versions with their origin and the inherited prefix apart from its own work; `GET runs/{id}/fork/diff` aligns a
+branch with the run it was forked from by Round (inherited Rounds resolved from their owner) and names the missing
+steps, the first changed operand and each side's requested and effective exit.
+
+A Wait descriptor may name `deadlineBy`, a Number input carrying an absolute deadline: a Wait reached again (another
+Round, another operation) then keeps that original deadline instead of starting a new one.
 
 ## Command line
 

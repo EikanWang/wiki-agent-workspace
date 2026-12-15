@@ -1433,7 +1433,11 @@ A project's read-only local source collection (appended by the operator; runs on
 
 ### `observation`
 
-Reserved for local measurement observations of a performance pack (not written in MS1).
+A project's external observations (`observations.py`): rows an admin appends through
+`POST …/projects/{project}/observations` for a pack to read (the performance pack's `measurement`, `profile`,
+`branch`, `pull_request`, `fault` and `sample` kinds). Runs never write them; the newest row of a kind by
+(`installed_seq`, `obs_id`) is the current state, and the same id again must carry the same body. A branch run's
+simulated rows are not stored here: they live in its `branch_origin.overrides`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1461,7 +1465,9 @@ Records sealed by capabilities during a run: tool-call audit records and sealed 
 
 ### `merge_receipt`
 
-Reserved for simulated merge deliveries of a performance pack (not written in MS1).
+The performance pack's promotions: one row per merge it accepted (`perf.promote@1`), written in the operation's
+transaction. A replayed operation or a duplicate delivery of the same merge finds the row by its `delivery_key`
+(`root run|account|repository|pr|merge commit`) and promotes nothing again.
 
 | Column | Type | Meaning |
 |---|---|---|
