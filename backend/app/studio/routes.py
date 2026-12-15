@@ -599,3 +599,6 @@ router.include_router(debug_router)
 from . import interaction  # noqa: E402  the Interaction Panel routes (they reuse this module's helpers)
 from .interaction_routes import router as _interaction  # noqa: E402
 router.include_router(_interaction)
+from . import editors  # noqa: E402  (its routes use this module's store and principal helpers)
+
+router.include_router(editors.router)

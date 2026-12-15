@@ -67,7 +67,7 @@ function entries(def: Pick<WDef, "nodes">): Ent[] {
   walk(def.nodes, "");
   return out;
 }
-function nodeAt(def: Pick<WDef, "nodes">, path: string): NNode | undefined {
+export function nodeAt(def: Pick<WDef, "nodes">, path: string): NNode | undefined {
   let ns: Record<string, NNode> | undefined = def.nodes, n: NNode | undefined;
   for (const s of path.split("/")) { n = ns && has(ns, s) ? ns[s] : undefined; ns = n?.nodes; }
   return n;
@@ -1541,11 +1541,16 @@ export interface CanvasProps {
   /** The Data editor / operation details of the saved revision (null when the saved revision has no such node). */
   dataEditor: (key: string) => React.ReactNode; opDetails: (path: string) => React.ReactNode; overview: React.ReactNode;
   onCommitted: (revision: number, text: string) => Promise<void>;
+  /** Controlled replay (default: the canvas's own "Replay run" choice). A host that keeps one canvas for design and
+      run selection (Agent Studio's Designer) says when `run` is replayed and hears the canvas's own choice. */
+  replay?: boolean; onReplay?: (on: boolean) => void;
 }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
-export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted }: CanvasProps) {
+export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay }: CanvasProps) {
   const capi = useContext(CanvasApiContext);
-  const [replayOn, setReplayOn] = useState(false);
+  const [ownReplay, setOwnReplay] = useState(false);
+  const replayOn = replay ?? ownReplay;
+  const setReplayOn = (on: boolean) => { if (replay === undefined) setOwnReplay(on); onReplay?.(on); };
   const [iter, setIter] = useState<number | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [scopePick, setScopePick] = useState("auto");

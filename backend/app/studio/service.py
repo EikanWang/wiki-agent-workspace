@@ -625,6 +625,8 @@ def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[
             need(f"tools[{i}]", t, "tool")
         if body.get("policy") is not None:
             need("policy", body.get("policy"), "policy")
+        if body.get("role") is not None:
+            need("role", body.get("role"), "role")
     elif kind == "type":
         names |= release.type_refs(body.get("type"))
     elif kind == "role":
@@ -652,6 +654,56 @@ def _settings_problems(db, pd: dict[str, Any], settings: Any, types: dict[str, A
             out.append(diag(f"settings.{k}", "unsupported_setting", f"{pd['ref']} has no setting {k}"))
         else:
             out += [dict(d, severity="error") for d in check_value(v, {"ref": t}, types, f"settings.{k}")]
+    return out
+
+
+MAX_TOOL_TIMEOUT_MS = 600_000
+
+
+def tool_ports(td: dict[str, Any], body: dict[str, Any]) -> tuple[dict[str, Any], Any, str]:
+    """The typed ports of a Tool: the operation's own (`inputs`, `result` of its descriptor) when it declares them,
+    else the ones the Tool revision pins; and which of the two they come from."""
+    if td.get("inputs") is not None or td.get("result") is not None:
+        return dict(td.get("inputs") or {}), td.get("result"), "operation"
+    return dict(body.get("inputs") or {}) if isinstance(body.get("inputs"), dict) else {}, body.get("result"), "tool"
+
+
+def tool_args_problems(inputs: dict[str, Any], args: Any, types: dict[str, Any], path: str = "args",
+                       complete: bool = False) -> list[dict[str, Any]]:
+    """The problems of Tool arguments against its typed input ports (`complete`: every port needs a value)."""
+    if not isinstance(args, dict):
+        return [diag(path, "invalid_arguments", "the arguments are one object of named values")]
+    out = []
+    for k, v in args.items():
+        if inputs and k not in inputs:
+            out.append(diag(f"{path}.{k}", "unknown_argument", f"{k} is not an input of the tool"))
+        elif k in inputs:
+            out += [dict(d, severity="error") for d in check_value(v, {"ref": inputs[k]}, types, f"{path}.{k}")]
+    for k in inputs if complete else ():
+        if k not in args:
+            out.append(diag(f"{path}.{k}", "missing_argument", f"the input {k} needs a value"))
+    return out
+
+
+def tool_problems(td: dict[str, Any], body: dict[str, Any], types: dict[str, Any]) -> list[dict[str, Any]]:
+    """Typed ports, timeout and default arguments of a Tool body."""
+    out = []
+    if body.get("inputs") is not None and not isinstance(body["inputs"], dict):
+        out.append(diag("inputs", "invalid_ports", "inputs maps port names to types"))
+    inputs, result, _ = tool_ports(td, body)
+    for port, t in inputs.items():
+        if not grammar.ID_RE.fullmatch(str(port)):
+            out.append(diag(f"inputs.{port}", "invalid_port", "a port name is an identifier"))
+        if not isinstance(t, str) or not release.type_known(t, types):
+            out.append(diag(f"inputs.{port}", "unknown_type", f"{t!r} is not a known type", "pick a catalog type"))
+    if result is not None and (not isinstance(result, str) or not release.type_known(result, types)):
+        out.append(diag("result", "unknown_type", f"{result!r} is not a known type", "pick a catalog type"))
+    t = body.get("timeoutMs")
+    if t is not None and not (type(t) is int and 0 < t <= MAX_TOOL_TIMEOUT_MS):
+        out.append(diag("timeoutMs", "invalid_timeout", f"the timeout is 1..{MAX_TOOL_TIMEOUT_MS} ms"))
+    if body.get("args") is not None:
+        known = {k: v for k, v in inputs.items() if isinstance(v, str) and release.type_known(v, types)}
+        out += tool_args_problems(known if len(known) == len(inputs) else {}, body["args"], types)
     return out
 
 
@@ -764,6 +816,8 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                 out += _limit_problems(db, project, path, n, descs)
     elif kind == "type":
         out += [dict(d, severity="error") for d in release.type_problems(body.get("type"), types)]
+        if "sample" in body and not out:
+            out += [dict(d, severity="error") for d in check_value(body["sample"], body.get("type"), types, "sample")]
     elif kind == "skill":
         try:
             out += sp.diagnose(body, reader(db))
@@ -839,6 +893,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                 out.append(diag("scope", "grant_escalation", "the capability does not permit writes"))
             if scope == "write" and actor is not None and "admin" not in caps(db, actor, project):
                 out.append(diag("scope", "unauthorized_write", "only a project admin may define a write tool"))
+            out += tool_problems(td, body, types)
             from . import access
             out += access.tool_problems(body)
     elif kind == "policy":

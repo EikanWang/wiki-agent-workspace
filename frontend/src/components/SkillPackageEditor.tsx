@@ -3,9 +3,9 @@
    against the origin and the diagnostics come from the server without writing anything; Save commits the operations
    if the draft token still matches. Text is edited by byte range of the saved file, so every byte the author did not
    touch (CRLF line endings, binary files, executable flags) stays as it was. */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
-import { ApiError, del, get, post } from "../api";
+import { api, ApiError } from "../api";
 import { renderMarkdown } from "../markdown";
 
 // --------------------------------------------------------------------------- types
@@ -45,7 +45,22 @@ interface Binding {
 }
 interface Bound { binding: Binding; package: null | { root: string; snapshot: string; identity: { digest: string }; entries: Entry[]; readOnly: boolean }; diagnostics: Diag[] }
 
-const API = "/skill-packages";
+/** Where the editor's draft store is (WAW's own by default; Agent Studio embeds it on a store's project) and the
+ * headers each request carries (for example the Studio principal). */
+export interface SkillPackageApi { base: string; headers?: () => Record<string, string> }
+const SkpApi = createContext<SkillPackageApi>({ base: "/skill-packages" });
+function useSkp() {
+  const c = useContext(SkpApi);
+  return useMemo(() => {
+    const headers = () => c.headers?.() ?? {};
+    return {
+      API: c.base,
+      get: <T,>(path: string) => api<T>("GET", path, undefined, { headers: headers() }),
+      post: <T,>(path: string, body?: unknown) => api<T>("POST", path, body ?? {}, { headers: headers() }),
+      del: <T,>(path: string) => api<T>("DELETE", path, undefined, { headers: headers() }),
+    };
+  }, [c]);
+}
 const ENTRY = "SKILL.md";
 const TEXT_LIMIT = 2 * 1024 * 1024; // the server shows a larger file as binary
 const short = (s: string | null | undefined, n = 16) => (s ? s.replace(/^sha256:/, "").slice(0, n) : "—");
@@ -63,6 +78,7 @@ interface Verification {
 /** The host-supported order of test and publication (skill_verification.py): this host runs no candidate release
  * before publication, and says so; asking for it writes nothing. */
 function HostTest({ url, snapshot, checked }: { url: string; snapshot: string; checked: boolean }) {
+  const { get, post } = useSkp();
   const [v, setV] = useState<Verification | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   useEffect(() => {
@@ -386,6 +402,7 @@ const TABS: [Tab, string][] = [["preview", "Preview"], ["diff", "Diff"], ["diagn
 interface EditorProps { id: string; onOpen: (id: string) => void; onReturn: (to: string) => void; onChanged: () => void; onClosed: () => void }
 
 function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
+  const { API, get, post } = useSkp();
   const [draft, setDraft] = useState<Draft | null>(null);
   // the saved version the operations are made against, and the token that lets them be saved onto it
   const [saved, setSaved] = useState<{ token: string; snapshot: string } | null>(null);
@@ -619,6 +636,7 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
       const c = await post<CheckResult>(`${url}/check`, { snapshot: s.snapshot });
       setCheck(c);
       setDraft((d) => d && { ...d, snapshots: d.snapshots.map((x) => (x.snapshot === c.snapshot ? { ...x, checked: true, ok: c.ok } : x)) });
+      onChanged();
       setMsg(c.ok ? { text: `Check passed for snapshot ${short(c.snapshot)}: it can be exported.` }
         : { text: `Check found ${plural(c.errors.length, "blocking error")} in snapshot ${short(c.snapshot)}: it can be edited and saved, not exported.`, error: true });
       setTab("export");
@@ -1142,6 +1160,7 @@ function Contract({ c }: { c: Record<string, unknown> }) {
 }
 
 function BoundView({ target, onOpen, onReturn, onChanged, onClosed }: { target: string; onOpen: (id: string) => void; onReturn: (to: string) => void; onChanged: () => void; onClosed: () => void }) {
+  const { API, get, post } = useSkp();
   const ref = useMemo(() => parseBound(target), [target]);
   const [data, setData] = useState<Bound | null>(null);
   const [msg, setMsg] = useState<{ text: string; error?: boolean; code?: string } | null>(ref ? null : { text: "bad_reference: this is not a reference to a bound Skill.", error: true, code: "bad_reference" });
@@ -1285,7 +1304,13 @@ function BoundView({ target, onOpen, onReturn, onChanged, onClosed }: { target: 
 // --------------------------------------------------------------------------- the sidebar list
 type ListDialog = { kind: "new"; name: string; description: string; error?: string } | { kind: "import"; path: string; error?: string } | { kind: "delete"; draft: Summary; error?: string };
 
-export function SkillPackagesList({ active, onOpen, onDeleted, version }: { active: string | null; onOpen: (id: string) => void; onDeleted?: (id: string) => void; version: number }) {
+export function SkillPackagesList({ apiBase, headers, ...rest }: ListProps & { apiBase?: string; headers?: () => Record<string, string> }) {
+  const conn = useMemo(() => ({ base: apiBase ?? "/skill-packages", headers }), [apiBase, headers]);
+  return <SkpApi.Provider value={conn}><PackagesList {...rest} /></SkpApi.Provider>;
+}
+interface ListProps { active: string | null; onOpen: (id: string) => void; onDeleted?: (id: string) => void; version: number }
+function PackagesList({ active, onOpen, onDeleted, version }: ListProps) {
+  const { API, get, post, del } = useSkp();
   const [list, setList] = useState<Summary[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [dlg, setDlg] = useState<ListDialog | null>(null);
@@ -1401,7 +1426,13 @@ export function SkillPackagesList({ active, onOpen, onDeleted, version }: { acti
 
 // --------------------------------------------------------------------------- the view
 /** `target` is what follows `skp:` in the app's selection: a draft id, or `bound:<base64url JSON BoundRef>`. */
-export default function SkillPackageEditor({ target, onOpen, onReturn, onChanged, onClosed }: { target: string; onOpen: (id: string) => void; onReturn: (to: string) => void; onChanged: () => void; onClosed: () => void }) {
-  return target.startsWith("bound:") ? <BoundView target={target.slice(6)} onOpen={onOpen} onReturn={onReturn} onChanged={onChanged} onClosed={onClosed} />
-    : <Editor id={target} onOpen={onOpen} onReturn={onReturn} onChanged={onChanged} onClosed={onClosed} />;
+/** `apiBase` / `headers`: another draft store with the same routes (Agent Studio's, on one project of a store). */
+export default function SkillPackageEditor({ target, onOpen, onReturn, onChanged, onClosed, apiBase, headers }: { target: string; onOpen: (id: string) => void; onReturn: (to: string) => void; onChanged: () => void; onClosed: () => void; apiBase?: string; headers?: () => Record<string, string> }) {
+  const conn = useMemo(() => ({ base: apiBase ?? "/skill-packages", headers }), [apiBase, headers]);
+  return (
+    <SkpApi.Provider value={conn}>
+      {target.startsWith("bound:") ? <BoundView target={target.slice(6)} onOpen={onOpen} onReturn={onReturn} onChanged={onChanged} onClosed={onClosed} />
+        : <Editor id={target} onOpen={onOpen} onReturn={onReturn} onChanged={onChanged} onClosed={onClosed} />}
+    </SkpApi.Provider>
+  );
 }

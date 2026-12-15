@@ -196,7 +196,10 @@ backend/app/
                    simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
                    (frozen build / catalog manifests), routes.py
-                   (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest), remote.py (the CLI's
+                   (/studio API), editors.py (isolated component checks: Model prompt test, Tool preview / execute
+                   into the isolated sink, Policy preview, typed value check; the Skill package drafts of a project
+                   on skill_packages.DraftStore and their adoption into a Studio Skill draft), __main__.py (CLI: M0
+                   probe, stores, packs, sources, manifest), remote.py (the CLI's
                    --server mode: store administration through the running server's routes)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
@@ -619,6 +622,9 @@ frontend/src/
                    workflow canvas, launch / runs / debugger / fork), agentStudioApi (store-scoped /studio calls,
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
                    (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here);
+                   studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
+                   mounted, inspector, resizable dock), StudioEditors (one form per component kind), TypeEditor,
+                   SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common
                    StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
                    clarification answers over /studio/.../messages, questions, answers, transcript; not mounted yet)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,

@@ -385,7 +385,7 @@ function useDirty(id: string, d: Dirty | null, own?: Guard) {
 /* An editor never invents data. A field is absent, null or a value, and the three stay apart: zero, false, "" and []
    are values. A new scalar starts unset (nothing is written until something is entered), a stored value of the wrong
    kind is shown as it is with an "invalid" marker, and a path the viewer may not see shows a lock and no control. */
-interface EdCtx { types: Record<string, T>; hidden: Map<string, string>; viewer: string; onError: (path: string, bad: boolean) => void }
+export interface EdCtx { types: Record<string, T>; hidden: Map<string, string>; viewer: string; onError: (path: string, bad: boolean) => void }
 interface EdProps { t: T | undefined; value: unknown; onChange: (v: unknown) => void; path: string; pp: string; ctx: EdCtx; name: string; required?: boolean }
 
 /** What "+ add" writes: an empty container or document. A scalar, an enumeration and an artifact have no neutral value. */
@@ -475,7 +475,8 @@ function ArtifactInput({ value, onChange, tid, path, ctx, name, required }: { va
   );
 }
 
-function ValueEditor(props: EdProps): React.ReactElement {
+/** A typed value form (absent, null and every scalar kept distinct); also used by Agent Studio's Type editor. */
+export function ValueEditor(props: EdProps): React.ReactElement {
   const { t, value, onChange, path, pp, ctx, name, required } = props;
   const { types } = ctx;
   const r = resolveT(t, types);
@@ -659,7 +660,7 @@ function ValueEditor(props: EdProps): React.ReactElement {
   }
 }
 
-function TypeTree({ t, types, depth = 0 }: { t: T | undefined; types: Record<string, T>; depth?: number }): React.ReactElement | null {
+export function TypeTree({ t, types, depth = 0 }: { t: T | undefined; types: Record<string, T>; depth?: number }): React.ReactElement | null {
   const r = resolveT(t, types);
   if (depth > 6) return null;
   if (r.kind === "collection" || r.kind === "list") return <TypeTree t={r.item} types={types} depth={depth + 1} />;

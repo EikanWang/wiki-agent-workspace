@@ -800,9 +800,12 @@ class DraftStore:
         head = build_tree(name, [(ENTRY, text.encode("utf-8"), False)])
         return self._create({"root": name, "entries": {}}, {}, {"kind": "new", "label": "New package (empty origin)"}, head)
 
-    def import_files(self, root: str, files: Iterable[tuple[str, bytes, bool]], origin_meta: dict[str, Any]) -> dict[str, Any]:
+    def import_files(self, root: str, files: Iterable[tuple[str, bytes, bool]], origin_meta: dict[str, Any],
+                     head: tuple[str, Iterable[tuple[str, bytes, bool]]] | None = None) -> dict[str, Any]:
+        """A new draft whose origin is these files; `head` (root, files): a first saved version other than the origin."""
         tree, blobs = build_tree(root, files, self.max_files, self.max_bytes)
-        return self._create(tree, blobs, origin_meta)
+        return self._create(tree, blobs, origin_meta,
+                            build_tree(head[0], head[1], self.max_files, self.max_bytes) if head is not None else None)
 
     def import_path(self, path: str) -> dict[str, Any]:
         """Import one package root from a folder or a .zip archive on this server into a separate draft."""

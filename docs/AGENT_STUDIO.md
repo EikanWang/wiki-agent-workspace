@@ -79,15 +79,41 @@ role. Each opens a draft; **Validate** shows typed diagnostics at their location
 generation is refused), **Freeze revision** makes an immutable numbered revision, **Dependents** lists who pins a
 revision and **Archive** hides a definition from pickers without breaking pins.
 
-- **Workflow**: the Workflows canvas (palette of the project's catalog, inspector, undo/redo, keyboard wiring). Data
-  nodes with `input` are run inputs; the End's outputs are the run's result.
-- **Agent**: interface (typed inputs, outputs, outcomes), instructions, and pins of a model, a Skill, tools and a
-  policy. A tool call the policy's `allow` does not grant fails the run with `access_denied` (recorded).
-- **Skill**: a package (`SKILL.md` with front matter plus files) edited as files of the draft.
-- **Model**: a provider descriptor and its typed settings. **Tool**: a tool capability, a scope (`read` or
-  `write`; a write-effect capability under `read` is refused) and optionally `permit` (`{argument: [allowed
-  values]}`). **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing) and a budget; any
-  other key is `unknown_selector`, a scope outside the host profile `grant_escalation`.
+Every kind has its own form (`frontend/src/components/studio/`); no body is written as JSON. The isolated checks
+below live in `backend/app/studio/editors.py` and record no run, dispatch or usage.
+
+- **Workflow**: the Designer (`StudioDesigner.tsx`, handoff `Designer.md` §1) shows one workspace per workflow:
+  - The design bar, or the run bar when a run is selected (run id, pinned revision, state, verdict, Into / Over /
+    Out, Continue, Stop, Follow live).
+  - The project's definitions on the left, or the run's invocations.
+  - The Workflows canvas (`NativeCanvas`: palette of the project's catalog, inspector, undo/redo, keyboard wiring),
+    always mounted. A run is replayed on it through the default-off `replay` / `onReplay` props.
+  - A resizable bottom dock with diagnostics, runs and the form of a definition opened from the left.
+
+  Data nodes with `input` are run inputs; the End's outputs are the run's result. The inspector of a placed Agent
+  shows the revision and the exact pins it resolves. **Open bound component** opens the Agent's form in the dock, and
+  **Pin rN here** re-pins the site. Layout-only changes to a frozen revision are kept per browser in `localStorage`
+  (`waw.studio.layout.<store>.<revision>`), because revisions are immutable. Selection, viewport and focus are
+  restored on return. Into / Over / Out are enabled only when `GET /studio/health` lists them in
+  `debugger.stepModes`; each one posts `{command: "step", gate, mode}` to the run's commands.
+- **Agent**: interface (typed inputs, outputs, outcomes; at least one outcome), instructions, and pins of a model, a
+  Skill, tools, a policy and optionally a Role. A tool call the policy's `allow` does not grant fails the run with
+  `access_denied` (recorded). The Role pin is recorded only; it grants nothing at run time.
+- **Skill**: WAW's `SkillPackageEditor`, embedded with `apiBase` on the store's package drafts
+  (`/studio/stores/{store}/projects/{project}/skill-packages/drafts…`). A package draft is made from a Studio Skill
+  draft (its origin is the draft's base revision), new, or imported (folder or archive, refused before any draft is
+  made when unsafe). **Adopt** writes exactly the checked snapshot into the Studio draft. A changed snapshot needs a
+  new check, and the verification run is `409 VERIFICATION_UNAVAILABLE`.
+- **Model**: a provider descriptor and the settings it declares. An undeclared setting is `unsupported_setting` at
+  `settings.<name>`. `models/test` answers one prompt with explicit inputs.
+- **Tool**: a registered operation, a scope (`read` or `write`; a write-effect capability under `read` is refused),
+  optionally `permit` (`{argument: [allowed values]}`), typed ports, timeout and default arguments. `tools/preview` checks the
+  arguments and shows the Policy decision. `tools/execute` runs a read, or a write that lands only in the isolated
+  sink. A denied write calls nothing and leaves one audit record.
+- **Policy**: allowed scopes (`allow`; omitted = the host ceiling, `[]` = nothing) and a budget; any other key is
+  `unknown_selector`, a scope outside the host profile `grant_escalation`. `policies/preview` lists each rule beside its effective result.
+- **Type**: form, table and raw views of one draft. `values/check` checks a sample (raw text included: a key
+  written twice is `duplicate_member`).
 
 ### Access, isolation and private markers
 
