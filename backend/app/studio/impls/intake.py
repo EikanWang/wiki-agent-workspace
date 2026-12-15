@@ -12,7 +12,6 @@ Agent cannot forge an intake state, a verdict or a TaskSpec.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from typing import Any
 
@@ -34,8 +33,8 @@ def _artifacts(ctx: Any) -> Any:
     return ctx.adapters.world.artifacts
 
 
-def _host(ctx: Any) -> Any:
-    return ctx.adapters.world.host
+def _ledger(ctx: Any) -> Any:
+    return ctx.adapters.world.ledger
 
 
 def _span(text: str, start: Any, end: Any) -> str | None:
@@ -58,30 +57,23 @@ def _bytes(text: str, i: int) -> int:
 def _request_version(ctx: Any, request: dict[str, Any]) -> str:
     """The immutable input version the run was launched with for this request value (the durable message
     identity); a request computed inside the graph has a content identity instead."""
-    root = ctx.run.root or ctx.run.id
     want = canonical(request)
-
-    def find(db):
-        row = db.execute("SELECT inputs FROM run_meta WHERE run_id=?", (root,)).fetchone()
-        for vid in (json.loads(row[0]) if row else {}).values():
-            iv = db.execute("SELECT value FROM input_version WHERE ver_id=?", (vid,)).fetchone()
-            if iv is not None and canonical(json.loads(iv[0])) == want:
-                return vid
-        return None
-    return _host(ctx).session.read(find) or "sha256:" + _digest(request)[:32]
+    for iv in _ledger(ctx).launch_inputs(ctx.run.root or ctx.run.id).values():
+        if canonical(iv.value) == want:
+            return iv.id
+    return "sha256:" + _digest(request)[:32]
 
 
 def _admitted(ctx: Any, answer: dict[str, Any]) -> bool:
-    """The Answer names an admitted answer receipt of this run and the frozen message version it recorded."""
-    def check(db):
-        row = db.execute("SELECT body, state, kind FROM wait_admission WHERE adm_id=?", (answer.get("receipt"),)).fetchone()
-        if row is None or row["kind"] != "answer" or row["state"] not in ("admitted", "won"):
-            return False
-        body = json.loads(row["body"])
-        iv = db.execute("SELECT value FROM input_version WHERE ver_id=?", (answer.get("version"),)).fetchone()
-        return (body.get("version") == answer.get("version") and iv is not None
-                and json.loads(iv[0]).get("text") == answer.get("text"))
-    return bool(_host(ctx).session.read(check))
+    """The Answer names an admitted answer receipt of this run tree (a Wait of any other run admitted none for it)
+    and the frozen message version it recorded."""
+    led = _ledger(ctx)
+    adm = led.admission(answer.get("receipt"), tree=ctx.run.root or ctx.run.id)
+    if adm is None or adm.kind != "answer" or adm.state not in ("admitted", "won"):
+        return False
+    iv = led.input_version(answer.get("version"))
+    return (adm.body.get("version") == answer.get("version") and iv is not None
+            and isinstance(iv.value, dict) and iv.value.get("text") == answer.get("text"))
 
 
 # =========================================================================== the local interpreter
@@ -95,10 +87,10 @@ class LocalInterpreter:
     reports = ("input_tokens", "output_tokens")
 
     def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        if settings.get("malformed"):
-            return "done", {"proposal": {"taskType": meta.get("taskType"), "candidates": "unparsed"}}
+        return "done", {"proposal": self._proposal(meta, data, self._candidates(meta, data))}
+
+    def _candidates(self, meta: dict[str, Any], data: dict[str, Any]) -> list[dict[str, Any]]:
         history = data.get("history") or []
-        contract = data.get("contract") or {}
         pats = meta.get("fields") or {}
         if not isinstance(pats, dict) or not pats:
             raise Rejected("invalid_skill", "the Skill declares no field patterns",
@@ -136,7 +128,40 @@ class LocalInterpreter:
                                     "version": m["version"], "start": _bytes(text, s), "end": _bytes(text, end),
                                     "transform": "identity" if value == quote else "synonym", "correction": False,
                                     "replaces": None})
-        out = _dedupe(out)
+        return _dedupe(out)
+
+    def _proposal(self, meta: dict[str, Any], data: dict[str, Any], out: list[dict[str, Any]],
+                  claim: bool = False) -> dict[str, Any]:
+        contract = data.get("contract") or {}
+        seen: dict[str, set[str]] = {}
+        for c in out:
+            seen.setdefault(c["field"], set()).add(c["value"])
+        kinds = {f.get("id"): f.get("kind") for f in contract.get("fields") or []}
+        unsure = sorted(f for f, vs in seen.items() if len(vs) > 1 and kinds.get(f) != "set")
+        need = [f.get("id") for f in contract.get("fields") or [] if f.get("required") and f.get("id") not in seen]
+        return {"taskType": str(meta.get("taskType") or contract.get("taskType") or ""), "candidates": out,
+                "uncertainties": unsure, "questions": [f"Which {f}?" for f in need + unsure],
+                "complete": claim or not (need or unsure)}
+
+    def usage(self, request: dict[str, Any], reply: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"metric": "input_tokens", "report": "final", "value": tokens(request.get("data")), "unit": "token"},
+                {"metric": "output_tokens", "report": "final", "value": tokens(reply.get("data")), "unit": "token"}]
+
+
+@provider("provider.intakeDouble")
+class IntakeDouble(LocalInterpreter):
+    """The local interpreter as a deterministic test double of an Agent that misbehaves, through its test-fault
+    settings: `malformed` (an unparsed proposal), `forgeSpan` (the first candidate's span moved by one byte),
+    `forgeValue` "field=value" (a value quoted as the whole last message) and `claimComplete` (claims completeness).
+    Only a double acts on them (`impls.is_double`); the real interpreter has no such settings."""
+
+    double = True
+
+    def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        if settings.get("malformed"):
+            return "done", {"proposal": {"taskType": meta.get("taskType"), "candidates": "unparsed"}}
+        out = self._candidates(meta, data)
+        history = data.get("history") or []
         if settings.get("forgeSpan") and out:
             out[0] = dict(out[0], start=out[0]["start"] + 1)
         forged = settings.get("forgeValue")
@@ -146,20 +171,7 @@ class LocalInterpreter:
             out.append({"field": field, "value": value, "unit": None, "quote": text, "version": history[-1]["version"],
                         "start": 0, "end": len(text.encode()), "transform": "identity", "correction": False,
                         "replaces": None})
-        seen: dict[str, set[str]] = {}
-        for c in out:
-            seen.setdefault(c["field"], set()).add(c["value"])
-        kinds = {f.get("id"): f.get("kind") for f in contract.get("fields") or []}
-        unsure = sorted(f for f, vs in seen.items() if len(vs) > 1 and kinds.get(f) != "set")
-        need = [f.get("id") for f in contract.get("fields") or [] if f.get("required") and f.get("id") not in seen]
-        return "done", {"proposal": {
-            "taskType": str(meta.get("taskType") or contract.get("taskType") or ""), "candidates": out,
-            "uncertainties": unsure, "questions": [f"Which {f}?" for f in need + unsure],
-            "complete": bool(settings.get("claimComplete")) or not (need or unsure)}}
-
-    def usage(self, request: dict[str, Any], reply: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"metric": "input_tokens", "report": "final", "value": tokens(request.get("data")), "unit": "token"},
-                {"metric": "output_tokens", "report": "final", "value": tokens(reply.get("data")), "unit": "token"}]
+        return "done", {"proposal": self._proposal(meta, data, out, bool(settings.get("claimComplete")))}
 
 
 def _dedupe(cs: list[dict[str, Any]]) -> list[dict[str, Any]]:

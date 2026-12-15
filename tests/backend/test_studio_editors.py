@@ -333,6 +333,35 @@ async def test_e01_studio_untouched_export_and_one_range_edit_keep_every_other_b
     assert back["snapshot"] == s["snapshot"]
 
 
+async def test_a_frozen_skill_revision_opens_as_its_own_package_and_no_studio_draft_changes(api):
+    """Open bound Skill on the Studio canvas: the Skill revision a placed Agent pins opens in the package editor as
+    that revision's files while the author's open draft of the Skill starts from a newer revision."""
+    h, p = await blank(api)
+    rev, d, pk = await skill_draft(h, p)
+    base = f"/projects/{p}/skill-packages/drafts/{pk['id']}"
+    s = await h.ok("post", f"{base}/save", {"token": pk["token"], "ops": [EDIT]})
+    assert (await h.ok("post", f"{base}/check", {"snapshot": s["snapshot"]}))["ok"]
+    cur = await h.ok("get", f"/drafts/{d['draft']}")
+    a = await h.ok("post", f"{base}/adopt", {"snapshot": s["snapshot"], "draft": d["draft"], "generation": cur["generation"]})
+    r2 = await freeze(h, a["draft"])
+    open_ = await h.ok("post", "/drafts", {"project": p, "fromRevision": r2["revision"], "requestId": h.key("d")})
+
+    got = await h.ok("post", f"/projects/{p}/skill-packages/drafts", {"kind": "revision", "revision": rev["revision"]})
+    assert got["origin"]["kind"] == "studio-revision" and got["origin"]["studioRevision"] == rev["revision"]
+    assert got["origin"]["label"] == "sample r1 (Studio Skill revision)"
+    assert {e["path"]: e["sha256"] for e in got["originTree"]["entries"]} == {"SKILL.md": ORIGINAL_SHA, "assets/x.bin": sha(b"\x00\xff")}
+    f = await fetch(h, f"/projects/{p}/skill-packages/drafts/{got['id']}/file", path="SKILL.md")
+    assert f["sha256"] == ORIGINAL_SHA  # the pinned bytes, not revision 2's edit
+    # the same revision opens the same package draft again; the author's Studio draft is as it was
+    assert (await h.ok("post", f"/projects/{p}/skill-packages/drafts", {"kind": "revision", "revision": rev["revision"]}))["id"] == got["id"]
+    now = await h.ok("get", f"/drafts/{open_['draft']}")
+    assert (now["generation"], now["baseRevision"]) == (open_["generation"], r2["revision"])
+    # only a Skill revision of this project
+    mo = await freeze(h, await draft(h, p, "model", "Local", {"provider": "provider.expr@1", "settings": {}}))
+    for bad in (mo["revision"], "rv_missing"):
+        await h.ok("post", f"/projects/{p}/skill-packages/drafts", {"kind": "revision", "revision": bad}, status=(404,))
+
+
 async def test_e02_studio_yaml_error_and_missing_resource_block_export_until_repaired(api, tmp_path):
     h, p = await blank(api)
     rev, d, pk = await skill_draft(h, p)

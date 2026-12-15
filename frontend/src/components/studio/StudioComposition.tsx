@@ -85,7 +85,7 @@ export function ExtractNodes({ store, draft, prepare, nodes, onExtracted }: {
   return (
     <div className="as-block" data-testid="cmp-extract" data-nodes={key}>
       <div className="small"><b>Extract {nodes.length} node{nodes.length === 1 ? "" : "s"}</b> as a child workflow</div>
-      {pv && <div className="small muted" data-testid="cmp-extract-boundary">enters at {pv.boundary.entry.join(", ") || "—"} · inputs {Object.entries(pv.interface.inputs).map(([p, t]) => `${p}: ${t}`).join(", ") || "none"} · outputs {Object.entries(pv.interface.outputs).map(([p, t]) => `${p}: ${t}`).join(", ") || "none"} · returns {pv.interface.returns.join(", ")}</div>}
+      {pv && <div className="small muted" data-testid="cmp-extract-boundary">enters at {pv.boundary.entry.join(", ") || "—"} · {pv.interface ? <>inputs {Object.entries(pv.interface.inputs).map(([p, t]) => `${p}: ${t}`).join(", ") || "none"} · outputs {Object.entries(pv.interface.outputs).map(([p, t]) => `${p}: ${t}`).join(", ") || "none"} · returns {pv.interface.returns.join(", ")}</> : "no callable interface yet (see the diagnostics)"}</div>}
       {pv && <Diags list={pv.diagnostics} test="cmp-extract-diags" />}
       <button className="btn small primary" disabled={busy || blocked} data-testid="cmp-extract-go"
         onClick={() => void run(async () => { const u = await prepare(); return api.extract(u.draft, u.generation, nodes); }, (r) => `extracted as ${r.callNode}`).then((r) => r && onExtracted(r))}>Extract</button>

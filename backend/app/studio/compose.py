@@ -14,7 +14,7 @@ returns the original response and another body under the same key is a conflict.
                 revision, same ports) and whose End passes its outputs through; the leaf's one outcome is routed as
                 the child's `completed`. The child is frozen at revision 1; the caller's draft is saved once.
     extract     the selected nodes of a draft become a child workflow (`agents.preview_extract`); a selection that
-                cuts a Fork-Join or a Branch-Merge is refused with the missing boundary nodes.
+                cuts a Fork-Join block or a Branch block is refused with the missing boundary nodes.
     binding     one site of a revision (`nodes.<path>.workflow`, `nodes.<path>.handler`, or an Agent's `model`,
                 `skill`, `tools[i]`, `policy`) previewed against another revision, then committed as a new revision
                 of the caller that changes only that site; an incompatible result can be kept as a draft instead.

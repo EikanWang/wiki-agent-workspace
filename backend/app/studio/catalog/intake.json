@@ -912,7 +912,21 @@
    "impl": "provider.intakeLocal",
    "effect": "none",
    "label": "Local request interpreter",
-   "description": "A deterministic local interpreter: no network, key or model. It proposes field candidates from separately matched spans of the message history, using only the pinned Skill's front matter (taskType; fields {field: [regular expressions with a group v and optionally u]}; values {field: {lower-case spelling: value}}; units {spelling: unit}; corrections {field: [expressions with groups old and new]}). Keywords match without case when the expression says so; identifiers keep their case. It never sets a verdict. Test faults (settings): malformed, forgeSpan, forgeValue, claimComplete.",
+   "description": "A deterministic local interpreter: no network, key or model. It proposes field candidates from separately matched spans of the message history, using only the pinned Skill's front matter (taskType; fields {field: [regular expressions with a group v and optionally u]}; values {field: {lower-case spelling: value}}; units {spelling: unit}; corrections {field: [expressions with groups old and new]}). Keywords match without case when the expression says so; identifiers keep their case. It never sets a verdict.",
+   "capabilities": [
+    "structured"
+   ],
+   "settings": {
+    "seed": "Integer"
+   }
+  },
+  {
+   "ref": "provider.intake-double@1",
+   "kind": "provider",
+   "impl": "provider.intakeDouble",
+   "effect": "none",
+   "label": "Local request interpreter (test double)",
+   "description": "The local request interpreter as a deterministic test double of a misbehaving Agent: no network, key or model. Its test-fault settings act only on this double: malformed (an unparsed proposal), forgeSpan (the first candidate's span moved by one byte), forgeValue \"field=value\" (a value quoted as the whole last message), claimComplete (claims completeness), transientFailures (the first N calls of an operation fail transiently) and permanentFailure (every call fails, never retried).",
    "capabilities": [
     "structured"
    ],
