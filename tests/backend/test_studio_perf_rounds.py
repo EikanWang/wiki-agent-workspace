@@ -6,17 +6,20 @@ the oracles live in this harness only; the platform sees typed observations, ord
 Seven-Round fixture (Historical_Fork section 4): from 130 the parent verifies 120, 110, 100, 90, 80, 76 and 69 us
 (target 70, minimum 3 %); at R6 the local samples are 79, 80, 81, 79 and 76; the R6.5 check times out once and accepts
 76 on attempt 2, while the required `verified <= 70` assertion there fails. Two-Round composition fixture (K): from 100
-the local observations are 99 and 76 in outer R1 and 69 in R2."""
+the local observations are 99 and 76 in outer R1 and 69 in R2; each local Round calls the Candidate, whose two leaf
+Agents (an analyst and an engineer, each with its own pinned Skill on the deterministic local provider) return a plan
+and the patch bound to it, and the Round measures that patch with the trusted task."""
 import asyncio
 import json
 import re
 
 import pytest
+import yaml
 
 from backend.app.errors import ApiError
 from backend.app.studio import forks, observations, runs, service
 
-from studio_support import Studio
+from studio_support import Studio, agent_node
 
 SEVEN = {1: [120], 2: [110], 3: [100], 4: [90], 5: [80], 6: [79, 80, 81, 79, 76], 7: [69]}
 TWO = {1: [99, 76], 2: [69]}
@@ -105,34 +108,62 @@ def parent_graph(child, limit):
                     "out": {"verified": "verified", "saved": "saved"}}}}
 
 
-def candidate_graph():
-    """A straight-line child: one trusted read of the candidate's latency, returned as `value`."""
+ANALYST = {"name": "k-analyst", "description": "Chooses the plan of one candidate from the base and both Rounds.",
+           "parameters": ["base", "outer", "round"],
+           "outputs": {"plan": "base == 100 && outer == 1 && round == 1 ? 'layout' : "
+                               "base == 100 && outer == 1 && round == 2 ? 'spill' : "
+                               "base == 76 && outer == 2 && round == 1 ? 'sync' : 'none'"}}
+IMPLEMENTER = {"name": "k-engineer", "description": "Writes the patch bound to the plan and both Rounds.",
+               "parameters": ["plan", "outer", "round"], "outputs": {"patch": "concat(plan, '@', outer, '.', round)"}}
+
+
+def skill_text(meta):
+    return "---\n" + yaml.safe_dump(meta, sort_keys=False) + "---\n# " + meta["name"] + "\n"
+
+
+def leaf_agents(st):
+    """The two K leaf Agents on the deterministic local provider, each with its own pinned Skill package."""
+    a = st.agent("K Analyst", {"inputs": {"base": "Integer", "outer": "Iteration", "round": "Iteration"},
+                               "outputs": {"plan": "Text"}, "outcomes": {"done": ["plan"]}}, skill_text(ANALYST))
+    e = st.agent("K Engineer", {"inputs": {"plan": "Text", "outer": "Iteration", "round": "Iteration"},
+                                "outputs": {"patch": "Text"}, "outcomes": {"done": ["patch"]}}, skill_text(IMPLEMENTER))
+    return a, e
+
+
+def candidate_graph(analyst, engineer):
+    """K3, the Candidate Agent: a straight line through the two leaf Agents; only the plan and the patch return."""
     return {
-        "schemaVersion": 4, "registry": "studio@1", "entry": "Measure", "returns": ["completed"],
+        "schemaVersion": 4, "registry": "studio@1", "entry": "Analyst", "returns": ["completed"],
         "data": {"base": {"type": "Integer", "input": "base"}, "outer": {"type": "Iteration", "input": "outer"},
-                 "attempt": {"type": "Iteration", "input": "attempt"}, "sample": {"type": "Integer"},
-                 "value": {"type": "Integer"}},
+                 "attempt": {"type": "Iteration", "input": "attempt"}, "plan": {"type": "Text"},
+                 "patch": {"type": "Text"}, "r_plan": {"type": "Text"}, "r_patch": {"type": "Text"}},
         "nodes": {
-            "Measure": {"kind": "task", "handler": "perf.sample@1",
-                        "in": {"base": "base", "outer": "outer", "round": "attempt"}, "out": {"sample": "sample"},
-                        "next": {"done": {"node": "End"}}},
-            "End": {"kind": "end", "handler": "core.value-end@1", "in": {"value": "sample"},
-                    "out": {"value": "value"}}}}
+            "Analyst": agent_node(analyst["agent"]["revision"], {"base": "base", "outer": "outer", "round": "attempt"},
+                                  {"plan": "plan"}, {"done": {"node": "Engineer"}}),
+            "Engineer": agent_node(engineer["agent"]["revision"], {"plan": "plan", "outer": "outer", "round": "attempt"},
+                                   {"patch": "patch"}, {"done": {"node": "End"}}),
+            "End": {"kind": "end", "handler": "perf.candidate-end@1", "in": {"plan": "plan", "patch": "patch"},
+                    "out": {"plan": "r_plan", "patch": "r_patch"}}}}
 
 
 def round_graph(candidate, limit):
-    """The Round Agent: a local Loop without slots; every attempt calls the candidate and checks it against the
-    unchanged caller base, so a rejected candidate repeats only the local Loop."""
+    """K2, the Round Agent: a local Loop without slots; every attempt calls the Candidate, measures its patch with the
+    trusted task and checks it against the unchanged caller base, so a rejected candidate repeats only the local
+    Loop."""
     ref = {"id": candidate["definition"], "revision": candidate["number"]}
     g = child_graph(limit)
     loop = g["nodes"]["Build"]
     loop["slots"] = {}
     loop["entry"] = "Candidate"
     del loop["data"]["b"]
+    loop["data"].update({"plan": {"type": "Text"}, "patch": {"type": "Text"}})
     loop["nodes"]["Candidate"] = {"kind": "workflowAgent", "workflow": ref,
                                   "in": {"base": "base", "outer": "outer", "attempt": "round"},
-                                  "out": {"value": "sample"}, "next": {"completed": {"node": "Check"}}}
-    del loop["nodes"]["Measure"]
+                                  "out": {"plan": "plan", "patch": "patch"}, "next": {"completed": {"node": "Measure"}}}
+    loop["nodes"]["Measure"] = {"kind": "task", "handler": "perf.patch-sample@1",
+                                "in": {"base": "base", "outer": "outer", "round": "round", "plan": "plan",
+                                       "patch": "patch"},
+                                "out": {"sample": "sample"}, "next": {"done": {"node": "Check"}}}
     loop["nodes"]["Check"]["in"]["base"] = "base"
     loop["nodes"]["Accepted"]["next"]["false"] = {"repeat": "Candidate"}
     return g
@@ -147,7 +178,8 @@ class Diag:
         st.w(service.install_packs, st.actor, ["perf"])
         self.observe(sample_rows(samples, prefix) + list(faults))
         if levels == 3:
-            self.candidate = st.freeze(st.draft("workflow", "Candidate", candidate_graph()))
+            self.analyst, self.engineer = leaf_agents(st)
+            self.candidate = st.freeze(st.draft("workflow", "Candidate", candidate_graph(self.analyst, self.engineer)))
             self.child = st.freeze(st.draft("workflow", "Round", round_graph(self.candidate, local)))
         else:
             self.child = st.freeze(st.draft("workflow", "Build", child_graph(local)))
@@ -603,14 +635,22 @@ def test_a_goal_of_85_from_r6_leaves_earlier_comparisons_and_the_first_new_one_u
 
 # ---------------------------------------------------------------- the three-level composition fixture (K)
 def k_tree(st, rid):
-    """[(outer Round, Round invocation, status, [(local Round, candidate invocation, Measure note)])]."""
+    """[(outer Round, Round invocation, status, exit, [(local Round, candidate invocation, Measure note)])]: the Round
+    Agent measures the patch its candidate returned with the trusted task."""
     out = []
     for outer, r, status, reason in calls_of(st, rid):
         kids = []
         for local, c, _s, _x in calls_of(st, r):
-            kids.append((local, c, [t for _, _, _, t in steps(st, rid, c, "Measure")]))
+            kids.append((local, c, [t for n, _, _, t in steps(st, rid, r, "Measure") if n == local]))
         out.append((outer, r, status, reason, kids))
     return out
+
+
+def leaf_dispatches(st, rid):
+    """[(invocation, node, inputs digest, state)] of every provider dispatch of the tree (recorded on its root), in
+    dispatch order."""
+    return st.r(lambda db: [(r[0].split(":")[0], r[0].rsplit(":", 1)[-1], r[1], r[2]) for r in db.execute(
+        "SELECT op_id, inputs_digest, state FROM dispatch_record WHERE run_id=? ORDER BY recorded_seq", (rid,))])
 
 
 def by_data(st, rid, run=None):
@@ -624,12 +664,37 @@ def test_k_runs_two_outer_rounds_three_local_rounds_and_three_candidate_calls_to
     assert end(st, rid) == ("completed", "target_met", {"verified": 69, "saved": 7})
     tree = k_tree(st, rid)
     assert [(o, s, x) for o, _r, s, x, _k in tree] == [(1, "completed", "accepted"), (2, "completed", "accepted")]
+    # the second outer call starts its own local Loop at Round 1
     assert [[(n, notes) for n, _c, notes in kids] for *_x, kids in tree] == [
-        [(1, ["99 us at R1.1"]), (2, ["76 us at R1.2"])], [(1, ["69 us at R2.1"])]]
+        [(1, ["99 us at R1.1 for layout@1.1"]), (2, ["76 us at R1.2 for spill@1.2"])],
+        [(1, ["69 us at R2.1 for sync@2.1"])]]
     ids = [rid] + [r for _o, r, *_x in tree] + [c for *_x, kids in tree for _n, c, _t in kids]
     assert len(set(ids)) == 6 == len(runs._tree(st.host, rid))
-    # the straight-line candidate has no Round of its own
+    # exact nesting: one root, two Round invocations under it, three Candidate invocations under them
+    with st.host.db.read() as s:
+        from backend.app.models import WfRun
+        rows = {r.id: r for r in s.query(WfRun).filter(WfRun.id.in_(ids))}
+    assert [rows[i].depth for i in ids] == [1, 2, 2, 3, 3, 3]
+    assert [rows[i].parent_id for i in ids[1:3]] == [rid, rid]
+    assert [rows[c].parent_id for *_x, kids in tree for _n, c, _t in kids] == [tree[0][1], tree[0][1], tree[1][1]]
+    assert [rows[i].wf_id.split("@")[0] for i in ids] == [rows[ids[0]].wf_id.split("@")[0]] + \
+        [rows[ids[1]].wf_id.split("@")[0]] * 2 + [rows[ids[3]].wf_id.split("@")[0]] * 3
+    # the straight-line candidate has no Round of its own; each calls the two leaf Agents once
     assert {e["round"] for c in ids[3:] for e in st.events(rid) if e["run"] == c} == {0}
+    leaves = leaf_dispatches(st, rid)
+    assert [(r, n, x) for r, n, _d, x in leaves] == [(c, n, "succeeded") for c in ids[3:] for n in ("Analyst", "Engineer")]
+    plans = [(by_data(st, rid, c)[("plan", 0)]["value"], by_data(st, rid, c)[("patch", 0)]["value"]) for c in ids[3:]]
+    assert plans == [("layout", "layout@1.1"), ("spill", "spill@1.2"), ("sync", "sync@2.1")]
+    # only the plan and the patch cross the candidate's return; the Round measures exactly the returned patch
+    for (_o, r, *_x, kids) in tree:
+        local = by_data(st, rid, r)
+        for n, c, _t in kids:
+            assert local[("patch", n)]["value"] == by_data(st, rid, c)[("patch", 0)]["value"]
+            assert local[("patch", n)]["producer"]["source"] == "call"
+        assert {d for d, _i in local} >= {"plan", "patch"} and "attempt" not in {d for d, _i in local}
+    # input versions of the leaves: the Candidate's run inputs carry the caller's base and both Rounds
+    c3 = by_data(st, rid, ids[5])
+    assert (c3[("base", 0)]["value"], c3[("outer", 0)]["value"], c3[("attempt", 0)]["value"]) == (76, 2, 1)
     # input versions across the boundary: R1 starts from the run input, R2 from R1's verified return
     root = by_data(st, rid)
     assert root[("base", 1)]["producer"]["from"] == {"data": "baseline", "version": root[("baseline", 0)]["id"]}

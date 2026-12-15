@@ -782,7 +782,7 @@ would exceed it blocks with `root_budget_exhausted` instead.
 | `run_id` | TEXT | The run. |
 | `seq` | INTEGER | 1, 2, … within the run. |
 | `at` | DATETIME | When it was committed. |
-| `kind` | TEXT | `start`, `enter` (a loop), `node`, `repeat`, `exit`, `retry`, `wait`, `resume`, `timeout`, `event` (a late or historical event acknowledged), `call` (a child invocation created), `return` (a child result consumed), `duplicate` (a child result delivered again, ignored), `fail`, `block`, `end`. |
+| `kind` | TEXT | `start`, `enter` (a loop), `node`, `repeat`, `exit`, `retry`, `wait`, `resume`, `timeout`, `event` (a late or historical event acknowledged), `call` (a child invocation created), `return` (a child result consumed), `duplicate` (a child result delivered again, ignored), `late` (the result of an attempt that was already given up, discarded), `fail`, `block`, `end`. |
 | `loop_node`, `iteration`, `node` | TEXT, INTEGER, TEXT | Where it happened. |
 | `handler` | TEXT, nullable | The node's handler. |
 | `attempt` | INTEGER | The attempt that produced it. |
@@ -1331,7 +1331,9 @@ Where a local write capability's effect lands (no external write exists).
 
 ### `boundary`
 
-The safe restart boundary of a recorded Loop Round (immutable).
+The safe restart boundary of a recorded Loop Round (immutable), of every invocation of a run tree. It is written in the
+engine transaction that enters the Round (`Engine.on_round`), or that moves a branch to its boundary, so a Round entry
+never commits without it and a rolled-back entry leaves none.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1339,8 +1341,8 @@ The safe restart boundary of a recorded Loop Round (immutable).
 | `run_id` | TEXT | Invocation. |
 | `loop` | TEXT | Loop node. |
 | `round` | INTEGER > 0 | Round number. |
-| `transition_seq` | INTEGER | `wf_transitions.seq` at the Round's start. |
-| `state` | TEXT (JSON) | Slot values at the boundary. |
+| `transition_seq` | INTEGER | The run sequence (`wf_runs.version`) right after the Round entry. |
+| `state` | TEXT (JSON) | The run's checkpoint at the boundary (Loop, Round, entry node, visible data versions); beneath flat callers also `frames`: each caller's checkpoint while it waits on the call, root first. |
 | `digest` | TEXT | SHA-256 of the state. |
 | `charged` | INTEGER ≥ 0 | Budget charged before the boundary. |
 
@@ -1404,7 +1406,7 @@ The safe restart boundary of a recorded Loop Round (immutable).
 | `parent_run` | TEXT FK → `run_meta` | Its parent. |
 | `boundary_id` | TEXT FK → `boundary` | Where it branched. |
 | `parent_digest` | TEXT | Boundary state digest. |
-| `overrides` | TEXT (JSON) | Slot overrides. |
+| `overrides` | TEXT (JSON) | The typed overrides: `slots`, `inputs`, simulated `observations` and, when a call site was rebound, `sites` (site → revision). |
 | `override_digest` | TEXT | Their digest. |
 | `launch_key` | TEXT | Launch request id. |
 | `created_seq` | INTEGER | Clock value. |

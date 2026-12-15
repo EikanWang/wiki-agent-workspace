@@ -13,6 +13,7 @@ a replayed operation finds its own record). Gate arithmetic is exact (fractions 
 from __future__ import annotations
 
 import hashlib
+import time
 from fractions import Fraction
 from typing import Any
 
@@ -115,14 +116,27 @@ def _latest(rows: list[dict[str, Any]], **match: Any) -> dict[str, Any] | None:
 
 
 def _faulted(ctx: Any, target: str, **match: Any) -> None:
-    """A test fault recorded as an observation {target, transient: n, round?, ...match}: the first n attempts of the
-    matching operation fail transiently (the engine retries the same operation)."""
+    """A test fault recorded as an observation {target, transient: n, slow: n, seconds: s, round?, ...match}: the
+    first `slow` attempts of the matching operation take `seconds` on the run's clock (an attempt past its deadline
+    is timed out by the engine and its result discarded), the first `transient` attempts fail transiently (the
+    engine retries the same operation)."""
     where = {"round": ctx.run.iteration, **match}
+    n = int(ctx.op_attempt or 1)
     for f in _obs(ctx, "fault"):
         b = f["body"]
-        if b.get("target") == target and all(where.get(k) == v for k, v in b.items() if k not in ("target", "transient")) \
-                and int(ctx.op_attempt or 1) <= int(b.get("transient") or 0):
+        if b.get("target") != target or not all(where.get(k) == v for k, v in b.items() if k not in FAULT_KEYS):
+            continue
+        if n <= int(b.get("slow") or 0):
+            seconds, clock = float(b.get("seconds") or 0), ctx.adapters.clock
+            if hasattr(clock, "advance"):
+                clock.advance(seconds)  # a virtual clock
+            else:
+                time.sleep(seconds)
+        if n <= int(b.get("transient") or 0):
             raise TransientError(f"{target} read failed transiently (attempt {ctx.op_attempt})")
+
+
+FAULT_KEYS = ("target", "transient", "slow", "seconds")
 
 
 def _samples(v: Any, what: str) -> list[int]:
@@ -676,6 +690,26 @@ def sample(desc: dict[str, Any]):
         return NativeResult("done", {"sample": us}, note=f"{us} us at R{outer}.{rnd}" + (" (simulated)" if sim else ""),
                             decision={"observation": row["id"], "sha256": row["sha256"], "simulated": sim,
                                       "base": values["base"]})
+    return run
+
+
+@impl("perf.patch-sample")
+def patch_sample(desc: dict[str, Any]):
+    def run(ctx, values):
+        outer, rnd, plan, patch = values["outer"], values["round"], values["plan"], values["patch"]
+        if patch != f"{plan}@{outer}.{rnd}":
+            raise Fail("unbound_patch", f"the patch {patch!r} is not bound to plan {plan!r} at R{outer}.{rnd}")
+        row = _latest(_obs(ctx, "sample"), outer=outer, round=rnd)
+        if row is None or not isinstance(row["body"].get("us"), int) or isinstance(row["body"]["us"], bool):
+            raise Fail("missing_observation", f"no integer sample for outer Round {outer}, local Round {rnd}")
+        if row["body"].get("plan") not in (None, plan):
+            raise Fail("unbound_patch", f"the observation {row['id']} measured plan {row['body']['plan']!r}, not {plan!r}")
+        us = row["body"]["us"]
+        sim = bool(row.get("simulated"))
+        return NativeResult("done", {"sample": us},
+                            note=f"{us} us at R{outer}.{rnd} for {patch}" + (" (simulated)" if sim else ""),
+                            decision={"observation": row["id"], "sha256": row["sha256"], "simulated": sim,
+                                      "base": values["base"], "plan": plan, "patch": patch})
     return run
 
 

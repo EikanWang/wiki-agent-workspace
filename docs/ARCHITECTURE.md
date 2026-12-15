@@ -180,8 +180,9 @@ backend/app/
                    extraction, per-site binding preview / adoption / rollback, call-cycle and depth checks also at
                    launch, library compatibility, project export / import; over workflows/agents.py previews),
                    forks.py (historical fork: before / after / inner selection, typed slot / input /
-                   simulated observation overrides, snapshot checks, one branch per request id, lineage, the
-                   branch-vs-source diff), observations.py (a project's append-only external observations; a branch's
+                   simulated observation / one call-site revision overrides, snapshot checks, per-entry blockers,
+                   restored flat caller frames, declared dependency versions, one branch per request id, lineage,
+                   the branch-vs-source diff), checks.py (assertion severity, problems and the verdict summary), observations.py (a project's append-only external observations; a branch's
                    simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py (frozen build / catalog manifests), routes.py
                    (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest), remote.py (the CLI's

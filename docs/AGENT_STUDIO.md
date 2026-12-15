@@ -33,7 +33,9 @@ action:
 |---|---|
 | `core` | Integer/Text/Boolean records, arithmetic tasks, Ends, Approval and Clarification Waits, an isolated local write, the expression test provider `provider.expr@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`, optionally `depends` {claim: [claims it depends on]} and `overstate` {claim, revision} to aim the `overstate` fault). |
-| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1` and the End `perf.gain-end@1`. Nothing reaches a real repository, device or PR. |
+| `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
+`perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
+candidate End `perf.candidate-end@1`. Nothing reaches a real repository, device or PR. |
 
 A pack holds no graph: authors draw every workflow by hand from an empty project. A pack is only typed descriptors
 and the names of their implementations: installing one that names an implementation this build does not register,
@@ -118,10 +120,18 @@ The UI panels are in `frontend/src/components/studio/StudioComposition.tsx` (`Co
 
 **Launch** a frozen workflow revision with JSON values for its run inputs, in `normal` or `debug` mode, optionally
 with an activation budget. A debug run takes rules:
-`[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]` (or `"kind": "assert"` with an `expr`). A held
+`[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]` (or `"kind": "assert"` with an `expr`, a
+`severity` of `required` (default) or `warning`, and `pause`). An assertion is `pass`, `fail` or `unknown` (its
+evidence is missing: never a pass); a warning is recorded but never holds the run. `GET runs/{id}/verdicts` returns
+`{verdicts, summary}`: per severity the counts and the problems, so a completed run keeps a failed required check
+visible. While a successor is held at a gate, the outputs already committed stay readable. A held
 run shows **step / continue / stop**; Waits show **Approve / Refuse** or an answer field. The run view lists events,
 values per Round, usage per attempt, and the recorded Round boundaries; a boundary can be forked with overrides
 (preview first; the preview lists replayed and skipped effects).
+
+A task attempt that outlasts its descriptor's attempt timeout on the store clock is retried as a new attempt of the
+same operation on the same input versions; a result that arrives later for the timed-out attempt is recorded once as
+a discarded `late` step and changes nothing.
 
 A Wait whose `timeoutSeconds` (the core Approval and Clarification: 86400) passes takes its `timeout` route: the
 server checks every 30 seconds and drives the run on; a reply sent after that is refused (409 `wait_closed`).
@@ -160,8 +170,23 @@ A **fork preview** (`POST runs/{id}/fork/preview`) names `round` and `side` (`be
 (`{run}` of a nested invocation: the preview offers the enclosing outer Round and how much work it repeats, and
 returns no token). Overrides are typed and bounded: `overrides` (Loop slot values at the boundary), `inputs` (run
 inputs from the boundary forward; earlier decisions keep their values) and `observations` (simulated rows only the
-branch reads, labelled `simulated`). Anything else (a budget, a Skill) is refused before anything is written, and so
-is a boundary whose recorded versions are missing or corrupted (`missing_snapshot`). Confirming (`POST runs/{id}/fork`
+branch reads, labelled `simulated`) and `sites` (exactly one call site of the root revision, e.g.
+`{"nodes.Steps/Second.handler": "<agent revision>"}`, bound to another revision; checked like any rebinding with the
+binding preview, so an incompatible target is `incompatible_revision` and the current one `unchanged`; the branch runs
+a hidden archived revision of its own with only that pin changed, so no project head moves). Anything else (a budget)
+is refused before anything is written, and so is a boundary whose recorded versions are missing or corrupted
+(`missing_snapshot`). The boundary is sealed inside the Round-entry transaction, so a crash leaves either no entry and
+no boundary or both. When the run is not at a sealed boundary (`after` a Round whose repeat is not committed yet),
+the preview returns `unsafe_boundary` with its `blockers` (an unresolved protected `write`, a pending `wait`, an open
+`join` with its pending arms, an in-flight `call`, a held `gate`, else `unsealed`), no token and an explicit `offer`
+of the Round's start, which is never taken on its own; `GET runs/{id}/fork/entries` lists every entry with its state.
+A root without a Loop of its own (a flat caller, e.g. an intake clarification that calls the business Loop) is forked
+with `select: {run: <the invocation owning the Loop>, round}`: its boundary also seals the caller frames, and the
+branch restores them as fresh waiting frames (fresh caller operation and invocation, the imported caller values, the
+pinned bytes and release of the source invocation) without asking the intake again; Waits reached in the suffix,
+approvals included, belong to the branch. Every preview and lineage lists the release's external `dependencies` (models,
+providers, tools) with their declared `version`, `unknown` where none is declared, and `reuse: "none"`: every reached
+call of the suffix is dispatched again, also with inputs identical to the parent's. Confirming (`POST runs/{id}/fork`
 with the token and a request id) creates one branch per request id, also when retried after the token expired; a
 consumed token conflicts. `GET runs/{id}/fork/lineage` shows a branch's parent, boundary, overrides, the imported
 versions with their origin and the inherited prefix apart from its own work; `GET runs/{id}/fork/diff` aligns a

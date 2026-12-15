@@ -454,7 +454,8 @@ class _Activation:
             values |= dict(node=v, iteration=nxt)
             self.commit(values, [first, dict(kind="repeat", loop_node=lid, iteration=nxt, node=v, op_id=self.op_id,
                                              note=f"iteration {nxt} of at most {limit}", route_json={"node": v},
-                                             decision_json={"iteration": it, "slots": slots})], op, **extra)
+                                             decision_json={"iteration": it, "slots": slots})], op,
+                        **_round_hook(self, lid, nxt, v, extra.pop("hook", None)), **extra)
             return
         reason = v
         if k == "repeat":  # the repeat would exceed the limit: the Loop exits instead, and the denied repeat is kept
@@ -574,7 +575,23 @@ def _enter(a: _Activation) -> None:
     a.commit(dict(loop_node=lid, node=n["entry"], iteration=1, attempt=1, exit_reason=None),
              [dict(kind="enter", loop_node=lid, iteration=1, node=n["entry"], op_id=a.op_id,
                    note=f"iteration 1 of at most {n['maxIterations']}", route_json={"node": n["entry"]},
-                   decision_json={"iteration": it, "slots": slots})])
+                   decision_json={"iteration": it, "slots": slots})], **_round_hook(a, lid, 1, n["entry"]))
+
+
+def _round_hook(a: _Activation, loop: str, iteration: int, node: str, also: Any = None) -> dict[str, Any]:
+    """The commit hook of a Round entry: the engine's `on_round` (when set) sees the run's checkpoint after the entry
+    ({loop, iteration, node, state, seq}) inside the entry's own transaction."""
+    cb = getattr(a.engine, "on_round", None)
+    if cb is None:
+        return {"hook": also} if also else {}
+    run, state = a.run, json.loads(_dumps(a.state))
+    entry = {"loop": loop, "iteration": iteration, "node": node, "state": state, "seq": run.version + 1}
+
+    def hook(s: Any) -> None:
+        if also:
+            also(s)
+        cb(s, run, entry)
+    return {"hook": hook}
 
 
 def _decision(a: _Activation) -> None:
@@ -665,6 +682,42 @@ def _authorize(a: _Activation, h: NativeHandler, refs: dict[str, _Ref]) -> None:
                                              f"on the output of a handler that issues it)", port=f"{a.path}.{port}", data=did)
 
 
+class AttemptTimeout(TransientError):
+    """An attempt whose result arrived after its deadline on the run's clock (`attemptTimeoutSeconds`): the result
+    is late and discarded (never written or routed) and the same operation is retried; `late` is its audit record."""
+
+    def __init__(self, hc: Any, t0: float, limit: float, res: Any, inputs: dict[str, Any]):
+        now = hc.now()
+        super().__init__(f"the attempt took {now - t0:g} s (limit {limit} s)")
+        self.late = {"attempt": hc.op_attempt, "limitSeconds": limit, "elapsedSeconds": now - t0, "deadline": t0 + limit,
+                     "arrivedAt": now, "outcome": getattr(res, "outcome", None),
+                     "sha256": sha(getattr(res, "outputs", None)), "inputs": inputs, "discarded": True}
+
+
+def late_result(engine: Any, op_id: str, attempt: int, res: Any) -> dict[str, Any]:
+    """Deliver the result of an attempt the operation already gave up (a later attempt started, or the operation
+    completed): it is recorded once as a discarded `late` step of the run and never written or routed. A delivery
+    for the operation's current open attempt is not late (ValueError)."""
+    with engine.db.write() as s:
+        o = s.get(WfOperation, op_id)
+        if o is None:
+            raise LookupError(f"no operation {op_id}")
+        if attempt < 1 or attempt > o.attempts or (attempt == o.attempts and o.status == "started"):
+            raise ValueError(f"attempt {attempt} of {op_id} is not a given-up attempt")
+        seen = s.scalar(select(WfTransition).where(WfTransition.run_id == o.run_id, WfTransition.op_id == op_id,
+                                                   WfTransition.kind == "late", WfTransition.attempt == attempt))
+        rec = {"attempt": attempt, "outcome": getattr(res, "outcome", None), "sha256": sha(getattr(res, "outputs", None)),
+               "operation": {"status": o.status, "attempts": o.attempts}, "discarded": True}
+        if seen is not None:
+            return dict(rec, recorded=False)
+        loop, _, node = o.node.rpartition("/")
+        seq = s.scalar(select(func.max(WfTransition.seq)).where(WfTransition.run_id == o.run_id)) or 0
+        s.add(WfTransition(run_id=o.run_id, seq=seq + 1, kind="late", loop_node=loop or None, iteration=o.iteration,
+                           node=node, handler=o.handler, attempt=attempt, op_id=op_id, outcome=rec["outcome"],
+                           note=f"a late result of attempt {attempt}: discarded", decision_json=_dumps(rec)))
+    return dict(rec, recorded=True)
+
+
 async def _handled(a: _Activation) -> None:
     from ..engine import EFFECT_UNKNOWN, EffectUnknown, Fail
 
@@ -694,7 +747,7 @@ async def _handled(a: _Activation) -> None:
                 if inspect.isawaitable(res):
                     res = await res
             if hc.now() - t0 > policy["attemptTimeoutSeconds"]:
-                raise TransientError(f"the attempt took {hc.now() - t0:g} s (limit {policy['attemptTimeoutSeconds']} s)")
+                raise AttemptTimeout(hc, t0, policy["attemptTimeoutSeconds"], res, bound)
             outputs = _accept(a.reg, h, res)
             break
         except Rejected as exc:
@@ -709,10 +762,12 @@ async def _handled(a: _Activation) -> None:
             delays = policy["retryDelays"] or [0]
             delay = delays[min(retries - 1, len(delays) - 1)]
             await engine._sleep(hc.adapters.clock, delay)
+            late = {"timeout": exc.late} if isinstance(exc, AttemptTimeout) else {}
             engine._commit(run, values=dict(attempt=retries + 1),
                            transitions=[dict(kind="retry", loop_node=run.loop, iteration=run.iteration, node=run.node,
                                              handler=h.name, attempt=retries, op_id=op_id, note=f"transient: {exc}",
-                                             decision_json=_dumps({"delaySeconds": delay, "nextAttempt": retries + 1}))])
+                                             decision_json=_dumps({"delaySeconds": delay, "nextAttempt": retries + 1,
+                                                                   "inputs": bound, **late}))])
             run = engine.load(run.id)
             a.run = hc.run = run
         except PackageError as exc:

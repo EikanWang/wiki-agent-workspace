@@ -282,6 +282,10 @@ class Engine:
         # A host hold, consulted before every step of every run this engine drives (child invocations included): a
         # run it holds is not stepped and keeps its checkpoint. A debugger uses it for breakpoints; none by default.
         self.hold: Callable[[RunView], bool] | None = None
+        # A host callback run inside the transaction that enters a native Loop Round (iteration 1 or a repeat):
+        # `on_round(session, run, entry)` with entry {loop, iteration, node, state, seq}; what it writes commits or
+        # rolls back with the entry. None by default.
+        self.on_round: Callable[[Any, RunView, dict[str, Any]], None] | None = None
 
     def reg(self, run: RunView | dict[str, Any]) -> Registry:
         rel = run.registry if isinstance(run, RunView) else release_of(run)

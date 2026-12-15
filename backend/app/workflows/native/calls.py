@@ -410,7 +410,7 @@ def _call_iteration(key: str | None) -> int | None:
 
 
 STEP_KINDS = ("retry", "enter", "repeat", "node", "call", "return", "wait", "resume", "timeout", "exit", "end", "duplicate",
-              "fail", "block")
+              "late", "fail", "block")
 
 
 def _step_path(wf: str, call_path: str | None, loop: str | None, it: int, node: str | None) -> str | None:

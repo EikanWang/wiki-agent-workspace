@@ -17,17 +17,18 @@ import json
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from ..models import WfData, WfOperation, WfRun, WfTransition
+from ..models import WfData, WfIntent, WfOperation, WfRun, WfTransition, WfWait
+from ..workflows.engine import TERMINAL
 from ..workflows.native.types import check as check_value
-from . import observations, runs, service
+from . import compose, observations, release, runs, service
 from .host import Host
 from .release import canonical, digest_of
 from .service import bad, conflict, missing, rejected
 
 SIDES = ("before", "after")
-PREVIEW_KEYS = {"side", "round", "loop", "select", "overrides", "inputs", "observations"}
+PREVIEW_KEYS = {"side", "round", "loop", "select", "overrides", "inputs", "observations", "sites"}
 
 
 def _rounds(host: Host, rid: str) -> list[int]:
@@ -117,6 +118,168 @@ def _boundary(host: Host, rid: str, loop: Any, round_: int):
     return row
 
 
+def frames(s: Any, run_id: str) -> list[dict[str, Any]]:
+    """The caller frames of an invocation whose callers are all flat (no caller is inside a Round), root first: each
+    caller's checkpoint while it waits on the call (node, data versions) and the call it waits on. Empty for a root
+    and for an invocation called inside a Round (that Round's boundary owns it)."""
+    out: list[dict[str, Any]] = []
+    r = s.get(WfRun, run_id)
+    while r is not None and r.parent_id:
+        p = s.get(WfRun, r.parent_id)
+        if p is None or p.loop_node:
+            return []
+        out.append({"run": p.id, "node": p.node, "loop": None, "iteration": 0, "call": r.call_key,
+                    "state": json.loads(p.state_json or "{}")})
+        r = p
+    return out[::-1]
+
+
+def _owner(host: Host, rid: str, inner: str) -> tuple[str, int | None]:
+    """The invocation owning the outermost Loop on the path from the root to `inner`, and the Round of that Loop
+    `inner` was called in (None when `inner` owns it)."""
+    with host.db.read() as s:
+        r = s.get(WfRun, inner)
+        if r is None or r.root_id != rid:
+            raise missing("no such invocation of this run")
+        path = [r]
+        while r.parent_id:
+            r = s.get(WfRun, r.parent_id)
+            path.append(r)
+        path.reverse()
+        ids = [x.id for x in path]
+        owned = set(host.session.read(lambda db: [x[0] for x in db.execute(
+            f"SELECT DISTINCT run_id FROM boundary WHERE run_id IN ({','.join('?' * len(ids))})", ids)]))
+        for i, x in enumerate(path):
+            if x.id in owned:
+                if i + 1 == len(path):
+                    return x.id, None
+                op = s.get(WfOperation, path[i + 1].call_key or "")
+                return x.id, op.iteration if op is not None else None
+    raise missing("no Loop on the path to that invocation")
+
+
+def blockers(host: Host, rid: str) -> list[dict[str, Any]]:
+    """Why the run's current position is not a safe fork entry: an unresolved write (an intent dispatched without a
+    recorded result), a pending Wait, an open Join (its arms not all arrived), an in-flight child invocation or a
+    held gate anywhere in the tree. A position without any of them is still `unsealed`: only a committed Round entry
+    carries a checkpoint."""
+    from ..workflows.native.runtime import fork_state
+
+    with host.db.read() as s:
+        tree = list(s.scalars(select(WfRun).where(WfRun.root_id == rid).order_by(WfRun.depth, WfRun.created_at)))
+        ids = [r.id for r in tree]
+        waits = list(s.scalars(select(WfWait).where(WfWait.run_id.in_(ids), WfWait.status == "active")))
+        writes = list(s.scalars(select(WfIntent).where(WfIntent.run_id.in_(ids),
+                                                       WfIntent.status.in_(("intended", "unknown")))))
+    out: list[dict[str, Any]] = [{"kind": "write", "run": i.run_id, "op": i.op_id, "effect": i.effect,
+                                  "status": i.status} for i in writes]
+    out += [{"kind": "wait", "run": w.run_id, "node": w.node, "round": w.iteration, "wait": w.id} for w in waits]
+    for r in tree:
+        fk = fork_state(json.loads(r.state_json or "{}"))
+        if fk:
+            out.append({"kind": "join", "run": r.id, "node": fk["join"], "round": r.iteration,
+                        "pending": [a["id"] for a in fk["arms"] if a["id"] not in fk["done"]]})
+        if r.id != rid and r.status not in TERMINAL:
+            out.append({"kind": "call", "run": r.id, "status": r.status})
+    out += [{"kind": "gate", "run": g["run_id"], "gate": g["gate_id"], "rule": g["rule_id"]}
+            for g in host.session.read(lambda db: db.execute(
+                f"SELECT gate_id, run_id, rule_id FROM gate WHERE state='held' AND run_id IN ({','.join('?' * len(ids))}) "
+                "ORDER BY created_seq", ids).fetchall())] if ids else []
+    return out or [{"kind": "unsealed", "run": rid}]
+
+
+def entries(host: Host, actor: str, rid: str) -> dict[str, Any]:
+    """Every fork entry of a run: the start of each sealed Round (available), and while the run is not terminal its
+    current position after the last sealed Round, disabled with its blockers. An entry is never replaced by an
+    earlier one: the author previews the offered start explicitly."""
+    runs.meta_row(host, actor, rid, "run")
+    have = _rounds(host, rid)
+    out = [{"side": "before", "round": n, "available": True} for n in have]
+    if have and runs.status_of(host, rid) not in TERMINAL:
+        out.append({"side": "after", "round": have[-1], "available": False, "reason": "unsafe_boundary",
+                    "blockers": blockers(host, rid), "offer": {"side": "before", "round": have[-1]}})
+    return {"run": rid, "entries": out}
+
+
+def _declared(x: dict[str, Any]) -> str:
+    v = x.get("version")
+    return v if isinstance(v, str) and v.strip() else "unknown"
+
+
+def dependencies(host: Host, rel: str) -> list[dict[str, Any]]:
+    """The external dependencies a release pins, each with the version it declares (`version` of the model body,
+    the provider or tool descriptor, or the tool body) or `unknown`. Nothing is inferred from them: whatever they
+    declare, a fork dispatches every reached call of its suffix again."""
+    def get(db):
+        row = db.execute("SELECT closure FROM release_build WHERE release=?", (rel,)).fetchone()
+        cl = json.loads(row["closure"]) if row else {}
+        descs = release.descriptors(db)
+        out: list[dict[str, Any]] = []
+        for rev in sorted(cl.get("models") or {}):
+            r = release._rev(db, rev)
+            b = json.loads(r["body"])
+            out.append({"kind": "model", "name": r["name"], "revision": rev, "number": r["number"],
+                        "provider": b.get("provider"), "version": _declared(b)})
+        for ref in sorted(cl.get("caps") or {}):
+            d = descs.get(ref) or {}
+            if d.get("kind") == "provider":
+                out.append({"kind": "provider", "ref": ref, "digest": cl["caps"][ref], "version": _declared(d)})
+        for rev in sorted(cl.get("tools") or {}):
+            r = release._rev(db, rev)
+            b = json.loads(r["body"])
+            out.append({"kind": "tool", "name": r["name"], "revision": rev, "number": r["number"],
+                        "capability": b.get("capability"),
+                        "version": _declared(b) if _declared(b) != "unknown" else
+                        _declared(descs.get(b.get("capability") or "") or {})})
+        return out
+    return host.session.read(get)
+
+
+def _rebind(host: Host, actor: str, meta: Any, sites: Any) -> dict[str, Any] | None:
+    """The one call site a branch binds to another revision, checked like any rebinding (`compose.preview_binding`
+    on the run's root revision): the target must be a compatible, runnable binding. Every other pin is kept."""
+    if sites is None:
+        return None
+    if not (isinstance(sites, dict) and len(sites) == 1 and all(isinstance(v, str) for v in sites.values())):
+        raise bad("sites maps one call site of the root revision to a revision", location="sites")
+    (site, target), = sites.items()
+
+    def check(db):
+        service.require_cap(db, actor, meta["project_id"], "edit")
+        return compose.preview_binding(db, actor, {"revision": meta["root_rev"], "site": site, "target": target})
+    pv = host.session.read(check)
+    if not pv["runnable"]:
+        code = "unchanged" if pv["unchanged"] else "incompatible_revision"
+        raise rejected(f"{site} cannot be bound to {target} from this boundary", code, pv["diagnostics"],
+                       location=f"sites.{site}")
+    return {"site": site, "from": pv["from"], "to": pv["to"], "candidate": digest_of(pv["candidate"])}
+
+
+def _candidate(host: Host, actor: str, meta: Any, rb: dict[str, Any], tok: str) -> tuple[str, str]:
+    """Publish the rebound root as a revision of its own archived definition (so no head of the project moves) and
+    realise it: (revision, release). Idempotent per preview token."""
+    def make(db):
+        pv = compose.preview_binding(db, actor, {"revision": meta["root_rev"], "site": rb["site"],
+                                                 "target": rb["to"]["revision"]})
+        if not pv["runnable"] or digest_of(pv["candidate"]) != rb["candidate"]:
+            raise conflict("the call site changed since the preview", "stale_preview")
+        name = "fork " + digest_of(tok)[:16]
+        row = db.execute("SELECT def_id FROM definition WHERE project_id=? AND kind='workflow' AND name=?",
+                         (meta["project_id"], name)).fetchone()
+        if row is None:
+            dr = service.create_draft(db, actor, {"project": meta["project_id"], "kind": "workflow", "name": name})
+            service.discard_draft(db, actor, dr["draft"])
+            service.archive(db, actor, dr["definition"])
+            def_id = dr["definition"]
+        else:
+            def_id = row["def_id"]
+        res = service.publish_revision(db, actor, service.definition(db, def_id), pv["candidate"], {},
+                                       f"branch of {meta['root_rev']}: {rb['site']} -> {rb['to']['revision']}")
+        return res["revision"]
+    rev = host.session.write(make)
+    return rev, host.ensure_release(rev)[0]
+
+
 def preview(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
     """Resolve a selection to one sealed boundary and validate the overrides. Only a safe, exact entry gets a token
     (it expires; one confirmation consumes it). An inner selection or the end of a terminal Round gets
@@ -131,36 +294,59 @@ def preview(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str,
     if side not in SIDES:
         raise bad("side is before or after", location="side")
     sel = body.get("select")
+    owner, n = rid, body.get("round")
     if sel is not None:
         if not isinstance(sel, dict) or not isinstance(sel.get("run"), str):
             raise bad("select names a nested invocation {run, round?}", location="select")
-        outer = _enclosing(host, rid, sel["run"])
-        return {"available": False, "reason": "inner_selection", "selected": sel,
-                "offer": {"side": "before", "round": outer, "repeats": _repeated(host, rid, outer)}}
-    n = body.get("round")
+        if _rounds(host, rid):
+            outer = _enclosing(host, rid, sel["run"])
+            return {"available": False, "reason": "inner_selection", "selected": sel,
+                    "offer": {"side": "before", "round": outer, "repeats": _repeated(host, rid, outer)}}
+        # a flat root: the outermost Loop is owned by an invocation beneath flat callers
+        owner, outer = _owner(host, rid, sel["run"])
+        if outer is not None:
+            return {"available": False, "reason": "inner_selection", "selected": sel,
+                    "offer": {"side": "before", "select": {"run": owner, "round": outer},
+                              "repeats": _repeated(host, owner, outer)}}
+        n = sel.get("round")
+        if body.get("inputs"):
+            raise rejected("a fork beneath a caller keeps the caller's run inputs", "unsupported_override",
+                           location="inputs")
     if not (type(n) is int and n > 0):
-        raise bad("round is a positive integer", location="round")
+        raise bad("round is a positive integer", location="select.round" if sel is not None else "round")
     if side == "after":
-        have = _rounds(host, rid)
+        have = _rounds(host, owner)
         if n + 1 not in have:
-            if n in have:
-                return {"available": False, "reason": "terminal_round",
-                        "offer": {"side": "before", "round": n, "repeats": _repeated(host, rid, n)}}
-            raise missing("no recorded boundary for that Round")
+            if n not in have:
+                raise missing("no recorded boundary for that Round")
+            offer = {"side": "before", "round": n, "repeats": _repeated(host, owner, n)}
+            if sel is not None:
+                offer["select"] = {"run": owner, "round": n}
+            if runs.status_of(host, owner) in TERMINAL:
+                return {"available": False, "reason": "terminal_round", "offer": offer}
+            return {"available": False, "reason": "unsafe_boundary", "selected": {"side": side, "round": n},
+                    "blockers": blockers(host, rid), "offer": offer}
         n = n + 1
-    b = _boundary(host, rid, body.get("loop"), n)
+    b = _boundary(host, owner, body.get("loop"), n)
     st = _verify_snapshot(host, b)
-    d = host.engine.load(rid).definition
+    if owner != rid and not st.get("frames"):
+        raise conflict("the boundary did not seal its caller frames", "missing_snapshot")
+    d = host.engine.load(owner).definition
     ov = _check_overrides(host, d, st, body)
-    entry = {"run": rid, "boundary": b["boundary_id"], "loop": st["loop"], "round": st["iteration"],
-             "node": st["node"], "seq": b["transition_seq"]}
+    rb = _rebind(host, actor, meta, body.get("sites"))
+    if rb:
+        ov["sites"] = {rb["site"]: rb["to"]["revision"]}
+    entry = {"run": owner, "boundary": b["boundary_id"], "loop": st["loop"], "round": st["iteration"],
+             "node": st["node"], "seq": b["transition_seq"],
+             "frames": [{"run": f["run"], "node": f["node"]} for f in st.get("frames") or []]}
     out = {"run": rid, "boundary": b["boundary_id"], "loop": st["loop"], "round": st["iteration"], "side": side,
            "selected": body.get("round"), "entry": entry, "slots": runs._slot_values(host, st, d),
            "overrides": ov["slots"], "inputs": ov["inputs"], "observations": ov["observations"],
            "simulated": bool(ov["observations"]), "overrideDigest": digest_of(ov), "parentDigest": b["digest"],
-           "pins": {"revision": meta["root_rev"], "release": meta["release"]},
+           "pins": {"revision": meta["root_rev"], "release": meta["release"]}, "rebind": rb,
+           "dependencies": dependencies(host, meta["release"]), "reuse": "none",
            "reused": {"rounds": list(range(1, st["iteration"])), "activations": b["charged"]},
-           "repeats": _repeated(host, rid, st["iteration"]),
+           "repeats": _repeated(host, owner, st["iteration"]),
            "budget": {"limit": meta["budget_limit"], "inherited": b["charged"]}, "available": True,
            "wholeRun": {"side": "before", "round": 1, "repeats": _repeated(host, rid, 1)}}
 
@@ -179,6 +365,12 @@ def launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, 
     the lineage, the consumed token and the branch's reservation commit together."""
     meta = runs.meta_row(host, actor, rid, "run")
     tok, key = body.get("token"), body.get("requestId")
+    root_rev, rel = meta["root_rev"], meta["release"]
+    p = host.session.read(lambda db: db.execute("SELECT * FROM fork_preview WHERE token=? AND run_id=?",
+                                                (tok, rid)).fetchone())
+    if p is not None and p["actor"] == actor and p["consumed_by"] is None and p["expires_at"] >= time.time() \
+            and json.loads(p["body"]).get("rebind"):
+        root_rev, rel = _candidate(host, actor, meta, json.loads(p["body"])["rebind"], tok)
 
     def claim(db):
         def make():
@@ -199,9 +391,11 @@ def launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, 
             _verify_snapshot(host, b)
             child = "run-" + service.new_id()
             ov = {"slots": pv["overrides"], "inputs": pv.get("inputs") or {}, "observations": pv.get("observations") or []}
+            if pv.get("rebind"):
+                ov["sites"] = {pv["rebind"]["site"]: pv["rebind"]["to"]["revision"]}
             db.execute("INSERT INTO run_meta(run_id,project_id,root_rev,release,mode,actor,budget_limit,inputs,plan_id,"
                        "origin,session_id,state,created_seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (child, meta["project_id"], meta["root_rev"], meta["release"], "normal", actor,
+                       (child, meta["project_id"], root_rev, rel, "normal", actor,
                         meta["budget_limit"], meta["inputs"], None, "fork", None, "launching", service.tick(db), time.time()))
             db.execute("INSERT INTO branch_origin(child_run,parent_run,boundary_id,parent_digest,overrides,override_digest,"
                        "launch_key,created_seq) VALUES(?,?,?,?,?,?,?,?)",
@@ -216,8 +410,10 @@ def launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, 
 
 
 def _moved(host: Host, child: str) -> bool:
+    """Whether the branch's Loop owner (the branch root, or its invocation beneath restored frames) was moved."""
     with host.db.read() as s:
-        return s.scalar(select(WfTransition.seq).where(WfTransition.run_id == child, WfTransition.kind == "enter",
+        tree = select(WfRun.id).where(WfRun.root_id == child)
+        return s.scalar(select(WfTransition.seq).where(WfTransition.run_id.in_(tree), WfTransition.kind == "enter",
                                                        WfTransition.note.like("branch of %"))) is not None
 
 
@@ -236,7 +432,9 @@ def start(host: Host, child: str) -> None:
         ov = json.loads(o["overrides"])
         if "slots" not in ov:
             ov = {"slots": ov, "inputs": {}, "observations": []}
-        _move(host, child, o["parent_run"], json.loads(b["state"]), ov, b["transition_seq"])
+        st = json.loads(b["state"])
+        owner = _restore(host, child, st, b["transition_seq"]) if st.get("frames") else child
+        _move(host, owner, b["run_id"], st, ov, b["transition_seq"])
     host.session.write(lambda db: db.execute("UPDATE run_meta SET state='started' WHERE run_id=?", (child,)))
 
 
@@ -247,6 +445,76 @@ def recover(host: Host) -> list[str]:
     for rid in rids:
         start(host, rid)
     return rids
+
+
+def _restore(host: Host, child: str, st: dict[str, Any], cut: int) -> str:
+    """Restore the caller frames a boundary sealed beneath flat callers as fresh waiting frames of the branch: the
+    branch root (and one fresh invocation per further frame) takes its caller's checkpoint as fresh imported
+    versions and waits on a fresh call operation; nothing of the prefix (an intake, a clarification) runs again and
+    no activation is charged twice. The fresh invocation of the Loop owner, created at its entry from the bytes and
+    pins the source invocation sealed, is returned for the boundary move. Deterministic ids: a retry reuses them."""
+    from ..workflows.native import calls
+    from ..workflows.native.runtime import _dumps, sha
+
+    caller = child
+    with host.db.write() as s:
+        for f in st["frames"]:
+            op = f"{caller}:-:0:{f['node']}"
+            cid = calls.child_id(op)
+            if s.get(WfRun, cid) is not None:
+                caller = cid
+                continue
+            row, sop = s.get(WfRun, caller), s.get(WfOperation, f["call"])
+            callee = s.scalar(select(WfRun).where(WfRun.call_key == f["call"]))
+            if sop is None or callee is None:
+                raise conflict("the boundary needs a caller frame that is missing", "missing_snapshot")
+            src = f["state"].get("data") or {}
+            prow = {r.id: r for r in s.scalars(select(WfData).where(WfData.id.in_(list(src.values()))))}
+            mine = {r.data_id: r for r in s.scalars(select(WfData).where(WfData.run_id == caller))}
+            seq = max([r.seq for r in mine.values()] or [0])
+            data, imports = {}, {}
+            for did, pid in src.items():
+                pr = prow.get(pid)
+                if pr is None or pr.sha256 != sha(json.loads(pr.value_json)):
+                    raise conflict(f"the caller frame needs the version of {did}", "missing_snapshot")
+                if pr.source in ("input", "literal") and did in mine and mine[did].sha256 == pr.sha256:
+                    data[did] = mine[did].id
+                    continue
+                seq += 1
+                nid = service.new_id()
+                s.add(WfData(id=nid, run_id=caller, seq=seq, data_id=did, scope=pr.scope, iteration=pr.iteration,
+                             type_name=pr.type_name, sha256=pr.sha256, value_json=pr.value_json, source=pr.source,
+                             node=pr.node, port=pr.port, op_id=pr.op_id, origin=pr.origin, value_ref=pr.value_ref))
+                data[did] = nid
+                imports[did] = {"version": nid, "origin": {"run": pr.run_id, "version": pid, "cut": cut,
+                                                           "sha256": pr.sha256}}
+            row.state_json = _dumps(dict(copy.deepcopy(f["state"]), data=data))
+            row.node, row.loop_node, row.iteration, row.attempt, row.status = f["node"], None, 0, 1, "waiting"
+            row.version = row.version + 1
+            s.add(WfOperation(op_id=op, run_id=caller, node=sop.node, iteration=0, handler=sop.handler,
+                              status="started", attempts=1))
+            resolved = json.loads(callee.resolved_json)
+            resolved["_call"] = dict(resolved.get("_call") or {}, parent=caller, root=child, operation=op)
+            s.add(WfRun(id=cid, wf_id=callee.wf_id, revision=callee.revision, definition_json=callee.definition_json,
+                        resolved_json=_dumps(resolved), mode=row.mode, fixture=row.fixture, adapter_json=row.adapter_json,
+                        inputs_json=callee.inputs_json, state_json=_dumps({"data": {}, "origin": json.loads(
+                            callee.state_json or "{}").get("origin")}), world_json=None, status="running",
+                        node=json.loads(callee.definition_json)["entry"], iteration=0, attempt=1, version=0, autopilot=False, release=callee.release,
+                        ledger_json="{}", parent_id=caller, root_id=child, call_key=op, depth=callee.depth,
+                        call_path=callee.call_path))
+            s.flush()
+            n = s.scalar(select(func.max(WfTransition.seq)).where(WfTransition.run_id == caller)) or 0
+            s.add(WfTransition(run_id=caller, seq=n + 1, kind="call", node=f["node"], iteration=0, op_id=op,
+                               handler=sop.handler, outcome="started", note=f"restored caller frame of {f['run']}",
+                               decision_json=_dumps({"child": cid, "frame": {"run": f["run"], "operation": f["call"],
+                                                                            "cut": cut}, "imports": imports})))
+            start = s.scalar(select(WfTransition).where(WfTransition.run_id == callee.id, WfTransition.kind == "start"))
+            dec = dict(json.loads(start.decision_json) if start is not None and start.decision_json else {},
+                       caller=caller, operation=op)
+            entry = json.loads(callee.definition_json)["entry"]
+            s.add(WfTransition(run_id=cid, seq=1, kind="start", node=entry, iteration=0, decision_json=_dumps(dec)))
+            caller = cid
+    return caller
 
 
 def _move(host: Host, child: str, parent: str, st: dict[str, Any], ov: dict[str, Any], cut: int) -> None:
@@ -294,6 +562,8 @@ def _move(host: Host, child: str, parent: str, st: dict[str, Any], ov: dict[str,
         row.state_json = _dumps(state)
         row.loop_node, row.node, row.iteration, row.attempt = st["loop"], st["node"], st["iteration"], 1
         row.version = row.version + 1
+        runs.record_boundary(s, run, {"loop": st["loop"], "iteration": st["iteration"], "node": st["node"],
+                                      "state": json.loads(_dumps(state)), "seq": row.version})
         n = len(list(s.scalars(select(WfTransition.seq).where(WfTransition.run_id == child))))
         s.add(WfTransition(run_id=child, seq=n + 1, kind="enter", loop_node=st["loop"], iteration=st["iteration"],
                            node=st["node"], note=f"branch of {parent} at round {st['iteration']}",
@@ -317,7 +587,7 @@ def _ops(host: Host, rid: str) -> list[dict[str, Any]]:
         r = tree[run_id]
         while r.parent_id and r.id != rid:
             caller = by_id.get(r.call_key or "")
-            it = caller.iteration if caller else it
+            it = caller.iteration if caller and caller.iteration else it  # a flat caller keeps its callee's Round
             r = tree[r.parent_id]
         return it
     return [{"op": o.op_id, "run": o.run_id, "node": o.node, "round": outer(o.run_id, o.iteration),
@@ -328,13 +598,14 @@ def lineage(host: Host, actor: str, rid: str) -> dict[str, Any]:
     """Where a branch came from and what it did itself: the parent, the boundary, the overrides, the inherited
     prefix (the parent's Rounds and its charged activations at the boundary, never counted again) and the fresh
     work of the branch (its own operations and attempts, by root Round)."""
-    runs.meta_row(host, actor, rid)
+    meta = runs.meta_row(host, actor, rid)
     o = host.session.read(lambda db: db.execute("SELECT * FROM branch_origin WHERE child_run=?", (rid,)).fetchone())
     mine = _ops(host, rid)
     fresh = {"activations": runs._charged(host, rid), "operations": len(mine),
              "attempts": sum(x["attempts"] for x in mine), "rounds": sorted({x["round"] for x in mine if x["round"]})}
+    deps = dependencies(host, meta["release"])
     if o is None:
-        return {"run": rid, "parent": None, "inherited": None, "fresh": fresh}
+        return {"run": rid, "parent": None, "inherited": None, "fresh": fresh, "dependencies": deps}
     b = host.session.read(lambda db: db.execute("SELECT * FROM boundary WHERE boundary_id=?", (o["boundary_id"],)).fetchone())
     ov = json.loads(o["overrides"])
     prefix = [x for x in _ops(host, o["parent_run"]) if x["round"] < b["round"]]
@@ -346,7 +617,8 @@ def lineage(host: Host, actor: str, rid: str) -> dict[str, Any]:
             "overrides": ov, "overrideDigest": o["override_digest"], "simulated": bool(observations.overlay(ov)),
             "inherited": {"rounds": list(range(1, b["round"])), "activations": b["charged"],
                           "operations": len(prefix), "attempts": sum(x["attempts"] for x in prefix)},
-            "cut": moved.get("cut"), "imports": moved.get("imports") or {}, "fresh": fresh}
+            "cut": moved.get("cut"), "imports": moved.get("imports") or {}, "fresh": fresh,
+            "pins": {"revision": meta["root_rev"], "release": meta["release"]}, "dependencies": deps}
 
 
 def _steps(host: Host, actor: str, rid: str) -> dict[int, list[dict[str, Any]]]:

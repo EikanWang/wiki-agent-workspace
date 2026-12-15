@@ -11,7 +11,8 @@ notion of, through the engine's own extension points:
 - the model adapter: one contextual adapter for every Studio profile, which runs the store's local provider
   implementation and records each dispatch attempt and its usage observations (`dispatch_record`,
   `usage_observation`) next to the engine's own `wf_invocations` / `wf_traces`;
-- `Engine.hold`: debug gates (`runs.hold`).
+- `Engine.hold`: debug gates (`runs.hold`);
+- `Engine.on_round`: the Round boundary, written in the Round-entry transaction (`runs.record_boundary`).
 """
 
 from __future__ import annotations
@@ -337,6 +338,7 @@ class Host:
         self.clock: Any = SystemClock()  # the clock of every run of this store (wait deadlines); a test may replace it
         self.swept: dict[str, int] = {}  # run → the last transition its after-phase rules were evaluated on
         self.engine.hold = lambda run: bool(self.hold_fn and self.hold_fn(self, run))
+        self.engine.on_round = runs.record_boundary
         self._lock = threading.RLock()
         for rel, root in self.session.read(lambda db: [(r[0], r[1]) for r in db.execute(
                 "SELECT release, root_rev FROM release_build ORDER BY created_seq")]):

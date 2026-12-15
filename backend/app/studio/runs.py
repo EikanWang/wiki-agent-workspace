@@ -16,7 +16,7 @@ import json
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..errors import ApiError
 from ..models import WfCharge, WfData, WfOperation, WfRun, WfTransition, WfWait
@@ -25,7 +25,7 @@ from ..workflows.native import calls
 from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import all_nodes, inputs_of
 from ..workflows.native.types import check as check_value
-from . import compose, release, service
+from . import checks, compose, release, service
 from . import usage as usage_mod
 from .host import Host
 from .impls import expr
@@ -426,7 +426,8 @@ RULE_KINDS = ("break", "assert")
 
 def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     """A debug plan: typed breakpoint and assertion rules at node sites ({id, kind: break | assert, site: node path
-    ("Loop/A"), call?: the call path of one call site, round?: n, expr?: Boolean expression over the node's inputs})."""
+    ("Loop/A"), call?: the call path of one call site, round?: n, expr?: Boolean expression over the node's inputs,
+    severity?: required | warning, pause?: a required assertion that does not pass holds the run})."""
     project = body.get("project")
     rules = body.get("rules")
 
@@ -450,6 +451,8 @@ def create_plan(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                     expr.Parser(str(r.get("expr") or "")).parse()
                 except expr.ExprError as exc:
                     raise rejected(str(exc), "invalid_expression", location=f"rules[{i}].expr") from None
+            for msg, loc in checks.problems(r, f"rules[{i}]"):
+                raise bad(msg, location=loc)
         dg = digest_of(rules)
         row = db.execute("SELECT plan_id FROM debug_plan WHERE project_id=? AND digest=?", (project, dg)).fetchone()
         if row:
@@ -525,12 +528,13 @@ def _phase(r: dict[str, Any]) -> str:
     return r.get("phase") or ("after" if r["kind"] == "assert" else "before")
 
 
-def _assert(host: Host, run: Any, r: dict[str, Any], site: str, seq: int, operands: dict[str, Any]) -> None:
+def _assert(host: Host, run: Any, r: dict[str, Any], site: str, seq: int, operands: dict[str, Any]) -> str:
     try:
         verdict = "pass" if expr.run(str(r["expr"]), operands) is True else "fail"
     except expr.ExprError:
-        verdict = "unknown"
+        verdict = "unknown"  # missing evidence (an operand the step did not bind or commit) never passes
     host.session.write(_verdict, run.id, r["id"], site, seq, verdict, operands)
+    return verdict
 
 
 def sweep(host: Host, run: Any, rules: list[dict[str, Any]], hold_after: bool = True) -> bool:
@@ -553,7 +557,9 @@ def sweep(host: Host, run: Any, rules: list[dict[str, Any]], hold_after: bool = 
         site = _site(t.loop_node, t.node)
         for r in hits:
             if r["kind"] == "assert":
-                _assert(host, run, r, site, t.seq, outs)
+                v = _assert(host, run, r, site, t.seq, outs)
+                if hold_after and not held and checks.pauses(r, v):
+                    held = host.session.write(_gate, run.id, r["id"], site, "after", t.iteration, t.seq)
             elif hold_after and not held:
                 held = host.session.write(_gate, run.id, r["id"], site, "after", t.iteration, t.seq)
     host.swept[run.id] = run.seq
@@ -561,14 +567,13 @@ def sweep(host: Host, run: Any, rules: list[dict[str, Any]], hold_after: bool = 
 
 
 def hold(host: Host, run: Any) -> bool:
-    """`Engine.hold` for Studio runs, called before every activation: records a Round boundary when a Loop Round
-    begins, evaluates the debug plan's rules at their sites (before: over the step's bound inputs; after: over its
-    committed outputs) and holds the run at a breakpoint (or after a step) until a command releases it. A rule names
-    its site in its own workflow (`Loop/A`), optionally the call path of one call site (`Loop[2]/A`, so another site
-    calling the same workflow never triggers it), a Round and the workflow revision. A failed assertion is a
-    verdict, never a stop."""
+    """`Engine.hold` for Studio runs, called before every activation: evaluates the debug plan's rules at their sites
+    (before: over the step's bound inputs; after: over its committed outputs) and holds the run at a breakpoint (or
+    after a step) until a command releases it. A rule names its site in its own workflow (`Loop/A`), optionally the
+    call path of one call site (`Loop[2]/A`, so another site calling the same workflow never triggers it), a Round
+    and the workflow revision. A failed assertion is a verdict, never a route change; only a required one with
+    `pause` holds the run (`checks.pauses`)."""
     root = run.root or run.id
-    _boundary(host, run, root)
     rules = _plan(host, root)
     if rules is None:
         return False
@@ -582,7 +587,8 @@ def hold(host: Host, run: Any) -> bool:
         if _phase(r) != "before" or not _matches(host, r, run, run.loop, run.node, run.iteration):
             continue
         if r["kind"] == "assert":
-            _assert(host, run, r, site, run.seq, _node_inputs(host, run))
+            if checks.pauses(r, _assert(host, run, r, site, run.seq, _node_inputs(host, run))):
+                held = host.session.write(_gate, run.id, r["id"], site, "before", run.iteration, run.seq)
         else:
             held = host.session.write(_gate, run.id, r["id"], site, "before", run.iteration, run.seq)
     step = host.stepping.get(root)
@@ -653,6 +659,11 @@ async def command(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dic
     return {"run": rid, "status": status_of(host, rid), "gate": host.session.read(_held_gate, ids)}
 
 
+def check_summary(host: Host, actor: str, rid: str) -> dict[str, Any]:
+    """The run's check verdict over its plan's rules (`checks.summary`)."""
+    return checks.summary(_plan(host, rid) or [], verdicts(host, actor, rid))
+
+
 def verdicts(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
     meta_row(host, actor, rid)
     ids = [r.id for r in _tree(host, rid)]
@@ -663,23 +674,24 @@ def verdicts(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
 
 
 # ====================================================================== Rounds and historical forks
-def _boundary(host: Host, run: Any, root: str) -> None:
-    """A Loop Round's safe restart boundary: the checkpoint before the first activation of the Round."""
-    if not run.loop or run.iteration < 1:
-        return
-    entry = run.definition["nodes"][run.loop].get("entry")
-    if run.node != entry:
-        return
-    st = {"node": run.node, "loop": run.loop, "iteration": run.iteration, "state": run.state}
+def record_boundary(s: Any, run: Any, entry: dict[str, Any]) -> None:
+    """`Engine.on_round`: a Loop Round's safe restart boundary (the run's checkpoint right after the Round entry, the
+    Round's slot versions and the root's charged activations), written inside the engine's Round-entry transaction,
+    so a Round entry and its boundary commit or roll back together (in every invocation of a tree). Beneath flat
+    callers the boundary also seals their frames (`forks.frames`)."""
+    from .forks import frames
 
-    def put(db):
-        if db.execute("SELECT 1 FROM boundary WHERE run_id=? AND loop=? AND round=?",
-                      (run.id, run.loop, run.iteration)).fetchone():
-            return
-        db.execute("INSERT INTO boundary(boundary_id,run_id,loop,round,transition_seq,state,digest,charged) "
-                   "VALUES(?,?,?,?,?,?,?,?)", ("bd_" + service.new_id()[:16], run.id, run.loop, run.iteration, run.seq,
-                                               canonical(st), digest_of(st), _charged(host, root)))
-    host.session.write(put)
+    st = {"node": entry["node"], "loop": entry["loop"], "iteration": entry["iteration"], "state": entry["state"]}
+    if run.parent:
+        fr = frames(s, run.id)
+        if fr:
+            st["frames"] = fr
+    charged = s.scalar(select(func.count()).select_from(WfCharge).where(WfCharge.root_id == (run.root or run.id))) or 0
+    s.connection().exec_driver_sql(
+        "INSERT INTO boundary(boundary_id,run_id,loop,round,transition_seq,state,digest,charged) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(run_id,loop,round) DO NOTHING",
+        ("bd_" + service.new_id()[:16], run.id, entry["loop"], entry["iteration"], entry["seq"], canonical(st),
+         digest_of(st), charged))
 
 
 def boundaries(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
