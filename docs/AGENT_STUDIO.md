@@ -298,7 +298,11 @@ with the token and a request id) creates one branch per request id, also when re
 consumed token conflicts. `GET runs/{id}/fork/lineage` shows a branch's parent, boundary, overrides, the imported
 versions with their origin and the inherited prefix apart from its own work; `GET runs/{id}/fork/diff` aligns a
 branch with the run it was forked from by Round (inherited Rounds resolved from their owner) and names the missing
-steps, the first changed operand and each side's requested and effective exit.
+steps, the first changed operand and each side's requested and effective exit. Both need only `read` on both runs
+and show values as the actor may see them now: without `review` a restricted operand or override (also one derived
+from a restricted value) is a placeholder, is not compared (a hidden change is never named as a change) and the
+lineage withholds the `overrideDigest` that would confirm a guess. In the event log (and so in the run export) the
+call and return of an invocation whose workflow is hidden from the actor name no handler or workflow.
 
 A Wait descriptor may name `deadlineBy`, a Number input (`port`) or a field of a record input (`port.field`)
 carrying an absolute deadline: a Wait reached again (another Round, another operation) then keeps that original

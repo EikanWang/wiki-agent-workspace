@@ -1811,7 +1811,9 @@ network or a real model: Agents answer through deterministic local test provider
   after a Round, change a Loop value, a run input from that Round on (for example the goal) or a simulated reading
   that only the new run sees. Selecting a step inside a nested workflow offers the start of its outer Round instead.
   The new run inherits the earlier Rounds without running them again; its lineage shows what it inherited and what
-  it did itself, and its diff shows Round by Round what changed against the run it came from. A fork can also move one
+  it did itself, and its diff shows Round by Round what changed against the run it came from. Without the review
+  right, restricted values (and values computed from them) appear as placeholders in the diff, the lineage and the
+  export, and a change you may not see is not shown as a change. A fork can also move one
   call site to another compatible revision of its Agent; every other call keeps its pin. A position that is not safe
   to fork from (a pending approval, an open parallel step, an unfinished write) is shown disabled with the reasons,
   beside the Round start you may pick instead. A run whose Loop sits in a workflow it calls (for example after an
