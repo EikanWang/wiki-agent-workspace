@@ -31,8 +31,10 @@ router = APIRouter(prefix="/studio")
 TOKEN_HEADER = "x-studio-token"
 STREAM_POLL_SECONDS = 0.4
 TICK_SECONDS = 30
-# init and reset build a store file in several steps: a status read meanwhile waits rather than report a half-made store
+# init and reset build a store file in several steps: they hold this lock (creation only), and a read that meets a
+# store being made waits for it rather than report a half-made store (`_checked`)
 _CREATING = threading.Lock()
+_MADE = [0]  # stores made or reset so far in this process (a read that overlapped one reads again)
 
 
 # --------------------------------------------------------------------------- stores
@@ -43,14 +45,36 @@ def _path(ctx: AppContext, name: str) -> Path:
         raise ApiError(400, "bad_store_name", str(exc), location="store") from None
 
 
+def _checked(path: Path) -> dict[str, Any] | None:
+    """The store's validated status (`store.validated`: a full check once per open and per file change, not per
+    request), or None when it has no file. A read that overlapped an init or reset waits for it, then reads again."""
+    for last in (False, True):
+        made, busy = _MADE[0], _CREATING.locked()
+        try:
+            res = store.validated(path) if path.exists() else None
+            if res is not None or last or not (busy or _CREATING.locked() or _MADE[0] != made):
+                return res
+        except store.Invalid:
+            if last or not (busy or _CREATING.locked() or _MADE[0] != made):
+                raise
+        with _CREATING:
+            pass
+    return None  # pragma: no cover
+
+
+def _creating(fn, path: Path) -> Any:
+    with _CREATING:
+        try:
+            return fn(path)
+        finally:
+            _MADE[0] += 1
+
+
 def _host(ctx: AppContext, name: str) -> hostmod.Host:
     path = _path(ctx, name)
-    if not path.exists():
-        raise ApiError(404, "store_missing", f"the store {name} is not initialized")
     try:
-        with _CREATING, store.connection(path) as db:
-            db.execute("BEGIN")
-            store.check_store(db)
+        if _checked(path) is None:
+            raise ApiError(404, "store_missing", f"the store {name} is not initialized")
     except store.Invalid as exc:
         raise ApiError(409, "store_unusable", f"{name}: {exc}") from None
     return hostmod.host_for(path)
@@ -60,17 +84,23 @@ def _actor(request: Request, h: hostmod.Host) -> str:
     return h.session.read(service.principal_for_token, request.headers.get(TOKEN_HEADER) or None)
 
 
+async def _host_actor(ctx: AppContext, name: str, request: Request) -> tuple[hostmod.Host, str]:
+    """`_host` and `_actor` for an async route, off the event loop (they read the store file)."""
+    def get() -> tuple[hostmod.Host, str]:
+        h = _host(ctx, name)
+        return h, _actor(request, h)
+    return await asyncio.to_thread(get)
+
+
 def _status(ctx: AppContext, name: str) -> dict[str, Any]:
     path = _path(ctx, name)
-    out: dict[str, Any] = {"name": name, "path": str(path), "default": name == ctx.settings.studio_store}
-    with _CREATING:
-        exists = path.exists()
-        out["exists"] = exists
-        if exists:
-            try:
-                out |= store.status(path)
-            except store.Invalid as exc:
-                out |= {"ready": False, "problem": str(exc)}
+    out: dict[str, Any] = {"name": name, "default": name == ctx.settings.studio_store}
+    try:
+        meta = _checked(path)
+        out["exists"] = meta is not None or path.exists()
+        out |= meta or {}
+    except store.Invalid as exc:
+        out |= {"exists": path.exists(), "ready": False, "problem": str(exc)}
     if out.get("ready"):
         try:
             out["catalogSha256"] = hostmod.host_for(path).session.read(service.catalog_digest)
@@ -109,8 +139,7 @@ def init_store(name: str, ctx: AppContext = Depends(require_auth_mutating)):
     path = _path(ctx, name)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with _CREATING:
-            store.initialize(path)
+        _creating(store.initialize, path)
     except store.Invalid as exc:
         raise ApiError(409, "store_unusable", f"{name}: {exc}") from None
     return _status(ctx, name)
@@ -125,8 +154,7 @@ def reset_store(name: str, body: dict[str, Any] = Body(default_factory=dict),
     path = _path(ctx, name)
     hostmod.forget(path)
     try:
-        with _CREATING:
-            store.reset(path)
+        _creating(store.reset, path)
     except store.Invalid as exc:
         raise ApiError(409, "store_unusable", f"{name}: {exc}") from None
     return _status(ctx, name)
@@ -221,8 +249,8 @@ async def deliver(name: str, project: str, request: Request, body: dict[str, Any
                   ctx: AppContext = Depends(require_auth_mutating)):
     """The fake-provider inbox (an operator action): one external event into a run's synthetic world, optionally
     with the observation rows it reports."""
-    h = _host(ctx, name)
-    return await runs.deliver(h, _actor(request, h), project, body)
+    h, actor = await _host_actor(ctx, name, request)
+    return await runs.deliver(h, actor, project, body)
 
 
 @router.get("/stores/{name}/projects/{project}/catalog")
@@ -373,14 +401,13 @@ async def launch(name: str, request: Request, body: dict[str, Any] = Body(defaul
                  ctx: AppContext = Depends(require_auth_mutating)):
     """Launch a frozen workflow revision on frozen input versions (`requestId` makes it idempotent). `wait=true`
     drives it to rest before answering (it waits, is held at a gate or ends)."""
-    h = _host(ctx, name)
-    actor = _actor(request, h)
+    h, actor = await _host_actor(ctx, name, request)
     res = await asyncio.to_thread(runs.launch, h, actor, body)
     if wait:
         await runs.drive(h, res["run"])
     else:
         _after(ctx, name, h, res["run"])
-    return dict(res, status=runs.status_of(h, res["run"]))
+    return dict(res, status=await asyncio.to_thread(runs.status_of, h, res["run"]))
 
 
 @router.get("/stores/{name}/runs/{rid}")
@@ -401,22 +428,23 @@ def run_events(name: str, rid: str, request: Request, after: int = 0, limit: int
 async def run_stream(name: str, rid: str, request: Request, after: int = 0, ctx: AppContext = Depends(require_auth)):
     """Server-sent events of a run's durable event log from a cursor (`after`, or `Last-Event-ID` on reconnect):
     `transition` per event, `status` when the run's status changes, `end` once it has ended and been read to the end."""
-    h = _host(ctx, name)
-    actor = _actor(request, h)
-    runs.meta_row(h, actor, rid)
+    h, actor = await _host_actor(ctx, name, request)
+    await asyncio.to_thread(runs.meta_row, h, actor, rid)
     last = request.headers.get("last-event-id")
     cur = int(last) if last and last.isdigit() else after
+
+    def poll(after: int) -> tuple[list[dict[str, Any]], str]:
+        return runs.events(h, actor, rid, after=after, limit=200), runs.status_of(h, rid)
 
     async def gen():
         nonlocal cur
         seen = None
         yield ": connected\n\n"
         while not await request.is_disconnected():
-            page = runs.events(h, actor, rid, after=cur, limit=200)
+            page, status = await asyncio.to_thread(poll, cur)  # the store is read in a worker thread, not the loop
             for e in page:
                 cur = e["cursor"]
                 yield f"id: {cur}\nevent: transition\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
-            status = runs.status_of(h, rid)
             if status != seen:
                 seen = status
                 yield f"event: status\ndata: {json.dumps({'run': rid, 'status': status})}\n\n"
@@ -461,15 +489,15 @@ def run_waits(name: str, rid: str, request: Request, ctx: AppContext = Depends(r
 @router.post("/stores/{name}/runs/{rid}/replies")
 async def reply(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                 ctx: AppContext = Depends(require_auth_mutating)):
-    h = _host(ctx, name)
-    return await runs.reply(h, _actor(request, h), rid, body)
+    h, actor = await _host_actor(ctx, name, request)
+    return await runs.reply(h, actor, rid, body)
 
 
 @router.post("/stores/{name}/runs/{rid}/commands")
 async def command(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                   ctx: AppContext = Depends(require_auth_mutating)):
-    h = _host(ctx, name)
-    return await runs.command(h, _actor(request, h), rid, body)
+    h, actor = await _host_actor(ctx, name, request)
+    return await runs.command(h, actor, rid, body)
 
 
 @router.post("/stores/{name}/runs/{rid}/cancel")
@@ -525,13 +553,13 @@ def fork_preview(name: str, rid: str, request: Request, body: dict[str, Any] = B
 @router.post("/stores/{name}/runs/{rid}/fork", status_code=201)
 async def fork_launch(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                       wait: bool = False, ctx: AppContext = Depends(require_auth_mutating)):
-    h = _host(ctx, name)
-    res = await asyncio.to_thread(runs.fork_launch, h, _actor(request, h), rid, body)
+    h, actor = await _host_actor(ctx, name, request)
+    res = await asyncio.to_thread(runs.fork_launch, h, actor, rid, body)
     if wait:
         await runs.drive(h, res["run"])
     else:
         _after(ctx, name, h, res["run"])
-    return dict(res, status=runs.status_of(h, res["run"]))
+    return dict(res, status=await asyncio.to_thread(runs.status_of, h, res["run"]))
 
 
 # --------------------------------------------------------------------------- access (`access.py`)
@@ -579,9 +607,7 @@ async def start(ctx: AppContext) -> None:
     folder = Path(ctx.settings.state_dir) / "agent-studio"
     for path in sorted(folder.glob("*.sqlite3")) if folder.exists() else []:
         try:
-            with store.connection(path) as db:
-                db.execute("BEGIN")
-                store.check_store(db)
+            store.validated(path)
             h = hostmod.host_for(path)
             runs.recover(h)
             out = await h.engine.recover()

@@ -24,13 +24,17 @@ ROWS = {
                               U + "test_usg04_cumulative_10_25_then_final_30_twice_counts_30_once",
                               U + "test_usg05_a_failed_attempt_without_usage_then_a_retry_reporting_42",
                               U + "test_usg06_explicit_zero_missing_and_overlapping_subsets",
-                              U + "test_usg09_an_unenforceable_token_ceiling_is_refused_before_dispatch"],
+                              U + "test_usg09_an_unenforceable_token_ceiling_is_refused_before_dispatch",
+                              U + "test_an_unexpected_provider_error_is_a_failed_attempt_with_its_error_class",
+                              U + "test_an_attempt_that_never_reached_a_provider_has_no_dispatch_record"],
                      "Projection (subtotal, covered, eligible, total) per metric: absent usage is [null,0,1,null], "
                      "an explicit zero [0,1,1,0]; 6/10 requests report 8000 with total null; a transient attempt "
                      "without usage then a retry reporting 42 gives [42,1,2,null] with attempt 1 listed missing; "
                      "cumulative 10, 25 then final 30 delivered twice (also after a restart) counts 30 once. A "
                      "strict token limit is refused 422 unenforceable_limit at limits.tokens before any dispatch or "
-                     "run. Only local test providers; no billing API."),
+                     "run. An unexpected provider error is a permanent attempt naming its class; an attempt that never "
+                     "reached a provider (no implementation, a denial before the call) has no record and no usage. "
+                     "Only local test providers; no billing API."),
     "NATIVE/CONTROL": ("pass", [K + "test_wfa08_can06_each_case_runs_one_arm_and_one_merge_of_that_arm",
                                 K + "test_wfa08_can05_a_missing_producer_or_an_unreachable_input_is_refused_before_dispatch",
                                 K + "test_wfa09_can04_can07_cmp08_join_fires_once_after_both_children_in_stable_arm_order",
@@ -70,7 +74,7 @@ ROWS = {
                          "installed descriptor is frozen by trigger; every effect: write descriptor has sink "
                          "isolated. A pack naming an unregistered impl, or a write without the isolated sink, is "
                          "refused whole (no capability row, pack not installed). A provider whose implementation is "
-                         "gone fails the run provider_unavailable with one permanent dispatch and no output."),
+                         "gone fails the run provider_unavailable with no dispatch record (no provider saw it) and no output."),
     "NATIVE/SOURCES": ("pass", [W + "test_w01_sources_every_submission_is_checked_and_the_writer_sees_only_eligible_evidence",
                                 W + "test_w01_a_missing_verdict_or_borrowed_read_fails_closed_before_writer"],
                        "The Checker's actual batch was E12@1 and E13@1 and its report decides both (approved, R2 and "

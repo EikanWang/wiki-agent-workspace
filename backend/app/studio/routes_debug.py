@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from . import debug, runs
-from .routes import _actor, _host
+from .routes import _actor, _host, _host_actor
 
 router = APIRouter()
 RUN = "/stores/{name}/runs/{rid}"
@@ -21,10 +21,10 @@ RUN = "/stores/{name}/runs/{rid}"
 async def step(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                ctx: AppContext = Depends(require_auth_mutating)):
     """Step Into, Over or Out (`mode`) from the held gate (`gate`, `requestId`, optional `head`)."""
-    h = _host(ctx, name)
+    h, actor = await _host_actor(ctx, name, request)
     if body.get("mode") not in debug.MODES:
         raise ApiError(400, "bad_request", "mode is into, over or out", location="mode")
-    return await debug.command(h, _actor(request, h), rid, dict(body, command="step"))
+    return await debug.command(h, actor, rid, dict(body, command="step"))
 
 
 @router.get(RUN + "/gates")
