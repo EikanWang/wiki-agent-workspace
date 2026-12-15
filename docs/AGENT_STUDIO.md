@@ -78,7 +78,7 @@ values per Round, usage per attempt, and the recorded Round boundaries; a bounda
 ## Command line
 
 ```text
-python -m backend.app.studio [--store NAME | --db FILE] COMMAND
+python -m backend.app.studio [--store NAME | --db FILE] [--server URL|auto] COMMAND
   doctor | migrate | seed | init | status | path | reset        store administration (M0)
   enqueue --key K --value N | read ID | serve-probe [--port P]  the M0 diagnostic probe
   stores                                                        every store and its status
@@ -87,12 +87,22 @@ python -m backend.app.studio [--store NAME | --db FILE] COMMAND
   manifest --out DIR [--dist DIR]                               frozen build and catalog manifests
 ```
 
+With `--server`, `stores`, `status`, `init`, `reset`, `packs`, `install-pack`, `projects` and `sources` are sent to
+that running WAW server (`auto`: the configured one), signed in with the configured access token, which is never
+printed. Use it whenever the server is running: the server keeps each store's engine open, so a store must not be
+reset from a second process.
+
 `manifest` writes `build-manifest.json` (every source, migration, lock, harness and fixture file and, with `--dist`,
 the UI build: path, size, SHA-256) and `catalog-manifest.json` (packs, implementations, providers, tools, grant
 ceilings), and prints `buildSha256` / `catalogSha256`: the SHA-256 of each manifest's exact bytes.
 
 ## MS1 candidate
 
-`scripts/studio-candidate.sh` builds the UI into a candidate directory (never the live `frontend/dist`), creates
-the stores for the trial, writes the manifests and starts the server on `127.0.0.1` with a separate state
-directory. See [studio/ms1/README.md](studio/ms1/README.md) for the exact launch, reset and trial steps.
+`scripts/studio-candidate.sh` prepares the installed WAW service for the trials: `stores` creates the stores
+`author-wiki`, `author-perf` and `diagnostic`, each with `core` plus every capability pack of the build; `reset STORE`
+re-creates one; `status` shows the server and each store's packs and projects; `manifest` writes the frozen
+manifests to `<state_dir>/agent-studio/manifests/`. It writes nothing outside `<state_dir>/agent-studio/`, and while
+the server runs every store change goes through the server (`python -m backend.app.studio --server auto …`).
+`STUDIO_CANDIDATE=DIR` runs the same commands against a sandbox (own config, UI build, state and port, plus
+`build` and `start`) for tests. See [studio/ms1/README.md](studio/ms1/README.md) for the exact launch, reset and
+trial steps.

@@ -173,7 +173,8 @@ backend/app/
                    (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
                    boundaries and historical fork), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
                    and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
-                   (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest)
+                   (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest), remote.py (the CLI's
+                   --server mode: store administration through the running server's routes)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one

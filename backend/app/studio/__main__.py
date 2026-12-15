@@ -31,6 +31,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="python -m backend.app.studio")
     p.add_argument("--store", help="store name under <state>/agent-studio (default: WAW_STUDIO_STORE or 'default')")
     p.add_argument("--db", help="explicit store file (overrides --store)")
+    p.add_argument("--server", metavar="URL", help="send stores/status/init/reset/packs/install-pack/projects/sources to "
+                   "this running WAW server ('auto': the configured one); use it whenever the server is running")
     sub = p.add_subparsers(dest="command", required=True)
     for name in ("doctor", "migrate", "seed", "init", "status", "path", "reset"):
         sub.add_parser(name)
@@ -53,6 +55,16 @@ def main(argv=None):
     from pathlib import Path
     path = Path(args.db).resolve() if args.db else (store.store_path(args.store) if args.store else store.DB)
     c = args.command
+    if args.server:
+        from ..config import load_settings
+        from . import remote
+        settings = load_settings()
+        url = args.server
+        if url == "auto":
+            host = "127.0.0.1" if settings.bind in ("0.0.0.0", "::", "") else settings.bind
+            url = f"http://{host}:{settings.port}"
+        print(json.dumps(remote.run(url, settings.access_token, c, args.store or settings.studio_store, args)))
+        return
     if c == "serve-probe":
         return probe_server.serve(args.port, path)
     if c == "doctor":

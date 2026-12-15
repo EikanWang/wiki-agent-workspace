@@ -99,6 +99,7 @@ ledger.** Concretely:
 | `manifest.py` | **new** | — | Frozen build / catalog manifests (`buildSha256`, `catalogSha256`). | done |
 | `probe.py`, `probe_server.py`, `probe_web/` | **kept** | — | The M0 diagnostic protocol (F01/F02), reproducible apart from the candidate. | done |
 | `__main__.py` | **kept, extended** | — | M0 CLI `doctor\|init\|status\|enqueue\|read\|serve-probe` plus `stores`, `packs`, `install-pack`, `projects`, `sources`, `manifest`. | done |
+| `remote.py` | **new** | the `/studio` routes, `auth` login (Origin + CSRF), `config.load_settings` | The CLI's `--server` mode: store administration through the running server, which owns each store's engine. | done |
 | `impls/__init__.py`, `impls/core.py`, `catalog/core.json` | **kept** | `NativeResult` | Typed descriptors and their implementations (Legacy_Map allows developer-supplied capabilities). Modules are discovered (`pkgutil`), so the core names no pack. | done |
 | `impls/wiki.py`, `catalog/wiki.json` | **new pack** | `workflows.adapters.InvalidOutput`, `NativeResult`, `host.Toolbox` / `Artifacts` | Wiki evidence types, read-only source tools over `source_doc`, gate tasks, render End, test provider. Written for the V15.4 Wiki contract; no code from `workflows/wiki*.py`. | done |
 | `impls/perf.py`, `impls/intake.py` | **placeholders** | — | Performance pack (P01–P03) and natural-language intake (N02–N05) are not implemented. | gap |
