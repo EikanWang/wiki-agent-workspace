@@ -155,6 +155,13 @@ def add_ui_state_reset(app) -> None:
 
     app.router.routes.insert(0, Route("/e2e/reset-ui-state", reset, methods=["POST"]))
 
+    async def studio_store(request):  # the file of a Studio store (status names no path), for specs that damage one
+        from backend.app.studio.store import store_path
+
+        return JSONResponse({"path": str(store_path(request.query_params["name"], app.state.ctx.settings.state_dir))})
+
+    app.router.routes.insert(0, Route("/e2e/studio-store", studio_store, methods=["GET"]))
+
     async def agent_replies(request):  # the answers of the fake opencode's next turns (a live workflow leaf's JSON)
         replies = await request.json()
         (Path(os.environ["FAKE_AGENT_STATE"]) / "opencode_replies.json").write_text(json.dumps(replies))

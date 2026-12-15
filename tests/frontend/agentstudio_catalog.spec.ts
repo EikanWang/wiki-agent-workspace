@@ -65,7 +65,7 @@ async function sample(page: Page, call: Call, store: string, extra = false) {
   await P.freeze("goalUs", "LatencyUs", 70);
   await P.freeze("profile", "KernelProfile", P.value("input-initial.json"));
   const second = extra ? await P.component("agent", "Second analyst", (await P.ok("GET", `/revisions/${P.agent.revision}`)).body) : null;
-  const db = (await P.ok("GET", "")).path as string;
+  const db = (await (await page.request.get(`/e2e/studio-store?name=${store}`)).json()).path as string;
   return { view, project, P, second, db };
 }
 
