@@ -140,6 +140,21 @@ async def drive(host: Host, rid: str) -> str:
     return status
 
 
+async def tick(host: Host) -> list[str]:
+    """Time out the waits whose deadline passed on the store's clock and drive each run tree that moved (the
+    engine leaves a timed-out native run for its driver); the root runs driven."""
+    with host.db.read() as s:
+        before = {w.run_id for w in s.scalars(select(WfWait).where(WfWait.status == "active"))}
+        roots = {r.id: r.root_id or r.id for r in s.scalars(select(WfRun).where(WfRun.id.in_(before)))}
+    await host.engine.tick()
+    with host.db.read() as s:
+        moved = sorted({roots[r.id] for r in s.scalars(select(WfRun).where(WfRun.id.in_(before)))
+                        if r.status == "running"})
+    for root in moved:
+        await drive(host, root)
+    return moved
+
+
 def recover(host: Host) -> list[str]:
     """After a restart: complete interrupted launches. (The engine's own `recover` resumes the runs.)"""
     rids = host.session.read(lambda db: [r[0] for r in db.execute("SELECT run_id FROM run_meta WHERE state='launching'")])
