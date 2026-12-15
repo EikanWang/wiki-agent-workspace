@@ -3,3 +3,4 @@ CREATE TABLE wait_admission(adm_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, op_id
 CREATE UNIQUE INDEX wait_one_winner ON wait_admission(op_id) WHERE state='won';
 CREATE TABLE boundary(boundary_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, loop TEXT NOT NULL, round INTEGER NOT NULL CHECK(round>0), transition_seq INTEGER NOT NULL, state TEXT NOT NULL CHECK(json_valid(state)), digest TEXT NOT NULL, charged INTEGER NOT NULL CHECK(charged>=0), UNIQUE(run_id,loop,round)) STRICT;
 CREATE TRIGGER boundary_immutable BEFORE UPDATE ON boundary BEGIN SELECT RAISE(ABORT,'a boundary is immutable'); END;
+CREATE TRIGGER boundary_no_delete BEFORE DELETE ON boundary BEGIN SELECT RAISE(ABORT,'a boundary is immutable'); END;
