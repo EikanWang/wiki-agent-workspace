@@ -1053,6 +1053,28 @@ def test_an_extraction_keeps_call_site_limits_and_site_typed_handlers(st, tool_c
     assert realised.startswith("core.project@1#") and studio == "core.project@1"
 
 
+def test_an_extraction_no_installed_end_fits_returns_through_the_site_typed_end(st):
+    m, graph = measure_graph(st)
+    d = st.draft("workflow", "Measure flow", graph)
+    ins = {"elapsed": st.input("elapsed", "Micros", 30), "budget": st.input("budget", "Micros", 50)}
+    before = st.launch(st.freeze(d)["revision"], ins)
+    cur = st.r(service.get_draft, st.actor, d["draft"])
+    pv = st.r(compose.extract, st.actor, {"draft": d["draft"], "nodes": ["R"], "preview": True})
+    # R exports total (Micros): no installed End returns it unchanged, the projection End does
+    assert pv["diagnostics"] == [] and pv["interface"]["outputs"] == {"total": "Micros"}
+    assert pv["child"]["nodes"]["return"]["handler"] == "core.project@1"
+    res = st.w(compose.extract, st.actor, {"requestId": "x-p", "draft": d["draft"], "nodes": ["R"],
+                                           "generation": cur["generation"]})
+    child = st.r(service.get_revision, st.actor, res["child"]["revision"])["body"]
+    assert child["nodes"]["return"] == {"kind": "end", "handler": "core.project@1", "in": {"total": "total"},
+                                        "out": {"total": "totalOut"}}
+    assert child["data"]["totalOut"] == {"type": "Micros"}
+    after = st.launch(st.freeze(d)["revision"], ins)
+    assert st.run(after)["status"] == st.run(before)["status"] == "completed"
+    assert st.outputs(after) == st.outputs(before) == {"spent": 30, "rest": 20, "total": 50}
+    assert len(depth2(st, after)) == 1
+
+
 def test_an_unconfigured_secret_fails_the_tool_call_without_a_value(st, tool_calls):
     ag, graph = fetcher(st, secret=False)
     rid = st.launch(st.freeze(st.draft("workflow", "Fetch", graph))["revision"], fetch_inputs(st))
