@@ -652,10 +652,16 @@ def realise(db, project: str, kind: str, body: dict[str, Any], key: str = "draft
 def call_cycle(db, def_id: str, cl: Any) -> dict[str, Any] | None:
     """A workflow that reaches a revision of its own definition through its pinned calls (A to B to A), even when
     every pin is an immutable revision: the diagnostic naming the cycle, else None."""
+    from .compose import call_path, path_text
+
     for rid, w in cl.workflows.items():
         if w.get("def_id") == def_id:
-            return diag("nodes", "call_cycle", f"{definition(db, def_id)['name']} would call itself through revision {w['number']} of "
-                        f"its own definition", "call another workflow, or remove the call")
+            name = definition(db, def_id)["name"]
+            path = call_path(db, cl, def_id) or []
+            return dict(diag(path[0]["site"] if path else "nodes", "call_cycle",
+                             f"{name} would call itself through revision {w['number']} of its own definition: "
+                             f"{path_text(name + ' (this draft)', path)}", "call another workflow, or remove the call"),
+                        cycle=path)
     return None
 
 
@@ -711,6 +717,10 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
             out.append(diag("provider", "unknown_provider", "select an installed provider"))
         else:
             out += _settings_problems(db, pd, body.get("settings") or {}, types)
+            cs = body.get("capabilities")  # optional: the subset of the provider's capabilities this model offers
+            if cs is not None and not (isinstance(cs, list) and set(cs) <= set(pd.get("capabilities") or [])):
+                out.append(diag("capabilities", "invalid_capabilities",
+                                f"capabilities lists some of {', '.join(pd.get('capabilities') or []) or '(none)'}"))
     elif kind == "agent":
         iface = body.get("interface") or {}
         for side in ("inputs", "outputs"):
@@ -737,6 +747,18 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
         model = _project_rev(db, project, body.get("model"), "model")
         if model is not None and json.loads(model["body"]).get("provider") not in descs:
             out.append(diag("model", "unknown_provider", "the model's provider is not installed"))
+        needs = body.get("needs")  # provider capabilities the Agent requires (optional)
+        if needs is not None and not (isinstance(needs, list) and all(isinstance(x, str) for x in needs)):
+            out.append(diag("needs", "invalid_needs", "needs lists provider capabilities"))
+        elif needs and model is not None and json.loads(model["body"]).get("provider") in descs:
+            mb = json.loads(model["body"])
+            pd = descs[mb["provider"]]
+            have = set(pd.get("capabilities") or []) & set(mb.get("capabilities", pd.get("capabilities") or []))
+            lack = sorted(set(needs) - have)
+            if lack:
+                out.append(diag("model", "missing_capability", f"{model['name']} r{model['number']} ({pd['ref']}) lacks "
+                                f"{', '.join(lack)}, which this Agent needs",
+                                "select a model whose provider declares it, or remove the need"))
         if not out:
             _, reg, _, probs = realise(db, project, kind, body)
             out += probs

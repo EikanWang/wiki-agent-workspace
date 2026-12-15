@@ -171,7 +171,10 @@ backend/app/
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, IsolatedSink, Artifacts), runs.py
                    (launch, events, values, Rounds, Waits and replies, debug plans and gates via Engine.hold,
-                   boundaries and historical fork), impls/ + catalog/ (capability packs: core, wiki — typed descriptors
+                   boundaries and historical fork), compose.py + compose_routes.py (Agent leaf → child workflow,
+                   extraction, per-site binding preview / adoption / rollback, call-cycle and depth checks also at
+                   launch, library compatibility, project export / import; over workflows/agents.py previews),
+                   impls/ + catalog/ (capability packs: core, wiki — typed descriptors
                    and their implementations; no graph), manifest.py (frozen build / catalog manifests), routes.py
                    (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest)
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
