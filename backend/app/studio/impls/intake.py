@@ -355,6 +355,12 @@ def _display(f: dict[str, Any], v: dict[str, Any]) -> str:
     return v["value"] + (f" {v['unit']}" if v.get("unit") else "")
 
 
+def _required(f: dict[str, Any], cur: dict[str, Any]) -> bool:
+    """A required field is waived while a field it names in `unless` holds a value (an explicitly selected profile
+    supplies what the user would otherwise state)."""
+    return f["required"] and not any("value" in (cur.get(k) or {}) for k in f.get("unless") or ())
+
+
 @impl("intake.validate")
 def validate(desc: dict[str, Any]):
     def run(ctx, values):
@@ -383,7 +389,7 @@ def validate(desc: dict[str, Any]):
             elif f["kind"] == "quantity" and v is not None and v.get("unit") is None:
                 diagnostics.append(f"{fid}: {v['value']} has no unit; a bare number supplies neither unit nor metric")
                 missing.append(fid)
-            elif f["required"] and (v is None or (f["kind"] == "set" and not v["values"])):
+            elif _required(f, cur) and (v is None or (f["kind"] == "set" and not v["values"])):
                 missing.append(fid)
         unresolved = [fid for fid in fields if fid in missing or fid in conflicts]
         answers = len(st["answers"])
