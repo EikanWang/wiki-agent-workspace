@@ -65,9 +65,10 @@ def _request_version(ctx: Any, request: dict[str, Any]) -> str:
 
 
 def _admitted(ctx: Any, answer: dict[str, Any]) -> bool:
-    """The Answer names an admitted answer receipt of this run and the frozen message version it recorded."""
+    """The Answer names an admitted answer receipt of this run tree (a Wait of any other run admitted none for it)
+    and the frozen message version it recorded."""
     led = _ledger(ctx)
-    adm = led.admission(answer.get("receipt"))
+    adm = led.admission(answer.get("receipt"), tree=ctx.run.root or ctx.run.id)
     if adm is None or adm.kind != "answer" or adm.state not in ("admitted", "won"):
         return False
     iv = led.input_version(answer.get("version"))
