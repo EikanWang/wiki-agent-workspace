@@ -1,0 +1,189 @@
+{
+ "pack": "wikitask",
+ "note": "Glue between the intake pack and the Wiki pack: the task profile record, the trusted TaskSpec to WikiQuestion adapter, a status-projecting End for a compatible review revision and the response formatter. Install after wiki and intake.",
+ "types": {
+  "WikiSubquestion": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "id",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "flag",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "template",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "WikiTaskProfile": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "taskType",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "scopes",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "prefix",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "scopeField",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "inquiryField",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "textTemplate",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questions",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "WikiSubquestion"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  }
+ },
+ "descriptors": [
+  {
+   "ref": "wikitask.question@1",
+   "kind": "task",
+   "impl": "wikitask.question",
+   "effect": "none",
+   "label": "Wiki question",
+   "description": "The trusted adapter: unwraps a ready intake result's sealed TaskSpec and builds the WikiQuestion from the profile (one subquestion per requested inquiry, the target scope intersected with the permitted scopes). An incomplete result, another task type, no requested inquiry or an unpermitted scope is refused.",
+   "inputs": {
+    "result": "IntakeResult",
+    "profile": "WikiTaskProfile"
+   },
+   "outputs": {
+    "question": "WikiQuestion"
+   },
+   "outcomes": {
+    "done": [
+     "question"
+    ]
+   }
+  },
+  {
+   "ref": "wikitask.render@1",
+   "kind": "end",
+   "impl": "wikitask.render",
+   "effect": "none",
+   "label": "Render sealed evidence with status",
+   "description": "wiki.render, also projecting the public status and exit reason of the sealed result.",
+   "inputs": {
+    "snapshot": "ReleaseCandidateRef",
+    "reason": "ExitReason"
+   },
+   "outputs": {
+    "document": "EvidenceDocument",
+    "citations": "CitationManifest",
+    "unresolved": "QuestionIds",
+    "status": "RunStatus",
+    "reason": "ExitReason"
+   },
+   "outcomes": {
+    "end": [
+     "document",
+     "citations",
+     "unresolved",
+     "status",
+     "reason"
+    ]
+   },
+   "statuses": [
+    "completed",
+    "partial"
+   ]
+  },
+  {
+   "ref": "wikitask.respond@1",
+   "kind": "task",
+   "impl": "wikitask.respond",
+   "effect": "none",
+   "label": "Wiki response",
+   "description": "Binds the Wiki child's declared status and outputs to one response, preserving partial and its reason.",
+   "inputs": {
+    "document": "EvidenceDocument",
+    "citations": "CitationManifest",
+    "unresolved": "QuestionIds",
+    "status": "RunStatus",
+    "reason": "ExitReason"
+   },
+   "outputs": {
+    "response": "UserResponse"
+   },
+   "outcomes": {
+    "done": [
+     "response"
+    ]
+   }
+  }
+ ]
+}

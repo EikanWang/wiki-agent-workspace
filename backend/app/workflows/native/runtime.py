@@ -770,8 +770,12 @@ def register_wait(a: _Activation) -> None:
         raise _Halt("invalid_output", f"{a.path}: nothing to correlate the wait by ({sorted(corr)})")
     deadline = (run.ledger.get("deadlines") or {}).get(a.op_id)
     kept = deadline is not None
-    by = cfg.get("deadlineBy")  # optional: an input port carrying an absolute deadline (epoch seconds) to keep
-    given = refs[by].value if by in refs else None
+    # optional: an input port (`port`) or a field of a record input (`port.field`) carrying an absolute deadline
+    # (epoch seconds, fixed once by its producer) that the wait keeps instead of starting a new timeout
+    port, _, field = (cfg.get("deadlineBy") or "").partition(".")
+    given = refs[port].value if port in refs else None
+    if field:
+        given = given.get(field) if isinstance(given, dict) else None
     if deadline is None and isinstance(given, (int, float)) and not isinstance(given, bool):
         deadline, kept = float(given), True
     if deadline is None:

@@ -363,7 +363,8 @@ def waits(host: Host, actor: str, rid: str) -> list[dict[str, Any]]:
         out.append({"wait": w.id, "run": w.run_id, "node": w.node, "op": w.op_id, "handler": h.name if h else None,
                     "callPath": author_path(_call_path(host, w.run_id)), "round": w.iteration,
                     "prompt": next(iter(corr.values()), None), "grant": _grant(h), "reply": h.config.get("reply") if h else None,
-                    "label": h.title if h else w.node})
+                    "label": h.title if h else w.node,
+                    **({"purpose": h.config["purpose"]} if h and h.config.get("purpose") else {})})
     return out
 
 
@@ -392,6 +393,9 @@ async def reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[
     key = body.get("requestId")
     if not (isinstance(key, str) and service.REQUEST_KEY.fullmatch(key)):
         raise bad("a reply needs a requestId", location="requestId")
+    if found is not None and found.get("purpose") == "clarification":
+        raise rejected("a clarification question is answered through its answers route", "wrong_purpose",
+                       location="wait")
 
     def admit(db):
         service.require_cap(db, actor, meta["project_id"], found["grant"] if found else "answer")

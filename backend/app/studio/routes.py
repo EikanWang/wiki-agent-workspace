@@ -540,6 +540,7 @@ async def start(ctx: AppContext) -> None:
             await asyncio.sleep(TICK_SECONDS)
             for h in list(hostmod.open_hosts()):
                 try:
+                    await interaction.tick(h)  # admitted answers resolve before their wait can time out
                     await runs.tick(h)
                 except Exception as exc:  # pragma: no cover
                     log.warning("studio tick failed: %s", exc)
@@ -557,3 +558,6 @@ from .compose_routes import router as _compose_router  # noqa: E402  (it reads _
 router.include_router(_compose_router)
 from .routes_debug import router as debug_router  # noqa: E402  (it reuses _host and _actor above)
 router.include_router(debug_router)
+from . import interaction  # noqa: E402  the Interaction Panel routes (they reuse this module's helpers)
+from .interaction_routes import router as _interaction  # noqa: E402
+router.include_router(_interaction)

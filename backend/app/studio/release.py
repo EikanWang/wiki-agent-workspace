@@ -340,7 +340,7 @@ def capability_handler(desc: dict[str, Any]) -> NativeHandler:
         h.config = {"event": desc["event"], "correlateBy": dict(desc.get("correlateBy") or {}),
                     "timeoutSeconds": int(desc.get("timeoutSeconds") or 86400),
                     "reply": desc["reply"], "grant": desc["grant"],
-                    **({"deadlineBy": desc["deadlineBy"]} if desc.get("deadlineBy") else {})}
+                    **{k: desc[k] for k in ("purpose", "deadlineBy", "questionFrom") if desc.get(k)}}
     else:
         h.run = made
     return h

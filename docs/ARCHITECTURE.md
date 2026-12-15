@@ -168,7 +168,7 @@ backend/app/
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
                    release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
                    `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver; a Wait descriptor's
-                   `deadlineBy` names the Number input whose absolute deadline native/runtime.register_wait keeps
+                   `deadlineBy` names the Number input (or record field) whose absolute deadline native/runtime.register_wait keeps
                    across Rounds), host.py (one
                    workflows.engine.Engine per store: the local model adapter with dispatch/usage records, the audited
                    Toolbox an Agent's provider calls its granted tools through, narrowed by call-site limits, with
@@ -178,7 +178,10 @@ backend/app/
                    after-phase rules and crash faults via Engine.on_commit, step into / over / out intents, the
                    run-wide hold, gate commands with receipts and expiry, commit cuts, pins, history, watches,
                    producer chains, back to a draft, run comparison over native/service.compare_runs),
-                   routes_debug.py (its routes, mounted on routes.py), usage.py (the per-metric
+                   routes_debug.py (its routes, mounted on routes.py), interaction.py + interaction_routes.py (Run Time
+                   messages frozen as UserMessage input versions and launched, clarification questions, one admitted
+                   answer per question resolved through deliver_event and fenced on revocation / cancel, the
+                   transcript at an event cut), usage.py (the per-metric
                    usage projection, visible-text estimates, the launch check of hard limits),
                    compose.py + compose_routes.py (Agent leaf → child workflow,
                    extraction, per-site binding preview / adoption / rollback, call-cycle and depth checks also at
@@ -187,7 +190,7 @@ backend/app/
                    forks.py (historical fork: before / after / inner selection, typed slot / input /
                    simulated observation overrides, snapshot checks, one branch per request id, lineage, the
                    branch-vs-source diff), observations.py (a project's append-only external observations; a branch's
-                   simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf — typed descriptors and
+                   simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask — typed descriptors and
                    their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
                    (frozen build / catalog manifests), routes.py
                    (/studio API), __main__.py (CLI: M0 probe, stores, packs, sources, manifest), remote.py (the CLI's
@@ -612,7 +615,9 @@ frontend/src/
     agent studio   AgentStudio (activity "Agent Studio": store picker, projects, components of eight kinds, the
                    workflow canvas, launch / runs / debugger / fork), agentStudioApi (store-scoped /studio calls,
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
-                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here)
+                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here);
+                   StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
+                   clarification answers over /studio/.../messages, questions, answers, transcript; not mounted yet)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
                    InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)
 tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fakes/: fake-opencode, fake-codex,

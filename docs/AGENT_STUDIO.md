@@ -34,6 +34,8 @@ action:
 | `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`, optionally `depends` {claim: [claims it depends on]} and `overstate` {claim, revision} to aim the `overstate` fault). |
 | `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1` and the End `perf.gain-end@1`. Nothing reaches a real repository, device or PR. |
+| `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
+| `wikitask` | The glue between a ready intake result and the `wiki` review: the trusted adapter to a typed `WikiQuestion`, the response formatters and the User Output End. |
 
 A pack holds no graph: authors draw every workflow by hand from an empty project. A pack is only typed descriptors
 and the names of their implementations: installing one that names an implementation this build does not register,
@@ -206,7 +208,8 @@ versions with their origin and the inherited prefix apart from its own work; `GE
 branch with the run it was forked from by Round (inherited Rounds resolved from their owner) and names the missing
 steps, the first changed operand and each side's requested and effective exit.
 
-A Wait descriptor may name `deadlineBy`, a Number input carrying an absolute deadline: a Wait reached again (another
+A Wait descriptor may name `deadlineBy`, a Number input (`port`) or a field of a record input (`port.field`)
+carrying an absolute deadline: a Wait reached again (another
 Round, another operation) then keeps that original deadline instead of starting a new one.
 
 The debugger (`studio/debug.py`, routes in `studio/routes_debug.py` under `/api/v1/studio/stores/<store>`):
@@ -256,6 +259,45 @@ The debugger (`studio/debug.py`, routes in `studio/routes_debug.py` under `/api/
   - changed node mappings and handlers (`projections`)
   - the verdicts of each rule by occurrence
   - the final status of each side
+
+## Messages and clarification (Run Time)
+
+A workflow whose run input is a `UserMessage` record (`{text, attachmentRefs, contextRefs, locale?}`) can be
+started from a message instead of JSON. Every message names its target explicitly: `runtime` runs the selected frozen
+revision (never silently the newest); `design` is refused with `design_time_unavailable` and changes nothing. The
+text is frozen byte for byte as an input version (origin `message`, or `correction` with `correctionOf`) and the run
+is launched with the message's `requestId`: a lost response retried with the same id returns the same run, another
+body under the id is `request_conflict`. Attachments are input versions of this project with a document value
+(`{mediaType, text}`, at most 128 KiB); URLs and other projects' values are `reference_not_granted`, a context run
+the sender may not read is `context_denied`. Nothing in the text is fetched, executed or treated as authority.
+
+A graph may interpret the message: the author draws a Prepare child (its own Loop: Open → Interpret → Validate →
+Choose → Seal | Ask → Append | Limit | Unavailable | Expire), whose Interpret site is any Agent or Workflow Agent that
+proposes candidate fields with their exact quotes. Validate checks every quote against the message bytes, applies the
+contract's aliases, units and corrections, and decides ready / ask / limit / unavailable; the proposal never decides.
+`maxReplies` N permits at most N questions and N + 1 interpretations; an unanswered question times out after
+`windowSeconds` (`clarification_timeout`); exhausted replies return a partial `clarification_limit` result with the
+open fields; a denied local repeat returns `budget_exhausted`. No business node runs before the task is ready.
+
+A question belongs to one Clarification Wait. Exactly one admissible answer is accepted per question (a second
+respondent gets `answer_slot_taken`); the answer is frozen as its own input version and continues the same root run.
+An approval wait cannot be answered with text, a clarification cannot be answered through the approval/reply route
+(`wrong_purpose`), and debug commands never answer anything. Losing `read` or `answer` between admission and
+resolution fences the answer and fails the run with `access_denied`.
+
+| Route (`/api/v1/studio/stores/{store}`) | |
+|---|---|
+| `POST /messages[?wait=true]` | `{target, project, revision, port?, message, requestId, mode?, plan?, budget?, correctionOf?}` → 201 `{run, inputVersion, digest, origin, status}` |
+| `GET /runs/{run}/questions` | the open questions: wait, questionId, revision, subjectDigest, deadline, fields, prompt, turnsLeft |
+| `POST /runs/{run}/waits/{wait}/answers` | `{requestId, questionId, expectedWaitRevision, subjectDigest, answer: {text, attachmentRefs}}` → 202 receipt |
+| `GET /runs/{run}/transcript[?cut=N]` | message, question and answer items at their event cursors and the result with its End operation; reading sends nothing |
+
+The UI component `frontend/src/components/StudioInteractionPanel.tsx` (API: `studioInteractionApi.ts`) renders this
+panel. It is not mounted in this candidate. To mount it, render
+`<StudioInteractionPanel store={store} project={project} revisions={…} designTimeReason={health?.designTime.reason}
+onOpenRun={(run) => …} />` in `AgentStudio.tsx`'s project body, with `revisions` the frozen workflow revisions of the
+project (`{revision, label}`). The composer buffer is kept per store tab (session storage), so it survives a project
+switch; a denied refresh clears the shown transcript and questions.
 
 ## Command line
 
