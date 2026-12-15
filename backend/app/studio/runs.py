@@ -308,7 +308,7 @@ def events(host: Host, actor: str, rid: str, after: int = 0, limit: int = 1000) 
                     "loop": t.loop_node, "round": t.iteration, "node": t.node, "handler": t.handler,
                     "attempt": t.attempt, "op": t.op_id, "outcome": t.outcome, "note": t.note,
                     "route": json.loads(t.route_json) if t.route_json else None})
-    return access.shown(host, actor, meta, out)
+    return access.shown(host, actor, meta, access.opaque_calls(host, actor, meta, out))
 
 
 def data(host: Host, actor: str, rid: str, invocation: str | None = None) -> dict[str, Any]:

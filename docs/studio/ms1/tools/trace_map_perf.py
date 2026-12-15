@@ -46,6 +46,10 @@ DEPS = G + "test_an_undeclared_dependency_version_is_unknown_to_a_permitted_view
 UNSAFE = G + "test_an_unresolved_wait_join_or_write_disables_the_entry_with_its_blockers_and_nothing_starts_earlier"
 DAT2 = G + "test_a_simulated_copy_has_its_own_identity_and_the_approval_and_gate_evidence_stay_with_the_original"
 FLAT = G + "test_a_fork_beneath_a_flat_caller_restores_its_frame_without_intake_or_approval_and_reuses_the_sealed_binding"
+D18R = G + ("test_revoking_access_after_a_preview_denies_the_launch_and_the_comparison_lineage_and_export_suppress_"
+            "restricted_values")
+OBS3 = G + "test_a_restricted_viewers_export_omits_private_values_and_the_hidden_child_branch_of_the_run_and_its_fork"
+REPLAY = G + "test_replaying_a_merged_optimization_twice_repeats_no_pull_request_merge_or_publication"
 
 ROWS = {
     # ------------------------------------------------------------------ native rows
@@ -86,10 +90,6 @@ ROWS = {
         "observed: one child revision called from two sites and again in a new outer Round gets distinct invocations "
         "whose local Loops all start at Round 1; the straight-line candidate child records only Round 0 (no synthetic "
         "Round).")),
-    "V13/NLP-02": ("unverified", [SEVEN], (
-        "observed: the R6.5 Check operation, its two attempts and its input versions are recorded and readable. Open: "
-        "the navigation commands (producer and back, Previous Round selecting local R4, the parent command returning "
-        "to outer R6) belong to the dbg package.")),
     "V13/NLP-03": ("pass", [SEVEN, LATE], (
         "observed: the R6.5 Check attempt 1 times out on the store clock (AttemptTimeout), attempt 2 of the same "
         "operation on the same input versions accepts 76; one operation, one output set, one charge, no extra Round; "
@@ -167,17 +167,17 @@ ROWS = {
         "(unsafe_boundary) with its wait and join blockers, no token and no row written; the entries list shows it "
         "disabled beside the available R1 start; after a crash inside the protected write the blocker is the intended "
         "write; a launch without a token starts nothing; once reconciled and R2 is entered the entry is safe.")),
-    "V13/DBG-18": ("unverified", [D18], (
-        "observed: after revoking `run` the launch of an earlier preview is denied (403) with no row written; after "
-        "revoking `read` the fork diff and lineage are refused outright. Open: suppressing restricted derived values in "
-        "a partly visible comparison and in exports belongs to the iso package (access.export_run / filter_export).")),
+    "V13/DBG-18": ("pass", [D18, D18R], (
+        "observed on the seven-Round run with a restricted run input read by two Decisions each Round: the author, "
+        "holding review, previews R6 with a restricted input override and sees both operands; after `run` and "
+        "`review` are revoked the launch of a second preview is denied (403) with no row written; the fork diff keeps "
+        "the Rounds and nodes but compares and shows no restricted operand (no change, no first change); the lineage "
+        "keeps the public slot override, shows the input as a placeholder and withholds the override digest; "
+        "access.export_run of the source and the fork holds neither value and the derived Decision values are "
+        "placeholders; the reviewer sees all of them; after `read` is revoked the diff, lineage and export are refused.")),
     "V13/DBG-19": ("pass", [D19], (
         "observed: a wrong slot type, an unknown slot, a wrong input type, an unknown input, a budget override, a "
         "Skill override and a malformed observation row are each refused before scheduling, with no row written.")),
-    "V13/DBG-25": ("unverified", [D02, SEAL], (
-        "observed: imported versions record their origin (owner run, version, cut, digest) and a slot version names "
-        "its producer. Open: navigation resolving producer, mapping, child, predicate and selected path across the "
-        "cutoff belongs to the dbg package (find-producer, step).")),
     "V13/DBG-26": ("pass", [DEPS], (
         "observed: the preview and lineage list the release's external dependencies with their declared versions "
         "(`unknown` for a model and provider that declare none, the declared version of a rebound site's model); "
@@ -201,9 +201,14 @@ ROWS = {
     "V13/OBS-01": ("pass", [KRUN], (
         "observed: two outer Rounds, three local Rounds, two parent comparisons (76/70 false, 69/70 true) and the exact "
         "99, 76 and 69 us observations.")),
-    "V13/OBS-03": ("blocked", [], (
-        "open: the reduced run export belongs to the iso package (access.export_run / filter_export); the 'no repeated "
-        "PR or publication' clause is covered by the merge receipts of P02.")),
+    "V13/OBS-03": ("pass", [REPLAY, OBS3], (
+        "observed: the P02 run (two PRs merged, target_met) replayed twice (Round views, then a restarted worker with "
+        "redelivered merge events) opens no PR, writes no merge receipt, end, charge or row and keeps the report; a "
+        "viewer without review from whom the child workflow is hidden exports the run and its fork (access.export_run) "
+        "with the restricted note, the forged override and the derived Decision values as placeholders, no invocation, "
+        "child event, attempt, tool call, effect or charge of the child, and no child name, definition, revision, "
+        "workflow or run id (the caller's call and return events name no handler, access.opaque_calls); the "
+        "reviewer's export has all of them.")),
     # ------------------------------------------------------------------ inspection
     "V13/TRC-01": ("pass", [KRUN, KRST], (
         "observed: two outer Rounds, local Rounds 1-2 under R1 and 1 under R2, three distinct candidate invocations; "
@@ -211,13 +216,6 @@ ROWS = {
     "V13/TRC-02": ("pass", [K99], (
         "observed: 99 rejected at 1 % against the 3 % minimum, committed local pair 100 and 0, the next local Check "
         "reads base 100, and no root version holds 99.")),
-    "V13/TRC-03": ("unverified", [KRUN], (
-        "observed: the R2 slot version's producer is R1's e_verified version (from the child return, source call); 76 "
-        "and 24 are inspectable. Open: the link to the accepted check and 'Back restores the original scope' belong to "
-        "the dbg package's navigation (find-producer).")),
-    "V13/TRC-04": ("unverified", [KRUN], (
-        "observed: operands 76 / 70 give false and 69 / 70 true, one repeat then target_met. Open: the selection and "
-        "timeline cursor across focus changes belong to the dbg package's navigation and step.")),
     "V13/TRC-05": ("pass", [KGOAL], (
         "observed: goal 68 ends partial budget_exhausted at 69 after both child Rounds completed, no third Round; as a "
         "fork of the goal-70 run before Round 1, the fork diff names the goal (R1 Target right 70 / 68), the R2 route "

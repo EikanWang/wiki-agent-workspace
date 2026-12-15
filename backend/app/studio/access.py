@@ -230,6 +230,28 @@ def without_calls(payload: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     return payload
 
 
+def opaque_calls(host: Any, actor: str, meta: Any, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Event-log entries of a caller without the identity of a workflow hidden from `actor`: the call and return of
+    such an invocation keep their step, outcome and route but name no handler or workflow (an opaque reference)."""
+    if not host.session.read(hidden, actor, meta["project_id"]):
+        return events
+    seen = visible_wf(host, actor, meta)
+    known: dict[str, bool] = {}
+    for e in events:
+        h = e.get("handler")
+        if not (isinstance(h, str) and h.startswith("workflow:")):
+            continue
+        ref = h[len("workflow:"):]
+        wf = ref.rsplit("@", 1)[0]
+        if wf not in known:
+            known[wf] = seen(wf)
+        if not known[wf]:
+            e["handler"] = None
+            if isinstance(e.get("note"), str):
+                e["note"] = " ".join(w for w in e["note"].split() if w != ref) or None
+    return events
+
+
 def visible_wf(host: Any, actor: str, meta: Any):
     """`calls.tree`'s visibility test: a workflow whose definition is hidden from `actor` is an opaque reference."""
     gone = host.session.read(hidden, actor, meta["project_id"])
@@ -251,6 +273,24 @@ def slot_view(host: Any, actor: str, meta: Any, reg: Any, d: dict[str, Any], loo
         cur = loop["slots"][name]["current"]
         t = ((loop.get("data") or {}).get(cur) or d["data"].get(cur) or {}).get("type")
         out[name] = ntypes.placeholder() if t is None or vis.get(cur) == ntypes.RESTRICTED else \
+            ntypes.redact(v, {"ref": t}, reg.types, "author")
+    return out
+
+
+def data_view(host: Any, actor: str, meta: Any, reg: Any, d: dict[str, Any],
+              values: dict[str, tuple[str, Any]]) -> dict[str, Any]:
+    """Values of data nodes of `d` (key → (data id, value), e.g. a comparison's operands or a branch's recorded
+    overrides) as `actor` may see them now: restricted or restricted-derived data nodes are placeholders for an
+    author, restricted fields of the others redacted."""
+    from ..workflows.native.grammar import all_data, visibility
+
+    if host.session.read(viewer, actor, meta["project_id"]) == "reviewer":
+        return {k: v for k, (_did, v) in values.items()}
+    vis, recs = visibility(d, reg), all_data(d)
+    out = {}
+    for k, (did, v) in values.items():
+        t = (recs.get(did) or {}).get("type")
+        out[k] = ntypes.placeholder() if not isinstance(t, str) or vis.get(did) != "public" else \
             ntypes.redact(v, {"ref": t}, reg.types, "author")
     return out
 

@@ -7,7 +7,7 @@ import json
 import pytest
 
 from backend.app.errors import ApiError
-from backend.app.studio import forks, observations, release, runs, service
+from backend.app.studio import access, forks, observations, release, runs, service
 
 from studio_support import TAKE_SKILL, Studio, agent_node
 from test_studio_perf_rounds import (ASSERT_70, CHECK_FAULT, SEVEN, Diag, calls_of, counts, end, measure_reads, own_rounds,
@@ -520,5 +520,193 @@ def test_a_fork_beneath_a_flat_caller_restores_its_frame_without_intake_or_appro
         assert lin["parent"] == rid and lin["round"] == 2 and lin["fresh"]["rounds"] == [2]
         # the parent is unchanged
         assert tree_of(st, rid) == parent_tree and ops_of(st, inv[0]) == parent_ops and counts(st)[0] > before[0]
+    finally:
+        st.close()
+
+
+# ---------------------------------------------------------------- a nested optimization with a restricted note
+NOTE = "CONFIDENTIAL-NOTE-7f3"
+GUESS = "forged-guess-51c"
+LITERAL = "authored-literal"
+SECRET = {"type": {"kind": "scalar", "base": "string", "visibility": "reviewer"}}
+
+
+def private_graph(child, limit=7):
+    """The Tune Loop with a restricted run input `note` that two Decisions read each Round (Peek compares it with a
+    restricted literal, Twice reads Peek's derived value); nothing routes on them."""
+    g = parent_graph(child, limit)
+    g["data"].update(note={"type": "Secret", "input": "note"}, guess={"type": "Secret", "literal": LITERAL},
+                     yes={"type": "Boolean", "literal": True})
+    tune = g["nodes"]["Tune"]
+    tune["data"].update(peeked={"type": "Boolean"}, twice={"type": "Boolean"})
+    tune["nodes"]["Engineer"]["next"]["completed"] = {"node": "Peek"}
+    tune["nodes"]["Peek"] = {"kind": "decision", "op": "eq", "in": {"left": "note", "right": "guess"},
+                             "out": {"value": "peeked"}, "next": {"done": {"node": "Twice"}}}
+    tune["nodes"]["Twice"] = {"kind": "decision", "op": "eq", "in": {"left": "peeked", "right": "yes"},
+                              "out": {"value": "twice"}, "next": {"done": {"node": "Target"}}}
+    return g
+
+
+class Private:
+    def __init__(self):
+        self.d = d = Diag(SEVEN, faults=[CHECK_FAULT])
+        self.st = st = d.st
+        st.component("type", "Secret", SECRET)
+        self.wf = st.freeze(st.draft("workflow", "Tune private", private_graph(d.child)))
+        self.rid = st.launch(self.wf["revision"], dict(d.inputs(130), note=st.input("note", "Secret", NOTE)))
+
+    def grant(self, cap, granted=True, who=None):
+        self.st.w(service.set_grant, service.OWNER, self.st.project, who or self.st.actor, cap, granted)
+
+
+@pytest.fixture
+def private():
+    p = Private()
+    yield p
+    p.st.close()
+
+
+def text(value):
+    return json.dumps(value, default=str)
+
+
+# ---------------------------------------------------------------- DBG-18: access revoked after the preview
+def test_revoking_access_after_a_preview_denies_the_launch_and_the_comparison_lineage_and_export_suppress_restricted_values(
+        private):
+    st, rid = private.st, private.rid
+    assert end(st, rid) == ("completed", "target_met", {"verified": 69, "saved": 7})
+    private.grant("review")  # the author reviews while forking: the preview shows the restricted values
+    body = {"round": 6, "overrides": {"base": 81}, "inputs": {"note": GUESS}}
+    p = runs.fork_preview(st.host, st.actor, rid, body)
+    res = runs.fork_launch(st.host, st.actor, rid, {"token": p["token"], "requestId": "dbg-18-a"})
+    fork = res["run"]
+    st.drive(fork)
+    q = runs.fork_preview(st.host, st.actor, rid, body)
+    seen = forks.diff(st.host, st.actor, fork)
+    r6 = {s["node"]: s["changed"] for s in next(r for r in seen["rounds"] if r["round"] == 6)["steps"]}
+    assert r6["Peek"] == {"left": [NOTE, GUESS]} and r6["Twice"] == {}  # the derived value is equal on both sides
+    assert seen["firstChange"] == {"round": 6, "node": "Peek", "port": "left", "source": NOTE, "fork": GUESS}
+    # the run and review rights are revoked after the preview: its launch is denied and writes nothing
+    private.grant("run", False)
+    private.grant("review", False)
+    before = counts(st)
+    with pytest.raises(ApiError) as e:
+        runs.fork_launch(st.host, st.actor, rid, {"token": q["token"], "requestId": "dbg-18-b"})
+    assert e.value.status == 403
+    assert counts(st) == before
+    # the comparison still aligns the Rounds and nodes, but the restricted operands are neither shown nor compared:
+    # the hidden change is not disclosed, not even as a first change
+    df = forks.diff(st.host, st.actor, fork)
+    assert all(not s["changed"] for r in df["rounds"] for s in r["steps"]) and df["firstChange"] is None
+    assert [(r["round"], [s["node"] for s in r["steps"]]) for r in df["rounds"]] == \
+        [(r["round"], [s["node"] for s in r["steps"]]) for r in seen["rounds"]]
+    peek = [s for r in df["rounds"] for s in r["steps"] if s["node"] == "Peek"]
+    assert len(peek) == 7
+    assert [r["round"] for r in df["rounds"]] == [r["round"] for r in seen["rounds"]]
+    # the lineage keeps the public override and withholds the restricted one and the digest that would confirm it
+    lin = forks.lineage(st.host, st.actor, fork)
+    assert lin["overrides"]["slots"] == {"base": 81} and lin["overrides"]["inputs"] == {"note": {"restricted": "reviewer"}}
+    assert lin["overrideDigest"] is None
+    full = forks.lineage(st.host, service.REVIEWER, fork)
+    assert full["overrides"]["inputs"] == {"note": GUESS} and full["overrideDigest"] == p["overrideDigest"]
+    # the export of either run holds no restricted value; the derived Decision values are placeholders
+    for run in (rid, fork):
+        ex = access.export_run(st.host, st.actor, run)
+        assert NOTE not in text(ex) and GUESS not in text(ex)
+        derived = [v for v in ex["data"]["versions"] if v["data"] in ("peeked", "twice")]
+        assert derived and all(v["value"] == {"restricted": "reviewer"} and v["visibility"] == "reviewer"
+                               for v in derived)
+    for view in (df, lin):
+        assert NOTE not in text(view) and GUESS not in text(view)
+    assert NOTE in text(access.export_run(st.host, service.REVIEWER, rid))
+    assert GUESS in text(forks.diff(st.host, service.REVIEWER, fork))
+    # without read, nothing of the comparison, the lineage or the export is returned
+    private.grant("read", False)
+    for fn in (forks.diff, forks.lineage, access.export_run):
+        with pytest.raises(ApiError) as e:
+            fn(st.host, st.actor, fork)
+        assert e.value.status in (403, 404)
+
+
+# ---------------------------------------------------------------- OBS-03: replay twice, export a restricted view
+def test_a_restricted_viewers_export_omits_private_values_and_the_hidden_child_branch_of_the_run_and_its_fork(private):
+    from backend.app.models import WfRun
+
+    st, rid = private.st, private.rid
+    p = runs.fork_preview(st.host, st.actor, rid, {"round": 6, "inputs": {"note": GUESS}})
+    fork = runs.fork_launch(st.host, st.actor, rid, {"token": p["token"], "requestId": "obs-03"})["run"]
+    st.drive(fork)
+    with st.host.db.read() as s:
+        child = {r: [x.id for x in s.query(WfRun).filter(WfRun.root_id == r, WfRun.id != r)] for r in (rid, fork)}
+        wfs = {x.wf_id for x in s.query(WfRun).filter(WfRun.id.in_(child[rid] + child[fork]))}
+    assert len(child[rid]) == 7 and len(child[fork]) == 2
+    build = st.r(lambda db: db.execute("SELECT def_id FROM definition WHERE name='Build'").fetchone()[0])
+    revs = st.r(lambda db: [r[0] for r in db.execute("SELECT rev_id FROM revision WHERE def_id=?", (build,))])
+    full = {r: access.export_run(st.host, service.REVIEWER, r) for r in (rid, fork)}
+    # the restricted viewer: an author without review, from whom the child workflow is hidden
+    st.w(access.set_visibility, service.OWNER, st.project, st.actor, build, False)
+    for r in (rid, fork):
+        ex = access.export_run(st.host, st.actor, r)
+        t = text(ex)
+        # private values: the restricted note, the forged override and the values derived from them
+        assert NOTE not in t and GUESS not in t
+        assert all(v["value"] == {"restricted": "reviewer"} for v in ex["data"]["versions"]
+                   if v["data"] in ("note", "guess", "peeked", "twice"))
+        # the hidden branch of the call tree: no invocation, event, value, attempt or charge of the child, and none
+        # of its names or identities
+        assert ex["run"]["invocations"] == []
+        assert not [e for e in ex["events"] if e["run"] != r]
+        assert [v["id"] for v in ex["data"]["versions"]] == [v["id"] for v in full[r]["data"]["versions"]]
+        assert not [e for e in ex["events"] if e["kind"] in ("call", "return") and (e["handler"] or "build" in
+                                                                                    str(e["note"]).lower())]
+        assert ex["attempts"] == [] and ex["tools"] == [] and ex["effects"] == []
+        assert ex["run"]["budget"]["used"] < full[r]["run"]["budget"]["used"]
+        for ident in [build, *revs, *wfs, *child[r], "Build"]:
+            assert ident not in t, ident
+        assert full[r]["run"]["invocations"] and NOTE in text(full[rid]) and GUESS in text(full[fork])
+        assert all(e["handler"] for e in full[r]["events"] if e["run"] == r and e["kind"] in ("call", "return"))
+    # the branch details the viewer may still read: the public lineage, with the restricted override withheld
+    lin = forks.lineage(st.host, st.actor, fork)
+    assert lin["overrides"]["inputs"] == {"note": {"restricted": "reviewer"}} and lin["overrideDigest"] is None
+    assert GUESS not in text(lin)
+
+
+def test_replaying_a_merged_optimization_twice_repeats_no_pull_request_merge_or_publication():
+    from test_studio_perf import Perf, prs, receipts
+
+    st = Studio()
+    st.new_project("Blank")
+    try:
+        pf = Perf(st)
+        pf.fixture()
+        rid = pf.launch(pf.workflow(pf.agents()))
+        for pr in ("opt-1", "opt-2"):
+            assert pf.review(rid)["state"] == "won"
+            pf.merged(rid, pr)
+        assert (st.run(rid)["status"], st.run(rid)["exitReason"]) == ("completed", "target_met")
+        opened, merges = prs(st, rid), receipts(st)
+        assert opened == [("root_cause", "rc-1"), ("optimization", "opt-1"), ("root_cause", "rc-2"),
+                          ("optimization", "opt-2")]
+        assert [(x["to"], x["pr"]) for x in merges] == [("m1", "opt-1"), ("m2", "opt-2")]
+
+        def published():
+            return st.r(lambda db: (db.execute("SELECT count(*) FROM wf_transitions WHERE run_id=? AND kind='end'",
+                                               (rid,)).fetchone()[0],
+                                    db.execute("SELECT count(*) FROM wf_charges").fetchone()[0]))
+        before, ends, report = counts(st), published(), st.outputs(rid)["report"]
+        rounds = [b["round"] for b in runs.boundaries(st.host, st.actor, rid)]
+        assert rounds == [1, 2]
+        views = []
+        for _ in range(2):  # the same run replayed twice: read-only, then by a restarted worker and redeliveries
+            views.append([runs.round_view(st.host, st.actor, rid, n) for n in rounds])
+            st.restart()
+            st.drive(rid)
+            for pr in ("opt-1", "opt-2"):
+                again = pf.deliver(rid, pr, f"d-{pr}")
+                assert not again["resumed"]
+        assert views[0] == views[1]
+        assert prs(st, rid) == opened and receipts(st) == merges
+        assert counts(st) == before and published() == ends == (1, ends[1])
+        assert st.outputs(rid)["report"] == report
     finally:
         st.close()
