@@ -252,7 +252,7 @@ test("Agent Studio: a reset asks for the store, empties only that store; a bad p
   await panel.getByTestId("as-settings").click();
   // cancelled: nothing changes
   await panel.getByTestId("as-reset").click();
-  await expect(page.getByTestId("confirm-dialog")).toContainText(`Reset the store ${store}?`);
+  await expect(page.getByTestId("confirm-dialog")).toContainText(`Reset the workspace ${store}?`);
   await page.getByTestId("confirm-cancel").click();
   await expect(panel.getByTestId("as-project")).toHaveCount(1);
   // confirmed: a new empty store under the same name; the other store keeps its project

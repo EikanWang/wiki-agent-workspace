@@ -30,7 +30,7 @@ test.beforeEach(async ({ request }) => {
 const unique = () => `notes-${randomUUID().slice(0, 8)}`;
 const row = (page: Page, id: string) => page.locator(`[data-testid="wf-item"][data-wf="${id}"]`);
 const item = (page: Page, id: string) => page.locator(`[data-testid="lib-item"][data-id="${id}"]`);
-const workspace = (page: Page) => page.getByTestId("as-workspace");
+const workspace = (page: Page) => page.getByTestId("as-section");
 async function probe(call: Call, id: string) {
   const template = await call("POST", "/workflows/templates/skill-editor-probe");
   const made = await call("POST", "/workflows/import", { text: JSON.stringify({ ...template.body.definition, id }) });
@@ -40,7 +40,7 @@ async function probe(call: Call, id: string) {
 async function capture(page: Page, info: TestInfo, name: string) {
   for (const width of [1366, 1024]) {
     await page.setViewportSize({ width, height: 768 });
-    await expect(page.getByTestId("as-workspace")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("as-section")).toBeInViewport({ ratio: 1 });
     expect(await page.getByTestId("as-view").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: info.outputPath(`${name}-${width}.png`) });
   }

@@ -140,7 +140,7 @@ For each author trial:
 
 1. The operator runs `scripts/studio-candidate.sh reset STORE` for a fresh store, then
    `scripts/studio-candidate.sh status` to capture the blank state. The project list must be empty.
-2. The author selects the store in the Agent Studio store picker and creates a project.
+2. The author selects the store in the Agent Studio workspace picker (shown with more than one workspace) and creates a project.
 3. For the Wiki trial only, the operator loads the initial sources into that project. The source collection is an
    operator action, not authoring:
 

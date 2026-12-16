@@ -1,4 +1,4 @@
-/** Shared steps of the Agent Studio browser tests (agentstudio_*.spec.ts): log in, add a store with a blank
+/** Shared steps of the Agent Studio browser tests (agentstudio_*.spec.ts): log in, add a workspace (a store) with a blank
  * project, create a component in its editor, validate and freeze it, write a Skill in the embedded package editor,
  * and the canvas locators. Every component and graph is made from an empty project through the UI. */
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -23,17 +23,17 @@ export async function login(page: Page): Promise<{ call: Call; errs: string[] }>
 }
 
 export async function openStudio(page: Page, area: "projects" | "teams" | "workflows" | "packages" | "components") {
-  const activity = page.getByTestId("activity-agentstudio"), workspace = page.getByTestId("as-workspace");
-  if (!(await workspace.isVisible())) await activity.click();
-  await workspace.selectOption(area);
-  await expect(workspace).toHaveValue(area);
+  const activity = page.getByTestId("activity-agentstudio"), section = page.getByTestId("as-section");
+  if (!(await section.isVisible())) await activity.click();
+  await section.selectOption(area);
+  await expect(section).toHaveValue(area);
 }
 
 export async function reopenStudio(page: Page, area: string) {
   await page.getByTestId("activity-sessions").click();
   await expect(page.getByTestId("as-view")).toBeHidden();
   await page.getByTestId("activity-agentstudio").click();
-  await expect(page.getByTestId("as-workspace")).toHaveValue(area);
+  await expect(page.getByTestId("as-section")).toHaveValue(area);
 }
 
 export async function newStore(page: Page, store: string) {
@@ -43,7 +43,8 @@ export async function newStore(page: Page, store: string) {
   await panel.getByTestId("as-settings").click();
   await panel.getByTestId("as-new-store").fill(store);
   await panel.getByTestId("as-new-store-go").click();
-  await expect(panel.getByTestId("as-store")).toHaveValue(store);
+  // the workspace picker shows only with more than one workspace: the view names the open one either way
+  await expect(view).toHaveAttribute("data-store", store);
   await expect(panel.getByTestId("as-project-new")).toBeEnabled();
   return { panel, view };
 }

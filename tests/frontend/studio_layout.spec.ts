@@ -226,7 +226,7 @@ test("Every workspace: one compact header row at 1024 and 1366, the same height 
   for (const area of ["projects", "teams", "workflows", "packages", "components"] as const) {
     await openStudio(page, area);
     const nav = page.getByTestId("as-nav");
-    await expect(nav).toHaveAttribute("data-workspace", area);
+    await expect(nav).toHaveAttribute("data-section", area);
     for (const w of [1366, 1024]) {
       await page.setViewportSize({ width: w, height: 768 });
       heights.push(await height(nav));
@@ -303,7 +303,7 @@ test("Workflows and Skill packages: their lists resize from the keyboard and fol
     await page.keyboard.press("Shift+ArrowRight");
     await expect.poll(() => width(pane)).toBe(w0 + 64);
     await page.reload();
-    await expect(page.getByTestId("as-workspace")).toHaveValue(area);
+    await expect(page.getByTestId("as-section")).toHaveValue(area);
     await expect.poll(() => width(page.getByTestId(`as-${key}-pane`))).toBe(w0 + 64);
     await page.getByTestId(`as-${key}-splitter`).focus();
     await page.keyboard.press("Home");

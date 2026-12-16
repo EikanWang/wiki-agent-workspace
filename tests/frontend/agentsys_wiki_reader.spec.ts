@@ -85,7 +85,7 @@ test("WIKI READER: open a saved team, edit limits and instructions, preserve mod
   expected.limits.max_turns = 12;
   await expect.poll(team.design).toEqual(expected);
   await page.reload();
-  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+  await expect(page.getByTestId("as-section")).toHaveValue("teams");
   await expect(view.getByTestId("agentsys-name")).toHaveValue(team.name);
   await expect(view.getByTestId("agentsys-max-turns")).toHaveValue("12");
   await reader.click();
@@ -200,7 +200,7 @@ test("WIKI READER: ask about the synthetic wiki and open the saved discussion an
   await page.reload();
   await expect(answer).toContainText(question);
   await answer.getByTestId("msg-open-run").click();
-  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+  await expect(page.getByTestId("as-section")).toHaveValue("teams");
   await expect(page.getByTestId("agentsys-name")).toHaveValue(team.name);
   await expect(page.getByTestId("agentsys-run-discussion")).toContainText("docs/guide.md");
   await expect(page.getByTestId("agentsys-result")).toContainText(question);
@@ -254,7 +254,7 @@ test("WIKI READER: settings survive overlapping autosaves, workspace switches an
   const expected = structuredClone(team.original);
   Object.assign(expected.agents[0], { instructions: revised, approval: true });
   await page.reload();
-  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+  await expect(page.getByTestId("as-section")).toHaveValue("teams");
   await expect(teams.getByTestId("agentsys-name")).toHaveValue(team.name);
   expect(await team.design()).toEqual(expected);
   expect(team.errs).toEqual([]);
@@ -265,8 +265,9 @@ test("WIKI READER: create a team without a Studio store and reach distant nodes 
   const team = await savedReader(page);
   const writes: string[] = [];
   page.on("request", (r) => { if (r.url().includes("/api/v1/studio/") && r.method() !== "GET") writes.push(r.url()); });
-  // Other shards can have initialized the default. Present an empty store picker on this page only.
-  await page.route("**/studio/stores", (route) => route.fulfill({ json: { default: "unused", stores: [{ name: "unused", ready: false }] } }));
+  // Other shards can have initialized the default. Present a workspace that needs an update (never set up by
+  // itself) on this page only.
+  await page.route("**/studio/stores", (route) => route.fulfill({ json: { default: "unused", stores: [{ name: "unused", exists: true, ready: false, problem: "migration required" }] } }));
   await page.getByTestId("activity-agentstudio").click();
   await expect(page.getByTestId("as-setup")).toBeVisible();
   await page.getByRole("button", { name: /Open Teams/ }).click();
@@ -315,7 +316,7 @@ test("WIKI READER: project draft, selection and viewport survive Teams without a
   await panel.getByTestId("as-project-new").click();
   await panel.getByTestId("as-new-project").fill("Reading notes");
   await panel.getByTestId("as-new-project-go").click();
-  const wf = view.getByTestId("as-workflow"), workspace = panel.getByTestId("as-workspace");
+  const wf = view.getByTestId("as-workflow"), workspace = panel.getByTestId("as-section");
   await stencil(wf, "core.add@1").click();
   await selectNode(wf, "End");
   await wf.getByTestId("ncv-zoom-in").click();
@@ -474,8 +475,8 @@ test("WIKI READER: Studio history reopens two results and their frozen graphs in
     await expect(teams.getByTestId("agentsys-result")).not.toContainText(tasks[1 - i]);
     await expect(teams.locator('[data-agent="reader"][data-testid="agentsys-node"]')).toContainText("Reader");
   }
-  await page.getByTestId("as-workspace").selectOption("workflows");
-  await page.getByTestId("as-workspace").selectOption("teams");
+  await page.getByTestId("as-section").selectOption("workflows");
+  await page.getByTestId("as-section").selectOption("teams");
   await expect(teams.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", ids[0]);
   const nav = teams.getByRole("navigation", { name: "Run navigation" });
   for (const width of [1366, 1024]) {
@@ -607,7 +608,7 @@ test("WIKI READER: blocked launch retains the task, corrected settings launch an
 // e2e shard split
 test("WIKI READER: discussion link opens the exact older Studio run and history reopens its answer after reload", async ({ page }, info) => {
   const team = await savedReader(page);
-  // The discussion target must override both the last Studio workspace and the newest run.
+  // The discussion target must override both the last Studio section and the newest run.
   await openStudio(page, "components");
   await expect(page.getByTestId("as-shared-library")).toBeVisible();
   await page.getByTestId("activity-files").click();
@@ -633,13 +634,13 @@ test("WIKI READER: discussion link opens the exact older Studio run and history 
   await page.reload();
   await answer.getByTestId("msg-open-run").click();
   await expect(page.getByTestId("activity-agentstudio")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+  await expect(page.getByTestId("as-section")).toHaveValue("teams");
   await expect(row(page, id)).toHaveClass(/selected/);
   await expect(page.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", id);
   await expect(page.getByTestId("agentsys-result")).toContainText(question);
   const original = await page.getByTestId("agentsys-result").innerText();
   await page.reload();
-  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+  await expect(page.getByTestId("as-section")).toHaveValue("teams");
   await expect(page.getByTestId("agentsys-name")).toHaveValue(team.name);
   const teams = page.getByTestId("as-teams");
   await teams.getByTestId("agentsys-tab-runs").click();
@@ -674,12 +675,12 @@ test("WIKI READER: deleted Studio selection falls back to remaining history then
     page.on("response", (r) => { if (r.url().includes("/agent-runs/") && r.status() === 404) missing.push(r.url()); });
     for (const id of ids.reverse()) {
       await expect(teams.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", id);
-      await page.getByTestId("as-workspace").selectOption("projects");
+      await page.getByTestId("as-section").selectOption("projects");
       await row(other, id).click();
       await expect(other.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", id);
       await other.getByRole("button", { name: "Delete the run" }).click();
       await expect(row(other, id)).toHaveCount(0);
-      await page.getByTestId("as-workspace").selectOption("teams");
+      await page.getByTestId("as-section").selectOption("teams");
       await expect(teams.getByTestId("agentsys-runs")).toBeVisible();
       if (id === ids[0]) await expect(teams.getByTestId("agentsys-result")).toContainText("First answer");
     }
@@ -699,7 +700,7 @@ test("WIKI READER: folded history remains accessible after reopening Studio and 
   await teams.getByTestId("agentsys-tab-runs").click();
   const first = await launch(page, team, "Older answer");
   await completed(page, team, first, "Older answer");
-  await page.getByTestId("as-workspace").selectOption("projects");
+  await page.getByTestId("as-section").selectOption("projects");
   let release!: () => void, captured!: () => void;
   const barrier = new Promise<void>((resolve) => { release = resolve; });
   const ready = new Promise<void>((resolve) => { captured = resolve; });
@@ -709,7 +710,7 @@ test("WIKI READER: folded history remains accessible after reopening Studio and 
     await barrier;
     await route.fulfill({ response });
   }, { times: 1 });
-  await page.getByTestId("as-workspace").selectOption("teams");
+  await page.getByTestId("as-section").selectOption("teams");
   await ready;
   const second = await launch(page, team, "Newer answer");
   release();

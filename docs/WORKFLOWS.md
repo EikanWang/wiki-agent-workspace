@@ -571,7 +571,7 @@ Earlier revisions and their runs stay on the release they name.
 
 One catalogue of what this host can put into a workflow (requirements `Agent_System_V7`, module 01), with the
 publish-and-adopt path of a Skill (module 03 §7.2). The code is `backend/app/workflows/library.py`; the UI is
-**Component library** in the Agent Studio workspace picker (`frontend/src/components/Library.tsx`).
+**Component library** in the Agent Studio section picker (`frontend/src/components/Library.tsx`).
 
 ```bash
 # find / inspect, fork, LIB-01 … LIB-04, the shared-role rule, ADP-01 … ADP-03 (no credentials)

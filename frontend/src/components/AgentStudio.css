@@ -78,6 +78,9 @@
 .as-settings .as-row { justify-content: space-between; }
 .as-settings > strong, .as-settings > .as-row:last-of-type { border-top: 1px solid var(--border); padding-top: 12px; }
 .as-settings .as-block button { align-self: flex-start; }
+.as-settings > .as-advanced { border-top: 1px solid var(--border); padding-top: 12px; }
+.as-settings > .as-advanced summary { cursor: pointer; }
+.as-settings > .as-advanced > div { margin-top: 6px; overflow-wrap: anywhere; }
 .as-settings [role=status]:empty { display: none; }
 .as-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .as-list { list-style: none; margin: 0; padding: 0; }

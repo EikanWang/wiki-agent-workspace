@@ -6,10 +6,10 @@ V15.4 handoff on WAW's own workflow engine (`backend/app/workflows`, the native 
 (`NativeCanvas`). How each part reuses WAW is in [studio/ms1/REUSE.md](studio/ms1/REUSE.md); the MS1 evidence is in
 [studio/ms1/](studio/ms1/).
 
-The workspace picker separates **Projects** from four shared workspaces. **Workflows**, **Skill packages** and
-**Component library** use existing records and settings, even before store setup.
+The section picker separates **Projects** from four shared sections. **Teams**, **Workflows**, **Skill packages**
+and **Component library** use existing records and settings, shared by every workspace.
 Opening a caller, bound Skill or draft stays in Studio. Use **Projects → Library** for the selected project's
-components. Switching workspaces keeps the project and shared workflow working copies in place.
+components. Switching sections keeps the project and shared workflow working copies in place.
 
 The Workflows canvas palette always has an **Agents** category: **＋ New Agent**, **Existing Agent** and **Agent
 from Library…**. An Agent placed this way is configured in the inspector (name, role, instructions, model, Skill,
@@ -82,12 +82,17 @@ implementations unless an author binds a live Model (`provider.host-cli@1`, abov
 ## Stores
 
 A store is one SQLite file, `<state_dir>/agent-studio/<store>.sqlite3` (tables: [SCHEMA.md](SCHEMA.md#agent-studio-stores)).
-Stores are independent: separate projects, catalogs, principals, runs and evidence. The UI's store picker lists
-every store; the default store is `[studio] store` / `WAW_STUDIO_STORE` ([CONFIGURATION.md](CONFIGURATION.md)).
-Names match `[a-z0-9][a-z0-9_-]{0,47}`.
+Stores are independent: separate projects, catalogs, principals, runs and evidence. The UI calls a store a
+*workspace* (the store named `default` is shown as **Personal**) and keeps store, database and schema details under
+**Settings → Advanced**. Its workspace picker lists every store and is hidden while there is only one; the default
+store is `[studio] store` / `WAW_STUDIO_STORE` ([CONFIGURATION.md](CONFIGURATION.md)). Names match
+`[a-z0-9][a-z0-9_-]{0,47}`.
 
-A store is created only on request (**Initialize** or **Add store** in Studio Settings, or `init`), and **Reset…** deletes and
-re-creates it (it refuses a file that is not a Studio store). Reset is the only delete.
+A store is created only on request: the UI's first use of **Projects** when the default (or selected) store has no
+file yet, **Set up** / **Update** or **New workspace** in Studio Settings, or `init`. The UI never initializes an
+existing store that is not ready (an older schema needs an explicit **Update**). `init` is idempotent and
+serialized, so two tabs setting up the same store at once make it once. **Reset workspace…** deletes and re-creates
+it (it refuses a file that is not a Studio store). Reset is the only delete.
 
 The server checks a store fully (schema, pins, the probe history, `PRAGMA quick_check`, foreign keys) when it first
 opens it, after init or reset, and when another file is at the path or the file shrank. After any other change (a

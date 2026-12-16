@@ -226,7 +226,7 @@ test("Legacy: exactly the six Agent nodes of the two shipped workflows open thei
   await expect(draft.getByTestId("skp-source")).toHaveValue(/A note of my own/);
   await draft.getByTestId("skp-return").click();
   await expect(view.getByTestId("wf-title")).toBeVisible();
-  await expect(page.getByTestId("as-workspace")).toHaveValue("workflows");
+  await expect(page.getByTestId("as-section")).toHaveValue("workflows");
   await expect(item(page, wf)).toHaveClass(/selected/);
   await page.reload();
   await expect(item(page, wf)).toHaveClass(/selected/);

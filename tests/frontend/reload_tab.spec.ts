@@ -19,7 +19,7 @@ test("a reload shows what this tab showed, even after another tab of the account
 
   await page.reload();
   await expect(page.getByTestId("activity-agentstudio")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("as-workspace")).toHaveValue("projects");
+  await expect(page.getByTestId("as-section")).toHaveValue("projects");
   await expect(view.getByTestId("as-library-space")).toBeVisible();
   await expect(view.getByTestId("as-library-catalog")).toHaveAttribute("aria-pressed", "true");
 

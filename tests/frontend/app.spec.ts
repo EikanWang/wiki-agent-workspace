@@ -8675,7 +8675,7 @@ test("Studio Teams: a folder chat answered by an agent system, its follow-up goe
     await expect(chat.getByTestId("model-choice-system")).toHaveCount(0);
     // Open the follow-up run in Studio, with the writer's turn and the critic's review.
     await answers.nth(1).getByTestId("msg-open-run").click();
-    await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+    await expect(page.getByTestId("as-section")).toHaveValue("teams");
     await expect(page.getByTestId("agentsys-name")).toHaveValue(`Chat team ${tag}`);
     await expect(page.getByTestId("agentsys-run-status")).toHaveText("completed");
     await expect(page.getByTestId("agentsys-run-discussion")).toContainText("goes on with the agents' sessions");

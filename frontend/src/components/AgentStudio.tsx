@@ -1,4 +1,4 @@
-/* Agent Studio (Run Time): one store at a time, its projects, the components of a project (workflows, Agents,
+/* Agent Studio (Run Time): one workspace (a store) at a time, its projects, the components of a project (workflows, Agents,
    Skills, models, types, tools, policies, roles) and the runs of its workflows. A workflow opens in the Designer
    (studio/StudioDesigner.tsx: the shared native canvas with its runs and debugger in one workspace); every other
    component in its own editor (studio/StudioEditors.tsx: one form per kind, never a JSON body). Runs are driven by
@@ -14,6 +14,7 @@ import { type Pane, Splitter, usePane } from "./Split";
 import { confirmAction } from "./Confirm";
 import {
   type Draft, type Item, KINDS, type Kind, type Project, requestId, setStudioToken, sget, spost, type StoreStatus, storePath, studioToken,
+  workspaceLabel,
 } from "./agentStudioApi";
 import { cap, errText, type Msg, short, Status } from "./studio/common";
 import { StudioLibrary } from "./studio/StudioCatalog";
@@ -38,9 +39,10 @@ const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents
 
 // The picker belongs to Studio, independent of the WAW sidebar and of the active editor.
 interface SharedProps { version: number; onChanged: () => void; leaveRef: WorkflowLeave }
-type Workspace = "projects" | "teams" | "workflows" | "packages" | "components";
+type Section = "projects" | "teams" | "workflows" | "packages" | "components";
 export type StudioLink = { team: string; run: string } | { pkg: string };
-type Location = { workspace: Workspace; id?: string | null };
+// `workspace` is the persisted name of the section (studio.location), kept for saved state.
+type Location = { workspace: Section; id?: string | null };
 
 /** A resource list beside its editor: the size is remembered for the account, the fold only while Studio is open. */
 function useListPane(key: string): Pane {
@@ -74,26 +76,26 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   machines: MachineInfo[]; nav: StudioNav; onNav: (n: StudioNav) => void;
 }) {
   const [initial] = useState(() => initialLocation(link, nav.project));
-  const [workspace, setWorkspace] = useState(initial.workspace);
+  const [section, setSection] = useState(initial.workspace);
   const [version, setVersion] = useState(0);
   const onChanged = useCallback(() => setVersion(v => v + 1), []);
   const leaveRef: WorkflowLeave = useRef(null);
-  const inProject = workspace === "projects";
+  const inProject = section === "projects";
   const [team, setTeam] = useState(initial.workspace === "teams" ? initial.id ?? null : null);
   const teamRun = useRef<{ team: string; run: string } | null>(null);
   const [discussion, setDiscussion] = useState<{ run: string; at: number } | null>(null);
   useEffect(() => {
     if (link && "team" in link) {
-      setWorkspace("teams");
+      setSection("teams");
       setTeam(link.team);
       setDiscussion({ run: link.run, at: Date.now() });
     }
   }, [link]);
   useEffect(() => {
-    if (workspace === "teams" || workspace === "projects" || workspace === "components") {
-      writePersistentState("studio.location", { workspace, id: workspace === "teams" ? team : null });
+    if (section === "teams" || section === "projects" || section === "components") {
+      writePersistentState("studio.location", { workspace: section, id: section === "teams" ? team : null });
     }
-  }, [workspace, team]);
+  }, [section, team]);
   const openTeam = (id: string | null) => { setDiscussion(null); setTeam(id); if (!id) setTeamTab("design"); };
   // The team list: its size and fold are remembered for the design view; showing runs folds it (a separate pane, so
   // the design view keeps its own choice), and the user can open it again there.
@@ -110,9 +112,9 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const listShown = !team || !teamList.folded;
   const flowList = useListPane("studio.workflows.list");
   const pkgList = useListPane("studio.packages.list");
-  const resourceList = workspace === "packages" ? pkgList : flowList;
+  const resourceList = section === "packages" ? pkgList : flowList;
   const [renamed, setRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
-  const teams = workspace === "teams";
+  const teams = section === "teams";
   const [naming, setNaming] = useState(false);
   const [library, setLibrary] = usePersistentState("studio.library", false);
   const navigation = useRef(0);
@@ -127,17 +129,49 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const attempt = useRef<{ store: string; name: string; id: string } | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const [tick, setTick] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const { project, item } = nav;
-  const store = nav.store ?? stores?.default ?? null;
+  // A remembered store that is no longer listed (its file was removed) falls back to the default.
+  const store = nav.store && (!stores || stores.stores.some((s) => s.name === nav.store)) ? nav.store : stores?.default ?? nav.store ?? null;
   // Reset invalidates the whole store, even if Settings was dismissed while the request was in flight.
   const activeStore = useRef(store);
   useEffect(() => { activeStore.current = store; return () => { activeStore.current = null; }; }, [store]);
   const st = stores?.stores.find((s) => s.name === store);
+  const label = store ? workspaceLabel(store) : "";
   useEffect(() => {
     let live = true; // only the latest answer counts (an older one may describe a store still being created)
-    sget<{ default: string; stores: StoreStatus[] }>("/stores").then((r) => { if (live) setStores(r); }).catch((e) => live && setMsg({ text: errText(e), error: true }));
+    sget<{ default: string; stores: StoreStatus[] }>("/stores").then((r) => { if (live) { setStores(r); setLoadError(null); } })
+      .catch((e) => { if (live) { setLoadError(errText(e)); setMsg({ text: errText(e), error: true }); } });
     return () => { live = false; };
   }, [tick]);
+  /** Put a store's status from an init answer into the list now, before the list is read again. */
+  const known = useCallback((s: StoreStatus) => setStores((prev) => prev && {
+    ...prev, stores: [...prev.stores.filter((x) => x.name !== s.name), s].sort((a, b) => a.name.localeCompare(b.name)),
+  }), []);
+  // A workspace that has no file yet is set up on first use of Projects: one request at a time per tab, and the
+  // server's init is idempotent and serialized, so another tab doing the same at once is harmless. An existing store
+  // that is not ready (an older schema, a damaged file) is never changed without the user: Settings shows why.
+  const [setup, setSetup] = useState<{ store: string; error?: string } | null>(null);
+  const settingUp = useRef<string | null>(null);
+  const prepare = useCallback(async (target: string) => {
+    if (settingUp.current) return;
+    settingUp.current = target;
+    setSetup({ store: target });
+    try {
+      const s = await spost<StoreStatus>(`${storePath(target)}/init`);
+      known(s);
+      setSetup(null);
+      setTick((t) => t + 1);
+    } catch (e) {
+      setSetup({ store: target, error: errText(e) });
+    } finally { settingUp.current = null; }
+  }, [known]);
+  const fresh = !!st && !st.exists && !st.ready;
+  useEffect(() => {
+    if (inProject && fresh && st && setup?.store !== st.name) void prepare(st.name);
+  }, [inProject, fresh, st?.name, setup?.store, prepare]);
+  // set up meanwhile (from Settings or another tab): the old failure no longer applies
+  const setupFailed = setup?.store === store && !st?.ready ? setup.error : undefined;
   useEffect(() => {
     if (!store || !st?.ready) return;
     let live = true;
@@ -177,7 +211,8 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     } finally { setCreating(false); }
   };
   const closeSettings = () => { setSettings(false); settingsButton.current?.focus(); };
-  const storeChanged = (next: string, message: string) => {
+  const storeChanged = (next: string, message: string, status?: StoreStatus) => {
+    if (status) known(status);
     setProjects(null);
     setWorkflow(null);
     navigate({ store: next, project: null, item: null });
@@ -185,20 +220,20 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     refresh();
   };
   const projectName = projects?.find((p) => p.project === project)?.name;
-  const switchWorkspace = async (next: Workspace) => {
-    if (workspace === "packages" && !(await leaveSkillPackage())) return;
+  const switchSection = async (next: Section) => {
+    if (section === "packages" && !(await leaveSkillPackage())) return;
     setSettings(false);
     setNaming(false);
     setDiscussion(null);
-    setWorkspace(next);
+    setSection(next);
   };
   return (
     <div className="agentsys-view as-view" data-testid="as-view" data-store={store ?? ""} data-project={project ?? ""}>
       <div className="as-panel" data-testid="as-panel">
-        <div className="agentsys-head as-nav" data-testid="as-nav" data-workspace={workspace}>
+        <div className="agentsys-head as-nav" data-testid="as-nav" data-section={section}>
           <strong className="as-brand">Agent Studio</strong>
-          <select aria-label="Studio workspace" data-testid="as-workspace" value={workspace}
-            onChange={(e) => void switchWorkspace(e.target.value as Workspace)}>
+          <select aria-label="Studio section" data-testid="as-section" value={section}
+            onChange={(e) => void switchSection(e.target.value as Section)}>
             <option value="projects">Projects</option>
             <optgroup label="Shared resources">
               <option value="teams">Teams</option>
@@ -212,16 +247,16 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
             <span className="small muted as-nav-hint" title="Design teams, run tasks and review history.">{team && teamTab === "runs"
               ? "Run tasks, approve turns and review history." : "Design teams, run tasks and review history."}</span>
           </> : !inProject ? <>
-            {workspace !== "components" && <ListToggle shown={!resourceList.folded} what={workspace === "packages" ? "package list" : "workflow list"}
+            {section !== "components" && <ListToggle shown={!resourceList.folded} what={section === "packages" ? "package list" : "workflow list"}
               onToggle={() => resourceList.setFolded(!resourceList.folded)} test="as-resource-list" />}
             <span className="small muted as-nav-hint">Shared across projects</span>
           </> : <>
           <div className="as-row" data-testid="as-picker">
-            <label className="small">Store{" "}
+            {(stores?.stores.length ?? 0) > 1 && <label className="small">Workspace{" "}
               <select value={store ?? ""} onChange={(e) => navigate({ store: e.target.value, project: null, item: null })} data-testid="as-store">
-                {(stores?.stores ?? []).map((s) => <option key={s.name} value={s.name}>{s.name}{s.default ? " (default)" : ""}</option>)}
+                {(stores?.stores ?? []).map((s) => <option key={s.name} value={s.name}>{workspaceLabel(s.name)}{s.default && s.name !== "default" ? " (default)" : ""}</option>)}
               </select>
-            </label>
+            </label>}
             <label className="small" data-testid="as-projects">Project{" "}
               <select aria-label="Open project" value={project ?? ""} disabled={!projects?.length} onChange={(e) => openProject(e.target.value || null)} data-testid="as-picker-project">
                 <option value="">{projects?.length === 0 ? "No project yet." : "Open project…"}</option>
@@ -246,7 +281,10 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           <button type="button" className="btn small" onClick={() => setNaming(false)}>Close</button>
         </form>}
         {settings && <StudioSettings key={store} st={st} creating={creating} onClose={closeSettings} onChange={storeChanged}
-          onReset={(target) => { if (activeStore.current === target) storeChanged(target, `${target} was reset`); }} />}
+          onReset={(target, status) => {
+            known(status);
+            if (activeStore.current === target) storeChanged(target, `${workspaceLabel(target)} was reset`);
+          }} />}
         {inProject && <Status msg={msg} />}
       </div>
       {teams && <section className="as-teams" aria-label="Teams" data-testid="as-teams" data-list={listShown ? "shown" : "folded"} data-tab={team ? teamTab : ""}>
@@ -259,7 +297,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           onTab={onTeamTab} onChanged={onChanged} onDeleted={() => { openTeam(null); onChanged(); }} />
           : <div className="agentsys-empty as-start"><strong>Teams</strong>Select a team to design, deploy or review runs, or create one from a template.</div>}
       </section>}
-      <SharedResources workspace={workspace} flowList={flowList} pkgList={pkgList} select={setWorkspace}
+      <SharedResources section={section} flowList={flowList} pkgList={pkgList} select={setSection}
         initial={initial} version={version} onChanged={onChanged} leaveRef={leaveRef} />
       <div className="as-keep" hidden={!inProject}>
       {store && project && projectName
@@ -267,16 +305,28 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
             onSelect={(id) => navigate({ store, project, item: id })} onMissing={() => openProject(null)}
             onImported={(id) => { refresh(); openProject(id); }} onMsg={setMsg} />
         : <div className="agentsys-empty as-start" data-testid="as-empty">
-            {!st ? "Loading stores…" : !st.ready ? <>
-              <strong>Set up Agent Studio</strong>
-              <span className="muted">Initialize {st.name} or add a store in Settings.</span>
-              <button className="btn primary" data-testid="as-setup" onClick={() => setSettings(true)}>Set up store</button>
-            </> : <>
-              <strong>{projects?.length ? "Open a project" : "Start a workflow"}</strong>
-              <span className="muted">Choose a project above or use New project to start a blank workflow.</span>
+            {loadError && !st ? <>
+              <strong>Agent Studio could not open your workspaces</strong>
+              <span className="muted" role="alert" data-testid="as-load-error">{loadError}</span>
+              <button className="btn primary" data-testid="as-load-retry" onClick={refresh}>Try again</button>
+            </> : !st ? <span data-testid="as-loading">Opening your workspace…</span> : setupFailed ? <>
+              <strong>{label} could not be set up</strong>
+              <span className="muted" role="alert" data-testid="as-setup-error">{setupFailed}</span>
+              <div className="as-row">
+                <button className="btn primary" data-testid="as-setup-retry" onClick={() => void prepare(st.name)}>Try again</button>
+                <button className="btn" data-testid="as-setup" onClick={() => setSettings(true)}>Open settings</button>
+              </div>
+            </> : !st.ready && (fresh || setup?.store === st.name) ? <span data-testid="as-preparing">Setting up {label}…</span> : !st.ready ? <>
+              <strong>{label} needs an update</strong>
+              <span className="muted">This workspace was made by an older version or cannot be opened. Settings shows why and can update it.</span>
+              <button className="btn primary" data-testid="as-setup" onClick={() => setSettings(true)}>Open settings</button>
+            </> : !projects ? <span>Opening {label}…</span> : <>
+              <strong>{projects.length ? "Open a project" : "Start your first project"}</strong>
+              <span className="muted">{projects.length ? "Choose a project above, or start a new one with a blank workflow." : "A project holds your workflows and their components. It starts with a blank workflow."}</span>
+              <button className="btn primary" disabled={creating} data-testid="as-start-project" onClick={() => { setSettings(false); setNaming(true); }}>New project</button>
             </>}
-            <span className="muted small">Teams, Workflows, Skill packages and the Component library need no store.</span>
-            <button className="btn" onClick={() => void switchWorkspace("teams")}>Open Teams · no store required</button>
+            <span className="muted small">Teams, Workflows, Skill packages and the Component library are shared by every workspace.</span>
+            <button className="btn" onClick={() => void switchSection("teams")}>Open Teams</button>
           </div>}
       </div>
     </div>
@@ -285,17 +335,17 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
 
 /** The shared host uses raw workflow/package IDs, never project definitions or store credentials.
  * Keep the workflow working copy through round trips; package drafts have their own leave guard. */
-function SharedResources({ workspace, flowList, pkgList, select, version, onChanged, initial, leaveRef }: SharedProps & {
+function SharedResources({ section, flowList, pkgList, select, version, onChanged, initial, leaveRef }: SharedProps & {
   initial: Location;
-  workspace: Workspace; flowList: Pane; pkgList: Pane; select: (next: Workspace) => void;
+  section: Section; flowList: Pane; pkgList: Pane; select: (next: Section) => void;
 }) {
   const [flow, setFlow] = useState(initial.workspace === "workflows" ? initial.id ?? null : null);
   const [pkg, setPkg] = useState(initial.workspace === "packages" ? initial.id ?? null : null);
   const [generation, setGeneration] = useState(0);
-  const workflows = workspace === "workflows", packages = workspace === "packages";
+  const workflows = section === "workflows", packages = section === "packages";
   useEffect(() => {
-    if (workflows || packages) writePersistentState("studio.location", { workspace, id: workflows ? flow : pkg });
-  }, [workspace, workflows, packages, flow, pkg]);
+    if (workflows || packages) writePersistentState("studio.location", { workspace: section, id: workflows ? flow : pkg });
+  }, [section, workflows, packages, flow, pkg]);
   const openFlow = (id: string) => {
     const open = () => { setFlow(id); select("workflows"); };
     if (flow && flow !== id) leaveWorkflow(leaveRef, open); else open();
@@ -316,7 +366,7 @@ function SharedResources({ workspace, flowList, pkgList, select, version, onChan
     onChanged();
   };
   return <>
-    {workspace === "components" && <section className="as-keep" aria-label="Shared component library" data-testid="as-shared-library">
+    {section === "components" && <section className="as-keep" aria-label="Shared component library" data-testid="as-shared-library">
       <LibraryView onOpenWorkflow={openFlow} onOpenCaller={(c) => openFlow(c.workflow)} onChanged={libraryChanged} />
     </section>}
     {packages && <section className="as-resources" aria-label="Shared Skill packages" data-testid="as-packages">
@@ -344,7 +394,8 @@ function SharedResources({ workspace, flowList, pkgList, select, version, onChan
 }
 
 function StudioSettings({ st, creating, onClose, onChange, onReset }: {
-  st?: StoreStatus; creating: boolean; onClose: () => void; onChange: (store: string, message: string) => void; onReset: (store: string) => void;
+  st?: StoreStatus; creating: boolean; onClose: () => void; onChange: (store: string, message: string, status?: StoreStatus) => void;
+  onReset: (store: string, status: StoreStatus) => void;
 }) {
   const [name, setName] = useState("");
   const [token, setToken] = useState(studioToken);
@@ -354,6 +405,7 @@ function StudioSettings({ st, creating, onClose, onChange, onReset }: {
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const store = st?.name;
+  const label = store ? workspaceLabel(store) : "";
   useEffect(() => {
     if (!store || !st?.ready) return;
     let live = true;
@@ -363,16 +415,16 @@ function StudioSettings({ st, creating, onClose, onChange, onReset }: {
   }, [store, st?.ready]);
   const save = async (target: string, reset = false) => {
     if (!target || busy || creating) return;
-    if (reset && !(await confirmAction({ title: `Reset the store ${target}?`, message: `Delete every project, component, revision and run of the store ${target} (its file agent-studio/${target}.sqlite3 in the state directory) and initialize it again. Other stores are not touched.`, confirmLabel: `Reset ${target}` }))) return;
+    const what = workspaceLabel(target);
+    if (reset && !(await confirmAction({ title: `Reset the workspace ${what}?`, message: `Delete every project, component, revision and run in the workspace ${what} and start it again empty. Other workspaces are not touched.`, confirmLabel: `Reset ${what}` }))) return;
     setBusy(true);
     setMsg(null);
     try {
       if (reset) {
-        await spost(`${storePath(target)}/reset`, { confirm: target });
-        onReset(target);
+        onReset(target, await spost<StoreStatus>(`${storePath(target)}/reset`, { confirm: target }));
       } else {
-        await spost(`${storePath(target)}/init`);
-        if (mounted.current) onChange(target, `${target} initialized`);
+        const s = await spost<StoreStatus>(`${storePath(target)}/init`);
+        if (mounted.current) onChange(target, target === store ? `${what} is ready` : `Workspace ${what} created`, s);
       }
     } catch (e) { setMsg({ text: errText(e), error: true }); }
     finally { setBusy(false); }
@@ -382,13 +434,15 @@ function StudioSettings({ st, creating, onClose, onChange, onReset }: {
       onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
       <div className="as-row"><strong>Studio settings</strong><button className="btn small" autoFocus onClick={onClose} data-testid="as-settings-close">Close</button></div>
       {st && <>
-        <strong>Store · {store}</strong>
-        <div className="small muted" data-testid="as-store-status" data-ready={st.ready ? "true" : "false"}>{st.ready ? `ready · schema ${st.schema} · ${short(st.store ?? "")}` : st.problem ?? "not initialized"}</div>
-        {!st.ready && <button className="btn primary" disabled={busy || creating} onClick={() => void save(st.name)} data-testid="as-init">Initialize {store}</button>}
+        <strong>Workspace · {label}</strong>
+        <div className="small muted" data-testid="as-workspace-state" data-ready={st.ready ? "true" : "false"}>
+          {st.ready ? "Ready" : st.exists ? "Needs an update before it can open" : "Not set up yet"}</div>
+        {!st.ready && <button className="btn primary" disabled={busy || creating} onClick={() => void save(st.name)} data-testid="as-init">{st.exists ? `Update ${label}` : `Set up ${label}`}</button>}
       </>}
-      <form className="as-row" onSubmit={(e) => { e.preventDefault(); void save(name.trim()); }}>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New store name" aria-label="New store name" data-testid="as-new-store" />
-        <button className="btn small" disabled={busy || creating || !name.trim()} data-testid="as-new-store-go">Add store</button>
+      <form className="as-block" onSubmit={(e) => { e.preventDefault(); void save(name.trim()); }}>
+        <label className="small">New workspace <input value={name} onChange={(e) => setName(e.target.value)} placeholder="name, e.g. team-notes" aria-label="New workspace name" data-testid="as-new-store" /></label>
+        <span className="small muted">Lowercase letters, digits, - and _. Each workspace has its own projects, runs and people.</span>
+        <button className="btn small" disabled={busy || creating || !name.trim()} data-testid="as-new-store-go">Create workspace</button>
       </form>
       {st?.ready && <>
         <strong data-testid="as-whoami">Acting as {principal || "—"}</strong>
@@ -399,11 +453,18 @@ function StudioSettings({ st, creating, onClose, onChange, onReset }: {
           onChange(st.name, "Studio principal changed");
         }}>
           <label className="small">Principal token <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" aria-label="Studio principal token" data-testid="as-token" /></label>
-          <span className="small muted">Leave blank to use the store owner. Applying a change closes the current project.</span>
+          <span className="small muted">Leave blank to act as the workspace owner. Applying a change closes the current project.</span>
           <button className="btn small" disabled={busy || token === studioToken()} data-testid="as-token-apply">Apply token</button>
         </form>
-        <div className="as-row"><span className="small muted">Delete all projects in {store}</span><button className="btn small danger" disabled={busy || creating} onClick={() => void save(st.name, true)} data-testid="as-reset">Reset…</button></div>
+        <div className="as-row"><span className="small muted">Delete all projects in {label}</span><button className="btn small danger" disabled={busy || creating} onClick={() => void save(st.name, true)} data-testid="as-reset">Reset workspace…</button></div>
       </>}
+      {st && <details className="small as-advanced" data-testid="as-advanced">
+        <summary>Advanced</summary>
+        <div className="muted" data-testid="as-store-status" data-ready={st.ready ? "true" : "false"}>
+          Store <code>{st.name}</code> · database <code>agent-studio/{st.name}.sqlite3</code> in the state directory
+          {st.ready ? ` · ready · schema ${st.schema} · ${short(st.store ?? "")}` : ` · ${st.problem ?? "not initialized"}`}
+        </div>
+      </details>}
       <Status msg={msg} test="as-settings-msg" />
     </section>
   );

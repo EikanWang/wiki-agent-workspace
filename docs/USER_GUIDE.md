@@ -1823,17 +1823,17 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 
 ## Agent Studio (design, run and debug typed agent workflows)
 
-**Agent Studio** uses the three linked boxes icon in the activity bar. The workspace picker is beside its title. **Projects** has its own Library
-for each project. The other four workspaces use existing records and need no Studio store
-or project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
+**Agent Studio** uses the three linked boxes icon in the activity bar. The section picker is beside its title. **Projects** has its own Library
+for each project. The other four sections (Teams, Workflows, Skill packages, Component library) are shared by every
+workspace and need no project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
 
-The header is one compact row in every workspace. **Hide list** / **Show list** folds the list on the left
+The header is one compact row in every section. **Hide list** / **Show list** folds the list on the left
 (the team list in Teams). Every list and side panel with a divider can be resized by dragging the divider or
 by focusing it and pressing Left or Right (Shift for larger steps). Home restores the default width. Studio
 remembers the widths and, for the Teams list, whether it is folded. Secondary actions sit under **More** menus,
 which close with Escape.
 
-- **Teams.** Choose **Teams** or **Open Teams** on the welcome screen. No store or project is required. Select
+- **Teams.** Choose **Teams** or **Open Teams** on the welcome screen. No project is required. Select
   a saved team, or choose a template and **+ New**. See [designing teams](#agent-systems-teams-of-agents). Select a node to edit its role, instructions, model, skills
   and permissions. **Find agent** scrolls to a node; choose **Team settings** there for the entry and limits.
   **Hide list** folds the team list. The team list and the inspector have dividers that you can resize and fold.
@@ -1847,7 +1847,7 @@ which close with Escape.
   while you scroll. Opening Deploy & runs folds the team list to a thin strip so the run gets the width.
   **Show list** (or the strip) opens it again, and **Design** keeps its own choice. The task box, **Hide history**
   and **Run** share one row. **Hide history** frees space for the graph. Use **Show history** to expand it
-  again; its divider is resizable. Returning to Teams from another Studio workspace reopens the selected run.
+  again; its divider is resizable. Returning to Teams from another Studio section reopens the selected run.
   If it was deleted elsewhere, Teams opens the newest remaining run or shows **No run yet**.
   **Design** edits the current team; each run keeps its original team snapshot. Discussion links still open
   the corresponding run in **Teams**.
@@ -1855,7 +1855,7 @@ which close with Escape.
   One toolbar holds the title, the views, the revision, the status and (for older workflows) Save. **More**
   holds the registry, **Export** and **Delete**. The canvas toolbar keeps the view, zoom and replay controls
   visible. Its own **More** holds Fold all, Expand all, Group into Loop, Extract as Agent, Delete and the legend.
-  Switching workspaces keeps the current editor open. If you replace a workflow with unsaved changes, you can
+  Switching sections keeps the current editor open. If you replace a workflow with unsaved changes, you can
   cancel, discard, or save a draft when available. Apply raw JSON before saving it.
 - **Skill packages.** Create, import or edit a shared draft. When leaving with unsaved operations, choose
   **Save**, **Discard** or **Cancel**. From a workflow, **Open bound Skill** shows the read-only package.
@@ -1872,20 +1872,26 @@ which close with Escape.
 - **Projects** is the local designer and debugger for typed workflows. Project agents answer through deterministic
   local test providers. See [AGENT_STUDIO.md](AGENT_STUDIO.md).
 
-- **Stores.** Choose a store in the Studio header. Each has its own projects, components, runs and people.
-  On first use, choose **Set up store** → **Initialize**. In **Settings**, **Add store** creates, initializes
-  and selects a named store. Settings also shows readiness, schema and the acting principal. **Apply token**
-  changes the principal for this tab and closes the current project; clear the token and apply to return to the
-  store owner. **Reset…** deletes and re-creates the selected store after you confirm its name and file
-  (`agent-studio/<store>.sqlite3` in the state directory).
-- **Projects.** Choose **New project**, enter a name and select **Create** (store admins). The Designer opens a saved root workflow
+- **Workspaces.** A workspace holds its own projects, components, runs and people. The first time you open
+  **Projects**, Agent Studio sets up your **Personal** workspace by itself (or the default workspace your
+  administrator configured), so you can choose **New project** right away. If that fails, the reason is shown with
+  **Try again**. With a single workspace there is no workspace picker; it appears beside **Project** once you have
+  two or more. **Settings → New workspace** creates a named workspace (lowercase letters, digits, `-` and `_`) and
+  opens it. A workspace made by an older version is never changed by itself: it shows *needs an update*, and
+  **Settings → Update** brings it up to date (the same as **Initialize** before). Settings also shows the acting
+  principal. **Apply token** changes the principal for this tab and closes the current project; clear the token
+  and apply to act as the workspace owner again. **Reset workspace…** deletes every project, component, revision
+  and run of the selected workspace after you confirm, and starts it empty; other workspaces are not touched.
+  **Settings → Advanced** shows the technical details: the store name, its database file
+  (`agent-studio/<store>.sqlite3` in the state directory), the schema, and why a workspace cannot open.
+- **Projects.** Choose **New project** (in the header, or on the welcome screen), enter a name and select **Create** (workspace admins). The Designer opens a saved root workflow
   draft with the same name, no inputs and one unconfigured **End**. **Add input** creates a run input in the Data
   editor. **Add Node** focuses the searchable palette. Choosing an End stencil configures the existing End.
   You can **Save draft** while the graph is incomplete. **Validate** shows what to fix before you can freeze and
   run it. Use **New** for another workflow in this project or **Open…** to switch workflows. The **Project**
   picker opens the project's matching workflow, or its first available workflow. The picker and **New project**
   are available even with the main sidebar hidden.
-- **Coming back.** After a reload, Agent Studio opens the same store, project and component again, and a workflow
+- **Coming back.** After a reload, Agent Studio opens the same workspace, project and component again, and a workflow
   keeps its selection and viewport.
 - **Library → Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role, source), name it and **Create**.
   Projects without workflows open here. You can build reusable components before creating a workflow. Creating or
@@ -1917,8 +1923,8 @@ which close with Escape.
     source tool in the project) or *pinned* (only a Tool or an Agent that ticks it under its Sources). The folder is
     read each time a tool runs, not copied when you freeze, so keep its content stable while runs that read it
     matter. Tools name a file as `<Source name>/<path in the folder>`: they never leave the folder (no `..`, no
-    symlink out of it), skip binary files and read text files up to 1 MiB. An existing store gets the source tools
-    after **Initialize** (it shows *migration required* until then).
+    symlink out of it), skip binary files and read text files up to 1 MiB. An existing workspace gets the source tools
+    after **Settings → Update** (it shows *needs an update* until then).
   - **Policy**: pick the host grants it allows (the list comes from the host; tick **inherit the host ceiling** to
     allow whatever the host grants now) and a budget: how many times each Agent bound to the Policy may be
     activated in one run (a retry counts once). The activation past it stops the run **blocked** with
@@ -1994,7 +2000,7 @@ which close with Escape.
       ports). What the CLI may do on its own is shown under the choice: Codex runs in its read-only sandbox and
       Antigravity in plan mode, but OpenCode keeps its own configured permissions (its tools may read files, run
       commands or use the web if your OpenCode configuration allows it). Each session starts in an empty scratch
-      folder. The conversation is kept in the store (a reload or a restart keeps it).
+      folder. The conversation is kept in the workspace (a reload or a restart keeps it).
     - **Discuss** talks it through: the Copilot answers, says what is unclear or not possible, and asks a few plain
       questions. It remembers the conversation (a reload or a restart keeps it), so follow-ups like *"another agent is
       fine"* work.
@@ -2024,8 +2030,9 @@ which close with Escape.
       documents asks for them as an input that you paste when you run it, and the Copilot says so. Its answers come
       from a model: read the proposal before you apply it. It can use this host's deterministic actions (with what
       each reads, writes and changes), and routes on the checkers' yes/no answers rather than asking another model.
-    - **An existing store** (made before the Copilot) shows *migration required* until **Initialize** (or
-      `python -m backend.app.studio --server auto init`); that adds the Copilot's tables and changes nothing else.
+    - **An existing workspace** (made before the Copilot) shows *needs an update* (*migration required* under
+      **Settings → Advanced**) until **Settings → Update** (or `python -m backend.app.studio --server auto init`);
+      that adds the Copilot's tables and changes nothing else.
   - **＋ New Agent** (palette → **Agents**) creates a reusable Agent of this project and places it in one step.
     Click it, press **Enter** on it, or drag it onto the canvas or into a Loop (with a Loop selected it goes inside).
     The new Agent is frozen at r1 and listed under Definitions as `Agent` (then `Agent 2`, …). It has one Text output
@@ -2227,7 +2234,7 @@ which close with Escape.
   every claim that depends on them are reopened and researched again; a partial answer lists the open questions and
   which of them the final review judged not covered.
 - **Copy a workflow.** A workflow revision can be exported with the exact components it uses and imported into a
-  project of the same store as a draft, previewed first (an API call for now: see
+  project of the same workspace as a draft, previewed first (an API call for now: see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#export-and-import)). A copy with a missing, changed, foreign or unreadable
   component, a taken name or a call back into itself is refused whole.
 - **Performance pack.** With the `perf` pack installed you can draw a profile / validate / review / merge optimizer
@@ -2271,8 +2278,8 @@ which close with Escape.
   bound and goal with its unit) before any profiling. A run may be pinned to one of the workflow's authorized
   profiles (the optional `profile` input); a pin outside them fails the run with `access_denied`. A request for a
   device no authorized profile covers ends `partial` with `profile_unavailable`; no other device is used instead.
-- **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
-  store's `.principals.json`) into **Settings → Principal token** and choose **Apply token**.
+- **People.** The signed-in user is the workspace's owner. To act as the workspace's reviewer, paste its token
+  (from the store's `.principals.json` beside its database file) into **Settings → Principal token** and choose **Apply token**.
 
 Capability packs and a project's source documents are installed by the operator with
 `python -m backend.app.studio` (see [AGENT_STUDIO.md](AGENT_STUDIO.md#capability-packs-and-source-collections)).

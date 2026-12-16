@@ -651,7 +651,7 @@ frontend/src/
                    FileViewer, MarkdownPreview, UmlDiagram, GraphView,
                    SequenceView; lazy-loaded)
     Local files    LocalPanel, LocalEditor, LocalChat
-    agent studio   AgentStudio's workspace picker separates Projects from four shared workspaces.
+    agent studio   AgentStudio's section picker separates Projects from four shared sections.
                    SharedResources hosts WorkflowsList/WorkflowView, SkillPackagesList/SkillPackageEditor and
                    LibraryView on their default host APIs. Studio handles package links while active; the workflow
                    list handles composition links even when folded. WorkflowLeave consults the mounted editor
