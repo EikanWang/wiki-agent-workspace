@@ -40,7 +40,7 @@ REQUIRED = {"title", "instructions", "model", "outputs", "outcomes"}
 MODEL_KEYS = {"adapter", "settings", "from"}
 ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 OUTCOME_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
-REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}@[1-9][0-9]{0,5}")
+REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}@[1-9][0-9]{0,5}")
 MAX_AGENTS = 32
 MAX_INSTRUCTIONS = 20000
 RESERVED_OUTCOMES = ("end", "timeout")
@@ -324,6 +324,6 @@ def is_placed(n: Any) -> bool:
 
 
 def describe(agents: dict[str, Any], reg: NativeRegistry) -> list[dict[str, Any]]:
-    """The composed Agent handlers as the registry describes them (what the canvas merges into its palette)."""
+    """The composed Agent handlers as the registry describes them (what the canvas adds to its palette)."""
     names = {handler_of(a) for a in agents}
     return [h for h in reg.describe()["handlers"] if h["name"] in names]
