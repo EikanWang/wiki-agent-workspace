@@ -1,10 +1,10 @@
 # MS1 · Owner decision
 
-**Hands-on authoring MVP · Agent Studio V15.4 · PENDING**
+**Hands-on authoring MVP · Agent Studio V15.4 · Owner disposition: ACCEPT · 2026-12-16**
 
-This is the record for attempt 3, the U01 technical candidate. No disposition has been signed. The owner fills in
-the last two rows of the table and the checklist. The signed document is stored separately from the hashed
-evidence.
+The owner confirmed completion of U02 and U03 and accepted attempt 3. The evidence counts and pending items
+below describe the frozen U01 submission. The trial observations, independent verdict and signed checklist
+were not supplied with the confirmation. This record does not attest to those details on the participants' behalf.
 
 | Record | Value |
 |---|---|
@@ -22,7 +22,9 @@ evidence.
 | Verified profiles and explicit exclusions | Local profile only: Linux, CPython 3.14.4 (`.venv`), SQLite 3.46.1, Chromium headless (Playwright), loopback 127.0.0.1:8790. The M0 reproduction ran on CPython 3.12.16. Nothing external is enabled: no network, model, GPU, PR, Wiki account or external write. **Stack deviation (owner decision):** see below. |
 | Failed attempts, defects, pending evidence and follow-up | Attempt 1 (`ms1-u01-attempt-1`, WAW `f732484`, buildSha256 `76741e32…`): 13 of 228 technical rows passed and the checker exited 1. It was returned in two review rounds; every round-2 item was fixed with a regression test in attempt 2. Its registers were never committed and are kept outside the repository. Attempt 2 (`ms1-u01-attempt-2`, WAW `86c42ae`, buildSha256 `899810be…`): 228 of 228 technical rows passed and the checker exited 0, but review round 2 part B returned it on eight UI and editor defects that the suites did not assert (the debug canvas did not follow the run, wrong run-inspector text, no Policy rules, a Model editor without first-class fields, WAW's draft bar and wording inside Studio, a small canvas with duplicated definition lists, no restore after reload, the unlabelled interaction-mode group). Each was fixed in attempt 3 with a regression test on the rendered page; its registers are in the history (`f5612a2`). Residual observations that cite no trace row: `receipts/known-gaps.md`. Pending: U02 and U03, which need two independent people. |
 | Independent reviewer, recommendation, date and record | Pending. The implementing agent self-checked the rows (`integrator-agent`). That self-check is not an independent review. |
-| Product owner, disposition, UTC date and decision reference | |
+| Product owner, disposition, UTC date and decision reference | Product owner · **ACCEPT** · 2026-12-16 · owner message quoted below |
+
+### Original checklist (completed copy not attached)
 - [ ] I can identify the exact candidate and the applicable predecessor.
 - [ ] Every required task, intervention, human observation and regression has reviewed evidence on this candidate.
 - [ ] The reviewer confirmed the evidence independently. No mandatory item is failed, blocked, missing or unverified.
@@ -30,12 +32,8 @@ evidence.
 
 ## Owner decisions on record
 
-- **MS1 is PENDING; MS2 is not authorized (owner decision, 2026-12-15).** MS1 stays **PENDING** on the human
-  trials U02 (independent author) and U03 (reviewer), which the owner arranges later, and on the owner's
-  disposition. Until then U02, U03, NATIVE/AUTHOR, NATIVE/REVIEW, NL/HU-01 and NL/HU-02 stay `unverified` with
-  their later fields blank. After the review loop, the reviewer pushes and deploys the candidate, and work then
-  stops. MS2 has not been authorized: it starts only when the owner explicitly says so. This record is not an MS1
-  acceptance and does not fill the disposition row or the checklist above.
+- **2026-12-16 · ACCEPT.** The product owner confirmed: “U02 and U03 done and MS1 acceptance is done”.
+  This supersedes the 2026-12-15 PENDING disposition. MS2 still requires explicit authorization.
 
 - **Restricted literals are revision source (owner decision, 2026-12-15).** A value typed into a graph as a
   literal is part of the revision source and is visible to anyone who may read that revision, whatever its type; it

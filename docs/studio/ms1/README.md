@@ -14,10 +14,13 @@ The operator guide for the feature is [../../AGENT_STUDIO.md](../../AGENT_STUDIO
 
 ## Status
 
-U01 is submitted as a runnable candidate (attempt 3). Every one of the 228 technical trace rows is `pass`, and
-the handoff's candidate-only check exits 0 (`receipts/checker-output.txt`). MS1 stays open: the four human rows
-belong to U02 (independent author) and U03 (reviewer), which the owner arranges later. They are `unverified` with
-their later fields blank, as U01 requires.
+**MS1 accepted by the owner on 2026-12-16.** The owner confirmed completion of U02 and U03. See
+[Decision.md](Decision.md) for the confirmation and evidence available here. MS2 has not been authorized.
+
+## Frozen U01 evidence (before the human trials)
+
+All 228 technical trace rows passed for attempt 3. The candidate-only check exited 0 (`receipts/checker-output.txt`).
+The CSVs and tables below preserve the four human rows as `unverified` at submission time.
 
 | Trace rows (228 technical + 4 human) | pass | fail | blocked | unverified |
 |---|---|---|---|---|
