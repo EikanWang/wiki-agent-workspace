@@ -1,6 +1,6 @@
 # Skill packages: the package editor
 
-**Agent systems → Skill packages** is where you write and review *Skill packages*: a folder with a `SKILL.md`
+**Agent Studio → Skill packages** is where you write and review *Skill packages*: a folder with a `SKILL.md`
 (YAML frontmatter with `name` and `description`, then a Markdown body) and whatever files the Skill needs next to it
 (references, scripts, assets). The editor works on **drafts**. It never writes the folder or archive a draft came
 from, and it never runs, renders or fetches anything a package contains.
@@ -285,7 +285,7 @@ everything that writes also needs the CSRF header.
 | `GET /bound` | `host`, `workflow`, `revision`, `path` (node path joined with `/`) | `binding`, `package` (or null), `diagnostics` |
 | `GET /bound/file` | the same, and `file` | The same shape as `GET /drafts/{id}/file` |
 
-In the UI a draft is the selection `skp:<draft id>` of the Agent systems view, and a bound Skill is
+In the UI a draft is the selection `skp:<draft id>` in Agent Studio → Skill packages, and a bound Skill is
 `skp:bound:<base64url of {"host", "workflow", "revision", "nodePath", "returnTo"}>`. Another part of the app opens
 either one with the window event `waw:open-skill-package` (detail `{id}`); `boundSkillId()` in the editor's module
 builds the second form.

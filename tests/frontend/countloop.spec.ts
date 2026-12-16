@@ -6,6 +6,7 @@
  * Everything is done through the editor. The API is used to clean up before a test (the database outlives a test)
  * and to confirm what the editor stored. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import fs from "fs";
 import path from "path";
 
@@ -17,7 +18,7 @@ test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state
 type Call = (method: string, url: string, body?: unknown) => Promise<{ status: number; body: any }>;
 interface Ctx { view: Locator; call: Call; errs: string[]; /** The next browser dialog whose text has `text` is accepted (any other dialog fails the test). */ accept: (text: string) => void }
 
-/** Log in and show the Agent systems panel; the workflows named are deleted first (with their drafts). */
+/** Log in and show Studio Workflows; the workflows named are deleted first (with their drafts). */
 async function open(page: Page, ...clean: string[]): Promise<Ctx> {
   const errs: string[] = [];
   const expected: string[] = [];
@@ -41,7 +42,7 @@ async function open(page: Page, ...clean: string[]): Promise<Ctx> {
     await call("DELETE", `/workflows/${id}`);
     await call("DELETE", `/workflows/${id}/draft`);
   }
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await expect(page.getByTestId("wf-list")).toBeVisible();
   return { view: page.getByTestId("wf-view"), call, errs, accept: (text) => { expected.push(text); } };
 }

@@ -640,12 +640,12 @@ frontend/src/
                    SharedResources hosts WorkflowsList/WorkflowView, SkillPackagesList/SkillPackageEditor and
                    LibraryView on their default host APIs. Studio handles package links while active; the workflow
                    list handles composition links even when folded. WorkflowLeave consults the mounted editor
-                   before replacement or a handoff between the two activities. Package guards and unsaved
+                   before replacing a workflow. Package guards and unsaved
                    operations are keyed by API base to isolate project and host edits.
                    Teams mounts AgentSystemsPanel and AgentSystemView, including Runs, outside the project/store
-                   boundary. Both activities use /agent-systems and /agent-runs. Studio keeps a selected run ID
+                   boundary. Teams uses /agent-systems and /agent-runs. Studio keeps a selected run ID
                    across workspace switches; remounting reads the live run and its system snapshot. Discussion
-                   links still target the original activity. Run submission drains pending edits, blocks on
+                   links open the exact team run in Studio. Run submission drains pending edits, blocks on
                    rejected saves and queues one launch while the request is pending. App's
                    TeamSession orders writes and waits before reopening; editor cleanup queues pending changes
                    and rejected edits stay in memory for correction in the same tab. Projects and the open shared

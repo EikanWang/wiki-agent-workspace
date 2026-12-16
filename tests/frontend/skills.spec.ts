@@ -5,6 +5,7 @@
  * binding resolver in bound.spec.ts. Only the last test here uses a mock, and says so: the answer `sourceAccess:
  * "denied"`, which the resolver of a single-user installation never gives. */
 import { expect, test, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -37,7 +38,7 @@ async function start(page: Page, before?: () => Promise<void>): Promise<string[]
   await login(page);
   for (const d of (await call(page, "GET", `${API}/drafts`)).body.drafts) await call(page, "DELETE", `${API}/drafts/${d.id}`);
   await before?.();
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "packages");
   await expect(page.getByTestId("skp-list")).toBeVisible();
   return errs;
 }

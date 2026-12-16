@@ -1,7 +1,7 @@
-/** The two activities edit the same host resources. Each case owns its data and can run on its own server. */
+/** Studio's host resources. Each case owns its data and can run on its own server. */
 import { randomUUID } from "node:crypto";
 import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
-import { blankProject, create, login, selectNode, stencil, type Call } from "./agentstudio_helpers";
+import { blankProject, create, login, openStudio as studio, reopenStudio, selectNode, stencil, type Call } from "./agentstudio_helpers";
 
 // A shard's server outlives each case. Remove our own callers and drafts before
 // other specs inspect the host library, including when an assertion fails.
@@ -31,12 +31,6 @@ const unique = () => `notes-${randomUUID().slice(0, 8)}`;
 const row = (page: Page, id: string) => page.locator(`[data-testid="wf-item"][data-wf="${id}"]`);
 const item = (page: Page, id: string) => page.locator(`[data-testid="lib-item"][data-id="${id}"]`);
 const workspace = (page: Page) => page.getByTestId("as-workspace");
-async function studio(page: Page, area: string) {
-  if (!(await workspace(page).isVisible())) await page.getByTestId("activity-agentstudio").click();
-  await workspace(page).selectOption(area);
-  await expect(workspace(page)).toHaveValue(area);
-  await expect(page.getByTestId("activity-agentsys")).toBeVisible();
-}
 async function probe(call: Call, id: string) {
   const template = await call("POST", "/workflows/templates/skill-editor-probe");
   const made = await call("POST", "/workflows/import", { text: JSON.stringify({ ...template.body.definition, id }) });
@@ -52,8 +46,9 @@ async function capture(page: Page, info: TestInfo, name: string) {
   }
 }
 
-test("Shared: workflow created in Studio survives workspace changes and a guarded handoff to Agent systems", async ({ page, host }, info) => {
+test("Shared: workflow survives workspace changes, a guarded workflow switch and reopening Studio", async ({ page, host }, info) => {
   const { call, errs } = host;
+  const other = await probe(call, host.workflow());
   const id = host.workflow(), writes: string[] = [];
   page.on("request", (r) => { if (r.url().includes("/api/v1/studio/") && r.method() !== "GET") writes.push(r.url()); });
   await studio(page, "workflows");
@@ -73,19 +68,22 @@ test("Shared: workflow created in Studio survives workspace changes and a guarde
   await studio(page, "workflows");
   await expect(title).toHaveValue("Review draft");
   await capture(page, info, "workflow");
-  await page.getByTestId("activity-agentsys").click();
+  await row(page, other).click();
   await page.getByTestId("confirm-cancel").click();
+  await expect(row(page, id)).toHaveClass(/selected/);
   await expect(title).toHaveValue("Review draft");
-  await page.getByTestId("activity-agentsys").click();
+  await row(page, other).click();
   await page.getByTestId("confirm-save").click();
+  await expect(row(page, other)).toHaveClass(/selected/);
+  await expect(wf).toHaveAttribute("data-native", "true");
   await row(page, id).click();
-  await expect(workspace(page)).toHaveCount(0);
+  await expect(wf.getByTestId("wf-draft-banner")).toContainText("not published yet");
   await expect(title).toHaveValue("Review draft");
   await title.fill("Published notes");
   await wf.getByTestId("wf-save").click();
   await expect(wf.getByTestId("wf-msg")).toContainText("saved as revision 1");
-  await studio(page, "workflows");
-  await row(page, id).click();
+  await reopenStudio(page, "workflows");
+  await expect(row(page, id)).toHaveClass(/selected/);
   await expect(title).toHaveValue("Published notes");
   const saved = (await call("GET", `/workflows/${id}`)).body;
   expect(saved.definition).toMatchObject({ id, title: "Published notes", entry: "result", registry: "test@1", nodes: { result: { handler: "test.result" } } });
@@ -95,10 +93,10 @@ test("Shared: workflow created in Studio survives workspace changes and a guarde
 });
 
 // e2e shard split
-test("Shared: package edits from either activity survive save, cancel, switch and reload", async ({ page, host }, info) => {
+test("Shared: package edits survive save, cancel, workspace switches, reopening Studio and reload", async ({ page, host }, info) => {
   const { call, errs } = host;
   const name = unique();
-  await page.getByTestId("activity-agentsys").click();
+  await studio(page, "packages");
   await page.getByTestId("skp-new").click();
   await page.getByTestId("skp-new-name").fill(name);
   await page.getByTestId("skp-new-description").fill("Review evidence from the synthetic guide");
@@ -111,7 +109,8 @@ test("Shared: package edits from either activity survive save, cancel, switch an
   await source.fill(text);
   await page.getByTestId("skp-save").click();
   await expect(page.getByTestId("skp-dirty")).toHaveAttribute("data-count", "0");
-  await studio(page, "packages");
+  await page.getByTestId("skp-close").click();
+  await expect(source).toHaveCount(0);
   await page.locator(`[data-testid="skp-item"][data-id="${id}"]`).click();
   await expect(source).toHaveValue(text);
   const edited = `${text}Include the section heading.\n`;
@@ -128,9 +127,12 @@ test("Shared: package edits from either activity survive save, cancel, switch an
   await page.getByTestId("skp-unsaved-save").click();
   await expect(page.getByTestId("as-shared-library")).toBeVisible();
   expect((await call("GET", `/skill-packages/drafts/${id}/file?path=SKILL.md`)).body.text).toBe(edited);
-  await page.getByTestId("activity-agentsys").click();
+  await studio(page, "packages");
+  await expect(source).toHaveValue(edited);
+  await reopenStudio(page, "packages");
   await expect(source).toHaveValue(edited);
   await page.reload();
+  await expect(workspace(page)).toHaveValue("packages");
   await expect(source).toHaveValue(edited);
   expect(errs).toEqual([]);
 });
@@ -187,7 +189,7 @@ test("Shared: library caller, bound Skill, derived package and return stay insid
 });
 
 // e2e shard split
-test("Shared: library forks in both directions open the same native draft and preserve its origin", async ({ page, host }, info) => {
+test("Shared: library forks reopen the same native draft and preserve its origin across activity switches", async ({ page, host }, info) => {
   const { call, errs } = host;
   const origin = await probe(call, host.workflow()), a = host.workflow(), b = host.workflow();
   const fork = async (id: string) => {
@@ -198,8 +200,7 @@ test("Shared: library forks in both directions open the same native draft and pr
     await expect(page.getByTestId("wf-view")).toHaveAttribute("data-draft", "true");
     await expect(row(page, id)).toHaveClass(/selected/);
   };
-  await page.getByTestId("activity-agentsys").click();
-  await page.getByTestId("lib-open").click();
+  await studio(page, "components");
   await fork(a);
   await studio(page, "components");
   await item(page, a).click();
@@ -218,10 +219,17 @@ test("Shared: library forks in both directions open the same native draft and pr
   await studio(page, "components");
   await fork(b);
   await expect(workspace(page)).toHaveValue("workflows");
-  await page.getByTestId("activity-agentsys").click();
+  await reopenStudio(page, "workflows");
+  await expect(row(page, b)).toHaveClass(/selected/);
+  // The second fork starts from the original, not the edits saved in the first fork.
+  await selectNode(page.getByTestId("wf-view"), "tune");
+  await expect(page.getByTestId("ncv-loop-max")).toHaveValue("2");
+  await row(page, a).click();
+  await expect(row(page, a)).toHaveClass(/selected/);
   await selectNode(page.getByTestId("wf-view"), "tune");
   await expect(page.getByTestId("ncv-loop-max")).toHaveValue("3");
-  await page.getByTestId("lib-open").click();
+  await studio(page, "components");
+  await page.getByTestId("lib-kind").selectOption("workflow");
   await item(page, b).click();
   await expect(page.getByTestId("lib-origin")).toContainText(`Forked from ${origin} revision 1`);
   expect((await call("GET", `/workflows/${origin}`)).body.revisions).toHaveLength(1);
@@ -267,4 +275,72 @@ test("Shared: project Library and canvas drafts are independent of shared packag
   expect(ids).toContain(sharedDraft);
   expect(ids).not.toContain(projectDraft);
   expect(errs).toEqual([]);
+});
+
+async function legacyLaunch(page: Page, call: Call, resource: string, area: string) {
+  // The account owns the sidebar preference, while the selected record was browser-local.
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("waw.uiState.unsent"))).toBeNull();
+  const prefs = JSON.stringify({ sidebarView: "agentsys", listOpen: true });
+  const saved = await call("PUT", "/ui-state", { state: { "waw.prefs": prefs } });
+  expect(saved.body.state["waw.prefs"]).toBe(prefs);
+  await page.evaluate((id) => localStorage.setItem("waw.agentSystem", id), resource);
+  await page.reload();
+  await expect(page.getByTestId("activity-agentstudio")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("activity-agentsys")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Agent systems", exact: true })).toHaveCount(0);
+  await expect(workspace(page)).toHaveValue(area);
+  await expect(page.getByTestId("as-panel")).not.toContainText(/Agent systems/i);
+  await expect(workspace(page).locator('optgroup[label*="Agent systems" i]')).toHaveCount(0);
+}
+
+// e2e shard split
+test("Retirement: a saved team opens directly in Studio and a later workspace choice supersedes it", async ({ page, host }) => {
+  const name = unique();
+  const made = await host.call("POST", "/agent-systems", { template: "critic", name });
+  expect(made.status).toBe(201);
+  try {
+    await legacyLaunch(page, host.call, made.body.id, "teams");
+    const title = page.getByTestId("as-teams").getByTestId("agentsys-name");
+    await expect(title).toHaveValue(name);
+    await reopenStudio(page, "teams");
+    await expect(title).toHaveValue(name);
+    await studio(page, "projects");
+    await page.reload();
+    await expect(workspace(page)).toHaveValue("projects");
+    await expect(page.getByTestId("as-picker")).toBeVisible();
+    expect(host.errs).toEqual([]);
+  } finally { expect((await host.call("DELETE", `/agent-systems/${made.body.id}`)).status).toBeLessThan(300); }
+});
+
+// e2e shard split
+test("Retirement: a saved workflow opens its native editor in Studio", async ({ page, host }) => {
+  const id = await probe(host.call, host.workflow());
+  await legacyLaunch(page, host.call, `wf:${id}`, "workflows");
+  await expect(row(page, id)).toHaveClass(/selected/);
+  await expect(page.getByTestId("wf-keep")).toHaveAttribute("data-shown", "true");
+  await expect(page.getByTestId("as-workflows").getByTestId("wf-view")).toHaveAttribute("data-native", "true");
+  expect(host.errs).toEqual([]);
+});
+
+// e2e shard split
+test("Retirement: a saved Skill package opens its exact draft in Studio", async ({ page, host }) => {
+  const name = unique();
+  const made = await host.call("POST", "/skill-packages/drafts", { kind: "new", name, description: "Guide notes" });
+  expect(made.status).toBeLessThan(300);
+  host.draft(made.body.id);
+  await legacyLaunch(page, host.call, `skp:${made.body.id}`, "packages");
+  const editor = page.getByTestId("as-packages").getByTestId("skp-view");
+  await expect(editor).toHaveAttribute("data-id", made.body.id);
+  await expect(editor.getByTestId("skp-source")).toHaveValue(new RegExp(name));
+  expect(host.errs).toEqual([]);
+});
+
+// e2e shard split
+test("Retirement: the saved component library opens in Studio without a project", async ({ page, host }) => {
+  await legacyLaunch(page, host.call, "lib:", "components");
+  await expect(page.getByTestId("as-view")).toHaveAttribute("data-project", "");
+  await expect(page.getByTestId("as-shared-library").getByTestId("lib-kind")).toBeVisible();
+  await reopenStudio(page, "components");
+  await expect(page.getByTestId("lib")).toBeVisible();
+  expect(host.errs).toEqual([]);
 });

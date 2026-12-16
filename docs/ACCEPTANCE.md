@@ -33,7 +33,7 @@ python3 -m venv .venv
 (cd frontend && npm ci && npm run build)
 ```
 
-Then open the app, click **Agent systems** in the activity bar, add a template under **Workflows** and use its
+Then open the app, click **Agent Studio** in the activity bar, add a template under **Workflows** and use its
 **Runs** tab. Live model calls of native workflows stay off until `live_models = true` is set in `[workflows]` of
 `config.toml` (see [Live model profiles](WORKFLOWS.md#live-model-profiles)).
 

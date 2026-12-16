@@ -1,6 +1,7 @@
 // E13 (requirements V7, acceptance/Skills.md): the author's view of a schema-2 run, opened in the UI, holds neither
 // the reviewer's private note nor the researcher's query, in what the browser receives or in what the page shows.
 import { expect, test, type Page, type Response } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 
 const TOKEN = "test-access-token-0123456789abcdef";
 const WIKI = "wiki-evidence-review";
@@ -36,7 +37,7 @@ test("E13: the author's view of a schema-2 run opened in the UI holds neither th
   page.on("response", (r: Response) => {
     if (/\/api\/v1\/workflows\/runs\/[0-9a-f-]{36}(\?|$)/.test(r.url())) void r.text().then((body) => got.push({ url: r.url(), body })).catch(() => undefined);
   });
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await page.getByTestId("wf-template").selectOption(WIKI);
   await page.getByTestId("wf-install").click();
   const view = page.getByTestId("wf-view");

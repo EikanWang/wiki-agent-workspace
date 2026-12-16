@@ -50,8 +50,6 @@ const skillName = (ref: string | undefined) => (ref ?? "").replace(/@\d+$/, "");
 const showValue = (v: unknown) => (Array.isArray(v) ? v.join(", ") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
 const requestId = () => `adopt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-export const LIBRARY_ID = "lib:";
-
 /** What this library offers besides finding and inspecting (default: everything this host's library has). */
 export interface LibraryFeatures { viewer?: boolean; drafts?: boolean; fork?: boolean; visibility?: boolean }
 /** Where the library reads (default: this host's `/library` routes). Another product serving the same routes (Agent
@@ -66,17 +64,6 @@ const connect = (base: string, headers?: () => Record<string, string>, features?
 });
 const LibCtx = createContext<LibConn>(connect(""));
 const useLib = () => useContext(LibCtx);
-
-/** The entry of the Agent systems sidebar that opens the library. */
-export function LibraryEntry({ active, onOpen }: { active: string | null; onOpen: () => void }) {
-  return (
-    <div className="lib-entry">
-      <div className="panel-head"><span className="panel-title">Library</span></div>
-      <button className={active === LIBRARY_ID ? "btn lib-open active" : "btn lib-open"} onClick={onOpen} data-testid="lib-open"
-        title="Skills, Agents, workflows, data types, examples, models, tools and stencils of this host">Component library</button>
-    </div>
-  );
-}
 
 function Diags({ list }: { list: Diag[] }) {
   if (!list.length) return null;

@@ -7,12 +7,12 @@ V15.4 handoff on WAW's own workflow engine (`backend/app/workflows`, the native 
 [studio/ms1/](studio/ms1/).
 
 The workspace picker separates **Projects** from four shared workspaces. **Workflows**, **Skill packages** and
-**Component library** use the same editors, records and settings as Agent systems, even before store setup.
+**Component library** use existing records and settings, even before store setup.
 Opening a caller, bound Skill or draft stays in Studio. Use **Projects → Library** for the selected project's
 components. Switching workspaces keeps the project and shared workflow working copies in place.
 
-**Teams** uses the existing Agent systems list, templates, editor, providers and storage. **Deploy & runs**
-starts a task with the saved team or opens a previous run, including a wiki discussion answer. Either activity
+**Teams** uses the existing team list, templates, editor, providers and storage. **Deploy & runs**
+starts a task with the saved team or opens a previous run, including a wiki discussion answer. You
 can follow, approve or stop the same run. Its graph and steps use the snapshot taken at launch, even after
 the design changes. See the [user guide](USER_GUIDE.md#deploying-and-following-a-run) for execution and history.
 

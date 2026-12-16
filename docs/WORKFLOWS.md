@@ -1,6 +1,6 @@
 # Workflows: the visual agent workflow engine
 
-**Agent systems → Workflows** is where you edit and run *workflows*: versioned definitions made of agents, tasks,
+**Agent Studio → Workflows** is where you edit and run *workflows*: versioned definitions made of agents, tasks,
 waits, bounded loops and an end node, executed by a durable engine. It implements
 `Agent_Workflow_Implementation_Requirements_v4.md`. Two templates ship with it, **Wiki evidence review** and
 **Kernel performance optimization** (revision 4, node registry `reference@4`). Each comes with seeded fixtures that
@@ -65,7 +65,7 @@ scripts/start.sh                  # foreground; or scripts/service.sh install fo
 checked-in trace. A failed case prints the first divergent transition (see [Results](#results)). It uses a
 temporary database and leaves no state behind.
 
-In the app: click **Agent systems** in the activity bar. Under **Workflows**, pick a template, click **+ Add**, then
+In the app: click **Agent Studio** in the activity bar. Under **Workflows**, pick a template, click **+ Add**, then
 open the **Runs** tab and click a **▶ fixture** button.
 
 ## Results
@@ -569,7 +569,7 @@ Earlier revisions and their runs stay on the release they name.
 
 One catalogue of what this host can put into a workflow (requirements `Agent_System_V7`, module 01), with the
 publish-and-adopt path of a Skill (module 03 §7.2). The code is `backend/app/workflows/library.py`; the UI is
-**Component library** in the Agent systems sidebar (`frontend/src/components/Library.tsx`).
+**Component library** in the Agent Studio workspace picker (`frontend/src/components/Library.tsx`).
 
 ```bash
 # find / inspect, fork, LIB-01 … LIB-04, the shared-role rule, ADP-01 … ADP-03 (no credentials)

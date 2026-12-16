@@ -3,11 +3,14 @@ import { createPortal } from "react-dom";
 import type React from "react";
 
 /** The views of the activity bar, in their default order. */
-export const ACTIVITIES = ["files", "sessions", "local", "reviews", "development", "agents", "terminal", "insights", "radar", "machines", "agentsys", "agentstudio"] as const;
+export const ACTIVITIES = ["files", "sessions", "local", "reviews", "development", "agents", "terminal", "insights", "radar", "machines", "agentstudio"] as const;
 export type Activity = (typeof ACTIVITIES)[number];
 
 /** `saved` (the user's order) made complete: unknown ids dropped, views it does not have yet added where they belong by default. */
 export function orderOf(saved: readonly string[] | undefined): Activity[] {
+  if (saved?.includes("agentsys") && !saved.includes("agentstudio")) {
+    saved = saved.map(id => id === "agentsys" ? "agentstudio" : id);
+  }
   const known = (saved ?? []).filter((id, k, a): id is Activity => (ACTIVITIES as readonly string[]).includes(id) && a.indexOf(id) === k);
   const out = [...known];
   ACTIVITIES.forEach((id, k) => {

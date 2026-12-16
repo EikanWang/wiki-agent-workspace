@@ -7,6 +7,7 @@
  * server refuses it; it says so where it does. The one state the resolver never produces (`sourceAccess: "denied"`)
  * is the small mocked test at the end of skills.spec.ts. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import fs from "fs";
 import path from "path";
 
@@ -28,7 +29,7 @@ test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state
 type Call = (method: string, url: string, body?: unknown) => Promise<{ status: number; body: any }>;
 interface Ctx { view: Locator; call: Call; errs: string[]; /** The next browser dialog whose text has `text` is accepted (any other dialog fails the test). */ accept: (text: string) => void }
 
-/** Log in and show the Agent systems panel; the workflows named and every Skill package draft are deleted first. */
+/** Log in and show Studio Workflows; the workflows named and every Skill package draft are deleted first. */
 async function open(page: Page, ...clean: string[]): Promise<Ctx> {
   const errs: string[] = [];
   const expected: string[] = [];
@@ -53,7 +54,7 @@ async function open(page: Page, ...clean: string[]): Promise<Ctx> {
     await call("DELETE", `/workflows/${id}/draft`);
   }
   for (const d of (await call("GET", "/skill-packages/drafts")).body.drafts) await call("DELETE", `/skill-packages/drafts/${d.id}`);
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await expect(page.getByTestId("wf-list")).toBeVisible();
   return { view: page.locator('[data-testid="wf-view"]:not([data-native])'), call, errs, accept: (text) => { expected.push(text); } };
 }
@@ -213,11 +214,19 @@ test("Legacy: exactly the six Agent nodes of the two shipped workflows open thei
 
   // the draft still knows its workflow when the tab's memory of it is gone (another tab, a restart)
   await page.evaluate((k) => sessionStorage.removeItem(k), `waw.skp.return.${did}`);
+  await openStudio(page, "packages");
+  await expect(draft).toHaveAttribute("data-id", did);
+  await draft.getByTestId("skp-close").click();
+  await expect(draft).toHaveCount(0);
   await page.locator(`[data-testid="skp-item"][data-id="${did}"]`).click();
   await expect(draft.getByTestId("skp-source")).toHaveValue(/A note of my own/);
   await draft.getByTestId("skp-return").click();
   await expect(view.getByTestId("wf-title")).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem("waw.agentSystem"))).toBe(`wf:${wf}`);
+  await expect(page.getByTestId("as-workspace")).toHaveValue("workflows");
+  await expect(item(page, wf)).toHaveClass(/selected/);
+  await page.reload();
+  await expect(item(page, wf)).toHaveClass(/selected/);
+  await expect(view.getByTestId("wf-title")).toBeVisible();
 
   // ---- the host is as it was: graph, revisions, release, binding and the Skill the release ships
   for (const id of [WIKI, PERF]) {
@@ -325,14 +334,23 @@ test("Unsaved edits: an edited graph or a draft has no resolved binding; a kept 
   const now = (await call("GET", `/workflows/${PERF}`)).body;
   expect([(now.revisions as { revision: number }[]).map((r) => r.revision), now.definition.title, now.draft]).toEqual([[4, 5], "Kernel performance, revised", null]);
 
-  // ---- the kept workflow is dropped once something that is neither it nor a Skill package is shown
+  // Closing a package keeps the workflow; explicitly discard its edits before reloading the saved head.
+  await openStudio(page, "packages");
   await page.locator('[data-testid="skp-item"]').first().click();
   await expect(draftView(page)).toBeVisible();
   await expect(page.locator('[data-testid="wf-keep"][data-shown="false"] [data-testid="wf-view"]')).toHaveCount(1);
   await draftView(page).getByTestId("skp-close").click();
   await expect(page.getByTestId("skp-view")).toHaveCount(0);
-  await expect(page.getByTestId("wf-keep")).toHaveCount(0);
-  await item(page, PERF).click();
+  await expect(page.getByTestId("wf-keep")).toHaveAttribute("data-shown", "false");
+  await openStudio(page, "workflows");
+  await expect(page.getByTestId("wf-keep")).toHaveAttribute("data-shown", "true");
+  await expect(view.getByTestId("wf-json")).toHaveValue(/An edit that is not saved/);
+  expect(await marked(page)).toBe("kept");
+  await view.getByTestId("wf-tab-design").click();
+  await view.getByTestId("wf-discard").click();
+  await expect(view.getByTestId("wf-msg")).toHaveText("");
+  await page.reload();
+  await expect(item(page, PERF)).toHaveClass(/selected/);
   await expect(view.getByTestId("wf-title")).toHaveText("Kernel performance, revised");
   await expect(view.getByTestId("wf-revision")).toHaveValue("5");
   expect(await marked(page)).toBeNull();

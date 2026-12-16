@@ -131,7 +131,7 @@ export default function ModelChoice({ value, onChange, session, provider, provid
       {systems && teams.length > 0 ? <optgroup label="Agents">{(provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}</optgroup>
         : (provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}
       {systems && teams.length > 0 && (
-        <optgroup label="Agent systems">
+        <optgroup label="Agent Studio teams">
           {teams.map((t) => <option key={t.id} value={`sys:${t.id}`}>▣ {t.name}</option>)}
         </optgroup>
       )}

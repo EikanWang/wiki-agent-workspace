@@ -225,7 +225,7 @@ class JobManager:
         else:
             self._finish(job_id, "failed", code or "FAILED", message or "failed", text)
             self._emit(job_id, "failed", {"status": "failed", "code": code or "FAILED", "message": message or "failed", "text": text,
-                                         "thread_id": thread_id, "hint": "See the run in Agent systems; ask again to retry."})
+                                         "thread_id": thread_id, "hint": "See the run in Agent Studio → Teams; ask again to retry."})
 
     # ------------------------------------------------------------------ run
     async def _run(self, job_id: str) -> None:

@@ -71,7 +71,7 @@ export interface Prefs {
   /** the sidebar's list (folders, projects, PRs…) next to the activity bar; folded: only the activity bar shows */
   listOpen: boolean;
   /** what the sidebar shows (activity bar): the file tree or the GitHub review queue */
-  sidebarView: "files" | "sessions" | "reviews" | "development" | "local" | "agents" | "terminal" | "insights" | "radar" | "machines" | "agentsys" | "agentstudio";
+  sidebarView: "files" | "sessions" | "reviews" | "development" | "local" | "agents" | "terminal" | "insights" | "radar" | "machines" | "agentstudio";
   panelOpen: boolean;
   tocOpen: boolean;
   /** the middle column (document / PR) is folded and the discussion panel takes its width */
@@ -115,6 +115,8 @@ export function loadPrefs(): Prefs {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return { ...DEFAULT_PREFS };
     const stored = JSON.parse(raw) as Partial<Prefs>;
+    // Older clients saved the retired team activity as the active sidebar.
+    if (String(stored.sidebarView) === "agentsys") stored.sidebarView = "agentstudio";
     if (stored.readerWidth === 820) stored.readerWidth = 0; // migrate the old fixed default to "fill"
     return { ...DEFAULT_PREFS, ...stored };
   } catch {

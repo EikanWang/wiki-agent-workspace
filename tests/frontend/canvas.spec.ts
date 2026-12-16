@@ -5,6 +5,7 @@
  * Each test asserts through the UI and confirms through the API. The database outlives a test, so every test deletes
  * the workflow it uses first and finds its runs by the id the start returned. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import fs from "fs";
 import path from "path";
 
@@ -41,7 +42,7 @@ const nativeView = (page: Page) => page.locator('[data-testid="wf-view"][data-na
 async function install(page: Page, template: string): Promise<Ctx> {
   const { call, errs } = await login(page);
   await call("DELETE", `/workflows/${template}`);
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await page.getByTestId("wf-template").selectOption(template);
   await page.getByTestId("wf-install").click();
   const view = nativeView(page);
@@ -49,10 +50,9 @@ async function install(page: Page, template: string): Promise<Ctx> {
   await expect(view.getByTestId("dat-graph")).toBeVisible();
   return { view, call, errs };
 }
-/** Open a workflow from the list (a second click on the pressed activity would fold the list away). */
+/** Open a workflow from Studio's list. */
 async function openFromList(page: Page, id: string): Promise<Locator> {
-  const activity = page.getByTestId("activity-agentsys");
-  if ((await activity.getAttribute("aria-pressed")) !== "true") await activity.click();
+  await openStudio(page, "workflows");
   await page.locator(`[data-testid="wf-item"][data-wf="${id}"]`).click();
   const view = nativeView(page);
   await expect(view.getByTestId("dat-graph")).toBeVisible();

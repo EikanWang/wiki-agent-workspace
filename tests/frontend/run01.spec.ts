@@ -1,6 +1,7 @@
 // RUN-01: the profile sample, the latency canvas and the count loop started from the UI and from the API run the
 // same revisions to the same recorded transitions and results, on the one scheduler of the server.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 
 const TOKEN = "test-access-token-0123456789abcdef";
 const COUNT = "run01-count";
@@ -79,7 +80,7 @@ test("RUN-01: the profile sample, the latency canvas and the count loop started 
     },
   };
   expect((await call("PUT", `/workflows/${COUNT}`, { definition: count, baseRevision: 0 })).status).toBe(200);
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   const native = page.locator('[data-testid="wf-view"][data-native="true"]');
   const results: Record<string, [string, string]> = {};
 

@@ -1,4 +1,5 @@
 import { expect, test, Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -6823,7 +6824,8 @@ test("activity bar: drag the icons into the order you like, or move them with th
   const order = () => page.getByTestId("activity-slot").evaluateAll((els) => els.map((e) => e.getAttribute("data-activity")));
   const initial = await order();
   expect(initial.slice(0, 2)).toEqual(["files", "sessions"]);
-  expect(initial.slice(-7)).toEqual(["agents", "terminal", "insights", "radar", "machines", "agentsys", "agentstudio"]);
+  expect(initial).not.toContain("agentsys");
+  expect(initial.slice(-6)).toEqual(["agents", "terminal", "insights", "radar", "machines", "agentstudio"]);
   // drag Agents onto the top half of Wiki: it goes first
   const wiki = page.locator('[data-activity="files"]');
   await page.locator('[data-activity="agents"]').dragTo(wiki, { targetPosition: { x: 18, y: 4 } });
@@ -8128,10 +8130,10 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
   }
 });
 
-test("Agent systems: design a team from a template, add and link an agent, run it, see each agent's turn and the result", async ({ page }) => {
+test("Studio Teams: design a team from a template, add and link an agent, run it, see each agent's turn and the result", async ({ page }) => {
   await login(page);
   page.on("dialog", (d) => void d.accept());
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "teams");
   await expect(page.getByTestId("agentsys-panel")).toBeVisible();
   await page.getByTestId("agentsys-template").selectOption("critic");
   await page.getByTestId("agentsys-create").click();
@@ -8181,10 +8183,10 @@ test("Agent systems: design a team from a template, add and link an agent, run i
 });
 
 // e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
-test("Agent systems: a module runs another system as one agent; open it from the design and from the run", async ({ page }) => {
+test("Studio Teams: a module runs another system as one agent; open it from the design and from the run", async ({ page }) => {
   await login(page);
   page.on("dialog", (d) => void d.accept());
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "teams");
   const tag = Date.now().toString(36);
   // the inner system: a writer and a critic
   await page.getByTestId("agentsys-template").selectOption("critic");
@@ -8247,7 +8249,9 @@ test("Agent systems: a module runs another system as one agent; open it from the
   await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
 });
 
-test("Agent systems: rename from the list, resize and fold the inspector and the run list, make a skill and edit it", async ({ page }) => {
+test("Studio Teams: rename from the list, resize and fold the inspector and the run list, make a skill and edit it", async ({ page }) => {
+  // Leave room for the full splitter drag before the inspector reaches its percentage cap.
+  await page.setViewportSize({ width: 1536, height: 864 });
   await login(page);
   page.on("dialog", (d) => void d.accept());
   const call = (method: string, url: string, body?: unknown) => page.evaluate(async ([method, url, body]) => {
@@ -8255,7 +8259,7 @@ test("Agent systems: rename from the list, resize and fold the inspector and the
     const r = await fetch(`/api/v1${url}`, { method, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return r.json();
   }, [method, url, body] as const);
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "teams");
   const tag = Date.now().toString(36);
   await page.getByTestId("agentsys-template").selectOption("critic");
   await page.getByTestId("agentsys-create").click();
@@ -8351,7 +8355,7 @@ test("Agent systems: rename from the list, resize and fold the inspector and the
   await expect(page.locator('[data-testid="agentsys-item"]', { hasText: tag })).toHaveCount(0);
 });
 
-test("Agent systems: an agent's reference folders list their skills for that agent only, unticked", async ({ page }) => {
+test("Studio Teams: an agent's reference folders list their skills for that agent only, unticked", async ({ page }) => {
   await login(page);
   page.on("dialog", (d) => void d.accept());
   const tag = Date.now().toString(36);
@@ -8360,7 +8364,7 @@ test("Agent systems: an agent's reference folders list their skills for that age
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: the ${name} skill\n---\nbody\n`);
   }
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "teams");
   await page.getByTestId("agentsys-template").selectOption("critic");
   await page.getByTestId("agentsys-create").click();
   await page.getByTestId("agentsys-name").fill(`Refs ${tag}`);
@@ -8406,7 +8410,7 @@ test("Agent systems: an agent's reference folders list their skills for that age
   fs.rmSync(ref, { recursive: true, force: true });
 });
 
-test("Agent systems: an agent's skill folders give their skills ticked, and its AGENTS.md files are chosen", async ({ page }) => {
+test("Studio Teams: an agent's skill folders give their skills ticked, and its AGENTS.md files are chosen", async ({ page }) => {
   await login(page);
   page.on("dialog", (d) => void d.accept());
   const tag = Date.now().toString(36);
@@ -8416,7 +8420,7 @@ test("Agent systems: an agent's skill folders give their skills ticked, and its 
     fs.writeFileSync(path.join(sf, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: the ${name} skill\n---\nbody\n`);
   }
   fs.writeFileSync(path.join(sf, "AGENTS.md"), "Skill folder rules\n");
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "teams");
   await page.getByTestId("agentsys-template").selectOption("critic");
   await page.getByTestId("agentsys-create").click();
   await page.getByTestId("agentsys-name").fill(`Skill folders ${tag}`);
@@ -8472,7 +8476,7 @@ test("Agent systems: an agent's skill folders give their skills ticked, and its 
   fs.rmSync(sf, { recursive: true, force: true });
 });
 
-test("Agent systems: browse for an agent's skill folder, a single SKILL.md and an AGENTS.md file", async ({ page }) => {
+test("Studio Teams: browse for an agent's skill folder, a single SKILL.md and an AGENTS.md file", async ({ page }) => {
   await login(page);
   page.on("dialog", (d) => void d.accept());
   const tag = Date.now().toString(36);
@@ -8483,7 +8487,7 @@ test("Agent systems: browse for an agent's skill folder, a single SKILL.md and a
   fs.writeFileSync(path.join(root, "solo", "SKILL.md"), `---\nname: solo-${tag}\ndescription: one skill\n---\nbody\n`);
   fs.writeFileSync(path.join(root, "solo", "notes.txt"), "x");
   fs.writeFileSync(path.join(root, "RULES.md"), "Browsed rules\n");
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "teams");
   await page.getByTestId("agentsys-template").selectOption("critic");
   await page.getByTestId("agentsys-create").click();
   await page.getByTestId("agentsys-name").fill(`Browse ${tag}`);
@@ -8609,7 +8613,7 @@ test("Chats: choose the skills of a chat in its header", async ({ page }) => {
   }
 });
 
-test("Agent systems: a folder chat answered by an agent system, its follow-up goes to the same team, open the run", async ({ page }) => {
+test("Studio Teams: a folder chat answered by an agent system, its follow-up goes to the same team, open the run", async ({ page }) => {
   const errs: string[] = [];
   page.on("pageerror", (e) => errs.push(String(e)));
   await login(page);
@@ -8640,8 +8644,9 @@ test("Agent systems: a folder chat answered by an agent system, its follow-up go
     await page.getByTestId("chat-send").click();
     await expect(answers).toHaveCount(2, { timeout: 30000 });
     await expect(answers.nth(1).getByTestId("msg-agent-system")).toContainText(`Chat team ${tag}`);
-    // "open the run": the run in the Agent systems view, with the writer's turn and the critic's review
+    // Open the follow-up run in Studio, with the writer's turn and the critic's review.
     await answers.nth(1).getByTestId("msg-open-run").click();
+    await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
     await expect(page.getByTestId("agentsys-name")).toHaveValue(`Chat team ${tag}`);
     await expect(page.getByTestId("agentsys-run-status")).toHaveText("completed");
     await expect(page.getByTestId("agentsys-run-discussion")).toContainText("goes on with the agents' sessions");
@@ -8654,7 +8659,7 @@ test("Agent systems: a folder chat answered by an agent system, its follow-up go
   expect(errs).toEqual([]);
 });
 
-test("Agent systems: a Local files chat answered by an agent system, its agents work in the chat's folder", async ({ page }) => {
+test("Studio Teams: a Local files chat answered by an agent system, its agents work in the chat's folder", async ({ page }) => {
   const errs: string[] = [];
   page.on("pageerror", (e) => errs.push(String(e)));
   await login(page);
@@ -8710,7 +8715,7 @@ test("Workflows: add a template, see the loop on the canvas, edit and validate, 
     return r.json();
   }, [method, url, body] as const);
   try {
-    await page.getByTestId("activity-agentsys").click();
+    await openStudio(page, "workflows");
     await page.getByTestId("wf-template").selectOption("kernel-performance-optimization");
     await page.getByTestId("wf-install").click();
     const view = page.getByTestId("wf-view");

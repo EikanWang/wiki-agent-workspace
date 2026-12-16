@@ -1176,7 +1176,12 @@ is kept for your account; at least one part stays ticked.
 
 ## Agent systems (teams of agents)
 
-The **Agent systems** button of the activity bar (three linked boxes) is where you design a team of agents, each with
+The separate **Agent systems** activity has retired. Choose **Agent Studio → Teams** to find saved teams
+such as WIKI READER. Their settings, skills and run history stay in place; no import or Studio project is
+required. The picker also opens **Workflows**, **Skill packages** and **Component library**. Studio
+remembers the last workspace in this browser.
+
+Open **Agent Studio → Teams** to design a team of agents, each with
 its own responsibility, and run it on a task. The sidebar lists your systems; pick a template and click **+ New**:
 
 - **Blank** — one agent to start from;
@@ -1302,7 +1307,7 @@ editing a module during a run does not change that run.
 
 ### Deploying and following a run
 
-In **Agent systems** or **Agent Studio → Teams**, select a team and open **▶ Deploy & runs**. Type the task and
+In **Agent Studio → Teams**, select a team and open **▶ Deploy & runs**. Type the task and
 click **▶ Run** (Ctrl+Enter). Pending team edits save before launch. If saving fails, check the **Unsaved**
 message, correct the settings and try again. While a launch is pending, repeated submissions are ignored. The bar between the list
 of runs and the open run resizes or folds the list, like the inspector's. Scripts can start one
@@ -1337,8 +1342,8 @@ also told to work as your team: to give the parts its instructions name to the a
 doing all of it itself. Tick **delegate before answering** for it when it must always delegate.
 
 - While the team works, the answer shows its progress: who works, who delegates or hands off to whom, who waits for
-  your approval (approve it in Agent systems). The answer's header says **▣ *system*** with **open the run**, which
-  shows that run in the Agent systems view. When the run ends, its result replaces the progress lines.
+  your approval (approve it in Agent Studio → Teams). The answer's header says **▣ *system*** with **open the run**, which
+  shows that run in Agent Studio → Teams. When the run ends, its result replaces the progress lines.
 - **Stop** on the answer stops the run.
 - The next question of the discussion (a reply, or a retry) goes to the same system without choosing it again: a new
   run that goes on with the earlier run's agent sessions and shared folder, so the team remembers the discussion.
@@ -1359,7 +1364,7 @@ doing all of it itself. Tick **delegate before answering** for it when it must a
 - **Local files chats**: the team works in the chat's own folder, like the chat's single agent — every agent's
   working folder is that folder, so they read and change its files directly (notes for the team go to the run's shared
   folder). Every agent of the system must work where that folder is: *this server* for a folder of this server, the
-  machine for a folder on a machine (Agent systems → the agent → **Works on**); otherwise the app says which agents
+  machine for a folder on a machine (Agent Studio → Teams → the agent → **Works on**); otherwise the app says which agents
   work elsewhere.
 - **Machines chats**: allowed only when every agent of the system works on that machine. The agents run on this server
   and act on the machine through its helpers (`on-<machine>`, `put-…`, `get-…`), in the chat agent's folder; when the
@@ -1369,7 +1374,7 @@ doing all of it itself. Tick **delegate before answering** for it when it must a
 
 ### Workflows (versioned, durable agent workflows)
 
-Below the agent systems, the sidebar lists your **Workflows**: definitions made of agents, tasks, waits, bounded
+Choose **Agent Studio → Workflows** to see your workflows: definitions made of agents, tasks, waits, bounded
 loops and an end node, run by a durable engine that survives server restarts. The format, the engine and the live
 configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
 
@@ -1712,25 +1717,22 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 ## Agent Studio (design, run and debug typed agent workflows)
 
 **Agent Studio** in the activity bar has a workspace picker beside its title. **Projects** has its own Library
-for each project. The other four workspaces share records with **Agent systems** and need no Studio store
+for each project. The other four workspaces use existing records and need no Studio store
 or project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
 
 - **Teams.** Choose **Teams** or **Open Teams** on the welcome screen. No store or project is required. Select
-  a saved team, or choose a template and **+ New**. These are the same records as in
-  [Agent systems](#agent-systems-teams-of-agents). Select a node to edit its role, instructions, model, skills
+  a saved team, or choose a template and **+ New**. See [designing teams](#agent-systems-teams-of-agents). Select a node to edit its role, instructions, model, skills
   and permissions. **Find agent** scrolls to a node; choose **Team settings** there for the entry and limits.
   On a small screen, **Hide teams** gives the graph more room. You can also focus the graph and scroll with
   the arrow keys. Edits autosave. If a save fails, reopen the team in the same tab and correct the unsaved
   fields before reloading.
 - **Teams → Deploy & runs.** [Start a run](#deploying-and-following-a-run) here or open one from history,
-  including runs started in Agent systems or from a discussion. Both activities show the same live approvals,
-  steps and results. Use **Approvals** to inspect a waiting turn, add a note and approve or stop it. **Stop**
+  including runs started before the original activity was retired or from a discussion. Use **Approvals** to inspect a waiting turn, add a note and approve or stop it. **Stop**
   cancels an active run. **Graph**, **Result** and **Steps** jump within the selected run. **Hide history**
-  frees space for the graph. The two activities share this preference; click the **Run list** strip in Agent
-  systems to expand it again. Returning to Teams from another Studio workspace reopens the selected run.
+  frees space for the graph. Use **Show history** to expand it again. Returning to Teams from another Studio workspace reopens the selected run.
   If it was deleted elsewhere, Teams opens the newest remaining run or shows **No run yet**.
   **Design** edits the current team; each run keeps its original team snapshot. Discussion links still open
-  the corresponding run in Agent systems.
+  the corresponding run in **Teams**.
 - **Workflows.** Open a shared workflow or add, import or create one. **Hide list** gives the graph more room.
   Switching workspaces keeps the current editor open. If you replace a workflow with unsaved changes, you can
   cancel, discard, or save a draft when available. Apply raw JSON before saving it.

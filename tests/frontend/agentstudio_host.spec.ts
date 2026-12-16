@@ -110,7 +110,7 @@ test("Agent Studio host canvas: the Designer has one bar in Studio's words — n
   delete def.revision;
   def.id = id;
   expect((await call("PUT", `/workflows/${id}/draft`, { definition: def, layout: {}, baseRevision: 0, token: null })).status).toBe(200);
-  await page.getByTestId("activity-agentsys").click();
+  await page.getByTestId("as-workspace").selectOption("workflows");
   await page.locator(`[data-testid="wf-item"][data-wf="${id}"]`).click();
   const waw = page.locator('[data-testid="wf-view"][data-native="true"]');
   await expect(waw.getByTestId("dat-graph")).toBeVisible();

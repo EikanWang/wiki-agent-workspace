@@ -6,6 +6,7 @@
  * The database outlives a test (stored values and runs are kept when a workflow is deleted), so nothing here counts
  * on a version number or on the position of a run: runs are found by the id the start returned. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import fs from "fs";
 import path from "path";
 
@@ -34,7 +35,7 @@ async function open(page: Page): Promise<{ view: Locator; call: Call; errs: stri
     return { status: r.status, body: await r.json().catch(() => null) };
   }, [method, url, body] as const);
   await call("DELETE", `/workflows/${WF}`);
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await page.getByTestId("wf-template").selectOption(WF);
   await page.getByTestId("wf-install").click();
   const view = page.locator('[data-testid="wf-view"][data-native="true"]');
@@ -508,8 +509,7 @@ test("Live run: the Analyst adopted on a live model profile (the fake opencode C
   expect((await call("POST", `/library/workflows/${WF}/adoptions`, { ...body, revision: 1, token: pv.token })).status).toBe(201);
   await page.reload();
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
-  const activity = page.getByTestId("activity-agentsys");
-  if ((await activity.getAttribute("aria-pressed")) !== "true") await activity.click();
+  await openStudio(page, "workflows");
   await page.locator(`[data-testid="wf-item"][data-wf="${WF}"]`).click();
   const view = page.locator('[data-testid="wf-view"][data-native="true"]');
   await expect(view.getByTestId("wf-revision")).toHaveValue("2");
@@ -559,8 +559,7 @@ test("DAT-04: a map, a Markdown document and a trace reference survive save and 
   // reopen: a new page load shows the three as they were saved, as text
   await page.reload();
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
-  const activity = page.getByTestId("activity-agentsys");
-  if ((await activity.getAttribute("aria-pressed")) !== "true") await activity.click();
+  await openStudio(page, "workflows");
   await page.locator(`[data-testid="wf-item"][data-wf="${WF}"]`).click();
   await viewAs(view, "reviewer");
   await openData(view, "source", "values");

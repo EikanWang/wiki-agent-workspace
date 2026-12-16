@@ -5,6 +5,7 @@
  * skills.spec.ts and bound.spec.ts. Everything the library adds is done in its UI: find, inspect, publish, the
  * adoption preview and commit, archive, and who sees a caller. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 
 const TOKEN = "test-access-token-0123456789abcdef";
 const PROBE = "skill-editor-probe", COPY = "probe-b", FORK = "probe-forked", SKILL = "fixture.measure_agent", SITE = "tune/measure";
@@ -36,8 +37,7 @@ async function open(page: Page): Promise<{ call: Call; errs: string[] }> {
   const made = await call("POST", `/workflows/templates/${PROBE}`);
   expect(made.status).toBe(201);
   expect((await call("POST", "/workflows/import", { text: JSON.stringify({ ...made.body.definition, id: COPY }) })).status).toBeLessThan(300);
-  await page.getByTestId("activity-agentsys").click();
-  await page.getByTestId("lib-open").click();
+  await openStudio(page, "components");
   await expect(page.getByTestId("lib")).toBeVisible();
   return { call, errs };
 }
@@ -186,7 +186,11 @@ test("LIB-04: a caller the principal may not see is absent from the Skill's call
   const r1 = revision(page, `${SKILL}@1`);
   await expectCallers(r1, [PROBE]);
   await expect(page.getByTestId("lib")).not.toContainText(COPY);
-  await expect(page.locator(`[data-testid="wf-item"][data-wf="${COPY}"]`)).toHaveCount(0); // and from the workflow list
+  await openStudio(page, "workflows");
+  await expect(page.locator(`[data-testid="wf-item"][data-wf="${PROBE}"]`)).toBeVisible();
+  await expect(page.locator(`[data-testid="wf-item"][data-wf="${COPY}"]`)).toHaveCount(0);
+  await openStudio(page, "components");
+  await page.getByTestId("lib-kind").selectOption("skill");
   expect((await call("GET", `/workflows/${COPY}`)).status).toBe(404);
   expect((await call("GET", `/workflows/${COPY}/export`)).status).toBe(404);
   // the reviewer principal sees it
@@ -313,7 +317,7 @@ test("Fork: a saved workflow is copied into a draft under a new id that keeps it
   expect((await call("GET", `/workflows/${PROBE}`)).body.revisions.map((r: { revision: number }) => r.revision)).toEqual([1]);
   expect((await call("POST", `/workflows/${FORK}/runs?wait=true`, {})).body.error.code).toBe("DRAFT_ONLY");
   // the library lists it as a draft with what it was forked from
-  await page.getByTestId("lib-open").click();
+  await openStudio(page, "components");
   await page.getByTestId("lib-kind").selectOption("workflow");
   await expect(item(page, "workflow", FORK)).toContainText("draft");
   await item(page, "workflow", FORK).click();

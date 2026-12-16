@@ -1,4 +1,4 @@
-"""Agent systems: teams of agents the user designs in the UI (Agent systems view) and runs on a task.
+"""Agent systems: teams of agents the user designs in the UI (Agent Studio → Teams) and runs on a task.
 
 A system has agents (a role and instructions, an agent CLI and model, the skills it gets, the machine it works on,
 what it may do: web search, read only, wait for the user's approval before each turn) and links between them, the
@@ -1203,7 +1203,7 @@ def progress(run: dict[str, Any], last: int = 12) -> str:
     for st in steps[-last:]:
         who = _names(tree, st.get("key") or st["agent"])
         why = _KIND_TEXT.get(st["kind"], st["kind"]).format(src=_names(tree, st.get("source")) or "?")
-        state = {"running": " (working)", "waiting": " (waits for your approval in Agent systems)", "queued": " (queued)"}.get(st["status"], "")
+        state = {"running": " (working)", "waiting": " (waits for your approval in Agent Studio → Teams)", "queued": " (queued)"}.get(st["status"], "")
         lines.append(f"- {_MARK.get(st['status'], '·')} {who} — {why}{_route_text(st.get('route'))}{state}")
     return head + ("\n\n" + "\n".join(lines) if lines else "")
 

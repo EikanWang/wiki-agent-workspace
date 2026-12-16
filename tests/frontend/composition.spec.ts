@@ -6,6 +6,7 @@
  * through the API. Every change is made in the UI (call node, open child, switch, repair, draft, extract, the
  * invocation tree) and confirmed through the API. The database outlives a test: each test deletes what it changes. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import fs from "fs";
 import path from "path";
 
@@ -44,8 +45,7 @@ async function login(page: Page): Promise<{ call: Call; errs: string[] }> {
 }
 const nativeView = (page: Page) => page.locator('[data-testid="wf-view"][data-native="true"]');
 async function openFromList(page: Page, id: string): Promise<Locator> {
-  const activity = page.getByTestId("activity-agentsys");
-  if ((await activity.getAttribute("aria-pressed")) !== "true") await activity.click();
+  await openStudio(page, "workflows");
   await page.locator(`[data-testid="wf-item"][data-wf="${id}"]`).click();
   const view = nativeView(page);
   await expect(view.getByTestId("wf-title")).toHaveText(id);
@@ -56,7 +56,7 @@ async function openFromList(page: Page, id: string): Promise<Locator> {
 async function installOptimize(page: Page): Promise<{ view: Locator; call: Call; errs: string[] }> {
   const { call, errs } = await login(page);
   await call("DELETE", "/workflows/optimize");
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await page.getByTestId("wf-template").selectOption("optimize");
   await page.getByTestId("wf-install").click();
   const view = nativeView(page);

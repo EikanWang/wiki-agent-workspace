@@ -35,15 +35,12 @@ import { splitLocal } from "./localPath";
 import WorkspaceMenu from "./components/WorkspaceMenu";
 import AccountMenu from "./components/AccountMenu";
 import ReviewsPanel, { loadReviews, reviewBadge, useReviews } from "./components/ReviewsPanel";
-import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, NetworkIcon, RadarIcon, ServerIcon, SessionsIcon, StudioIcon, TerminalIcon, WikiIcon } from "./components/Icons";
+import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, SessionsIcon, StudioIcon, TerminalIcon, WikiIcon } from "./components/Icons";
 import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, useConversations } from "./components/Conversations";
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
-import AgentSystemView, { AgentSystemsPanel, createTeamSession, TeamSession } from "./components/AgentSystems";
-import AgentStudioView, { useStudioNav } from "./components/AgentStudio";
-import WorkflowView, { WorkflowsList, leaveWorkflow, type WorkflowLeave } from "./components/Workflows";
-import SkillPackageEditor, { SkillPackagesList, leaveSkillPackage } from "./components/SkillPackageEditor";
-import LibraryView, { LIBRARY_ID, LibraryEntry } from "./components/Library";
+import { createTeamSession, TeamSession } from "./components/AgentSystems";
+import AgentStudioView, { useStudioNav, type StudioLink } from "./components/AgentStudio";
 import InsightsView, { InsightsPanel } from "./components/Insights";
 import TerminalsPanel from "./components/TerminalsPanel";
 import { useGhAutoRefresh } from "./ghRefresh";
@@ -78,10 +75,10 @@ const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
 const FOLD_STRIP_PX = 22;
 const SIDEBAR_VIEW_NAMES: Record<Prefs["sidebarView"], string> = {
-  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines", agentsys: "Agent systems", agentstudio: "Agent Studio",
+  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines", agentstudio: "Agent Studio",
 };
 
-type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "agentsys" | "agentstudio" | "sessions";
+type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "agentstudio" | "sessions";
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
@@ -452,7 +449,6 @@ export default function App() {
       else if (prefs.sidebarView === "insights") setView("insights");
       else if (prefs.sidebarView === "radar") setView("radar");
       else if (prefs.sidebarView === "machines") setView("machines");
-      else if (prefs.sidebarView === "agentsys") setView("agentsys");
       else if (prefs.sidebarView === "agentstudio") setView("agentstudio");
       else if (prefs.sidebarView === "terminal") setView("terminal"); // the Terminal activity: the terminals
       else if (ui.view === "terminal") setView("terminal");
@@ -552,7 +548,7 @@ export default function App() {
       if (t?.closest(".xterm, .monaco-editor")) return;
       e.preventDefault();
       updatePrefs({ sidebarView: "files", listOpen: true });
-      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "machines" || v === "agentsys" || v === "agentstudio" ? "document" : v));
+      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "machines" || v === "agentstudio" ? "document" : v));
       setSearchFocus((k) => k + 1);
     };
     window.addEventListener("keydown", onKey);
@@ -752,55 +748,34 @@ export default function App() {
   const [radarNav, setRadarNav] = useState<RadarNav>(() => { try { return JSON.parse(localStorage.getItem("waw.radar.nav") || "") as RadarNav; } catch { return { tab: "digest" }; } });
   useEffect(() => { localStorage.setItem("waw.radar.nav", JSON.stringify(radarNav)); }, [radarNav]);
   const machinesState = useMachines(!!authed);
-  const [agentSys, setAgentSysRaw] = useState<string | null>(() => localStorage.getItem("waw.agentSystem"));
-  // the workflow last shown stays mounted (hidden) while a Skill package is shown: Return to workflow finds its
-  // selection, unsaved edits, tab and layout as they were. Anything else that is opened drops it.
-  const [agentWf, setAgentWf] = useState<string | null>(() => (agentSys?.startsWith("wf:") ? agentSys : null));
-  const setAgentSys = useCallback((id: string | null) => {
-    setAgentSysRaw(id);
-    setAgentWf((w) => (id?.startsWith("wf:") ? id : id?.startsWith("skp:") ? w : null));
-    if (id) localStorage.setItem("waw.agentSystem", id); else localStorage.removeItem("waw.agentSystem");
-  }, []);
-  const [agentSysVersion, setAgentSysVersion] = useState(0);
-  const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
   const [studioNav, setStudioNav] = useStudioNav();
   const [teamSession] = useState(createTeamSession);
-  const workflowLeave: WorkflowLeave = useRef(null);
-  const switchAgentActivity = async (proceed: () => void) => {
-    if (await leaveSkillPackage()) leaveWorkflow(workflowLeave, proceed);
-  };
   const studioRail = sidebarView === "agentstudio";
-  const [agentSysRenamed, setAgentSysRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
-  // "open the run" on an answer given by an agent system: its run in the Agent systems view
-  const [agentRun, setAgentRun] = useState<{ run: string; at: number } | null>(null);
+  // Discussion links target one exact run, even if newer runs exist for the same team.
+  const [studioLink, setStudioLink] = useState<StudioLink | null>(null);
   useEffect(() => {
-    const on = (e: Event) => {
+    if (view !== "agentstudio") setStudioLink(null);
+    const show = (link: StudioLink) => {
+      setStudioLink(link);
+      updatePrefs({ sidebarView: "agentstudio" });
+      setView("agentstudio");
+      setMobilePane("doc");
+    };
+    const run = (e: Event) => {
       const d = (e as CustomEvent<{ system_id: string; run_id: string }>).detail;
-      if (!d?.system_id) return;
-      setAgentSys(d.system_id);
-      setAgentRun({ run: d.run_id, at: Date.now() });
-      updatePrefs({ sidebarView: "agentsys", listOpen: true });
-      setView("agentsys");
+      if (d?.system_id && d.run_id) show({ team: d.system_id, run: d.run_id });
     };
-    window.addEventListener("waw:open-agent-run", on);
-    return () => window.removeEventListener("waw:open-agent-run", on);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setAgentSys]);
-  // a Skill package draft (`skp:<id>`) or the Skill an Agent node binds (`skp:bound:…`), opened from another view
-  useEffect(() => {
-    if (view === "agentstudio") return; // Studio handles these links in its own shared workspace.
-    const on = (e: Event) => {
+    const skill = (e: Event) => {
       const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (!id?.startsWith("skp:")) return;
-      setAgentSys(id);
-      setAgentRun(null);
-      updatePrefs({ sidebarView: "agentsys", listOpen: true });
-      setView("agentsys");
+      if (id?.startsWith("skp:")) show({ pkg: id.slice(4) });
     };
-    window.addEventListener("waw:open-skill-package", on);
-    return () => window.removeEventListener("waw:open-skill-package", on);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setAgentSys, view]);
+    window.addEventListener("waw:open-agent-run", run);
+    if (view !== "agentstudio") window.addEventListener("waw:open-skill-package", skill);
+    return () => {
+      window.removeEventListener("waw:open-agent-run", run);
+      window.removeEventListener("waw:open-skill-package", skill);
+    };
+  }, [updatePrefs, view]);
   const [machineName, setMachineName] = useState<string>(() => localStorage.getItem("waw.machine") || "local");
   useEffect(() => { localStorage.setItem("waw.machine", machineName); }, [machineName]);
   const [addMachine, setAddMachine] = useState(false);
@@ -811,7 +786,7 @@ export default function App() {
     const keep = fromRadar.current && sidebarView === "radar" && view === "document";
     fromRadar.current = false;
     if (keep) return;
-    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines" || sidebarView === "agentsys" || sidebarView === "agentstudio") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
+    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines" || sidebarView === "agentstudio") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     if (uiRestored && sidebarView === "terminal" && (view === "document" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -1219,7 +1194,7 @@ export default function App() {
       {!watcherReady && <div className="banner">The file watcher is still indexing this workspace; until it finishes, use the ↻ button in the file tree to see new files and changes.</div>}
 
       <TeamSession.Provider value={teamSession}>
-      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "agentstudio" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
+      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentstudio" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
         <aside className={`sidebar with-activity ${listOpen ? "" : "list-folded"}`} data-list={listOpen ? "open" : "folded"}>
           {!sidebarOpen && (
             <button className="sidebar-strip" onClick={() => setSidebarOpen(() => true)} title="Show the sidebar" aria-label="Show the sidebar" data-testid="sidebar-unhide">
@@ -1228,7 +1203,7 @@ export default function App() {
           )}
           <nav className="activity-bar" aria-label="Sidebar views">
             <ActivityButtons order={orderOf(prefs.activityOrder)} onOrder={(o) => updatePrefs({ activityOrder: o })} buttons={{
-              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
+              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentstudio" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
                 <WikiIcon size={20} />
               </button>,
               sessions: <button className={sidebarView === "sessions" ? "active" : ""} onClick={() => { if (sidebarView === "sessions" && view === "sessions") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "sessions", listOpen: true }); setView("sessions"); }}
@@ -1241,7 +1216,7 @@ export default function App() {
                 <FilesIcon size={20} />
               </button>,
               reviews: hub?.available ? (
-                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
+                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentstudio" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
                   <PullRequestIcon size={20} />
                   {reviewBadge(reviews.queue) > 0 && <span className="activity-badge" data-testid="activity-reviews-badge">{reviewBadge(reviews.queue)}</span>}
                 </button>
@@ -1275,19 +1250,12 @@ export default function App() {
                 <ServerIcon size={20} />
                 {machinesState.machines.some((m) => m.status !== "online" && m.status !== "unknown") && <span className="activity-badge alarm" title="A machine is not reachable">!</span>}
               </button>,
-              agentsys: <button className={sidebarView === "agentsys" ? "active" : ""} onClick={() => {
-                if (sidebarView === "agentsys") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; }
-                const open = () => { updatePrefs({ sidebarView: "agentsys", listOpen: true }); setView("agentsys"); };
-                if (view === "agentstudio") void switchAgentActivity(open); else open();
-              }}
-                title="Agent systems: design teams of agents (roles, skills, machines, how they work together) and run them on a task" aria-label="Agent systems" aria-pressed={sidebarView === "agentsys"} data-testid="activity-agentsys">
-                <NetworkIcon size={20} />
-              </button>,
               agentstudio: <button className={studioRail ? "active" : ""} onClick={() => {
-                const open = () => { updatePrefs({ sidebarView: "agentstudio" }); setView("agentstudio"); setMobilePane("doc"); };
-                if (view === "agentsys") void switchAgentActivity(open); else open();
+                updatePrefs({ sidebarView: "agentstudio" });
+                setView("agentstudio");
+                setMobilePane("doc");
               }}
-                title="Agent Studio: draw workflows of typed components from blank, freeze them as revisions, run, debug and fork them" aria-label="Agent Studio" aria-pressed={sidebarView === "agentstudio"} data-testid="activity-agentstudio">
+                title="Agent Studio: teams, runs, workflows, Skill packages, component library and projects" aria-label="Agent Studio" aria-pressed={sidebarView === "agentstudio"} data-testid="activity-agentstudio">
                 <StudioIcon size={20} />
               </button>,
             }} />
@@ -1369,16 +1337,6 @@ export default function App() {
           {sidebarView === "radar" && (
             <div className="sidebar-content">
               <RadarPanel nav={view === "radar" ? radarNav : null} onNav={(n) => { setRadarNav(n); setView("radar"); }} owner={!!hub?.available} />
-            </div>
-          )}
-          {sidebarView === "agentsys" && (
-            <div className="sidebar-content">
-              <AgentSystemsPanel active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(id); setAgentRun(null); setView("agentsys"); }}
-                onRenamed={(id, name) => setAgentSysRenamed({ id, name, at: Date.now() })} />
-              <WorkflowsList active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(`wf:${id}`); setAgentRun(null); setView("agentsys"); }} />
-              <SkillPackagesList active={view === "agentsys" ? agentSys : null} version={agentSysVersion} onOpen={(id) => { setAgentSys(`skp:${id}`); setAgentRun(null); setView("agentsys"); }}
-                onDeleted={(id) => { if (agentSys === `skp:${id}`) setAgentSys(null); }} />
-              <LibraryEntry active={view === "agentsys" ? agentSys : null} onOpen={() => { setAgentSys(LIBRARY_ID); setAgentRun(null); setView("agentsys"); }} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1572,28 +1530,7 @@ export default function App() {
         )}
         {view === "agentstudio" && authed && (
           <section className="center agentsys-center" data-testid="view-agentstudio">
-            <AgentStudioView nav={studioNav} onNav={setStudioNav} machines={machinesState.machines} leaveRef={workflowLeave}
-              version={agentSysVersion} onChanged={bumpAgentSys} onDeleted={(id) => {
-                if (agentSys === id) setAgentSys(null);
-                else if (agentWf === id) setAgentWf(null);
-              }} />
-          </section>
-        )}
-        {view === "agentsys" && authed && (
-          <section className="center agentsys-center">
-            {agentSys?.startsWith("skp:") ? <SkillPackageEditor key={agentSys} target={agentSys.slice(4)} onOpen={(id) => setAgentSys(`skp:${id}`)} onReturn={(to) => { setAgentRun(null); setAgentSys(to); }}
-              onChanged={bumpAgentSys} onClosed={() => setAgentSys(null)} />
-              : agentSys === LIBRARY_ID ? <LibraryView onOpenWorkflow={(id) => { setAgentRun(null); setAgentSys(`wf:${id}`); }} onChanged={bumpAgentSys} />
-              : agentSys?.startsWith("wf:") ? null
-              : agentSys ? <AgentSystemView id={agentSys} machines={machinesState.machines} onChanged={bumpAgentSys}
-              onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} onOpenSystem={(id) => { setAgentRun(null); setAgentSys(id); }} openRun={agentRun}
-              renamed={agentSysRenamed} />
-              : <div className="agentsys-empty muted">Pick an agent system or a workflow in the list, or make a new one from a template.</div>}
-            {agentWf && (
-              <div className={agentSys === agentWf ? "wfx-keep" : "wfx-keep wfx-kept-hidden"} data-testid="wf-keep" data-shown={agentSys === agentWf}>
-                <WorkflowView key={agentWf} id={agentWf.slice(3)} leaveRef={workflowLeave} onChanged={bumpAgentSys} onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
-              </div>
-            )}
+            <AgentStudioView nav={studioNav} onNav={setStudioNav} machines={machinesState.machines} link={studioLink} />
           </section>
         )}
         {view === "machines" && authed && (

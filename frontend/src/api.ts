@@ -411,7 +411,7 @@ export interface Anchor {
 /** The agent system whose run gave an answer (an agent system chosen as the answerer of a discussion). */
 export interface AnswerSystem { system_id: string; name: string; run_id: string }
 
-/** Asks the app to show a run in the Agent systems view (App listens). */
+/** Asks the app to show a team run in Agent Studio (App listens). */
 export function openAgentRun(a: AnswerSystem) {
   window.dispatchEvent(new CustomEvent("waw:open-agent-run", { detail: a }));
 }

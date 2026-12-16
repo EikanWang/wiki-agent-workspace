@@ -1,8 +1,8 @@
-/** Gates A, B, D and E: original Agent systems and Studio Teams. WIKI READER is a synthetic saved team, not
+/** Gates A, B, D and E: Studio Teams. WIKI READER is a synthetic saved team, not
  * a shipped template. Only the provider CLIs are fake; the designer, jobs, wiki and run store are real. */
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { login, newStore, selectNode, stencil } from "./agentstudio_helpers";
+import { login, newStore, openStudio, reopenStudio, selectNode, stencil } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1366, height: 768 } });
 test.skip(!!process.env.WAW_REAL_AGENT, "The reader baseline requires the fake-provider e2e server");
@@ -46,9 +46,7 @@ async function savedReader(page: Page) {
     return { id, name, description, entry, agents, edges, limits };
   };
   const open = async () => {
-    const activity = page.getByTestId("activity-agentsys");
-    await expect(activity).toBeVisible();
-    if (!(await page.getByTestId("agentsys-panel").isVisible()) || await page.getByTestId("as-teams").isVisible()) await activity.click();
+    await openStudio(page, "teams");
     await page.getByTestId("agentsys-item").filter({ hasText: name }).click();
     await expect(page.getByTestId("agentsys-name")).toHaveValue(name);
   };
@@ -87,7 +85,8 @@ test("WIKI READER: open a saved team, edit limits and instructions, preserve mod
   expected.limits.max_turns = 12;
   await expect.poll(team.design).toEqual(expected);
   await page.reload();
-  await team.open();
+  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+  await expect(view.getByTestId("agentsys-name")).toHaveValue(team.name);
   await expect(view.getByTestId("agentsys-max-turns")).toHaveValue("12");
   await reader.click();
   await expect(prompt).toHaveValue(edited);
@@ -170,6 +169,7 @@ test("WIKI READER: deploy, approve the review, reopen two distinct results and t
       await capture(page, info, "history");
       await steps.last().locator("summary").click();
       await steps.last().scrollIntoViewIfNeeded();
+      await view.getByRole("button", { name: "Result", exact: true }).click();
       await expect(result).toBeInViewport({ ratio: 1 });
       await capture(page, info, "result");
     }
@@ -200,12 +200,14 @@ test("WIKI READER: ask about the synthetic wiki and open the saved discussion an
   await page.reload();
   await expect(answer).toContainText(question);
   await answer.getByTestId("msg-open-run").click();
+  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
   await expect(page.getByTestId("agentsys-name")).toHaveValue(team.name);
   await expect(page.getByTestId("agentsys-run-discussion")).toContainText("docs/guide.md");
   await expect(page.getByTestId("agentsys-result")).toContainText(question);
   await expect(page.getByTestId("agentsys-run-item")).toContainText(question);
   const { runs } = await team.get(`${team.path}/runs`);
   expect(runs).toHaveLength(1);
+  await expect(page.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", runs[0].id);
   const run = await team.get(`/agent-runs/${runs[0].id}`);
   expect(run.discussion.document_path).toContain("docs/guide.md");
   expect(run.task).toContain(question);
@@ -214,27 +216,16 @@ test("WIKI READER: ask about the synthetic wiki and open the saved discussion an
   expect(team.errs).toEqual([]);
 });
 
-async function studioTeams(page: Page) {
-  await page.getByTestId("activity-agentstudio").click();
-  await page.getByTestId("as-workspace").selectOption("teams");
-  const teams = page.getByTestId("as-teams");
-  await expect(teams).toBeVisible();
-  await expect(page.getByTestId("activity-agentsys")).toBeVisible();
-  return teams;
-}
-
 // e2e shard split
-test("WIKI READER: shared settings survive overlapping autosaves and switches in both directions", async ({ page }, info) => {
+test("WIKI READER: settings survive overlapping autosaves, workspace switches and reopening Studio", async ({ page }, info) => {
   const team = await savedReader(page);
-  await team.open();
-  const teams = await studioTeams(page);
-  await teams.getByTestId("agentsys-item").filter({ hasText: team.name }).click();
+  const teams = await inStudio(page, team);
   await teams.getByLabel("Find agent").selectOption("reader");
   const prompt = page.getByTestId("agentsys-agent-instructions");
   await expect(prompt).toHaveValue(instructions);
   await expect(teams.getByTestId("model-choice-model")).toHaveValue("fake/alpha");
   await expect(teams.locator(`[data-testid="agentsys-skill"][data-skill="${team.skill}"]`)).toBeChecked();
-  // Hold the first real write until the original activity has reopened the same record.
+  // Hold the first real write while unmounting and reopening the team editor.
   let release!: () => void;
   const barrier = new Promise<void>((resolve) => { release = resolve; });
   await page.route(`**${team.path}`, async (route) => {
@@ -246,14 +237,15 @@ test("WIKI READER: shared settings survive overlapping autosaves and switches in
   await saving;
   const revised = "Cite the guide twice and verify both links.";
   await prompt.fill(revised);
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await expect(teams).toHaveCount(0);
+  await openStudio(page, "teams");
   release();
   await page.locator('[data-testid="agentsys-node"][data-agent="reader"]').click();
   await expect(prompt).toHaveValue(revised);
   await page.getByTestId("agentsys-agent-approval").check();
-  await studioTeams(page);
-  await teams.getByTestId("agentsys-item").filter({ hasText: team.name }).click();
+  await reopenStudio(page, "teams");
+  await expect(teams.getByTestId("agentsys-name")).toHaveValue(team.name);
   await teams.getByLabel("Find agent").selectOption("reader");
   await expect(teams.getByTestId("agentsys-agent-approval")).toBeChecked();
   await expect(prompt).toHaveValue(revised);
@@ -262,8 +254,7 @@ test("WIKI READER: shared settings survive overlapping autosaves and switches in
   const expected = structuredClone(team.original);
   Object.assign(expected.agents[0], { instructions: revised, approval: true });
   await page.reload();
-  await page.getByTestId("as-workspace").selectOption("teams");
-  await teams.getByTestId("agentsys-item").filter({ hasText: team.name }).click();
+  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
   await expect(teams.getByTestId("agentsys-name")).toHaveValue(team.name);
   expect(await team.design()).toEqual(expected);
   expect(team.errs).toEqual([]);
@@ -301,7 +292,8 @@ test("WIKI READER: create a team without a Studio store and reach distant nodes 
   await expect(teams.getByTestId("agentsys-panel")).toHaveCount(0);
   await expect(checker).toBeInViewport({ ratio: 0.99 });
   await capture(page, info, "teams-graph");
-  await page.getByTestId("activity-agentsys").click();
+  await reopenStudio(page, "teams");
+  await expect(title).toHaveValue(team.name);
   await page.getByTestId("agentsys-item").filter({ hasText: name }).click();
   await expect(page.getByTestId("agentsys-name")).toHaveValue(name);
   await expect(page.getByTestId("agentsys-tab-runs")).toBeVisible();
@@ -344,14 +336,12 @@ test("WIKI READER: project draft, selection and viewport survive Teams without a
 });
 
 // e2e shard split
-test("WIKI READER: recover an invalid pending design in the original editor without replacing the saved record", async ({ page }) => {
+test("WIKI READER: recover an invalid pending design after reopening Studio without replacing the saved record", async ({ page }) => {
   const team = await savedReader(page);
-  await team.open();
-  const teams = await studioTeams(page);
-  await teams.getByTestId("agentsys-item").filter({ hasText: team.name }).click();
+  const teams = await inStudio(page, team);
   await teams.getByTestId("agentsys-name").fill(""); // required by the real API
   await teams.getByTestId("agentsys-max-turns").fill("23");
-  await page.getByTestId("activity-agentsys").click();
+  await reopenStudio(page, "teams");
   await expect(page.getByTestId("agentsys-save")).toContainText("Unsaved:");
   await expect(page.getByTestId("agentsys-max-turns")).toHaveValue("23");
   expect(await team.design()).toEqual(team.original);
@@ -365,9 +355,9 @@ test("WIKI READER: recover an invalid pending design in the original editor with
 
 type Reader = Awaited<ReturnType<typeof savedReader>>;
 async function inStudio(page: Page, team: Reader) {
-  const teams = await studioTeams(page);
-  await teams.getByTestId("agentsys-item").filter({ hasText: team.name }).click();
-  await expect(teams.getByTestId("agentsys-name")).toHaveValue(team.name);
+  await team.open();
+  const teams = page.getByTestId("as-teams");
+  await expect(teams).toBeVisible();
   return teams;
 }
 const row = (page: Page, id: string) => page.locator(`[data-testid="agentsys-run-item"][data-run="${id}"]`);
@@ -392,7 +382,7 @@ async function completed(page: Page, team: Reader, id: string, task: string) {
 }
 
 // e2e shard split
-test("WIKI READER: studio launch drains overlapping edits once and original history retains the snapshot after reload", async ({ page }, info) => {
+test("WIKI READER: Studio launch drains overlapping edits once and history retains the snapshot after reload", async ({ page }, info) => {
   const team = await savedReader(page);
   const writes: string[] = [], launches: string[] = [];
   page.on("request", (r) => {
@@ -452,7 +442,7 @@ test("WIKI READER: studio launch drains overlapping edits once and original hist
 });
 
 // e2e shard split
-test("WIKI READER: opposite history reopens two original results and their frozen graphs in Studio after reload", async ({ page }, info) => {
+test("WIKI READER: Studio history reopens two results and their frozen graphs in reverse order after reload", async ({ page }, info) => {
   const team = await savedReader(page);
   await team.open();
   await page.getByTestId("agentsys-tab-runs").click();
@@ -504,7 +494,7 @@ test("WIKI READER: opposite history reopens two original results and their froze
 });
 
 // e2e shard split
-test("WIKI READER: waiting approval follows the same live run from Studio through original and back", async ({ page }, info) => {
+test("WIKI READER: waiting approval follows the same live run across workspaces and reopening Studio", async ({ page }, info) => {
   const team = await savedReader(page);
   const teams = await inStudio(page, team);
   await teams.getByLabel("Find agent").selectOption("checker");
@@ -515,12 +505,13 @@ test("WIKI READER: waiting approval follows the same live run from Studio throug
   const waiting = page.getByTestId("agentsys-waiting");
   await expect(waiting).toContainText("Checker", { timeout: 30000 });
   await expect(row(page, id)).toHaveAttribute("data-status", "waiting");
-  await team.open();
-  await page.getByTestId("agentsys-tab-runs").click();
+  await openStudio(page, "projects");
+  await expect(waiting).toHaveCount(0);
+  await openStudio(page, "teams");
   await expect(page.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", id);
   await expect(waiting).toContainText("Checker");
   await expect(page.getByTestId("agentsys-result")).toHaveCount(0);
-  await inStudio(page, team);
+  await reopenStudio(page, "teams");
   await teams.getByTestId("agentsys-tab-runs").click();
   await expect(teams.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", id);
   await waiting.locator("summary").click();
@@ -536,14 +527,15 @@ test("WIKI READER: waiting approval follows the same live run from Studio throug
   const run = await completed(page, team, id, task);
   expect(run.system.agents[1].approval).toBe(true);
   expect((await team.get(`${team.path}/runs`)).runs).toHaveLength(1);
-  await team.open();
+  await page.reload();
+  await expect(teams.getByTestId("agentsys-name")).toHaveValue(team.name);
   await page.getByTestId("agentsys-tab-runs").click();
   expect((await completed(page, team, id, task)).result).toEqual(run.result);
   expect(team.errs).toEqual([]);
 });
 
 // e2e shard split
-test("WIKI READER: refusal in Studio stops an original approval after reload and records the reason", async ({ page }) => {
+test("WIKI READER: refusal in Studio stops a pending approval after reload and records the reason", async ({ page }) => {
   const team = await savedReader(page);
   await team.open();
   const name = page.getByTestId("agentsys-name");
@@ -598,7 +590,8 @@ test("WIKI READER: blocked launch retains the task, corrected settings launch an
   await expect(teams.getByTestId("agentsys-run-status")).toHaveText("cancelled", { timeout: 30000 });
   await expect(teams.getByTestId("agentsys-result")).toHaveCount(0);
   expect((await team.get(`/agent-runs/${id}`)).system.name).toBe(name);
-  await page.getByTestId("activity-agentsys").click();
+  await reopenStudio(page, "teams");
+  await expect(teams.getByTestId("agentsys-name")).toHaveValue(name);
   await page.getByTestId("agentsys-item").filter({ hasText: name }).click();
   await page.getByTestId("agentsys-tab-runs").click();
   await expect(row(page, id)).toHaveAttribute("data-status", "cancelled");
@@ -607,8 +600,13 @@ test("WIKI READER: blocked launch retains the task, corrected settings launch an
 });
 
 // e2e shard split
-test("WIKI READER: discussion link opens original history and Studio reopens its exact answer after reload", async ({ page }, info) => {
+test("WIKI READER: discussion link opens the exact older Studio run and history reopens its answer after reload", async ({ page }, info) => {
   const team = await savedReader(page);
+  // The discussion target must override both the last Studio workspace and the newest run.
+  await openStudio(page, "components");
+  await expect(page.getByTestId("as-shared-library")).toBeVisible();
+  await page.getByTestId("activity-files").click();
+  await expect(page.getByTestId("as-view")).toBeHidden();
   const guide = page.getByTestId("tree-file-docs/guide.md");
   if (!(await guide.count())) await page.locator(".tree-row.dir", { hasText: "docs" }).locator(".chev").click();
   await guide.click();
@@ -629,14 +627,16 @@ test("WIKI READER: discussion link opens original history and Studio reopens its
   await expect.poll(async () => (await team.get(`/agent-runs/${later.body.id}`)).status, { timeout: 30000 }).toBe("completed");
   await page.reload();
   await answer.getByTestId("msg-open-run").click();
-  await expect(page.getByTestId("activity-agentsys")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("activity-agentstudio")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
+  await expect(row(page, id)).toHaveClass(/selected/);
   await expect(page.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", id);
   await expect(page.getByTestId("agentsys-result")).toContainText(question);
   const original = await page.getByTestId("agentsys-result").innerText();
   await page.reload();
-  // Let restoration of the document and original activity finish before changing activities.
+  await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
   await expect(page.getByTestId("agentsys-name")).toHaveValue(team.name);
-  const teams = await inStudio(page, team);
+  const teams = page.getByTestId("as-teams");
   await teams.getByTestId("agentsys-tab-runs").click();
   await row(page, id).click();
   await expect(teams.getByTestId("agentsys-run-view")).toHaveAttribute("data-run", id);
@@ -662,7 +662,7 @@ test("WIKI READER: deleted Studio selection falls back to remaining history then
   const other = await browser.newPage({ baseURL });
   try {
     const { errs } = await login(other);
-    await other.getByTestId("activity-agentsys").click();
+    await openStudio(other, "teams");
     await other.getByTestId("agentsys-item").filter({ hasText: team.name }).click();
     await other.getByTestId("agentsys-tab-runs").click();
     const missing: string[] = [];
@@ -688,7 +688,7 @@ test("WIKI READER: deleted Studio selection falls back to remaining history then
 });
 
 // e2e shard split
-test("WIKI READER: folded Studio history remains accessible in the original entry and a late list cannot undo a launch", async ({ page }) => {
+test("WIKI READER: folded history remains accessible after reopening Studio and a late list cannot undo a launch", async ({ page }) => {
   const team = await savedReader(page);
   const teams = await inStudio(page, team);
   await teams.getByTestId("agentsys-tab-runs").click();
@@ -713,9 +713,9 @@ test("WIKI READER: folded Studio history remains accessible in the original entr
   await completed(page, team, first, "Older answer");
   await teams.getByTestId("agentsys-history").click();
   await expect(teams.getByTestId("agentsys-run-list")).toHaveCount(0);
-  await team.open();
+  await reopenStudio(page, "teams");
   await page.getByTestId("agentsys-tab-runs").click();
-  const show = page.getByRole("button", { name: "Show the run list" });
+  const show = teams.getByRole("button", { name: "Show history" });
   await expect(show).toBeInViewport();
   await show.click();
   await row(page, first).click();

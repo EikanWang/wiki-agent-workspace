@@ -36,17 +36,52 @@ export function useStudioNav(): [StudioNav, (n: StudioNav) => void] {
 const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles", source: "Sources" };
 
 // The picker belongs to Studio, independent of the WAW sidebar and of the active editor.
-interface SharedProps { version: number; onChanged: () => void; onDeleted: (id: string) => void; leaveRef: WorkflowLeave }
+interface SharedProps { version: number; onChanged: () => void; leaveRef: WorkflowLeave }
 type Workspace = "projects" | "teams" | "workflows" | "packages" | "components";
+export type StudioLink = { team: string; run: string } | { pkg: string };
+type Location = { workspace: Workspace; id?: string | null };
 
-export default function AgentStudioView({ nav, onNav, machines, version, onChanged, onDeleted, leaveRef }: SharedProps & {
+function initialLocation(link: StudioLink | null, project: string | null): Location {
+  if (link) return "team" in link ? { workspace: "teams", id: link.team } : { workspace: "packages", id: link.pkg };
+  const last = readPersistentState<Location | null>("studio.location", null);
+  if (last && ["teams", "workflows", "packages", "components", "projects"].includes(last.workspace)) return last;
+  // The old activity stored prefixed IDs, not copies of the underlying records.
+  const id = localStorage.getItem("waw.agentSystem");
+  const legacy = localStorage.getItem("waw.prefs")?.match(/"sidebarView"\s*:\s*"agentsys"/);
+  if (!legacy && (project || !id)) return { workspace: "projects" };
+  if (id === "lib:") return { workspace: "components" };
+  if (id?.startsWith("wf:")) return { workspace: "workflows", id: id.slice(3) };
+  if (id?.startsWith("skp:")) return { workspace: "packages", id: id.slice(4) };
+  return { workspace: "teams", id };
+}
+
+export default function AgentStudioView({ nav, onNav, machines, link }: {
+  link: StudioLink | null;
   machines: MachineInfo[]; nav: StudioNav; onNav: (n: StudioNav) => void;
 }) {
-  const [workspace, setWorkspace] = useState<Workspace>("projects");
+  const [initial] = useState(() => initialLocation(link, nav.project));
+  const [workspace, setWorkspace] = useState(initial.workspace);
+  const [version, setVersion] = useState(0);
+  const onChanged = useCallback(() => setVersion(v => v + 1), []);
+  const leaveRef: WorkflowLeave = useRef(null);
   const inProject = workspace === "projects";
   const [resourceList, setResourceList] = useState(true);
-  const [team, setTeam] = useState<string | null>(null);
+  const [team, setTeam] = useState(initial.workspace === "teams" ? initial.id ?? null : null);
   const teamRun = useRef<{ team: string; run: string } | null>(null);
+  const [discussion, setDiscussion] = useState<{ run: string; at: number } | null>(null);
+  useEffect(() => {
+    if (link && "team" in link) {
+      setWorkspace("teams");
+      setTeam(link.team);
+      setDiscussion({ run: link.run, at: Date.now() });
+    }
+  }, [link]);
+  useEffect(() => {
+    if (workspace === "teams" || workspace === "projects" || workspace === "components") {
+      writePersistentState("studio.location", { workspace, id: workspace === "teams" ? team : null });
+    }
+  }, [workspace, team]);
+  const openTeam = (id: string | null) => { setDiscussion(null); setTeam(id); };
   const [list, setList] = useState(true);
   const [renamed, setRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   const teams = workspace === "teams";
@@ -126,6 +161,7 @@ export default function AgentStudioView({ nav, onNav, machines, version, onChang
     if (workspace === "packages" && !(await leaveSkillPackage())) return;
     setSettings(false);
     setNaming(false);
+    setDiscussion(null);
     setWorkspace(next);
   };
   return (
@@ -136,7 +172,7 @@ export default function AgentStudioView({ nav, onNav, machines, version, onChang
           <select aria-label="Studio workspace" data-testid="as-workspace" value={workspace}
             onChange={(e) => void switchWorkspace(e.target.value as Workspace)}>
             <option value="projects">Projects</option>
-            <optgroup label="Shared with Agent systems">
+            <optgroup label="Shared resources">
               <option value="teams">Teams</option>
               <option value="workflows">Workflows</option>
               <option value="packages">Skill packages</option>
@@ -145,11 +181,11 @@ export default function AgentStudioView({ nav, onNav, machines, version, onChang
           </select>
           {teams ? <>
             {team && <button className="btn small" aria-expanded={list} onClick={() => setList(!list)} data-testid="as-team-list">{list ? "Hide" : "Show"} teams</button>}
-            <span className="small muted">Teams and run history are shared with Agent systems.</span>
+            <span className="small muted">Design teams, run tasks and review history.</span>
           </> : !inProject ? <>
             {workspace !== "components" && <button className="btn small" aria-expanded={resourceList} data-testid="as-resource-list"
               onClick={() => setResourceList(!resourceList)}>{resourceList ? "Hide" : "Show"} list</button>}
-            <span className="small muted">Shared with Agent systems · independent of Studio projects</span>
+            <span className="small muted">Shared across projects</span>
           </> : <>
           <div className="as-row" data-testid="as-picker">
             <label className="small">Store{" "}
@@ -185,14 +221,14 @@ export default function AgentStudioView({ nav, onNav, machines, version, onChang
         {inProject && <Status msg={msg} />}
       </div>
       {teams && <section className="as-teams" aria-label="Teams" data-testid="as-teams">
-        {list && <AgentSystemsPanel title="Teams" active={team} version={version} onOpen={setTeam}
+        {list && <AgentSystemsPanel active={team} version={version} onOpen={openTeam}
           onRenamed={(id, name) => setRenamed({ id, name, at: Date.now() })} />}
-        {team ? <AgentSystemView studioRun={teamRun} id={team} machines={machines} onOpenSystem={setTeam} renamed={renamed}
-          onChanged={onChanged} onDeleted={() => { onDeleted(team); setTeam(null); setList(true); onChanged(); }} />
+        {team ? <AgentSystemView studioRun={teamRun} openRun={discussion} id={team} machines={machines} onOpenSystem={openTeam} renamed={renamed}
+          onChanged={onChanged} onDeleted={() => { openTeam(null); setList(true); onChanged(); }} />
           : <div className="agentsys-empty as-start"><strong>Teams</strong>Select a team to design, deploy or review runs, or create one from a template.</div>}
       </section>}
       <SharedResources workspace={workspace} showList={resourceList} setList={setResourceList} select={setWorkspace}
-        version={version} onChanged={onChanged} onDeleted={onDeleted} leaveRef={leaveRef} />
+        initial={initial} version={version} onChanged={onChanged} leaveRef={leaveRef} />
       <div className="as-keep" hidden={!inProject}>
       {store && project && projectName
         ? <StudioProject key={`${store}|${project}`} shown={inProject} store={store} project={project} projectName={projectName} item={item} library={library} onWorkflow={setWorkflow} onLibrary={setLibrary}
@@ -217,13 +253,17 @@ export default function AgentStudioView({ nav, onNav, machines, version, onChang
 
 /** The shared host uses raw workflow/package IDs, never project definitions or store credentials.
  * Keep the workflow working copy through round trips; package drafts have their own leave guard. */
-function SharedResources({ workspace, showList, setList, select, version, onChanged, onDeleted, leaveRef }: SharedProps & {
+function SharedResources({ workspace, showList, setList, select, version, onChanged, initial, leaveRef }: SharedProps & {
+  initial: Location;
   workspace: Workspace; showList: boolean; setList: (show: boolean) => void; select: (next: Workspace) => void;
 }) {
-  const [flow, setFlow] = useState<string | null>(null);
-  const [pkg, setPkg] = useState<string | null>(null);
+  const [flow, setFlow] = useState(initial.workspace === "workflows" ? initial.id ?? null : null);
+  const [pkg, setPkg] = useState(initial.workspace === "packages" ? initial.id ?? null : null);
   const [generation, setGeneration] = useState(0);
   const workflows = workspace === "workflows", packages = workspace === "packages";
+  useEffect(() => {
+    if (workflows || packages) writePersistentState("studio.location", { workspace, id: workflows ? flow : pkg });
+  }, [workspace, workflows, packages, flow, pkg]);
   const openFlow = (id: string) => {
     const open = () => { setFlow(id); select("workflows"); };
     if (flow && flow !== id) leaveWorkflow(leaveRef, open); else open();
@@ -250,7 +290,7 @@ function SharedResources({ workspace, showList, setList, select, version, onChan
     </section>}
     {packages && <section className="as-resources" aria-label="Shared Skill packages" data-testid="as-packages">
       {showList && <SkillPackagesList active={pkg ? `skp:${pkg}` : null} version={version} onOpen={setPkg}
-        onDeleted={(id) => { if (id === pkg) closePackage(); onDeleted(`skp:${id}`); onChanged(); }} />}
+        onDeleted={(id) => { if (id === pkg) closePackage(); onChanged(); }} />}
       {pkg ? <SkillPackageEditor key={pkg} target={pkg} onOpen={setPkg} onChanged={onChanged} onClosed={closePackage}
         onReturn={(to) => { if (to.startsWith("wf:")) openFlow(to.slice(3)); }} />
         : <div className="agentsys-empty as-start"><strong>Skill packages</strong>Open a draft, create a package or import one from the list.</div>}
@@ -260,8 +300,9 @@ function SharedResources({ workspace, showList, setList, select, version, onChan
       {workflows && <div className="as-workflow-list" hidden={!showList}>
         <WorkflowsList active={flow ? `wf:${flow}` : null} version={version} onOpen={openFlow} />
       </div>}
-      {flow ? <WorkflowView key={`${flow}:${generation}`} id={flow} shown={workflows} leaveRef={leaveRef} onChanged={onChanged}
-        onDeleted={() => { onDeleted(`wf:${flow}`); setFlow(null); setList(true); onChanged(); }} />
+      {flow ? <div className="wfx-keep" data-testid="wf-keep" data-shown={workflows}>
+        <WorkflowView key={`${flow}:${generation}`} id={flow} shown={workflows} leaveRef={leaveRef} onChanged={onChanged}
+          onDeleted={() => { setFlow(null); setList(true); onChanged(); }} /></div>
         : <div className="agentsys-empty as-start"><strong>Workflows</strong>Open a workflow or use the list to add, import or create one.</div>}
     </section>
   </>;

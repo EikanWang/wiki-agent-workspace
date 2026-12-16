@@ -830,7 +830,7 @@ class ThreadService:
         off = [f"{a['name']} works on {'this server' if (a.get('machine') or 'local') == 'local' else a.get('machine')}"
                for _, a in agent_systems.walk(tree) if (a.get("machine") or "local") != want]
         if off:
-            raise bad_request(f"this chat's folder is on {where}: every agent of \"{tree['name']}\" must work there (Agent systems → "
+            raise bad_request(f"this chat's folder is on {where}: every agent of \"{tree['name']}\" must work there (Agent Studio → Teams → "
                               f"the agent → Works on): " + "; ".join(off[:5]), "AGENT_SYSTEM_NOT_HERE")
 
     @staticmethod

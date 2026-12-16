@@ -18,7 +18,12 @@ browser cases running in parallel on isolated servers. Resolve review findings b
 | 9. Visual refinement and onboarding | Accepted: actionable first workflow guide, grouped palette, populated narrow graph readable at 100% with Fit to graph available |
 | Final integrated review and acceptance of refinement | Accepted 2026-12-16 for phase 2. Reviewed synthetic Chromium screenshots, implementation and regression cases; diff check clean. Agent reported 52 Studio + 45 shared browser cases and 284 backend/docs passes, build, type and lint clean. Other browsers and assistive technology unverified; existing Vite size warning. This is a UI review, not MS1 owner approval. |
 
-## Phase 2 — Agent Systems consolidation (technical review complete; user review pending)
+## Phase 2 — Agent Systems consolidation (accepted by the user)
+
+After deployment the user accepted Studio and requested retirement of the standalone Agent Systems
+activity. This supersedes the parallel-entry requirement below. Studio → Teams uses the original
+records and history. Discussion links open the corresponding run there. The verification counts below
+describe the parallel-entry build, before retirement.
 
 2026-12-16: After final acceptance, the delegation tool rejected the handoff to the requested session
 `ses_d83947eeaffeForo2GiyWs445G` because it is not a child of this session. No assignment was delivered there.
@@ -38,9 +43,9 @@ The browser audit found 271 listed, 271 passed, no retries or coverage issues, i
 5 shared-resource cases. Earlier attempts exposed shared-fixture cleanup and test-environment issues resolved
 before the final run. Build, TypeScript, Ruff and diff checks passed with an existing Vite chunk-size warning.
 No live data or real providers were used. Real answer quality, other browsers and assistive technology are
-unverified. No deployment, migration or retirement authorized. Agent Systems remains available in parallel.
+unverified. At that review point both activities were available in parallel.
 
-### Review criteria
+### Original review criteria (before acceptance)
 
 1. Before integration, establish the original Agent Systems **WIKI READER** baseline with isolated,
    representative saved data and fake providers. Exercise opening an existing saved system, configuration,

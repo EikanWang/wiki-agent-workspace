@@ -10,6 +10,7 @@
  *
  * The API is used to clean up before a test (the database outlives a test) and to confirm what the editors stored. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
 import crypto from "crypto";
 import fs from "fs";
 import os from "os";
@@ -63,7 +64,7 @@ test("E02: broken YAML and a broken local reference are saved, reopened with nav
   try {
     const { call, errs } = await login(page);
     for (const d of (await call("GET", `${SKP}/drafts`)).body.drafts) await call("DELETE", `${SKP}/drafts/${d.id}`);
-    await page.getByTestId("activity-agentsys").click();
+    await openStudio(page, "packages");
     await expect(page.getByTestId("skp-list")).toBeVisible();
     await page.getByTestId("skp-import").click();
     await page.getByTestId("skp-import-path").fill(dir);
@@ -205,7 +206,7 @@ test("ENG-02: a renamed outcome, a removed exit, an unknown node and a forward-e
   const { call, errs } = await login(page);
   await call("DELETE", `/workflows/${WER}`);
   await call("DELETE", `/workflows/${WER}/draft`);
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await page.getByTestId("wf-template").selectOption(WER);
   await page.getByTestId("wf-install").click();
   const view = page.getByTestId("wf-view");
@@ -345,7 +346,7 @@ test("VIS-01: one output read twice shares one value version; switching the thre
   def.data.goal = { type: "LatencyUs", literal: 70 };
   expect((await call("PUT", `/workflows/${id}`, { definition: def, layout: {}, baseRevision: 0 })).status).toBe(200);
   const stored = async () => (await call("GET", `/workflows/${id}`)).body;
-  await page.getByTestId("activity-agentsys").click();
+  await openStudio(page, "workflows");
   await page.locator(`[data-testid="wf-item"][data-wf="${id}"]`).click();
   const view = nativeView(page);
   await expect(view.getByTestId("dat-graph")).toBeVisible();

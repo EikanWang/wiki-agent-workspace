@@ -22,6 +22,20 @@ export async function login(page: Page): Promise<{ call: Call; errs: string[] }>
   return { call, errs };
 }
 
+export async function openStudio(page: Page, area: "projects" | "teams" | "workflows" | "packages" | "components") {
+  const activity = page.getByTestId("activity-agentstudio"), workspace = page.getByTestId("as-workspace");
+  if (!(await workspace.isVisible())) await activity.click();
+  await workspace.selectOption(area);
+  await expect(workspace).toHaveValue(area);
+}
+
+export async function reopenStudio(page: Page, area: string) {
+  await page.getByTestId("activity-sessions").click();
+  await expect(page.getByTestId("as-view")).toBeHidden();
+  await page.getByTestId("activity-agentstudio").click();
+  await expect(page.getByTestId("as-workspace")).toHaveValue(area);
+}
+
 export async function newStore(page: Page, store: string) {
   const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view");
   if (!(await panel.isVisible())) await page.getByTestId("activity-agentstudio").click();
