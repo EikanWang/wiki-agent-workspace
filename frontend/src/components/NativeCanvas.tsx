@@ -271,6 +271,9 @@ export interface AgentOptions {
   skills: { ref: string; package: string; release: string | null; default?: boolean }[];
   adapters: Record<string, { title: string; live?: boolean; scripted?: boolean; doc?: string; settings: Record<string, AgentSetting> }>;
   defaultSkill: string; live: boolean; default: AgentSpec;
+  /** the tools an Agent may opt into (the host's read-only source tools), what is never offered, the host's source
+      collections ([workflows.sources]) and the pinned limit of tool calls per answer */
+  tools?: { name: string; doc: string; readOnly?: boolean }[]; notOffered?: Record<string, string>; sources?: string[]; maxToolCalls?: number;
 }
 let agentOptions: Promise<AgentOptions> | null = null;
 /** What a placed Agent may bind on this host (the reviewed Skills, the model adapters); null until read or without the
@@ -1261,6 +1264,12 @@ function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegi
   const main = new Set(["provider", "model"]);
   const skills = opts?.skills ?? [{ ref: spec.skill || AGENT_SKILL, package: "", release: null }];
   const live = !!contract && "live" in contract && !!contract.live;
+  const chosen = Array.isArray(spec.tools) ? spec.tools.map(String) : [];
+  const reads = Array.isArray(spec.access?.sources) ? spec.access.sources.map(String) : [];
+  const offered = opts?.tools ?? chosen.map((name) => ({ name, doc: "" }));
+  const hostCols = opts?.sources ?? [];
+  const collections = [...hostCols, ...reads.filter((c) => !hostCols.includes(c))];
+  const notOffered = Object.values(opts?.notOffered ?? {});
   return (
     <div className="ncv-agent" data-testid="ncv-agent-form" data-agent={id} data-users={users.length}>
       <div className="small muted" data-testid="ncv-agent-usage">Agent <code>{id}</code> placed in this workflow{users.length > 1 ? ` · used by ${users.length} nodes (${users.map((u) => u.path).join(", ")}): a change applies to each` : ""}.</div>
@@ -1288,11 +1297,32 @@ function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegi
         options={skills.map((k) => ({ value: k.ref, label: `${k.ref}${k.default ? " (the default)" : k.release ? ` (of ${k.release})` : ""}` }))}
         onChange={(v) => edit((s, d) => { s.skill = v; for (const u of nodesOf(d)) u.node.skill = v; })} />
       {at(".skill")}
-      <fieldset className="wf-fieldset" data-testid="ncv-agent-permissions">
+      <fieldset className="wf-fieldset" data-testid="ncv-agent-permissions" data-tools={chosen.join(" ")} data-sources={reads.join(" ")}>
         <legend>Tools and permissions</legend>
-        <div className="small">Tools: <strong>none</strong>. The model answers in a fresh read-only session in an empty folder: it reads only the values wired to its inputs and writes only its outputs, through the outcome it answers.</div>
-        <div className="small muted">Grants: none. An Agent placed in a workflow can never widen what the workflow may read or do; a Team or a release Agent is needed for tools.</div>
+        <div className="small" data-testid="ncv-agent-access-summary">{chosen.length === 0
+          ? <>Tools: <strong>none</strong>. The model answers in a fresh session in an empty scratch folder: it reads only the values wired to its inputs and writes only its outputs, through the outcome it answers.</>
+          : <>Tools: <strong>{chosen.join(", ")}</strong>, run by the host (never by the model) on {reads.length ? <strong>{reads.join(", ")}</strong> : "no collection yet"}{opts?.maxToolCalls ? `, at most ${opts.maxToolCalls} calls per answer` : ""}. The model's own session still runs in an empty scratch folder (read-only for codex and antigravity; opencode applies its own permission rules there).</>}</div>
+        {offered.map((t) => (
+          <label key={t.name} className="ncv-line small" title={t.doc}>
+            <input type="checkbox" checked={chosen.includes(t.name)} disabled={ro} data-testid={`ncv-agent-tool-${tid(t.name)}`}
+              onChange={(e) => edit((s) => { const now = e.target.checked ? [...(s.tools ?? []).filter((x) => x !== t.name), t.name] : (s.tools ?? []).filter((x) => x !== t.name);
+                s.tools = offered.map((o) => o.name).filter((n) => now.includes(n)).concat(now.filter((n) => !offered.some((o) => o.name === n)));
+                if (!s.tools.length) delete s.access; })} />
+            <code>{t.name}</code> <span className="muted">— {t.doc} (read-only)</span>
+          </label>))}
+        {chosen.length > 0 && <div className="small" data-testid="ncv-agent-sources">Source collections it may read:
+          {collections.map((c) => (
+            <label key={c} className="ncv-line">
+              <input type="checkbox" checked={reads.includes(c)} disabled={ro} data-testid={`ncv-agent-source-${tid(c)}`}
+                onChange={(e) => edit((s) => { const cur = s.access?.sources ?? []; s.access = { ...(s.access ?? {}), sources: e.target.checked ? [...cur, c] : cur.filter((x) => x !== c) }; })} />
+              <code>{c}</code>{opts && !hostCols.includes(c) && <span className="error-text" data-testid="ncv-agent-source-missing"> not configured on this host: a live run is refused</span>}
+            </label>))}
+          {opts && hostCols.length === 0 && <div className="muted" data-testid="ncv-agent-no-sources">This host configures no source collection (<code>[workflows.sources]</code> in config.toml), so the source tools have nothing to read here.</div>}
+        </div>}
+        {notOffered.length > 0 && <div className="small muted" data-testid="ncv-agent-not-offered">Not offered: {notOffered.join(", ")}. Each would need an approval a workflow Agent cannot ask for; use a Team for such work.</div>}
+        <div className="small muted">Grants: none. An Agent placed in a workflow can never widen what the workflow may read or do: the host policy may revoke a tool, and each call is checked and recorded in the run.</div>
         {at(".tools")}
+        {at(".access")}
       </fieldset>
       <fieldset className="wf-fieldset" data-testid="ncv-agent-inputs">
         <legend>Inputs (typed ports: wire each below)</legend>
@@ -2012,7 +2042,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
             return (
               <li key={a.id} className="ncv-def" data-testid="ncv-library-agent-item" data-id={a.id}>
                 <span className="ncv-def-name" title={a.description}>{a.title}</span>
-                <span className="small muted">{a.placed ? `in ${a.workflow} r${a.revision}` : `of ${a.release}`}{bad ? ` · ${a.placed ? `needs ${bad}` : bad}` : ""}</span>
+                <span className="small muted">{a.placed ? `in ${a.workflow} r${a.revision}` : `of ${a.release}`}{a.spec?.tools?.length ? ` · tools ${a.spec.tools.join(", ")} on ${(a.spec.access?.sources ?? []).join(", ") || "no collection"}` : ""}{bad ? ` · ${a.placed ? `needs ${bad}` : bad}` : ""}</span>
                 <button className="btn small" disabled={!!bad} onClick={() => fromLibrary(a)} data-testid="ncv-library-agent-place" title={bad ? `Not on ${release.release}: ${bad}` : a.placed ? "Copies its spec into this workflow (a new Agent of its own)" : "Places this release Agent"}>＋ place</button>
               </li>);
           })}

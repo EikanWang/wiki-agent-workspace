@@ -232,3 +232,67 @@ test("A schema 3 graph keeps its release Agents under Existing Agent; placing on
   await expect(view.getByTestId("ncv-agent-form")).toHaveCount(0);
   expect(errs).toEqual([]);
 });
+
+// e2e shard split
+test("Tools and permissions: opt into a read-only source tool on a host collection; the host runs and records each call", async ({ page, request }) => {
+  const id = "agent-stencil-tools";
+  const { call, errs } = await login(page);
+  await draft(call, placed(id));
+  const view = await openFromList(page, id);
+  await selectNode(view, "first");
+  const perms = view.getByTestId("ncv-agent-permissions");
+  // least privilege: nothing is ticked, and what is never offered says why
+  await expect(view.getByTestId("ncv-agent-access-summary")).toContainText("Tools: none");
+  await expect(view.getByTestId("ncv-agent-tool-sources_search")).not.toBeChecked();
+  await expect(view.getByTestId("ncv-agent-not-offered")).toContainText("running commands");
+  // a tool without a collection is refused by the backend, under its field
+  await view.getByTestId("ncv-agent-tool-sources_read").check();
+  await expect(view.locator('[data-testid="ncv-agent-problem"][data-path="agents.halver.access.sources"]')).toBeVisible();
+  await expect(view.getByTestId("wf-save")).toBeDisabled();
+  await view.getByTestId("ncv-agent-source-team_notes").check();
+  await valid(view);
+  await expect(perms).toHaveAttribute("data-tools", "sources.read");
+  await expect(perms).toHaveAttribute("data-sources", "team-notes");
+  await expect(view.getByTestId("ncv-agent-access-summary")).toContainText("run by the host");
+  await view.getByTestId("wf-save").click();
+  await expect(view.getByTestId("wf-msg")).toHaveText("Published as revision 1.");
+  const spec = (await call("GET", `/workflows/${id}`)).body.definition.agents.halver;
+  expect([spec.tools, spec.access]).toEqual([["sources.read"], { sources: ["team-notes"] }]);
+
+  // a live run: one permitted read, one refused tool, then the answer
+  const answer = "```json\n" + JSON.stringify({ outcome: "done", data: { result: 40 } }) + "\n```";
+  await request.post("/e2e/agent-replies", { data: [JSON.stringify({ tool: "sources.read", args: { sourceRef: "team-notes/goal" } }),
+    JSON.stringify({ tool: "fs.read", args: { path: "/etc/hosts" } }), answer, answer] });
+  const r = await call("POST", `/workflows/${id}/runs?wait=true`, { mode: "live", inputs: { startUs: 100 } });
+  expect(r.body.status).toBe("completed");
+  const run = (await call("GET", `/workflows/runs/${r.body.id}`)).body;
+  expect(run.output.outputs.final).toBe(40);
+  expect(run.resolved._nodes.first).toMatchObject({ tools: ["sources.read"], access: { sources: ["team-notes"] } });
+  const inv = run.invocations.find((i: any) => i.node === "first");
+  expect(inv.tools).toEqual(["sources.read"]);
+  expect(inv.authz.map((d: any) => [d.tool, d.allowed])).toEqual([["sources.read", true], ["fs.read", false]]);
+
+  // unticking the last tool removes the access too (nothing is left granted)
+  await view.getByTestId("ncv-agent-tool-sources_read").uncheck();
+  await expect(view.getByTestId("ncv-agent-access-summary")).toContainText("Tools: none");
+  await view.getByTestId("wf-save-draft").click();
+  await expect.poll(async () => (await call("GET", `/workflows/${id}`)).body.draft?.definition?.agents?.halver?.access ?? null).toBeNull();
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("Tools and permissions: a collection this host does not configure is flagged, and a live run of it is refused", async ({ page }) => {
+  const id = "agent-stencil-tools-missing";
+  const { call, errs } = await login(page);
+  const d = placed(id);
+  await imported(call, { ...d, agents: { halver: { ...halver, tools: ["sources.search"], access: { sources: ["elsewhere"] } } } });
+  const r = await call("POST", `/workflows/${id}/runs`, { mode: "live", inputs: { startUs: 100 } });
+  expect([r.status, r.body.error.code]).toEqual([400, "FIXTURE_ONLY"]);
+  expect(r.body.error.details.problems.map((p: any) => p.code)).toContain("source_unavailable");
+  const view = await openFromList(page, id);
+  await selectNode(view, "first");
+  await expect(view.getByTestId("ncv-agent-source-elsewhere")).toBeChecked();
+  await expect(view.getByTestId("ncv-agent-source-missing")).toContainText("not configured on this host");
+  await expect(view.getByTestId("ncv-agent-source-team_notes")).not.toBeChecked();
+  expect(errs).toEqual([]);
+});

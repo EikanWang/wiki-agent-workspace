@@ -42,7 +42,7 @@ export interface NativeDef {
     and the outcomes it answers with (each lists the output ports it writes). `tools` stays empty: a leaf has none. */
 export interface AgentSpec {
   title: string; role?: string; instructions: string; model: { adapter: string; settings?: Record<string, unknown>; from?: string };
-  skill?: string; tools?: string[]; inputs?: Record<string, { type: string; required?: boolean }>; outputs: Record<string, { type: string }>; outcomes: Record<string, string[]>;
+  skill?: string; tools?: string[]; access?: { sources?: string[] }; inputs?: Record<string, { type: string; required?: boolean }>; outputs: Record<string, { type: string }>; outcomes: Record<string, string[]>;
 }
 interface NodeEntry { path: string; id: string; node: NNode; loop?: string }
 interface Flow { node: string; port: string; data: string; dir: "in" | "out" }
