@@ -1670,7 +1670,9 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const fit = (most = 2) => {
     const b = box.current;
     if (!b || !geo || !b.clientWidth || !b.clientHeight) return;
-    setView({ zoom: clamp(Math.min(most, b.clientWidth / geo.width, b.clientHeight / geo.height)), x: 0, y: 0 });
+    // Round down to a whole percent: rounding up can put the last node behind a scrollbar.
+    const ratio = Math.min(most, b.clientWidth / geo.width, b.clientHeight / geo.height);
+    setView({ zoom: clamp(Math.floor(ratio * 100) / 100), x: 0, y: 0 });
     setSeek({ x: 0, y: 0, n: Date.now() });
   };
   const boxOf = (k: string | null) => (geo && k ? (k.startsWith("data:") ? geo.dat[k.slice(5)] : geo.op[k]) : undefined);

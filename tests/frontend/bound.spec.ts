@@ -62,7 +62,11 @@ async function open(page: Page, ...clean: string[]): Promise<Ctx> {
 const item = (page: Page, id: string) => page.locator(`[data-testid="wf-item"][data-wf="${id}"]`);
 const box = (view: Locator, key: string) => view.locator(`[data-testid="wf-canvas"] [data-testid="wf-node"][data-node="${key}"]`);
 /** Select a node on the design canvas (near its top edge: the header of a loop, whose body its nodes cover). */
-const pick = (view: Locator, key: string) => box(view, key).locator("> rect").click({ position: { x: 60, y: 8 }, force: true });
+const pick = async (view: Locator, key: string) => {
+  const rect = box(view, key).locator("> rect");
+  await rect.evaluate(el => el.scrollIntoView({ block: "start", inline: "center" }));
+  await rect.click({ position: { x: 60, y: 8 } });
+};
 const bound = (page: Page) => page.locator('[data-testid="skp-view"][data-mode="bound"]');
 const draftView = (page: Page) => page.locator('[data-testid="skp-view"][data-mode="draft"]');
 const q = (wf: string, revision: number, nodePath: string) => `/skill-packages/bound?host=local&workflow=${wf}&revision=${revision}&path=${nodePath}`;

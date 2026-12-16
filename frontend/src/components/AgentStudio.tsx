@@ -269,14 +269,13 @@ function SharedResources({ workspace, showList, setList, select, version, onChan
     if (flow && flow !== id) leaveWorkflow(leaveRef, open); else open();
   };
   useEffect(() => {
-    if (!workflows && workspace !== "components") return;
     const open = (e: Event) => {
       const id = (e as CustomEvent<{ id: string }>).detail?.id;
       if (id?.startsWith("skp:")) { setPkg(id.slice(4)); select("packages"); }
     };
     window.addEventListener("waw:open-skill-package", open);
     return () => window.removeEventListener("waw:open-skill-package", open);
-  }, [workspace, workflows, select]);
+  }, [select]);
   const closePackage = () => { setPkg(null); setList(true); };
   const libraryChanged = () => {
     // Adoption can advance a workflow head. Reopen clean editors against the new head;
