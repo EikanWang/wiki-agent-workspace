@@ -108,7 +108,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
         { idempotencyKey: newIdempotencyKey(), workspace: ws });
       setFirst("");
       firstPics.clear();
-      setFirstModel(null);
+      if (!mc?.agent_system) setFirstModel(null);
       onTarget({ ws, path: c.path });
       setJobId(r.job_id);
       void loadList(ws);

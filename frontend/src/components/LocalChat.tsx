@@ -173,7 +173,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
       if (drive && firstModel) writePersistentState(`chat.model.${d.document_id}`, firstModel);
       setFirst("");
       firstPics.clear();
-      setFirstModel(null);
+      if (!firstModel?.agent_system) setFirstModel(null);
       setSession(null);
       setQuote(null);
       await loadList();

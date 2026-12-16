@@ -8639,11 +8639,23 @@ test("Studio Teams: a folder chat answered by an agent system, its follow-up goe
     await expect(answers).toHaveCount(1, { timeout: 30000 });
     await expect(answers.first()).toContainText(`Team question ${tag}`);
     await expect(answers.first().getByTestId("msg-agent-system")).toContainText(`Chat team ${tag}`);
-    // the next question goes to the same team (the picker is back on its default)
+    // the next question goes to the same team: the chat's picker keeps showing it, after each answer and a reload
+    const picker = chat.getByTestId("model-choice-provider");
+    await expect(picker.locator("option:checked")).toHaveText(`▣ Chat team ${tag}`);
     await page.getByTestId("chat-input").fill("And then?");
     await page.getByTestId("chat-send").click();
     await expect(answers).toHaveCount(2, { timeout: 30000 });
     await expect(answers.nth(1).getByTestId("msg-agent-system")).toContainText(`Chat team ${tag}`);
+    await expect(picker.locator("option:checked")).toHaveText(`▣ Chat team ${tag}`);
+    await page.reload();
+    await expect(picker.locator("option:checked")).toHaveText(`▣ Chat team ${tag}`);
+    // "default" leaves the team: the default agent answers, and the picker stays there
+    await chat.getByTestId("model-choice-reset").click();
+    await page.getByTestId("chat-input").fill("Alone now?");
+    await page.getByTestId("chat-send").click();
+    await expect(answers).toHaveCount(3, { timeout: 30000 });
+    await expect(answers.nth(2).getByTestId("msg-agent-system")).toHaveCount(0);
+    await expect(chat.getByTestId("model-choice-system")).toHaveCount(0);
     // Open the follow-up run in Studio, with the writer's turn and the critic's review.
     await answers.nth(1).getByTestId("msg-open-run").click();
     await expect(page.getByTestId("as-workspace")).toHaveValue("teams");
@@ -8692,7 +8704,8 @@ test("Studio Teams: a Local files chat answered by an agent system, its agents w
     await expect(answers).toHaveCount(1, { timeout: 30000 });
     await expect(answers.first().getByTestId("msg-agent-system")).toContainText(`Local team ${tag}`);
     expect(fs.readFileSync(path.join(dir, "team-note.txt"), "utf-8")).toBe("written by the team");  // in the chat's folder
-    // the follow-up goes to the same team
+    // the follow-up goes to the same team, still shown in the chat's picker
+    await expect(page.getByTestId("local-chat").getByTestId("model-choice-provider").locator("option:checked")).toHaveText(`▣ Local team ${tag}`);
     await page.getByTestId("chat-input").fill("And then?");
     await page.getByTestId("chat-send").click();
     await expect(answers).toHaveCount(2, { timeout: 30000 });

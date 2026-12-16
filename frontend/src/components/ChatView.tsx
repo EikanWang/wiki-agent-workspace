@@ -156,13 +156,21 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   const [modelChoice, setModelChoice] = usePersistentState<ModelChoiceValue | null>(`chat.model.${doc.document_id}`, null);
   const [answerFormat, setAnswerFormat] = useConversationFormat(thread);
   const chatSession = thread?.last_session_id ? sessions.find((x) => x.id === thread.last_session_id) ?? null : null;
+  // the team answering this chat (its last answer's): the picker shows it until another agent is chosen
+  const team = [...(thread?.messages ?? [])].reverse().find((m) => m.role === "agent")?.agent_system?.system_id ?? null;
+  useEffect(() => {
+    if (team) setModelChoice((c) => c ?? { agent_system: team });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [team]);
   const send = () => {
     const q = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
     if (!q || running) return;
+    // "default" chosen in a chat a team answers: the default agent answers (no choice at all would keep the team)
+    const choice = modelChoice ?? (team ? {} : null);
     void run(async () => {
-      if (thread) await onSend(thread.id, q, modelChoice, pics.urls);
-      else await onStart(q, modelChoice, pics.urls, answerFormat);
-      if (!machine) setModelChoice(null);
+      if (thread) await onSend(thread.id, q, choice, pics.urls);
+      else await onStart(q, choice, pics.urls, answerFormat);
+      if (!machine && !modelChoice?.agent_system) setModelChoice(null);
       setText("");
       pics.clear();
     });

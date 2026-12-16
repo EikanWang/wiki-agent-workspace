@@ -1346,9 +1346,10 @@ doing all of it itself. Tick **delegate before answering** for it when it must a
   shows that run in Agent Studio → Teams. When the run ends, its result replaces the progress lines.
 - **Stop** on the answer stops the run.
 - The next question of the discussion (a reply, or a retry) goes to the same system without choosing it again: a new
-  run that goes on with the earlier run's agent sessions and shared folder, so the team remembers the discussion.
-  Choosing another agent, model or session for a reply answers it with that agent instead, and the discussion leaves
-  the team. A side question of a chat a system answers is answered by that system too, in a run of its own. Its entry
+  run that goes on with the earlier run's agent sessions and shared folder, so the team remembers the discussion. In
+  a chat, the picker keeps showing the team after each answer (and after a reload), and a new chat's picker keeps
+  the team you chose for the next new chat. Choosing another agent, model or session for a reply (or **default**)
+  answers it with that agent instead, and the discussion leaves the team. A side question of a chat a system answers is answered by that system too, in a run of its own. Its entry
   agent, if it may delegate, delegates before it answers, as if **delegate before answering** were ticked for it: a
   side question comes with the whole conversation, so the entry agent would often answer it alone from that. If it
   answers without delegating, it is asked once to give the parts to its team, or to say why it did not (*asked to
