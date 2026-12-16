@@ -1,4 +1,4 @@
-"""docs/SCHEMA.md ("Agent Studio stores") must describe every table and column of the Studio ledger (001-008)."""
+"""docs/SCHEMA.md ("Agent Studio stores") must describe every table and column of the Studio ledger (001-009)."""
 import re
 import sqlite3
 

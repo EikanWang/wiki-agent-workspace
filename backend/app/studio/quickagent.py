@@ -298,7 +298,9 @@ def _view(db, d, rev: dict[str, Any], created: list[dict[str, Any]]) -> dict[str
 
 def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]:
     """＋ New Agent: a new Agent definition frozen at revision 1 (name: `name`, else the next free `Agent`, `Agent 2`
-    …), with one Text output `result` written by `done`, the shared local Model and a generated Skill of its own."""
+    …), with one Text output `result` written by `done`, the shared local Model and a generated Skill of its own.
+    Given, `interface`, `instructions` and `liveModel` {provider, model} are its first revision's instead (the
+    Copilot creates designed Agents this way)."""
     service.require_cap(db, actor, project, "edit")
     name = body.get("name")
     if name is not None and not (isinstance(name, str) and service.NAME.fullmatch(name.strip())):
@@ -306,16 +308,22 @@ def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str
 
     def make():
         made: list[dict[str, Any]] = []
-        model, new = shared_model(db, actor, project)
+        want = name.strip() if isinstance(name, str) else "Agent"
+        content = {"interface": json.loads(json.dumps(body.get("interface", DEFAULT_IFACE))),
+                   "instructions": body.get("instructions", DEFAULT_INSTRUCTIONS),
+                   "model": None, "skill": None, "tools": [], "policy": None}
+        _check_fields(db, project, want, content, {})
+        if body.get("liveModel") is not None:
+            model, new = live_model(db, actor, project, body["liveModel"])
+        else:
+            model, new = shared_model(db, actor, project)
         if new:
             made.append({"kind": "model", "name": _rev_name(db, model), "revision": model})
-        want = name.strip() if isinstance(name, str) else "Agent"
         if isinstance(name, str) and db.execute("SELECT 1 FROM definition WHERE project_id=? AND kind='agent' AND name=?",
                                                 (project, want)).fetchone():
             raise conflict(f"an agent named {want} exists", "name_taken")
         d = _new_definition(db, actor, project, "agent", _free_name(db, project, "agent", want))
-        content = {"interface": json.loads(json.dumps(DEFAULT_IFACE)), "instructions": DEFAULT_INSTRUCTIONS,
-                   "model": model, "skill": None, "tools": [], "policy": None}
+        content["model"] = model
         content["skill"] = _write_skill(db, actor, project, d["def_id"], d["name"], content)
         made.append({"kind": "skill", "name": f"{d['name']} skill", "revision": content["skill"]})
         rev = _publish(db, actor, d, content)

@@ -1023,7 +1023,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…008` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…009` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`; the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1536,3 +1536,41 @@ transaction. A replayed operation or a duplicate delivery of the same merge find
 | `delivery_key` | TEXT UNIQUE | Delivery key (a duplicate delivery is refused). |
 | `body` | TEXT (JSON) | Receipt. |
 | `seq` | INTEGER | Clock value. |
+
+### `copilot_thread`
+
+A conversation with the Designer's Copilot (`009_copilot`; see [AGENT_STUDIO.md](AGENT_STUDIO.md#copilot)). It
+belongs to one workflow of a project and names the agent CLI the author chose to answer it. The conversation is
+kept: a follow-up, a reload or a restart continues it.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `thread_id` | TEXT PK | Thread id (`ct_…`). |
+| `project_id` | TEXT FK → `project` | Project. |
+| `def_id` | TEXT FK → `definition` | The workflow the conversation is about (the Designer it was started in). |
+| `title` | TEXT | Title (`Copilot · <workflow>`). |
+| `provider` | TEXT | The agent CLI that answers (one the host enables). |
+| `model` | TEXT | The model identifier asked for (empty: the provider's default). |
+| `created_by` | TEXT | Principal that started it (a thread is listed to its author only). |
+| `created_seq` | INTEGER | Clock value. |
+| `updated_seq` | INTEGER | Clock value of the last message. |
+
+### `copilot_message`
+
+One message of a Copilot thread: the author's, then the Copilot's answer to it (pending while the CLI answers).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `msg_id` | TEXT PK | Message id (`cm_…`). |
+| `thread_id` | TEXT FK → `copilot_thread` | Thread. |
+| `seq` | INTEGER | Position in the thread (UNIQUE with the thread). |
+| `role` | TEXT | `author` or `copilot`. |
+| `mode` | TEXT | `discuss` (an answer in words) or `propose` (an answer with a design). |
+| `text` | TEXT | The author's words, or the Copilot's reply. |
+| `target` | TEXT NULL | What the author had selected (a node path or `data:<id>`); none: the whole workflow. |
+| `status` | TEXT | `pending`, `done` or `failed` (a pending answer no task answers any more reads as failed: interrupted). |
+| `error` | TEXT NULL | Why an answer failed. |
+| `proposal` | TEXT (JSON) NULL | A propose answer's design, its base working copy and digest, the base revisions of the Agents it changes, the diff, the diagnostics, the callers and the other users of a changed Agent. |
+| `proposal_status` | TEXT NULL | `open`, `applied` or `discarded`. |
+| `meta` | TEXT (JSON) | The base working copy of a pending answer, the questions and assumptions of the reply, whether it was ready to design, each attempt's observed provider and model, and what Apply froze. |
+| `created_seq` | INTEGER | Clock value. |

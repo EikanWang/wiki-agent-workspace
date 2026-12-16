@@ -1,0 +1,304 @@
+"""The Designer's Copilot (`studio/copilot.py`): a blank project, a plain-words request discussed with the host's
+agent CLI, a design generated from the conversation (an invalid one sent back with its diagnostics), previewed with
+nothing stored, applied into the working copy (its Agents frozen), frozen and run; then a selected step refined, a
+stale working copy and a stale Agent refused, the callers of a changed interface reported, a failed or interrupted
+answer reported. The CLI is the fake opencode of tests/fakes (replies queued, prompts recorded): no live call."""
+import asyncio
+import copy
+import json
+import os
+from pathlib import Path
+
+from backend.app.studio import copilot
+from test_studio_routes import Http, init
+
+LIVE = {"provider": "opencode", "model": "fake/alpha"}
+WIKI = ("I want to ask questions about our wiki. Show me where the answer came from. If the documents disagree, tell "
+        "me. Have somebody double-check the facts and the wording before I see it.")
+
+
+def _state() -> Path:
+    return Path(os.environ["FAKE_AGENT_STATE"])
+
+
+def _queue(*replies) -> None:
+    (_state() / "opencode_replies.json").write_text(json.dumps([r if isinstance(r, str) else
+                                                                "```json\n" + json.dumps(r) + "\n```" for r in replies]))
+
+
+def _turns() -> list[dict]:
+    f = _state() / "opencode_turns.jsonl"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+ANSWERER = {"name": "Answerer", "instructions": "Answer the question from the pasted documents only. Name the document "
+            "behind each claim. Say where documents disagree.",
+            "interface": {"inputs": {"question": "Text", "documents": "Text"},
+                          "outputs": {"answer": "Text", "sources": "Text", "disagreements": "Text"},
+                          "outcomes": {"done": ["answer", "sources", "disagreements"]}}}
+CHECKER = {"name": "Fact checker", "instructions": "Check every claim of the answer against the documents.",
+           "interface": {"inputs": {"answer": "Text", "documents": "Text"}, "outputs": {"verdict": "Text", "ok": "Boolean"},
+                         "outcomes": {"done": ["verdict", "ok"]}}}
+EDITOR = {"name": "Editor", "instructions": "Improve the wording of the answer without changing its facts.",
+          "interface": {"inputs": {"answer": "Text", "verdict": "Text"}, "outputs": {"final": "Text"},
+                        "outcomes": {"done": ["final"]}}}
+
+
+def wiki_graph():
+    return {"schemaVersion": 4, "registry": "studio@1", "entry": "Answer", "returns": ["completed"],
+            "data": {"question": {"type": "Text", "input": "question"}, "documents": {"type": "Text", "input": "documents"},
+                     "answer": {"type": "Text"}, "sources": {"type": "Text"}, "disagreements": {"type": "Text"},
+                     "verdict": {"type": "Text"}, "ok": {"type": "Boolean"}, "final": {"type": "Text"},
+                     "r_answer": {"type": "Text"}, "r_sources": {"type": "Text"}, "r_disagreements": {"type": "Text"},
+                     "r_verdict": {"type": "Text"}},
+            "nodes": {
+                "Answer": {"kind": "agent", "handler": "agent:Answerer", "in": {"question": "question", "documents": "documents"},
+                           "out": {"answer": "answer", "sources": "sources", "disagreements": "disagreements"},
+                           "next": {"done": {"node": "Check"}}},
+                "Check": {"kind": "agent", "handler": "agent:Fact checker", "in": {"answer": "answer", "documents": "documents"},
+                          "out": {"verdict": "verdict", "ok": "ok"}, "next": {"done": {"node": "Edit"}}},
+                "Edit": {"kind": "agent", "handler": "agent:Editor", "in": {"answer": "answer", "verdict": "verdict"},
+                         "out": {"final": "final"}, "next": {"done": {"node": "End"}}},
+                "End": {"kind": "end", "handler": "core.project@1",
+                        "in": {"answer": "final", "sources": "sources", "disagreements": "disagreements", "verdict": "verdict"},
+                        "out": {"answer": "r_answer", "sources": "r_sources", "disagreements": "r_disagreements",
+                                "verdict": "r_verdict"}}}}
+
+
+def design(graph=None, agents=(ANSWERER, CHECKER, EDITOR)):
+    return {"reply": "Three steps: an Answerer, a Fact checker and an Editor. You paste the documents when you run it.",
+            "assumptions": ["the documents are pasted as text"],
+            "design": {"agents": list(agents), "workflow": graph or wiki_graph()}}
+
+
+async def _blank(api, settings, live=True):
+    settings.workflows = {"live_models": live}
+    await init(api)
+    h = Http(api)
+    p = await h.ok("post", "/projects", {"name": "Wiki answers", "withRoot": True, "requestId": "p1"})
+    return h, p["project"], p["root"]
+
+
+async def _wait(h, thread, n):
+    for _ in range(400):
+        t = await h.ok("get", f"/copilot/threads/{thread}")
+        if len(t["messages"]) >= n and t["messages"][n - 1]["status"] != "pending":
+            return t, t["messages"][n - 1]
+        await asyncio.sleep(0.05)
+    raise AssertionError(t)
+
+
+async def _say(h, thread, text, mode="discuss", workflow=None, target=None):
+    r = await h.ok("post", f"/copilot/threads/{thread}/messages",
+                   {"text": text, "mode": mode, "workflow": workflow, "target": target, "requestId": h.key("m")},
+                   status=(202,))
+    t = await h.ok("get", f"/copilot/threads/{thread}")
+    return await _wait(h, thread, next(i for i, m in enumerate(t["messages"]) if m["message"] == r["answer"]) + 1)
+
+
+async def _working_copy(h, root):
+    v = await h.ok("get", f"/definitions/{root}")
+    return (v["draft"] or {}).get("body") or v["body"]
+
+
+async def _agents(h, p):
+    return {i["name"]: i for i in (await h.ok("get", f"/projects/{p}/catalog"))["definitions"] if i["kind"] == "agent"}
+
+
+async def _thread(h, root):
+    return (await h.ok("post", "/copilot/threads", {"workflow": root, **LIVE, "requestId": h.key("t")}))["thread"]
+
+
+async def test_the_copilot_is_an_explicit_choice_the_host_settings_decide(api, settings):
+    h, p, root = await _blank(api, settings, live=False)
+    off = await h.ok("get", "/copilot")
+    assert off["available"] is False and "live_models" in off["reason"]
+    r = await api.post(f"{h.base}/copilot/threads", json={"workflow": root, **LIVE})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "live_off"
+    settings.workflows = {"live_models": True}
+    on = await h.ok("get", "/copilot")
+    assert on["available"] and "opencode" in on["providers"] and on["behaviour"]["opencode"]
+    r = await api.post(f"{h.base}/copilot/threads", json={"workflow": root})
+    assert r.status_code == 400 and r.json()["error"]["location"] == "provider"  # never a silent default
+    r = await api.post(f"{h.base}/copilot/threads", json={"workflow": root, "provider": "nope"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "provider_unavailable"
+    assert _turns() == []  # nothing was called
+
+
+async def test_a_blank_project_is_designed_from_plain_words_applied_frozen_and_run(api, settings):
+    h, p, root = await _blank(api, settings)
+    t = await _thread(h, root)
+    start = await _working_copy(h, root)
+    # 1. plain words, no workflow: the Copilot discusses, says what is impossible and asks
+    _queue({"reply": "I can design that. The Agents cannot search your wiki themselves: you paste the relevant pages "
+                     "when you run it.", "questions": ["Who should double-check: another Agent, or you?"], "ready": False})
+    _, a1 = await _say(h, t, WIKI, workflow=start)
+    assert a1["status"] == "done" and "cannot search" in a1["text"] and a1["meta"]["questions"]
+    p1 = _turns()[-1]["prompt"]
+    assert WIKI in p1 and "empty — nothing is designed yet" in p1 and "NO tools" in p1 and "MODE: discuss" in p1
+    assert "core.approval@1" in p1  # what the release offers, in the prompt
+    # 2. a plain follow-up (no selection): the earlier conversation is part of the context
+    _queue({"reply": "Then a Fact checker and an Editor review it before you see it.", "questions": [], "ready": True})
+    _, a2 = await _say(h, t, "Another agent is fine, one for facts and one for wording.", workflow=start)
+    p2 = _turns()[-1]["prompt"]
+    assert "The conversation so far" in p2 and WIKI in p2 and "Who should double-check" in p2
+    assert a2["meta"]["ready"] is True
+    # 3. Generate from the conversation: an invalid design is sent back with its diagnostics, the fix is previewed
+    broken = wiki_graph()
+    del broken["nodes"]["Edit"]["next"]
+    _queue(design(broken), design())
+    _, a3 = await _say(h, t, "", mode="propose", workflow=start)
+    assert a3["status"] == "done", a3
+    assert len(a3["meta"]["attempts"]) == 2
+    again = _turns()[-1]["prompt"]
+    assert "Its design has these problems" in again and "Edit" in again and "Generate the design from our conversation" in again
+    prop = a3["proposal"]
+    assert prop["valid"] and a3["proposalStatus"] == "open"
+    assert [a["change"] for a in prop["agents"]] == ["new", "new", "new"]
+    texts = [d["text"] for d in prop["diff"]]
+    assert "Add Answer: Agent Answerer r1 (done → Check)" in texts and any(x.startswith("Add data documents (Text, run input") for x in texts)
+    assert await _agents(h, p) == {}  # a preview stores nothing
+    # 4. Apply: refused on another working copy, then the Agents are frozen and the body comes back resolved
+    other = copy.deepcopy(start)
+    other["nodes"]["End"]["handler"] = "core.text-end@1"
+    r = await api.post(f"{h.base}/copilot/messages/{a3['message']}/apply", json={"workflow": other})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale_proposal"
+    assert await _agents(h, p) == {}
+    ap = await h.ok("post", f"/copilot/messages/{a3['message']}/apply", {"workflow": start, "requestId": "ap1"})
+    made = await _agents(h, p)
+    assert set(made) == {"Answerer", "Fact checker", "Editor"}
+    assert all(len(a["revisions"]) == 1 for a in made.values())  # revision 1 is the designed one
+    handlers = {n: x["handler"] for n, x in ap["body"]["nodes"].items()}
+    assert handlers["Answer"] == f"agent.{made['Answerer']['revisions'][0]['revision']}"
+    assert not [d for d in ap["diagnostics"] if d.get("severity", "error") == "error"]
+    view = await h.ok("get", f"/agents/{made['Answerer']['definition']}")
+    assert view["liveModel"] == LIVE and "Name the document" in view["body"]["instructions"]
+    r = await api.post(f"{h.base}/copilot/messages/{a3['message']}/apply", json={"workflow": start, "requestId": "ap2"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "proposal_closed"
+    t1 = await h.ok("get", f"/copilot/threads/{t}")
+    assert t1["messages"][-1]["proposalStatus"] == "applied"
+    # 5. the applied design is the working copy the Designer freezes: it runs, answering through the CLI
+    v = await h.ok("get", f"/definitions/{root}")
+    d = v["draft"]
+    d = await h.ok("put", f"/drafts/{d['draft']}", {"generation": d["generation"], "body": ap["body"]})
+    fr = await h.ok("post", f"/drafts/{d['draft']}/freeze", {"generation": d["generation"], "requestId": "f1"})
+    ins = {"question": await h.input(p, "question", "Text", "Who maintains the wiki?"),
+           "documents": await h.input(p, "documents", "Text", "ops/README.md: the ops team maintains it.")}
+    reply = lambda data: "```json\n" + json.dumps({"outcome": "done", "data": data}) + "\n```"  # noqa: E731
+    _queue(reply({"answer": "The ops team.", "sources": "ops/README.md", "disagreements": "none"}),
+           reply({"verdict": "Supported.", "ok": True}), reply({"final": "The ops team maintains the wiki."}))
+    run = await h.ok("post", "/runs", {"project": p, "revision": fr["revision"], "inputs": ins, "requestId": "r1"})
+    for _ in range(200):
+        got = await h.ok("get", f"/runs/{run['run']}")
+        if got["status"] in ("completed", "failed", "cancelled"):
+            break
+        await asyncio.sleep(0.05)
+    assert got["status"] == "completed", got
+    assert got["outputs"]["outputs"]["answer"] == "The ops team maintains the wiki."
+    assert got["outputs"]["outputs"]["sources"] == "ops/README.md"
+
+
+async def _applied(api, settings):
+    h, p, root = await _blank(api, settings)
+    t = await _thread(h, root)
+    start = await _working_copy(h, root)
+    _queue(design())
+    _, a = await _say(h, t, WIKI, mode="propose", workflow=start)
+    ap = await h.ok("post", f"/copilot/messages/{a['message']}/apply", {"workflow": start})
+    return h, p, root, t, ap["body"]
+
+
+async def test_a_selected_step_is_refined_and_the_agent_changes_at_its_next_revision(api, settings):
+    h, p, root, t, body = await _applied(api, settings)
+    before = await _agents(h, p)
+    stricter = dict(CHECKER, instructions="Check every claim; quote the sentence of the document that supports it.")
+    g = wiki_graph()
+    g["nodes"]["Hold"] = {"kind": "wait", "handler": "core.approval@1", "in": {"subject": "verdict"},
+                          "out": {"reviewer": "reviewer"}, "next": {"approved": {"node": "Edit"}, "refused": {"node": "Edit"},
+                                                                    "timeout": {"node": "Edit"}}}
+    g["data"]["reviewer"] = {"type": "Text"}
+    g["nodes"]["Check"]["next"] = {"done": {"node": "Hold"}}
+    _queue({"reply": "The Fact checker now quotes its evidence, and you approve its verdict first.",
+            "design": {"agents": [stricter], "workflow": g}})
+    _, a = await _say(h, t, "make this stricter and let me approve its verdict", mode="propose", workflow=body, target="Check")
+    pr = _turns()[-1]["prompt"]
+    assert "The author has selected the step Check" in pr and '"handler": "agent:Fact checker"' in pr
+    prop = a["proposal"]
+    assert prop["valid"], prop["diagnostics"]
+    assert [(x["name"], x["change"], x["fields"]) for x in prop["agents"]] == [("Fact checker", "changed", ["instructions"])]
+    texts = [d["text"] for d in prop["diff"]]
+    assert any(x.startswith("Add Hold: Wait core.approval@1") for x in texts)
+    assert any(x == "Change Check: Agent Fact checker r1 → Agent Fact checker r2; routes: done → Hold" for x in texts)
+    ap = await h.ok("post", f"/copilot/messages/{a['message']}/apply", {"workflow": body})
+    after = await _agents(h, p)
+    fc = after["Fact checker"]["revisions"]
+    assert len(fc) == 2 and ap["body"]["nodes"]["Check"]["handler"] == f"agent.{fc[1]['revision']}"
+    assert ap["body"]["nodes"]["Answer"]["handler"] == body["nodes"]["Answer"]["handler"]  # unchanged Agents keep theirs
+    assert after["Answerer"]["revisions"] == before["Answerer"]["revisions"]
+
+
+async def test_a_stale_agent_and_the_callers_of_a_changed_interface(api, settings):
+    h, p, root, t, body = await _applied(api, settings)
+    # freeze it, and a parent workflow that calls it
+    v = await h.ok("get", f"/definitions/{root}")
+    d = await h.ok("put", f"/drafts/{v['draft']['draft']}", {"generation": v["draft"]["generation"], "body": body})
+    fr = await h.ok("post", f"/drafts/{d['draft']}/freeze", {"generation": d["generation"], "requestId": "f1"})
+    call = {"schemaVersion": 4, "registry": "studio@1", "entry": "Ask", "returns": ["completed"],
+            "data": {"q": {"type": "Text", "input": "question"}, "docs": {"type": "Text", "input": "documents"},
+                     "a": {"type": "Text"}, "s": {"type": "Text"}, "x": {"type": "Text"}, "v": {"type": "Text"},
+                     "out": {"type": "Text"}},
+            "nodes": {"Ask": {"kind": "workflowAgent", "workflow": {"id": root, "revision": fr["number"]},
+                              "in": {"question": "q", "documents": "docs"},
+                              "out": {"answer": "a", "sources": "s", "disagreements": "x", "verdict": "v"},
+                              "next": {"completed": {"node": "End"}}},
+                      "End": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "a"}, "out": {"text": "out"}}}}
+    parent = await h.component(p, "workflow", "Help desk", call)
+    assert parent["revision"]
+    # a proposal that drops an output (the interface callers see) and changes the Editor
+    g = wiki_graph()
+    del g["nodes"]["End"]["in"]["disagreements"], g["nodes"]["End"]["out"]["disagreements"], g["data"]["r_disagreements"]
+    _queue({"reply": "Disagreements are folded into the answer.",
+            "design": {"agents": [dict(EDITOR, instructions="Fold any disagreement into the answer.")], "workflow": g}})
+    _, a = await _say(h, t, "don't return disagreements separately", mode="propose", workflow=body)
+    c = a["proposal"]["callers"]
+    assert c["affected"] and "output disagreements removed" in c["interfaceChanges"]
+    assert [(x["name"], x["site"], x["pins"]) for x in c["callers"]] == [("Help desk", "Ask", 1)]
+    # the Editor changes elsewhere (the inspector's Apply) before this proposal is applied: refused, nothing made
+    ed = (await _agents(h, p))["Editor"]
+    rev = ed["revisions"][-1]["revision"]
+    await h.ok("post", f"/agents/{ed['definition']}/apply", {"baseRevision": rev, "instructions": "Other.", "requestId": "x1"})
+    r = await api.post(f"{h.base}/copilot/messages/{a['message']}/apply", json={"workflow": body})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale_revision", r.text
+    assert len((await _agents(h, p))["Editor"]["revisions"]) == 2
+    assert (await h.ok("get", f"/copilot/threads/{t}"))["messages"][-1]["proposalStatus"] == "open"
+    dis = await h.ok("post", f"/copilot/messages/{a['message']}/discard")
+    assert dis["proposalStatus"] == "discarded"
+
+
+async def test_a_failed_an_unparsable_and_an_interrupted_answer(api, settings):
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    _, a = await _say(h, t, "please [[fail:the provider is down]]", workflow=start)
+    assert a["status"] == "failed" and "the provider is down" in a["error"]
+    t2 = await _thread(h, root)
+    _queue("I would build three agents.", "Still prose, sorry.")
+    _, b = await _say(h, t2, "design it", mode="propose", workflow=start)
+    assert b["status"] == "failed" and "JSON object" in b["error"] and b["proposal"] is None
+    # a design that never validates: the reply is kept, with its problems, and nothing can be applied
+    t3 = await _thread(h, root)
+    bad = {"reply": "Here.", "design": {"agents": [], "workflow": wiki_graph()}}  # its Agents are never declared
+    _queue(bad, bad, bad)
+    _, c = await _say(h, t3, "design it", mode="propose", workflow=start)
+    assert c["status"] == "done" and c["proposal"]["valid"] is False
+    assert {d["code"] for d in c["proposal"]["diagnostics"]} >= {"unknown_agent"}
+    assert len(c["meta"]["attempts"]) == copilot.REPAIRS + 1
+    r = await api.post(f"{h.base}/copilot/messages/{c['message']}/apply", json={"workflow": start})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid"
+    # an answer pending when the server stopped is reported as interrupted (no task answers it any more)
+    r = await h.ok("post", f"/copilot/threads/{t3}/messages", {"text": "hello [[sleep:2]]", "workflow": start}, status=(202,))
+    busy = await api.post(f"{h.base}/copilot/threads/{t3}/messages", json={"text": "again", "workflow": start})
+    assert busy.status_code == 409 and busy.json()["error"]["code"] == "copilot_busy"
+    copilot.RUNNING.discard(r["answer"])
+    m = next(x for x in (await h.ok("get", f"/copilot/threads/{t3}"))["messages"] if x["message"] == r["answer"])
+    assert m["status"] == "failed" and "interrupted" in m["error"]
