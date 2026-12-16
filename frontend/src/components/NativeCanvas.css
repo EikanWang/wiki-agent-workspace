@@ -32,13 +32,16 @@
 .ncv-exec { flex-basis: 100%; color: var(--muted); }
 .ncv-exec.blocked { color: var(--red); font-weight: 600; }
 .ncv-notice { padding: 4px 12px; }
-.ncv-focus-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding: 3px 12px; border-bottom: 1px solid var(--border); color: var(--muted); }
+.ncv-focus-bar { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding: 3px 12px; border-bottom: 1px solid var(--border); color: var(--muted); }
 .ncv-focus-bar b { color: var(--fg); }
-.ncv-focus-values { position: relative; }
 .ncv-focus-values > summary { list-style: none; display: inline-block; }
 .ncv-focus-values > summary::-webkit-details-marker { display: none; }
-.ncv-focus-list { position: absolute; right: 0; top: calc(100% + 2px); z-index: 20; margin: 0; min-width: 180px; max-height: 260px; overflow: auto;
-  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); box-shadow: 0 4px 14px rgb(0 0 0 / 15%); }
+/* below the bar (so inside the canvas): its left is set under the summary, clamped to the bar */
+.ncv-focus-list { position: absolute; top: 100%; z-index: 20; margin: 2px 0 0; box-sizing: border-box; width: max-content; min-width: min(180px, calc(100% - 16px));
+  max-width: min(360px, calc(100% - 16px)); max-height: 260px; overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); box-shadow: 0 4px 14px rgb(0 0 0 / 15%); }
+.ncv-focus-list label { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: 4px; }
+.ncv-focus-list label > span { overflow-wrap: anywhere; min-width: 0; }
 .ncv-bar .btn { flex: none; }
 .ncv-box { position: relative; }
 .ncv-empty { position: absolute; left: 16px; top: 16px; pointer-events: none; }

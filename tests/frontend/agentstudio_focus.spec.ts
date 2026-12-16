@@ -5,7 +5,7 @@
  * kept across a reload. The graphs are authored through the store API in a new store's blank project (a Loop is
  * grouped in the Designer); nothing calls a provider. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, components, dat, login, op, port, selectNode } from "./agentstudio_helpers";
+import { blankProject, type Call, components, dat, login, op, port, rename, selectNode } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -224,6 +224,66 @@ test("Agent Studio Main flow view: only the main workflow is drawn; each Loop an
   expect(await size(cv2)).toEqual(full);
   expect(errs).toEqual([]);
 });
+
+const LONG = "a_long_loop_name_that_the_values_chooser_has_to_wrap";
+for (const width of [1024, 1680]) {
+  test(`Agent Studio Main flow view: the Values chooser stays inside the canvas and its long scoped names stay usable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const { call, errs } = await login(page);
+    const store = `fcv-${width}-${Date.now().toString(36)}`;
+    const { view, project } = await blankProject(page, store);
+    await frozen(call, store, project, "Flow", { ...FLOW, data: { ...FLOW.data, [`${LONG}_unconnected`]: { type: "Integer", literal: 1 } } });
+    const wf = await openFlow(page, view, store, "Flow");
+    const cv = wf.getByTestId("as-d-canvas").first();
+    await selectNode(cv, "B");
+    await cv.locator('[data-testid="dat-op"][data-node="C"]').click({ modifiers: ["Shift"] });
+    await cv.locator('[data-testid="dat-op"][data-node="B"]').click({ modifiers: ["Shift"] });
+    await wf.getByTestId("as-more").click();
+    await wf.getByTestId("ncv-group").click();
+    await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-kind", "loop");
+    await rename(cv, "ncv-name", LONG);
+    await expect(op(cv, `${LONG}/B`)).toBeVisible();
+
+    await cv.getByTestId("ncv-mode-focus").click();
+    const values = cv.getByTestId("ncv-focus-values"), list = cv.getByTestId("ncv-focus-list");
+    await values.locator("summary").click();
+    await expect(list).toBeVisible();
+    const keys = await list.getByTestId("ncv-focus-value").evaluateAll((xs) => xs.map((x) => x.getAttribute("data-data")!));
+    const scoped = keys.filter((k) => k.startsWith(`${LONG}/`));
+    expect(scoped.length).toBeGreaterThan(0);
+    const inside = async () => {
+      const c = (await cv.getByTestId("ncv-box").boundingBox())!, l = (await list.boundingBox())!, s = (await values.locator("summary").boundingBox())!;
+      expect(l.x).toBeGreaterThanOrEqual(c.x);
+      expect(l.x + l.width).toBeLessThanOrEqual(c.x + c.width + 0.5);
+      expect(l.x + l.width).toBeLessThanOrEqual(width);
+      expect(l.y).toBeGreaterThanOrEqual(s.y + s.height);
+      // under its summary where the canvas allows: its left edge never lies right of the summary's
+      expect(l.x).toBeLessThanOrEqual(s.x + 0.5);
+      return l;
+    };
+    const l = await inside();
+    for (const k of [...scoped, `${LONG}_unconnected`]) {
+      const row = list.locator("label").filter({ has: page.locator(`[data-data="${k}"]`) }), r = (await row.boundingBox())!;
+      expect(r.x + r.width).toBeLessThanOrEqual(l.x + l.width + 0.5);
+      // the checkbox stays beside the start of its (wrapped) name
+      const b = (await row.getByTestId("ncv-focus-value").boundingBox())!;
+      expect(b.y).toBeLessThan(r.y + 12);
+      expect((await row.locator("span").first().boundingBox())!.x).toBeGreaterThan(b.x + b.width - 0.5);
+    }
+    // each long-named value is shown by itself from its own checkbox, and hidden again
+    for (const k of [scoped[0], `${LONG}_unconnected`]) {
+      const box = list.locator(`[data-testid="ncv-focus-value"][data-data="${k}"]`);
+      await box.check();
+      await expect(dat(cv, k)).toBeVisible();
+      await expect(cv.getByTestId("dat-node")).toHaveCount(1);
+      await expect(list).toBeVisible();
+      await inside();
+      await box.uncheck();
+      await expect(dat(cv, k)).toHaveCount(0);
+    }
+    expect(errs).toEqual([]);
+  });
+}
 
 const CHILD = {
   schemaVersion: 4, registry: "studio@1", entry: "Add", returns: ["completed"],
