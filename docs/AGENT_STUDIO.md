@@ -448,7 +448,10 @@ run): the child workflow the call names opens in its own nested Designer, which 
 the same Designer as for a root workflow, so it loads its draft or newest revision and stores its layout with that
 definition, as it does when that workflow is opened directly, never in the caller's. The caller's
 Designer stays mounted and hidden, so its working copy, undo history, selection and viewport are unchanged on
-**Back**. Each child opened this way is kept mounted until the caller closes, so siblings keep their own state.
+**Back**. Leaving a child (Back, a caller in the trail, or **Open…** of an ancestor, which goes back through the
+trail instead of replacing the root Designer) first stores its pending layout change (`settle`), so a reload right
+after keeps moved nodes. A child that cannot be loaded still shows its caller bar, with **Retry**, and tries again
+when it is reopened. Each child opened this way is kept mounted until the caller closes, so siblings keep their own state.
 The caller bar of the child shows the trail of callers, the call site and its pin (`as-child-pin`). A freeze of
 the child changes no caller. When the child has a revision newer than the pin, **Pin r*N* here** (inspector) or
 **Pin r*N* at *site*** (bar) rewrites that call's `workflow.revision` in the caller's working copy (`repinCall` in

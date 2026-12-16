@@ -29,7 +29,7 @@ export interface DesignerProps { store: string; project: string; projectName: st
   /** Set when this Designer edits a child workflow a caller's Designer opened (Edit child): the caller bar on top. */
   caller?: Caller }
 /** A workflow above an edited child; `back` returns to it (closing every child Designer below it). */
-interface Crumb { name: string; back: () => void }
+interface Crumb { definition: string; name: string; back: () => void }
 /** What the caller bar of an edited child shows: the trail of callers, the call site, the revision the site pins
     (null: the call names no revision) and, when the child has a newer one, its explicit adoption at the site. */
 interface Caller { trail: Crumb[]; site: string; pinned: number | null; newest: number | null; adopt: (() => void) | null; adoptHint: string; unsaved: boolean; msg: Msg }
@@ -118,6 +118,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const loadRuns = useCallback(async () => {
     setRuns((await sget<{ runs: RunRowS[] }>(`${base}/projects/${cap(project)}/runs`)).runs);
   }, [base, project]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const load = useCallback(async (revision?: number) => {
     try {
       const v = await sget<DefView>(`${base}/definitions/${cap(item.definition)}${revision ? `?revision=${revision}` : ""}`);
@@ -128,10 +129,31 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       const head = Math.max(0, ...v.revisions.map((r) => r.number));
       setSt({ view: v, reg: { ...reg, source: capi.key }, src: { stamp: ++stamp.current, id: item.definition, saved: v.body ? asDef(v, v.body, v.number) : null, layout: revisionLayout(store, v.revision, v.layout), draft, head } });
       setView(v);
+      setLoadError(null);
       await loadRuns();
-    } catch (e) { setMsg({ text: `The workflow could not be loaded — ${errText(e)}`, error: true }); }
+    } catch (e) {
+      const text = `The workflow could not be loaded — ${errText(e)}`;
+      setMsg({ text, error: true });
+      setLoadError(text);
+    }
   }, [base, capi, item.definition, loadRuns]);
   useEffect(() => { void load(); }, [load]);
+  // a Designer that could not load tries again each time it is shown again (an edited child reopened)
+  const shownBefore = useRef(shown);
+  useEffect(() => {
+    if (shown && !shownBefore.current && loadError && !st) { setLoadError(null); void load(); }
+    shownBefore.current = shown;
+  }, [shown, loadError, st, load]);
+  // a child edited here that left the catalog (archived, hidden) closes: this Designer is shown again
+  useEffect(() => {
+    const known = new Set(items.map((i) => i.definition));
+    setChildren((l) => (l.every((d) => known.has(d)) ? l : l.filter((d) => known.has(d))));
+    if (child && !known.has(child.definition)) {
+      left.current = child.site;
+      setChild(null);
+      setMsg({ text: `The child workflow at ${child.site} is no longer in this project's catalog`, error: true });
+    }
+  }, [items, child]);
   // Library can freeze or archive a definition while this canvas is kept. Refresh the
   // available stencils without loading a new source (which would reset unsaved edits).
   const paletteVersion = useMemo(() => JSON.stringify(items.map((i) => [i.definition, i.archived, i.revisions[i.revisions.length - 1]?.revision])), [items]);
@@ -153,6 +175,13 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const ed = useCanvasEditor(st?.src ?? null, { select: setSel, onMsg: setMsg, reload: (r) => void load(r), onChanged: changed, onDeleted: onChanged });
   const edNow = useRef(ed);
   edNow.current = ed;
+  // leaving this Designer (Back, a caller in the trail, Open…) first stores its last layout change, which waits
+  // ~250 ms otherwise: a reload right after it keeps the moved nodes
+  const leave = (go: () => void) => void (async () => {
+    try { await edNow.current?.settle(); } catch { /* a failed layout save reports itself */ }
+    go();
+  })();
+  const open = (d: string) => leave(() => onOpen(d));
   const selNow = useRef(sel);
   selNow.current = sel;
   // (with the Agent revisions the graph pins now: after Apply the old pin stays resolvable, so Undo restores a
@@ -276,7 +305,15 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     const res: Msg = e.diag.state === "error" ? { text: `Not checked — ${e.diag.error ?? "the check failed"}`, error: true } : { text: n ? `${n} diagnostics` : "valid" };
     setMsg((cur) => (cur === m ? res : cur));
   }, [diagState, ed?.diag.errors]);
-  if (!st || !ed) return <div className="muted" data-testid="as-loading">{msg?.text ?? "Loading…"}</div>;
+  if (!st || !ed) return (
+    <div className="wf-view as-workflow as-designer" data-testid="as-workflow" data-definition={item.definition} data-state={loadError ? "failed" : "loading"}>
+      {caller && <CallerBar caller={caller} name={item.name} leave={leave} />}
+      <div className={`small${loadError ? " error-text" : " muted"}`} role={loadError ? "alert" : "status"} data-testid="as-loading">
+        {loadError ?? msg?.text ?? "Loading…"}
+        {loadError && <> <button className="btn small" onClick={() => { setLoadError(null); setMsg(null); void load(); }} data-testid="as-load-retry">Retry</button></>}
+      </div>
+    </div>
+  );
   const mine = new Map(st.view.revisions.map((r) => [r.revision, r.number]));
   const rows: RunRow[] = runs.filter((r) => mine.has(r.revision)).map((r) => ({ id: r.run, revision: mine.get(r.revision)!, status: r.status, fixture: null, synthetic: false, created: "", errorCode: null }));
   const viewer = Object.keys(st.reg.principals ?? {})[0] ?? "";
@@ -312,7 +349,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   };
   const create = (name: string) => act(async () => {
     const d = await spost<Draft>(`${base}/drafts`, { project, kind: "workflow", name, requestId: requestId("new") });
-    setNaming(null); onChanged(); onOpen(d.definition);
+    setNaming(null); onChanged(); open(d.definition);
     return null;
   });
   const command = (command: string, mode?: string) => act(async () => {
@@ -343,7 +380,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     const stencil = agent ?? (call ? `call:${call.id}@${call.revision}` : undefined);
     const usage = here ? "open here" : stencil ? (i.kind === "agent" ? "a node" : "a call node") : (i.kind === "agent" || i.kind === "workflow") ? (last ? "open" : "freeze to place") : USAGE[i.kind] ?? "open";
     return { key: i.definition, name: i.name, kind: i.kind, revision: last ? `r${last.number}` : "draft", usage, stencil, active: here || opened === i.definition,
-      hint: i.kind === "workflow" ? "open this workflow" : "edit in the dock", open: () => { if (i.kind === "workflow") { if (!here) onOpen(i.definition); } else { setOpened(i.definition); openDock("component"); } } };
+      hint: i.kind === "workflow" ? "open this workflow" : "edit in the dock", open: () => { if (i.kind === "workflow") { if (!here) open(i.definition); } else { setOpened(i.definition); openDock("component"); } } };
   });
   const flows = items.filter((i) => i.kind === "workflow");
   // Edit child: the child's head and draft open in its own Designer, which takes this one's place; this one stays
@@ -363,23 +400,32 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   };
   const closeChild = () => setChild((c) => { if (c) left.current = c.site; return null; });
   const adoptCall = (site: string) => void (async () => {
-    const c = callOf(site);
-    if (!c.ref || !c.item || c.newest == null) return;
+    const c = callOf(site), was = c.ref;
+    if (!was || !c.item || c.newest == null) return;
     const reg = await palette();
-    const call = reg.calls?.find((x) => x.id === c.ref!.id && x.revision === c.newest);
+    const call = reg.calls?.find((x) => x.id === was.id && x.revision === c.newest);
     if (!call) throw new Error(`${c.item.name} r${c.newest} has no callable interface (exactly one End)`);
     const e = edNow.current;
     if (!e || e.readOnly) throw new Error(e?.readOnly ?? "the Designer is still loading");
+    // the call may have changed while the palette was read (Undo, another edit, a reload): nothing is pinned then
+    const now = refOf(nodeAt(e.def, site));
+    if (!now || now.id !== was.id || now.revision !== was.revision) throw new Error(`${site} changed meanwhile: nothing was pinned (select it and try again)`);
     const r = repinCall(e.def, site, call);
     if ("error" in r) throw new Error(r.error);
     e.commit(r.def);
-    setMsg({ text: `${site} pins ${c.item.name} r${c.newest} now (Undo restores r${c.ref.revision}; freeze to keep it)${r.notes.length ? ` — to check: ${r.notes.join("; ")}` : ""}` });
+    setMsg({ text: `${site} pins ${c.item.name} r${c.newest} now (Undo restores r${was.revision}; freeze to keep it)${r.notes.length ? ` — to check: ${r.notes.join("; ")}` : ""}` });
   })().catch((x) => setMsg({ text: `Pin the newer child — ${errText(x)}`, error: true }));
+  // Open in a child Designer (its bar's Open…, its palette): an ancestor is returned to through the trail, so the
+  // Designers above keep their unsaved work; any other workflow opens at the root as from this Designer
+  const openFromChild = (d: string) => {
+    const up = child ? callerOf(child.site).trail.find((x) => x.definition === d) : undefined;
+    if (up) up.back(); else open(d);
+  };
   const newerOf = (c: ReturnType<typeof callOf>) => !!c.ref && c.newest != null && c.newest > c.ref.revision;
   const callerOf = (site: string): Caller => {
     const c = callOf(site);
     return {
-      trail: [...(caller?.trail ?? []).map((x) => ({ name: x.name, back: () => { closeChild(); x.back(); } })), { name: item.name, back: closeChild }],
+      trail: [...(caller?.trail ?? []).map((x) => ({ ...x, back: () => { closeChild(); x.back(); } })), { definition: item.definition, name: item.name, back: closeChild }],
       site, pinned: c.ref?.revision ?? null, newest: c.newest, adopt: newerOf(c) && !ed.readOnly ? () => adoptCall(site) : null,
       adoptHint: ed.readOnly ?? `Pin r${c.newest} at ${site} in ${item.name}'s draft (Undo restores r${c.ref?.revision}; freeze ${item.name} to keep it)`, unsaved, msg,
     };
@@ -402,8 +448,6 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       </div>
     );
   };
-  const back = caller?.trail[caller.trail.length - 1];
-  const newerHere = !!caller && caller.pinned != null && caller.newest != null && caller.newest > caller.pinned;
   const openItem = opened ? items.find((i) => i.definition === opened) ?? null : null;
   // composition (StudioComposition.tsx): a converted child opens in the dock with its entry Agent selected
   const compose = (path: string | null) => <ComposeSite store={store} project={project} ed={ed} view={st.view} path={path} ro={!!ed.readOnly || running} catalog={items}
@@ -412,22 +456,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   return (
     <div ref={root} className={`wf-view as-workflow as-designer${dockMax && dockOpen ? " dock-focus" : ""}${child ? " child-open" : ""}`} data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
       data-selection={running ? "run" : "design"} data-unsaved={unsaved ? "true" : "false"} data-child={child?.definition ?? ""}>
-      {caller && back && (
-        <div className="agentsys-head as-topbar as-child-bar" role="navigation" aria-label="Child workflow" data-testid="as-child-bar" data-site={caller.site} data-pinned={caller.pinned ?? ""} data-newest={caller.newest ?? ""}>
-          <button className="btn small" onClick={back.back} data-testid="as-child-back" title={`Return to ${back.name}: its edits, selection and viewport are as you left them`}>← Back to {back.name}</button>
-          <nav className="small" aria-label="Callers" data-testid="as-child-trail">
-            {caller.trail.map((c, i) => <span key={i}><button className="link-btn" onClick={c.back} data-testid="as-child-crumb" data-level={i}>{c.name}</button><span className="muted"> › </span></span>)}
-            <code>{caller.site}</code><span className="muted"> › </span><b aria-current="page">{item.name}</b>
-          </nav>
-          <span className="small" data-testid="as-child-pin" data-newer={newerHere ? "true" : "false"}
-            title="A freeze here makes the child's next revision; the call keeps the revision it pins until a newer one is pinned at the call">
-            {caller.pinned == null ? "no revision pinned" : `${caller.site} pins r${caller.pinned}`}{newerHere ? ` · r${caller.newest} is newer` : caller.pinned === caller.newest ? " (the newest)" : ""}
-          </span>
-          {newerHere && <button className="btn small primary" disabled={!caller.adopt} onClick={() => caller.adopt?.()} title={caller.adoptHint} data-testid="as-child-adopt">Pin r{caller.newest} at {caller.site}</button>}
-          {caller.unsaved && <span className="small muted" data-testid="as-child-caller-unsaved">{back.name}: unsaved changes, kept</span>}
-          <span className="as-d-status" title={caller.msg?.text ?? ""}><Status msg={caller.msg} /></span>
-        </div>
-      )}
+      {caller && <CallerBar caller={caller} name={item.name} leave={leave} />}
       {!running ? (
         <div className="agentsys-head as-topbar as-d-bar" role="toolbar" aria-label="Design" data-testid="as-design-bar">
           {/* groups that wrap whole (never one orphaned button); the status texts truncate, their full text in the title */}
@@ -451,7 +480,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
                 <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} placeholder="workflow name" aria-label="New workflow name" data-testid="as-d-new-name" size={12} />
                 <button className="btn small" disabled={!naming.trim()} data-testid="as-d-new-go">Create</button>
               </form>}
-            <select value="" onChange={(e) => e.target.value && onOpen(e.target.value)} aria-label="Open a workflow" data-testid="as-d-open">
+            <select value="" onChange={(e) => e.target.value && open(e.target.value)} aria-label="Open a workflow" data-testid="as-d-open">
               <option value="">Open…</option>
               {flows.filter((f) => f.definition !== item.definition).map((f) => <option key={f.definition} value={f.definition}>{f.name}</option>)}
             </select>
@@ -593,11 +622,35 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         const here = child?.definition === d;
         return it && (
           <div key={d} className="as-child-slot" hidden={!here} data-testid="as-child-slot" data-definition={d}>
-            <StudioDesigner store={store} project={project} projectName={projectName} item={it} items={items} onChanged={onChanged} onOpen={onOpen} shown={shown && here}
+            <StudioDesigner store={store} project={project} projectName={projectName} item={it} items={items} onChanged={onChanged} onOpen={openFromChild} shown={shown && here}
               caller={here && child ? callerOf(child.site) : undefined} />
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** The bar on top of an edited child: Back, the trail of callers, the call's pin and the adoption of a newer child
+    revision. Shown while the child loads, and when it could not be loaded, too. */
+function CallerBar({ caller, name, leave }: { caller: Caller; name: string; leave: (go: () => void) => void }) {
+  const back = caller.trail[caller.trail.length - 1];
+  const newer = caller.pinned != null && caller.newest != null && caller.newest > caller.pinned;
+  if (!back) return null;
+  return (
+    <div className="agentsys-head as-topbar as-child-bar" role="navigation" aria-label="Child workflow" data-testid="as-child-bar" data-site={caller.site} data-pinned={caller.pinned ?? ""} data-newest={caller.newest ?? ""}>
+      <button className="btn small" onClick={() => leave(back.back)} data-testid="as-child-back" title={`Return to ${back.name}: its edits, selection and viewport are as you left them`}>← Back to {back.name}</button>
+      <nav className="small" aria-label="Callers" data-testid="as-child-trail">
+        {caller.trail.map((c, i) => <span key={i}><button className="link-btn" onClick={() => leave(c.back)} data-testid="as-child-crumb" data-level={i}>{c.name}</button><span className="muted"> › </span></span>)}
+        <code>{caller.site}</code><span className="muted"> › </span><b aria-current="page">{name}</b>
+      </nav>
+      <span className="small" data-testid="as-child-pin" data-newer={newer ? "true" : "false"}
+        title="A freeze here makes the child's next revision; the call keeps the revision it pins until a newer one is pinned at the call">
+        {caller.pinned == null ? "no revision pinned" : `${caller.site} pins r${caller.pinned}`}{newer ? ` · r${caller.newest} is newer` : caller.pinned === caller.newest ? " (the newest)" : ""}
+      </span>
+      {newer && <button className="btn small primary" disabled={!caller.adopt} onClick={() => caller.adopt?.()} title={caller.adoptHint} data-testid="as-child-adopt">Pin r{caller.newest} at {caller.site}</button>}
+      {caller.unsaved && <span className="small muted" data-testid="as-child-caller-unsaved">{back.name}: unsaved changes, kept</span>}
+      <span className="as-d-status" title={caller.msg?.text ?? ""}><Status msg={caller.msg} /></span>
     </div>
   );
 }

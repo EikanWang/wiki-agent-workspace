@@ -30,7 +30,8 @@ async function frozen(call: Call, store: string, project: string, name: string, 
   const d = await call("POST", `${api}/drafts`, { project, kind: "workflow", name, body, layout: {}, requestId: `d-${name.replace(/\W/g, "")}-${store}` });
   expect(d.status, JSON.stringify(d.body)).toBe(201);
   const cur = (await call("GET", `${api}/drafts/${d.body.draft}`)).body;
-  expect((await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `f-${name.replace(/\W/g, "")}-${store}` })).status).toBe(201);
+  const f = await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `f-${name.replace(/\W/g, "")}-${store}` });
+  expect(f.status, JSON.stringify(f.body)).toBe(201);
   return d.body.definition;
 }
 
@@ -195,5 +196,119 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   await expect(cv2.getByTestId("as-d-call")).toHaveCount(0);
   const r = (await call("GET", `${api}/runs/${await runs.getByTestId("as-run").getAttribute("data-run")}`)).body;
   expect(r.outputs.outputs).toEqual({ value: 8 });
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio Edit child: a child that cannot be loaded keeps Back and Retry over the caller's unsaved edits; Open… of an ancestor in a child returns to it through the trail", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chf-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const childA = await frozen(call, store, project, "Child A", CHILD);
+  const childB = await frozen(call, store, project, "Child B", CHILD);
+  await frozen(call, store, project, "Main", parent(childA, childB));
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = wf.getByTestId("as-d-canvas").first();
+  await stencil(cv, "data").click();
+  await expect(cv.getByTestId("ncv-data-inspector")).toHaveAttribute("data-data", "data");
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await selectNode(cv, "A");
+
+  // the child's own definition read fails (the caller already read the revision its call pins)
+  let fail = true;
+  const own = `/api/v1/studio/stores/${store}/definitions/${childA}`;
+  await page.route((u) => u.pathname === own && !u.search, (r) => fail ? r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "unavailable", message: "store busy" } }) }) : r.fallback());
+  await cv.getByTestId("as-d-call-edit").click();
+  const slot = wf.locator(`[data-testid="as-child-slot"][data-definition="${childA}"] > [data-testid="as-workflow"]`);
+  await expect(slot).toHaveAttribute("data-state", "failed");
+  await expect(slot.getByTestId("as-loading")).toContainText("could not be loaded");
+  await expect(slot.getByTestId("as-child-pin")).toHaveText("A pins r1 (the newest)");
+  // Back is there: the caller as it was
+  await slot.getByTestId("as-child-back").click();
+  await expect(wf).toHaveAttribute("data-child", "");
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await expect(cv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+  await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  // reopened, it tries again (still failing), then Retry loads it once the store answers
+  await cv.getByTestId("as-d-call-edit").click();
+  await expect(slot).toHaveAttribute("data-state", "failed");
+  fail = false;
+  await slot.getByTestId("as-load-retry").click();
+  await expect(slot.getByTestId("as-title").first()).toHaveText("Child A");
+  await expect(slot).toHaveAttribute("data-saved", "1");
+
+  // Open… of the caller from the child goes back through the trail: the root Designer is not replaced
+  await slot.getByTestId("as-d-open").first().selectOption({ label: "Main" });
+  await expect(wf).toHaveAttribute("data-child", "");
+  await expect(cv).toBeVisible();
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await expect(cv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+  await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  expect(errs).toEqual([]);
+});
+
+const LOOPED = {
+  schemaVersion: 4, registry: "studio@1", entry: "Stage", returns: ["completed"],
+  data: { x: { type: "Integer", input: "x" }, y: { type: "Integer" }, r: { type: "Integer" } },
+  nodes: {
+    Stage: {
+      kind: "loop", entry: "Add", maxIterations: 1, iteration: "round", slots: {}, data: { round: { type: "Iteration" }, s: { type: "Integer" } },
+      nodes: { Add: { kind: "task", handler: "core.add@1", in: { left: "x", right: "x" }, out: { value: "s" }, next: { done: { exit: "done" } } } },
+      publish: { done: { value: "s" } }, out: { value: "y" }, next: { done: "End" },
+    },
+    End: { kind: "end", handler: "core.value-end@1", in: { value: "y" }, out: { value: "r" } },
+  },
+};
+
+test("Agent Studio Edit child: a node moved in a loop of a frozen child without a draft is stored when Back is pressed, so a reload right after keeps it", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chl-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const api = `/studio/stores/${store}`;
+  const child = await frozen(call, store, project, "Research", LOOPED);
+  // as an imported child: its frozen revision and no draft
+  const d = (await call("GET", `${api}/definitions/${child}`)).body.draft;
+  if (d) expect((await call("DELETE", `${api}/drafts/${d.draft}`)).status).toBeLessThan(300);
+  expect((await call("GET", `${api}/definitions/${child}`)).body.draft).toBeFalsy();
+  const main = { ...parent(child, child), nodes: { ...parent(child, child).nodes, B: { ...parent(child, child).nodes.B, workflow: { id: child, revision: 1 } } } };
+  await frozen(call, store, project, "Main", main);
+  let wf = await openFlow(page, view, store, "Main");
+  let cv = wf.getByTestId("as-d-canvas").first();
+  await selectNode(cv, "A");
+  await cv.getByTestId("as-d-call-edit").click();
+  let c = childOf(wf, child);
+  await expect(c.getByTestId("as-title").first()).toHaveText("Research");
+  let ccv = c.getByTestId("as-d-canvas").first();
+  await selectNode(ccv, "Stage/Add");
+  const moved = await drag(page, ccv, "Stage/Add", 45, 25);
+  // Back at once, and reload at once
+  await c.getByTestId("as-child-back").click();
+  await expect(cv).toBeVisible();
+  wf = await openFlow(page, view, store, "Main");
+  cv = wf.getByTestId("as-d-canvas").first();
+  await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  await cv.getByTestId("as-d-call-edit").click();
+  c = childOf(wf, child);
+  ccv = c.getByTestId("as-d-canvas").first();
+  await expect(op(ccv, "Stage/Add")).toHaveAttribute("transform", moved);
+  expect((await call("GET", `${api}/definitions/${child}`)).body.draft).toBeFalsy();
+
+  // the same through a caller in the trail, and through Open… of the caller
+  await selectNode(ccv, "End");
+  const end = await drag(page, ccv, "End", 30, 60);
+  await c.getByTestId("as-child-crumb").first().click();
+  await expect(cv).toBeVisible();
+  wf = await openFlow(page, view, store, "Main");
+  cv = wf.getByTestId("as-d-canvas").first();
+  await cv.getByTestId("as-d-call-edit").click();
+  c = childOf(wf, child);
+  ccv = c.getByTestId("as-d-canvas").first();
+  await expect(op(ccv, "End")).toHaveAttribute("transform", end);
+  const add2 = await drag(page, ccv, "Stage/Add", -30, 40);
+  await c.getByTestId("as-d-open").first().selectOption({ label: "Main" });
+  await expect(cv).toBeVisible();
+  wf = await openFlow(page, view, store, "Main");
+  cv = wf.getByTestId("as-d-canvas").first();
+  await cv.getByTestId("as-d-call-edit").click();
+  await expect(op(childOf(wf, child).getByTestId("as-d-canvas").first(), "Stage/Add")).toHaveAttribute("transform", add2);
   expect(errs).toEqual([]);
 });
