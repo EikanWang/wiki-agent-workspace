@@ -1,0 +1,234 @@
+/* The Agent stencil of the shared workflow canvas (Agent Studio → Workflows): an Agent is placed and configured in
+   the workflow itself (+ New Agent, Existing Agent, Agent from Library), validated by the backend, published, run live
+   through the isolated fake opencode CLI and pinned in the run's history. Each test makes its own workflows. */
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openStudio } from "./agentstudio_helpers";
+
+const TOKEN = "test-access-token-0123456789abcdef";
+const LAB = "canvas-lab@1";
+type Call = (method: string, url: string, body?: unknown) => Promise<{ status: number; body: any }>;
+
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+
+async function login(page: Page): Promise<{ call: Call; errs: string[] }> {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  page.on("dialog", (d) => { errs.push(`a browser dialog opened: ${d.message()}`); void d.dismiss(); });
+  await page.goto("/");
+  await page.getByTestId("login-token").fill(TOKEN);
+  await page.getByTestId("login-token").press("Enter");
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  const call: Call = (method, url, body) => page.evaluate(async ([method, url, body]) => {
+    const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+    const r = await fetch(`/api/v1${url}`, { method, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  }, [method, url, body] as const);
+  return { call, errs };
+}
+async function openFromList(page: Page, id: string): Promise<Locator> {
+  await openStudio(page, "workflows");
+  await page.locator(`[data-testid="wf-item"][data-wf="${id}"]`).click();
+  const view = page.locator('[data-testid="wf-view"][data-native="true"]');
+  await expect(view.getByTestId("dat-graph")).toBeVisible();
+  return view;
+}
+const op = (view: Locator, node: string) => view.locator(`[data-testid="dat-op"][data-node="${node}"]`);
+const stencil = (view: Locator, id: string) => view.locator(`[data-testid="ncv-stencil"][data-stencil="${id}"]`);
+async function selectNode(view: Locator, node: string) {
+  await op(view, node).focus();
+  await op(view, node).press("Enter");
+  await expect(view.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", node);
+}
+const valid = async (view: Locator) => {
+  await expect(view.getByTestId("ncv-diagnostics")).toHaveAttribute("data-state", "ready");
+  await expect(view.getByTestId("ncv-diagnostics")).toHaveAttribute("data-count", "0");
+};
+const reply = (result: number) => "```json\n" + JSON.stringify({ outcome: "done", data: { result } }) + "\n```";
+
+/** A schema-4 draft on the lab release: one run input and the End, nothing between. */
+const blank = (id: string) => ({ schemaVersion: 4, id, registry: LAB, entry: "", returns: ["completed"],
+  data: { start: { type: "LatencyUs", input: "startUs" }, final: { type: "LatencyUs" } },
+  nodes: { done: { kind: "end", handler: "lab.done", in: {}, out: { final: "final" } } } });
+const halver = { title: "Halver", role: "a careful latency analyst", instructions: "Halve the latency you are given.",
+  model: { adapter: "agent-cli", settings: { provider: "opencode", model: "fake/alpha" } }, skill: "workflow.agent@1", tools: [],
+  inputs: { latency: { type: "LatencyUs" } }, outputs: { result: { type: "LatencyUs" } }, outcomes: { done: ["result"] } };
+/** start → (the Agent halver) → lab.done, complete and valid. */
+const placed = (id: string) => ({ ...blank(id), entry: "first", agents: { halver },
+  data: { start: { type: "LatencyUs", input: "startUs" }, half: { type: "LatencyUs" }, final: { type: "LatencyUs" } },
+  nodes: { first: { kind: "agent", handler: "agent:halver", role: "agent.halver", skill: "workflow.agent@1", in: { latency: "start" }, out: { result: "half" }, next: { done: { node: "done" } } },
+    done: { kind: "end", handler: "lab.done", in: { result: "half" }, out: { final: "final" } } } });
+async function draft(call: Call, d: { id: string }) {
+  await call("DELETE", `/workflows/${d.id}`);
+  expect((await call("PUT", `/workflows/${d.id}/draft`, { definition: d, layout: {}, baseRevision: 0, token: null })).status).toBe(200);
+}
+async function imported(call: Call, d: { id: string }) {
+  await call("DELETE", `/workflows/${d.id}`);
+  expect((await call("POST", "/workflows/import", { bundle: d })).status).toBe(201);
+}
+
+test("+ New Agent: placed, configured in the inspector, wired, published and run live; the run pins the Agent", async ({ page, request }) => {
+  const id = "agent-stencil-built";
+  const { call, errs } = await login(page);
+  await draft(call, blank(id));
+  const view = await openFromList(page, id);
+  const node = view.getByTestId("ncv-node-inspector");
+
+  // the Agents category is always there, with its three ways in
+  const agents = view.getByTestId("ncv-agents");
+  await expect(agents).toContainText("Agents");
+  await expect(agents.getByTestId("ncv-existing-agents")).toContainText("Existing Agent: none yet");
+  await expect(agents.getByTestId("ncv-library-agent")).toBeEnabled();
+  await agents.getByTestId("ncv-new-agent").click();
+  await expect(node).toHaveAttribute("data-node", "agent");
+  await expect(node).toHaveAttribute("data-kind", "agent");
+  const form = view.getByTestId("ncv-agent-form");
+  await expect(form).toHaveAttribute("data-agent", "agent");
+
+  // name, role, instructions, model, typed ports
+  await view.getByTestId("ncv-agent-title").fill("Halver");
+  await view.getByTestId("ncv-agent-title").press("Enter");
+  await view.getByTestId("ncv-agent-role").fill("a careful latency analyst");
+  await view.getByTestId("ncv-agent-role").press("Enter");
+  await view.getByTestId("ncv-agent-instructions").fill("Halve the latency you are given.");
+  await view.getByTestId("ncv-agent-instructions").blur();
+  await expect(view.getByTestId("ncv-agent-adapter")).toHaveValue("agent-cli");
+  await expect(view.getByTestId("ncv-agent-setting-provider")).toHaveValue("opencode");
+  await view.getByTestId("ncv-agent-setting-model").fill("fake/alpha");
+  await view.getByTestId("ncv-agent-setting-model").press("Enter");
+  await expect(view.getByTestId("ncv-agent-skill")).toHaveValue("workflow.agent@1");
+  await expect(view.getByTestId("ncv-agent-permissions")).toContainText("Tools: none");
+  await view.getByTestId("ncv-agent-out-type-result").selectOption("LatencyUs");
+  await view.getByTestId("ncv-agent-inputs").getByTestId("ncv-agent-new-type").selectOption("LatencyUs");
+  await view.getByTestId("ncv-agent-in-new").fill("latency");
+  await view.getByTestId("ncv-agent-in-add").click();
+  await expect(view.locator('[data-testid="ncv-agent-input"][data-port="latency"]')).toBeVisible();
+  await expect(view.getByTestId("ncv-agent-writes-done-result")).toBeChecked();
+
+  // wiring and routing are the canvas's own
+  await view.getByTestId("ncv-in-latency").selectOption("start");
+  await view.getByTestId("ncv-route-kind-done").selectOption("node");
+  await view.getByTestId("ncv-route-target-done").selectOption("done");
+  await selectNode(view, "done");
+  await view.getByTestId("ncv-in-result").selectOption("result");
+  await valid(view);
+  await view.getByTestId("wf-save").click();
+  await expect(view.getByTestId("wf-msg")).toHaveText("Published as revision 1.");
+  const s = (await call("GET", `/workflows/${id}`)).body;
+  expect(s.errors).toEqual([]);
+  const spec = s.definition.agents.agent;
+  expect([spec.title, spec.role, spec.instructions, spec.model.adapter, spec.model.settings.model, spec.tools]).toEqual(
+    ["Halver", "a careful latency analyst", "Halve the latency you are given.", "agent-cli", "fake/alpha", []]);
+  expect(spec.inputs).toEqual({ latency: { type: "LatencyUs" } });
+  expect(s.definition.nodes.agent).toMatchObject({ kind: "agent", handler: "agent:agent", role: "agent.agent", skill: "workflow.agent@1" });
+
+  // a live run with a typed input: the fake opencode answers, the run is labelled LIVE and pins the Agent
+  await view.getByTestId("wf-tab-runs").click();
+  await view.getByTestId("wf-live").check();
+  await view.locator('[data-testid="dat-run-source"][data-input="startUs"]').selectOption("typed");
+  await view.getByTestId("dat-edit-run_startUs").fill("100");
+  await request.post("/e2e/agent-replies", { data: [reply(50)] });
+  await view.getByTestId("wf-start").click();
+  let rid = "";
+  await expect.poll(async () => { rid = ((await call("GET", `/workflows/runs/list?workflow=${id}`)).body.runs[0]?.id) ?? ""; return rid; }, { timeout: 30000 }).not.toBe("");
+  await expect.poll(async () => (await call("GET", `/workflows/runs/${rid}`)).body.status, { timeout: 30000 }).toBe("completed");
+  const run = (await call("GET", `/workflows/runs/${rid}`)).body;
+  expect([run.mode, run.label, run.output.outputs.final]).toEqual(["live", "live", 50]);
+  expect(run.resolved._nodes.agent).toMatchObject({ handler: "agent:agent", role: "agent.agent", skill: "workflow.agent@1", modelAdapter: "agent-cli" });
+  expect(run.invocations[0].loader.model.observed.model).toBe("fake/alpha");
+  await expect(view.locator(`[data-testid="wf-run-item"][data-run="${rid}"]`)).toContainText("LIVE");
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("Existing Agent reuses one Agent on a second node; a separate copy is made for one node only", async ({ page }) => {
+  const id = "agent-stencil-reuse";
+  const { call, errs } = await login(page);
+  await draft(call, placed(id));
+  const view = await openFromList(page, id);
+  const form = view.getByTestId("ncv-agent-form");
+  await expect(view.getByTestId("ncv-existing-agents")).toHaveText("Existing Agent");
+  await stencil(view, "agent:halver").click();
+  await expect(view.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "halver");
+  await expect(form).toHaveAttribute("data-agent", "halver");
+  await expect(form).toHaveAttribute("data-users", "2");
+  await expect(view.getByTestId("ncv-agent-usage")).toContainText("used by 2 nodes (first, halver)");
+  // one spec: a change shows on the other node too
+  await view.getByTestId("ncv-agent-role").fill("a terse analyst");
+  await view.getByTestId("ncv-agent-role").press("Enter");
+  await selectNode(view, "first");
+  await expect(view.getByTestId("ncv-agent-role")).toHaveValue("a terse analyst");
+  // a separate Agent for this node only
+  await view.getByTestId("ncv-agent-split").click();
+  await expect(form).toHaveAttribute("data-agent", "halver_2");
+  await expect(form).toHaveAttribute("data-users", "1");
+  await view.getByTestId("ncv-agent-role").fill("a second opinion");
+  await view.getByTestId("ncv-agent-role").press("Enter");
+  await selectNode(view, "halver");
+  await expect(view.getByTestId("ncv-agent-role")).toHaveValue("a terse analyst");
+  await expect(view.getByTestId("ncv-existing-agents")).toHaveText("Existing Agent");
+  await expect(stencil(view, "agent:halver_2")).toBeVisible();
+  await view.getByTestId("wf-save-draft").click();
+  await expect.poll(async () => Object.keys((await call("GET", `/workflows/${id}`)).body.draft?.definition?.agents ?? {}).sort()).toEqual(["halver", "halver_2"]);
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("Agent from Library copies an Agent placed in another workflow, spec and all", async ({ page }) => {
+  const { call, errs } = await login(page);
+  await imported(call, placed("agent-stencil-source"));
+  const id = "agent-stencil-copy";
+  await draft(call, blank(id));
+  const view = await openFromList(page, id);
+  await view.getByTestId("ncv-library-agent").click();
+  const item = view.locator('[data-testid="ncv-library-agent-item"][data-id="agent-stencil-source/halver"]');
+  await expect(item).toContainText("Halver");
+  await expect(item).toContainText("in agent-stencil-source r1");
+  await item.getByTestId("ncv-library-agent-place").click();
+  await expect(view.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "halver");
+  await expect(view.getByTestId("ncv-agent-title")).toHaveValue("Halver");
+  await expect(view.getByTestId("ncv-agent-instructions")).toHaveValue("Halve the latency you are given.");
+  await expect(view.getByTestId("ncv-agent-setting-model")).toHaveValue("fake/alpha");
+  await view.getByTestId("wf-save-draft").click();
+  await expect.poll(async () => (await call("GET", `/workflows/${id}`)).body.draft?.definition?.agents?.halver).toEqual(halver);
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("The inspector shows the backend's diagnostics of an Agent; a placed Agent never runs on a fixture", async ({ page }) => {
+  const id = "agent-stencil-checks";
+  const { call, errs } = await login(page);
+  await imported(call, placed(id));
+  // a fixture run never fakes a placed Agent
+  const r = await call("POST", `/workflows/${id}/runs`, { mode: "fixture", inputs: { startUs: 100 } });
+  expect([r.status, r.body.error.code]).toEqual([400, "AGENTS_LIVE_ONLY"]);
+  const view = await openFromList(page, id);
+  await selectNode(view, "first");
+  await view.getByTestId("ncv-agent-instructions").fill("");
+  await view.getByTestId("ncv-agent-instructions").blur();
+  await expect(view.locator('[data-testid="ncv-agent-problem"][data-path="agents.halver.instructions"]')).toBeVisible();
+  await expect(view.getByTestId("wf-save")).toBeDisabled();
+  await view.getByTestId("ncv-agent-instructions").fill("Halve it.");
+  await view.getByTestId("ncv-agent-instructions").blur();
+  await valid(view);
+  // a scripted profile is offered, but the inspector says it never answers a run
+  await view.getByTestId("ncv-agent-adapter").selectOption("scripted");
+  await expect(view.getByTestId("ncv-agent-scripted")).toBeVisible();
+  await expect(view.getByTestId("ncv-agent-setting-toolCalls")).toBeAttached();
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("A schema 3 graph keeps its release Agents under Existing Agent; placing one in the workflow needs schema 4", async ({ page }) => {
+  const id = "agent-stencil-schema3";
+  const { call, errs } = await login(page);
+  await draft(call, { schemaVersion: 3, id, registry: "skill-probe@1", entry: "", data: {}, nodes: {} } as never);
+  const view = await openFromList(page, id);
+  await expect(view.getByTestId("ncv-new-agent")).toBeDisabled();
+  await expect(view.getByTestId("ncv-new-agent")).toHaveAttribute("title", /needs a schema 4 graph/);
+  await stencil(view, "fixture.measure_agent").click();
+  const node = view.getByTestId("ncv-node-inspector");
+  await expect(node).toHaveAttribute("data-kind", "agent");
+  await expect(node).toContainText("role fixture.analyst");
+  await expect(view.getByTestId("ncv-agent-form")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});

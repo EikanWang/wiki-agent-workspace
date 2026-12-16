@@ -73,7 +73,8 @@ def sha(x: Any) -> str:
 
 
 def default_spec(agent_id: str, title: str = "Agent") -> dict[str, Any]:
-    """What `+ New Agent` places: a live host-CLI profile with its defaults, one text input, one text output."""
+    """The spec `+ New Agent` starts from: a live host-CLI profile with its defaults and the default Skill, no ports
+    (the canvas adds one output of a text type of the release, written by `done`)."""
     return {"title": title, "role": "", "instructions": "Describe what this Agent does with its input.",
             "model": {"adapter": "agent-cli", "settings": profile_settings("agent-cli", None)[0]},
             "skill": DEFAULT_SKILL, "tools": [], "inputs": {}, "outputs": {}, "outcomes": {"done": []}}
