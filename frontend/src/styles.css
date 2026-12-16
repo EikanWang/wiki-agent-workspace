@@ -736,7 +736,7 @@ mark.waw-hl.review.needs_review { border-bottom: 2px dashed var(--warn); }
 .reviews-notice.open .reviews-notice-text { white-space: normal; }
 .reviews-notice .link-btn { flex: none; font-size: 11px; }
 .reviews-summary { display: flex; flex-direction: column; gap: 2px; padding: 3px 10px; border-bottom: 1px solid var(--border); }
-.reviews-summary-line { display: flex; align-items: center; gap: 0; white-space: nowrap; min-width: 0; }
+.reviews-summary-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0; row-gap: 2px; white-space: nowrap; min-width: 0; }
 .reviews-summary-line > span:not(.spacer) { overflow: hidden; text-overflow: ellipsis; }
 .reviews-summary-line .gh-refresh { margin: 0 6px 0 8px; flex: none; }
 .reviews-shown { color: var(--fg); font-weight: 600; }
@@ -1448,6 +1448,15 @@ body.resizing-h iframe { pointer-events: none; }
    22px = the box's 3px + 15px + 4px: the arrow stays where it was */
 .review-section-head-row { display: flex; align-items: center; margin-left: -22px; }
 .review-section-head-row .review-section-head { flex: 1; min-width: 0; }
+/* a narrow queue: the category's name wraps (even inside a word), its level and count stay in the row */
+.review-section-head > .review-section-title { flex: 0 1 auto; min-width: 0; }
+.reviews-panel { container-type: inline-size; }
+@container (max-width: 220px) {
+  .review-section-head > .review-section-title { overflow-wrap: anywhere; }
+  .reviews-summary-line .gh-refresh { margin: 0 4px 0 0; min-width: 0; }
+  .reviews-summary-line .gh-refresh select { max-width: 64px; }
+}
+.review-section-head > .review-level, .review-section-head > .git-badge, .review-section-head > .chev { flex: none; }
 .review-check.category { margin: 0 4px 0 3px; }
 .git-badge.review-todo { color: var(--red); }
 .git-badge.agent-waiting { color: var(--primary); font-weight: 600; }
@@ -2938,7 +2947,13 @@ button.chip.todo-overdue-toggle.on { outline: 2px solid var(--red); outline-offs
 .workspace-controls .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .workspace-controls .ws-count { min-width: 16px; padding: 0 4px; margin-left: 4px; border-radius: 8px; background: var(--accent); font-size: 10.5px; line-height: 15px; text-align: center; }
 .workspace-controls .btn.on .ws-count { background: var(--card); }
+/* the labels give way to the icons when the PR's column is narrow (narrowed panels), not only in a narrow window */
+.doc-tabs-row { container-type: inline-size; }
+@container (max-width: 720px) { .workspace-controls .ws-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }
 @media (max-width: 1280px) { .workspace-controls .ws-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }
 @media (max-width: 900px) { .workspace-controls { display: none; } }
 .panel-context { padding: 3px 12px; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-context strong { color: var(--fg); font-weight: 600; }
+
+/* a phone's Discussion tab before the PR's discussion exists */
+.discussion-none { flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px; }

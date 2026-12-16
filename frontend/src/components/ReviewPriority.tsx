@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, get, post, put } from "../api";
+import { usePopPlace } from "./popPlace";
 import FolderPicker from "./FolderPicker";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { utc8 } from "../time";
@@ -259,24 +260,35 @@ export function LevelMenu({ pr, level, source, reasons, levels, agentOn, onSet, 
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLSpanElement>(null);
+  const popRef = useRef<HTMLSpanElement>(null);
+  // in the review list (compact), placed on the screen so a narrow list or a bottom row does not cut it
+  const place = usePopPlace(btnRef, popRef, open && compact);
   useEffect(() => {
     if (!open) return;
     const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setOpen(false);
+      if (ref.current?.contains(document.activeElement)) btnRef.current?.focus();
+    };
     document.addEventListener("mousedown", off);
-    return () => document.removeEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
   }, [open]);
   const lv = levels.find((l) => l.id === level);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); try { await fn(); } finally { setBusy(false); setOpen(false); } };
   const why = (reasons ?? []).join("\n");
   return (
     <span className="level-menu" ref={ref} onClick={(e) => e.stopPropagation()}>
-      <span role="button" tabIndex={0} className={`level-badge ${source === "manual" ? "manual" : ""} ${source === "default" ? "default" : ""}`}
+      <span ref={btnRef} role="button" tabIndex={0} aria-haspopup="true" aria-expanded={open} className={`level-badge ${source === "manual" ? "manual" : ""} ${source === "default" ? "default" : ""}`}
         style={lv ? { background: lv.color } : undefined} title={`${level ?? "?"}${lv?.name ? ` · ${lv.name}` : ""}\n${why}\n\nClick to set the level by hand`}
-        onClick={() => setOpen((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter") setOpen((v) => !v); }} data-testid="review-level" data-level={level} data-source={source}>
+        onClick={() => setOpen((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }} data-testid="review-level" data-level={level} data-source={source}>
         {level ?? "?"}{compact ? "" : lv?.name ? ` ${lv.name}` : ""}{source === "manual" ? " ✎" : source === "agent" ? " 🤖" : ""}
       </span>
       {open && (
-        <span className="level-pop" data-testid="level-pop">
+        <span ref={popRef} className="level-pop" style={place} data-testid="level-pop">
           {why && <span className="muted small level-why">{why}</span>}
           {levels.map((l) => (
             <button key={l.id} className={`level-opt ${l.id === level && source === "manual" ? "on" : ""}`} disabled={busy} onClick={() => void act(() => onSet(l.id))} data-testid="level-set" data-level={l.id}>

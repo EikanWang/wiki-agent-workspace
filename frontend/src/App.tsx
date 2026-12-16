@@ -74,7 +74,17 @@ import { FONT_STACKS, FontSettings, Prefs, Resizer, loadPrefs, savePrefs } from 
 import { flushUiState, loadUiState } from "./uiState";
 import { tabGet, tabSet } from "./tabState";
 
+/** Whether `path` is the discussion document of PR (or issue) `repo`#`number`, as the server names it. */
+function isDiscussionOf(path: string, repo: string, number: number): boolean {
+  const dir = `.waw-github/${repo.toLowerCase()}/`;
+  const p = path.toLowerCase();
+  return p === `${dir}${number}.md` || p === `${dir}issue-${number}.md`;
+}
 const ACTIVITY_BAR_PX = 45;
+// the least widths of the side list, the discussion panel and (in the PR workspace) the PR between them
+const MIN_SIDEBAR_PX = 160;
+const MIN_PANEL_PX = 260;
+const MIN_PR_WIDTH = 420;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
 const FOLD_STRIP_PX = 22;
 const SIDEBAR_VIEW_NAMES: Record<Prefs["sidebarView"], string> = {
@@ -130,9 +140,20 @@ export default function App() {
     mq.addEventListener("change", on);
     return () => mq.removeEventListener("change", on);
   }, []);
+  // the window's width: the PR workspace fits its panels into it (below)
+  const [winWidth, setWinWidth] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1366));
+  useEffect(() => {
+    let raf = 0;
+    const on = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setWinWidth(window.innerWidth)); };
+    window.addEventListener("resize", on);
+    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", on); };
+  }, []);
   // with a PR tab in front, the panel and the session bar belong to the PR's discussion document (once it is open)
   const isPrDoc = !!doc && doc.path.startsWith(".waw-github/");
-  const panelDoc = prTab ? (isPrDoc && doc!.path.endsWith(`/${prTab.number}.md`) ? doc : null) : doc;
+  // ...that is the document of this very PR (or issue): `.waw-github/<owner>/<repo>/<n>.md` (`issue-<n>.md`), never
+  // the one of a same-numbered PR of another repository still loaded
+  const prTabDoc = !!prTab && isPrDoc && isDiscussionOf(doc!.path, prTab.repo, prTab.number);
+  const panelDoc = prTab ? (prTabDoc ? doc : null) : doc;
   // next to a PR the panel has its own setting: unset, it shows only once the PR has discussions (no empty column)
   const prPanel = !!prTab && view === "document" && !!panelDoc;
   // focus mode (a PR in front only): the queue and the discussion panel fold. It overrides the layout without
@@ -140,26 +161,27 @@ export default function App() {
   // shows exactly them again. While it is on, the explicit buttons still show or fold a panel, for this focus only.
   const focusAvailable = !!prTab && view === "document" && !isNarrow;
   const focusMode = focusAvailable && !!prefs.prFocus;
-  const [focusPeek, setFocusPeek] = useState<{ queue?: boolean; panel?: boolean }>({});
+  // what the explicit buttons showed or folded during this focus (never saved): the list, the sidebar, its view, the
+  // discussion panel, the folded center
+  const [focusPeek, setFocusPeek] = useState<{ queue?: boolean; sidebar?: boolean; view?: Prefs["sidebarView"]; panel?: boolean; center?: boolean }>({});
   const live = useRef({ isNarrow, focusMode, prPanel });
   live.current = { isNarrow, focusMode, prPanel };
   const updatePrefs = useCallback((patch: Partial<Prefs>) => {
     const { isNarrow: narrow, focusMode: focused, prPanel: nextToPr } = live.current;
-    if (patch.listOpen !== undefined && (narrow || focused)) {
-      // phones always show the whole list (the bottom tabs switch panes): an activity click must not fold it for the
-      // desktop; in focus mode the list shown or folded is part of the focus, not the saved layout
-      if (focused && !narrow) { const open = patch.listOpen; setFocusPeek((f) => ({ ...f, queue: open })); }
-      // (going to another list — a Wiki, To-do… click — opens it for good: it stays open once the PR is left)
-      const navigates = !narrow && patch.listOpen && patch.sidebarView !== undefined;
+    // phones always show the whole list (the bottom tabs switch panes): an activity click must not fold it for the desktop
+    if (narrow && patch.listOpen !== undefined) { patch = { ...patch }; delete patch.listOpen; }
+    if (focused && !narrow) {
+      // going to another list (a Wiki, To-do… click) opens it for good: it stays open once the PR is left. Anything
+      // else in focus mode is part of the focus, not of the saved layout
+      const navigates = patch.sidebarView !== undefined && patch.sidebarView !== "reviews";
+      const peek: typeof focusPeek = {};
       patch = { ...patch };
-      if (!navigates) delete patch.listOpen;
-    }
-    if (focused && nextToPr && patch.prPanelOpen !== undefined) {
-      const open = patch.prPanelOpen;
-      setFocusPeek((f) => ({ ...f, panel: open }));
-      patch = { ...patch };
-      delete patch.prPanelOpen;
-      if (patch.centerFolded === false) delete patch.centerFolded;
+      if (patch.listOpen !== undefined) { peek.queue = patch.listOpen; if (!navigates || !patch.listOpen) delete patch.listOpen; }
+      if (patch.sidebarView !== undefined) { peek.view = patch.sidebarView; if (!navigates) delete patch.sidebarView; }
+      if (patch.sidebarOpen !== undefined) { peek.sidebar = patch.sidebarOpen; if (!navigates) delete patch.sidebarOpen; }
+      if (nextToPr && patch.prPanelOpen !== undefined) { peek.panel = patch.prPanelOpen; delete patch.prPanelOpen; }
+      if (patch.centerFolded !== undefined) { peek.center = patch.centerFolded; delete patch.centerFolded; }
+      if (Object.keys(peek).length) setFocusPeek((f) => ({ ...f, ...peek }));
     }
     if (!Object.keys(patch).length) return;
     setPrefs((p) => {
@@ -178,12 +200,33 @@ export default function App() {
   toggleFocusRef.current = toggleFocus;
   const focusModeRef = useRef(focusMode);
   focusModeRef.current = focusMode;
-  const sidebarOpen = prefs.sidebarOpen;
-  const setSidebarOpen = (fn: (v: boolean) => boolean) => updatePrefs({ sidebarOpen: fn(prefs.sidebarOpen) });
+  const sidebarOpen = focusMode && focusPeek.sidebar !== undefined ? focusPeek.sidebar : prefs.sidebarOpen;
+  const setSidebarOpen = (fn: (v: boolean) => boolean) => updatePrefs({ sidebarOpen: fn(sidebarOpen) });
   // phones: the bottom navigation shows or hides the whole list
   const listOpen = isNarrow || (focusMode ? !!focusPeek.queue : prefs.listOpen !== false);
-  const resizeSidebar = useCallback((dx: number) => setPrefs((p) => ({ ...p, sidebarWidth: Math.min(600, Math.max(160, p.sidebarWidth + dx)) })), []);
-  const resizePanel = useCallback((dx: number) => setPrefs((p) => ({ ...p, panelWidth: Math.min(900, Math.max(260, p.panelWidth - dx)) })), []);
+  // the PR workspace on a laptop: the queue and the discussion panel give way (the panel first, down to their least
+  // widths) so the PR keeps a readable width and its controls stay on screen. Only what is shown shrinks: the saved
+  // widths stay, and come back in a wider window
+  const prWorkspace = !!prTab && view === "document" && !isNarrow;
+  const fitted = useMemo(() => {
+    let side = prefs.sidebarWidth, panel = prefs.panelWidth;
+    if (!prWorkspace) return { side, panel };
+    // (a folded PR leaves the whole width to the discussion: nothing to fit)
+    const prFolded = !!(focusMode ? focusPeek.center : prefs.centerFolded) && panelOpen && !!panelDoc;
+    const shownSide = sidebarOpen && listOpen ? side : 0;
+    const shownPanel = panelOpen && !!panelDoc && !prFolded ? panel : 0;
+    let over = (sidebarOpen ? ACTIVITY_BAR_PX + (listOpen ? side : FOLD_STRIP_PX) : FOLD_STRIP_PX)
+      + (panelDoc ? (panelOpen ? panel : 36) : 0) + MIN_PR_WIDTH - winWidth;
+    if (prFolded) over = 0;
+    if (over > 0 && shownPanel) { const cut = Math.min(over, panel - MIN_PANEL_PX); panel -= cut; over -= cut; }
+    if (over > 0 && shownSide) side -= Math.min(over, side - MIN_SIDEBAR_PX);
+    return { side, panel };
+  }, [prWorkspace, prefs.sidebarWidth, prefs.panelWidth, prefs.centerFolded, focusMode, focusPeek.center, sidebarOpen, listOpen, panelOpen, panelDoc, winWidth]);
+  const fittedRef = useRef(fitted);
+  fittedRef.current = fitted;
+  // a drag starts from the width shown (a narrowed panel does not first have to "catch up" with its saved width)
+  const resizeSidebar = useCallback((dx: number) => setPrefs((p) => ({ ...p, sidebarWidth: Math.min(600, Math.max(MIN_SIDEBAR_PX, Math.min(p.sidebarWidth, fittedRef.current.side) + dx)) })), []);
+  const resizePanel = useCallback((dx: number) => setPrefs((p) => ({ ...p, panelWidth: Math.min(900, Math.max(MIN_PANEL_PX, Math.min(p.panelWidth, fittedRef.current.panel) - dx)) })), []);
   const persistPrefs = useCallback(() => setPrefs((p) => { savePrefs(p, { sidebarWidth: p.sidebarWidth, panelWidth: p.panelWidth }); return p; }), []);
   const [watcherReady, setWatcherReady] = useState(true);
   const [pendingFragment, setPendingFragment] = useState<string | null>(null);
@@ -794,7 +837,8 @@ export default function App() {
   }, [authed, !!boot]);
   const refreshReviews = useCallback(() => void loadReviews(true), []);
   useGhAutoRefresh("reviews", refreshReviews, !!hub?.available); // the Reviews list and its badge, at the chosen interval
-  const sidebarView = (prefs.sidebarView === "reviews" && !hub?.available) ? "files" : prefs.sidebarView ?? "files";
+  const baseView = (focusMode && focusPeek.view) || prefs.sidebarView;
+  const sidebarView = (baseView === "reviews" && !hub?.available) ? "files" : baseView ?? "files";
   // the Terminal activity: its terminals page (the header's Terminal tab goes to the wiki's terminal)
   const terminalMode = sidebarView === "terminal" && view === "terminal";
   const [insightsRepo, setInsightsRepo] = useState<string | null>(() => tabGet("waw.insights.repo") || "pytorch/pytorch");
@@ -1209,7 +1253,7 @@ export default function App() {
   );
   // the middle column folded: the discussion panel takes its width (only when there is a panel to show)
   const localEditorFolded = localEditorFoldedRaw && !!localChat && !localChatPane.folded;
-  const centerFolded = !!prefs.centerFolded && view === "document" && !!panelDoc && panelOpen && !isNarrow;
+  const centerFolded = !!(focusMode ? focusPeek.center : prefs.centerFolded) && view === "document" && !!panelDoc && panelOpen && !isNarrow;
   const defaultSession = useMemo(() => sessions.find((s) => s.id === doc?.default_session_id), [sessions, doc?.default_session_id]);
 
   if (authed === null) return <div className="loading-screen">Loading…</div>;
@@ -1229,8 +1273,8 @@ export default function App() {
         ["--link-hl-color" as string]: prefs.linkHighlightColor,
         ["--link-hl-ms" as string]: String(prefs.linkHighlightMs),
         // the activity bar (Files · PR Review · PR Development) comes on top of the tree's own width
-        ["--sidebar-width" as string]: sidebarOpen ? `${(studioRail ? 0 : listOpen ? prefs.sidebarWidth : FOLD_STRIP_PX) + ACTIVITY_BAR_PX}px` : `${FOLD_STRIP_PX}px`,
-        ["--panel-width" as string]: panelOpen ? `${prefs.panelWidth}px` : "36px",
+        ["--sidebar-width" as string]: sidebarOpen ? `${(studioRail ? 0 : listOpen ? fitted.side : FOLD_STRIP_PX) + ACTIVITY_BAR_PX}px` : `${FOLD_STRIP_PX}px`,
+        ["--panel-width" as string]: panelOpen ? `${fitted.panel}px` : "36px",
       }}
     >
       <header className="topbar">
@@ -1539,7 +1583,7 @@ export default function App() {
               repo={prTab.repo}
               number={prTab.number}
               workspaces={workspaces}
-              docReady={!!doc && doc.path.startsWith(".waw-github/") && (doc.path.endsWith(`/${prTab.number}.md`) || doc.path.endsWith(`/issue-${prTab.number}.md`))}
+              docReady={prTabDoc}
               onReady={(wsId, docPath, title) => {
                 setDocTabs((tabs) => tabs.map((t) => (t.ws === PR_TABS && t.path === `${prTab.repo}#${prTab.number}` ? { ...t, title } : t)));
                 if (wsId !== getWorkspace()) switchWorkspace(wsId, false);
@@ -1761,6 +1805,21 @@ export default function App() {
           <TerminalPanel terminals={terminals} info={boot.terminal_info} activeId={activeTerminal} onActive={setActiveTerminal} onChanged={refreshTerminals} visible={view === "terminal"} workspaceRoot={terminalMode ? "~" : activeWsInfo?.root ?? boot.workspace.root} fontSize={prefs.terminalSize} />
         </section>
 
+        {/* a phone's Discussion tab for a PR whose discussion is not open (no agent wiki chosen yet, or still loading) */}
+        {isNarrow && view === "document" && prTab && !panelDoc && (
+          <aside className="discussion discussion-none" data-testid="discussion-none">
+            <p className="muted">No agent discussion for this PR yet. It opens here once the PR has an agent wiki: choose it in the
+              PR (asked once per repository).</p>
+            <button className="btn small" data-testid="discussion-none-go" onClick={() => {
+              setMobilePane("doc");
+              window.setTimeout(() => {
+                const chooser = document.querySelector<HTMLElement>('[data-testid="pr-choose-wiki"]');
+                chooser?.scrollIntoView({ block: "center" });
+                chooser?.querySelector<HTMLElement>("select, button")?.focus();
+              }, 0);
+            }}>Go to PR #{prTab.number}</button>
+          </aside>
+        )}
         {view === "document" && panelDoc && !panelOpen && (
           <aside className="discussion collapsed">
             <button className="collapsed-tab" onClick={() => setPanelOpen(true)} title="Show discussions" aria-label={`Show the discussions panel${threads.length ? ` (${threads.length})` : ""}`} aria-expanded={false} data-testid="panel-expand">

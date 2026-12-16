@@ -285,12 +285,18 @@ in the PR), and **⤢ Focus** folds both so the PR takes the whole width — **E
 which also starts it) shows your layout again, exactly as it was: focus mode only covers it, it changes no setting.
 Focus mode (and its shortcut) is for a PR in front only: a document or another tab shows your normal layout, and the
 PR comes back in focus while you have not ended it (also after a reload). In focus mode **☰ Queue**, **💬
-Discussion** and the panels' own buttons still show or fold a panel — for this focus only. Each panel still folds on its own (its edge, `›`, the
+Discussion**, **Sidebar** and the panels' own buttons still show or fold a panel (☰ Queue also shows the sidebar
+when you had hidden it), or fold the PR behind the discussion — all for this focus only: ending it gives back the
+sidebar, list and panels exactly as you had them. Only going to another list (Wiki, To-do…) opens that list for good.
+In a laptop window the queue and the discussion panel give way when the PR would get too narrow (the panel first,
+down to their least widths), so the PR, its buttons and the panels' fold buttons stay on screen; the widths you
+set are kept and come back in a wider window (a drag starts from the width shown). Each panel still folds on its own (its edge, `›`, the
 thin strip) and is resizable; everything is remembered. Next to a PR the discussion panel has its own setting: until
 you choose, it stays folded while the PR has no discussion (a thin *Discussions* strip) and shows once it has one;
 after you show or fold it yourself, your choice is kept and nothing opens or folds it for you. On narrow windows
 the buttons show only their icons; on a phone the bottom tabs read **Reviews · PR #123 · Discussion (n)** (a window
-resized across the phone width switches at once, no reload needed).
+resized across the phone width switches at once, no reload needed). Until the PR has an agent wiki (or while its
+discussion loads), the phone's **Discussion** tab says so and its **Go to PR #123** button leads to the wiki choice.
 
 **Waiting for the author (Copilot).** When GitHub Copilot's code review left a **must-fix** comment that is not
 resolved yet — a review thread Copilot started whose comment begins with `[P0]` or `[P1]`, or says `Must fix:` (its
@@ -433,7 +439,8 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
   Copilot's *must-fix*, a deferral; then one line of the other badges (source, labels…). The right edge of the row
   holds the level badge and, under it, **⏰ defer** and **⊘ hide**: always there (dimmed until you hover or Tab to
   the row; full size on touch screens), in a column of their own so they cover no text; `Enter` or `Space` uses
-  them from the keyboard, `Esc` closes the defer menu. Hover a row for all the details. The PR open in front is highlighted in the list (a coloured bar,
+  them from the keyboard (also **Back now** of a deferred PR), `Esc` closes the defer and level menus. In a narrow
+  list or on a row near the bottom these menus open where they fit in the window (above the row if needed). Hover a row for all the details. The PR open in front is highlighted in the list (a coloured bar,
   its title in bold) and comes into view when you open it from somewhere else;
 - the **filter box** at the top filters by repository, title, author, requester or label (Esc clears it); 🔍 next
   to it searches GitHub beyond the queue. **Filters ▾** unfolds the rest: **Source**, **Sort** (*recently

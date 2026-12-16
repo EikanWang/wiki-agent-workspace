@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePopPlace } from "./popPlace";
 
 /** Defer a PR review: it leaves the list until a time you pick and/or until someone does something on the PR. */
 export interface Deferral { until: string | null; on_activity: boolean; at: string; note: string }
@@ -25,6 +26,11 @@ export default function DeferMenu({ pr, onDefer, label = false }: { pr: string; 
   const [custom, setCustom] = useState(() => local(at9(new Date(Date.now() + 2 * 86400_000))));
   const [note, setNote] = useState("");
   const ref = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLSpanElement>(null);
+  const popRef = useRef<HTMLSpanElement>(null);
+  // in the review list (no label), placed on the screen so a narrow list or a bottom row does not cut it; the PR tab's
+  // button keeps its own place
+  const place = usePopPlace(btnRef, popRef, open && !label);
   useEffect(() => {
     if (!open) return;
     const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
@@ -50,10 +56,10 @@ export default function DeferMenu({ pr, onDefer, label = false }: { pr: string; 
   };
   return (
     <span className="level-menu defer-menu" ref={ref} onClick={(e) => e.stopPropagation()}>
-      <span role="button" tabIndex={0} className={label ? "btn small defer-btn labeled" : "icon-btn small defer-btn"} title="Defer this review (it leaves the list for a while)" aria-label="Defer review" aria-haspopup="true" aria-expanded={open}
+      <span ref={btnRef} role="button" tabIndex={0} className={label ? "btn small defer-btn labeled" : "icon-btn small defer-btn"} title="Defer this review (it leaves the list for a while)" aria-label="Defer review" aria-haspopup="true" aria-expanded={open}
         onClick={() => setOpen((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }} data-testid={label ? "pr-defer" : "review-defer"}>⏰{label ? " Defer review" : ""}</span>
       {open && (
-        <span className="level-pop defer-pop" data-testid="defer-pop">
+        <span ref={popRef} className="level-pop defer-pop" style={place} data-testid="defer-pop">
           <span className="muted small">Defer the review of {pr}</span>
           {choices().map(([label, d]) => (
             <button key={label} className="level-opt" disabled={busy} onClick={() => void go(d, activity)} data-testid="defer-choice" data-choice={label}>{label}</button>

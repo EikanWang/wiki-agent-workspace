@@ -28,7 +28,7 @@ async function openQueue(page: Page) {
 
 /** Open #101 with its discussion page (the agent's wiki chosen), so the discussion panel exists. */
 async function openPr101(page: Page) {
-  await page.locator('[data-testid="review-pr"][data-number="101"]').click();
+  await page.locator('[data-testid="review-pr"][data-number="101"][data-repo="pytorch/pytorch"]').click();
   await expect(page.getByTestId("pr-view")).toBeVisible();
   await expect(page.getByTestId("pr-wiki-select").or(page.getByTestId("pr-wiki-use"))).toBeVisible({ timeout: 15000 });
   if (await page.getByTestId("pr-wiki-use").isVisible()) await page.getByTestId("pr-wiki-use").click();
@@ -424,4 +424,243 @@ test.describe("on a touch screen", () => {
     await expect(page.getByTestId("defer-pop")).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("review-actions-touch.png") });
   });
+});
+
+test("focus mode: Queue, Discussion and folding the PR show things for the focus only — a hidden sidebar and a folded list stay so", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  await openPr101(page);
+  // the saved layout: the Wiki list in the sidebar, folded, then the whole sidebar hidden
+  await showWikiTree(page);
+  await page.getByTestId("activity-files").click();
+  await expect(page.getByTestId("sidebar-list-unfold")).toBeVisible();
+  await page.getByTestId("toggle-sidebar").click();
+  await expect(page.getByTestId("toggle-sidebar")).toHaveAttribute("data-state", "closed");
+  const before = await prefs(page);
+  expect(before).toMatchObject({ sidebarOpen: false, listOpen: false, sidebarView: "files" });
+  expect(before.centerFolded).toBeFalsy();
+
+  await page.locator("body").press("Alt+Shift+KeyF");
+  const focus = page.getByTestId("ws-focus");
+  await expect(focus).toHaveAttribute("aria-pressed", "true");
+  // ☰ Queue: the review queue, with the sidebar it needs — shown, not saved
+  await page.getByTestId("ws-toggle-queue").click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+  await expect(page.getByTestId("ws-toggle-queue")).toHaveAttribute("aria-pressed", "true");
+  // 💬 Discussion, then the PR folded behind it
+  await page.getByTestId("ws-toggle-discussion").click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await page.getByTestId("panel-fold-other").click();
+  await expect(page.getByTestId("center-unfold")).toBeVisible();
+  const during = await prefs(page);
+  for (const k of ["sidebarOpen", "listOpen", "sidebarView", "centerFolded", "prPanelOpen"]) expect(during[k], k).toEqual(before[k]);
+
+  // ending focus (Esc: the PR, with its buttons, is folded): the saved layout exactly
+  await page.locator("body").press("Escape");
+  await expect(focus).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("toggle-sidebar")).toHaveAttribute("data-state", "closed");
+  await expect(page.getByTestId("reviews-panel")).toBeHidden();
+  await expect(page.getByTestId("center-unfold")).toHaveCount(0);
+  await expect(page.getByTestId("pr-view")).toBeVisible();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  const after = await prefs(page);
+  for (const k of ["sidebarOpen", "listOpen", "sidebarView", "centerFolded", "prPanelOpen"]) expect(after[k], k).toEqual(before[k]);
+  // and after a reload
+  await page.reload();
+  await expect(page.getByTestId("pr-view")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("toggle-sidebar")).toHaveAttribute("data-state", "closed");
+  await expect(page.getByTestId("reviews-panel")).toBeHidden();
+});
+
+/** The left / right edges of the PR column and of the workspace buttons, and the shown panel widths. */
+async function geometry(page: Page) {
+  return page.evaluate(() => {
+    const r = (s: string) => document.querySelector(s)?.getBoundingClientRect();
+    const pr = r('[data-testid="pr-view"]')!, ws = r('[data-testid="workspace-controls"]')!;
+    return { prLeft: pr.left, prRight: pr.right, prWidth: pr.width, wsLeft: ws.left, wsRight: ws.right,
+      side: r(".sidebar")?.width ?? 0, panel: r('[data-testid="discussion-panel"]')?.width ?? 0, win: window.innerWidth };
+  });
+}
+
+test("review workspace in a laptop window (901–1100px): queue, PR and discussion all fit; wide panels give way without losing their saved width", async ({ page }) => {
+  await page.setViewportSize({ width: 2200, height: 900 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  await openPr101(page);
+  if (!(await page.getByTestId("discussion-panel").isVisible())) await page.getByTestId("ws-toggle-discussion").click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  // widen both panels a lot in the big window
+  const drag = async (sel: string, dx: number) => {
+    const b = (await page.locator(sel).first().boundingBox())!;
+    await page.mouse.move(b.x + b.width / 2, b.y + 40);
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i++) await page.mouse.move(b.x + b.width / 2 + (dx * i) / 10, b.y + 40);
+    await page.mouse.up();
+  };
+  await drag(".sidebar .resizer.right", 400);
+  await drag(".discussion .resizer.left", -500);
+  const saved = await prefs(page);
+  expect(saved.sidebarWidth).toBeGreaterThan(500);
+  expect(saved.panelWidth).toBeGreaterThan(800);
+
+  for (const width of [1100, 1000, 901]) {
+    await page.setViewportSize({ width, height: 768 });
+    await expect.poll(async () => (await geometry(page)).prWidth).toBeGreaterThanOrEqual(400);
+    const g = await geometry(page);
+    // all on screen: the PR between the panels, its buttons, the panels' edges
+    expect(g.prLeft).toBeGreaterThan(0);
+    expect(g.prRight).toBeLessThanOrEqual(width);
+    expect(g.wsLeft).toBeGreaterThanOrEqual(g.prLeft - 1);
+    expect(g.wsRight).toBeLessThanOrEqual(width);
+    expect(g.panel).toBeGreaterThanOrEqual(259);
+    expect(g.side).toBeGreaterThanOrEqual(45 + 159);
+    for (const id of ["ws-toggle-queue", "ws-toggle-discussion", "ws-focus", "panel-collapse"]) {
+      const b = (await page.getByTestId(id).boundingBox())!;
+      expect(b.x + b.width, `${id} at ${width}`).toBeLessThanOrEqual(width);
+      expect(b.x, `${id} at ${width}`).toBeGreaterThanOrEqual(0);
+    }
+    // the fold buttons of the bars are reachable (in the window)
+    for (const id of ["sidebar-fold", "panel-fold"]) {
+      const box = await page.getByTestId(id).evaluate((e) => e.getBoundingClientRect().toJSON());
+      expect(box.left, id).toBeGreaterThanOrEqual(0);
+      expect(box.right, id).toBeLessThanOrEqual(width);
+    }
+  }
+  await page.screenshot({ path: test.info().outputPath("review-workspace-901.png") });
+  // nothing was saved by the narrowing; widening the window again gives the saved widths back
+  const still = await prefs(page);
+  expect(still.sidebarWidth).toBe(saved.sidebarWidth);
+  expect(still.panelWidth).toBe(saved.panelWidth);
+  await page.setViewportSize({ width: 2200, height: 900 });
+  await expect.poll(async () => Math.round((await geometry(page)).panel)).toBe(still.panelWidth);
+  // a drag in a narrow window starts from the shown width (no dead travel), and is then the saved width
+  await page.setViewportSize({ width: 1000, height: 768 });
+  await expect.poll(async () => (await geometry(page)).side).toBeLessThan(400);
+  const shown = (await geometry(page)).side - 45;
+  await drag(".sidebar .resizer.right", -30);
+  await expect.poll(async () => (await prefs(page)).sidebarWidth).toBeLessThan(shown);
+  expect((await prefs(page)).sidebarWidth).toBeGreaterThan(shown - 60);
+});
+
+test("review queue at its least width and on a phone: search, Filters and the row actions fit; the level and defer menus stay in the window, also for the last row", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  // the least width of the side list
+  const b = (await page.locator(".sidebar .resizer.right").boundingBox())!;
+  await page.mouse.move(b.x + b.width / 2, b.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(b.x - 600, b.y + 40, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await prefs(page)).sidebarWidth).toBe(160);
+  const fits = async () => page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="reviews-panel"]')!.getBoundingClientRect();
+    const out: string[] = [];
+    for (const s of ['[data-testid="reviews-controls"] input', '[data-testid="reviews-filters-toggle"]',
+      '[data-testid="reviews-list"] [data-testid="review-defer"]', '[data-testid="reviews-list"] [data-testid="review-hide-pr"]',
+      '[data-testid="reviews-list"] [data-testid="review-level"]']) {
+      for (const e of document.querySelectorAll(s)) {
+        const r = e.getBoundingClientRect();
+        if (r.width === 0 || r.left < panel.left - 0.5 || r.right > panel.right + 0.5) out.push(`${s} ${r.left}-${r.right} / ${panel.left}-${panel.right}`);
+      }
+    }
+    return out;
+  });
+  expect(await fits()).toEqual([]);
+  const rows = page.locator('[data-testid="reviews-list"] [data-testid="review-pr"]');
+  const inWindow = async (id: string) => {
+    const r = (await page.getByTestId(id).boundingBox())!;
+    const vp = page.viewportSize()!;
+    expect(r.x, id).toBeGreaterThanOrEqual(0);
+    expect(r.x + r.width, id).toBeLessThanOrEqual(vp.width);
+    expect(r.y, id).toBeGreaterThanOrEqual(0);
+    expect(r.y + r.height, id).toBeLessThanOrEqual(vp.height);
+    // not cut by the list: the topmost element at its middle is the menu itself
+    const own = await page.getByTestId(id).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + 20, r.top + Math.min(20, r.height / 2));
+      return !!hit && el.contains(hit);
+    });
+    expect(own, id).toBe(true);
+  };
+  // the last row, near the bottom: the menus open where they fit (above it when there is no room below)
+  await page.setViewportSize({ width: 1366, height: 520 });
+  const last = rows.last();
+  await last.scrollIntoViewIfNeeded();
+  await last.getByTestId("review-level").click();
+  await inWindow("level-pop");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("level-pop")).toHaveCount(0);
+  await last.getByTestId("review-defer").click();
+  await inWindow("defer-pop");
+  await page.getByTestId("defer-note").fill("ok"); // usable: a box in it takes typing
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("defer-pop")).toHaveCount(0);
+
+  // a phone
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId("mobile-nav-list").click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+  expect(await fits()).toEqual([]);
+  await rows.first().getByTestId("review-defer").click();
+  await inWindow("defer-pop");
+  await page.keyboard.press("Escape");
+  await rows.first().getByTestId("review-level").click();
+  await inWindow("level-pop");
+});
+
+test("a PR tab shows its own discussion only: not the one of a same-numbered PR of another repository", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  // intel/torch-xpu-ops#101: the same number as pytorch/pytorch#101, in a repository without a chosen wiki
+  await page.route("**/api/v1/github/reviews*", async (route) => {
+    const response = await route.fetch();
+    const queue = await response.json();
+    const twin = queue.items.find((p: Record<string, unknown>) => p.number === 201);
+    queue.items.push({ ...twin, number: 101, title: "Twin of 101", url: "https://github.com/intel/torch-xpu-ops/pull/101" });
+    await route.fulfill({ response, json: queue });
+  });
+  await page.route(/\/api\/v1\/github\/pr\/intel\/torch-xpu-ops\/101(\/[^?]*)?(\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch({ url: url.toString().replace("intel/torch-xpu-ops/101", "pytorch/pytorch/101") });
+    if (url.pathname.endsWith("/101")) {
+      const d = await response.json();
+      await route.fulfill({ response, json: { ...d, repo: "intel/torch-xpu-ops", title: "Twin of 101", wiki_workspace_id: null, doc_path: ".waw-github/intel/torch-xpu-ops/101.md" } });
+    } else await route.fulfill({ response });
+  });
+  await signInWithGithub(page, "5");
+  await openQueue(page);
+  await openPr101(page);
+  if (!(await page.getByTestId("discussion-panel").isVisible())) await page.getByTestId("ws-toggle-discussion").click();
+  await expect(page.getByTestId("discussion-panel")).toContainText("pytorch/pytorch");
+  await page.locator('[data-testid="reviews-list"] [data-testid="review-pr"][data-number="101"][data-repo="intel/torch-xpu-ops"]').click();
+  await expect(page.getByTestId("pr-choose-wiki")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await expect(page.getByTestId("ws-toggle-discussion")).toBeDisabled();
+
+  // on a phone, its Discussion tab says why there is none, and leads to the wiki choice
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId("mobile-nav-chat").click();
+  await expect(page.getByTestId("discussion-none")).toBeVisible();
+  await expect(page.getByTestId("discussion-none")).toContainText("choose it in the");
+  await page.getByTestId("discussion-none-go").click();
+  await expect(page.getByTestId("pr-choose-wiki")).toBeInViewport();
+  await expect(page.getByTestId("pr-wiki-choice")).toBeFocused();
+});
+
+test("review queue: a deferred PR's Back now works from the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  const row = page.locator('[data-testid="review-group"] [data-testid="review-pr"][data-number="103"]');
+  await row.getByTestId("review-defer").click();
+  await page.getByTestId("defer-until-activity").click();
+  await expect(row).toHaveCount(0);
+  const deferred = page.getByTestId("reviews-deferred");
+  await deferred.locator(".review-group-head").click();
+  const back = deferred.getByTestId("review-undefer");
+  await back.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByTestId("reviews-deferred")).toHaveCount(0);
+  await expect(row).toHaveCount(1);
 });

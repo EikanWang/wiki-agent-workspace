@@ -586,6 +586,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
         )}
         {prefs && p.deferred && (
           <span role="button" tabIndex={0} className="btn small" onClick={(e) => { e.stopPropagation(); void change(`undefer:${p.repo}#${p.number}`, { undefer: `${p.repo}#${p.number}` }); }}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); void change(`undefer:${p.repo}#${p.number}`, { undefer: `${p.repo}#${p.number}` }); } }}
             title="Back in the list now" data-testid="review-undefer">Back now</span>
         )}
         {prefs && (
