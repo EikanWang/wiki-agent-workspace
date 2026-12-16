@@ -14,6 +14,7 @@ import { FoldStrip, Splitter, usePane } from "./Split";
 import { BadgeMode, countOf, setBadgeMode, unreadChanged, useInsightsUnread } from "../insightsUnread";
 import { utc8 } from "../time";
 import { confirmAction } from "./Confirm";
+import { tabGet, tabSet } from "../tabState";
 
 /** Repo Insights: what happens in GitHub repositories — summaries of issues and pull requests, commits, RFCs and XPU
  * highlights — over a day, week, month, quarter, year or any dates. */
@@ -309,8 +310,8 @@ function useExtendsLinks(box: React.RefObject<HTMLDivElement | null>, repo: stri
 function RepoPage({ repo, onOpenPrReview, sessions }: { repo: string; onOpenPrReview?: OpenPr; sessions: AgentSession[] }) {
   const [ov, setOv] = useState<Overview | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem("waw.insights.tab") as Tab) || "reports");
-  useEffect(() => localStorage.setItem("waw.insights.tab", tab), [tab]);
+  const [tab, setTab] = useState<Tab>(() => (tabGet("waw.insights.tab") as Tab) || "reports");
+  useEffect(() => tabSet("waw.insights.tab", tab), [tab]);
   const [open, setOpen] = useState<Opened | null>(null);
   const [readRev, setReadRev] = useState(0); // bumped by "mark read" on a selection: the open report / summary reloads its marks
   const [refs, setRefs] = useState(false);

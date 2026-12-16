@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isSynced, uiSet } from "./uiState";
+import { tabGet, tabSet } from "./tabState";
 
 /**
  * Small UI state that survives a reload or closing the browser (localStorage): which sub-tab is shown, where a
  * long view was scrolled, text typed but not sent yet. Keys start with `waw.keep.`; old entries are pruned, except
- * the layout's (folds and sizes: kept for the account, see uiState.ts).
+ * the layout's (folds and sizes: kept for the account, see uiState.ts). Other keys are also kept per browser tab
+ * (tabState.ts): a reload shows what this tab showed, even if another tab changed it since.
  */
 const PREFIX = "waw.keep.";
 const MAX_KEYS = 300;
 
 function read<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(PREFIX + key);
+    const raw = isSynced(PREFIX + key) ? localStorage.getItem(PREFIX + key) : tabGet(PREFIX + key);
     return raw === null ? fallback : (JSON.parse(raw) as { v: T }).v;
   } catch {
     return fallback;
@@ -25,8 +27,9 @@ export function readPersistentState<T>(key: string, fallback: T): T {
 
 export function writePersistentState(key: string, value: unknown): void {
   try {
-    if (value === "" || value === null || value === undefined) uiSet(PREFIX + key, null);
-    else uiSet(PREFIX + key, JSON.stringify({ v: value, t: Date.now() }));
+    const raw = value === "" || value === null || value === undefined ? null : JSON.stringify({ v: value, t: Date.now() });
+    if (!isSynced(PREFIX + key)) tabSet(PREFIX + key, raw, false);
+    uiSet(PREFIX + key, raw);
   } catch {
     prune(true);
   }

@@ -13,6 +13,7 @@ import { GhRefreshSelect } from "../ghRefresh";
 import { LearningSettings, useLearningSummary } from "./ReviewLearning";
 import { ReviewSkills } from "./ReviewSkills";
 import { AgentStatus, CATEGORY_HINT, CacheSettings, Category, LevelMenu, PriorityAgent, PriorityLevel, PriorityRule, PrioritySettings } from "./ReviewPriority";
+import { tabGet, tabSet } from "../tabState";
 
 export interface ReviewPR {
   repo: string;
@@ -311,8 +312,8 @@ const CI_LABEL: Record<string, string> = { SUCCESS: "checks passed", FAILURE: "c
 /** Sidebar view: the pull requests waiting for your review, grouped by repository. */
 export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: ReviewPR) => void; onOpenPr: (repo: string, number: number, title: string) => void }) {
   // Review queue | Monitors (saved GitHub searches per repository; they leave the queue, Deferred and the badge alone)
-  const [tab, setTab] = useState<"queue" | "monitors">(() => (localStorage.getItem("waw.reviews.tab") === "monitors" ? "monitors" : "queue"));
-  useEffect(() => localStorage.setItem("waw.reviews.tab", tab), [tab]);
+  const [tab, setTab] = useState<"queue" | "monitors">(() => (tabGet("waw.reviews.tab") === "monitors" ? "monitors" : "queue"));
+  useEffect(() => tabSet("waw.reviews.tab", tab), [tab]);
   const [monUnseen, setMonUnseen] = useState(0);
   const { queue, error, loading } = useReviews();
   const [filter, setFilter] = useState("");
@@ -905,9 +906,9 @@ function ReviewsSettings({ prefs, busy, change, auto, issues, problems, status, 
 }) {
   const [repo, setRepo] = useState("");
   const [cm, setCm] = useState((prefs.core_maintainers ?? []).join(", "));
-  const [tab, setTab] = useState<"priority" | "repos" | "auto" | "issues" | "cache" | "learning" | "skills">(() => { const t = localStorage.getItem("waw.reviews.settingsTab"); return t === "repos" || t === "auto" || t === "issues" || t === "cache" || t === "learning" || t === "skills" ? t : "priority"; });
+  const [tab, setTab] = useState<"priority" | "repos" | "auto" | "issues" | "cache" | "learning" | "skills">(() => { const t = tabGet("waw.reviews.settingsTab"); return t === "repos" || t === "auto" || t === "issues" || t === "cache" || t === "learning" || t === "skills" ? t : "priority"; });
   const learning = useLearningSummary(true);
-  useEffect(() => localStorage.setItem("waw.reviews.settingsTab", tab), [tab]);
+  useEffect(() => tabSet("waw.reviews.settingsTab", tab), [tab]);
   const valid = /^[\w.-]+\/[\w.-]+$/.test(repo.trim());
   const watch = () => {
     const r = repo.trim();

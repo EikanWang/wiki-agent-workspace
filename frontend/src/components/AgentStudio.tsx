@@ -9,7 +9,7 @@ import AgentSystemView, { AgentSystemsPanel } from "./AgentSystems";
 import WorkflowView, { WorkflowsList, leaveWorkflow, type WorkflowLeave } from "./Workflows";
 import SkillPackageEditor, { SkillPackagesList, leaveSkillPackage } from "./SkillPackageEditor";
 import LibraryView from "./Library";
-import { readPersistentState, writePersistentState } from "../persist";
+import { readPersistentState, usePersistentState, writePersistentState } from "../persist";
 import { confirmAction } from "./Confirm";
 import {
   type Draft, type Item, KINDS, type Kind, type Project, requestId, setStudioToken, sget, spost, type StoreStatus, storePath, studioToken,
@@ -86,7 +86,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const [renamed, setRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   const teams = workspace === "teams";
   const [naming, setNaming] = useState(false);
-  const [library, setLibrary] = useState(false);
+  const [library, setLibrary] = usePersistentState("studio.library", false);
   const navigation = useRef(0);
   useEffect(() => () => { navigation.current++; }, []);
   const [stores, setStores] = useState<{ default: string; stores: StoreStatus[] } | null>(null);
@@ -399,7 +399,7 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
   // Keep the last editor on each side mounted. Only selecting another definition replaces its editor.
   const [flow, setFlow] = useState<string | null>(null);
   const [component, setComponent] = useState<string | null>(null);
-  const [catalog, setCatalog] = useState(false);
+  const [catalog, setCatalog] = usePersistentState("studio.catalog", false);
   const flowItem = sel?.kind === "workflow" ? sel : items?.find((i) => i.definition === flow) ?? starter;
   const editing = sel && sel.kind !== "workflow" ? sel : items?.find((i) => i.definition === component);
   const inLibrary = library || !flowItem || !!(sel && sel.kind !== "workflow");

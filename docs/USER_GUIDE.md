@@ -2073,6 +2073,11 @@ folder chats and the PR conversation box. This is stored in the browser (per bro
 discussions, reading positions and settings are on the server, and so is the layout — folded panels stay folded
 (and unfolded ones open), with their sizes, for your account in every browser. A closed tab stays closed.
 
+Each browser tab keeps its own place: reloading a tab shows the activity, view and sub-page that tab showed (for
+example Agent Studio with the open project, component and its *Library* / *Catalog* tab, the Insights or Reviews
+sub-tab, the open PR), even if another tab or device of your account went elsewhere since. A new tab, or the
+browser opened again, starts where you were last in any tab.
+
 ## Reading documents
 
 - **Tabs**: every document you open gets a tab above the reader (like the terminal tabs); opening one that is

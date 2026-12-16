@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { followPointer, clearScrollbar } from "./Split";
 import { uiSet } from "../uiState";
+import { tabGet, tabSet } from "../tabState";
 
 /** Vertical drag handle for resizing an adjacent panel. Calls onResize with the pointer's x delta. */
 export function Resizer({ onResize, onEnd, side, onFold, label = "panel", testId, other }: {
@@ -109,12 +110,15 @@ export const DEFAULT_PREFS: Prefs = {
 };
 
 const PREFS_KEY = "waw.prefs";
+const TAB_SIDEBAR_KEY = "waw.tab.sidebarView";
 
-export function loadPrefs(): Prefs {
+export function loadPrefs(tab = true): Prefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { ...DEFAULT_PREFS };
-    const stored = JSON.parse(raw) as Partial<Prefs>;
+    const stored = (raw ? JSON.parse(raw) : {}) as Partial<Prefs>;
+    // the layout belongs to the account, but the activity shown is this tab's (another tab may have changed it)
+    const tabView = tab ? tabGet(TAB_SIDEBAR_KEY) : null;
+    if (tabView) stored.sidebarView = tabView as Prefs["sidebarView"];
     // Older clients saved the retired team activity as the active sidebar.
     if (String(stored.sidebarView) === "agentsys") stored.sidebarView = "agentstudio";
     if (stored.readerWidth === 820) stored.readerWidth = 0; // migrate the old fixed default to "fill"
@@ -128,7 +132,8 @@ export function loadPrefs(): Prefs {
  * changed the rest since (e.g. folded the list), and writing the old copy back would undo it on the next reload. */
 export function savePrefs(p: Prefs, patch: Partial<Prefs>) {
   try {
-    const saved = localStorage.getItem(PREFS_KEY) !== null ? loadPrefs() : p;
+    if (patch.sidebarView) tabSet(TAB_SIDEBAR_KEY, patch.sidebarView, false);
+    const saved = localStorage.getItem(PREFS_KEY) !== null ? loadPrefs(false) : p;
     uiSet(PREFS_KEY, JSON.stringify({ ...saved, ...patch }));
   } catch {
     /* ignore quota errors */

@@ -70,6 +70,7 @@ import AddFolderDialog from "./components/AddFolderDialog";
 import { SelectionAnchor, wholeDocument } from "./textmodel";
 import { FONT_STACKS, FontSettings, Prefs, Resizer, loadPrefs, savePrefs } from "./components/Layout";
 import { flushUiState, loadUiState } from "./uiState";
+import { tabGet, tabSet } from "./tabState";
 
 const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
@@ -105,7 +106,7 @@ export default function App() {
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
-  const [activeTerminal, setActiveTerminal] = useState<string | null>(() => localStorage.getItem("waw.activeTerminal"));
+  const [activeTerminal, setActiveTerminal] = useState<string | null>(() => tabGet("waw.activeTerminal"));
   const [treeKey, setTreeKey] = useState(0);
   const [diffTick, setDiffTick] = useState(0);
   const diffThrottle = useRef<number | undefined>(undefined);
@@ -140,7 +141,7 @@ export default function App() {
   const [diffTarget, setDiffTarget] = useState<{ path: string; isDir: boolean } | null>(null);
   const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
   // PR Development: the development workspace shown in the center (its editor stays loaded while you look elsewhere)
-  const [devId, setDevId] = useState<string | null>(() => localStorage.getItem("waw.devActive"));
+  const [devId, setDevId] = useState<string | null>(() => tabGet("waw.devActive"));
   const [devPreset, setDevPreset] = useState<DevSetupPreset | null>(null);
   const [discussDev, setDiscussDev] = useState<string | null>(null);
   // Local files: any folder / file of the server, browsed and edited like a file manager
@@ -188,8 +189,8 @@ export default function App() {
   }, [alarms]);
   const openDev = useCallback((id: string | null) => {
     setDevId(id);
-    if (id) localStorage.setItem("waw.devActive", id);
-    else localStorage.removeItem("waw.devActive");
+    if (id) tabSet("waw.devActive", id);
+    else tabSet("waw.devActive", null);
     setView(id ? "development" : "document");
   }, []);
   /** the Chats page: talk with a project (folder) directly; a chat document opens there, never as a tab */
@@ -201,7 +202,7 @@ export default function App() {
   // multi-root window: the folder (workspace) everything is currently scoped to
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWs, setActiveWs] = useState<string | null>(() => {
-    const id = localStorage.getItem("waw.activeWorkspace");
+    const id = tabGet("waw.activeWorkspace");
     setWorkspace(id);
     return id;
   });
@@ -236,7 +237,7 @@ export default function App() {
         const code = (e as ApiError).code;
         if (code !== "WORKSPACE_NOT_FOUND" && code !== "WORKSPACE_NOT_OPEN") throw e;
         // the remembered folder was removed from the window: fall back to the primary folder
-        localStorage.removeItem("waw.activeWorkspace");
+        tabSet("waw.activeWorkspace", null);
         setWorkspace(null);
         b = await get<Bootstrap>("/bootstrap");
       }
@@ -314,7 +315,7 @@ export default function App() {
   }, [refreshSessions]);
 
   useEffect(() => {
-    if (activeTerminal) localStorage.setItem("waw.activeTerminal", activeTerminal);
+    if (activeTerminal) tabSet("waw.activeTerminal", activeTerminal);
   }, [activeTerminal]);
   useEffect(() => {
     if (terminals.length && (!activeTerminal || !terminals.some((t) => t.id === activeTerminal))) setActiveTerminal(terminals[0].id);
@@ -382,7 +383,7 @@ export default function App() {
           restoreThreadRef.current = null;
           setActiveThread(wanted);
         }
-        localStorage.setItem(`waw.lastPath.${ws}`, path);
+        tabSet(`waw.lastPath.${ws}`, path);
         // shown with the document, not after its discussions load: a view chosen meanwhile (Diff, Chats…) stays
         setView("document");
         setMobilePane("doc");
@@ -405,7 +406,7 @@ export default function App() {
   const restoreLast = useCallback(
     async (ws: string) => {
       localStorage.removeItem("waw.lastPath");
-      const candidates = [localStorage.getItem(`waw.lastPath.${ws}`), ...loadTabs(namedRef.current).filter((t) => t.ws === ws).map((t) => t.path)];
+      const candidates = [tabGet(`waw.lastPath.${ws}`), ...loadTabs(namedRef.current).filter((t) => t.ws === ws).map((t) => t.path)];
       const tried = new Set<string>();
       for (const p of candidates) {
         if (!p || tried.has(p)) continue;
@@ -415,7 +416,7 @@ export default function App() {
         if (await openDocument(p, false, true)) return;
         if (getWorkspace() !== ws || openSeq.current !== seq + 1) return; // something else was opened meanwhile
         // gone (deleted, renamed, or never in this folder): forget it
-        if (localStorage.getItem(`waw.lastPath.${ws}`) === p) localStorage.removeItem(`waw.lastPath.${ws}`);
+        if (tabGet(`waw.lastPath.${ws}`) === p) tabSet(`waw.lastPath.${ws}`, null);
         setDocTabs((tabs) => tabs.filter((t) => !(t.ws === ws && t.path === p)));
       }
     },
@@ -428,7 +429,7 @@ export default function App() {
   const savedUi = useRef<{ view?: View; diff?: { path: string; isDir: boolean; ws: string | null } | null; pr?: { repo: string; number: number } | null; chat?: ChatTarget | null } | null>(null);
   if (savedUi.current === null) {
     try {
-      savedUi.current = JSON.parse(localStorage.getItem(uiKey()) || "{}");
+      savedUi.current = JSON.parse(tabGet(uiKey()) || "{}");
     } catch {
       savedUi.current = {};
     }
@@ -436,7 +437,7 @@ export default function App() {
   const [uiRestored, setUiRestored] = useState(false);
   useEffect(() => {
     if (!uiRestored) return; // do not overwrite the saved state before it was applied
-    localStorage.setItem(uiKey(), JSON.stringify({ view, diff: diffTarget ? { ...diffTarget, ws: getWorkspace() } : null, pr: prTab, chat: chatTarget }));
+    tabSet(uiKey(), JSON.stringify({ view, diff: diffTarget ? { ...diffTarget, ws: getWorkspace() } : null, pr: prTab, chat: chatTarget }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, diffTarget, prTab, chatTarget, uiRestored]);
 
@@ -453,7 +454,7 @@ export default function App() {
       else if (prefs.sidebarView === "terminal") setView("terminal"); // the Terminal activity: the terminals
       else if (ui.view === "terminal") setView("terminal");
       else if (ui.view === "chats") openChats(ui.chat ?? { ws: getWorkspace() ?? "", path: null });
-      else if (ui.view === "development" && localStorage.getItem("waw.devActive")) setView("development");
+      else if (ui.view === "development" && tabGet("waw.devActive")) setView("development");
       else if (ui.view === "local") { setLocalUsed(true); setView("local"); }
       else if (ui.view === "agents") setView("agents");
       else if (ui.view === "sessions") setView("sessions");
@@ -471,7 +472,7 @@ export default function App() {
       editorDirty.current = false;
       setWorkspace(id);
       setActiveWs(id);
-      localStorage.setItem("waw.activeWorkspace", id);
+      tabSet("waw.activeWorkspace", id);
       setDoc(null);
       setThreads([]);
       setMarks([]);
@@ -691,10 +692,10 @@ export default function App() {
       setDocTabs(rest);
       // don't reopen a closed document at the next start
       for (const t of closing) {
-        if (localStorage.getItem(`waw.lastPath.${t.ws}`) !== t.path) continue;
+        if (tabGet(`waw.lastPath.${t.ws}`) !== t.path) continue;
         const other = rest.find((x) => x.ws === t.ws);
-        if (other) localStorage.setItem(`waw.lastPath.${t.ws}`, other.path);
-        else localStorage.removeItem(`waw.lastPath.${t.ws}`);
+        if (other) tabSet(`waw.lastPath.${t.ws}`, other.path);
+        else tabSet(`waw.lastPath.${t.ws}`, null);
       }
       if (!isActive) return;
       editorDirty.current = false;
@@ -743,10 +744,10 @@ export default function App() {
   const sidebarView = (prefs.sidebarView === "reviews" && !hub?.available) ? "files" : prefs.sidebarView ?? "files";
   // the Terminal activity: its terminals page (the header's Terminal tab goes to the wiki's terminal)
   const terminalMode = sidebarView === "terminal" && view === "terminal";
-  const [insightsRepo, setInsightsRepo] = useState<string | null>(() => localStorage.getItem("waw.insights.repo") || "pytorch/pytorch");
-  useEffect(() => { if (insightsRepo) localStorage.setItem("waw.insights.repo", insightsRepo); }, [insightsRepo]);
-  const [radarNav, setRadarNav] = useState<RadarNav>(() => { try { return JSON.parse(localStorage.getItem("waw.radar.nav") || "") as RadarNav; } catch { return { tab: "digest" }; } });
-  useEffect(() => { localStorage.setItem("waw.radar.nav", JSON.stringify(radarNav)); }, [radarNav]);
+  const [insightsRepo, setInsightsRepo] = useState<string | null>(() => tabGet("waw.insights.repo") || "pytorch/pytorch");
+  useEffect(() => { if (insightsRepo) tabSet("waw.insights.repo", insightsRepo); }, [insightsRepo]);
+  const [radarNav, setRadarNav] = useState<RadarNav>(() => { try { return JSON.parse(tabGet("waw.radar.nav") || "") as RadarNav; } catch { return { tab: "digest" }; } });
+  useEffect(() => { tabSet("waw.radar.nav", JSON.stringify(radarNav)); }, [radarNav]);
   const machinesState = useMachines(!!authed);
   const [studioNav, setStudioNav] = useStudioNav();
   const [teamSession] = useState(createTeamSession);
@@ -776,8 +777,8 @@ export default function App() {
       window.removeEventListener("waw:open-skill-package", skill);
     };
   }, [updatePrefs, view]);
-  const [machineName, setMachineName] = useState<string>(() => localStorage.getItem("waw.machine") || "local");
-  useEffect(() => { localStorage.setItem("waw.machine", machineName); }, [machineName]);
+  const [machineName, setMachineName] = useState<string>(() => tabGet("waw.machine") || "local");
+  useEffect(() => { tabSet("waw.machine", machineName); }, [machineName]);
   const [addMachine, setAddMachine] = useState(false);
   const currentMachine = machinesState.machines.find((m) => m.name === machineName) ?? machinesState.machines[0];
   // Document / Terminal / Chats / Diff belong to the wiki: opening one (Recent, a link) while in Agents goes back to it
@@ -832,7 +833,7 @@ export default function App() {
       case "insights":
         if (x.chat) {
           chatOf(`trend.chat.${x.repo}`);
-          localStorage.setItem("waw.insights.tab", "chat");
+          tabSet("waw.insights.tab", "chat");
         }
         setInsightsRepo(String(x.repo));
         setView("insights");
