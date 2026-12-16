@@ -21,7 +21,8 @@ lists the Agent handlers of the graph's release, and **＋ New Agent** makes a r
 project in one step (`studio/quickagent.py`, `POST /stores/{store}/projects/{project}/agents`): revision 1 of a new
 Agent (`Agent`, `Agent 2`, …) with one Text output `result` written by `done`, the project's shared **Local test
 model** (the deterministic `provider.expr@1`, made once and reused) and a Skill of its own (`<name> skill`, package
-`agent-<id>`) generated from its ports. The node is placed with handler `agent.<revision>` (inside the selected Loop
+`agent-<id>`) generated from its ports. The request may give `name`, `interface`, `instructions` and `liveModel`
+`{provider, model}` for that first revision instead (the [Copilot](#copilot) creates designed Agents so). The node is placed with handler `agent.<revision>` (inside the selected Loop
 when one is) and its inspector opens. **Apply** there (`POST /stores/{store}/agents/{definition}/apply`, with the
 `baseRevision` it edits: a newer one is a `stale_revision` conflict) freezes the next revision from the name,
 instructions, ports, outcomes, Model and Skill; an Agent that binds its generated Skill gets it regenerated from the
@@ -413,6 +414,42 @@ Secrets and tool limits:
 - `provider.tools@1` is the expression provider plus tool calls. The Skill front matter lists them under `tools`,
   in order, as `{action, args: {name: expression}, credential?, as?, optional?}`. `as` binds the result for later
   calls and the outputs. A refused or failed `optional` call binds `null` and the Agent goes on.
+
+### Copilot
+
+The Designer's **Copilot** (`backend/app/studio/copilot.py`, `frontend/src/components/studio/StudioCopilot.tsx`, the
+`copilot` tab of every Designer's dock, a child's opened with Edit child included) designs or changes a workflow
+from the author's plain words through one of the host's agent CLIs. The stored conversation is the
+`copilot_thread` / `copilot_message` tables ([SCHEMA.md](SCHEMA.md)).
+
+- **Availability and opt-in.** `GET /stores/{s}/copilot` reports `available`, `live`, the enabled `providers`, their
+  `behaviour` and a `reason`. `POST /stores/{s}/copilot/threads {workflow, provider, model}` starts a thread for
+  one workflow: the provider must be named (`400` at `provider` otherwise) and pass `hostcli.problems` (`409
+  live_off` when `[workflows] live_models` is off, `provider_unavailable` …). No setting is changed.
+- **Turns.** `POST …/threads/{t}/messages {text, mode: discuss|propose, target?, workflow}` stores the author's
+  message and a pending answer (`202`; `409 copilot_busy` while one is answered) and answers in the background.
+  `workflow` is the Designer's working copy and the base of a proposal; `target` the selected node path or
+  `data:<id>`. Each answer is a fresh read-only session of the thread's CLI in an empty folder under
+  `<state>/workflow-sandbox/` (`HostAgentModel._turn`, origin `agentsys`): it gets the guide (what Studio can do,
+  and that Agents have no tools, so evidence is a run input), the Ends, Waits and types of the release, the
+  callable workflows, the project's Agents, the working copy with its Agents named (`agent:<Name>`), the selection
+  and the last 24 messages. It answers one JSON object: `{reply, questions, ready}` (discuss) or `{reply,
+  assumptions, design: {agents, workflow}}` (propose). A design's Agent nodes name Agents (`agent:<Name>`): a listed
+  Agent that does not exist is created, a listed existing one is changed (`instructions`, `interface`), an unlisted
+  name pins the latest revision of that project Agent, and a literal `agent.<rev>` is kept. A pending answer that
+  no task of this process answers reads as `failed` (interrupted by a restart).
+- **Preview and repair.** The server realises the design inside a savepoint it rolls back (Agents created or
+  applied with `quickagent`, handlers resolved, `service.validate_component` on the whole graph) and, while there
+  are errors, sends them back to the CLI (at most `REPAIRS` = 2 times). The proposal keeps the design, the base and
+  its digest, the Agent revisions it changes, a diff in words, the diagnostics, `callers` (the interface change from
+  `grammar.interface_of` and the workflows whose frozen revisions call this one, `service.reverse_dependencies`) and
+  `users` (other workflows that pin a changed Agent).
+- **Apply.** `POST …/messages/{m}/apply {workflow, agents: live|local}` is refused when `workflow` is not the
+  proposal's base (`409 stale_proposal`), when a changed Agent has a newer revision (`409 stale_revision`), when the
+  proposal is closed (`proposal_closed`) or has errors (`422 invalid`); otherwise it freezes the Agents (new ones on
+  the thread's provider and model, or the shared local Model) and returns the resolved body. The Designer reads the
+  palette with its pins and commits it as one undoable change of the working copy. Nothing is saved, frozen, run or
+  deployed, and no frozen revision is edited. `POST …/discard` closes a proposal.
 
 ## Composition
 

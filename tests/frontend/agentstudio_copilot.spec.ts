@@ -1,0 +1,197 @@
+/** The Designer's Copilot (StudioCopilot.tsx, backend studio/copilot.py). A new project opens its blank workflow
+ * with ✦ Copilot suggested; the author opts in to the host's agent CLI, describes the wiki task in plain words,
+ * discusses it, and generates the workflow (the fake opencode's first design is invalid and is repaired). The
+ * preview lists the Agents and the changes; Apply puts the graph into the working copy as one undoable change. A
+ * selected step is then refined; an Undo makes that proposal stale (refused, Regenerate offered) and a Redo makes it
+ * applicable again. A failed answer is reported. A child workflow opened with Edit child has its own Copilot. The CLI
+ * is the fake opencode (replies queued with /e2e/agent-replies): no provider is called. */
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { type Call, components, login, newStore, op, selectNode } from "./agentstudio_helpers";
+
+test.use({ viewport: { width: 1600, height: 1100 } });
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+
+const WIKI = "I want to ask questions about our wiki. Show me where the answer came from. If the documents disagree, tell me. Have somebody double-check the facts and the wording before I see it.";
+const block = (x: unknown) => "```json\n" + JSON.stringify(x) + "\n```";
+const ANSWERER = { name: "Answerer", instructions: "Answer the question from the pasted documents only. Name the document behind each claim. Say where they disagree.",
+  interface: { inputs: { question: "Text", documents: "Text" }, outputs: { answer: "Text", sources: "Text", disagreements: "Text" }, outcomes: { done: ["answer", "sources", "disagreements"] } } };
+const CHECKER = { name: "Fact checker", instructions: "Check every claim of the answer against the documents.",
+  interface: { inputs: { answer: "Text", documents: "Text" }, outputs: { verdict: "Text", ok: "Boolean" }, outcomes: { done: ["verdict", "ok"] } } };
+const EDITOR = { name: "Editor", instructions: "Improve the wording without changing the facts.",
+  interface: { inputs: { answer: "Text", verdict: "Text" }, outputs: { final: "Text" }, outcomes: { done: ["final"] } } };
+const graph = () => ({
+  schemaVersion: 4, registry: "studio@1", entry: "Answer", returns: ["completed"],
+  data: { question: { type: "Text", input: "question" }, documents: { type: "Text", input: "documents" }, answer: { type: "Text" }, sources: { type: "Text" },
+    disagreements: { type: "Text" }, verdict: { type: "Text" }, ok: { type: "Boolean" }, final: { type: "Text" },
+    r_answer: { type: "Text" }, r_sources: { type: "Text" }, r_disagreements: { type: "Text" } },
+  nodes: {
+    Answer: { kind: "agent", handler: "agent:Answerer", in: { question: "question", documents: "documents" }, out: { answer: "answer", sources: "sources", disagreements: "disagreements" }, next: { done: { node: "Check" } } },
+    Check: { kind: "agent", handler: "agent:Fact checker", in: { answer: "answer", documents: "documents" }, out: { verdict: "verdict", ok: "ok" }, next: { done: { node: "Edit" } } } as Record<string, unknown>,
+    Edit: { kind: "agent", handler: "agent:Editor", in: { answer: "answer", verdict: "verdict" }, out: { final: "final" }, next: { done: { node: "End" } } } as Record<string, unknown>,
+    End: { kind: "end", handler: "core.project@1", in: { answer: "final", sources: "sources", disagreements: "disagreements" }, out: { answer: "r_answer", sources: "r_sources", disagreements: "r_disagreements" } },
+  } as Record<string, Record<string, unknown>>,
+});
+
+async function optIn(cp: Locator) {
+  await expect(cp).toHaveAttribute("data-state", "choose");
+  await expect(cp.getByTestId("as-cp-start")).toBeDisabled(); // nothing is chosen for the author
+  await cp.getByTestId("as-cp-provider").selectOption("opencode");
+  await cp.getByTestId("as-cp-model").fill("fake/alpha");
+  await cp.getByTestId("as-cp-start").click();
+  await expect(cp).toHaveAttribute("data-state", "ready");
+}
+const last = (cp: Locator) => cp.locator('[data-testid="as-cp-msg"][data-role="copilot"]').last();
+async function answered(cp: Locator) {
+  await expect(cp).toHaveAttribute("data-state", "ready", { timeout: 30000 });
+  await expect(last(cp)).not.toHaveAttribute("data-status", "pending");
+  return last(cp);
+}
+
+test("a blank project is designed from plain words, refined at a selected step, and a stale proposal is refused", async ({ page, request }) => {
+  const { errs } = await login(page);
+  const { panel, view } = await newStore(page, "copilot1");
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Wiki answers");
+  await panel.getByTestId("as-new-project-go").click();
+  const wf = view.getByTestId("as-workflow").first();
+  await expect(wf.getByTestId("as-title")).toHaveText("Wiki answers");
+  // the blank workflow suggests the Copilot (the dock stays closed: the canvas keeps its room)
+  await expect(wf.getByTestId("as-d-copilot")).toHaveAttribute("data-suggested", "true");
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-open", "false");
+  await wf.getByTestId("as-d-copilot").click();
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "copilot");
+  const cp = wf.getByTestId("as-cp");
+  await expect(cp.getByTestId("as-cp-intro")).toContainText("in your own words");
+  await optIn(cp);
+
+  // discuss: plain words, no workflow; the limits are said and a question asked
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "I can design that. The Agents cannot search your wiki themselves: you paste the relevant pages when you run it.", questions: ["Who should double-check: another Agent, or you?"], ready: false })] });
+  await expect(cp.getByTestId("as-cp-text")).toHaveAttribute("placeholder", /ask questions about our documents/);
+  await cp.getByTestId("as-cp-text").fill(WIKI);
+  await cp.getByTestId("as-cp-discuss").click();
+  let a = await answered(cp);
+  await expect(a.getByTestId("as-cp-reply")).toContainText("cannot search your wiki");
+  await expect(a.getByTestId("as-cp-questions")).toContainText("Who should double-check");
+
+  // generate from the conversation: an invalid first design is repaired by the server's round trip
+  const broken = graph();
+  delete broken.nodes.Edit.next;
+  const design = { reply: "Three steps: an Answerer, a Fact checker and an Editor. You paste the documents when you run it.", assumptions: ["the documents are pasted as text"], design: { agents: [ANSWERER, CHECKER, EDITOR], workflow: graph() } };
+  await request.post("/e2e/agent-replies", { data: [block({ ...design, design: { ...design.design, workflow: broken } }), block(design)] });
+  await expect(cp.getByTestId("as-cp-propose")).toHaveText("Generate workflow");
+  await cp.getByTestId("as-cp-propose").click();
+  a = await answered(cp);
+  const prop = a.getByTestId("as-cp-proposal");
+  await expect(prop).toHaveAttribute("data-valid", "true");
+  await expect(prop.locator('[data-testid="as-cp-agent"][data-change="new"]')).toHaveCount(3);
+  await expect(prop.getByTestId("as-cp-diff")).toContainText("Add Answer: Agent Answerer r1 (done → Check)");
+  await expect(a.getByTestId("as-cp-assumptions")).toContainText("pasted as text");
+  await expect(op(wf, "Answer")).toHaveCount(0); // nothing changes before Apply
+
+  await prop.getByTestId("as-cp-apply").click();
+  await expect(prop).toHaveAttribute("data-status", "applied");
+  for (const n of ["Answer", "Check", "Edit", "End"]) await expect(op(wf, n)).toBeVisible();
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await expect(wf.getByTestId("ncv-diagnostics")).toHaveAttribute("data-count", "0");
+  await expect(wf.getByTestId("as-msg").first()).toContainText("3 new Agents");
+  // one undoable change
+  await wf.getByTestId("as-d-undo").click();
+  await expect(op(wf, "Answer")).toHaveCount(0);
+  await wf.getByTestId("as-d-redo").click();
+  await expect(op(wf, "Answer")).toBeVisible();
+
+  // refine the selected step: the Fact checker gets stricter instructions (its next revision)
+  await selectNode(wf, "Check");
+  await wf.getByTestId("as-d-copilot").click();
+  await expect(cp.getByTestId("as-cp-about")).toBeChecked();
+  await expect(cp.getByTestId("as-cp-propose")).toHaveText("Propose change");
+  const stricter = { ...CHECKER, instructions: "Check every claim; quote the sentence of the document that supports it." };
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "The Fact checker now quotes its evidence.", design: { agents: [stricter], workflow: graph() } })] });
+  await cp.getByTestId("as-cp-text").fill("make this stricter: it should quote its evidence");
+  await cp.getByTestId("as-cp-propose").click();
+  a = await answered(cp);
+  const p2 = a.getByTestId("as-cp-proposal");
+  await expect(p2.locator('[data-testid="as-cp-agent"][data-name="Fact checker"]')).toContainText("changed (instructions), r1 → r2");
+  await expect(cp.locator('[data-testid="as-cp-msg"][data-role="author"]').last()).toContainText("about Check");
+
+  // the working copy changes (Undo): the proposal is stale and refused; Redo makes it the base again
+  await wf.getByTestId("as-d-undo").click();
+  await p2.getByTestId("as-cp-apply").click();
+  await expect(cp.getByTestId("as-cp-error")).toContainText("stale_proposal");
+  await expect(p2.getByTestId("as-cp-regenerate")).toBeVisible();
+  await wf.getByTestId("as-d-redo").click();
+  await p2.getByTestId("as-cp-apply").click();
+  await expect(p2).toHaveAttribute("data-status", "applied");
+  await expect(wf.getByTestId("as-msg").first()).toContainText("1 Agent changed");
+
+  // a failed answer is reported (and the conversation goes on)
+  await cp.getByTestId("as-cp-text").fill("one more thing [[fail:the provider is down]]");
+  await cp.getByTestId("as-cp-discuss").click();
+  a = await answered(cp);
+  await expect(a.getByTestId("as-cp-failed")).toContainText("the provider is down");
+  expect(errs).toEqual([]);
+});
+
+const CHILD = {
+  schemaVersion: 4, registry: "studio@1", entry: "Add", returns: ["completed"],
+  data: { x: { type: "Integer", input: "x" }, y: { type: "Integer" }, r: { type: "Integer" } },
+  nodes: { Add: { kind: "task", handler: "core.add@1", in: { left: "x", right: "x" }, out: { value: "y" }, next: { done: { node: "End" } } },
+    End: { kind: "end", handler: "core.value-end@1", in: { value: "y" }, out: { value: "r" } } },
+};
+
+async function frozen(call: Call, store: string, project: string, name: string, body: unknown): Promise<string> {
+  const api = `/studio/stores/${store}`;
+  const d = await call("POST", `${api}/drafts`, { project, kind: "workflow", name, body, layout: {}, requestId: `d-${name}-${store}` });
+  expect(d.status, JSON.stringify(d.body)).toBe(201);
+  const cur = (await call("GET", `${api}/drafts/${d.body.draft}`)).body;
+  const f = await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `f-${name}-${store}` });
+  expect(f.status, JSON.stringify(f.body)).toBe(201);
+  return d.body.definition;
+}
+
+async function openFlow(page: Page, view: Locator, store: string, name: string) {
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
+  await page.getByTestId("as-store").selectOption(store);
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
+  await components(view);
+  await view.locator(`[data-testid="as-item"][data-kind="workflow"][data-name="${name}"]`).click();
+  const wf = view.getByTestId("as-workflow").first();
+  await expect(wf.getByTestId("as-title").first()).toHaveText(name);
+  return wf;
+}
+
+test("a child workflow opened with Edit child has its own Copilot conversation", async ({ page, request }) => {
+  const { call, errs } = await login(page);
+  const { panel, view } = await newStore(page, "copilot2");
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Blank");
+  await panel.getByTestId("as-new-project-go").click();
+  await expect(view.getByTestId("as-workflow").getByTestId("as-title")).toHaveText("Blank");
+  const project = (await view.getAttribute("data-project"))!;
+  const child = await frozen(call, "copilot2", project, "Doubler", CHILD);
+  await frozen(call, "copilot2", project, "Caller", {
+    schemaVersion: 4, registry: "studio@1", entry: "A", returns: ["completed"],
+    data: { x: { type: "Integer", input: "x" }, a: { type: "Integer" }, r: { type: "Integer" } },
+    nodes: { A: { kind: "workflowAgent", workflow: { id: child, revision: 1 }, in: { x: "x" }, out: { value: "a" }, next: { completed: { node: "End" } } },
+      End: { kind: "end", handler: "core.value-end@1", in: { value: "a" }, out: { value: "r" } } },
+  });
+  const wf = await openFlow(page, view, "copilot2", "Caller");
+  await selectNode(wf, "A");
+  await wf.getByTestId("as-d-call-edit").click();
+  const c = wf.locator(`[data-testid="as-child-slot"][data-definition="${child}"] > [data-testid="as-workflow"]`);
+  await expect(c.getByTestId("as-child-bar")).toBeVisible();
+  await c.getByTestId("as-d-copilot").click();
+  const cp = c.getByTestId("as-cp");
+  await expect(cp.getByTestId("as-cp-intro")).toContainText("Describe what Doubler should do");
+  await optIn(cp);
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "It doubles the number it is given.", questions: [], ready: true })] });
+  await cp.getByTestId("as-cp-text").fill("what does this do?");
+  await cp.getByTestId("as-cp-discuss").click();
+  const a = await answered(cp);
+  await expect(a.getByTestId("as-cp-reply")).toContainText("doubles");
+  const t = (await call("GET", `/studio/stores/copilot2/workflows/${child}/copilot`)).body;
+  expect(t.threads.length).toBe(1); // the conversation belongs to the child workflow
+  expect(errs).toEqual([]);
+});

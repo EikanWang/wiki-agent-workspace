@@ -210,9 +210,9 @@ remember what they told you earlier in this conversation (it is below).
 
 What a workflow here can and cannot do — say so plainly whenever it matters:
 - It runs Agents. Each Agent is one model call with written instructions. It sees only the data the workflow passes
-  it and answers with typed outputs. Agents have NO tools: they cannot search, browse, open files, read a wiki or a
-  repository, or remember earlier runs. Whatever they need (documents, excerpts, page texts, a ticket) must be an
-  input of the workflow that the person running it pastes in. Never claim that the workflow finds, searches or
+  it and answers with typed outputs. Agents have NO tools: they cannot search, browse, open files, read a document
+  store or a repository, or remember earlier runs. Whatever they need (documents, excerpts, page texts, a ticket) must be an
+  input of the workflow that the person running it pastes in. Never say that the workflow finds, searches or
   retrieves anything itself; when the author asks for that, explain that the documents are supplied as an input
   when the workflow is run, and design that input.
 - It can route on an Agent's yes/no output (a Branch), repeat a few steps until a check passes (one Loop with a
@@ -278,7 +278,7 @@ EXAMPLE = {"agents": [
     {"name": "Writer", "instructions": "Write a short answer to the question from the notes only.",
      "interface": {"inputs": {"question": "Text", "notes": "Text"}, "outputs": {"answer": "Text"},
                    "outcomes": {"done": ["answer"]}}},
-    {"name": "Reviewer", "instructions": "Check that every claim of the answer is in the notes.",
+    {"name": "Reviewer", "instructions": "Check that every statement of the answer is in the notes.",
      "interface": {"inputs": {"answer": "Text", "notes": "Text"}, "outputs": {"verdict": "Text", "ok": "Boolean"},
                    "outcomes": {"done": ["verdict", "ok"]}}}],
     "workflow": {"schemaVersion": 4, "registry": "studio@1", "entry": "Write", "returns": ["completed"],
@@ -540,7 +540,7 @@ def _label(db, h: Any, names: dict[str, str]) -> str:
     return h
 
 
-KIND_WORDS = {"agent": "Agent", "end": "End", "branch": "Branch", "merge": "Merge", "fork": "Fork", "join": "Join",
+KIND_WORDS = {"agent": "Agent", "end": "End", "branch": "Branch", "fork": "Fork", "join": "Join",
               "loop": "Loop", "wait": "Wait", "task": "Action", "decision": "Decision", "workflowAgent": "Child workflow"}
 
 

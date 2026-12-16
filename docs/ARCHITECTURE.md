@@ -163,9 +163,12 @@ backend/app/
                    routes.py (/workflows API; lifespan start / stop, 30 s tick, merge polling), __main__.py (CLI)
   studio/          Agent Studio (docs/AGENT_STUDIO.md; reuse map docs/studio/ms1/REUSE.md): a thin V15.4 layer over
                    workflows/. store.py (one SQLite file per store, <state>/agent-studio/<store>.sqlite3: WAW's Alembic
-                   schema for the reused engine plus the Studio ledger migrations/001-008, STRICT, digest-pinned; status,
+                   schema for the reused engine plus the Studio ledger migrations/001-009, STRICT, digest-pinned; status,
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
+                   copilot.py (the Designer's Copilot: threads with the host's agent CLI, discuss / propose turns
+                   in a read-only scratch session, a design realised and validated in a rolled-back savepoint and
+                   repaired from its diagnostics, Apply against the working copy's digest),
                    quickagent.py (the Designer's ＋ New Agent and its inspector's Apply: a project Agent, its
                    generated Skill and the shared local Model, or the live host-cli Model the author chose, frozen
                    in one request; marked revision notes, so an author's edits and drafts are never overwritten), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
@@ -670,7 +673,7 @@ frontend/src/
                    optional openSkill opens Open bound Skill's Skill in the Studio dock, and a source without the
                    library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
-                   mounted, contextual inspector, resizable dock with Diagnostics, Runs & history, Interact,
+                   mounted, contextual inspector, resizable dock with Diagnostics, Runs & history, Interact, Copilot (StudioCopilot),
                    StudioDebugPanes for a selected run and contextual component editors; Edit child nests a
                    child workflow's own Designer in place of the caller, which stays mounted, with a caller bar),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
