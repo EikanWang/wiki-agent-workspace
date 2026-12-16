@@ -2,21 +2,49 @@
    outcomes, Model and Skill. Apply freezes the next revision of the Agent definition (backend/app/studio/quickagent.py;
    an Agent that binds its generated Skill gets that Skill regenerated from its ports) and the Designer re-pins this
    workflow's nodes of the edited revision to the new one: one undoable change of the draft. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import { type Item, requestId, sget, spost, storePath } from "../agentStudioApi";
 import { cap, errText, type Msg, revisions, Status } from "./common";
 import { type EditorCtx, Outcomes, PortList, useTypes } from "./StudioEditors";
+import { useModelList } from "../NativeCanvas";
 
 type Body = Record<string, unknown>;
-interface AgentView { definition: string; name: string; revision: string; number: number; body: Body; latest: { revision: string; number: number }; generatedSkill: boolean }
+type LiveChoice = { provider: string; model: string };
+interface AgentView {
+  definition: string; name: string; revision: string; number: number; body: Body; latest: { revision: string; number: number }; generatedSkill: boolean;
+  liveModel: LiveChoice | null; draft: string | null;
+}
+/** What this host offers a live Model (`GET /studio/stores/{name}/live`): read once per store. */
+interface LiveOpts { live: boolean; providers: string[]; choices: string[]; provider: string }
+const liveOpts = new Map<string, Promise<LiveOpts>>();
+function useLive(base: string): LiveOpts | null {
+  const [o, setO] = useState<LiveOpts | null>(null);
+  useEffect(() => {
+    let alive = true, p = liveOpts.get(base);
+    if (!p) { p = sget<LiveOpts>(`${base}/live`); p.catch(() => liveOpts.delete(base)); liveOpts.set(base, p); }
+    p.then((x) => { if (alive) setO(x); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [base]);
+  return o;
+}
+const LIVE = "__live";
 export interface Applied { definition: string; name: string; revision: string; number: number; handler: string }
 const GENERATED = "generated";
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+// edits not applied yet, per store and Agent revision: selecting another node (or another tab) keeps them for the return
+interface Kept { name: string; body: Body; skill: string; live: LiveChoice | null }
+const pending = new Map<string, Kept>();
+/** Forget kept edits (tests and a store reset). */
+export const forgetAgentEdits = () => pending.clear();
 const pick = (b: Body) => ({ instructions: b.instructions ?? "", interface: b.interface ?? {}, model: b.model ?? null, skill: b.skill ?? null });
 
-export default function AgentInspector({ store, items, rev, ro, onApplied }: {
-  store: string; items: Item[]; rev: string; ro: boolean; onApplied: (a: Applied, from: string) => Promise<void>;
+export default function AgentInspector({ store, items, rev, ro, onApplied, onLeave }: {
+  store: string; items: Item[]; rev: string; ro: boolean;
+  /** re-pin this workflow's nodes of `from` to the frozen revision; resolves to what the author should check */
+  onApplied: (a: Applied, from: string, names?: { from: string; to: string }) => Promise<string[]>;
+  /** the inspector closes with edits not applied (they are kept) */
+  onLeave?: (name: string) => void;
 }) {
   const base = storePath(store);
   const [view, setView] = useState<AgentView | null>(null);
@@ -27,44 +55,88 @@ export default function AgentInspector({ store, items, rev, ro, onApplied }: {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
   const [diags, setDiags] = useState<{ path: string; message: string; code?: string }[]>([]);
+  // frozen, but the workflow not re-pinned yet (the palette could not be read): Retry finishes it
+  const [unpinned, setUnpinned] = useState<{ a: Applied; from: string; names?: { from: string; to: string } } | null>(null);
+  const [restored, setRestored] = useState(false);
+  // a live Model chosen here (Apply makes it, or reuses the same one): the explicit opt-in into live calls
+  const [live, setLive] = useState<LiveChoice | null>(null);
+  const lo = useLive(base);
+  const list = useModelList(live?.provider || null);
+  const key = `${store}|${rev}`;
   const { names } = useTypes(store, items);
-  const reset = (v: AgentView) => { setName(v.name); setBody(clone(v.body)); setSkill(v.generatedSkill ? GENERATED : String(v.body.skill ?? "")); setDiags([]); };
+  const reset = (v: AgentView) => { pending.delete(key); setRestored(false); setName(v.name); setBody(clone(v.body)); setSkill(v.generatedSkill ? GENERATED : String(v.body.skill ?? "")); setLive(null); setDiags([]); };
   useEffect(() => {
     let live = true;
     setView(null); setErr(null);
     sget<{ definition: string }>(`${base}/revisions/${cap(rev)}`)
       .then((r) => sget<AgentView>(`${base}/agents/${cap(r.definition)}?revision=${cap(rev)}`))
-      .then((v) => { if (live) { setView(v); reset(v); } })
+      .then((v) => {
+        if (!live) return;
+        setView(v);
+        const k = pending.get(key);
+        if (k) { setName(k.name); setBody(clone(k.body)); setSkill(k.skill); setLive(k.live); setDiags([]); setRestored(true); } else reset(v);
+      })
       .catch((e) => { if (live) setErr(errText(e)); });
     return () => { live = false; };
-  }, [base, rev]);
+  }, [base, rev]); // eslint-disable-line react-hooks/exhaustive-deps
+  // what is shown is kept while it differs from the revision; leaving with such edits says they are kept
+  // (once Apply froze them they are no edits any more, whatever the re-pin does)
+  const frozen = useRef(false);
+  const shown = useRef("");
+  useEffect(() => () => { if (!frozen.current && pending.has(key)) onLeave?.(shown.current); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const ctx = useMemo(() => ({ body, set: setBody, diags, typeNames: names, items } as unknown as EditorCtx), [body, diags, names, items]);
   if (err) return <div className="small error-text" data-testid="as-d-agent-edit-error">{err}</div>;
   if (!view) return <div className="small muted">…</div>;
   const old = view.revision !== view.latest.revision;
   const was = { ...pick(view.body), skill: view.generatedSkill ? GENERATED : view.body.skill ?? null };
   const now = { ...pick(body), skill: skill || null };
-  const dirty = name.trim() !== view.name || JSON.stringify(now) !== JSON.stringify(was);
-  const off = ro || old || busy;
+  const dirty = name.trim() !== view.name || JSON.stringify(now) !== JSON.stringify(was) || live !== null;
+  const off = ro || old || busy || !!unpinned;
+  shown.current = view.name;
+  if (!frozen.current) { if (dirty) pending.set(key, { name, body, skill, live }); else pending.delete(key); }
+  const finish = async (u: NonNullable<typeof unpinned>) => {
+    setBusy(true);
+    try {
+      const notes = await onApplied(u.a, u.from, u.names);
+      pending.delete(key);
+      setUnpinned(null);
+      setMsg(notes.length ? { text: `To check: ${notes.join("; ")}` } : null);
+    } catch (e) {
+      setUnpinned(u);
+      setMsg({ text: `${u.a.name} r${u.a.number} is frozen, but this workflow was not re-pinned — ${errText(e)}. Retry, or pin r${u.a.number} from the binding below.`, error: true });
+    } finally { setBusy(false); }
+  };
   const apply = async () => {
     setBusy(true); setMsg(null); setDiags([]);
+    let a: Applied;
     try {
-      const a = await spost<Applied>(`${base}/agents/${cap(view.definition)}/apply`, {
+      a = await spost<Applied>(`${base}/agents/${cap(view.definition)}/apply`, {
         requestId: requestId("agent-apply"), baseRevision: view.revision, ...(name.trim() !== view.name ? { name: name.trim() } : {}),
         instructions: body.instructions ?? "", interface: body.interface ?? {}, model: body.model ?? null, skill: skill || null,
+        ...(live ? { liveModel: { provider: live.provider, model: live.model.trim() } } : {}),
       });
-      await onApplied(a, view.revision);
     } catch (e) {
       const ds = e instanceof ApiError && Array.isArray(e.details?.diagnostics) ? e.details.diagnostics as { path: string; message: string; code?: string }[] : [];
       setDiags(ds);
       setMsg({ text: `Not applied — ${errText(e)}`, error: true });
-    } finally { setBusy(false); }
+      setBusy(false);
+      return;
+    }
+    // the revision is frozen: whatever happens next, the edits are not lost and nothing says "not applied"
+    frozen.current = true;
+    pending.delete(key);
+    await finish({ a, from: view.revision, ...(a.name !== view.name ? { names: { from: view.name, to: a.name } } : {}) });
   };
   const models = revisions(items, "model"), skills = revisions(items, "skill");
+  const canLive = !!lo?.live && lo.providers.length > 0;
+  const liveNote = !lo ? "" : !lo.live ? "Live models are off on this host ([workflows] live_models in its settings): a project can't turn them on."
+    : !lo.providers.length ? "This host enables no agent CLI that answers live." : "";
   return (
     // a div, not a form: the port and outcome rows are forms of their own
     <div className="agentsys-form as-agent-edit" role="group" aria-label={`Configure ${view.name}`} data-testid="as-d-agent-edit" data-definition={view.definition} data-revision={view.revision} data-dirty={dirty ? "true" : "false"}>
       <h4>Configure {view.name} <span className="muted small">r{view.number} · Apply freezes r{view.latest.number + 1}</span></h4>
+      {restored && dirty && <div className="small muted" data-testid="as-d-agent-kept">Your unapplied edits were kept: Apply or Reset them.</div>}
+      {view.draft && <div className="small error-text" data-testid="as-d-agent-draft">{view.name} has an unsaved draft in Definitions: freeze or discard it there first (Apply never freezes past it).</div>}
       {old && <div className="small muted" data-testid="as-d-agent-edit-old">This node pins r{view.number}; the Agent is at r{view.latest.number}. Pin the newest revision here to edit it.</div>}
       <fieldset className="wf-fieldset" disabled={off}>
         <label className="small as-block">Name
@@ -77,12 +149,30 @@ export default function AgentInspector({ store, items, rev, ro, onApplied }: {
         <div className="small muted">Outputs</div><PortList c={ctx} side="outputs" />
         <div className="small muted">Outcomes</div><Outcomes c={ctx} />
         <label className="small as-input">Model
-          <select value={typeof body.model === "string" ? body.model : ""} onChange={(e) => setBody({ ...body, model: e.target.value || null })} data-testid="as-d-agent-model" aria-label="Agent model">
+          <select value={live ? LIVE : typeof body.model === "string" ? body.model : ""} data-testid="as-d-agent-model" aria-label="Agent model"
+            onChange={(e) => { if (e.target.value === LIVE) { setLive({ provider: lo?.providers[0] ?? "", model: "" }); return; } setLive(null); setBody({ ...body, model: e.target.value || null }); }}>
             {!body.model && <option value="">the project's Local test model</option>}
+            <option value={LIVE} disabled={!canLive}>＋ Live model: one of this host's agent CLIs…</option>
             {typeof body.model === "string" && !models.some((m) => m.revision === body.model) && <option value={body.model}>{body.model}</option>}
             {models.map((m) => <option key={m.revision} value={m.revision}>{m.label}</option>)}
           </select>
         </label>
+        {view.liveModel && !live && <div className="small muted" data-testid="as-d-agent-live-now">Live: {view.liveModel.provider} · {view.liveModel.model || "its default model"}. Each run calls it and spends that account's credits.</div>}
+        {liveNote && <div className="small muted" data-testid="as-d-agent-live-off">{liveNote}</div>}
+        {live && <div className="as-agent-live" role="group" aria-label="Live model" data-testid="as-d-agent-live">
+          <label className="small as-input">Provider
+            <select value={live.provider} onChange={(e) => setLive({ provider: e.target.value, model: "" })} data-testid="as-d-agent-live-provider" aria-label="Live provider">
+              {!lo?.providers.includes(live.provider) && <option value={live.provider}>{live.provider || "—"} (not enabled here)</option>}
+              {(lo?.providers ?? []).map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+          <label className="small as-input">Model
+            <input value={live.model} onChange={(e) => setLive({ ...live, model: e.target.value })} list="as-d-agent-live-models" spellCheck={false}
+              placeholder={list?.default_model ? `${list.default_model} (default)` : "the provider's default"} data-testid="as-d-agent-live-model" aria-label="Live model identifier" />
+            <datalist id="as-d-agent-live-models">{(list?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.label ?? m.id}</option>)}</datalist>
+          </label>
+          <div className="small muted">Apply binds a live Model of this provider and model (made once, reused). Each run calls the host's CLI and spends its account's credits; the generated Skill describes the ports in prose.</div>
+        </div>}
         <label className="small as-input">Skill
           <select value={skill} onChange={(e) => setSkill(e.target.value)} data-testid="as-d-agent-skill" aria-label="Agent skill">
             <option value={GENERATED}>Generated from the ports (updated on Apply)</option>
@@ -95,6 +185,7 @@ export default function AgentInspector({ store, items, rev, ro, onApplied }: {
       <div className="as-row">
         <button type="button" className="btn small primary" disabled={!dirty || off || !name.trim()} onClick={() => void apply()} data-testid="as-d-agent-apply" title="Freeze the Agent's next revision and pin this workflow's nodes of it (Undo restores the old pin)">{busy ? "Applying…" : "Apply"}</button>
         <button type="button" className="btn small" disabled={!dirty || busy} onClick={() => reset(view)} data-testid="as-d-agent-reset">Reset</button>
+        {unpinned && <button type="button" className="btn small" disabled={busy} onClick={() => void finish(unpinned)} data-testid="as-d-agent-retry">Retry pinning r{unpinned.a.number}</button>}
         <Status msg={msg} test="as-d-agent-msg" />
       </div>
     </div>

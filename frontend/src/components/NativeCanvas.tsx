@@ -219,12 +219,88 @@ function place(def0: WDef, reg: NRegistry, stencil: string, loop: string, endTar
   // Configure the blank root's End in place, keeping its ID, incoming routes and layout.
   const blankEnd = h?.kind === "end" && !loop && def.schemaVersion === 4
     ? endTarget ?? Object.keys(scope.nodes).find((k) => scope.nodes[k].kind === "end" && !scope.nodes[k].handler) : undefined;
-  const id = blankEnd ?? uid(nodeIds(def), want ? want.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "agent" : call ? call.title.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "call" : h ? placedId(h.name) ?? h.name.slice(h.name.lastIndexOf(".") + 1) : stencil);
+  const id = blankEnd ?? uid(nodeIds(def), want ? want.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "agent" : call ? call.title.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "call" : h ? placedId(h.name) ?? (h.kind === "agent" && h.name.startsWith(STUDIO_AGENT) && h.title ? slugOf(h.title, "agent") : h.name.slice(h.name.lastIndexOf(".") + 1)) : stencil);
   scope.nodes[id] = n;
   // a schema-4 graph returns exactly the statuses of its one End handler
   if (h?.kind === "end" && !loop && def.schemaVersion === 4 && Array.isArray(h.statuses)) def.returns = [...h.statuses];
   if (!scope.entry && n.kind !== "end") scope.entry = id;
   return { def, sel: join(loop, id) };
+}
+
+// --------------------------------------------------------------------------- project Agents (Agent Studio)
+/* An Agent Studio project places its Agent components as handlers `agent.<revision>`. Apply in the inspector freezes the
+   next revision; `repinAgent` moves every node of the old revision to the new one and reconciles what changed. */
+const STUDIO_AGENT = "agent.";
+const slugOf = (name: string, dflt: string) => name.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "").replace(/_+$/, "").slice(0, 56) || dflt;
+/** Whether a node id is the one placing the Agent `name` gave it (its slug, maybe numbered), not an author's own. */
+const autoId = (id: string, name: string) => { const b = slugOf(name, "agent"); return id === b || new RegExp(`^${b}_\\d+$`).test(id); };
+export interface Repinned { def: WDef; layout: NLayout; nodes: string[]; renamed: Record<string, string>; notes: string[]; sel?: string }
+/** Every node of the handler `from` pinned to `to` (nested Loops too): its role and Skill follow the new handler, an
+    input binding is kept while the port exists with the same type, an output keeps its data record while name and
+    type match (an unread record is retyped, a read one replaced by a new one), a removed output's unread record is
+    deleted, a new output gets a record in the node's scope and a removed outcome loses its route. A node whose id
+    placing gave it from the Agent's old name takes the new name. What an author must look at is in `notes`. */
+export function repinAgent(def0: WDef, layout0: NLayout, reg: NRegistry, from: string, to: string, o: { names?: { from: string; to: string }; sel?: string | null; only?: string } = {}): Repinned | { error: string } {
+  const { names, only } = o;
+  let sel = o.sel;
+  const h = reg.handlers.find((x) => x.name === to);
+  if (!h) return { error: `The palette has no ${to}: refresh it and pin the Agent again` };
+  let def = clone(def0), layout = layout0;
+  const notes: string[] = [], nodes: string[] = [], renamed: Record<string, string> = {};
+  const taken = dataIds(def);
+  const readers = (d: WDef, id: string, but: string) => refsOf(d, id).filter((r) => !r.write && r.node !== but).map((r) => `${r.node}.${r.port}`);
+  const recOf = (d: WDef, id: string) => dataList(d).find((x) => x.id === id);
+  for (const e of entries(def).filter((x) => x.node.handler === from && (only === undefined || x.path === only))) {
+    const n = e.node, at = e.path;
+    nodes.push(at);
+    n.handler = to;
+    if (h.role) { n.role = h.role.id; n.skill = h.role.skill; } else { delete n.role; delete n.skill; }
+    const ins = new Map((h.inputs ?? []).map((p) => [p.name, p]));
+    const inMap = isObj(n.in) ? n.in : (n.in = {});
+    for (const [port, id] of Object.entries(inMap)) {
+      const p = ins.get(port);
+      if (!p) { delete inMap[port]; notes.push(`${at}.${port} is no longer an input: its binding to ${id} was removed`); continue; }
+      const r = typeof id === "string" ? recOf(def, id) : undefined;
+      if (r && p.type && r.rec.type !== p.type) { delete inMap[port]; notes.push(`${at}.${port} is ${p.type} now (${id} is ${r.rec.type}): bind it again`); }
+    }
+    for (const p of h.inputs ?? []) if (p.required !== false && !has(inMap, p.name)) notes.push(`bind the input ${at}.${p.name} (${p.type})`);
+    const outs = new Map((h.outputs ?? []).map((p) => [p.name, p]));
+    const outMap = isObj(n.out) ? n.out : (n.out = {});
+    const scope = scopeAt(def, e.loop);
+    for (const [port, id] of Object.entries(outMap)) {
+      if (outs.has(port)) continue;
+      delete outMap[port];
+      const rd = readers(def, id, at), r = recOf(def, id);
+      if (rd.length) notes.push(`${at} no longer writes ${id} (${port}), which ${rd.join(", ")} still read${rd.length === 1 ? "s" : ""}: rewire ${rd.length === 1 ? "it" : "them"}`);
+      else if (r && !refsOf(def, id).some((x) => x.write)) delete scopeAt(def, r.scope).data[id];
+    }
+    for (const p of h.outputs ?? []) {
+      const id = outMap[p.name], r = typeof id === "string" ? recOf(def, id) : undefined;
+      if (r && (!p.type || r.rec.type === p.type)) continue;
+      if (r && !readers(def, id, at).length) { r.rec.type = p.type ?? r.rec.type; continue; }
+      const nid = uid(taken, p.name);
+      scope.data[nid] = { type: p.type ?? "" };
+      outMap[p.name] = nid;
+      if (r) notes.push(`${at}.${p.name} is ${p.type} now: it writes the new ${nid}; ${readers(def, id, at).join(", ")} still read${readers(def, id, at).length === 1 ? "s" : ""} ${id} (${r.rec.type})`);
+    }
+    const ocs = new Set(h.outcomes ?? []);
+    const next = isObj(n.next) ? n.next : (n.next = {});
+    for (const oc of Object.keys(next)) if (!ocs.has(oc)) { delete next[oc]; notes.push(`${at} has no outcome ${oc} now: its route was removed`); }
+    for (const oc of ocs) if (!has(next, oc) || routeOf(next[oc]).kind === "none") notes.push(`route the outcome ${at}.${oc}`);
+  }
+  if (names && names.from !== names.to) {
+    for (const at of [...nodes]) {
+      if (!autoId(leaf(at), names.from)) continue;
+      const others = nodeIds(def); others.delete(leaf(at));
+      const want = uid(others, slugOf(names.to, "agent"));
+      const r = renameNode(def, layout, at, want);
+      if ("error" in r) continue;
+      def = r.def; layout = r.layout; renamed[at] = r.path;
+      nodes[nodes.indexOf(at)] = r.path;
+      if (sel === at) sel = r.path;
+    }
+  }
+  return { def, layout, nodes, renamed, notes, ...(sel ? { sel } : {}) };
 }
 
 // --------------------------------------------------------------------------- Agents placed in the workflow
@@ -1243,7 +1319,7 @@ function TextField({ label, value, test, disabled, multi, hint, list, type, onSa
   );
 }
 const modelLists = new Map<string, Promise<ModelList>>();
-function useModelList(provider: string | null): ModelList | null {
+export function useModelList(provider: string | null): ModelList | null {
   const [l, setL] = useState<ModelList | null>(null);
   useEffect(() => {
     setL(null);

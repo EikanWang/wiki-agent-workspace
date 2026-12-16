@@ -102,7 +102,9 @@ class LocalModel:
                 invoked = True
                 c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
-                if getattr(inst, "uses_tools", False) and "toolbox" in inspect.signature(inst.answer).parameters:
+                if getattr(inst, "uses_request", False):  # a live provider answers the runtime's whole request
+                    outcome, values = inst.answer(meta, data, settings, request=request)
+                elif getattr(inst, "uses_tools", False) and "toolbox" in inspect.signature(inst.answer).parameters:
                     outcome, values = inst.answer(meta, data, settings, toolbox=box)
                 else:
                     outcome, values = inst.answer(meta, data, settings)

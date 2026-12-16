@@ -9,11 +9,21 @@ test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 
 const defOf = async (call: Call, store: string, wf: Locator) => (await call("GET", `/studio/stores/${store}/definitions/${await wf.getAttribute("data-definition")}`)).body;
-const handlerOf = async (call: Call, store: string, wf: Locator, path: string[]) => {
+const nodeOf = async (call: Call, store: string, wf: Locator, path: string[]) => {
   let n = (await defOf(call, store, wf)).draft.body as { nodes: Record<string, any> };
   for (const p of path.slice(0, -1)) n = n.nodes[p];
-  return n.nodes[path[path.length - 1]].handler as string;
+  return n.nodes[path[path.length - 1]] as { handler: string; role?: string; skill?: string };
 };
+/** A saved Agent node's role and Skill ids are the ones its handler binds (`agent.<rev>`, `skill.<its Skill rev>`),
+ *  and the server's check of the draft finds no bad binding. */
+async function boundTo(call: Call, store: string, wf: Locator, path: string[], rev: string) {
+  const n = await nodeOf(call, store, wf, path);
+  const a = (await call("GET", `/studio/stores/${store}/agents/${(await call("GET", `/studio/stores/${store}/revisions/${rev}`)).body.definition}?revision=${rev}`)).body;
+  expect({ handler: n.handler, role: n.role, skill: n.skill }).toEqual({ handler: `agent.${rev}`, role: `agent.${rev}`, skill: `skill.${a.body.skill}` });
+  const d = (await defOf(call, store, wf)).draft;
+  const v = (await call("POST", `/studio/stores/${store}/drafts/${d.draft}/validate`, {})).body;
+  expect((v.diagnostics as { code: string }[]).filter((x) => x.code === "bad_binding")).toEqual([]);
+}
 async function addPort(edit: Locator, side: "inputs" | "outputs", name: string, type: string) {
   await edit.getByTestId(`as-agent-${side}-name`).fill(name);
   await edit.getByTestId(`as-agent-${side}-type`).selectOption(type);
@@ -41,7 +51,7 @@ test("Agent Studio Designer: ＋ New Agent creates a project Agent, places it an
   expect(items.some((i) => i.kind === "skill" && i.name === "Agent skill")).toBe(true);
   await wf.getByTestId("as-d-save").click();
   await expect(wf.getByTestId("as-d-unsaved")).toHaveText("saved");
-  expect(await handlerOf(call, store, wf, ["Agent"])).toBe(`agent.${r1}`);
+  await boundTo(call, store, wf, ["Agent"], r1);
   // the new Agent is in the Definitions list too, ready to place again
   await expect(wf.locator('[data-testid="ncv-def"][data-name="Agent"]')).toBeVisible();
 
@@ -55,30 +65,38 @@ test("Agent Studio Designer: ＋ New Agent creates a project Agent, places it an
   await edit.locator('[data-testid="as-agent-outcome"][data-name="done"] [data-testid="as-agent-outcome-port"][data-port="answer"]').check();
   await expect(edit).toHaveAttribute("data-dirty", "true");
   await edit.getByTestId("as-d-agent-apply").click();
-  await expect(wf.getByTestId("as-msg").first()).toContainText("Reader r2 frozen: this node pins it now");
+  await expect(wf.getByTestId("as-msg").first()).toContainText("Reader r2 frozen: this node pins it now (renamed Agent → Reader)");
   items = await catalog(call, store, project);
   const r2 = latest(items, "Reader");
   expect(r2).not.toBe(r1);
   await expect(wf.getByTestId("as-d-bound")).toHaveAttribute("data-revision", r2);
   await expect(wf.getByTestId("as-d-agent-edit")).toHaveAttribute("data-revision", r2);
   await expect(wf.getByTestId("as-d-agent-name")).toHaveValue("Reader");
-  await expect(port(wf, "Agent", "question", "in")).toBeVisible();
-  await expect(port(wf, "Agent", "answer", "out")).toBeVisible();
+  // the node id placing derived from the Agent's name follows the rename; the inspector stays on it
+  await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "Reader");
+  await expect(port(wf, "Reader", "question", "in")).toBeVisible();
+  await expect(port(wf, "Reader", "answer", "out")).toBeVisible();
+  await expect(port(wf, "Reader", "result", "out")).toHaveCount(0);
   // the generated Skill followed the ports (its revision 2)
   const sk = items.find((i) => i.kind === "skill" && i.name === "Reader skill")!;
   expect(sk.revisions.length).toBe(2);
 
-  // Undo restores the r1 pin (the inspector says r1 is older), Redo the r2 pin
+  // Undo restores the r1 pin and the old id in one step (the inspector says r1 is older), Redo the r2 pin
   await wf.getByTestId("as-d-undo").click();
+  await expect(op(wf, "Agent")).toBeVisible();
+  await selectNode(wf, "Agent");
   await expect(wf.getByTestId("as-d-bound")).toHaveAttribute("data-revision", r1);
   await expect(wf.getByTestId("as-d-agent-edit-old")).toBeVisible();
   await wf.getByTestId("as-d-redo").click();
+  await expect(op(wf, "Reader")).toBeVisible();
+  await selectNode(wf, "Reader");
   await expect(wf.getByTestId("as-d-bound")).toHaveAttribute("data-revision", r2);
 
   // the node is part of the draft: saved, reloaded and reopened it still pins r2
   await wf.getByTestId("as-d-save").click();
   await expect(wf.getByTestId("as-d-unsaved")).toHaveText("saved");
-  expect(await handlerOf(call, store, wf, ["Agent"])).toBe(`agent.${r2}`);
+  // Apply changed the handler and regenerated the Skill: the node's role and Skill ids follow both
+  await boundTo(call, store, wf, ["Reader"], r2);
   await page.reload();
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
@@ -86,16 +104,16 @@ test("Agent Studio Designer: ＋ New Agent creates a project Agent, places it an
   await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
   await components(view);
   await view.locator('[data-testid="as-item"][data-kind="workflow"][data-name="Reader flow"]').click();
-  await expect(op(wf, "Agent")).toBeVisible();
-  await selectNode(wf, "Agent");
+  await expect(op(wf, "Reader")).toBeVisible();
+  await selectNode(wf, "Reader");
   await expect(wf.getByTestId("as-d-agent-edit")).toHaveAttribute("data-revision", r2);
   await expect(wf.getByTestId("as-d-agent-name")).toHaveValue("Reader");
 
   // Undo of a placement removes the node; the Agent stays in the project
   await wf.getByTestId("ncv-agents").getByTestId("ncv-new-agent").click();
-  await expect(op(wf, "Agent_2")).toBeVisible();
+  await expect(op(wf, "Agent")).toBeVisible();
   await wf.getByTestId("as-d-undo").click();
-  await expect(op(wf, "Agent_2")).toHaveCount(0);
+  await expect(op(wf, "Agent")).toHaveCount(0);
   items = await catalog(call, store, project);
   expect(items.filter((i) => i.kind === "agent").map((i) => i.name).sort()).toEqual(["Agent", "Reader"]);
   expect(errs).toEqual([]);
@@ -114,7 +132,16 @@ test("Agent Studio Designer: ＋ New Agent places inside the selected Loop; a fa
   const r1 = latest(await catalog(call, store, project), "Agent");
   await wf.getByTestId("as-d-save").click();
   await expect(wf.getByTestId("as-d-unsaved")).toHaveText("saved");
-  expect(await handlerOf(call, store, wf, ["loop", "Agent"])).toBe(`agent.${r1}`);
+  await boundTo(call, store, wf, ["loop", "Agent"], r1);
+  // Apply inside the Loop re-pins the nested node: its role and Skill ids follow the new handler there too
+  await wf.getByTestId("as-d-agent-instructions").fill("Count down.");
+  await addPort(wf.getByTestId("as-d-agent-edit"), "outputs", "left", "Text");
+  await wf.getByTestId("as-d-agent-apply").click();
+  await expect(wf.getByTestId("as-msg").first()).toContainText("Agent r2 frozen: this node pins it now");
+  const n2 = latest(await catalog(call, store, project), "Agent");
+  await wf.getByTestId("as-d-save").click();
+  await expect(wf.getByTestId("as-d-unsaved")).toHaveText("saved");
+  await boundTo(call, store, wf, ["loop", "Agent"], n2);
 
   // a refused request: an error, no node and no new Agent
   await page.route("**/api/v1/studio/stores/*/projects/*/agents", (r) => r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "boom", message: "injected failure" } }) }));

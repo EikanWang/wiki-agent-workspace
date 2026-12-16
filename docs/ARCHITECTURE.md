@@ -167,7 +167,8 @@ backend/app/
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
                    quickagent.py (the Designer's ＋ New Agent and its inspector's Apply: a project Agent, its
-                   generated Skill and the shared local Model frozen in one request), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
+                   generated Skill and the shared local Model, or the live host-cli Model the author chose, frozen
+                   in one request; marked revision notes, so an author's edits and drafts are never overwritten), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
                    `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver; a Wait descriptor's
                    `deadlineBy` names the Number input (or record field) whose absolute deadline native/runtime.register_wait keeps
                    across Rounds), host.py (one
@@ -207,7 +208,9 @@ backend/app/
                    evidence / recurrence checks, typed units, skipped sites, operand refs, problems, the summary),
                    observations.py (a project's append-only external observations; a branch's
                    simulated rows), impls/ + catalog/ (capability packs: core, wiki, perf, intake, wikitask, perftask — typed descriptors and
-                   their implementations; no graph; perf reads observations and writes merge_receipt), manifest.py
+                   their implementations; no graph; impls/hostcli.py is the opt-in live provider provider.host-cli@1,
+                   bridged from the engine's worker thread to workflows/native/hostmodel.py on the app loop and
+                   refused unless [workflows] live_models and the provider are enabled, at Apply, launch and call; perf reads observations and writes merge_receipt), manifest.py
                    (frozen build / catalog manifests), routes.py
                    (/studio API), data.py (value versions of run inputs, attachments, projection previews, a type's
                    impact and its adoption refused at the port, one collection row exposed through a projection

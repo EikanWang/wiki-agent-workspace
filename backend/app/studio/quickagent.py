@@ -7,6 +7,14 @@ per output port, over its required inputs (`parameters`). While an Agent still b
 regenerates it from the ports it is given, so an author edits ports, outcomes and instructions in the inspector and
 never writes a Skill by hand; binding another Skill revision of the project keeps that one as it is.
 
+Apply with `liveModel` {provider, model} binds a live Model instead (`provider.host-cli@1`, one of this host's agent
+CLIs; refused unless the host allows live models and enables that provider). The generated Skill of a live Agent is
+prose: its typed ports and outcomes, for the model to answer, with no expression.
+
+What this module made is marked on the revision (`note`): it reuses a Model, and regenerates a Skill, only when the
+latest revision is still its own, unarchived, with no unsaved draft. A Model an author changed (or one that merely
+has the name) is never adopted, and a generated Skill an author changed, or is editing, is never overwritten.
+
 Each request is one store transaction with its receipt (`service.receipt`): a failure leaves nothing behind, and a
 retried request id is answered once. Apply names the revision it edits (`baseRevision`); an Agent frozen since by
 someone else is a `stale_revision` conflict, never an overwrite.
@@ -29,6 +37,12 @@ DEFAULT_IFACE = {"inputs": {}, "outputs": {"result": "Text"}, "outcomes": {"done
 DEFAULT_INSTRUCTIONS = "Describe what this Agent does with its inputs."
 GENERATED = "generated"
 FIELDS = ("instructions", "interface", "model", "skill", "role", "policy")
+MODEL_NOTE = "quickagent:model"  # the revision notes of what this module freezes
+LIVE_NOTE = "quickagent:live-model"
+
+
+def skill_note(def_id: str) -> str:
+    return f"quickagent:skill:{def_id}"
 
 
 def skill_root(def_id: str) -> str:
@@ -46,14 +60,14 @@ def _free_name(db, project: str, kind: str, base: str) -> str:
     return f"{base} {n}"
 
 
-def _publish(db, actor: str, d, content: dict[str, Any]) -> dict[str, Any]:
+def _publish(db, actor: str, d, content: dict[str, Any], note: str = "") -> dict[str, Any]:
     diags = service.validate_component(db, d["project_id"], d["kind"], content, actor, d["def_id"])
     errs = service.errors_of(diags)
     if errs:
         raise rejected(f"the {d['kind']} {d['name']} has errors", "invalid",
                        [dict(e, path=f"{d['kind']}:{e.get('path', '')}" if d["kind"] != "agent" else e.get("path", ""))
                         for e in errs])
-    return service.publish_revision(db, actor, d, content, {}, "")
+    return service.publish_revision(db, actor, d, content, {}, note)
 
 
 def _new_definition(db, actor: str, project: str, kind: str, name: str):
@@ -67,19 +81,69 @@ def _latest(db, def_id: str):
     return db.execute("SELECT * FROM revision WHERE def_id=? ORDER BY number DESC LIMIT 1", (def_id,)).fetchone()
 
 
-def shared_model(db, actor: str, project: str) -> str:
-    """The project's shared local Model: its latest revision when the project has one (archived or not, whatever an
-    author changed in it since), else revision 1 of a new one."""
-    row = db.execute("SELECT def_id FROM definition WHERE project_id=? AND kind='model' AND name=?",
-                     (project, MODEL_NAME)).fetchone()
-    if row is not None:
-        rev = _latest(db, row[0])
-        if rev is not None:
-            return rev["rev_id"]
-        d = definition(db, row[0])
-    else:
-        d = _new_definition(db, actor, project, "model", MODEL_NAME)
-    return _publish(db, actor, d, dict(MODEL_BODY))["revision"]
+def open_draft(db, def_id: str):
+    """An unsaved draft of `def_id` (one whose content is not its latest revision's), or None."""
+    latest = _latest(db, def_id)
+    for row in db.execute("SELECT * FROM draft WHERE def_id=? AND discarded=0 ORDER BY updated_seq DESC", (def_id,)):
+        if latest is None or loads(row["body"]) != loads(latest["body"]):
+            return row
+    return None
+
+
+def _own(db, project: str, kind: str, note: str, body: dict[str, Any] | None = None):
+    """The latest revision of a definition this module made with `note` (and, given, exactly `body`) that is still
+    its own: the latest revision, unarchived, with no unsaved draft. None when there is none."""
+    for d in db.execute("SELECT * FROM definition WHERE project_id=? AND kind=? AND archived=0 ORDER BY created_seq",
+                        (project, kind)):
+        rev = _latest(db, d["def_id"])
+        if rev is None or rev["note"] != note or (body is not None and loads(rev["body"]) != body):
+            continue
+        if open_draft(db, d["def_id"]) is None:
+            return rev
+    return None
+
+
+def _made_model(db, actor: str, project: str, name: str, body: dict[str, Any], note: str) -> tuple[str, bool]:
+    rev = _own(db, project, "model", note, body)
+    if rev is not None:
+        return rev["rev_id"], False
+    d = _new_definition(db, actor, project, "model", _free_name(db, project, "model", name))
+    return _publish(db, actor, d, body, note)["revision"], True
+
+
+def shared_model(db, actor: str, project: str) -> tuple[str, bool]:
+    """The project's shared local Model (revision, made now): the latest revision of the one this module made, while
+    it is unchanged, unarchived and has no unsaved draft; else revision 1 of a new one under a free name."""
+    return _made_model(db, actor, project, MODEL_NAME, json.loads(json.dumps(MODEL_BODY)), MODEL_NOTE)
+
+
+def live_model(db, actor: str, project: str, spec: Any) -> tuple[str, bool]:
+    """The live Model {provider, model} the author chose (revision, made now): the same one this module made before,
+    else a new one. Refused unless this host calls that provider live now."""
+    from .impls import hostcli
+
+    if not (isinstance(spec, dict) and set(spec) <= {"provider", "model", "timeoutSeconds"}):
+        raise bad("liveModel is {provider, model[, timeoutSeconds]}", location="liveModel")
+    st: dict[str, Any] = {"provider": spec.get("provider"), "model": spec.get("model") or ""}
+    if spec.get("timeoutSeconds") is not None:
+        st["timeoutSeconds"] = spec["timeoutSeconds"]
+    probs = service._host_cli_problems(st)
+    errs = [p for p in probs if p.get("severity") == "error"]
+    if errs:
+        raise rejected(f"the live Model is not valid: {errs[0]['message']}", "invalid",
+                       [dict(e, path=f"liveModel.{e['path'].removeprefix('settings.')}") for e in errs])
+    live = hostcli.problems(st, "liveModel")
+    if live:
+        raise conflict(live[0]["message"], live[0]["code"], diagnostics=live)
+    label = re.sub(r"[^A-Za-z0-9 _.-]+", "-", f"{st['provider']} {st['model'] or 'default'}")[:70]
+    return _made_model(db, actor, project, f"Live {label}", {"provider": hostcli.REF, "settings": st}, LIVE_NOTE)
+
+
+def is_live_model(db, project: str, model_rev: Any) -> bool:
+    from .impls import hostcli
+
+    row = service._project_rev(db, project, model_rev, "model")
+    return row is not None and loads(row["body"]).get("provider") == hostcli.REF
 
 
 def _types(db, project: str) -> dict[str, Any]:
@@ -129,12 +193,33 @@ def _value(t: Any, types: dict[str, Any], text: str, depth: int = 0) -> Any:
     return "null"
 
 
-def skill_text(def_id: str, name: str, instructions: str, iface: dict[str, Any], types: dict[str, Any]) -> str:
+def _live_text(def_id: str, name: str, ins: dict[str, Any], outs: dict[str, Any], ocs: dict[str, Any]) -> str:
+    meta = {"name": skill_root(def_id),
+            "description": f"Generated for the Agent {name} (a live Model): how it answers with its typed ports. Apply "
+                           "in the Agent's inspector regenerates it.",
+            "metadata": {"generated-for": def_id}}
+    front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)
+    line = (lambda p, spec: f"- `{p}`: {_type_name(spec) or '?'}"
+            + (" (optional)" if isinstance(spec, dict) and spec.get("required") is False else ""))
+    parts = [f"# {name}", "",
+             "Answer the task in your role instructions from the input data only. Do not use any tool, file or command.",
+             "", "## Inputs", ""] + ([line(p, s) for p, s in ins.items()] or ["(none)"])
+    parts += ["", "## Outputs", ""] + ([line(p, s) for p, s in outs.items()] or ["(none)"])
+    parts += ["", "## Outcomes", "", "Choose the one outcome that holds; give exactly the outputs it lists.", ""]
+    parts += [f"- `{oc}`: {', '.join(f'`{x}`' for x in ports) or 'no output'}" for oc, ports in ocs.items()]
+    return f"---\n{front}---\n" + "\n".join(parts) + "\n"
+
+
+def skill_text(def_id: str, name: str, instructions: str, iface: dict[str, Any], types: dict[str, Any],
+               live: bool = False) -> str:
     """The SKILL.md of the Skill generated for an Agent: each output a deterministic expression over the required
-    text inputs ("<Agent> <port>: <input> | <input>"), the outcome `done` when the Agent declares it."""
+    text inputs ("<Agent> <port>: <input> | <input>"), the outcome `done` when the Agent declares it. For a live
+    Model (`live`), prose naming the typed ports and outcomes (the instructions are the role's own)."""
     ins = iface.get("inputs") if isinstance(iface.get("inputs"), dict) else {}
     outs = iface.get("outputs") if isinstance(iface.get("outputs"), dict) else {}
     ocs = iface.get("outcomes") if isinstance(iface.get("outcomes"), dict) else {}
+    if live:
+        return _live_text(def_id, name, ins, outs, ocs)
     required = [p for p, s in ins.items() if not (isinstance(s, dict) and s.get("required") is False)]
     texts = [p for p in required if _resolve(_type_name(ins[p]), types).get("kind") == "scalar"]
     outputs = {}
@@ -156,12 +241,23 @@ def skill_text(def_id: str, name: str, instructions: str, iface: dict[str, Any],
 
 
 def generated_skill(db, project: str, def_id: str):
-    """The definition row of the Skill generated for the Agent `def_id`, or None."""
-    root = skill_root(def_id)
-    for row in db.execute("SELECT d.def_id FROM definition d WHERE d.project_id=? AND d.kind='skill'", (project,)):
-        rev = _latest(db, row[0])
-        if rev is not None and loads(rev["body"]).get("root") == root:
-            return definition(db, row[0])
+    """The definition row of the Skill generated for the Agent `def_id` (unarchived), or None. Refused when an author
+    changed it since (its latest revision is not this module's) or is editing it (an unsaved draft): Apply never
+    overwrites their work; binding that Skill revision keeps it."""
+    root, note = skill_root(def_id), skill_note(def_id)
+    for row in db.execute("SELECT * FROM definition d WHERE d.project_id=? AND d.kind='skill' AND archived=0 "
+                          "ORDER BY created_seq", (project,)):
+        rev = _latest(db, row["def_id"])
+        if rev is None or loads(rev["body"]).get("root") != root:
+            continue
+        if rev["note"] != note:
+            raise conflict(f"the Skill {row['name']} was changed by hand since it was generated (r{rev['number']}): "
+                           "Apply does not overwrite it. Bind that Skill revision to keep it", "skill_modified",
+                           skill=row["def_id"], revision=rev["rev_id"])
+        if open_draft(db, row["def_id"]) is not None:
+            raise conflict(f"the Skill {row['name']} has an unsaved draft: freeze or discard it before Apply "
+                           "regenerates the Skill", "skill_draft", skill=row["def_id"])
+        return definition(db, row["def_id"])
     return None
 
 
@@ -174,14 +270,16 @@ def _write_skill(db, actor: str, project: str, def_id: str, name: str, body: dic
         want = _free_name(db, project, "skill", f"{name} skill")
         db.execute("UPDATE definition SET name=? WHERE def_id=?", (want, d["def_id"]))
         d = definition(db, d["def_id"])
-    text = skill_text(def_id, name, str(body.get("instructions") or ""), body.get("interface") or {}, _types(db, project))
+    text = skill_text(def_id, name, str(body.get("instructions") or ""), body.get("interface") or {}, _types(db, project),
+                      live=is_live_model(db, project, body.get("model")))
     tree = service._normalise(db, "skill", {"root": skill_root(def_id), "files": {"SKILL.md": {"text": text}}})
-    return _publish(db, actor, d, tree)["revision"]
+    return _publish(db, actor, d, tree, skill_note(def_id))["revision"]
 
 
 def is_generated(db, project: str, def_id: str, skill_rev: Any) -> bool:
+    """Whether `skill_rev` is a revision this module generated for the Agent `def_id`."""
     row = service._project_rev(db, project, skill_rev, "skill")
-    return row is not None and loads(row["body"]).get("root") == skill_root(def_id)
+    return row is not None and loads(row["body"]).get("root") == skill_root(def_id) and row["note"] == skill_note(def_id)
 
 
 def _view(db, d, rev: dict[str, Any], created: list[dict[str, Any]]) -> dict[str, Any]:
@@ -202,11 +300,9 @@ def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str
 
     def make():
         made: list[dict[str, Any]] = []
-        had_model = db.execute("SELECT 1 FROM definition WHERE project_id=? AND kind='model' AND name=?",
-                               (project, MODEL_NAME)).fetchone()
-        model = shared_model(db, actor, project)
-        if not had_model:
-            made.append({"kind": "model", "name": MODEL_NAME, "revision": model})
+        model, new = shared_model(db, actor, project)
+        if new:
+            made.append({"kind": "model", "name": _rev_name(db, model), "revision": model})
         want = name.strip() if isinstance(name, str) else "Agent"
         if isinstance(name, str) and db.execute("SELECT 1 FROM definition WHERE project_id=? AND kind='agent' AND name=?",
                                                 (project, want)).fetchone():
@@ -221,10 +317,16 @@ def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str
     return service.receipt(db, actor, "agent.new:" + str(project), body.get("requestId"), service.strip_key(body), make)
 
 
+def _rev_name(db, rev_id: str) -> str:
+    return db.execute("SELECT d.name FROM revision r JOIN definition d USING(def_id) WHERE r.rev_id=?",
+                      (rev_id,)).fetchone()[0]
+
+
 def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """The inspector's Apply: the Agent's latest revision with the given fields (name, instructions, interface,
     model, skill — a revision, or `generated` — role, policy) frozen as its next revision. Fields not given keep their
-    value (tools, sources, secrets …)."""
+    value (tools, sources, secrets …). `liveModel` {provider, model} binds a live Model instead of `model`.
+    Refused while the Agent has an unsaved draft (`agent_draft`): Apply never freezes past an author's edits."""
     d = definition(db, def_id)
     if d is None or d["kind"] != "agent":
         raise service.missing("agent not found")
@@ -238,6 +340,10 @@ def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, 
         if latest is not None and body.get("baseRevision") != latest["rev_id"]:
             raise conflict(f"{d['name']} is at revision {latest['number']} now: reload it before applying", "stale_revision",
                            revision=latest["rev_id"], number=latest["number"])
+        dr = open_draft(db, def_id)
+        if dr is not None:
+            raise conflict(f"{d['name']} has an unsaved draft (Definitions): freeze or discard it before applying "
+                           "here", "agent_draft", draft=dr["draft_id"])
         content = loads(latest["body"]) if latest is not None else service.empty_body("agent")
         was_generated = latest is None or is_generated(db, project, def_id, content.get("skill"))
         for k in FIELDS:
@@ -245,6 +351,11 @@ def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, 
                 content[k] = body[k]
         if content.get("role") is None:
             content.pop("role", None)
+        made: list[dict[str, Any]] = []
+        if body.get("liveModel") is not None:
+            content["model"], new = live_model(db, actor, project, body["liveModel"])
+            if new:
+                made.append({"kind": "model", "name": _rev_name(db, content["model"]), "revision": content["model"]})
         name = d["name"]
         if "name" in body and body["name"] != name:
             want = body["name"].strip() if isinstance(body["name"], str) else None
@@ -256,12 +367,14 @@ def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, 
                     raise conflict(f"an agent named {want} exists", "name_taken")
                 db.execute("UPDATE definition SET name=? WHERE def_id=?", (want, def_id))
                 name = want
+        if content.get("model") is None:
+            content["model"], new = shared_model(db, actor, project)
+            if new:
+                made.append({"kind": "model", "name": _rev_name(db, content["model"]), "revision": content["model"]})
         if content.get("skill") == GENERATED or ("skill" not in body and was_generated):
             content["skill"] = _write_skill(db, actor, project, def_id, name, content)
-        if content.get("model") is None:
-            content["model"] = shared_model(db, actor, project)
         rev = _publish(db, actor, definition(db, def_id), content)
-        return _view(db, d, rev, [])
+        return _view(db, d, rev, made)
     return service.receipt(db, actor, "agent.apply:" + def_id, body.get("requestId"), service.strip_key(body), make)
 
 
@@ -279,6 +392,12 @@ def agent_view(db, actor: str, def_id: str, rev_id: str | None = None) -> dict[s
     if row is None or row["def_id"] != def_id:
         raise service.missing("revision not found")
     body = loads(row["body"])
+    m = service._project_rev(db, d["project_id"], body.get("model"), "model")
+    mb = loads(m["body"]) if m is not None else {}
+    from .impls import hostcli
+    dr = open_draft(db, def_id)
     return {"definition": def_id, "name": d["name"], "revision": row["rev_id"], "number": row["number"], "body": body,
             "latest": {"revision": latest["rev_id"], "number": latest["number"]},
-            "generatedSkill": is_generated(db, d["project_id"], def_id, body.get("skill"))}
+            "generatedSkill": is_generated(db, d["project_id"], def_id, body.get("skill")),
+            "liveModel": dict(mb.get("settings") or {}) if mb.get("provider") == hostcli.REF else None,
+            "draft": dr["draft_id"] if dr is not None else None}

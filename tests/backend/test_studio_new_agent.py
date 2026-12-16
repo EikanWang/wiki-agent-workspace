@@ -207,5 +207,89 @@ async def test_routes(api):
     b = await h.ok("post", f"/agents/{a['definition']}/apply", {"requestId": "a1", "baseRevision": a["revision"],
                                                                  "name": "Reader", "interface": READER})
     assert b["number"] == 2 and b["name"] == "Reader"
+    # the palette's handler of the new revision binds its own role and the regenerated Skill: what a re-pinned node
+    # copies, and what the check requires of it
+    hs = {x["name"]: x for x in (await h.ok("get", f"/projects/{p}/palette"))["handlers"]}
+    assert b["body"]["skill"] != a["body"]["skill"]
+    assert hs[f"agent.{b['revision']}"]["role"]["id"] == f"agent.{b['revision']}"
+    assert hs[f"agent.{b['revision']}"]["role"]["skill"] == f"skill.{b['body']['skill']}"
     stale = await h.api.post(f"{h.base}/agents/{a['definition']}/apply", json={"requestId": "a2", "baseRevision": a["revision"]})
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale_revision"
+
+
+def latest(st, kind, def_id):
+    return next(i for i in items(st, kind) if i["definition"] == def_id)["revisions"][-1]["revision"]
+
+
+def test_a_model_merely_named_like_the_shared_one_is_never_adopted(st):
+    own = st.model(qa.MODEL_NAME, {"seed": 7})  # the author's own, under that name
+    a = new(st)
+    assert a["body"]["model"] != own["revision"] and a["made"][0]["name"] == f"{qa.MODEL_NAME} 2"
+    shared = a["body"]["model"]
+    assert new(st)["body"]["model"] == shared  # this module's own is reused
+    # changed by an author: the next Agent gets a new one, the changed Model stays theirs
+    st.edit(shared, lambda b: b["settings"].update(seed=3))
+    b = new(st)
+    assert b["body"]["model"] not in (shared, own["revision"]) and b["made"][0]["kind"] == "model"
+    # an unsaved draft, or archived: not adopted either
+    third = b["body"]["model"]
+    d = st.draft_from(third)
+    st.save(d, dict(d["body"], settings={"seed": 9}))
+    c = new(st)
+    assert c["body"]["model"] != third
+    st.w(service.archive, st.actor, st.r(service.revision_row, st.actor, c["body"]["model"])["def_id"])
+    assert new(st)["body"]["model"] != c["body"]["model"]
+
+
+def hand_edit(st, skill_rev, what, freeze=True):
+    """An author's own edit of a Skill revision, frozen (or left as an unsaved draft)."""
+    d = st.draft_from(skill_rev)
+    root = d["body"]["root"]
+    text = f"---\nname: {root}\ndescription: {what}.\nparameters: []\noutputs:\n  result: '\"{what}\"'\n---\n# {what}\n"
+    st.save(d, {"root": root, "files": {"SKILL.md": {"text": text}}})
+    return st.freeze(d) if freeze else d
+
+
+def test_a_generated_skill_changed_or_being_edited_by_hand_is_never_overwritten(st):
+    a = new(st)
+    sk = a["body"]["skill"]
+    sdef = st.r(service.revision_row, st.actor, sk)["def_id"]
+    hand = hand_edit(st, sk, "Mine")
+    with pytest.raises(ApiError) as e:
+        apply(st, a, interface=READER)
+    assert e.value.code == "skill_modified" and latest(st, "skill", sdef) == hand["revision"]
+    assert len(items(st, "agent")[0]["revisions"]) == 1  # nothing frozen
+    # binding the changed revision keeps it: Apply then leaves it as it is
+    b = apply(st, a, skill=hand["revision"], interface=READER)
+    assert b["body"]["skill"] == hand["revision"] and not b["generatedSkill"]
+    assert latest(st, "skill", sdef) == hand["revision"]
+    # a generated Skill with an unsaved draft: refused until it is frozen or discarded
+    c = new(st, name="Checker")
+    hand_edit(st, c["body"]["skill"], "Draft", freeze=False)
+    with pytest.raises(ApiError) as e:
+        apply(st, c, interface=CHECKER)
+    assert e.value.code == "skill_draft"
+
+
+def test_apply_is_refused_while_the_agent_has_an_unsaved_draft(st):
+    a = new(st)
+    d = st.draft_from(a["revision"])
+    assert st.r(qa.agent_view, st.actor, a["definition"])["draft"] is None  # a draft equal to r1 is no edit
+    st.save(d, dict(d["body"], instructions="Being edited in Definitions."))
+    assert st.r(qa.agent_view, st.actor, a["definition"])["draft"] == d["draft"]
+    with pytest.raises(ApiError) as e:
+        apply(st, a, instructions="From the inspector.")
+    assert e.value.code == "agent_draft" and len(items(st, "agent")[0]["revisions"]) == 1
+    st.w(service.discard_draft, st.actor, d["draft"])
+    assert apply(st, a, instructions="From the inspector.")["number"] == 2
+
+
+def test_a_live_model_is_refused_unless_the_host_calls_it(st):
+    a = new(st)
+    with pytest.raises(ApiError) as e:  # this store has no running app: no host agent CLI at all
+        apply(st, a, liveModel={"provider": "opencode", "model": "fake/alpha"})
+    assert e.value.code == "provider_unavailable"
+    with pytest.raises(ApiError) as e:
+        apply(st, a, liveModel={"provider": "nope", "model": ""})
+    assert e.value.code == "invalid" and e.value.details["diagnostics"][0]["path"] == "liveModel.provider"
+    assert [m["name"] for m in items(st, "model")] == [qa.MODEL_NAME]

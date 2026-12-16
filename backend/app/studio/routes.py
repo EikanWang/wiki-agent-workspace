@@ -297,6 +297,17 @@ def new_agent(name: str, project: str, request: Request, body: dict[str, Any] = 
     return h.session.write(quickagent.create_agent, _actor(request, h), project, body)
 
 
+@router.get("/stores/{name}/live")
+def live_options(name: str, ctx: AppContext = Depends(require_auth)):
+    """What a project Agent may choose as a live Model on this host: whether the host allows live calls
+    (`[workflows] live_models`), the agent CLIs it enables, and the live provider's descriptor ref. Read-only."""
+    from .impls import hostcli
+
+    _host(ctx, name)
+    return {"live": hostcli.live_on(ctx), "providers": hostcli.enabled(ctx), "choices": hostcli.choices(),
+            "provider": hostcli.REF}
+
+
 @router.get("/stores/{name}/agents/{def_id}")
 def agent_view(name: str, def_id: str, request: Request, revision: str | None = None,
                ctx: AppContext = Depends(require_auth)):
@@ -629,6 +640,8 @@ def export_run(name: str, rid: str, request: Request, ctx: AppContext = Depends(
 async def start(ctx: AppContext) -> None:
     """At app start: for every recognized store, complete interrupted launches and resume runs from their
     checkpoints; then time out waits periodically (each opened store's engine `tick`)."""
+    from .impls import hostcli
+    hostcli.attach(ctx, asyncio.get_running_loop())  # the live provider calls the host's agent CLIs through it
     folder = Path(ctx.settings.state_dir) / "agent-studio"
     for path in sorted(folder.glob("*.sqlite3")) if folder.exists() else []:
         def open_store(path: Path = path) -> hostmod.Host:  # the store work in a worker thread, not the loop
@@ -657,6 +670,8 @@ async def start(ctx: AppContext) -> None:
 
 
 async def stop(ctx: AppContext) -> None:
+    from .impls import hostcli
+    hostcli.detach(ctx)
     t = ctx.extra.pop("studio_ticker", None)
     if t is not None:
         t.cancel()

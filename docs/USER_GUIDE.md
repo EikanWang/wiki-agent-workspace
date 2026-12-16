@@ -1974,6 +1974,29 @@ which close with Escape.
     - **Apply** freezes the Agent's next revision, regenerates its generated Skill and pins this workflow's nodes of
       the Agent to it. **Undo** restores the old pin; the revision stays in the project. **Reset** drops your edits.
       If someone froze the Agent since you opened it, Apply is refused: select the node again to reload it.
+    - Apply also fixes up the re-pinned nodes, in the same single Undo step, even inside Loops. Each node gets the
+      new handler's role and Skill ids. A binding to an input that no longer exists is removed. A new output gets a
+      new typed record. Routes of outcomes that are gone are dropped. A wire that still fits is kept. Anything still
+      reading a removed output is named in the message (**to check: …**) so you can rewire it.
+    - A node id derived from the Agent's name (`Agent`, `Agent_2`, …) follows a rename (**Agent → Reader**). An id
+      you chose yourself is kept.
+    - Unapplied edits are kept when you select another node or close the inspector (the message says so). Select
+      the node again to find them, then **Apply** or **Reset**.
+    - If the freeze succeeds but refreshing the workflow fails, the inspector says the revision is frozen but the
+      workflow was not re-pinned. Click **Retry**, or pin the revision from the binding below.
+    - Apply is refused while the Agent has an unsaved draft in Definitions, or while its generated Skill was changed
+      by hand or has an unsaved draft. Apply never overwrites your own edits: freeze or discard the draft, or bind
+      your changed Skill revision. A Model or Skill you made that merely shares a generated name is never reused.
+    - **Model → ＋ Live model** makes the Agent call one of this host's agent CLIs for real. Pick a **Provider**
+      (the agent CLIs this host enables), then a **Model** (suggested from that provider, or typed; empty means
+      the provider's default). Apply makes the Model **Live <provider> <model>** once, and Agents that choose the
+      same pair share it. The generated Skill then describes the ports and outcomes in plain words for the model.
+      This is the only way to opt in. It's offered only when the host's settings allow live models
+      (`[workflows] live_models = true`) and enable that provider; a project can't turn it on. Each run spends that
+      account's credits. The host is checked again at Apply, at launch and at every call, so a run is refused if
+      live models were turned off or the provider was disabled since.
+    - **Validate** shows "checking…" while the diagnostics are being computed, then their actual result, unless
+      another message has replaced it meanwhile.
     - A node that pins an older revision shows it read-only: **Pin rN here** first, then edit.
     - **Undo** after ＋ New Agent removes the node. The Agent stays in Definitions, ready to be placed again or
       archived from the Library. If the request fails, nothing is created or placed and the error is shown.
@@ -1982,7 +2005,9 @@ which close with Escape.
       ＋ New Agent again, name it **Checker**, inputs `question` and `answer`, output `verdict` (Text) under `done`,
       **Apply**. Add the run inputs `question` and `evidence`, bind them on Reader, bind Checker's `answer` to
       Reader's output, pick the **Text End** for End and bind its `text` to Checker's `verdict`, and route Reader
-      `done` → Checker, Checker `done` → End. Validate, Freeze, Run.
+      `done` → Checker, Checker `done` → End. Validate, Freeze, Run. To get a real answer, choose
+      **＋ Live model** for both Agents (for example `opencode` and its model) and write their real instructions
+      before Apply. Then ask the question with the wiki excerpt as `evidence`.
   - Select a placed Agent to see the exact Skill, Model, Role, Policy and Tools it pins and its ports. **Open bound
     component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision. On a
     frozen revision, **Open bound Skill** opens in the dock the exact Skill revision this Agent pins, with its files,

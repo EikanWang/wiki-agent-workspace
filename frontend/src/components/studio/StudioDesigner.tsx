@@ -10,7 +10,7 @@ import { readPersistentState, writePersistentState } from "../../persist";
 import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import { createPortal } from "react-dom";
 import type { NRegistry, Problem, RunRow } from "../DataEditor";
-import { EditorBar, NativeCanvas, nodeAt, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
+import { EditorBar, NativeCanvas, nodeAt, repinAgent, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -138,6 +138,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const ed = useCanvasEditor(st?.src ?? null, { select: setSel, onMsg: setMsg, reload: (r) => void load(r), onChanged: changed, onDeleted: onChanged });
   const edNow = useRef(ed);
   edNow.current = ed;
+  const selNow = useRef(sel);
+  selNow.current = sel;
   const palette = async () => {
     const reg = { ...(await capi.registry("studio@1")), source: capi.key };
     setSt((current) => current && { ...current, reg });
@@ -149,23 +151,27 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     onChanged();
     return { handler: a.handler, name: a.name, registry };
   };
-  // Apply in the Agent inspector: every node of this workflow that pins the edited revision pins the new one
-  const applied = async (a: Applied, from: string) => {
-    await palette();
-    onChanged();
+  // Move nodes of the Agent revision `from` to the handler `to` (all of them, or the node `only`), reconciling their
+  // ports, data, routes and auto-named ids: one undoable change of the draft. Throws when the palette lacks `to`.
+  const repin = (reg: NRegistry, from: string, to: string, o: { names?: { from: string; to: string }; only?: string } = {}) => {
     const e = edNow.current;
-    if (!e || e.readOnly) return;
-    const def = structuredClone(e.def);
-    let n = 0;
-    const walk = (nodes: WDef["nodes"] | undefined) => {
-      for (const node of Object.values(nodes ?? {})) {
-        if (node && node.handler === `agent.${from}`) { node.handler = a.handler; n++; }
-        if (node?.nodes) walk(node.nodes);
-      }
-    };
-    walk(def.nodes);
-    if (n) e.commit(def);
-    setMsg({ text: `${a.name} r${a.number} frozen${n ? `: ${n === 1 ? "this node pins" : `${n} nodes pin`} it now (Undo restores the old pin)` : ""}` });
+    if (!e || e.readOnly) return null;
+    const r = repinAgent(e.def, e.layout, reg, `agent.${from}`, to, { ...o, sel: selNow.current });
+    if ("error" in r) throw new Error(r.error);
+    if (!r.nodes.length) return r;
+    e.commit(r.def, r.layout);
+    if (r.sel && r.sel !== selNow.current) setSel(r.sel);
+    return r;
+  };
+  // Apply in the Agent inspector: every node of this workflow that pins the edited revision pins the new one
+  const applied = async (a: Applied, from: string, names?: { from: string; to: string }) => {
+    const reg = await palette();
+    onChanged();
+    const r = repin(reg, from, a.handler, { names });
+    const n = r?.nodes.length ?? 0;
+    const ren = Object.entries(r?.renamed ?? {}).map(([x, y]) => `${x} → ${y}`);
+    setMsg({ text: `${a.name} r${a.number} frozen${n ? `: ${n === 1 ? "this node pins" : `${n} nodes pin`} it now${ren.length ? ` (renamed ${ren.join(", ")})` : ""} (Undo restores the old pin)` : ""}${r?.notes.length ? ` — to check: ${r.notes.join("; ")}` : ""}`, error: false });
+    return r?.notes ?? [];
   };
   // what the author looks at is kept for the return (the viewport is the layout's own)
   useEffect(() => {
@@ -220,6 +226,18 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     if (!run || !runView || runView.run !== run) { setVerdicts([]); return; }
     sget<{ verdicts: Verdict[] }>(`${base}/runs/${cap(run)}/verdicts`).then((r) => setVerdicts(r.verdicts)).catch(() => undefined);
   }, [base, run, runView?.status, runView?.gate?.gate]);
+  // Validate while the check is pending: its "checking…" message follows that check to its result (unless a later
+  // message replaced it meanwhile)
+  const validating = useRef<Msg>(null);
+  const diagState = ed?.diag.state;
+  useEffect(() => {
+    const m = validating.current, e = edNow.current;
+    if (!m || !e || diagState === "pending") return;
+    validating.current = null;
+    const n = explainStarter(e.def, e.diag.errors).length;
+    const res: Msg = e.diag.state === "error" ? { text: `Not checked — ${e.diag.error ?? "the check failed"}`, error: true } : { text: n ? `${n} diagnostics` : "valid" };
+    setMsg((cur) => (cur === m ? res : cur));
+  }, [diagState, ed?.diag.errors]);
   if (!st || !ed) return <div className="muted" data-testid="as-loading">{msg?.text ?? "Loading…"}</div>;
   const mine = new Map(st.view.revisions.map((r) => [r.revision, r.number]));
   const rows: RunRow[] = runs.filter((r) => mine.has(r.revision)).map((r) => ({ id: r.run, revision: mine.get(r.revision)!, status: r.status, fixture: null, synthetic: false, created: "", errorCode: null }));
@@ -330,7 +348,12 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             <button className="btn small" disabled={!ed.canUndo || !!ed.readOnly} onClick={() => ed.undo()} data-testid="as-d-undo" aria-keyshortcuts="Control+Z">Undo</button>
             <button className="btn small" disabled={!ed.canRedo || !!ed.readOnly} onClick={() => ed.redo()} data-testid="as-d-redo" aria-keyshortcuts="Control+Y">Redo</button>
             <button className="btn small" disabled={ed.busy || !!ed.readOnly || (!ed.edited && !ed.dirty)} onClick={() => void ed.saveDraft()} data-testid="as-d-save">Save draft</button>
-            <button className="btn small" onClick={() => { openDock("diagnostics"); setMsg({ text: ed.diag.state !== "ready" ? "checking…" : errors.length ? `${errors.length} diagnostics` : "valid" }); }} data-testid="as-d-validate">Validate</button>
+            <button className="btn small" onClick={() => {
+              openDock("diagnostics");
+              const m: Msg = ed.diag.state === "pending" ? { text: "checking…" } : ed.diag.state === "error" ? { text: `Not checked — ${ed.diag.error ?? "the check failed"}`, error: true } : { text: errors.length ? `${errors.length} diagnostics` : "valid" };
+              validating.current = ed.diag.state === "pending" ? m : null;
+              setMsg(m);
+            }} data-testid="as-d-validate">Validate</button>
             <button className="btn small" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || ed.diag.errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
             <button className="btn small primary" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
             <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("debug"); openDock("runs"); }} data-testid="as-d-debug">Debug</button>
@@ -387,8 +410,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             opDetails={(path) => {
               const h = nodeAt(ed.def, path)?.handler;
               if (typeof h !== "string" || !h.startsWith("agent.")) return compose(path);
-              const pin = (to: string) => { const def = structuredClone(ed.def); nodeAt(def, path)!.handler = to; ed.commit(def); };
-              return <><AgentInspector key={`agent|${h}`} store={store} items={items} rev={h.slice("agent.".length)} ro={!!ed.readOnly || running} onApplied={applied} />
+              const pin = (to: string) => { try { const r = repin(st.reg, h.slice("agent.".length), to, { only: path }); if (r?.notes.length) setMsg({ text: `Pinned ${to.slice("agent.".length)} here — to check: ${r.notes.join("; ")}` }); } catch (e) { setMsg({ text: errText(e), error: true }); } };
+              return <><AgentInspector key={`agent|${h}`} store={store} items={items} rev={h.slice("agent.".length)} ro={!!ed.readOnly || running} onApplied={applied} onLeave={(name) => setMsg({ text: `The unapplied edits of ${name} are kept: select its node again to Apply or Reset them.` })} />
                 <BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
                 onOpen={(d) => { setOpened(d); openDock("component"); }} onPin={pin} />{compose(path)}</>;
             }}

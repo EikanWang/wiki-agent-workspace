@@ -61,6 +61,9 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     host.session.read(check)
     rel, wf_id = _release(host, rev_id)
     d = host.definition(wf_id)
+    live = live_problems(host.engine.releases[rel])
+    if live:
+        raise rejected(live[0]["message"], live[0]["code"], live, location=live[0]["path"])
     if mode == "debug" and body.get("plan") is not None:
         _check_units(host, rel, body["plan"])
     budget = body.get("budget", service.DEFAULT_BUDGET)
@@ -119,6 +122,23 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     res = host.session.write(reserve)
     start_reserved(host, res["run"])
     return dict(res, status=status_of(host, res["run"]))
+
+
+def live_problems(reg: Any) -> list[dict[str, Any]]:
+    """Why this release's live Agents (a Model of the host agent-CLI provider) cannot be called on this host now:
+    checked at launch, and again at every call (`impls.hostcli`)."""
+    from .impls import hostcli
+
+    provs = reg.metadata.get("providers") or {}
+    out: list[dict[str, Any]] = []
+    for name, h in sorted(reg.handlers.items()):
+        if h.role is None:
+            continue
+        prof = reg.model_profile(h.role.model)
+        if (provs.get(prof.get("provider")) or {}).get("impl") == hostcli.IMPL:
+            out += [dict(p, message=f"{h.title}: {p['message']}") for p in
+                    hostcli.problems(prof.get("settings") or {}, f"agents.{h.title}.model")]
+    return out
 
 
 def _release(host: Host, rev_id: str) -> tuple[str, str]:

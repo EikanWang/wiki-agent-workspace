@@ -723,6 +723,8 @@ def model_problems(db, pd: dict[str, Any], body: dict[str, Any], types: dict[str
     model identifier, modality, option or limit the adapter does not declare, a connection the host does not
     authorize, and a `capabilities` subset beyond what the Model offers."""
     out = _settings_problems(db, pd, body.get("settings") or {}, types) + modelspec.problems(pd, body, diag)
+    if pd.get("impl") == "provider.hostCli" and isinstance(body.get("settings"), dict):
+        out += _host_cli_problems(body["settings"])
     cs = body.get("capabilities")  # optional: the subset of the provider's capabilities this model offers
     have = modelspec.tags(modelspec.declared(pd))
     if cs is not None and not (isinstance(cs, list) and set(cs) <= set(have)):
@@ -734,6 +736,30 @@ def model_tags(pd: dict[str, Any], body: dict[str, Any]) -> set[str]:
     """The capability tags a Model offers: what its pinned fields resolve to, narrowed by its `capabilities`."""
     have = set(modelspec.tags(modelspec.spec(pd, body)))
     return have & set(body["capabilities"]) if isinstance(body.get("capabilities"), list) else have
+
+
+def _host_cli_problems(st: dict[str, Any]) -> list[dict[str, Any]]:
+    """A live Model's settings against the host agent-CLI contract (`registry.MODEL_ADAPTERS["agent-cli"]`); whether
+    this host calls it now (live models on, the provider enabled) is a warning here and checked again at launch."""
+    from ..workflows.native.registry import MODEL_ADAPTERS
+    from .impls import hostcli
+
+    c = MODEL_ADAPTERS["agent-cli"]["settings"]
+    out = []
+    if st.get("provider") not in c["provider"]["of"]:
+        out.append(diag("settings.provider", "invalid_setting", f"provider is one of {', '.join(c['provider']['of'])}",
+                        "pick the agent CLI that answers"))
+    m = st.get("model", "")
+    if not (isinstance(m, str) and len(m) <= c["model"]["maxLength"] and re.fullmatch(c["model"]["pattern"], m)):
+        out.append(diag("settings.model", "invalid_setting", c["model"]["patternDoc"]))
+    for k in ("timeoutSeconds", "maxOutputChars"):
+        v = st.get(k)
+        top = min(c[k]["max"], 3500) if k == "timeoutSeconds" else c[k]["max"]  # within the descriptor's timeMs
+        if v is not None and not (type(v) is int and c[k]["min"] <= v <= top):
+            out.append(diag(f"settings.{k}", "invalid_setting", f"{k} is {c[k]['min']}..{top}"))
+    if not out:
+        out += [dict(p, severity="warning") for p in hostcli.problems(st, "")]
+    return out
 
 
 def _settings_problems(db, pd: dict[str, Any], settings: Any, types: dict[str, Any]) -> list[dict[str, Any]]:

@@ -25,8 +25,27 @@ model** (the deterministic `provider.expr@1`, made once and reused) and a Skill 
 when one is) and its inspector opens. **Apply** there (`POST /stores/{store}/agents/{definition}/apply`, with the
 `baseRevision` it edits: a newer one is a `stale_revision` conflict) freezes the next revision from the name,
 instructions, ports, outcomes, Model and Skill; an Agent that binds its generated Skill gets it regenerated from the
-new ports. The workflow's nodes of the edited revision are re-pinned in the draft (one Undo). A failed request
-creates and places nothing. **Agent from Library…** stays off there: a Project's reusable Agents are its own
+new ports. The workflow's nodes of the edited revision are re-pinned in the draft (one Undo). Each node gets the
+handler's `role` and `skill` ids, which the check requires, and its `in` / `out` / `next` are reconciled with the
+new ports, nested scopes included. A wire that still fits is kept; a reader of a removed output is reported. A node
+id derived from the Agent's name follows a rename. Apply refuses with a 409 when the Agent has an unsaved draft
+(`agent_draft`), when its generated Skill was changed by hand (`skill_modified`) and when that Skill has an unsaved
+draft (`skill_draft`). What `quickagent.py` freezes carries a `note` on the revision (`quickagent:model`,
+`quickagent:live-model`, `quickagent:skill:<agent>`). It reuses a Model or Skill only while the latest revision is
+still its own, unarchived and without an unsaved draft. A Model that merely has the name is never adopted.
+`GET /stores/{store}/agents/{definition}` reports `draft` and `liveModel`. A failed request creates and places
+nothing.
+
+**Live Models.** Apply with `liveModel: {provider, model}` binds a Model of `provider.host-cli@1` (core pack,
+`impls/hostcli.py`; settings `provider`, `model`, `timeoutSeconds`, `maxOutputChars`, validated against the
+`agent-cli` adapter contract). It calls one of the host's agent CLIs through `workflows/native/hostmodel.py`. Each
+answer gets the full request (role title, instructions, Skill text, typed inputs, outcome and output schema) and no
+tools. A reply that is not one valid outcome object is refused and asked again by the runtime's reply check. It's
+an explicit opt-in per Agent; nothing global changes. The host's settings decide:
+- `[workflows] live_models` must be on, and the provider must be enabled. Otherwise Apply refuses (`live_off`,
+  `provider_unavailable`), as do launch (`runs.live_problems`) and the call itself (`Fail`).
+- `GET /stores/{store}/live` reports whether live is on and which providers are enabled.
+- It isn't a test double, so test faults never act on it. **Agent from Library…** stays off there: a Project's reusable Agents are its own
 components.
 
 **Teams** uses the existing team list, templates, editor, providers and storage. **Deploy & runs**
@@ -35,7 +54,7 @@ can follow, approve or stop the same run. Its graph and steps use the snapshot t
 the design changes. See the [user guide](USER_GUIDE.md#deploying-and-following-a-run) for execution and history.
 
 The store and runtime described below apply to Projects. Project agents run on deterministic local provider
-implementations; source collections and run records live in the store file.
+implementations unless an author binds a live Model (`provider.host-cli@1`, above); source collections and run records live in the store file.
 
 ## Stores
 
@@ -71,7 +90,7 @@ action:
 
 | Pack | Provides |
 |---|---|
-| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the folder tools `source.list@1` / `source.read@1` / `source.search@1` (see **Source** under [Authoring](#authoring)), the expression test provider `provider.expr@1` and the tool-calling test provider `provider.tools@1`. |
+| `core` | Integer/Text/Boolean records, arithmetic tasks, Ends (among them the projection End `core.project@1`), Approval and Clarification Waits, an isolated local write, the read tools `tool.read-echo@1` and `tool.signed-echo@1`, the folder tools `source.list@1` / `source.read@1` / `source.search@1` (see **Source** under [Authoring](#authoring)), the expression test provider `provider.expr@1`, the tool-calling test provider `provider.tools@1` and the opt-in live provider `provider.host-cli@1` (one of the host's agent CLIs; see **Live Models** above). |
 | `wiki` | Wiki evidence review types, the read-only source tools `wiki.read@1` / `wiki.search@1` (every call audited), the trusted gate tasks Open / Assess / Project / Collect / Decide, the End "Render sealed evidence" and the test provider `provider.wiki-double@1` (its role comes from the pinned Skill's front matter: `role`, `match`, `claims`, optionally `depends` {claim: [claims it depends on]} and `overstate` {claim, revision} to aim the `overstate` fault). |
 | `perf` | Performance optimizer capabilities (P01–P03) over the project's observations: Profile, Measure (exact Fraction gate), Rank, Propose / Implement leaves with the test provider `provider.perf-double@1`, Guard, Inspect, the Review Wait (a `studio.reply` from another principal), the Observe Wait (`pull_request.state_changed`, delivered through the project's delivery inbox and reconciled against the newest `pull_request` observation), Promote (one `merge_receipt` per delivery) and Finish; the timeout End `perf.stop@1`; for nested Round fixtures a sample read `perf.sample@1`, a minimum-gain check `perf.gain@1`, the End `perf.gain-end@1`, a patch measurement
 `perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
