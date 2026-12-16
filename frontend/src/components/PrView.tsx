@@ -165,7 +165,10 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
     void load(false, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo, number]);
-  const typing = () => [...(root.current?.querySelectorAll("textarea") ?? [])].some((t) => (t as HTMLTextAreaElement).value.trim() !== "");
+  // the kept comment counts before its box is drawn (a check may report while the tab is still loading)
+  const convTextRef = useRef(convText);
+  convTextRef.current = convText;
+  const typing = () => convTextRef.current.trim() !== "" || [...(root.current?.querySelectorAll("textarea") ?? [])].some((t) => (t as HTMLTextAreaElement).value.trim() !== "");
   const loadRef = useRef(load);
   loadRef.current = load;
   const commentsRef = useRef(loadComments);
