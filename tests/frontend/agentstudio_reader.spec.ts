@@ -80,7 +80,7 @@ async function reviewLoop(view: Locator, stage: string, author: string, critic: 
     ? "Find relevant facts in the supplied sources, with exact citations. Evaluate each requested case independently. Label deductions and conflicting claims. Address any feedback."
     : "Write a clear answer based on the research and evidence. Distinguish inference and cite sources. Address feedback.",
   { ...sources, feedback });
-  const report = await agent(wf, critic, "Check each claim against the source text and question. Use done for a supported answer, revise for errors, unresolved contradictions presented as certain, or unlabeled inferences. Check each requested case separately. Include the proposal and any corrections in your report.",
+  const report = await agent(wf, critic, "Check each claim against the source text and question. Compare every explicit inclusion with exclusions such as 'only' in other sources. Use done for a supported answer, revise for errors, omitted conflicts, or unlabeled inferences, including in the opening sentence. Check each requested case separately. Include the proposal and any corrections in your report.",
     { ...sources, proposal }, true);
   await route(wf, "exit", "approved");
   await route(wf, "repeat", author, "revise");
@@ -123,7 +123,7 @@ test("Projects: WIKI READER built with Data, Agent, review Loops and Text End fr
   await input(wf, "evidence", "Text");
   const findings = await placeCall(wf, "Research", sources);
   const reviewed = await placeCall(wf, "Writing", { ...sources, findings });
-  const answer = await agent(wf, "Lead", "Answer the question concisely using the reviewed draft and verified findings. For each requested case state what the sources explicitly establish, what is inferred, and any disagreement. Don't generalize evidence about one data type to another. Cite file and paragraph numbers.",
+  const answer = await agent(wf, "Lead", "Answer only the requested cases in under 250 words. Qualify inferences in the opening sentence itself. For each case distinguish direct evidence from inference. Compare the scope of each source's claims, especially restrictive wording like 'only', against other sources' explicit lists. Quote both sides of any conflict and leave it unresolved. Cite files and paragraph numbers. Omit review commentary.",
     { ...sources, findings, reviewed });
   await route(wf, "node", "End");
   for (const [stage, next] of [["Research", "Writing"], ["Writing", "Lead"]]) {
