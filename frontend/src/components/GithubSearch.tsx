@@ -49,8 +49,11 @@ export type GithubSearch = ReturnType<typeof useGithubSearch>;
 
 /** The search box and what it found (`id` prefixes the test ids). Called while its owner renders, so the owner's
  *  rows are made in the order shown. `pr` gives a pull request's row; an issue's row opens the issue. */
-export function githubSearchBox(s: GithubSearch, o: { id: string; pr: (p: FoundPr) => ReactNode; onOpenIssue: (i: FoundIssue) => void; indent?: boolean }) {
+export function githubSearchBox(s: GithubSearch, o: { id: string; pr: (p: FoundPr) => ReactNode; onOpenIssue: (i: FoundIssue) => void; indent?: boolean;
+  /** false: the caller shows its own button that opens the search (s.setText("")); nothing is shown while it is closed */
+  opener?: boolean }) {
   const what = s.kind === "pr" ? "PRs" : s.kind === "issue" ? "issues" : "PRs and issues";
+  if (s.text === null && o.opener === false) return null;
   return (
     <div className="reviews-search">
       {s.text === null ? (

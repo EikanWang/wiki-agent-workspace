@@ -28,8 +28,16 @@ export default function DeferMenu({ pr, onDefer, label = false }: { pr: string; 
   useEffect(() => {
     if (!open) return;
     const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    // Escape closes it (and gives the focus back to ⏰ when it was in the menu)
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setOpen(false);
+      if (ref.current?.contains(document.activeElement)) ref.current.querySelector<HTMLElement>(".defer-btn")?.focus();
+    };
     document.addEventListener("mousedown", off);
-    return () => document.removeEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
   }, [open]);
   const go = async (until: Date | null, onActivity: boolean) => {
     setBusy(true);
@@ -42,8 +50,8 @@ export default function DeferMenu({ pr, onDefer, label = false }: { pr: string; 
   };
   return (
     <span className="level-menu defer-menu" ref={ref} onClick={(e) => e.stopPropagation()}>
-      <span role="button" tabIndex={0} className={label ? "btn small defer-btn labeled" : "icon-btn small defer-btn"} title="Defer this review (it leaves the list for a while)" aria-label="Defer review"
-        onClick={() => setOpen((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter") setOpen((v) => !v); }} data-testid={label ? "pr-defer" : "review-defer"}>⏰{label ? " Defer review" : ""}</span>
+      <span role="button" tabIndex={0} className={label ? "btn small defer-btn labeled" : "icon-btn small defer-btn"} title="Defer this review (it leaves the list for a while)" aria-label="Defer review" aria-haspopup="true" aria-expanded={open}
+        onClick={() => setOpen((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }} data-testid={label ? "pr-defer" : "review-defer"}>⏰{label ? " Defer review" : ""}</span>
       {open && (
         <span className="level-pop defer-pop" data-testid="defer-pop">
           <span className="muted small">Defer the review of {pr}</span>

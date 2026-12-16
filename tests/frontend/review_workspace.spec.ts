@@ -1,0 +1,427 @@
+/** The PR Review workspace around a pull request: a compact review queue (one filter row, folded Filters with chips,
+ * one-line warnings), the active PR marked, the layout buttons (Queue / Discussion / Focus) and their remembered
+ * state, focus mode that puts back what was open, and the same on a phone. The PR's own pages are not tested here. */
+import { expect, test, type Page } from "@playwright/test";
+
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+
+async function signInWithGithub(page: Page, badge = "4") {
+  await page.goto("/");
+  const opts = await (await page.request.get("/api/v1/auth/options")).json();
+  if (opts.github_setup) {
+    // first time: the app manifest flow against the fake GitHub signs in; sign out to land on the normal login
+    await page.getByTestId("login-github").click();
+    await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+    await page.getByTestId("account-menu").click();
+    await page.getByTestId("sign-out").click();
+    await expect(page.getByTestId("login-github")).toHaveAttribute("href", "/api/v1/auth/github/start");
+  }
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("account-menu")).toBeVisible({ timeout: 15000 }); // view-document: not on a phone
+  await expect(page.getByTestId("activity-reviews-badge")).toHaveText(badge, { timeout: 15000 });
+}
+
+async function openQueue(page: Page) {
+  if (!(await page.getByTestId("reviews-panel").isVisible())) await page.getByTestId("activity-reviews").click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+}
+
+/** Open #101 with its discussion page (the agent's wiki chosen), so the discussion panel exists. */
+async function openPr101(page: Page) {
+  await page.locator('[data-testid="review-pr"][data-number="101"]').click();
+  await expect(page.getByTestId("pr-view")).toBeVisible();
+  await expect(page.getByTestId("pr-wiki-select").or(page.getByTestId("pr-wiki-use"))).toBeVisible({ timeout: 15000 });
+  if (await page.getByTestId("pr-wiki-use").isVisible()) await page.getByTestId("pr-wiki-use").click();
+  await expect(page.getByTestId("ws-toggle-discussion")).toBeEnabled({ timeout: 15000 });
+}
+
+/** The wiki's file tree in the side list (its activity clicked again folds the list: unfold it then). */
+async function showWikiTree(page: Page) {
+  if ((await page.getByTestId("activity-files").getAttribute("aria-pressed")) !== "true") await page.getByTestId("activity-files").click();
+  if (await page.getByTestId("sidebar-list-unfold").isVisible()) await page.getByTestId("sidebar-list-unfold").click();
+  await expect(page.locator(".tree-row").first()).toBeVisible();
+}
+
+const prefs = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("waw.prefs") || "{}"));
+
+test("review queue at 1366x768: compact controls, one-line warning, 4+ readable rows, active PR marked", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  const list = page.getByTestId("reviews-list");
+  const rows = page.locator('[data-testid="reviews-list"] [data-testid="review-pr"]');
+  await expect(rows.first()).toBeVisible();
+
+  // the controls are one row: filter box, GitHub search, Filters (folded)
+  const controls = await page.getByTestId("reviews-controls").boundingBox();
+  expect(controls!.height).toBeLessThan(44);
+  await expect(page.getByTestId("reviews-filter-box")).toHaveCount(0);
+  await expect(page.getByTestId("reviews-filters-toggle")).toHaveAttribute("aria-expanded", "false");
+
+  // the SAML warning is one line; Details shows all of it
+  const note = page.getByTestId("reviews-note");
+  await expect(note).toContainText("SAML");
+  expect((await note.boundingBox())!.height).toBeLessThan(30);
+  await page.getByTestId("reviews-note-toggle").click();
+  await expect(page.getByTestId("reviews-note-toggle")).toHaveAttribute("aria-expanded", "true");
+  expect((await note.boundingBox())!.height).toBeGreaterThan(30);
+  await page.getByTestId("reviews-note-toggle").click();
+
+  // the summary's details (counts) are folded behind Details
+  await expect(page.getByTestId("reviews-shown")).toContainText("shown");
+  await expect(page.getByTestId("reviews-details")).toBeHidden();
+  await page.getByTestId("reviews-details-toggle").click();
+  await expect(page.getByTestId("reviews-details")).toBeVisible();
+  await expect(page.getByTestId("reviews-details")).toContainText("Requests and mentions");
+  await page.getByTestId("reviews-details-toggle").click();
+
+  // at least four PR rows fit in the list, their titles wide enough to read
+  const listBox = (await list.boundingBox())!;
+  const visibleRows = await rows.evaluateAll((els, bottom) => els.filter((e) => {
+    const r = e.getBoundingClientRect();
+    return r.height > 0 && r.top >= 0 && r.bottom <= bottom;
+  }).length, listBox.y + listBox.height);
+  expect(visibleRows).toBeGreaterThanOrEqual(4);
+  const titleWidth = await rows.first().locator(".review-pr-title").evaluate((e) => e.getBoundingClientRect().width);
+  expect(titleWidth).toBeGreaterThan(140);
+  // the secondary line (number, author, age, size) is one line
+  const metaLine = await rows.first().locator(".review-pr-line").evaluate((e) => e.getBoundingClientRect().height);
+  expect(metaLine).toBeLessThan(20);
+  // batch selection is still there
+  await expect(rows.first().getByTestId("review-select")).toHaveAttribute("role", "checkbox");
+
+  // the PR opened in front is marked (and only it)
+  await openPr101(page);
+  const active = page.locator('[data-testid="review-pr"][data-active="1"]');
+  await expect(active).toHaveCount(1);
+  await expect(active).toHaveAttribute("data-number", "101");
+  await expect(active).toHaveAttribute("aria-current", "page");
+  await page.screenshot({ path: test.info().outputPath("review-queue-1366.png") });
+});
+
+test("review queue: Filters fold the options, count and chip what differs from the defaults, and are remembered", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  const toggle = page.getByTestId("reviews-filters-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId("reviews-filter-box")).toBeVisible();
+  await expect(page.getByTestId("reviews-filters-count")).toHaveCount(0);
+  await page.getByTestId("reviews-source").selectOption("requested");
+  await page.getByTestId("reviews-sort").selectOption("size");
+  await expect(page.getByTestId("reviews-filters-count")).toHaveText("2");
+  // folded: the options show as chips; a chip clears its option
+  await toggle.click();
+  await expect(page.getByTestId("reviews-filter-box")).toHaveCount(0);
+  const chips = page.getByTestId("reviews-active-filter");
+  await expect(chips).toHaveCount(2);
+  await page.locator('[data-testid="reviews-active-filter"][data-key="sort"]').click();
+  await expect(chips).toHaveCount(1);
+  await expect(page.getByTestId("reviews-filters-count")).toHaveText("1");
+  // unfolded again after a reload, Reset filters clears the rest
+  await toggle.click();
+  await page.reload();
+  await expect(page.getByTestId("reviews-filter-box")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("reviews-source")).toHaveValue("requested");
+  await page.getByTestId("reviews-filters-reset").click();
+  await expect(page.getByTestId("reviews-source")).toHaveValue("all");
+  await expect(page.getByTestId("reviews-filters-count")).toHaveCount(0);
+  // the filter box: Esc clears it
+  await page.getByTestId("reviews-filter").fill("torch-xpu-ops");
+  await expect(page.locator('[data-testid="review-group"][data-repo="pytorch/pytorch"]')).toHaveCount(0);
+  await page.getByTestId("reviews-filter").press("Escape");
+  await expect(page.getByTestId("reviews-filter")).toHaveValue("");
+  await expect(page.locator('[data-testid="review-group"][data-repo="pytorch/pytorch"]')).toHaveCount(1);
+});
+
+test("review workspace: the discussion panel stays folded while empty, toggles explicitly (remembered); focus mode restores the layout", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  await openPr101(page);
+  const discussion = page.getByTestId("ws-toggle-discussion");
+  const queue = page.getByTestId("ws-toggle-queue");
+  const focus = page.getByTestId("ws-focus");
+
+  // no discussion yet and no choice made: a thin strip, not an empty column
+  await expect(discussion).toHaveAttribute("aria-pressed", "false");
+  await expect(discussion).toHaveAccessibleName("Agent discussion (0)");
+  await expect(page.getByTestId("panel-expand")).toBeVisible();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  const prRight = () => page.getByTestId("pr-view").evaluate((e) => e.getBoundingClientRect().right);
+  expect(await prRight()).toBeGreaterThan(1366 - 60);
+
+  // shown on request, with the PR it is about; the choice is kept over a reload
+  await discussion.click();
+  await expect(discussion).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await expect(page.getByTestId("panel-context")).toContainText("#101 pytorch/pytorch");
+  expect((await prefs(page)).prPanelOpen).toBe(true);
+  await page.reload();
+  await expect(page.getByTestId("pr-view")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("discussion-panel")).toBeVisible({ timeout: 15000 });
+  // folding it with its own › is remembered too
+  await page.getByTestId("panel-collapse").click();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await expect(discussion).toHaveAttribute("aria-pressed", "false");
+  expect((await prefs(page)).prPanelOpen).toBe(false);
+  await discussion.click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+
+  // queue toggle
+  await expect(queue).toHaveAttribute("aria-pressed", "true");
+  await queue.click();
+  await expect(page.getByTestId("reviews-panel")).toBeHidden();
+  await expect(queue).toHaveAttribute("aria-pressed", "false");
+  await queue.click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+
+  // focus mode folds both; ending it puts back what was open
+  await focus.click();
+  await expect(focus).toHaveAttribute("aria-pressed", "true");
+  await expect(focus).toContainText("Exit focus");
+  await expect(page.getByTestId("reviews-panel")).toBeHidden();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  expect(await prRight()).toBeGreaterThan(1366 - 60);
+  await page.screenshot({ path: test.info().outputPath("review-focus-1366.png") });
+  // remembered over a reload, and Esc ends it
+  await page.reload();
+  await expect(page.getByTestId("pr-view")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("ws-focus")).toHaveAttribute("aria-pressed", "true");
+  await page.locator("body").press("Escape");
+  await expect(page.getByTestId("ws-focus")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+
+  // a layout with the queue folded comes back folded (only what was open is reopened); Alt+Shift+F toggles
+  await queue.click();
+  await page.keyboard.press("Alt+Shift+KeyF");
+  await expect(focus).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await page.keyboard.press("Alt+Shift+KeyF");
+  await expect(focus).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await expect(page.getByTestId("reviews-panel")).toBeHidden();
+  await expect(queue).toHaveAttribute("aria-pressed", "false");
+});
+
+test("review workspace on a phone (390x844): the bottom tabs reach the queue, the PR and its discussion", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signInWithGithub(page);
+  await page.getByTestId("mobile-nav-list").click();
+  await openQueue(page);
+  await expect(page.getByTestId("mobile-nav-list")).toHaveText("Reviews");
+  // the controls fit the width, the filter box and Filters on one row
+  const fits = await page.getByTestId("reviews-controls").evaluate((e) => e.scrollWidth <= e.clientWidth + 1);
+  expect(fits).toBe(true);
+  const rows = page.locator('[data-testid="reviews-list"] [data-testid="review-pr"]');
+  await expect(rows.first()).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("review-queue-mobile.png") });
+  await openPr101(page);
+  await expect(page.getByTestId("mobile-nav-doc")).toHaveText("PR #101");
+  await expect(page.getByTestId("mobile-nav-doc")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("workspace-controls")).toBeHidden();
+  await page.getByTestId("mobile-nav-chat").click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await expect(page.getByTestId("panel-context")).toContainText("#101 pytorch/pytorch");
+  await expect(page.getByTestId("pr-view")).toBeHidden();
+  await page.screenshot({ path: test.info().outputPath("review-discussion-mobile.png") });
+  await page.getByTestId("mobile-nav-list").click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+  await expect(page.locator('[data-testid="review-pr"][data-active="1"]')).toHaveAttribute("data-number", "101");
+});
+
+test("focus mode: only with a PR in front (button and Alt+Shift+F), the saved layout untouched — an unset discussion setting stays unset", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  // a wiki document in front: no Focus button, the shortcut does nothing, nothing is saved
+  await showWikiTree(page);
+  const dir = page.locator(".tree-row.dir", { hasText: "docs" });
+  if ((await page.getByTestId("tree-file-docs/guide.md").count()) === 0) await dir.locator(".chev").click();
+  await page.getByTestId("tree-file-docs/guide.md").click();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+  await expect(page.getByTestId("ws-focus")).toHaveCount(0);
+  const tree = page.getByTestId("tree-file-docs/guide.md");
+  await page.locator("body").press("Alt+Shift+KeyF");
+  await expect(tree).toBeVisible();
+  await expect(page.getByTestId("panel-collapse").or(page.getByTestId("discussion-panel")).first()).toBeVisible();
+  expect((await prefs(page)).prFocus).toBeFalsy();
+
+  // a PR: the shortcut turns focus on; the saved settings do not change
+  await openQueue(page);
+  await openPr101(page);
+  const before = await prefs(page);
+  expect(before.prPanelOpen).toBeUndefined();
+  await page.locator("body").press("Alt+Shift+KeyF");
+  const focus = page.getByTestId("ws-focus");
+  await expect(focus).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("reviews-panel")).toBeHidden();
+  let now = await prefs(page);
+  expect(now.prFocus).toBe(true);
+  expect(now.listOpen).toBe(before.listOpen);
+  expect("prPanelOpen" in now).toBe(false);
+
+  // the explicit buttons still work in focus mode, for this focus only
+  const queue = page.getByTestId("ws-toggle-queue");
+  const discussion = page.getByTestId("ws-toggle-discussion");
+  await queue.click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+  await expect(queue).toHaveAttribute("aria-pressed", "true");
+  await discussion.click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  await expect(discussion).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("panel-collapse").click();
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await page.getByTestId("panel-expand").click();
+  await expect(page.getByTestId("discussion-panel")).toBeVisible();
+  now = await prefs(page);
+  expect("prPanelOpen" in now).toBe(false);
+  expect(now.listOpen).toBe(before.listOpen);
+  await expect(focus).toHaveAttribute("aria-pressed", "true");
+
+  // another tab (a document) in front: the normal layout, no focus leaking into it; back on the PR: focus again
+  await page.locator('[data-testid="doc-tab"]', { hasText: "guide" }).click();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
+  await expect(page.getByTestId("ws-focus")).toHaveCount(0);
+  await showWikiTree(page);
+  await expect(tree).toBeVisible();
+  await page.locator('[data-testid="doc-tab"][data-ws="github"]').click();
+  await expect(page.getByTestId("pr-view")).toBeVisible();
+  await expect(focus).toHaveAttribute("aria-pressed", "true");
+
+  // ending focus: the saved layout as it was — the discussion again by its unset default (folded: no threads)
+  await focus.click();
+  await expect(focus).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("discussion-panel")).toHaveCount(0);
+  await expect(page.getByTestId("panel-expand")).toBeVisible();
+  expect("prPanelOpen" in (await prefs(page))).toBe(false);
+  // still so after a reload, and focus (turned on again) is remembered over a reload
+  await page.reload();
+  await expect(page.getByTestId("pr-view")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("panel-expand")).toBeVisible({ timeout: 15000 });
+  await page.keyboard.press("Alt+Shift+KeyF");
+  await expect(focus).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(page.getByTestId("ws-focus")).toHaveAttribute("aria-pressed", "true", { timeout: 15000 });
+  await expect(page.getByTestId("reviews-panel")).toBeHidden();
+  await page.locator("body").press("Escape");
+  await expect(page.getByTestId("ws-focus")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("panel-expand")).toBeVisible();
+  expect("prPanelOpen" in (await prefs(page))).toBe(false);
+});
+
+test("review workspace: a window crossing the phone width switches layout without a reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  await openPr101(page);
+  await expect(page.getByTestId("workspace-controls")).toBeVisible();
+  const listOpenBefore = (await prefs(page)).listOpen;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId("workspace-controls")).toBeHidden();
+  await expect(page.getByTestId("mobile-nav-doc")).toHaveText("PR #101");
+  await page.getByTestId("mobile-nav-list").click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+  // a tap on the current activity on a phone does not fold the list saved for the desktop
+  await page.getByTestId("activity-reviews").click();
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+  expect((await prefs(page)).listOpen).toBe(listOpenBefore);
+  // focus mode is not for phones (the bottom tabs are): the shortcut does nothing
+  await page.locator("body").press("Alt+Shift+KeyF");
+  expect((await prefs(page)).prFocus).toBeFalsy();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await expect(page.getByTestId("workspace-controls")).toBeVisible();
+  await expect(page.getByTestId("ws-toggle-queue")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("reviews-panel")).toBeVisible();
+});
+
+test("review queue: the agent's suggestions to confirm keep their own line, never cut off by labels and badges", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.route("**/api/v1/github/reviews*", async (route) => {
+    const response = await route.fetch();
+    const queue = await response.json();
+    queue.items = queue.items.map((pr: Record<string, unknown>) => pr.number !== 101 ? pr : {
+      ...pr, mentioned: true, mention_who: "bob", requested_by: "carol", my_activity: "news", since_mine: ["2 commits", "3 comments"],
+      labels: [{ name: "module: xpu", color: "ededed" }, { name: "open source", color: "ededed" }],
+      agent_review: { state: "waiting", proposed: 3 },
+    });
+    await route.fulfill({ response, json: queue });
+  });
+  await signInWithGithub(page);
+  await openQueue(page);
+  const row = page.locator('[data-testid="reviews-list"] [data-testid="review-pr"][data-number="101"]');
+  {
+    const id = "review-agent-waiting";
+    const badge = row.getByTestId(id);
+    await expect(badge).toBeVisible();
+    // inside the row and not clipped by a parent cutting overflow
+    const clipped = await badge.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      for (let p = el.parentElement; p && !p.matches('[data-testid="review-pr"]'); p = p.parentElement) {
+        const s = getComputedStyle(p);
+        if (s.overflow !== "visible" || s.overflowY !== "visible") {
+          const b = p.getBoundingClientRect();
+          if (r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5 || r.left < b.left - 0.5 || r.right > b.right + 0.5) return true;
+        }
+      }
+      const row = el.closest('[data-testid="review-pr"]')!.getBoundingClientRect();
+      return r.bottom > row.bottom + 0.5 || r.right > row.right + 0.5;
+    });
+    expect(clipped, id).toBe(false);
+  }
+  await expect(row.getByTestId("review-agent-waiting")).toContainText("3 suggestions to confirm");
+  await expect(row.getByTestId("review-pr-status").getByTestId("review-agent-waiting")).toHaveCount(1);
+});
+
+test("review queue: ⏰ defer and ⊘ hide are always there, cover no text and work from the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signInWithGithub(page);
+  await openQueue(page);
+  const rows = page.locator('[data-testid="reviews-list"] [data-testid="review-pr"]');
+  await expect(rows.first()).toBeVisible();
+  await page.mouse.move(1300, 700); // no row hovered
+  for (const row of await rows.all()) {
+    const overlap = await row.evaluate((el) => {
+      const box = (s: string) => [...el.querySelectorAll(s)].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+      const hit = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      const actions = box('[data-testid="review-defer"], [data-testid="review-hide-pr"]');
+      const text = box(".review-pr-title, .review-pr-line, .review-pr-status, .review-pr-meta");
+      const opacity = [...el.querySelectorAll<HTMLElement>(".review-pr-actions")].map((e) => Number(getComputedStyle(e).opacity));
+      return { n: actions.length, hits: actions.some((a) => text.some((t) => hit(a, t))), opacity: Math.min(...opacity) };
+    });
+    expect(overlap.n).toBe(2);
+    expect(overlap.hits).toBe(false);
+    expect(overlap.opacity).toBeGreaterThan(0.3); // dimmed, not invisible
+  }
+  // the keyboard: Tab reaches ⏰, Enter / Space opens its menu, Escape leaves it closed
+  const defer = rows.first().getByTestId("review-defer");
+  await defer.focus();
+  expect(await defer.evaluate((e) => Number(getComputedStyle(e.closest(".review-pr-actions")!).opacity))).toBe(1);
+  await page.keyboard.press("Space");
+  await expect(page.getByTestId("defer-pop")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("defer-pop")).toHaveCount(0);
+  await expect(rows.first().getByTestId("review-hide-pr")).toHaveAttribute("role", "button");
+  await expect(rows.first().getByTestId("review-hide-pr")).toHaveAttribute("tabindex", "0");
+});
+
+test.describe("on a touch screen", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("⏰ defer and ⊘ hide show in full, as finger-sized targets", async ({ page }) => {
+    await signInWithGithub(page);
+    await page.getByTestId("mobile-nav-list").tap();
+    await openQueue(page);
+    const row = page.locator('[data-testid="reviews-list"] [data-testid="review-pr"]').first();
+    await expect(row).toBeVisible();
+    for (const id of ["review-defer", "review-hide-pr"]) {
+      const b = (await row.getByTestId(id).boundingBox())!;
+      expect(b.width).toBeGreaterThanOrEqual(28);
+      expect(b.height).toBeGreaterThanOrEqual(28);
+    }
+    expect(await row.locator(".review-pr-actions").evaluate((e) => getComputedStyle(e).opacity)).toBe("1");
+    await row.getByTestId("review-defer").tap();
+    await expect(page.getByTestId("defer-pop")).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("review-actions-touch.png") });
+  });
+});

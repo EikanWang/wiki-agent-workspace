@@ -1955,6 +1955,14 @@ test("discussions: ask about the whole document (Markdown and PDF), not only a s
   }
 });
 
+/** The queue's Filters (source, drafts, approved, cc'd by bot, agent reviewed, levels, sort) are folded by default. */
+async function openReviewFilters(page: Page) {
+  const button = page.getByTestId("reviews-filters-toggle");
+  await expect(button).toBeVisible();
+  if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
+  await expect(page.getByTestId("reviews-filter-box")).toBeVisible();
+}
+
 async function signOut(page: Page) {
   await page.getByTestId("account-menu").click();
   await page.getByTestId("sign-out").click();
@@ -2250,8 +2258,10 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   const head = await left('[data-repo="pytorch/pytorch"] .review-group-head .chev');
   const section = await left('[data-repo="pytorch/pytorch"] [data-category="todo"] .review-section-head .chev');
   const row = await left('[data-repo="pytorch/pytorch"] [data-category="todo"] [data-testid="review-pr"] .review-pr-main');
-  expect(section - head).toBeGreaterThanOrEqual(12);
+  // compact: a small step per level, so the titles keep the width
+  expect(section - head).toBeGreaterThanOrEqual(8);
   expect(row - section).toBeGreaterThanOrEqual(12);
+  expect(row - head).toBeLessThanOrEqual(48);
   // no chips to hide a category: every category is always listed
   await expect(page.getByTestId("reviews-categories")).toHaveCount(0);
   await expect(page.getByTestId("reviews-category")).toHaveCount(0);
@@ -2337,6 +2347,7 @@ test("GitHub review hub: only the owner's GitHub sign-in sees it; queue grouped 
   const prs = page.locator('[data-repo="pytorch/pytorch"] [data-category="todo"] [data-testid="review-pr"]');
   await expect(prs).toHaveCount(2);
   await expect(prs.first()).toHaveAttribute("data-number", "101"); // recently updated first
+  await openReviewFilters(page);
   await page.getByTestId("reviews-drafts").check();
   await expect(prs).toHaveCount(3);
   await page.getByTestId("reviews-sort").selectOption("size");
@@ -2392,6 +2403,7 @@ test("GitHub review sources: requests, mentions, overlap and persistence", async
   await page.getByTestId("login-github").click();
   await page.getByTestId("activity-reviews").click();
   const rows = page.getByTestId("review-pr");
+  await openReviewFilters(page);
   const source = page.getByTestId("reviews-source");
   await expect(rows).toHaveCount(3);
   await expect(page.getByTestId("review-requested")).toHaveCount(2);
@@ -2412,7 +2424,8 @@ test("GitHub review sources: requests, mentions, overlap and persistence", async
   await expect(rows).toHaveCount(1);
   await page.screenshot({ path: test.info().outputPath("review-sources-desktop.png") });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Wiki", exact: true }).click();
+  await page.getByTestId("mobile-nav-list").click();
+  await expect(page.getByTestId("mobile-nav-list")).toHaveText("Reviews");
   await expect(source).toBeVisible();
   const fits = await source.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
@@ -2446,6 +2459,7 @@ test("GitHub reviews: PRs only cc'd by a bot are hidden unless asked for", async
   await expect(rows).toHaveCount(2);
   await expect(page.getByTestId("review-mentioned")).toHaveText("@mentioned by alice");
   await expect(page.getByTestId("reviews-bot-cc-hidden")).toContainText("1 cc'd by bot hidden");
+  await openReviewFilters(page);
   const toggle = page.getByTestId("reviews-bot-cc");
   await expect(toggle).not.toBeChecked();
   await toggle.check();
@@ -2532,6 +2546,7 @@ test("GitHub review hub: priority requests, hide a repository, watch a repositor
   await expect(level(201)).toHaveAttribute("title", /agent: fake decision P0/);
   await expect(level(104)).toHaveAttribute("data-level", "P1"); // the agent said P2: the hard rule's P1 stays
   // only the urgent ones
+  await openReviewFilters(page);
   await page.getByTestId("reviews-level-filter").selectOption({ label: "only P0" });
   await expect(page.locator('[data-testid="review-group"] [data-testid="review-pr"]')).toHaveCount(1);
   await page.getByTestId("reviews-level-filter").selectOption({ label: "all levels" });
@@ -2581,6 +2596,7 @@ test("GitHub review hub: priority requests, hide a repository, watch a repositor
   // a PR you approved with nothing new since (only a bot commented) is left out until "approved" is ticked
   await expect(page.getByTestId("reviews-approved-hidden")).toContainText("1 PR(s) you approved");
   await expect(page.locator('[data-testid="review-pr"][data-number="106"]')).toHaveCount(0);
+  await openReviewFilters(page);
   await page.getByTestId("reviews-show-approved").click();
   await expect(page.locator('[data-testid="review-pr"][data-number="106"]')).toContainText("✓ approved");
   await page.getByTestId("reviews-show-approved").click();
@@ -3295,6 +3311,7 @@ test("GitHub PR tab: agent review → suggested comments in the diff; discuss, a
   await expect(page.getByTestId("pr-undecided")).toContainText("2 agent suggestion(s) to decide");
   // the Reviews list: a filter for the PRs the agent reviewed whose suggestions wait for you
   await page.getByTestId("reviews-refresh").click();
+  await openReviewFilters(page);
   const waiting = page.getByTestId("reviews-agent-waiting");
   await expect(page.locator("label", { has: waiting })).toContainText("agent reviewed (1)", { timeout: 15000 });
   await waiting.check();

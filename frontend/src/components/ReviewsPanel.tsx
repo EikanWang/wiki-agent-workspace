@@ -310,7 +310,11 @@ const ago = (iso: string) => {
 const CI_LABEL: Record<string, string> = { SUCCESS: "checks passed", FAILURE: "checks failing", ERROR: "checks errored", PENDING: "checks running", EXPECTED: "checks expected" };
 
 /** Sidebar view: the pull requests waiting for your review, grouped by repository. */
-export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: ReviewPR) => void; onOpenPr: (repo: string, number: number, title: string) => void }) {
+export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
+  onOpen: (pr: ReviewPR) => void; onOpenPr: (repo: string, number: number, title: string) => void;
+  /** the PR open in front (its row is marked) */
+  activePr?: { repo: string; number: number } | null;
+}) {
   // Review queue | Monitors (saved GitHub searches per repository; they leave the queue, Deferred and the badge alone)
   const [tab, setTab] = useState<"queue" | "monitors">(() => (tabGet("waw.reviews.tab") === "monitors" ? "monitors" : "queue"));
   useEffect(() => tabSet("waw.reviews.tab", tab), [tab]);
@@ -339,11 +343,22 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
   }, []);
 
   const [settings, setSettings] = useState(false);
+  // the filter and sort options are folded behind one button (remembered); the status details likewise
+  const [filtersOpen, setFiltersOpen] = usePersistedFlag("reviews.filtersOpen");
+  const [detailsOpen, setDetailsOpen] = usePersistedFlag("reviews.detailsOpen");
   const learnSummary = useLearningSummary(true);
   const learnWaiting = learnSummary.proposed + learnSummary.flagged; // lessons the agent learned that wait for you
   // search pull requests and issues on GitHub (beyond the review queue)
   const ghSearch = useGithubSearch();
   const listScroll = useRestoredScroll("reviews.list", !!queue);
+  // a PR opened from elsewhere (a link, Insights, a tab): its row comes into view, once
+  const activeKey = activePr ? prKey(activePr) : null;
+  const shownActive = useRef<string | null>(activeKey);
+  useEffect(() => {
+    if (!activeKey || !queue || shownActive.current === activeKey) return;
+    shownActive.current = activeKey;
+    document.querySelector<HTMLElement>(`[data-testid="reviews-list"] .review-pr.active`)?.scrollIntoView({ block: "nearest" });
+  }, [activeKey, queue]);
   // several PRs selected (checkbox per row) → one Agent review for all of them
   const [selected, setSelected] = useState<Map<string, { repo: string; number: number }>>(() => new Map());
   const lastPick = useRef<string | null>(null);
@@ -475,6 +490,19 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
     });
     if (ok) void change(`hide:${repo}`, { hidden_repos: [...prefs.hidden_repos, repo], watched_repos: prefs.watched_repos.filter((r) => r.toLowerCase() !== repo.toLowerCase()) });
   };
+  // the options that differ from the defaults: counted on the Filters button, chips (click: clear) while it is folded
+  const SOURCE_LABEL: Record<ReviewSource, string> = { all: "All sources", requested: "Review requested", mentioned: "Mentioned", both: "Requested and mentioned" };
+  const SORT_LABEL: Record<Sort, string> = { updated: "Recently updated", waiting: "Waiting longest", size: "Smallest first" };
+  const activeFilters: { key: string; label: string; clear: () => void }[] = [
+    ...(source !== "all" ? [{ key: "source", label: SOURCE_LABEL[source], clear: () => setSource("all") }] : []),
+    ...(maxRank < 99 && levels.length ? [{ key: "levels", label: maxRank === 0 ? `Only ${levels[0]?.id}` : `${levels[0]?.id}–${levels[maxRank]?.id}`, clear: () => setMaxRank(99) }] : []),
+    ...(agentOnly ? [{ key: "agent", label: "Only agent reviewed", clear: () => setAgentOnly(false) }] : []),
+    ...(showDrafts ? [{ key: "drafts", label: "Drafts shown", clear: () => setShowDrafts(false) }] : []),
+    ...(prefs?.show_approved ? [{ key: "approved", label: "Approved shown", clear: () => void change("approved", { show_approved: false }) }] : []),
+    ...(showBotCc ? [{ key: "botcc", label: "cc'd by bot shown", clear: () => setShowBotCc(false) }] : []),
+    ...(sort !== "updated" ? [{ key: "sort", label: `Sort: ${SORT_LABEL[sort]}`, clear: () => setSort("updated") }] : []),
+  ];
+  const resetFilters = () => activeFilters.forEach((f) => f.clear());
   const toggle = (repo: string) => setCollapsed((s) => { const n = new Set(s); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });
   const prRow = (p: ReviewPR, showRepo = false) => {
     const key = prKey(p);
@@ -484,21 +512,41 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
     const brun = batch?.running[key];
     const bfail = batch?.failed[key];
     const auto = batch?.auto?.[key];
+    const isActive = !!activePr && prKey(activePr) === key;
     return (
-    <button key={`${p.repo}#${p.number}`} className={`review-pr ${p.draft ? "draft" : ""} ${p.priority ? "priority" : ""} ${on ? "selected" : ""}`} onClick={(e) => { if (selected.size && (e.ctrlKey || e.metaKey)) { pick(p, false); return; } onOpen(p); }} role="button"
-      title={`${p.repo}#${p.number}\n${p.title}\n${CI_LABEL[p.ci ?? ""] ?? "no checks"}${p.requested_by ? `\nreview requested by ${p.requested_by}${p.requested_by_company ? ` (${p.requested_by_company})` : ""}${p.requested_by_roles ? ` — ${p.requested_by_roles}` : ""}` : ""}${p.author_roles ? `\nauthor ${p.author}: ${p.author_roles}` : ""}${p.teams.length ? `\nalso requested from: ${p.teams.join(", ")}` : ""}${ownedTitle(p)}`}
-      data-testid="review-pr" data-number={p.number} data-repo={p.repo} data-priority={p.priority ? "1" : "0"} data-selected={on ? "1" : "0"}>
+    <button key={`${p.repo}#${p.number}`} className={`review-pr ${p.draft ? "draft" : ""} ${p.priority ? "priority" : ""} ${on ? "selected" : ""} ${isActive ? "active" : ""}`} onClick={(e) => { if (selected.size && (e.ctrlKey || e.metaKey)) { pick(p, false); return; } onOpen(p); }} role="button"
+      aria-current={isActive ? "page" : undefined}
+      title={`${p.repo}#${p.number}\n${p.title}\n${CI_LABEL[p.ci ?? ""] ?? "no checks"}${p.requested_by ? `\nreview requested by ${p.requested_by}${p.requested_by_company ? ` (${p.requested_by_company})` : ""}${p.requested_by_roles ? ` — ${p.requested_by_roles}` : ""}` : ""}${p.author_roles ? `\nauthor ${p.author}: ${p.author_roles}` : ""}${p.teams.length ? `\nalso requested from: ${p.teams.join(", ")}` : ""}${ownedTitle(p)}${isActive ? "\nOpen in the PR tab" : ""}`}
+      data-testid="review-pr" data-number={p.number} data-repo={p.repo} data-priority={p.priority ? "1" : "0"} data-selected={on ? "1" : "0"} data-active={isActive ? "1" : undefined}>
       <span role="checkbox" aria-checked={on} tabIndex={0} className={`review-check ${on ? "on" : ""}`} aria-label={`Select ${p.repo}#${p.number}`}
         title="Select for Agent review (Shift-click: a range)" data-testid="review-select"
         onClick={(e) => { e.stopPropagation(); pick(p, e.shiftKey); }}
         onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); e.stopPropagation(); pick(p, e.shiftKey); } }}>{on ? "✓" : ""}</span>
       <span className={`ci-dot ${(p.ci ?? "none").toLowerCase()}`} aria-label={CI_LABEL[p.ci ?? ""] ?? "no checks"} />
       <span className="review-pr-main">
-        <span className="review-pr-title">
-          <PrStatus state={p.state} draft={p.draft} />{" "}{p.title}
+        <span className="review-pr-title">{p.title}</span>
+        <span className="review-pr-line muted small">
+          <PrStatus state={p.state} draft={p.draft} compact />
+          <span className="review-pr-id">{showRepo ? `${p.repo}` : ""}#{p.number}</span> · <span className="review-pr-author"><GhUser login={p.author} bold={false} inButton /></span> · {ago(p.updated_at)} · <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span>
+        </span>
+        {/* what waits for you (the agent's suggestions, Copilot's must-fix, a deferral): its own line, never cut off */}
+        <span className="review-pr-status small" data-testid="review-pr-status">
+          {p.agent_review?.state === "waiting" && (
+            <span className="git-badge agent-waiting" title="The agent reviewed this PR: apply or discard its suggested comments (Files tab)" data-testid="review-agent-waiting">
+              {" "}🤖 {p.agent_review.proposed ? `${p.agent_review.proposed} suggestion${p.agent_review.proposed > 1 ? "s" : ""} to confirm` : "review to confirm"}
+            </span>
+          )}
+          {(p.agent_review?.state === "running" || brun) && <span className="git-badge" title={`${brun === "preparing" ? "Loading the PR for the agent's review" : "The agent is reviewing this PR"}${auto ? ` (an automatic review: ${auto === "new" ? "you have not reviewed it yet" : "new commits since your review"})` : ""}`} data-testid="review-agent-running" data-auto={auto ? "1" : undefined}> 🤖 {auto ? "auto review: " : ""}{brun === "preparing" ? "starting review…" : "reviewing…"}</span>}
+          {qpos >= 0 && !brun && <span className="git-badge" title={`Waiting for its turn: the agent reviews a few PRs at a time${auto ? ` (an automatic review: ${auto === "new" ? "you have not reviewed it yet" : "new commits since your review"})` : ""}`} data-testid="review-agent-queued" data-auto={auto ? "1" : undefined}> 🤖 {auto ? "auto review queued" : "queued"} ({qpos + 1})</span>}
+          {bfail && !brun && qpos < 0 && <span className="git-badge review-agent-failed" title={`The agent review could not start or failed: ${bfail.error}`} data-testid="review-agent-failed"> 🤖 review failed</span>}
+          {p.copilot_blocked && (
+            <span className="git-badge review-copilot" title={copilotTitle(p.copilot_threads, p.copilot_blocking ?? 0)} data-testid="review-copilot"> 🤖 {p.copilot_blocking ?? 0} must-fix</span>
+          )}
+          {p.deferred_ended && <span className="git-badge approved-news" title={`You deferred it (${deferLabel(p.deferred_ended)}); it is back${p.deferred_ended.note ? `\nnote: ${p.deferred_ended.note}` : ""}`} data-testid="review-defer-ended"> ⏰ back</span>}
+          {p.deferred && <span className="git-badge" title={p.deferred.note || undefined} data-testid="review-deferred-until"> ⏰ {deferLabel(p.deferred)}{p.deferred.note ? ` · ${p.deferred.note}` : ""}</span>}
+          {p.hidden_ended && <span className="git-badge approved-news" title={`You hid it (${new Date(p.hidden_ended.at).toLocaleString()}); it is back: ${p.hidden_ended.why.join(", ")}. Hide it again to start over.`} data-testid="review-hide-ended"> back: {p.hidden_ended.why.join(", ")}</span>}
         </span>
         <span className="review-pr-meta muted small">
-          {showRepo ? `${p.repo}` : ""}#{p.number} · <GhUser login={p.author} bold={false} inButton /> · {ago(p.updated_at)} · <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span>
           {reviewRequested(p) && <span className="git-badge" title="GitHub formally requests your review" data-testid="review-requested"> review requested</span>}
           {p.mentioned && p.mention_by !== "bot" && <span className="git-badge" title={p.mention_who ? `@${p.mention_who} mentioned you in the description or discussion` : "GitHub's mention search includes you in this PR's description or discussion"} data-testid="review-mentioned"> @mentioned{p.mention_who ? ` by ${p.mention_who}` : ""}</span>}
           {p.mention_by === "bot" && <span className="git-badge clean" title="Only a bot's cc line mentions you (e.g. pytorch-bot adding the subscribers of the PR's labels); no person asked for you" data-testid="review-bot-cc"> cc'd by bot</span>}
@@ -513,17 +561,6 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
           )}
           {p.my_review === "CHANGES_REQUESTED" && <span className="git-badge" title="You requested changes"> changes requested</span>}
           {showRepo && categoryOf(p) === "todo" && <span className="git-badge review-todo" title="You have not reviewed or commented yet" data-testid="review-todo"> not reviewed yet</span>}
-          {p.agent_review?.state === "waiting" && (
-            <span className="git-badge agent-waiting" title="The agent reviewed this PR: apply or discard its suggested comments (Files tab)" data-testid="review-agent-waiting">
-              {" "}🤖 {p.agent_review.proposed ? `${p.agent_review.proposed} suggestion${p.agent_review.proposed > 1 ? "s" : ""} to confirm` : "review to confirm"}
-            </span>
-          )}
-          {(p.agent_review?.state === "running" || brun) && <span className="git-badge" title={`${brun === "preparing" ? "Loading the PR for the agent's review" : "The agent is reviewing this PR"}${auto ? ` (an automatic review: ${auto === "new" ? "you have not reviewed it yet" : "new commits since your review"})` : ""}`} data-testid="review-agent-running" data-auto={auto ? "1" : undefined}> 🤖 {auto ? "auto review: " : ""}{brun === "preparing" ? "starting review…" : "reviewing…"}</span>}
-          {qpos >= 0 && !brun && <span className="git-badge" title={`Waiting for its turn: the agent reviews a few PRs at a time${auto ? ` (an automatic review: ${auto === "new" ? "you have not reviewed it yet" : "new commits since your review"})` : ""}`} data-testid="review-agent-queued" data-auto={auto ? "1" : undefined}> 🤖 {auto ? "auto review queued" : "queued"} ({qpos + 1})</span>}
-          {bfail && !brun && qpos < 0 && <span className="git-badge review-agent-failed" title={`The agent review could not start or failed: ${bfail.error}`} data-testid="review-agent-failed"> 🤖 review failed</span>}
-          {p.copilot_blocked && (
-            <span className="git-badge review-copilot" title={copilotTitle(p.copilot_threads, p.copilot_blocking ?? 0)} data-testid="review-copilot"> 🤖 {p.copilot_blocking ?? 0} must-fix</span>
-          )}
           {p.my_activity === "news" && p.my_review !== "APPROVED" && (
             <span className="git-badge approved-news" title={`Since your latest review / comment (${p.my_last_at ? new Date(p.my_last_at).toLocaleString() : ""})`} data-testid="review-since-mine">
               {" "}↻ {(p.since_mine ?? []).join(", ")}
@@ -532,9 +569,6 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
           {p.my_activity === "quiet" && p.my_review !== "APPROVED" && (
             <span className="git-badge clean" title={`Your latest review / comment: ${p.my_last_at ? new Date(p.my_last_at).toLocaleString() : ""}; nothing since`} data-testid="review-quiet"> ✓ commented</span>
           )}
-          {p.deferred_ended && <span className="git-badge approved-news" title={`You deferred it (${deferLabel(p.deferred_ended)}); it is back${p.deferred_ended.note ? `\nnote: ${p.deferred_ended.note}` : ""}`} data-testid="review-defer-ended"> ⏰ back</span>}
-          {p.deferred && <span className="git-badge" title={p.deferred.note || undefined} data-testid="review-deferred-until"> ⏰ {deferLabel(p.deferred)}{p.deferred.note ? ` · ${p.deferred.note}` : ""}</span>}
-          {p.hidden_ended && <span className="git-badge approved-news" title={`You hid it (${new Date(p.hidden_ended.at).toLocaleString()}); it is back: ${p.hidden_ended.why.join(", ")}. Hide it again to start over.`} data-testid="review-hide-ended"> back: {p.hidden_ended.why.join(", ")}</span>}
           {p.labels.slice(0, 2).map((l) => (
             <span key={l.name} className="review-label" style={l.color ? { borderColor: `#${l.color}` } : undefined}>{l.name}</span>
           ))}
@@ -542,17 +576,17 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
       </span>
       <span className="review-pr-side" data-testid="review-pr-side">
         {prefs && !p.deferred && (
-          <DeferMenu pr={`${p.repo}#${p.number}`} onDefer={(d) => change(`defer:${p.repo}#${p.number}`, { defer: d })} />
+          <span className="review-pr-actions">
+            <DeferMenu pr={`${p.repo}#${p.number}`} onDefer={(d) => change(`defer:${p.repo}#${p.number}`, { defer: d })} />
+            <span role="button" tabIndex={0} className="icon-btn small review-hide-pr" aria-label={`Hide ${p.repo}#${p.number}`} data-testid="review-hide-pr"
+              title="Hide this PR: it leaves Reviews (and the badge) until your review is requested or someone @-mentions you directly (bot cc lines do not count). Show it again under ⚙ → Repositories → Hidden PRs."
+              onClick={(e) => { e.stopPropagation(); if (busy === null) void change(`hidepr:${p.repo}#${p.number}`, { hide_pr: { pr: `${p.repo}#${p.number}`, title: p.title } }); }}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); void change(`hidepr:${p.repo}#${p.number}`, { hide_pr: { pr: `${p.repo}#${p.number}`, title: p.title } }); } }}>⊘</span>
+          </span>
         )}
         {prefs && p.deferred && (
           <span role="button" tabIndex={0} className="btn small" onClick={(e) => { e.stopPropagation(); void change(`undefer:${p.repo}#${p.number}`, { undefer: `${p.repo}#${p.number}` }); }}
             title="Back in the list now" data-testid="review-undefer">Back now</span>
-        )}
-        {prefs && !p.deferred && (
-          <span role="button" tabIndex={0} className="icon-btn small review-hide-pr" aria-label={`Hide ${p.repo}#${p.number}`} data-testid="review-hide-pr"
-            title="Hide this PR: it leaves Reviews (and the badge) until your review is requested or someone @-mentions you directly (bot cc lines do not count). Show it again under ⚙ → Repositories → Hidden PRs."
-            onClick={(e) => { e.stopPropagation(); if (busy === null) void change(`hidepr:${p.repo}#${p.number}`, { hide_pr: { pr: `${p.repo}#${p.number}`, title: p.title } }); }}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); void change(`hidepr:${p.repo}#${p.number}`, { hide_pr: { pr: `${p.repo}#${p.number}`, title: p.title } }); } }}>⊘</span>
         )}
         {prefs && (
           <LevelMenu pr={`${p.repo}#${p.number}`} level={p.level} source={p.level_source} reasons={p.level_reasons} levels={levels} compact
@@ -612,7 +646,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
             <span role="button" tabIndex={0} className="icon-btn small review-hide-pr" aria-label={`Hide ${key}`} data-testid="review-hide-issue"
               title="Hide this issue from Reviews (show it again under the Issues list's “hidden”)"
               onClick={(e) => { e.stopPropagation(); if (busy === null) void change(`hidepr:${key}`, { hide_pr: { pr: key, title: i.title } }); }}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); void change(`hidepr:${key}`, { hide_pr: { pr: key, title: i.title } }); } }}>⊘</span>
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); void change(`hidepr:${key}`, { hide_pr: { pr: key, title: i.title } }); } }}>⊘</span>
           )}
           {prefs && (
             <LevelMenu pr={key} level={i.level} source={i.level_source} reasons={i.level_reasons} levels={levels} compact agentOn={false}
@@ -776,46 +810,80 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
       <div className="pad-x"><GithubRate /></div>
       {settings && prefs && <ReviewsSettings prefs={prefs} busy={busy} change={change} auto={queue?.auto_review ?? null} issues={queue?.issues ?? null} problems={[...(queue?.watch_problems ?? []), ...(queue?.codeowned_problems ?? [])]} status={queue?.priority_agent ?? null} maintainers={queue?.maintainers ?? []} codeowned={queue?.codeowned ?? []}
         back={Object.fromEntries([...(queue?.items ?? []), ...(queue?.watched ?? []), ...(queue?.bot_cc ?? [])].filter((p) => p.hidden_ended).map((p) => [prKey(p), p.hidden_ended!.why]))} />}
-      {githubSearchBox(ghSearch, { id: "reviews", indent: true, pr: (p) => prRow(p, true), onOpenIssue: (i) => onOpenPr(i.repo, i.number, `#${i.number} ${i.title}`) })}
-      <div className="reviews-controls">
-        <input className="reviews-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter: repo, title, author, label…" data-testid="reviews-filter" />
-        <div className="reviews-row">
-          <label className="small" htmlFor="reviews-source">Review source</label>
-          <select id="reviews-source" className="reviews-sort" value={source} onChange={(e) => setSource(e.target.value as ReviewSource)} data-testid="reviews-source">
-            <option value="all">All sources</option>
-            <option value="requested">Review requested</option>
-            <option value="mentioned">Mentioned</option>
-            <option value="both">Requested and mentioned</option>
-          </select>
+      {githubSearchBox(ghSearch, { id: "reviews", indent: true, opener: false, pr: (p) => prRow(p, true), onOpenIssue: (i) => onOpenPr(i.repo, i.number, `#${i.number} ${i.title}`) })}
+      <div className="reviews-controls" data-testid="reviews-controls">
+        <div className="reviews-search-row">
+          <input className="reviews-filter" type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter the queue…" aria-label="Filter the queue: repository, title, author, label"
+            title="Repository, title, author, label…" onKeyDown={(e) => { if (e.key === "Escape" && filter) { e.preventDefault(); setFilter(""); } }} data-testid="reviews-filter" />
+          {ghSearch.text === null && (
+            <button className="icon-btn small" onClick={() => ghSearch.setText("")} title="Search pull requests and issues on GitHub (beyond the queue)" aria-label="Search pull requests and issues on GitHub"
+              data-testid="reviews-search-open">🔍</button>
+          )}
+          <button className={`btn small reviews-filters-toggle ${filtersOpen ? "on" : ""}`} onClick={() => setFiltersOpen(!filtersOpen)} aria-expanded={filtersOpen} aria-controls="reviews-filter-box"
+            title={filtersOpen ? "Hide the filter and sort options" : "Filter and sort: source, drafts, approved, bots, agent reviewed, levels, order"} data-testid="reviews-filters-toggle">
+            Filters{activeFilters.length > 0 && <span className="reviews-filters-count" data-testid="reviews-filters-count" aria-label={`${activeFilters.length} active`}>{activeFilters.length}</span>}
+            <span aria-hidden="true">{filtersOpen ? " ▴" : " ▾"}</span>
+          </button>
         </div>
-        <div className="reviews-row">
-          <label className="small" title={`${drafts} draft PR(s)`}>
-            <input type="checkbox" checked={showDrafts} onChange={(e) => setShowDrafts(e.target.checked)} data-testid="reviews-drafts" /> drafts ({drafts})
-          </label>
-          {queue?.prefs && (
-            <label className="small" title="PRs you approved where nothing happened since (no new commits, no comments or reviews from people — bots and GitHub Actions do not count)">
-              <input type="checkbox" checked={queue.prefs.show_approved} disabled={busy !== null}
-                onChange={(e) => void change("approved", { show_approved: e.target.checked })} data-testid="reviews-show-approved" /> approved ({queue.prefs.show_approved ? queue.items.filter((p) => p.approved_no_news).length : queue.approved_hidden ?? 0})
+        {filtersOpen && (
+          <div className="reviews-filter-box" id="reviews-filter-box" role="group" aria-label="Filter and sort the queue" data-testid="reviews-filter-box">
+            <label className="reviews-field">
+              <span>Source</span>
+              <select id="reviews-source" className="reviews-sort" value={source} onChange={(e) => setSource(e.target.value as ReviewSource)} data-testid="reviews-source">
+                <option value="all">All sources</option>
+                <option value="requested">Review requested</option>
+                <option value="mentioned">Mentioned</option>
+                <option value="both">Requested and mentioned</option>
+              </select>
             </label>
-          )}
-          <label className="small" title="PRs that mention you only in a bot-written cc line (e.g. pytorch-bot cc-ing the subscribers of a label), without a review request or a person @-mentioning you. Hidden by default.">
-            <input type="checkbox" checked={showBotCc} onChange={(e) => setShowBotCc(e.target.checked)} data-testid="reviews-bot-cc" /> cc'd by bot ({botCc})
-          </label>
-          <label className="small" title="Only the PRs the agent reviewed whose suggested comments wait for you to apply or discard (drafts included)">
-            <input type="checkbox" checked={agentOnly} onChange={(e) => setAgentOnly(e.target.checked)} data-testid="reviews-agent-waiting" /> 🤖 agent reviewed ({agentWaiting})
-          </label>
-          {levels.length > 0 && (
-            <select className="reviews-sort" value={maxRank} onChange={(e) => setMaxRank(Number(e.target.value))} title="Only PRs at least this urgent" aria-label="Levels" data-testid="reviews-level-filter">
-              <option value={99}>all levels</option>
-              {levels.slice(0, -1).map((l, i) => <option key={l.id} value={i}>{i === 0 ? `only ${l.id}` : `${levels[0].id}–${l.id}`}</option>)}
-            </select>
-          )}
-          <select className="reviews-sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)} data-testid="reviews-sort" aria-label="Sort">
-            <option value="updated">Recently updated</option>
-            <option value="waiting">Waiting longest</option>
-            <option value="size">Smallest first</option>
-          </select>
-        </div>
+            <label className="reviews-field">
+              <span>Sort</span>
+              <select className="reviews-sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)} data-testid="reviews-sort" aria-label="Sort">
+                <option value="updated">Recently updated</option>
+                <option value="waiting">Waiting longest</option>
+                <option value="size">Smallest first</option>
+              </select>
+            </label>
+            {levels.length > 0 && (
+              <label className="reviews-field">
+                <span>Levels</span>
+                <select className="reviews-sort" value={maxRank} onChange={(e) => setMaxRank(Number(e.target.value))} title="Only PRs at least this urgent" aria-label="Levels" data-testid="reviews-level-filter">
+                  <option value={99}>all levels</option>
+                  {levels.slice(0, -1).map((l, i) => <option key={l.id} value={i}>{i === 0 ? `only ${l.id}` : `${levels[0].id}–${l.id}`}</option>)}
+                </select>
+              </label>
+            )}
+            <div className="reviews-checks">
+              <label className="small" title={`${drafts} draft PR(s)`}>
+                <input type="checkbox" checked={showDrafts} onChange={(e) => setShowDrafts(e.target.checked)} data-testid="reviews-drafts" /> drafts ({drafts})
+              </label>
+              {queue?.prefs && (
+                <label className="small" title="PRs you approved where nothing happened since (no new commits, no comments or reviews from people — bots and GitHub Actions do not count)">
+                  <input type="checkbox" checked={queue.prefs.show_approved} disabled={busy !== null}
+                    onChange={(e) => void change("approved", { show_approved: e.target.checked })} data-testid="reviews-show-approved" /> approved ({queue.prefs.show_approved ? queue.items.filter((p) => p.approved_no_news).length : queue.approved_hidden ?? 0})
+                </label>
+              )}
+              <label className="small" title="PRs that mention you only in a bot-written cc line (e.g. pytorch-bot cc-ing the subscribers of a label), without a review request or a person @-mentioning you. Hidden by default.">
+                <input type="checkbox" checked={showBotCc} onChange={(e) => setShowBotCc(e.target.checked)} data-testid="reviews-bot-cc" /> cc'd by bot ({botCc})
+              </label>
+              <label className="small" title="Only the PRs the agent reviewed whose suggested comments wait for you to apply or discard (drafts included)">
+                <input type="checkbox" checked={agentOnly} onChange={(e) => setAgentOnly(e.target.checked)} data-testid="reviews-agent-waiting" /> 🤖 agent reviewed ({agentWaiting})
+              </label>
+            </div>
+            {activeFilters.length > 0 && (
+              <button className="link-btn small reviews-filters-reset" onClick={resetFilters} data-testid="reviews-filters-reset">Reset filters</button>
+            )}
+          </div>
+        )}
+        {!filtersOpen && activeFilters.length > 0 && (
+          <div className="reviews-active-filters" aria-label="Active filters" data-testid="reviews-active-filters">
+            {activeFilters.map((f) => (
+              <button key={f.key} className="reviews-chip" onClick={f.clear} title={`${f.label}: click to clear`} aria-label={`Clear filter: ${f.label}`} data-testid="reviews-active-filter" data-key={f.key}>
+                {f.label} <span aria-hidden="true">×</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {(selected.size > 0 || batchBusy > 0 || batchNote) && (
         <div className="reviews-batch-bar" data-testid="reviews-batch-bar">
@@ -847,10 +915,20 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
       <div className="tree-body" data-testid="reviews-list" ref={listScroll}>
         {!queue && loading && <div className="tree-loading">Loading review requests and mentions from GitHub… (the very first load can take ~30 s; after that the last list shows at once while it refreshes)</div>}
         {error && <div className="tree-error" role="alert" data-testid="reviews-error">{error}</div>}
-        {queue?.refresh_error && <div className="tree-error stale">Could not refresh ({queue.refresh_error.message}); showing the earlier list.</div>}
-        {queue?.note && <div className="reviews-note small" data-testid="reviews-note">{queue.note}</div>}
+        {queue?.refresh_error && <Notice tone="error" text={`Could not refresh (${queue.refresh_error.message}); showing the earlier list.`} testId="reviews-refresh-error" />}
+        {queue?.note && <Notice tone="warn" text={queue.note} testId="reviews-note" />}
         {queue && (
-          <div className="muted small reviews-meta">
+          <div className="muted small reviews-meta reviews-summary" data-testid="reviews-summary">
+            <span className="reviews-summary-line">
+              <strong className="reviews-shown" data-testid="reviews-shown">{shown} shown</strong>
+              <span title="Review requests and mentions in the queue">&nbsp;of {queue.items.length - owned}{queue.truncated ? "+" : ""}</span>
+              <span>{queue.refreshing ? " · refreshing…" : ` · ${ago(queue.fetched_at)} ago`}</span>
+              <span className="spacer" />
+              <GhRefreshSelect kind="reviews" testId="reviews-auto-refresh" title="How often the Reviews list (and its badge) refreshes from GitHub on its own; ↻ refreshes now" />
+              <button className="link-btn small reviews-details-toggle" onClick={() => setDetailsOpen(!detailsOpen)} aria-expanded={detailsOpen} aria-controls="reviews-details"
+                title={detailsOpen ? "Hide the details" : "What is hidden, deferred, waiting…"} data-testid="reviews-details-toggle">{detailsOpen ? "Less" : "Details"}</button>
+            </span>
+            <span className="reviews-details" id="reviews-details" hidden={!detailsOpen} data-testid="reviews-details">
             Requests and mentions: {queue.items.length - owned}{queue.truncated ? `+ (of ${queue.total})` : ""}
             {owned > 0 && <span title="Not requested from you, but they touch files you own in CODEOWNERS" data-testid="reviews-codeowned-count"> · touching your files: {owned}</span>} · showing {shown}
             {deferred.length > 0 && <span data-testid="reviews-deferred-count"> · {deferred.length} deferred</span>}
@@ -861,11 +939,11 @@ export default function ReviewsPanel({ onOpen, onOpenPr }: { onOpen: (pr: Review
             {filter.trim() && <span> · filtered</span>}
             {agentOnly && <span> · only those the agent reviewed, waiting for you</span>}
             {maxRank < 99 && <span> · only {levels[0]?.id}–{levels[maxRank]?.id}</span>}
+            {` · updated ${ago(queue.fetched_at)} ago`}
+            </span>
             {queue.priority_agent && queue.priority_agent.running.length + queue.priority_agent.queued > 0 && (
-              <span data-testid="reviews-classifying"> · 🤖 deciding levels of {queue.priority_agent.running.length + queue.priority_agent.queued} PR(s){queue.priority_agent.files_summarizing ? ` (summarizing ${queue.priority_agent.files_summarizing} files)` : ""}…</span>
+              <span className="reviews-summary-line" data-testid="reviews-classifying">🤖 deciding levels of {queue.priority_agent.running.length + queue.priority_agent.queued} PR(s){queue.priority_agent.files_summarizing ? ` (summarizing ${queue.priority_agent.files_summarizing} files)` : ""}…</span>
             )}
-            {queue.refreshing ? " · refreshing…" : ` · updated ${ago(queue.fetched_at)} ago`}
-            {" · "}<GhRefreshSelect kind="reviews" testId="reviews-auto-refresh" title="How often the Reviews list (and its badge) refreshes from GitHub on its own; ↻ refreshes now" />
           </div>
         )}
         {queue && shown === 0 && waitingCopilot === 0 && <div className="tree-empty">{queue.items.length ? "Nothing matches the filter." : "No pull requests are waiting for your review. 🎉"}</div>}
@@ -995,11 +1073,23 @@ function ReviewsSettings({ prefs, busy, change, auto, issues, problems, status, 
   );
 }
 
+/** A long warning as one line (its start, the whole text as tooltip); Details shows all of it. */
+function Notice({ text, tone, testId }: { text: string; tone: "warn" | "error"; testId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`reviews-notice ${tone} ${open ? "open" : ""}`} role={tone === "error" ? "alert" : "status"} data-testid={testId}>
+      <span aria-hidden="true">⚠</span>
+      <span className="reviews-notice-text" title={open ? undefined : text}>{text}</span>
+      <button className="link-btn small" onClick={() => setOpen(!open)} aria-expanded={open} data-testid={`${testId}-toggle`}>{open ? "Less" : "Details"}</button>
+    </div>
+  );
+}
+
 /** Where a PR stands, next to its CI signal: Draft / Ready for review (open), Merged, Closed. */
-export function PrStatus({ state, draft }: { state?: string | null; draft?: boolean }) {
+export function PrStatus({ state, draft, compact = false }: { state?: string | null; draft?: boolean; compact?: boolean }) {
   const st = (state ?? "OPEN").toUpperCase();
   const [cls, label] = st === "MERGED" ? ["merged", "Merged"] : st === "CLOSED" ? ["closed", "Closed"] : draft ? ["draft", "Draft"] : ["ready", "Ready"];
-  return <span className={`pr-status ${cls}`} title={st === "OPEN" ? (draft ? "Draft: not ready for review yet" : "Open and ready for review") : label} data-testid="pr-status" data-status={cls}>{label}</span>;
+  return <span className={`pr-status ${cls} ${compact ? "compact" : ""}`} title={st === "OPEN" ? (draft ? "Draft: not ready for review yet" : "Open and ready for review") : label} data-testid="pr-status" data-status={cls}>{label}</span>;
 }
 
 const SKIPPED: Record<string, string> = {

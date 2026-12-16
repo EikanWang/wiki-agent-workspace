@@ -278,6 +278,20 @@ priority level first**, then your sort:
 3. **Commented, nothing new** (*medium*) — ✓ commented, and nothing for you since: other people's reviews and
    comments that do not reply to, mention or quote you keep a PR here.
 
+**The review workspace.** With a pull request open, the right end of the tab row has three layout buttons: **☰
+Queue** shows or folds the review queue, **💬 Discussion (n)** shows or folds the agent discussion of this PR (its
+panel names the PR: *Agent discussion · #123 owner/repo*; the button is greyed out until you choose the agent's wiki
+in the PR), and **⤢ Focus** folds both so the PR takes the whole width — **Exit focus** (or `Esc`, or `Alt+Shift+F`
+which also starts it) shows your layout again, exactly as it was: focus mode only covers it, it changes no setting.
+Focus mode (and its shortcut) is for a PR in front only: a document or another tab shows your normal layout, and the
+PR comes back in focus while you have not ended it (also after a reload). In focus mode **☰ Queue**, **💬
+Discussion** and the panels' own buttons still show or fold a panel — for this focus only. Each panel still folds on its own (its edge, `›`, the
+thin strip) and is resizable; everything is remembered. Next to a PR the discussion panel has its own setting: until
+you choose, it stays folded while the PR has no discussion (a thin *Discussions* strip) and shows once it has one;
+after you show or fold it yourself, your choice is kept and nothing opens or folds it for you. On narrow windows
+the buttons show only their icons; on a phone the bottom tabs read **Reviews · PR #123 · Discussion (n)** (a window
+resized across the phone width switches at once, no reload needed).
+
 **Waiting for the author (Copilot).** When GitHub Copilot's code review left a **must-fix** comment that is not
 resolved yet — a review thread Copilot started whose comment begins with `[P0]` or `[P1]`, or says `Must fix:` (its
 `[P2]` and other suggestions do not count) — the author has to fix it first. Such a PR is in none of the three
@@ -308,7 +322,7 @@ level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR'
   (`alice, @bob`). When several match, the most urgent wins; for "P1 when one of these people asks for my review *or*
   @-mentions me", add two rules with the same logins: *review asked by* and *@mentioned you*. (The older "PyTorch Meta maintainers" / priority people became such rules, ★ / un-★ became
   levels set by hand.)
-- **Defer a review** — ⏰ on a PR (on hover in the list, or **⏰ Defer review** in the PR tab's buttons, where a deferred PR says until when, with **Back now**): in 3 hours, tomorrow
+- **Defer a review** — ⏰ on a PR (at the right of its row in the list, under the level, or **⏰ Defer review** in the PR tab's buttons, where a deferred PR says until when, with **Back now**): in 3 hours, tomorrow
   09:00, next Monday 09:00, in a week, in a month, a date and time you pick, or *until there is new activity*; with
   *back earlier when there is new activity* (on by default) it also returns when someone reviews, comments, pushes
   commits or asks for your review again (bots and you do not count). An optional note says why. Deferred PRs leave
@@ -349,7 +363,7 @@ before shows at once from its local copy (**from the local copy · checking GitH
 something newer; commenting, closing or reopening marks the copy stale, so the next open comes from GitHub. Closed issues
 are removed after a week like closed PRs; ⚙ → Cache counts them separately.
 
-**auto-refresh** (in the line above the list) sets how often the list and its badge refresh from GitHub on their
+**auto-refresh** (in the summary line above the list) sets how often the list and its badge refresh from GitHub on their
 own: off (only ↻), 1, 2, 5 (default), 10, 15, 30 minutes, or 1, 2, 4, 8 hours; ↻ refreshes now at any time. An open pull request has its own **auto-refresh**
 next to ↻ in its toolbar (off by default) — the same setting refreshes PR Development's checks in its Pull request
 tab. Refreshes run only while the page is visible (coming back to the page after the interval refreshes at once);
@@ -357,7 +371,7 @@ the choice is kept per browser.
 **🤖 agent reviewed (N)** shows only the PRs the agent reviewed whose suggested comments wait for you to apply or
 discard (drafts included); such rows say "🤖 N suggestions to confirm" (or "🤖 reviewing…" while it runs), and the
 count follows as you decide in the PR tab. The
-line above the list says how many are requested, how many are shown and how many drafts are hidden.
+summary line above the list says how many PRs are shown; its **Details** add how many are requested and how many drafts are hidden.
 **Agent review of several PRs at once**: tick the box at the left of a PR (it shows on hover, and on every row
 once something is selected; the row does not open), Shift-click another box to select the rows in between, or tick
 a repository's box to select all of its PRs shown (again to unselect them), or a category's box (left of *Not
@@ -413,11 +427,24 @@ analysed gets one by itself, at most 4 per hour, the most urgent first (the othe
 is not tried again (use 🤖 to retry). The rows say "🤖 analysis queued / agent analysing… / analysed / analysis
 failed"; analyses share the queue of agent reviews. Under ⚙ → Issues you can also turn the list off, match keywords
 in titles only, and edit each list of repositories, labels and keywords (**Save and search again**).
-- each PR shows a CI dot (green passed, red failing, amber running), title, #number, author, last update,
-  size (+/−), draft flag and labels; hover for details;
-- **filter** by repository, title, author, requester or label; **drafts** shows or hides draft PRs; sort by
-  *recently updated*, *waiting longest* or *smallest first*; click a repository to fold it; closed or merged PRs
-  are dropped even while GitHub's search still lists them;
+- each PR is a compact row: the CI dot and the title (up to two lines), then one line with the status (Draft /
+  Merged / Closed), #number, author, last update and size (+/−), then — on a line of its own, never cut off —
+  what waits for you: the agent's *🤖 N suggestions to confirm* (or *reviewing…*, *queued*, *review failed*),
+  Copilot's *must-fix*, a deferral; then one line of the other badges (source, labels…). The right edge of the row
+  holds the level badge and, under it, **⏰ defer** and **⊘ hide**: always there (dimmed until you hover or Tab to
+  the row; full size on touch screens), in a column of their own so they cover no text; `Enter` or `Space` uses
+  them from the keyboard, `Esc` closes the defer menu. Hover a row for all the details. The PR open in front is highlighted in the list (a coloured bar,
+  its title in bold) and comes into view when you open it from somewhere else;
+- the **filter box** at the top filters by repository, title, author, requester or label (Esc clears it); 🔍 next
+  to it searches GitHub beyond the queue. **Filters ▾** unfolds the rest: **Source**, **Sort** (*recently
+  updated*, *waiting longest*, *smallest first*), **Levels** and the **Drafts**, **Approved**, **cc'd by bot** and
+  **🤖 Agent reviewed** boxes, with **Reset filters**. The button counts the options that differ from the defaults;
+  while it is folded they show as chips under the filter box — click a chip to clear that option. Whether
+  Filters is unfolded is remembered. Click a repository to fold it; closed or merged PRs are dropped even while
+  GitHub's search still lists them;
+- long warnings (e.g. PRs hidden by **SAML single sign-on**) are one line: hover it for the whole text or click
+  **Details**. The line above the list says how many PRs are shown, when the list was updated and the
+  **auto-refresh**; its **Details** unfolds the counts (requested, code-owned, deferred, hidden, drafts…);
 - **Review source** filters by **Review requested**, **Mentioned**, or **Requested and mentioned**; **All sources**
   also includes watched and code-owned PRs. The choice is kept per browser. Badges show each PR's source; a PR
   matching multiple searches appears once. Mentions combine GitHub's `mentions:@me` search with an explicit
@@ -428,7 +455,7 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
   with no review request and no person @-mentioning you, is kept apart and hidden by default; tick **cc'd by bot
   (n)** to list them. A person's @mention is told apart from a bot's cc in the description's edit history,
   comments and reviews.
-- **⊘ Hide this PR** (on hover): it leaves the list and the badge until your review is requested or someone
+- **⊘ Hide this PR** (at the right of its row): it leaves the list and the badge until your review is requested or someone
   @-mentions you directly (bot cc lines do not count). **⚙ → Repositories → Hidden PRs** shows them again.
 - **PRs you approved with nothing new since are left out**: no commits after the commit you approved, no review
   or comment from a person since (bots such as pytorchmergebot, pytorch-bot, facebook-github-bot, EasyCLA and
@@ -436,8 +463,8 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
   many; tick **approved (n)** to list them too. Your standing verdict is the latest approve / request changes (a
   later plain comment or a draft review on github.com does not change it); a PR row shows *✓ approved* — with what
   happened since (*new commits*, *new comments*, *review requested again*) when there is news — or *changes requested*.
-- Each PR shows its status next to the CI dot: **Ready** (open, ready for review) or **Draft**; search results
-  can also be **Merged** or **Closed**.
+- Each PR shows its status on its second line: **Draft**, and for search results **Merged** or **Closed**; an
+  open PR that is ready for review (the usual case) shows no chip, screen readers still hear **Ready**.
 - the **level badge** at the end of a row (see *Priority levels* above); the PR tab's toolbar has the same menu.
 - **🔍 Search pull requests and issues on GitHub…**: GitHub's search syntax (`xpu repo:pytorch/pytorch`,
   `author:…`, `label:…`), `owner/repo#123`, or a PR or issue link. Pull requests and issues are both found — choose
@@ -2714,5 +2741,6 @@ IME composition (e.g. Chinese input) never sends on Enter.
 
 ## Mobile
 
-The layout switches to bottom tabs (Wiki · Document · Discussion · Terminal · Chats). Select text natively and use the
+The layout switches to bottom tabs (Wiki · Document · Discussion · Terminal · Chats); with Reviews in the sidebar
+and a pull request open they read Reviews · PR #123 · Discussion (n), and each shows its pane full screen. Select text natively and use the
 **Ask** / copy buttons in the bar that appears, or **Ask about selection** in the header.

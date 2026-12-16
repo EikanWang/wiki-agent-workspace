@@ -77,6 +77,10 @@ export interface Prefs {
   tocOpen: boolean;
   /** the middle column (document / PR) is folded and the discussion panel takes its width */
   centerFolded?: boolean;
+  /** the discussion panel next to a pull request; unset: shown when the PR has discussions, folded while it has none */
+  prPanelOpen?: boolean;
+  /** focus mode while a PR is in front: the queue and the discussion panel fold over the layout above (unchanged) */
+  prFocus?: boolean;
   /** Discussion panel: one discussion at a time, or all discussions of the document as one stream. */
   panelMode: "individual" | "flat";
   /** Reader interaction: "read" = plain viewer (selection only copies), "discuss" = selection opens the question box. */

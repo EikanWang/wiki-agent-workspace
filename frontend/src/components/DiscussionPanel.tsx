@@ -141,6 +141,7 @@ export default function DiscussionPanel({
   onShowQuote,
   centerFolded,
   onFoldCenter,
+  context,
 }: {
   thread: Thread | null;
   threads: Thread[];
@@ -173,6 +174,8 @@ export default function DiscussionPanel({
   onFoldCenter?: () => void;
   /** show the part of the chat a side question is about */
   onShowQuote?: (t: Thread) => void;
+  /** what the discussions are about (a pull request: "#123 owner/repo"), shown under the header */
+  context?: string;
 }) {
   const [focusAsk, setFocusAsk] = useState(0); // bumped by "＋ New question": focus the box
   const askBox = onAskDocument ? <AskDocument onAsk={onAskDocument} format={docFormat} focusKey={focusAsk} draftKey={`ask.${docId ?? ""}`} /> : null;
@@ -228,6 +231,7 @@ export default function DiscussionPanel({
         onSessionChanged={onSessionChanged}
         askBox={askBox}
         side={side}
+        context={context}
       />
     );
   }
@@ -241,8 +245,9 @@ export default function DiscussionPanel({
           <span className="muted">{threads.length} total{side ? " · included when you distill" : ""}</span>
           <span className="spacer" />
           {modeSwitch}
-          {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide discussions panel" data-testid="panel-collapse">›</button>}
+          {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide discussions panel" aria-label="Hide the discussions panel" aria-expanded={true} data-testid="panel-collapse">›</button>}
         </div>
+        {context && <div className="panel-context muted small" data-testid="panel-context">Agent discussion · <strong>{context}</strong></div>}
         {askBox}
         <div className="thread-list">
           {threads.length === 0 && <div className="muted pad">{side ? "Select a part of an answer in the chat and ask about it: the side question is answered here, and the chat keeps its focus." : "Ask above about the whole document, or select text in it to ask about a passage."}</div>}
@@ -306,8 +311,9 @@ export default function DiscussionPanel({
         <span className="spacer" />
         {modeSwitch}
         {!side && <button className="btn small nowrap" onClick={showDiff} title="Show the diff between the version this discussion was created on and the current file" data-testid="thread-diff">Diff</button>}
-        {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide discussions panel" data-testid="panel-collapse">›</button>}
+        {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide discussions panel" aria-label="Hide the discussions panel" aria-expanded={true} data-testid="panel-collapse">›</button>}
       </div>
+      {context && <div className="panel-context muted small" data-testid="panel-context">Agent discussion · <strong>{context}</strong></div>}
       <div className="thread-body">
         <section className="quote-box">
           {thread.target?.kind === "side" ? (
@@ -631,7 +637,8 @@ export function jobStatusLabel(s: string): string {
 /** Flat mode: every discussion of the document in one chronological stream. Each thread is a group headed by its
  *  quoted passage; messages keep their thread/session. The composer continues the selected thread (default: the
  *  most recent one) so related questions can be asked without switching threads. */
-function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob, activeThreadId, onReply, onRetry, onCancel, onPermission, onSelectThread, onCollapse, resizer, modeSwitch, onSessionChanged, askBox, side = false }: {
+function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob, activeThreadId, onReply, onRetry, onCancel, onPermission, onSelectThread, onCollapse, resizer, modeSwitch, onSessionChanged, askBox, side = false, context }: {
+  context?: string;
   askBox?: React.ReactNode;
   side?: boolean;
   threads: Thread[];
@@ -699,8 +706,9 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
         <span className="muted">{threads.length} · {totalMessages} messages</span>
         <span className="spacer" />
         {modeSwitch}
-        {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide discussions panel" data-testid="panel-collapse">›</button>}
+        {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide discussions panel" aria-label="Hide the discussions panel" aria-expanded={true} data-testid="panel-collapse">›</button>}
       </div>
+      {context && <div className="panel-context muted small" data-testid="panel-context">Agent discussion · <strong>{context}</strong></div>}
       {askBox}
       <div className="thread-body flat-stream" data-testid="flat-stream" ref={streamRef}>
         {ordered.length === 0 && <div className="muted pad">{side ? "Select a part of an answer in the chat and ask about it. In flat mode all side questions of this chat appear here as one stream." : "Ask above about the whole document, or select text in it to ask about a passage. In flat mode all discussions of this document appear here as one stream."}</div>}

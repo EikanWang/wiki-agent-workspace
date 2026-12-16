@@ -121,17 +121,67 @@ export default function App() {
   const [mobilePane, setMobilePane] = useState<"tree" | "doc" | "chat">("doc");
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
   const [showFonts, setShowFonts] = useState(false);
+  // phones (≤900px): follows the window (a resize, a rotation) without a reload
+  const [isNarrow, setIsNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 900px)");
+    const on = () => setIsNarrow(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  // with a PR tab in front, the panel and the session bar belong to the PR's discussion document (once it is open)
+  const isPrDoc = !!doc && doc.path.startsWith(".waw-github/");
+  const panelDoc = prTab ? (isPrDoc && doc!.path.endsWith(`/${prTab.number}.md`) ? doc : null) : doc;
+  // next to a PR the panel has its own setting: unset, it shows only once the PR has discussions (no empty column)
+  const prPanel = !!prTab && view === "document" && !!panelDoc;
+  // focus mode (a PR in front only): the queue and the discussion panel fold. It overrides the layout without
+  // changing it: the saved settings stay as they were (an unset discussion setting stays unset), so ending focus
+  // shows exactly them again. While it is on, the explicit buttons still show or fold a panel, for this focus only.
+  const focusAvailable = !!prTab && view === "document" && !isNarrow;
+  const focusMode = focusAvailable && !!prefs.prFocus;
+  const [focusPeek, setFocusPeek] = useState<{ queue?: boolean; panel?: boolean }>({});
+  const live = useRef({ isNarrow, focusMode, prPanel });
+  live.current = { isNarrow, focusMode, prPanel };
   const updatePrefs = useCallback((patch: Partial<Prefs>) => {
+    const { isNarrow: narrow, focusMode: focused, prPanel: nextToPr } = live.current;
+    if (patch.listOpen !== undefined && (narrow || focused)) {
+      // phones always show the whole list (the bottom tabs switch panes): an activity click must not fold it for the
+      // desktop; in focus mode the list shown or folded is part of the focus, not the saved layout
+      if (focused && !narrow) { const open = patch.listOpen; setFocusPeek((f) => ({ ...f, queue: open })); }
+      // (going to another list — a Wiki, To-do… click — opens it for good: it stays open once the PR is left)
+      const navigates = !narrow && patch.listOpen && patch.sidebarView !== undefined;
+      patch = { ...patch };
+      if (!navigates) delete patch.listOpen;
+    }
+    if (focused && nextToPr && patch.prPanelOpen !== undefined) {
+      const open = patch.prPanelOpen;
+      setFocusPeek((f) => ({ ...f, panel: open }));
+      patch = { ...patch };
+      delete patch.prPanelOpen;
+      if (patch.centerFolded === false) delete patch.centerFolded;
+    }
+    if (!Object.keys(patch).length) return;
     setPrefs((p) => {
       savePrefs(p, patch);
       return { ...p, ...patch };
     });
   }, []);
-  const isNarrow = useMemo(() => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches, []);
-  const panelOpen = prefs.panelOpen || isNarrow; // phones always use the full panel via the bottom navigation
+  const panelOpen = isNarrow || (prPanel ? (focusMode ? !!focusPeek.panel : prefs.prPanelOpen ?? threads.length > 0) : prefs.panelOpen); // phones always use the full panel via the bottom navigation
+  const setPanelOpen = (open: boolean, extra: Partial<Prefs> = {}) => updatePrefs({ ...(prPanel ? { prPanelOpen: open } : { panelOpen: open }), ...extra });
+  const toggleFocus = () => {
+    if (!focusAvailable) return;
+    setFocusPeek({});
+    updatePrefs({ prFocus: !focusMode });
+  };
+  const toggleFocusRef = useRef(toggleFocus);
+  toggleFocusRef.current = toggleFocus;
+  const focusModeRef = useRef(focusMode);
+  focusModeRef.current = focusMode;
   const sidebarOpen = prefs.sidebarOpen;
   const setSidebarOpen = (fn: (v: boolean) => boolean) => updatePrefs({ sidebarOpen: fn(prefs.sidebarOpen) });
-  const listOpen = prefs.listOpen !== false;
+  // phones: the bottom navigation shows or hides the whole list
+  const listOpen = isNarrow || (focusMode ? !!focusPeek.queue : prefs.listOpen !== false);
   const resizeSidebar = useCallback((dx: number) => setPrefs((p) => ({ ...p, sidebarWidth: Math.min(600, Math.max(160, p.sidebarWidth + dx)) })), []);
   const resizePanel = useCallback((dx: number) => setPrefs((p) => ({ ...p, panelWidth: Math.min(900, Math.max(260, p.panelWidth - dx)) })), []);
   const persistPrefs = useCallback(() => setPrefs((p) => { savePrefs(p, { sidebarWidth: p.sidebarWidth, panelWidth: p.panelWidth }); return p; }), []);
@@ -897,6 +947,20 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // focus mode (a PR in front only): Alt+Shift+F toggles it; Escape ends it when nothing else (a box, a menu, a dialog) takes the key
+  useEffect(() => {
+    if (!focusAvailable) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyF") { e.preventDefault(); toggleFocusRef.current(); return; }
+      if (e.key !== "Escape" || e.defaultPrevented || !focusModeRef.current) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest("[role=dialog], [role=menu], .modal, dialog"))) return;
+      toggleFocusRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [focusAvailable]);
+
   // ---------------------------------------------------------------- global events
   useEffect(() => {
     if (!authed) return;
@@ -1143,9 +1207,6 @@ export default function App() {
     },
     [workspaces, switchWorkspace, refreshWorkspaces, notify],
   );
-  // with a PR tab in front, the panel and the session bar belong to the PR's discussion document (once it is open)
-  const isPrDoc = !!doc && doc.path.startsWith(".waw-github/");
-  const panelDoc = prTab ? (isPrDoc && doc!.path.endsWith(`/${prTab.number}.md`) ? doc : null) : doc;
   // the middle column folded: the discussion panel takes its width (only when there is a panel to show)
   const localEditorFolded = localEditorFoldedRaw && !!localChat && !localChatPane.folded;
   const centerFolded = !!prefs.centerFolded && view === "document" && !!panelDoc && panelOpen && !isNarrow;
@@ -1359,7 +1420,7 @@ export default function App() {
           </div>
           {sidebarView === "reviews" && (
             <div className="sidebar-content">
-              <ReviewsPanel onOpen={(pr) => openPr(pr.repo, pr.number, `#${pr.number} ${pr.title}`)} onOpenPr={openPr} />
+              <ReviewsPanel onOpen={(pr) => openPr(pr.repo, pr.number, `#${pr.number} ${pr.title}`)} onOpenPr={openPr} activePr={view === "document" ? prTab : null} />
             </div>
           )}
           {sidebarView === "local" && (
@@ -1427,6 +1488,7 @@ export default function App() {
               <span>›</span><span className="center-fold-label">{prTab ? `#${prTab.number}` : doc ? doc.path.split("/").pop() : "Document"}</span>
             </button>
           )}
+          <div className="doc-tabs-row">
           <DocTabs
             tabs={(workspaces.length ? docTabs.filter((t) => !isChatPath(t.path)).filter((t) => t.ws === PR_TABS || workspaces.some((w) => w.id === t.ws && w.available)) : docTabs).filter((t) => t.ws !== PR_TABS || !!hub?.available)}
             active={prTab ? { ws: PR_TABS, path: `${prTab.repo}#${prTab.number}` } : doc ? { ws: activeWs ?? "", path: doc.path } : null}
@@ -1446,6 +1508,30 @@ export default function App() {
               })
             }
           />
+          {prTab && hub?.available && (() => {
+            const queueShown = sidebarOpen && listOpen && sidebarView === "reviews";
+            return (
+              <div className="workspace-controls" role="toolbar" aria-label="Review workspace layout" data-testid="workspace-controls">
+                <button className={`btn small toggle ${queueShown ? "on" : ""}`} aria-pressed={queueShown} data-testid="ws-toggle-queue"
+                  onClick={() => updatePrefs(queueShown ? { listOpen: false } : { listOpen: true, ...(sidebarOpen ? {} : { sidebarOpen: true }), ...(sidebarView === "reviews" ? {} : { sidebarView: "reviews" }) })}
+                  title={queueShown ? "Fold the review queue" : "Show the review queue"}>
+                  <span aria-hidden="true">☰</span><span className="ws-label"> Queue</span>
+                </button>
+                <button className={`btn small toggle ${panelDoc && panelOpen ? "on" : ""}`} aria-pressed={!!panelDoc && panelOpen} disabled={!panelDoc} data-testid="ws-toggle-discussion"
+                  aria-label={`Agent discussion${panelDoc ? ` (${threads.length})` : ""}`}
+                  onClick={() => setPanelOpen(!panelOpen, panelOpen ? { centerFolded: false } : {})}
+                  title={!panelDoc ? "The agent discussion of this PR starts once you choose the agent's wiki (Agent wiki above)" : panelOpen ? `Fold the agent discussion of #${prTab.number}` : `Show the agent discussion of #${prTab.number}`}>
+                  <span aria-hidden="true">💬</span><span className="ws-label"> Discussion</span>{panelDoc && <span className="ws-count" aria-hidden="true">{threads.length}</span>}
+                </button>
+                <button className={`btn small toggle ${focusMode ? "on" : ""}`} aria-pressed={focusMode} onClick={toggleFocus} data-testid="ws-focus"
+                  aria-keyshortcuts="Alt+Shift+F"
+                  title={focusMode ? "End focus mode: the queue and the discussion come back as they were (Esc, Alt+Shift+F)" : "Focus mode: fold the queue and the discussion, the PR takes the width (Alt+Shift+F)"}>
+                  <span aria-hidden="true">{focusMode ? "⤡" : "⤢"}</span><span className="ws-label">{focusMode ? " Exit focus" : " Focus"}</span>
+                </button>
+              </div>
+            );
+          })()}
+          </div>
           {docError && !prTab && <div className="banner warn">{docError}</div>}
           {prTab && hub?.available ? (
             <PrView
@@ -1677,17 +1763,18 @@ export default function App() {
 
         {view === "document" && panelDoc && !panelOpen && (
           <aside className="discussion collapsed">
-            <button className="collapsed-tab" onClick={() => updatePrefs({ panelOpen: true })} title="Show discussions" data-testid="panel-expand">
+            <button className="collapsed-tab" onClick={() => setPanelOpen(true)} title="Show discussions" aria-label={`Show the discussions panel${threads.length ? ` (${threads.length})` : ""}`} aria-expanded={false} data-testid="panel-expand">
               ‹ Discussions{threads.length ? ` (${threads.length})` : ""}
             </button>
           </aside>
         )}
         {view === "document" && panelDoc && panelOpen && (
           <DiscussionPanel
-            onCollapse={() => updatePrefs({ panelOpen: false, centerFolded: false })}
+            onCollapse={() => setPanelOpen(false, { centerFolded: false })}
             centerFolded={centerFolded}
             onFoldCenter={() => updatePrefs({ centerFolded: !centerFolded })}
-            resizer={centerFolded ? undefined : <Resizer side="left" onResize={resizePanel} onEnd={persistPrefs} onFold={() => updatePrefs({ panelOpen: false, centerFolded: false })} label="discussions panel" testId="panel-fold"
+            context={prTab ? `#${prTab.number} ${prTab.repo}` : undefined}
+            resizer={centerFolded ? undefined : <Resizer side="left" onResize={resizePanel} onEnd={persistPrefs} onFold={() => setPanelOpen(false, { centerFolded: false })} label="discussions panel" testId="panel-fold"
               other={{ label: "document", onFold: () => updatePrefs({ centerFolded: true }), testId: "panel-fold-other" }} />}
             mode={prefs.panelMode}
             onModeChange={(m) => updatePrefs({ panelMode: m })}
@@ -1720,9 +1807,9 @@ export default function App() {
       </TeamSession.Provider>
 
       <nav className="mobile-nav">
-        <button className={mobilePane === "tree" ? "active" : ""} onClick={() => { setView("document"); setMobilePane("tree"); }}>Wiki</button>
-        <button className={mobilePane === "doc" && view === "document" ? "active" : ""} onClick={() => { setView("document"); setMobilePane("doc"); }}>Document</button>
-        <button className={mobilePane === "chat" ? "active" : ""} onClick={() => { setView("document"); setMobilePane("chat"); }}>Discussion</button>
+        <button className={mobilePane === "tree" ? "active" : ""} aria-pressed={mobilePane === "tree"} onClick={() => { setView("document"); setMobilePane("tree"); }} data-testid="mobile-nav-list">{sidebarView === "reviews" ? "Reviews" : "Wiki"}</button>
+        <button className={mobilePane === "doc" && view === "document" ? "active" : ""} aria-pressed={mobilePane === "doc" && view === "document"} onClick={() => { setView("document"); setMobilePane("doc"); }} data-testid="mobile-nav-doc">{prTab ? `PR #${prTab.number}` : "Document"}</button>
+        <button className={mobilePane === "chat" ? "active" : ""} aria-pressed={mobilePane === "chat"} onClick={() => { setView("document"); setMobilePane("chat"); }} data-testid="mobile-nav-chat">Discussion{prTab && panelDoc && threads.length ? ` (${threads.length})` : ""}</button>
         <button className={view === "terminal" ? "active" : ""} onClick={() => setView("terminal")}>Terminal</button>
         <button className={view === "chats" ? "active" : ""} onClick={() => openChats(chatTarget ?? { ws: getWorkspace() ?? "", path: null })}>Chats</button>
       </nav>
