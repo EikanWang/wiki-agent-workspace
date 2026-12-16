@@ -42,7 +42,7 @@ type Workspace = "projects" | "teams" | "workflows" | "packages" | "components";
 export type StudioLink = { team: string; run: string } | { pkg: string };
 type Location = { workspace: Workspace; id?: string | null };
 
-/** A resource list beside its editor: the width is remembered for the account, the fold only while Studio is open. */
+/** A resource list beside its editor: the size is remembered for the account, the fold only while Studio is open. */
 function useListPane(key: string): Pane {
   const pane = usePane(key, 270, 200, 480);
   const [folded, setFolded] = useState(false);
@@ -95,7 +95,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     }
   }, [workspace, team]);
   const openTeam = (id: string | null) => { setDiscussion(null); setTeam(id); if (!id) setTeamTab("design"); };
-  // The team list: its width and fold are remembered for the design view; showing runs folds it (a separate pane, so
+  // The team list: its size and fold are remembered for the design view; showing runs folds it (a separate pane, so
   // the design view keeps its own choice), and the user can open it again there.
   const designList = usePane("studio.teams.list", 250, 190, 460);
   const runsList = usePane("studio.teams.runs-list", 250, 190, 460, true);
@@ -250,7 +250,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
         {inProject && <Status msg={msg} />}
       </div>
       {teams && <section className="as-teams" aria-label="Teams" data-testid="as-teams" data-list={listShown ? "shown" : "folded"} data-tab={team ? teamTab : ""}>
-        {listShown && <div className="as-list-pane" style={{ width: teamList.size }} data-testid="as-team-pane">
+        {listShown && <div className="as-list-pane" style={{ inlineSize: teamList.size }} data-testid="as-team-pane">
           <AgentSystemsPanel active={team} version={version} onOpen={openTeam}
             onRenamed={(id, name) => setRenamed({ id, name, at: Date.now() })} />
         </div>}
@@ -320,7 +320,7 @@ function SharedResources({ workspace, flowList, pkgList, select, version, onChan
       <LibraryView onOpenWorkflow={openFlow} onOpenCaller={(c) => openFlow(c.workflow)} onChanged={libraryChanged} />
     </section>}
     {packages && <section className="as-resources" aria-label="Shared Skill packages" data-testid="as-packages">
-      {(!pkg || !pkgList.folded) && <div className="as-list-pane" style={{ width: pkgList.size }} data-testid="as-package-pane">
+      {(!pkg || !pkgList.folded) && <div className="as-list-pane" style={{ inlineSize: pkgList.size }} data-testid="as-package-pane">
         <SkillPackagesList active={pkg ? `skp:${pkg}` : null} version={version} onOpen={setPkg}
           onDeleted={(id) => { if (id === pkg) closePackage(); onChanged(); }} />
       </div>}
@@ -331,7 +331,7 @@ function SharedResources({ workspace, flowList, pkgList, select, version, onChan
     </section>}
     <section className="as-resources" hidden={!workflows} aria-label="Shared workflows" data-testid="as-workflows">
       {/* The list also receives the composition editor's open-workflow events, even when folded. */}
-      {workflows && <div className="as-workflow-list as-list-pane" style={{ width: flowList.size }} hidden={!!flow && flowList.folded} data-testid="as-workflow-pane">
+      {workflows && <div className="as-workflow-list as-list-pane" style={{ inlineSize: flowList.size }} hidden={!!flow && flowList.folded} data-testid="as-workflow-pane">
         <WorkflowsList active={flow ? `wf:${flow}` : null} version={version} onOpen={openFlow} />
       </div>}
       {workflows && flow && <Splitter dir="x" side="before" pane={flowList} label="workflow list" testId="as-workflow-splitter" keyboard />}
@@ -468,7 +468,7 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
         <span className="small muted">{catalog ? "Search revisions, inspect callers and manage archives" : "Create and edit reusable definitions"}</span>
       </div>
       <div className="as-body" hidden={catalog}>
-        {!comps.folded && <Components width={comps.size} store={store} project={project} items={items} sel={editing?.definition ?? null} onSel={open} onChanged={reload} onMsg={onMsg} onImported={onImported} />}
+        {!comps.folded && <Components paneSize={comps.size} store={store} project={project} items={items} sel={editing?.definition ?? null} onSel={open} onChanged={reload} onMsg={onMsg} onImported={onImported} />}
         <Splitter dir="x" side="before" pane={comps} label="component list" testId="as-components-splitter" keyboard />
         <div className="as-main" onFocusCapture={(e) => { lastFocus.current = e.target; }}>
           {editing ? <ComponentEditor key={editing.definition} store={store} project={project} item={editing} items={items} onChanged={reload} />
@@ -481,7 +481,7 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
   </>;
 }
 
-function Components({ width, store, project, items, sel, onSel, onChanged, onMsg, onImported }: { width: number; store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string, kind: Kind) => void; onChanged: () => void; onMsg: (m: Msg) => void; onImported: (project: string) => void }) {
+function Components({ paneSize, store, project, items, sel, onSel, onChanged, onMsg, onImported }: { paneSize: number; store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string, kind: Kind) => void; onChanged: () => void; onMsg: (m: Msg) => void; onImported: (project: string) => void }) {
   const [kind, setKind] = useState<Kind>("workflow");
   const [name, setName] = useState("");
   const create = async () => {
@@ -493,7 +493,7 @@ function Components({ width, store, project, items, sel, onSel, onChanged, onMsg
     } catch (e) { onMsg({ text: errText(e), error: true }); }
   };
   return (
-    <div className="as-components" style={{ width }} data-testid="as-components">
+    <div className="as-components" style={{ inlineSize: paneSize }} data-testid="as-components">
       <strong className="small">New component</strong>
       <form className="as-new" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void create(); }}>
         <select value={kind} onChange={(e) => setKind(e.target.value as Kind)} aria-label="Component kind" data-testid="as-new-kind">
