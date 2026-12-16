@@ -5,6 +5,7 @@ import { Columns, useColumns } from "./Columns";
 import { DiscussBody, Started, useInsightsDiscussion } from "./InsightsDiscussions";
 import { GhAvatar, githubProfileUrl } from "./GhUser";
 import { confirmAction } from "./Confirm";
+import { utc8 } from "../time";
 import MarkdownView from "./MarkdownView";
 
 export type TodoSort = "smart" | "due" | "priority" | "newest" | "updated" | "title";
@@ -163,9 +164,16 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
   useEffect(() => {
     if (nav.reveal && open) onNav({ ...revealIn(nav, open), reveal: undefined });
   }, [nav, open, onNav]);
+  // another to-do is shown, or one is added, only once what is typed in the open one is saved (else it stays open, with
+  // what was typed and why it was not saved)
+  const select = async (id: string) => {
+    if (id === nav.id || !(await flushRef.current())) return;
+    onNav({ ...nav, id });
+  };
   const add = async () => {
     if (!title.trim()) return;
     setErr(null);
+    if (!(await flushRef.current())) return;
     try {
       const r = await addTodos([{ title: title.trim(), source: "manual" }], {
         assignee: nav.assignee && nav.assignee !== "-" ? nav.assignee : null, priority: nav.priority || undefined });
@@ -210,7 +218,7 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
                 : "No to-dos yet. Add the new things of Repo Insights and AI Radar with their ＋ To-do button, or write one above."}</div>
               : shown.map((t) => (
                 <div key={t.id} className={`list-item todo-item ${t.id === nav.id ? "selected" : ""} ${t.status}`} role="button" tabIndex={0}
-                  onClick={() => onNav({ ...nav, id: t.id })} onKeyDown={(e) => { if (e.key === "Enter") onNav({ ...nav, id: t.id }); }} data-testid="todo-item" data-id={t.id} data-status={t.status} data-priority={t.priority}>
+                  onClick={() => void select(t.id)} onKeyDown={(e) => { if (e.key === "Enter") void select(t.id); }} data-testid="todo-item" data-id={t.id} data-status={t.status} data-priority={t.priority}>
                   <input type="checkbox" checked={t.status === "done"} title={t.status === "done" ? "Done: click to open it again" : "Mark it done"}
                     onClick={(e) => e.stopPropagation()} onChange={(e) => void setStatus(t, e.target.checked ? "done" : "open")} data-testid="todo-item-done" />
                   <span className="todo-item-body">
@@ -235,21 +243,30 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
   );
 }
 
-interface IssueDraft { repo: string; title: string; body: string; assignee: string; alsoLocal: boolean; preview: boolean }
+interface IssueDraft { repo: string; title: string; body: string; assignee: string; alsoLocal: boolean; preview: boolean; retry: boolean }
+
+// what was typed in a to-do and not saved when it was closed (its save failed, or is still on its way): shown again
+// when it is opened, until it is saved
+const drafts = new Map<string, { title: string; notes: string }>();
 
 function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Todo; owner: boolean; onSource: (t: Todo) => void; onAsk: () => Promise<void>; onDeleted: () => void;
   flushRef: React.MutableRefObject<Flush> }) {
-  const [title, setTitle] = useState(t.title);
-  const [notes, setNotes] = useState(t.notes);
+  const [draft] = useState(() => {
+    const d = drafts.get(t.id);
+    if (d && d.title === t.title && d.notes === t.notes) drafts.delete(t.id);
+    return drafts.get(t.id);
+  });
+  const [title, setTitle] = useState(draft?.title ?? t.title);
+  const [notes, setNotes] = useState(draft?.notes ?? t.notes);
   const [who, setWho] = useState(t.assignee ?? "");
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(draft ? "Your earlier changes here are not saved yet: they are kept below, and saved when you leave the field." : null);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<IssueDraft | null>(null);
   const [warn, setWarn] = useState<string | null>(null);
   useEffect(() => setWho(t.assignee ?? ""), [t.assignee]);
   // what is typed (latest) and what the server has: the title and notes are saved when they lose focus, and before
   // anything that reads them (asking the agent, making an issue), in order
-  const typed = useRef({ title: t.title, notes: t.notes });
+  const typed = useRef({ title, notes });
   typed.current = { title, notes };
   const saved = useRef({ title: t.title, notes: t.notes });
   const sent = useRef({ title: t.title, notes: t.notes }); // saved, or being saved (not sent twice)
@@ -265,7 +282,8 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
         todosChanged();
         return true;
       } catch (e) {
-        sent.current = { ...saved.current };
+        if (typeof body.title === "string") sent.current.title = saved.current.title; // to be sent again
+        if (typeof body.notes === "string") sent.current.notes = saved.current.notes;
         setErr(`Not saved: ${(e as ApiError).message}`);
         return false;
       }
@@ -278,17 +296,30 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
     const { title: ti, notes: no } = typed.current;
     if (ti.trim() && ti !== sent.current.title) body.title = ti;
     if (no !== sent.current.notes) body.notes = no;
-    if (Object.keys(body).length) setErr(null);
-    const ok = Object.keys(body).length ? await save(body) : await chain.current;
-    return ok && typed.current.notes === saved.current.notes && (!typed.current.title.trim() || typed.current.title === saved.current.title);
+    if (Object.keys(body).length) {
+      setErr(null);
+      await save(body);
+    } else await chain.current; // (a change of the status, due date… that failed does not matter here)
+    const now = typed.current;
+    return now.notes === saved.current.notes && (!now.title.trim() || now.title === saved.current.title);
   }, [save]);
   useEffect(() => {
     flushRef.current = flush;
     return () => {
-      void flush(); // switching to another to-do: what was typed here is still saved
       flushRef.current = async () => true;
+      // closed (another view, a to-do opened from elsewhere): what was typed is saved, and kept until it is
+      const d = { ...typed.current };
+      if (d.notes === saved.current.notes && (!d.title.trim() || d.title === saved.current.title)) { drafts.delete(t.id); return; }
+      drafts.set(t.id, d);
+      void flush().then((ok) => { if (ok && drafts.get(t.id) === d) drafts.delete(t.id); });
     };
-  }, [flush, flushRef]);
+  }, [flush, flushRef, t.id]);
+  // its issue being made (here or in another tab): looked at again until GitHub has answered
+  useEffect(() => {
+    if (t.issue_state !== "pending") return;
+    const i = setInterval(() => { if (document.visibilityState !== "hidden") todosChanged(); }, 4000);
+    return () => clearInterval(i);
+  }, [t.issue_state]);
   const guarded = async (what: () => Promise<void>) => {
     setBusy(true); setErr(null);
     try {
@@ -297,9 +328,9 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
     } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); }
   };
   const openIssue = () => guarded(async () => {
-    const p = await get<{ title: string; body: string; assignee: string | null }>(`/todos/${t.id}/issue-preview`);
+    const p = await get<{ title: string; body: string; assignee: string | null; repo: string | null; retry: boolean }>(`/todos/${t.id}/issue-preview`);
     setWarn(null);
-    setIssue({ repo: t.repo && REPO.test(t.repo) ? t.repo : "", title: p.title, body: p.body, assignee: p.assignee ?? "", alsoLocal: false, preview: false });
+    setIssue({ repo: p.repo ?? (t.repo && REPO.test(t.repo) ? t.repo : ""), title: p.title, body: p.body, assignee: p.assignee ?? "", alsoLocal: false, preview: false, retry: p.retry });
   });
   const resetText = () => guarded(async () => {
     const p = await get<{ title: string; body: string }>(`/todos/${t.id}/issue-preview`);
@@ -309,12 +340,13 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
     if (!issue) return;
     setWarn(null);
     try {
-      const r = await post<{ warning: string | null }>(`/todos/${t.id}/issue`, { repo: issue.repo.trim(), title: issue.title.trim() || null, body: issue.body, assignee: login(issue.assignee) });
+      const r = await post<{ warning: string | null }>(`/todos/${t.id}/issue`, { repo: issue.repo.trim(), title: issue.title.trim() || null, body: issue.body, assignee: login(issue.assignee), retry: issue.retry });
       setWarn(r.warning);
       setIssue(null);
       if (issue.alsoLocal && login(issue.assignee) !== (t.assignee ?? "")) await save({ assignee: login(issue.assignee) });
     } catch (e) {
-      if ((e as ApiError).code === "ISSUE_PENDING" || (e as ApiError).code === "ISSUE_EXISTS") setIssue(null);
+      // being made elsewhere, made, or not known whether made: the GitHub issue row says what to do next
+      if (["ISSUE_PENDING", "ISSUE_EXISTS", "ISSUE_UNCERTAIN"].includes((e as ApiError).code)) setIssue(null);
       throw e;
     } finally { todosChanged(); }
   });
@@ -328,9 +360,10 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
           aria-label="Title" data-testid="todo-title" />
         <button className="btn small" disabled={busy} onClick={() => void guarded(onAsk)}
           title="Ask the agent how to follow it up (it reads the to-do and where it came from): a new discussion in the panel on the right" data-testid="todo-ask">💬 Ask the agent</button>
-        <button className="icon-btn small" title="Delete this to-do" data-testid="todo-delete" onClick={async () => {
+        <button className="icon-btn small" title={t.issue_state === "pending" ? "Its GitHub issue is being made: delete it once GitHub has answered" : "Delete this to-do"}
+          disabled={t.issue_state === "pending"} data-testid="todo-delete" onClick={async () => {
           if (!(await confirmAction({ title: "Delete this to-do?", message: t.title, confirmLabel: "Delete" }))) return;
-          try { await del(`/todos/${t.id}`); saved.current = { ...typed.current }; sent.current = { ...typed.current }; todosChanged(); onDeleted(); } catch (e) { setErr((e as ApiError).message); }
+          try { await del(`/todos/${t.id}`); saved.current = { ...typed.current }; sent.current = { ...typed.current }; drafts.delete(t.id); todosChanged(); onDeleted(); } catch (e) { setErr((e as ApiError).message); }
         }}>🗑</button>
       </div>
       {err && <div className="error-text small" role="alert" data-testid="todo-error">{err}</div>}
@@ -370,16 +403,20 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
             {t.issue_url ? <>
               <a href={t.issue_url} target="_blank" rel="noopener noreferrer" data-testid="todo-issue-link">{t.issue_url.replace("https://github.com/", "")}</a>
               <button className="btn small" onClick={() => void save({ issue_url: "" })} title="Forget the link (the issue stays on GitHub)">Unlink</button>
-            </> : t.issue_pending ? <span className="muted small" data-testid="todo-issue-pending">Its issue is being made…</span>
+            </> : t.issue_state === "pending" ? <span className="muted small" data-testid="todo-issue-pending"
+                title="If the server stopped meanwhile, after 10 minutes you can check GitHub for it">Its issue is being made{t.issue_attempt?.at ? ` (since ${utc8(t.issue_attempt.at, false)})` : ""}…</span>
+              : t.issue_state === "uncertain" ? <span className="muted small" data-testid="todo-issue-unknown">Not known whether it was made: see below</span>
               : owner ? (issue ? null : <button className="btn small" disabled={busy} onClick={() => void openIssue()}
                 title="Open a GitHub issue for it (you see and can edit what is published first) and link it here" data-testid="todo-issue-new">Create issue…</button>)
               : <span className="muted small">Sign the server in to GitHub to make an issue of it.</span>}
           </span>
         </label>
       </div>
+      {t.issue_state === "uncertain" && !issue && <IssueRecovery t={t} owner={owner} busy={busy} guarded={guarded} onAgain={() => void openIssue()} />}
       {issue && !t.issue_url && (
         <form className="todo-issue-form" onSubmit={(e) => { e.preventDefault(); void makeIssue(); }} data-testid="todo-issue-form">
           <div className="muted small">What is published on GitHub (as the server's GitHub account), visible to everyone who can see the repository:</div>
+          {issue.retry && <div className="banner warn small" data-testid="todo-issue-retry-note">What was sent last time. If GitHub did make that issue, this makes a second one.</div>}
           <div className="row nowrap"><span className="muted small">Repository</span>
             <input value={issue.repo} onChange={(e) => setIssue({ ...issue, repo: e.target.value })} placeholder="owner/name" autoFocus data-testid="todo-issue-repo" /></div>
           <div className="row nowrap"><span className="muted small">Title</span>
@@ -403,7 +440,7 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
             ? <div className="todo-issue-preview" data-testid="todo-issue-preview-text"><MarkdownView text={issue.body || "_(no text)_"} className="insights-md" /></div>
             : <textarea rows={8} value={issue.body} onChange={(e) => setIssue({ ...issue, body: e.target.value })} data-testid="todo-issue-body" />}
           <div className="row nowrap">
-            <button className="btn small primary" disabled={busy || !REPO.test(issue.repo.trim()) || !issue.title.trim()} data-testid="todo-issue-create">{busy ? "Creating…" : "Create issue"}</button>
+            <button className="btn small primary" disabled={busy || !REPO.test(issue.repo.trim()) || !issue.title.trim()} data-testid="todo-issue-create">{busy ? "Creating…" : issue.retry ? "Create it again" : "Create issue"}</button>
             <button type="button" className="btn small" onClick={() => setIssue(null)}>Cancel</button>
           </div>
         </form>
@@ -422,6 +459,56 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
           placeholder="What you found, who you asked, what is next…" data-testid="todo-notes" />
       </label>
       <div className="muted small">Added {t.created_at?.slice(0, 10)}{t.done_at ? ` · done ${t.done_at.slice(0, 10)}` : ""}</div>
+    </div>
+  );
+}
+
+interface Candidate { url: string; number: number | null; title: string; created_at: string | null; creator: string | null; match: boolean }
+
+/** GitHub's answer to "make the issue" was unclear or lost (or the server stopped half-way): whether it made the issue
+ * is not known, so it is not made again by itself. Look on GitHub (the issues made since), link the one it made, make
+ * it again (confirmed), or forget the attempt. */
+function IssueRecovery({ t, owner, busy, guarded, onAgain }: { t: Todo; owner: boolean; busy: boolean; guarded: (f: () => Promise<void>) => Promise<void>; onAgain: () => void }) {
+  const [found, setFound] = useState<{ repo: string; creator: string | null; candidates: Candidate[] } | null>(null);
+  const [url, setUrl] = useState("");
+  const a = t.issue_attempt ?? {};
+  const link = (u: string) => guarded(async () => { await patch(`/todos/${t.id}`, { issue_url: u.trim() }); todosChanged(); });
+  const check = () => guarded(async () => { setFound(await get(`/todos/${t.id}/issue-check`)); });
+  const again = async () => {
+    if (!(await confirmAction({ title: "Make the issue again?", confirmLabel: "Make it again",
+      message: `If GitHub did make “${a.title ?? t.title}” in ${a.repo ?? "the repository"}, this makes a second one. Check GitHub first when you can.` }))) return;
+    onAgain();
+  };
+  const forget = () => guarded(async () => { await del(`/todos/${t.id}/issue-attempt`); todosChanged(); });
+  return (
+    <div className="banner warn small todo-issue-uncertain" role="status" data-testid="todo-issue-uncertain">
+      <div>GitHub did not answer clearly whether it made the issue{a.title ? <> “<b>{a.title}</b>”</> : ""}{a.repo ? <> in <b>{a.repo}</b></> : ""}
+        {a.at ? ` (${utc8(a.at, false)})` : ""}, so it is not made again by itself. Check GitHub first, then link the issue it made or make it again.</div>
+      <div className="row">
+        {owner && a.repo && <button className="btn small" disabled={busy} onClick={() => void check()} data-testid="todo-issue-check">Check GitHub</button>}
+        {a.repo && <a className="small" href={`https://github.com/${a.repo}/issues?q=${encodeURIComponent(`is:issue in:title "${a.title ?? ""}"`)}`} target="_blank" rel="noopener noreferrer">Search it on GitHub ↗</a>}
+        <span className="spacer" />
+        {owner && <button className="btn small" disabled={busy} onClick={() => void again()} data-testid="todo-issue-again">Make it again…</button>}
+        <button className="btn small" disabled={busy} onClick={() => void forget()} title="No issue was made, or none is wanted: offer “Create issue” as usual" data-testid="todo-issue-forget">Forget it</button>
+      </div>
+      {found && (found.candidates.length === 0
+        ? <div data-testid="todo-issue-none">GitHub shows no issue made in {found.repo}{found.creator ? ` by ${found.creator}` : ""} since then: it was most likely not made (Make it again…).</div>
+        : <div className="todo-issue-candidates" data-testid="todo-issue-candidates">
+          <div className="muted">Made in {found.repo}{found.creator ? ` by ${found.creator}` : ""} since then:</div>
+          {found.candidates.map((c) => (
+            <div key={c.url} className="row" data-testid="todo-issue-candidate" data-match={c.match}>
+              <a href={c.url} target="_blank" rel="noopener noreferrer">#{c.number} {c.title}</a>
+              {c.match && <span className="chip">same title</span>}
+              <span className="muted">{c.created_at ? utc8(c.created_at, false) : ""}</span>
+              <span className="spacer" />
+              <button className="btn small" disabled={busy} onClick={() => void link(c.url)} data-testid="todo-issue-link-this">Link this</button>
+            </div>
+          ))}
+        </div>)}
+      <form className="row nowrap" onSubmit={(e) => { e.preventDefault(); if (url.trim()) void link(url); }}>
+        <input className="grow" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/name/issues/123" aria-label="The issue's address" data-testid="todo-issue-link-url" />
+        <button className="btn small" disabled={busy || !url.trim()} data-testid="todo-issue-link-save">Link</button>
+      </form>
     </div>
   );
 }

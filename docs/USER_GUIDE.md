@@ -2605,7 +2605,9 @@ own to-dos. Its red badge counts the to-dos that are overdue.
   the top) and a GitHub user it is assigned to *in this list* (their avatar links to their GitHub page; when the server
   is signed in to GitHub, the field suggests logins). That assignee is only yours: GitHub is not told unless you make
   an issue of the to-do. The title and notes are saved when you leave the field, and always before the agent is asked
-  or an issue is made; if saving fails, that is not done and an error says so.
+  or an issue is made; if saving fails, that is not done and an error says so. Choosing another to-do or adding a new
+  one also saves first: if that fails, the to-do stays open with what you typed and the error, so nothing is lost. (A
+  failed change of the status, priority or due date only shows its error: it does not stop the agent or an issue.)
 - **Finding**: the sidebar filters the list by status, priority, assignee (or nobody) and where it came from, with
   counts; **⚠ N overdue** at its top shows only the overdue ones (click again for all). Above the list, a search box
   finds to-dos by their title, notes, line, repository, source or assignee, and the order can be the default (overdue,
@@ -2625,8 +2627,18 @@ own to-dos. Its red badge counts the to-dos that are overdue.
   to-do** writes it again), then **Create issue** opens it on GitHub and links it to the to-do. Changing the issue's
   assignee leaves the to-do's own as it is, unless you tick **Also assign the to-do…**. GitHub only assigns people who
   have access to that repository; otherwise the issue is made unassigned and a warning says so. Only one issue is made
-  at a time for a to-do: a second **Create issue** meanwhile (another tab, a double click) is refused. **Unlink**
+  at a time for a to-do: a second **Create issue** meanwhile (another tab, a double click) is refused, and while it is
+  being made (*Its issue is being made…*, updated by itself) the to-do cannot be deleted or linked by hand. **Unlink**
   forgets the link (the issue stays on GitHub).
+- **When GitHub's answer is lost** (a timeout, an unclear GitHub error, the server stopping half-way — after 10
+  minutes a to-do still *being made* counts as this), it is not known whether the issue was made, so it is never made
+  again by itself. The app first looks on GitHub once: an issue with the same title that the server's account made in
+  that repository since then is linked at once (a warning says so). Otherwise the to-do shows *Not known whether it
+  was made*, with: **Check GitHub** (lists the issues made there since by the server's account, the one with the same
+  title marked *same title*, each with **Link this**), **Search it on GitHub ↗**, a box to **Link** any issue's
+  address, **Make it again…** (asks first, then opens the form with what was sent last time and **Create it again**)
+  and **Forget it** (no issue was made, or none is wanted: **Create issue…** is offered as usual). When GitHub clearly
+  refuses (e.g. no access, the repository does not exist), nothing was made and you can simply try again.
 - The overdue badge is kept up to date with a small request every minute (the whole list loads only while the To-do
   list shows).
 - The to-dos are kept in the app's database (`todos`), so they are in the backup export.

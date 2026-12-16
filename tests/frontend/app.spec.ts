@@ -8942,6 +8942,36 @@ test("To-do list: new things of reports shown together and of an earlier weekly 
     await detail.getByTestId("todo-ask").click();
     await expect.poll(() => order).toEqual(["asked"]);
     expect((await listed()).find((t) => t.id === sparse.id)!.notes).toBe("Read the paper first, then ask Ada");
+    // another to-do chosen while the notes cannot be saved: this one stays open, with what was typed and why
+    const failPatch = (only?: string) => (route: import("@playwright/test").Route) => (route.request().method() === "PATCH" && (!only || (route.request().postData() ?? "").includes(only))
+      ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "BOOM", message: "disk full" } }) }) : route.continue());
+    await page.route(`**/api/v1/todos/${sparse.id}`, failPatch());
+    await detail.getByTestId("todo-notes").fill("Read the paper first, then ask Ada (draft)");
+    await page.locator('[data-testid="todo-item"]', { hasText: "Diffusion LMs" }).click();
+    await expect(detail.getByTestId("todo-error")).toContainText("Not saved");
+    await expect(detail).toHaveAttribute("data-id", sparse.id);
+    await expect(detail.getByTestId("todo-notes")).toHaveValue("Read the paper first, then ask Ada (draft)");
+    await expect(page.locator('[data-testid="todo-item"].selected')).toContainText("Sparse attention");
+    // nor is a new one added meanwhile
+    await page.getByTestId("todo-new-title").fill("Not yet");
+    await page.getByTestId("todo-new-add").click();
+    await expect(detail).toHaveAttribute("data-id", sparse.id);
+    expect((await listed()).some((t) => t.title === "Not yet")).toBe(false);
+    await page.getByTestId("todo-new-title").fill("");
+    await page.unroute(`**/api/v1/todos/${sparse.id}`);
+    await page.locator('[data-testid="todo-item"]', { hasText: "Diffusion LMs" }).click();
+    await expect(detail.getByTestId("todo-title")).toHaveValue("Diffusion LMs");
+    expect((await listed()).find((t) => t.id === sparse.id)!.notes).toBe("Read the paper first, then ask Ada (draft)");
+    await page.locator('[data-testid="todo-item"]', { hasText: "Sparse attention" }).click();
+    await expect(detail.getByTestId("todo-notes")).toHaveValue("Read the paper first, then ask Ada (draft)");
+    // a change of something else that failed (its priority) does not stop asking the agent afterwards
+    await page.route(`**/api/v1/todos/${sparse.id}`, failPatch("priority"));
+    await detail.getByTestId("todo-priority-low").click();
+    await expect(detail.getByTestId("todo-error")).toContainText("Not saved");
+    order.length = 0;
+    await detail.getByTestId("todo-ask").click();
+    await expect.poll(() => order).toEqual(["asked"]);
+    await page.unroute(`**/api/v1/todos/${sparse.id}`);
 
     // priority, search, order, overdue only
     await detail.getByTestId("todo-priority-high").click();
@@ -9062,6 +9092,76 @@ test("To-do list: the GitHub issue's text is shown and edited before it is publi
     // the to-do keeps its own assignee
     await expect(detail.getByTestId("todo-assignee")).toHaveValue("octocat");
     await expect(detail.getByTestId("todo-issue-warning")).toHaveCount(0);
+  } finally {
+    await clearTodos(page);
+  }
+});
+
+test("To-do list: a GitHub issue whose answer was lost is not made again by itself: checked on GitHub and linked, or made again once confirmed", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  const run = Date.now().toString(36); // titles of this run (the fake GitHub keeps its issues)
+  const lost = `Lost answer ${run}`, never = `Never made ${run}`;
+  const posts = async (repo: string, title: string) => ((await (await page.request.get("/fake-github/posted")).json()) as { method: string; path: string; body: { title?: string } }[])
+    .filter((x) => x.method === "POST" && x.path === `repos/${repo}/issues` && x.body?.title === title).length;
+  try {
+    await page.evaluate(async ([lost, never]) => {
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      await fetch("/api/v1/todos", { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [{ title: lost }, { title: never }] }) });
+    }, [lost, never]);
+    await page.getByTestId("activity-todos").click();
+    const detail = page.getByTestId("todo-detail");
+    // made on GitHub, its answer lost (and GitHub not reachable right after): not known, so not offered again
+    await page.locator('[data-testid="todo-item"]', { hasText: lost }).click();
+    await detail.getByTestId("todo-issue-new").click();
+    await detail.getByTestId("todo-issue-repo").fill("acme/lost");
+    await detail.getByTestId("todo-issue-create").click();
+    await expect(detail.getByTestId("todo-error")).toContainText("did not answer clearly");
+    const panel = detail.getByTestId("todo-issue-uncertain");
+    await expect(panel).toContainText(lost);
+    await expect(panel).toContainText("acme/lost");
+    await expect(detail.getByTestId("todo-issue-new")).toHaveCount(0);
+    await expect(detail.getByTestId("todo-issue-form")).toHaveCount(0);
+    // checked on GitHub: the issue it made, linked
+    await panel.getByTestId("todo-issue-check").click();
+    const hit = panel.locator('[data-testid="todo-issue-candidate"][data-match="true"]');
+    await expect(hit).toContainText(lost);
+    await hit.getByTestId("todo-issue-link-this").click();
+    await expect(detail.getByTestId("todo-issue-link")).toContainText("acme/lost/issues/");
+    await expect(panel).toHaveCount(0);
+    expect(await posts("acme/lost", lost)).toBe(1);
+
+    // not made, its answer lost: still uncertain after a reload; GitHub shows nothing; made again only when confirmed
+    await page.locator('[data-testid="todo-item"]', { hasText: never }).click();
+    await detail.getByTestId("todo-issue-new").click();
+    await detail.getByTestId("todo-issue-repo").fill("acme/lost2");
+    await detail.getByTestId("todo-issue-body").fill("Sent once");
+    await detail.getByTestId("todo-issue-create").click();
+    await expect(detail.getByTestId("todo-issue-uncertain")).toBeVisible();
+    await page.reload();
+    await page.locator('[data-testid="todo-item"]', { hasText: never }).click();
+    await expect(detail.getByTestId("todo-issue-uncertain")).toContainText("acme/lost2");
+    await detail.getByTestId("todo-issue-check").click();
+    // (issues of earlier runs on this fake GitHub may be listed: none has this title)
+    await expect(detail.getByTestId("todo-issue-none").or(detail.getByTestId("todo-issue-candidates"))).toBeVisible();
+    await expect(detail.locator('[data-testid="todo-issue-candidate"][data-match="true"]')).toHaveCount(0);
+    await detail.getByTestId("todo-issue-again").click();
+    await page.getByTestId("confirm-cancel").click();
+    await expect(detail.getByTestId("todo-issue-form")).toHaveCount(0);
+    await detail.getByTestId("todo-issue-again").click();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("second one");
+    await page.getByTestId("confirm-ok").click();
+    const form = detail.getByTestId("todo-issue-form");
+    await expect(form.getByTestId("todo-issue-retry-note")).toBeVisible();
+    await expect(form.getByTestId("todo-issue-repo")).toHaveValue("acme/lost2");
+    await expect(form.getByTestId("todo-issue-body")).toHaveValue("Sent once"); // what was sent then
+    await expect(form.getByTestId("todo-issue-create")).toHaveText("Create it again");
+    await form.getByTestId("todo-issue-create").click();
+    await expect(detail.getByTestId("todo-issue-link")).toContainText("acme/lost2/issues/");
+    expect(await posts("acme/lost2", never)).toBe(2);
   } finally {
     await clearTodos(page);
   }

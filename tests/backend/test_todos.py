@@ -217,7 +217,7 @@ async def test_issue_preview_edit_and_one_at_a_time(running_app, tmp_path):
         sent.append((method, path, body))
         time.sleep(0.4)
         if fail["on"]:
-            raise ApiError(502, "GH_ERROR", "GitHub refused: timeout")
+            raise ApiError(502, "GH_ERROR", "GitHub refused: Validation Failed")  # a clear no: nothing made
         return {"html_url": "https://github.com/acme/proj/issues/9", "number": 9, "assignees": [{"login": "bob"}]}
 
     h.ctx.extra["gh_rest"] = rest
@@ -239,17 +239,137 @@ async def test_issue_preview_edit_and_one_at_a_time(running_app, tmp_path):
     assert ok.json()["warning"] is None and ok.json()["todo"]["issue_url"].endswith("/issues/9")
     assert ok.json()["todo"]["assignee"] == "alice" and ok.json()["todo"]["issue_pending"] is False  # the to-do's own assignee stays
     assert (await api.post(url, json=body)).json()["error"]["code"] == "ISSUE_EXISTS"
-    # nobody assigned on GitHub ("" = nobody, whoever the to-do's assignee is); a stale claim (a server stopped half-way) is taken over
+    # nobody assigned on GitHub ("" = nobody, whoever the to-do's assignee is); a stale claim (a server stopped
+    # half-way): not "being made" any more, but uncertain — made again only when confirmed
     t3 = (await api.post("/api/v1/todos", json={"items": [{"title": "Other"}], "assignee": "alice"})).json()["added"][0]
     with h.ctx.db.write() as s:
         row = s.get(Todo, t3["id"])
         row.issue_claim, row.issue_claim_at = "stale", dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    got = next(x for x in (await api.get("/api/v1/todos")).json()["todos"] if x["id"] == t3["id"])
+    assert (got["issue_pending"], got["issue_state"]) == (False, "uncertain")
     r = await api.post(f"/api/v1/todos/{t3['id']}/issue", json={"repo": "acme/proj", "assignee": ""})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ISSUE_UNCERTAIN"
+    assert (await api.get(f"/api/v1/todos/{t3['id']}/issue-preview")).json()["retry"] is True
+    r = await api.post(f"/api/v1/todos/{t3['id']}/issue", json={"repo": "acme/proj", "assignee": "", "retry": True})
     assert r.status_code == 201, r.text
     assert "assignees" not in sent[-1][2] and sent[-1][2]["body"] == "Other"
+    assert r.json()["todo"]["issue_state"] is None and r.json()["todo"]["issue_attempt"] is None
+    # while it is being made (a live claim): not deleted, not linked or unlinked by hand
     with h.ctx.db.write() as s:
         s.get(Todo, t3["id"]).issue_url = None
         row = s.get(Todo, t3["id"])
         row.issue_claim, row.issue_claim_at = "fresh", dt.datetime.now(dt.timezone.utc)
-    assert (await api.post(f"/api/v1/todos/{t3['id']}/issue", json={"repo": "acme/proj"})).json()["error"]["code"] == "ISSUE_PENDING"
-    assert next(x for x in (await api.get("/api/v1/todos")).json()["todos"] if x["id"] == t3["id"])["issue_pending"] is True
+    assert (await api.post(f"/api/v1/todos/{t3['id']}/issue", json={"repo": "acme/proj", "retry": True})).json()["error"]["code"] == "ISSUE_PENDING"
+    got = next(x for x in (await api.get("/api/v1/todos")).json()["todos"] if x["id"] == t3["id"])
+    assert (got["issue_pending"], got["issue_state"]) == (True, "pending")
+    assert (await api.delete(f"/api/v1/todos/{t3['id']}")).json()["error"]["code"] == "ISSUE_PENDING"
+    assert (await api.patch(f"/api/v1/todos/{t3['id']}", json={"issue_url": "https://github.com/acme/proj/issues/1"})).json()["error"]["code"] == "ISSUE_PENDING"
+    assert (await api.delete(f"/api/v1/todos/{t3['id']}/issue-attempt")).status_code == 409
+    assert (await api.patch(f"/api/v1/todos/{t3['id']}", json={"notes": "still editable"})).status_code == 200
+    # once it goes stale, it can be forgotten (then made as usual) or the to-do deleted
+    with h.ctx.db.write() as s:
+        s.get(Todo, t3["id"]).issue_claim_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    f = await api.delete(f"/api/v1/todos/{t3['id']}/issue-attempt")
+    assert f.status_code == 200 and f.json()["issue_state"] is None
+    assert (await api.delete(f"/api/v1/todos/{t3['id']}")).status_code == 200
+
+
+async def test_issue_unclear_answer_is_not_made_again_blindly(running_app, tmp_path):
+    """GitHub's answer lost (a timeout, an unclear 5xx, a garbled answer, a crash): the issue is looked for once and
+    linked when the server's account made it; else the to-do says it is uncertain and is only made again when asked to,
+    after checking GitHub (its issues made since are listed) — or the issue found there is linked. (A fake REST.)"""
+    from backend.app.errors import ApiError
+
+    h = await make(running_app, tmp_path)
+    api = h.api
+    h.ctx.extra["gh_owner"] = lambda: "EikanWang"
+    as_github(h, "EikanWang")
+    issues: list[dict] = []  # what "GitHub" has
+    calls: list[tuple] = []
+    mode = {"post": "lost", "get": "ok"}
+
+    def rest(method, path, body=None):
+        calls.append((method, path, body))
+        if method == "GET":
+            if mode["get"] == "down":
+                raise ApiError(502, "GH_ERROR", "GitHub refused: connection reset")
+            assert "repos/acme/proj/issues?" in path and "creator=EikanWang" in path and "since=" in path
+            return list(reversed(issues))
+        n = 100 + len(issues)
+        made = {"html_url": f"https://github.com/acme/proj/issues/{n}", "number": n, "title": body["title"], "user": {"login": "EikanWang"},
+                "created_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "assignees": []}
+        if mode["post"] in ("lost", "lost-made"):
+            if mode["post"] == "lost-made":
+                issues.append(made)
+            raise ApiError(502, "GH_UNCERTAIN", "GitHub did not answer clearly whether 'POST' was done")
+        if mode["post"] == "crash":
+            issues.append(made)
+            raise RuntimeError("the connection broke")
+        if mode["post"] == "garbled":
+            issues.append(made)
+            return {"message": "?"}
+        issues.append(made)
+        return made
+
+    import datetime as dt
+
+    h.ctx.extra["gh_rest"] = rest
+    new = lambda title: api.post("/api/v1/todos", json={"items": [{"title": title}]})  # noqa: E731
+    # 1. not made, GitHub's answer lost: uncertain (nothing found), not made again without `retry`
+    a = (await new("Alpha")).json()["added"][0]
+    url = f"/api/v1/todos/{a['id']}/issue"
+    r = await api.post(url, json={"repo": "acme/proj", "body": "Edited"})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "ISSUE_UNCERTAIN", r.text
+    assert [c[0] for c in calls] == ["POST", "GET"]  # looked for once
+    t = (await api.get("/api/v1/todos")).json()["todos"][0]
+    assert t["issue_state"] == "uncertain" and t["issue_pending"] is False and t["issue_attempt"]["repo"] == "acme/proj"
+    assert t["issue_attempt"]["title"] == "Alpha" and t["issue_attempt"]["at"]
+    assert (await api.post(url, json={"repo": "acme/proj"})).json()["error"]["code"] == "ISSUE_UNCERTAIN"
+    assert sum(1 for c in calls if c[0] == "POST") == 1
+    chk = (await api.get(f"/api/v1/todos/{a['id']}/issue-check")).json()
+    assert chk["repo"] == "acme/proj" and chk["title"] == "Alpha" and chk["candidates"] == []
+    pv = (await api.get(f"/api/v1/todos/{a['id']}/issue-preview")).json()
+    assert (pv["retry"], pv["repo"], pv["body"]) == (True, "acme/proj", "Edited")  # what was sent, to send again
+    mode["post"] = "ok"
+    r = await api.post(url, json={"repo": "acme/proj", "body": "Edited", "retry": True})
+    assert r.status_code == 201 and r.json()["todo"]["issue_url"].endswith("/issues/100") and r.json()["todo"]["issue_state"] is None
+    assert (await api.get(f"/api/v1/todos/{a['id']}/issue-check")).status_code == 409  # nothing in doubt any more
+
+    # 2. made, answer lost: found on GitHub at once and linked
+    mode["post"] = "lost-made"
+    b = (await new("Beta")).json()["added"][0]
+    r = await api.post(f"/api/v1/todos/{b['id']}/issue", json={"repo": "acme/proj"})
+    assert r.status_code == 201 and r.json()["reconciled"] is True and "found on GitHub" in r.json()["warning"]
+    assert r.json()["todo"]["issue_url"] == issues[-1]["html_url"] and r.json()["todo"]["issue_state"] is None
+
+    # 3. made, answer lost, and GitHub cannot be looked at then: uncertain; checked later, the issue is listed and linked
+    mode["get"] = "down"
+    c = (await new("Gamma")).json()["added"][0]
+    r = await api.post(f"/api/v1/todos/{c['id']}/issue", json={"repo": "acme/proj"})
+    assert r.json()["error"]["code"] == "ISSUE_UNCERTAIN"
+    assert (await api.get(f"/api/v1/todos/{c['id']}/issue-check")).status_code == 502  # still down: says so
+    mode["get"] = "ok"
+    chk = (await api.get(f"/api/v1/todos/{c['id']}/issue-check")).json()
+    hit = [x for x in chk["candidates"] if x["match"]]
+    assert len(hit) == 1 and hit[0]["url"] == issues[-1]["html_url"] and hit[0]["creator"] == "EikanWang"
+    assert any(not x["match"] for x in chk["candidates"])  # Beta, made since too: listed, not matched
+    r = await api.patch(f"/api/v1/todos/{c['id']}", json={"issue_url": hit[0]["url"]})
+    assert r.json()["issue_url"] == hit[0]["url"] and r.json()["issue_state"] is None and r.json()["issue_attempt"] is None
+
+    # 4. a crash after sending, and an answer without the issue: both uncertain (found and linked here)
+    for m in ("crash", "garbled"):
+        mode["post"] = m
+        d = (await new(f"Delta {m}")).json()["added"][0]
+        r = await api.post(f"/api/v1/todos/{d['id']}/issue", json={"repo": "acme/proj"})
+        assert r.status_code == 201 and r.json()["reconciled"] is True, (m, r.text)
+
+    # 5. a clear no from GitHub: forgotten, tried again as usual
+    def refuse(method, path, body=None):
+        raise ApiError(502, "GH_ERROR", "GitHub refused: Not Found (HTTP 404)")
+
+    h.ctx.extra["gh_rest"] = refuse
+    e = (await new("Epsilon")).json()["added"][0]
+    r = await api.post(f"/api/v1/todos/{e['id']}/issue", json={"repo": "acme/proj"})
+    assert r.json()["error"]["code"] == "GH_ERROR"
+    got = next(x for x in (await api.get("/api/v1/todos")).json()["todos"] if x["id"] == e["id"])
+    assert got["issue_state"] is None and got["issue_attempt"] is None

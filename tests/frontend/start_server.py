@@ -1,4 +1,5 @@
 """Start a backend for browser tests: temp workspace, fake agents, fixed token, port 8799."""
+import datetime as _dt
 import json
 import logging
 import os
@@ -519,6 +520,28 @@ def add_fake_review_queue(app) -> None:
             body_lines[2] = "static void load() {"  # where `load` is defined (go to definition)
             text = "\n".join(body_lines) + "\n"
             return {"size": len(text), "sha": "blob1", "content": _b.b64encode(text.encode()).decode()}
+        m_lost = re.match(r"repos/acme/(lost2?)/issues(\?|$)", path)
+        if m_lost:  # the To-do list's issues whose answer is lost: acme/lost made it, acme/lost2 did not
+            box = state.setdefault("lost", {"lost": [], "lost2": [], "posts": {}, "down": set()})
+            key = m_lost.group(1)
+            if method == "GET":
+                if key in box["down"]:  # GitHub cannot be looked at right after (the server's own look): checked later
+                    box["down"].discard(key)
+                    raise ApiError(502, "GH_ERROR", "GitHub refused: connection reset")
+                return list(reversed(box[key]))
+            tk = (key, body["title"])  # the first time a title is sent there, its answer is lost
+            box["posts"][tk] = box["posts"].get(tk, 0) + 1
+            n = 60 + len(box["lost"]) + len(box["lost2"])
+            made = {"html_url": f"https://github.com/acme/{key}/issues/{n}", "number": n, "title": body["title"], "user": {"login": "e2e-user"},
+                    "created_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "assignees": []}
+            posted.append({"method": method, "path": path, "body": body})
+            if box["posts"][tk] == 1:
+                if key == "lost":
+                    box[key].append(made)
+                box["down"].add(key)
+                raise ApiError(502, "GH_UNCERTAIN", "GitHub did not answer clearly whether 'POST' was done; check on GitHub before trying again")
+            box[key].append(made)
+            return made
         if method == "GET" and path.startswith("users/"):  # a contributor's public profile (not a change: not recorded)
             return {"email": "alice@example.com", "blog": "alice.dev", "hireable": None, "twitter_username": None, "public_repos": 3, "type": "User"}
         posted.append({"method": method, "path": path, "body": body})

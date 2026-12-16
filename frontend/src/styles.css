@@ -2871,3 +2871,7 @@ button.chip.todo-overdue-toggle.on { outline: 2px solid var(--red); outline-offs
 .todo-issue-preview { max-height: 320px; overflow: auto; padding: 6px 10px; border: 1px solid var(--border); border-radius: 4px; }
 .todo-issue-form .mode-switch, .todo-fields .mode-switch { flex: none; }
 .todo-issue-form .mode-switch button { white-space: nowrap; }
+.todo-issue-uncertain { display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.todo-issue-uncertain .row { margin-top: 0; }
+.todo-issue-candidates { display: flex; flex-direction: column; gap: 4px; }
+.todo-issue-uncertain .grow { flex: 1; min-width: 0; }

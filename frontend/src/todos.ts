@@ -9,6 +9,11 @@ export interface Todo {
   source_label: string | null; name_key: string | null; context: string; assignee: string | null; due: string | null; issue_url: string | null;
   /** its GitHub issue is being made (from this or another tab) */
   issue_pending?: boolean;
+  /** pending: being made; uncertain: GitHub's answer was unclear or lost (or the server stopped half-way), so whether it
+   * made the issue is not known — it is not made again until GitHub is checked */
+  issue_state?: "pending" | "uncertain" | null;
+  /** what was sent then */
+  issue_attempt?: { repo?: string | null; title?: string | null; at?: string | null } | null;
   created_at: string | null; updated_at: string | null; done_at: string | null; source_path?: string | null;
   /** the summary, report or digest it came from is still there (null: a to-do of your own) */
   source_exists?: boolean | null;

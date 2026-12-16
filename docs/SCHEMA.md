@@ -247,7 +247,8 @@ once. Its discussions with the agent are `kv_settings` `insights_disc:@todos:tod
 | `due` | VARCHAR(10), nullable | Due date (`YYYY-MM-DD`). |
 | `issue_url` | TEXT, nullable | The GitHub issue made for it (or linked to it). |
 | `issue_claim` | VARCHAR(36), nullable | Set while its GitHub issue is being made, so that a second "Create issue" meanwhile is refused instead of making a second issue; cleared when GitHub answers. |
-| `issue_claim_at` | DATETIME, nullable | When that began (a claim older than 10 minutes is stale: the server stopped half-way). |
+| `issue_claim_at` | DATETIME, nullable | When that began (a claim older than 10 minutes is stale: the server stopped half-way, and whether GitHub made the issue is unknown). |
+| `issue_attempt` | TEXT (JSON), nullable | What was sent to GitHub to make its issue (`repo`, `title`, `body`, `assignees`, `at`), kept while it is not known whether GitHub made it: its answer was unclear or lost, or the server stopped half-way. Then the issue is not made again until you check GitHub and link the issue, confirm making it again, or forget the attempt. Cleared when GitHub answers clearly. |
 | `created_at` | DATETIME | Added. |
 | `updated_at` | DATETIME | Last change. |
 | `done_at` | DATETIME, nullable | When it was marked done (null while not done). |

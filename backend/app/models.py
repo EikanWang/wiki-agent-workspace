@@ -174,6 +174,7 @@ class Todo(Base):
     issue_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     issue_claim: Mapped[str | None] = mapped_column(String(36), nullable=True)  # its GitHub issue is being made (one at a time)
     issue_claim_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    issue_attempt: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: what was sent, while GitHub's answer is unknown
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
     done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
