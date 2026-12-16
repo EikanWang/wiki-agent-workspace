@@ -75,8 +75,8 @@ def plan(n: int, base: int) -> list[tuple[int, list[str], list[str]]]:
     units = sorted(_units(_history()), key=lambda u: (-u[0], u[1]))
     n = max(1, min(n, len(units)))
     bins: list[list] = [[0.0, [], []] for _ in range(n)]
-    for weight, label, filters in units:  # longest first, each to the shard with the least work so far
-        b = min(bins, key=lambda b: b[0])
+    for weight, label, filters in units:  # longest first, each to the shard with the least work (then fewest specs)
+        b = min(bins, key=lambda b: (b[0], len(b[1])))
         b[0] += weight
         b[1].append(label)
         b[2].extend(filters)
@@ -86,7 +86,8 @@ def plan(n: int, base: int) -> list[tuple[int, list[str], list[str]]]:
         if _free(port):
             ports.append(port)
         port += 1
-    return [(ports[i], bins[i][1], bins[i][2]) for i in range(n)]
+    # never a shard without filters: Playwright would run every test in it
+    return [(ports[i], bins[i][1], bins[i][2]) for i in range(n) if bins[i][2]]
 
 
 def _durations(suite: dict, out: dict[str, float], failed: set[str], file: str | None = None) -> None:

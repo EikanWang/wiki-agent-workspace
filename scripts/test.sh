@@ -6,8 +6,8 @@
 #     -j, --jobs N   pytest workers (default: $WAW_TEST_JOBS, else the number of CPUs up to 48; 1 = one process)
 #     --e2e          also run the browser tests (they use frontend/dist: build it after UI changes)
 #     --e2e-only     only the browser tests
-#     --shards N     browser test shards (default: $WAW_E2E_SHARDS, else the number of CPUs / 4 up to 8;
-#                    1 = one server on port 8799, as `cd frontend && npx playwright test`)
+#     --shards N     browser test shards (default: $WAW_E2E_SHARDS, else the number of CPUs / 4, at most one
+#                    per group of specs; 1 = one server on port 8799, as `cd frontend && npx playwright test`)
 #
 # Each run keeps its temporary files (pytest's tmp_path, the e2e servers' folders) in a TMPDIR of its own: removed
 # after a passing run, kept (and named) after a failure. Shard logs and reports go to test-results/e2e/.
@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CPUS="$(nproc 2>/dev/null || echo 4)"
 JOBS="${WAW_TEST_JOBS:-$(( CPUS < 48 ? CPUS : 48 ))}"
-SHARDS="${WAW_E2E_SHARDS:-$(( CPUS / 4 < 1 ? 1 : (CPUS / 4 > 8 ? 8 : CPUS / 4) ))}"
+SHARDS="${WAW_E2E_SHARDS:-$(( CPUS / 4 < 1 ? 1 : CPUS / 4 ))}"
 BACKEND=1
 E2E=0
 ARGS=()

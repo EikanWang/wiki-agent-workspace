@@ -843,7 +843,7 @@ depend on each other or on the machine's processes (for example, look only at th
 test's own `FAKE_AGENT_STATE`).
 
 With `--e2e`, `tests/frontend/shards.py` splits the specs into `--shards` groups (default `$WAW_E2E_SHARDS`, else
-CPUs / 4 up to 8). Each group runs `npx playwright test` against its own e2e server on a free port from
+CPUs / 4; never more than the groups there are to run). Each group runs `npx playwright test` against its own e2e server on a free port from
 `$WAW_E2E_PORT_BASE` (default 18800) and with its own Playwright transform cache. A spec is never split, except
 `app.spec.ts` (serial: its tests use what earlier ones made) at its `// e2e shard split` comments, each before a
 test that passes on a fresh server. Groups are balanced by the durations of the last run
