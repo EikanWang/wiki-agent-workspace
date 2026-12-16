@@ -13,6 +13,7 @@
 # after a passing run, kept (and named) after a failure. Shard logs and reports go to test-results/e2e/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/agent-env.sh; agent_env WAW_AGENT_NAME WAW_E2E_PORT_BASE  # an agent worktree: browser-test ports of its own
 CPUS="$(nproc 2>/dev/null || echo 4)"
 JOBS="${WAW_TEST_JOBS:-$(( CPUS < 48 ? CPUS : 48 ))}"
 SHARDS="${WAW_E2E_SHARDS:-$(( CPUS / 4 < 1 ? 1 : CPUS / 4 ))}"
@@ -62,6 +63,8 @@ fi
 
 if [ "$E2E" = 1 ]; then
   if [ "$SHARDS" -le 1 ]; then
+    # in an agent worktree, not the shared port 8799
+    if [ -n "${WAW_AGENT_NAME:-}" ] && [ -z "${WAW_E2E_URL:-}" ]; then export WAW_E2E_URL="http://127.0.0.1:$WAW_E2E_PORT_BASE"; fi
     (cd frontend && npx playwright test) || RC=1
   else
     OUT="$PWD/test-results/e2e"

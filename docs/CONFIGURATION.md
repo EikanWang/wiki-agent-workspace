@@ -26,6 +26,14 @@ Show the effective configuration with secrets redacted:
 | `WAW_SERVICE_NAME` | `service.sh` | Unit / pid-file name, default `wiki-agent-workspace`; one per instance. |
 | `WAW_NO_LINGER=1` | `service.sh install` | Do not turn on systemd lingering (undo with `loginctl disable-linger $USER`). |
 | `WAW_NO_SYSTEMD=1` | `service.sh` | Run detached with a pid file even where a systemd user manager exists. |
+| `WAW_AGENT_WORKTREES` | `agent-worktree.sh` | Folder for agent worktrees, default `<main checkout>-agents` next to the main checkout. |
+| `WAW_AGENT_STATE_ROOT` | `agent-worktree.sh` | Folder for their state dirs and configs, default `~/.local/share/waw-agents`. |
+
+In a worktree made by `scripts/agent-worktree.sh new NAME`, the file `.env.agent` (Git-ignored) sets `WAW_CONFIG`,
+`WAW_SERVICE_NAME` and `WAW_E2E_PORT_BASE` for that checkout, plus `WAW_AGENT_NAME`, `WAW_AGENT_BASE` (the branch it
+started from) and `WAW_AGENT_PORT`. `setup.sh`, `start.sh`, `service.sh`, `doctor.sh` and `test.sh` read it there, so
+the worktree's server, database, tmux server and browser tests never meet those of another checkout. Variables
+already set in the environment win.
 
 Set by the app, not by you: `WAW_DEV_ID`, `WAW_DEV_TOKEN` and `WAW_DEV_URL` (local) or `WAW_DEV_SOCKET` (SSH host)
 for the editor's integration extension in code-server; `WAW_WORK_DIR` (the machine's `work_dir`) for machine recipe

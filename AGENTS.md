@@ -19,6 +19,18 @@ state directory (`~/.local/share/wiki-agent-workspace`) unless the user explicit
 
 ## Asked to change the code?
 
+- **Work in a worktree of your own.** Other agents may be changing this repository at the same time. Unless a
+  `.env.agent` file is at the root of your checkout (then you are already in one), start every feature or fix with
+  `scripts/agent-worktree.sh new <short-task-name>` from the main checkout. Then do all the work in the folder it
+  prints on its last line. In OpenCode, move the session there (`tools.opencode.session.move`). Elsewhere, `cd`
+  into it and use its paths. Don't edit the main checkout, and don't touch other agents' worktrees
+  (`scripts/agent-worktree.sh list`). Skip this only for read-only questions, or when the user says to work in
+  place.
+- Before you report back, commit on your `agent/<name>` branch, then `git rebase <base>`. The base is
+  `WAW_AGENT_BASE` in `.env.agent`. Resolve any conflicts yourself, run the tests and checks below, and give the
+  branch name. Don't merge into the base branch or remove the worktree unless the user asks. The server and tests
+  of the worktree use its own port and state dir automatically. Never print `scripts/agent-worktree.sh token`
+  output into shared logs.
 - Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (module map, request / turn flow, security boundaries, dev
   workflow). [DESIGN.md](DESIGN.md) is the behavioural specification.
 - Backend tests: `scripts/test.sh` (pytest with real Git and tmux, and fake agent CLIs from `tests/fakes/`; no

@@ -13,6 +13,7 @@
 set -euo pipefail
 USER="${USER:-$(id -un)}" # unset under su, cron, some containers / SSH setups
 cd "$(dirname "$0")/.."
+. scripts/agent-env.sh; agent_env  # in an agent worktree (scripts/agent-worktree.sh): its own config, port and state
 ROOT="$(pwd)"
 NAME="${WAW_SERVICE_NAME:-wiki-agent-workspace}"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"

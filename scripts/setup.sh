@@ -4,6 +4,7 @@
 #                         [--codex-sandbox read-only|workspace-write|danger-full-access] [--show-token]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/agent-env.sh; agent_env  # in an agent worktree (scripts/agent-worktree.sh): its own config, port and state
 ROOT="$(pwd)"
 
 missing=0

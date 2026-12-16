@@ -661,7 +661,7 @@ tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fake
                    nonet)
 tests/frontend/    Playwright specs + start_server.py (spawns a backend with a temp workspace and fake agents)
 tests/acceptance/  scripted / real-agent acceptance runs
-scripts/           install.sh, setup.sh, start.sh, service.sh, doctor.sh, test.sh
+scripts/           install.sh, setup.sh, start.sh, service.sh, doctor.sh, test.sh, agent-worktree.sh (+ agent-env.sh)
 docs/              USER_GUIDE, DEPLOYMENT, AGENT_DEPLOYMENT, CONFIGURATION, OPERATIONS, GITHUB_RATE_LIMITS,
                    EVIDENCE_DECISIONS, SCHEMA, ARCHITECTURE (this file)
 ```
@@ -854,6 +854,25 @@ that matches nothing, or a shard that repeats others' tests, fails the run. In a
 
 Lint/type checks used in review: `.venv/bin/ruff check --select F,E9 backend tests` and
 `cd frontend && npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters`.
+
+### Several agents at once
+
+Each task gets its own Git worktree, so agents never edit the same files on disk or share a running server:
+
+```bash
+scripts/agent-worktree.sh new editor-undo    # worktree + branch agent/editor-undo from main, .venv, build, config
+scripts/agent-worktree.sh list               # branch, port, running?, uncommitted files, commits ahead / behind
+scripts/agent-worktree.sh rm editor-undo     # stop its server and tmux, remove it (and the branch once merged)
+```
+A worktree lives in `<main checkout>-agents/NAME` and has a state dir of its own (`~/.local/share/waw-agents/NAME`:
+config, database, tmux socket, a scratch Git wiki unless `--workspace` is given), a port from 8801 up and a block of
+browser-test ports (`.env.agent`, see [CONFIGURATION.md](CONFIGURATION.md#environment-variables)). Picking the port
+and creating the worktree happen under a lock, so agents starting together never get the same port. `new` does not
+print the access token; `token NAME` does, for the human.
+
+Landing a branch: the agent rebases on the base branch and runs the tests and checks in its worktree. Branches are
+then merged one at a time, and the others rebase onto the result. Schema changes clash between branches (each adds
+"the next" migration): run one at a time, or renumber the second migration when rebasing.
 
 ### Adding a root-scoped feature
 
