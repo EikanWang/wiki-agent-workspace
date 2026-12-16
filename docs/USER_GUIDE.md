@@ -1493,7 +1493,8 @@ profile (see **Runs** below). See
   collection, such as the profile's counters, stays one folded value on one port. Pinning a row shows it on the
   canvas and changes only the layout, never the definition. Operations and data nodes can be reached with **Tab**
   and opened with **Enter** or **Space**. A kind of node the editor has no special view for is drawn with its kind,
-  ports and routes.
+  ports and routes. Drag a node to reposition it. It stays visible as you move it into empty canvas space to the
+  right or below the graph.
 - **Building the graph.** The Design tab is also the editor of a native workflow.
   - **Stencils** (left of the canvas) list a data node, every handler of the registry release and the control
     nodes (Loop, Decision, Branch, Merge, Fork, Join). Focus a stencil and press **Enter** to place it, or drag it onto

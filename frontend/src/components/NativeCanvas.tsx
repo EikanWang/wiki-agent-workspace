@@ -916,6 +916,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
   const stateOf = (p: string, port: string) => overlay?.nodes[p]?.inputs[port]?.state;
   return (
     <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`0 0 ${geo.width} ${geo.height}`}
+      style={acting === "move" ? { overflow: "visible" } : undefined}
       data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
       <defs>
         <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
