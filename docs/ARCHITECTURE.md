@@ -167,8 +167,9 @@ backend/app/
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
                    copilot.py (the Designer's Copilot: threads with the host's agent CLI, discuss / propose turns
-                   in a read-only scratch session, a design realised and validated in a rolled-back savepoint and
-                   repaired from its diagnostics, Apply against the working copy's digest),
+                   in a fresh CLI session in an empty scratch folder (the CLI's own behaviour, hostcli.behaviour), a
+                   design realised and validated in a rolled-back savepoint and repaired from its diagnostics, Apply
+                   against the working copy's digest and the Agent identities the preview saw, replayable),
                    quickagent.py (the Designer's ＋ New Agent and its inspector's Apply: a project Agent, its
                    generated Skill and the shared local Model, or the live host-cli Model the author chose, frozen
                    in one request; marked revision notes, so an author's edits and drafts are never overwritten), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release

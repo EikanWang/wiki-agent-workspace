@@ -2,7 +2,8 @@
    workflow open in this Designer. The author describes what they want in their own words; Discuss talks it through,
    Generate / Propose change returns a design, previewed here (what changes, the Agents it makes or changes, the
    problems the validator found, the callers whose call no longer fits). Only Apply changes anything: the Agents are
-   frozen and the graph goes into this Designer's working copy as one undoable change. Nothing is saved, frozen or run. */
+   frozen at once (an Undo of the graph does not remove them) and the graph goes into this Designer's working copy as
+   one undoable change. The workflow itself is not saved, frozen or run. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import { type Diag, requestId, sget, spost, storePath } from "../agentStudioApi";
@@ -18,9 +19,14 @@ interface Proposal {
   users: { agent: string; name: string; revision: number; pins: number }[]; live: { provider: string; model: string }; target: string | null;
 }
 interface Message { message: string; seq: number; role: "author" | "copilot"; mode: "discuss" | "propose"; text: string; target: string | null; status: "pending" | "done" | "failed"; error: string | null;
-  meta: { questions?: string[]; ready?: boolean; assumptions?: string[] } | null; proposal: Proposal | null; proposalStatus: "open" | "applied" | "discarded" | null }
+  meta: { questions?: string[]; ready?: boolean; assumptions?: string[]; unrealised?: boolean; diagnostics?: Diag[] } | null;
+  proposal: (Proposal & { base?: Record<string, unknown> }) | null; proposalStatus: "open" | "applied" | "discarded" | null }
 interface Thread { thread: string; title: string; provider: string; model: string; messages: Message[] }
-export interface CopilotApplied { body: Record<string, unknown>; agents: ProposalAgent[] }
+export interface CopilotApplied { body: Record<string, unknown>; agents: ProposalAgent[]; replayed?: boolean }
+
+/** JSON with sorted keys: two bodies are the same working copy when these are equal. */
+export const canonicalJson = (x: unknown): string => JSON.stringify(x, (_k, v: unknown) =>
+  v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v);
 
 interface Props {
   store: string; definition: string; name: string;
@@ -28,8 +34,8 @@ interface Props {
   current: () => { body: Record<string, unknown>; empty: boolean; readOnly: string | null };
   /** The selected node path or data:<id> (none: the whole workflow). */
   selection: string | null;
-  /** Put an applied body into the working copy (one undoable change). */
-  onApply: (a: CopilotApplied) => Promise<void>;
+  /** Put an applied body into the working copy (one undoable change), only while the working copy is still `base`. */
+  onApply: (a: CopilotApplied, base: Record<string, unknown>) => Promise<void>;
   shown: boolean;
 }
 
@@ -95,20 +101,25 @@ export default function StudioCopilot({ store, definition, name, current, select
     try {
       const now = current();
       if (now.readOnly) throw new Error(now.readOnly);
+      // the server keeps what it applied: asked again on the same base (a lost reply, a failed refresh) it returns
+      // the same body and freezes nothing more
       const r = await spost<CopilotApplied>(`${base}/copilot/messages/${cap(m.message)}/apply`, { workflow: now.body, agents, requestId: requestId("copilot-apply") });
-      await onApply(r);
-      await loadThread(thread!.thread);
+      await onApply(r, now.body);
     } catch (e) {
       if (e instanceof ApiError && (e.code === "stale_proposal" || e.code === "stale_revision")) setStale(m.message);
       setError(errText(e));
-    } finally { setBusy(false); }
+    } finally {
+      // whatever happened, the proposal is shown as the server has it (applied: Put into working copy recovers)
+      await loadThread(thread!.thread).catch(() => undefined);
+      setBusy(false);
+    }
   };
   const discard = async (m: Message) => {
     setError(null);
     try { await spost(`${base}/copilot/messages/${cap(m.message)}/discard`, {}); await loadThread(thread!.thread); } catch (e) { setError(errText(e)); }
   };
   const fix = (m: Message) => {
-    const errs = (m.proposal?.diagnostics ?? []).filter((d) => (d.severity ?? "error") === "error");
+    const errs = (m.proposal?.diagnostics ?? m.meta?.diagnostics ?? []).filter((d) => (d.severity ?? "error") === "error");
     void send("propose", `Fix these problems of your last design and keep everything else: ${errs.map((d) => `${d.path}: ${d.message}`).join("; ")}`);
   };
   const regenerate = (m: Message) => {
@@ -122,7 +133,8 @@ export default function StudioCopilot({ store, definition, name, current, select
   const head = (
     <p className="small muted" data-testid="as-cp-intro">
       Describe what {name} should do in your own words — you don&apos;t need to know how Studio works. Discuss it first, or ask it to {now.empty ? "generate the workflow" : "change it"}.
-      You review every proposal; nothing changes until you Apply it, and nothing is saved, frozen or run by the Copilot.
+      You review every proposal; nothing changes until you Apply it. Apply freezes the new and changed Agents at once (Undo
+      of the graph does not remove them); the workflow itself is not saved, frozen or run by the Copilot.
     </p>
   );
   if (!thread) return (
@@ -139,10 +151,13 @@ export default function StudioCopilot({ store, definition, name, current, select
           </label>
           <label className="small">Model <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="its default" size={16} data-testid="as-cp-model" aria-label="Model" /></label>
           <button className="btn small primary" disabled={!provider || busy} data-testid="as-cp-start"
-            title="Start a conversation: each message is sent to this agent CLI on this host (in an empty, read-only scratch folder)">Start Copilot</button>
+            title="Start a conversation: each message is sent to this agent CLI on this host">Start Copilot</button>
         </form>
       )}
-      {avail.available && <p className="small muted">Each message is sent to the agent CLI you choose, on this host, with this workflow and the project&apos;s Agents as context. It cannot see or change your files.</p>}
+      {avail.available && <p className="small muted" data-testid="as-cp-scope">By starting, you opt in to sending each message to the agent CLI you choose, on this
+        host, together with this workflow, the selected step, the conversation so far and the project&apos;s Agents (names, instructions, ports). The
+        conversation is kept in this store, so you can come back to it.</p>}
+      {avail.available && provider && <p className="small muted" data-testid="as-cp-behaviour">{String(avail.behaviour[provider] ?? "")}</p>}
       {!!threads?.length && <p className="small muted">Earlier conversations: {threads.map((t) => <button key={t.thread} className="link-btn" onClick={() => void loadThread(t.thread)} data-testid="as-cp-thread">{t.provider}{t.model ? ` · ${t.model}` : ""} ({t.messages})</button>)}</p>}
       {error && <div className="small error-text" role="alert" data-testid="as-cp-error">{error}</div>}
     </div>
@@ -156,6 +171,7 @@ export default function StudioCopilot({ store, definition, name, current, select
       {!thread.messages.length && head}
       <div className="as-cp-log" ref={log} data-testid="as-cp-log">
         {thread.messages.map((m) => <CopilotMessage key={m.message} m={m} busy={busy} readOnly={now.readOnly} stale={stale === m.message}
+          canPlace={!!m.proposal?.base && canonicalJson(m.proposal.base) === canonicalJson(now.body)}
           onApply={() => void apply(m)} onDiscard={() => void discard(m)} onFix={() => fix(m)} onRegenerate={() => regenerate(m)} />)}
       </div>
       {thread.messages.some((m) => m.proposal && m.proposalStatus === "open" && m.proposal.agents.some((a) => a.change === "new")) && (
@@ -183,7 +199,7 @@ export default function StudioCopilot({ store, definition, name, current, select
   );
 }
 
-function CopilotMessage({ m, busy, readOnly, stale, onApply, onDiscard, onFix, onRegenerate }: { m: Message; busy: boolean; readOnly: string | null; stale: boolean; onApply: () => void; onDiscard: () => void; onFix: () => void; onRegenerate: () => void }) {
+function CopilotMessage({ m, busy, readOnly, stale, canPlace, onApply, onDiscard, onFix, onRegenerate }: { m: Message; busy: boolean; readOnly: string | null; stale: boolean; canPlace: boolean; onApply: () => void; onDiscard: () => void; onFix: () => void; onRegenerate: () => void }) {
   if (m.role === "author") return (
     <div className="as-cp-msg author" data-testid="as-cp-msg" data-role="author" data-mode={m.mode}>
       <b className="small">You{m.mode === "propose" ? " (asked for a design)" : ""}{m.target ? <> · about <code>{m.target.replace(/^data:/, "")}</code></> : null}</b>
@@ -202,6 +218,14 @@ function CopilotMessage({ m, busy, readOnly, stale, onApply, onDiscard, onFix, o
       {!!m.meta?.questions?.length && <ul className="small" data-testid="as-cp-questions">{m.meta.questions.map((q, i) => <li key={i}>{q}</li>)}</ul>}
       {m.meta?.ready && !p && <div className="small muted" data-testid="as-cp-ready">Ready to design: choose Generate when you are.</div>}
       {!!m.meta?.assumptions?.length && <div className="small muted" data-testid="as-cp-assumptions">Assumed: {m.meta.assumptions.join("; ")}</div>}
+      {!p && m.meta?.unrealised && (
+        <div className="as-cp-proposal" data-testid="as-cp-unrealised" data-valid="false">
+          <div className="small error-text">This design could not be previewed, so it cannot be applied. Its problems:</div>
+          <ul className="as-diags small" data-testid="as-cp-diags">{(m.meta.diagnostics ?? []).map((d, i) => <li key={i} className="error-text" data-code={d.code}>
+            <code>{d.path || "·"}</code> {d.message}{d.repair ? <span className="muted"> — {d.repair}</span> : null}</li>)}</ul>
+          <div className="as-row"><button className="btn small primary" disabled={busy} onClick={onFix} data-testid="as-cp-fix">Ask Copilot to fix</button></div>
+        </div>
+      )}
       {p && (
         <div className="as-cp-proposal" data-testid="as-cp-proposal" data-valid={p.valid ? "true" : "false"} data-status={m.proposalStatus ?? ""}>
           {!!p.agents.length && <div className="small" data-testid="as-cp-agents-list"><b>Agents</b><ul>{p.agents.map((a) => (
@@ -227,7 +251,9 @@ function CopilotMessage({ m, busy, readOnly, stale, onApply, onDiscard, onFix, o
               {stale && <button className="btn small" disabled={busy} onClick={onRegenerate} data-testid="as-cp-regenerate" title="The workflow or an Agent changed since this proposal: ask for it again on what is there now">Regenerate</button>}
               <button className="btn small" disabled={busy} onClick={onDiscard} data-testid="as-cp-discard">Discard</button>
             </div>
-          ) : <div className="small muted" data-testid="as-cp-closed">{m.proposalStatus === "applied" ? "Applied to the draft (Undo restores the graph)." : "Discarded."}</div>}
+          ) : <div className="as-row small muted" data-testid="as-cp-closed">{m.proposalStatus === "applied" ? "Applied: its Agents are frozen; Undo restores the graph only." : "Discarded."}
+            {m.proposalStatus === "applied" && canPlace && <button className="btn small" disabled={busy || !!readOnly} onClick={onApply} data-testid="as-cp-place"
+              title="The working copy is still what this proposal was made on: put its graph in (nothing is frozen again)">Put into working copy</button>}</div>}
         </div>
       )}
     </div>

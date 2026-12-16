@@ -5,11 +5,13 @@ part of it — data, Agents, actions, control flow, Waits, the End — and the p
 - **Opt-in.** A thread names the provider and model the author chose (`create_thread`); nothing is called before.
   Every call is refused unless the host allows live models (`[workflows] live_models`) and enables that provider
   (`hostcli.problems`), like a live Agent. Nothing here changes a setting.
-- **Isolation.** Each turn is a fresh session of the CLI in an empty scratch folder under
-  `<state dir>/workflow-sandbox/`, started read-only (`HostAgentModel._turn`): the CLI never sees or writes the store,
-  the project or the repository. Its context is the prompt only: the conversation so far (the store keeps it, so a
-  follow-up, a reload or a restart continues it), the working copy the author is looking at, the selection, the
-  project's Agents and the capabilities of the release.
+- **What the CLI gets, and what it may do.** Each turn is a fresh session of the CLI, started in an empty scratch
+  folder under `<state dir>/workflow-sandbox/` (`HostAgentModel._turn`). What Studio sends it is the prompt only: the
+  conversation so far (stored in the store's `copilot_message` table, so a follow-up, a reload or a restart continues
+  it), the working copy, the selection, the project's Agents (names, instructions, ports) and the capabilities of the
+  release. What the CLI itself may do beyond answering (its own tools, files outside that folder, the network) is
+  that CLI's own behaviour under its configuration on this host, as for a live Agent (`hostcli.behaviour`, reported
+  by `availability`): Studio offers it no tool, but does not sandbox it.
 - **Discuss / propose.** A `discuss` turn answers in prose and asks about what is unclear. A `propose` turn returns
   a design: the whole workflow body (schema 4, its Agent nodes naming project Agents by name, `agent:<Name>`) and the
   Agents to create or change. The server realises it in a transaction it rolls back (the Agents made, the handlers
@@ -17,9 +19,12 @@ part of it — data, Agents, actions, control flow, Waits, the End — and the p
   with them (at most `REPAIRS` times). The proposal keeps the base it was made from, the diff, the diagnostics, the
   callers of this workflow whose call no longer fits, and the other workflows that use a changed Agent.
 - **Apply.** Only the author applies a proposal (`apply`): refused when the working copy changed since
-  (`stale_proposal`), when an Agent it changes has a newer revision (`stale_revision`) or when it has errors. The new
-  and changed Agents are frozen as new revisions (never an edit of a frozen one) and the resolved body is returned for
-  the Designer to put into its working copy as one undoable change. Nothing is saved, frozen or run for the workflow.
+  (`stale_proposal`), when an Agent the design names is not what it was at the preview (a newer revision, or an
+  Agent of that name made since: `stale_revision`) or when it has errors. The new and changed Agents are frozen at
+  once as new revisions of the project (never an edit of a frozen one; an Undo of the graph does not remove them)
+  and the resolved body is returned for the Designer to put into its working copy as one undoable change; it is
+  kept with the proposal, so applying it again on the same base returns the same body and freezes nothing more (a
+  lost reply or a failed refresh is recovered). Nothing is saved, frozen or run for the workflow itself.
 """
 
 from __future__ import annotations
@@ -215,9 +220,10 @@ What a workflow here can and cannot do — say so plainly whenever it matters:
   input of the workflow that the person running it pastes in. Never say that the workflow finds, searches or
   retrieves anything itself; when the author asks for that, explain that the documents are supplied as an input
   when the workflow is run, and design that input.
-- It can route on an Agent's yes/no output (a Branch), repeat a few steps until a check passes (one Loop with a
-  maximum number of rounds), wait for a person (core.approval@1: approved/refused/timeout; core.clarify@1: a question
-  answered), call another workflow of the project, and return its result (one End).
+- It can run the deterministic actions of this host (listed below with what they read, write and change), route on
+  an Agent's yes/no output (a Branch), repeat a few steps until a check passes (one Loop with a maximum number of
+  rounds), wait for a person (an approval or a question), call another workflow of the project, and return its
+  result (one End).
 - It never runs by itself: the author reviews what you propose, applies it to the draft, then freezes and runs it.
 """
 
@@ -229,14 +235,19 @@ Answer with exactly one JSON object and nothing else:
  "ready": true|false}
 """
 
+# the node kind that joins the cases of a Branch into one value (named as the grammar names it)
+PICK = next(k for k, keys in grammar.NODE_KEYS.items() if "cases" in keys and "branch" in keys)
+
 PROPOSE = """MODE: propose. Produce the design now: the complete workflow as it must be after this change (never a
 fragment), and every Agent it needs. Where something is still unclear, make a sensible assumption and list it.
 Answer with exactly one JSON object and nothing else:
-{"reply": "<what you designed in plain language: the steps, who checks what, what the author gets back, what they
-  must supply when running it>",
+{"reply": "<what you designed in plain language: the steps, who checks what, what happens when a check fails, what
+  the author gets back, what they must supply when running it>",
  "assumptions": ["<an assumption you made>"],
  "design": {"agents": [<Agent>...], "workflow": <Workflow>}}
 Only when there is nothing you can design at all, answer {"reply": "...", "questions": ["..."]} without "design".
+Everything "reply" says the workflow does must be in the design: do not promise a revision, a retry, a check or an
+approval the graph does not contain, and do not add one the author did not ask for.
 
 <Agent>: an Agent to create, or a project Agent to change (same name):
   {"name": "<1-80 letters, digits, spaces>", "instructions": "<what it does, as you would brief a colleague>",
@@ -244,56 +255,179 @@ Only when there is nothing you can design at all, answer {"reply": "...", "quest
                  "outcomes": {"<outcome>": ["<output port written by it>"]}}}
   List only Agents you create or change; a project Agent used as it is needs no entry. For a change you may leave
   out "interface" (it stays). Ports and outcomes are identifiers (letters, digits, _). An optional input port is
-  {"type": "<Type>", "required": false}.
+  {"type": "<Type>", "required": false}: it may be left unbound or read data that is not there on every path, but it
+  never receives a value a later step produces (see Loops).
+  A checking Agent reports its result as data the workflow can route on: a Boolean output (e.g. "ok") and a Text
+  output with what is wrong.
 
 <Workflow>: the native graph, schema 4:
   {"schemaVersion": 4, "registry": "studio@1", "entry": "<first node id>", "returns": ["completed"],
    "data": {"<data id>": {"type": "<Type>", "input": "<run input name>"} | {"type": "<Type>"} | {"type": "<Type>", "literal": <value>}},
    "nodes": {"<node id>": <node>}}
   Every data record has exactly one producer: a run input ("input"), a literal, or one output port of one node.
-  Node ids and data ids are identifiers. Every node writes at least one output; there is exactly one End.
+  A node reads only data produced before it on every path that reaches it (a run input, a literal, an earlier
+  step). Node ids and data ids are identifiers. Every node writes at least one output; there is exactly one End, and
+  every outcome of every node is routed.
   Nodes:
     agent    {"kind": "agent", "handler": "agent:<Agent name>", "in": {"<input port>": "<data id>"},
               "out": {"<output port>": "<data id>"}, "next": {"<outcome>": {"node": "<node id>"}}}
-             in/out/next use exactly the Agent's ports and outcomes. A handler "agent.<id>" (no colon) pins an
-             older revision of a project Agent: keep it as it is, or name the Agent to use its latest revision.
+             in/out/next use exactly the Agent's ports and outcomes. "agent:<Name>" is the Agent's latest revision
+             (its new one when you change it); "agent:<Name>@r<N>" pins revision N: keep such a pin as it is unless
+             the author asks to move that step to the newer Agent.
+    task     {"kind": "task", "handler": "<an action below>", "in": {...}, "out": {...}, "next": {"<outcome>": {"node": "<id>"}}}
+             a deterministic action (no model): exactly its input ports (an optional one may be left out), its
+             output ports and every outcome. "effect" says what it does beyond computing: "none" (computes only),
+             "read", or "write" (changes something: use one only when the author asks for that action, and put an
+             approval before it when they want a person to decide). An input with a "grant" accepts only the output
+             that issues that grant (an approval's decision), never an ordinary value.
+    wait     {"kind": "wait", "handler": "<a wait below>", "in": {...}, "out": {...}, "next": {"<outcome>": {"node": "<id>"}}}
+             pauses the run for a person; route every outcome (also "timeout").
     end      {"kind": "end", "handler": "<an End below>", "in": {"<port>": "<data id>"}, "out": {"<port>": "<data id>"}}
              core.project@1 returns any ports: each "out" port returns the "in" port of the same name, so in and
-             out have the same port names, out to new data ids of the same types.
+             out have the same port names, out to new data ids of the same types. The End reads only data that is
+             there on every path reaching it.
+    decision {"kind": "decision", "op": "eq|ne|lt|lte|gt|gte", "in": {"left": "<data id>", "right": "<data id>"},
+              "out": {"value": "<Boolean data id>"}, "next": {"done": {"node": "<id>"}}}   (compares two values)
     branch   {"kind": "branch", "in": {"selector": "<Boolean data id>"}, "out": {"selected": "<Text data id>"},
               "next": {"true": {"node": "<id>"}, "false": {"node": "<id>"}}}
-    wait     {"kind": "wait", "handler": "<a Wait below>", "in": {...}, "out": {...}, "next": {"<outcome>": {"node": "<id>"}}}
+    %(pick)s    {"kind": "%(pick)s", "branch": "<the Branch it joins>", "cases": {"true": {"<port>": "<data id>"},
+              "false": {"<port>": "<data id>"}}, "out": {"<port>": "<new data id>"}, "next": {"done": {"node": "<id>"}}}
+             joins the two cases of one Branch: each port takes the value of the case that ran. Reach it only from
+             that Branch's cases. Use it so that the End gets one value however the Branch went.
     workflowAgent {"kind": "workflowAgent", "workflow": {"id": "<definition>", "revision": <n>}, "in": {...},
               "out": {...}, "next": {"completed": {"node": "<id>"}}}   (a call of a callable workflow below)
     loop     {"kind": "loop", "entry": "<body node>", "maxIterations": <2-10>, "iteration": "<body data id of type Iteration>",
-              "slots": {}, "data": {<the body's own data>}, "nodes": {<the body's nodes>},
-              "publish": {"<exit>": {"<result port>": "<body data id>"}}, "out": {"<result port>": "<outer data id>",
-              "reason": "<outer ExitReason data id>"}, "next": {"<exit>": "<outer node id>"}}
-             Inside a Loop a route is {"node": id}, {"repeat": "<body node>"} (next round) or {"exit": "<exit>"}.
-             Only one Loop, at the top level, followed by the End. The body reads outer data directly.
-  At the top level routes are {"node": id} only. Every outcome of every node is routed.
+              "slots": {"<slot>": {"initial": "<outer data id>", "current": "<body data id>",
+                                   "feedback": {"<repeat target>": "<body data id>"}}},
+              "data": {<the body's own data>}, "nodes": {<the body's nodes>},
+              "publish": {"<exit>": {"<result port>": "<body data id>"}, "budget_exhausted": {<the same ports>}},
+              "out": {"<result port>": "<outer data id>", "reason": "<outer ExitReason data id>"},
+              "next": {"<exit>": "<outer node id>", "budget_exhausted": "<outer node id>"}}
+
+Routing is deterministic: the workflow decides from the data, never by asking another model to combine results.
+- One check: a Branch on the checker's Boolean.
+- Several checks that must all pass: run every checker, then a Branch on the first one's Boolean whose "true" case
+  goes to a Branch on the next one's, and so on; any "false" is a failure. Never add an Agent to compute "all passed".
+- On a failure, do what the author asked: when they want the problems back, route the failure to the End with what
+  the checker said (a %(pick)s gives the End one value per case); revise and check again only when they ask for it.
+- A choice by a person: an approval wait ("approved" / "refused" / "timeout" each routed).
+
+Loops (only when the author wants steps repeated, e.g. "revise until it passes", "at most 3 rounds"):
+- One Loop at the top level holds every step except the End; the workflow's entry is the Loop and it routes to the End.
+- Inside the body, a route is {"node": id}, {"repeat": "<body node>"} (start the next round there) or
+  {"exit": "<exit name>"} (leave the Loop). Every exit and "budget_exhausted" (the rounds ran out) is published with
+  the same result ports and routed in the Loop's "next".
+- A new round sees only the outer data, the iteration number and the slots: nothing of the round before. What must
+  reach the next round (a reviewer's notes for the writer, the draft to improve) is a slot: "initial" is outer data
+  for the first round (a literal such as "(no notes yet)", or a run input), "current" is the body data the steps read
+  in every round, and "feedback" gives, for every node a "repeat" route targets, the body data that becomes "current"
+  in the next round. Every slot has a feedback entry for every repeat target, and that data must be there on every
+  path that repeats. Never let a step read data that a later step of the same round writes.
+
+Changing an existing workflow: "The workflow now" below is what the author has. Return it whole with only the asked
+change made and keep everything else as it is: the same node ids, data ids, run input names, handlers and pins
+(agent:<Name>@r<N> included), routes and End ports. Workflows that call this one depend on its run inputs, its End's
+ports and its returns: change those only when the author asks, and say so in reply. To change an Agent, list it with
+its name and only the fields that change; when its ports or outcomes change, update every node that uses it. Do
+not rename, remove or rebuild steps the author did not mention. When the change needs another structure (a revision
+round needs a Loop), restructure only what it needs and say what moved.
 """
 
-EXAMPLE = {"agents": [
-    {"name": "Writer", "instructions": "Write a short answer to the question from the notes only.",
-     "interface": {"inputs": {"question": "Text", "notes": "Text"}, "outputs": {"answer": "Text"},
-                   "outcomes": {"done": ["answer"]}}},
-    {"name": "Reviewer", "instructions": "Check that every statement of the answer is in the notes.",
-     "interface": {"inputs": {"answer": "Text", "notes": "Text"}, "outputs": {"verdict": "Text", "ok": "Boolean"},
-                   "outcomes": {"done": ["verdict", "ok"]}}}],
-    "workflow": {"schemaVersion": 4, "registry": "studio@1", "entry": "Write", "returns": ["completed"],
-                 "data": {"question": {"type": "Text", "input": "question"}, "notes": {"type": "Text", "input": "notes"},
-                          "answer": {"type": "Text"}, "verdict": {"type": "Text"}, "ok": {"type": "Boolean"},
-                          "out_answer": {"type": "Text"}, "out_verdict": {"type": "Text"}},
-                 "nodes": {"Write": {"kind": "agent", "handler": "agent:Writer",
-                                     "in": {"question": "question", "notes": "notes"}, "out": {"answer": "answer"},
-                                     "next": {"done": {"node": "Review"}}},
-                           "Review": {"kind": "agent", "handler": "agent:Reviewer",
-                                      "in": {"answer": "answer", "notes": "notes"},
-                                      "out": {"verdict": "verdict", "ok": "ok"}, "next": {"done": {"node": "End"}}},
-                           "End": {"kind": "end", "handler": "core.project@1",
-                                   "in": {"answer": "answer", "verdict": "verdict"},
-                                   "out": {"answer": "out_answer", "verdict": "out_verdict"}}}}}
+
+def _pattern(agents: list[dict[str, Any]], workflow: dict[str, Any]) -> dict[str, Any]:
+    return {"agents": agents, "workflow": {"schemaVersion": 4, "registry": "studio@1", "returns": ["completed"], **workflow}}
+
+
+def _ag(name: str, instructions: str, ins: dict[str, str], outs: dict[str, str]) -> dict[str, Any]:
+    return {"name": name, "instructions": instructions,
+            "interface": {"inputs": ins, "outputs": outs, "outcomes": {"done": list(outs)}}}
+
+
+T, B = {"type": "Text"}, {"type": "Boolean"}
+_WRITER = _ag("Writer", "Write a short answer to the question from the notes only.",
+              {"question": "Text", "notes": "Text"}, {"answer": "Text"})
+_ACCURACY = _ag("Accuracy check", "Check that every statement of the answer is in the notes. ok is true when all are.",
+                {"answer": "Text", "notes": "Text"}, {"problems": "Text", "ok": "Boolean"})
+_STYLE = _ag("Style check", "Check that the answer is clear and polite. ok is true when it is.",
+             {"answer": "Text"}, {"problems": "Text", "ok": "Boolean"})
+_IN = {"question": {"type": "Text", "input": "question"}, "notes": {"type": "Text", "input": "notes"}}
+_CHECKS = {"Accuracy": {"kind": "agent", "handler": "agent:Accuracy check", "in": {"answer": "answer", "notes": "notes"},
+                        "out": {"problems": "acc_problems", "ok": "acc_ok"}, "next": {"done": {"node": "Style"}}},
+           "Style": {"kind": "agent", "handler": "agent:Style check", "in": {"answer": "answer"},
+                     "out": {"problems": "sty_problems", "ok": "sty_ok"}, "next": {"done": {"node": "AccuracyOk"}}}}
+_CHECK_DATA = {"answer": T, "acc_problems": T, "acc_ok": B, "sty_problems": T, "sty_ok": B, "acc_case": T, "sty_case": T}
+
+# small designs of other tasks (follow their shapes, not their content): each one is valid as it stands
+PATTERNS = {
+    "steps one after another": _pattern([_WRITER, _ACCURACY], {
+        "entry": "Write",
+        "data": {**_IN, "answer": T, "acc_problems": T, "acc_ok": B, "out_answer": T, "out_problems": T},
+        "nodes": {"Write": {"kind": "agent", "handler": "agent:Writer", "in": {"question": "question", "notes": "notes"},
+                            "out": {"answer": "answer"}, "next": {"done": {"node": "Accuracy"}}},
+                  "Accuracy": dict(_CHECKS["Accuracy"], next={"done": {"node": "End"}}),
+                  "End": {"kind": "end", "handler": "core.project@1", "in": {"answer": "answer", "problems": "acc_problems"},
+                          "out": {"answer": "out_answer", "problems": "out_problems"}}}}),
+    "two checks must both pass; on a failure the problems are returned (no retry)": _pattern([_WRITER, _ACCURACY, _STYLE], {
+        "entry": "Write",
+        "data": {**_IN, **_CHECK_DATA, "passed": {"type": "Text", "literal": "passed"},
+                 "failed": {"type": "Text", "literal": "failed"}, "sty_result": T, "sty_status": T, "result": T,
+                 "status": T, "out_result": T, "out_status": T},
+        "nodes": {"Write": {"kind": "agent", "handler": "agent:Writer", "in": {"question": "question", "notes": "notes"},
+                            "out": {"answer": "answer"}, "next": {"done": {"node": "Accuracy"}}},
+                  **_CHECKS,
+                  "AccuracyOk": {"kind": "branch", "in": {"selector": "acc_ok"}, "out": {"selected": "acc_case"},
+                                 "next": {"true": {"node": "StyleOk"}, "false": {"node": "Outcome"}}},
+                  "StyleOk": {"kind": "branch", "in": {"selector": "sty_ok"}, "out": {"selected": "sty_case"},
+                              "next": {"true": {"node": "StyleOutcome"}, "false": {"node": "StyleOutcome"}}},
+                  "StyleOutcome": {"kind": PICK, "branch": "StyleOk",
+                                   "cases": {"true": {"result": "answer", "status": "passed"},
+                                             "false": {"result": "sty_problems", "status": "failed"}},
+                                   "out": {"result": "sty_result", "status": "sty_status"}, "next": {"done": {"node": "Outcome"}}},
+                  "Outcome": {"kind": PICK, "branch": "AccuracyOk",
+                              "cases": {"true": {"result": "sty_result", "status": "sty_status"},
+                                        "false": {"result": "acc_problems", "status": "failed"}},
+                              "out": {"result": "result", "status": "status"}, "next": {"done": {"node": "End"}}},
+                  "End": {"kind": "end", "handler": "core.project@1", "in": {"result": "result", "status": "status"},
+                          "out": {"result": "out_result", "status": "out_status"}}}}),
+    "revise until both checks pass, at most 3 rounds (the notes reach the next round through slots)": _pattern([
+        _ag("Writer", "Write a short answer to the question from the notes only. When there are problems from the last "
+                      "round, fix them.", {"question": "Text", "notes": "Text", "accuracy_problems": "Text",
+                                           "style_problems": "Text"}, {"answer": "Text"}), _ACCURACY, _STYLE], {
+        "entry": "Revise",
+        "data": {**_IN, "none_yet": {"type": "Text", "literal": "(none yet)"}, "final": T, "why": {"type": "ExitReason"},
+                 "out_answer": T, "out_reason": {"type": "ExitReason"}},
+        "nodes": {"Revise": {
+            "kind": "loop", "entry": "Write", "maxIterations": 3, "iteration": "round",
+            "slots": {"acc_notes": {"initial": "none_yet", "current": "acc_prev", "feedback": {"Write": "acc_problems"}},
+                      "sty_notes": {"initial": "none_yet", "current": "sty_prev", "feedback": {"Write": "sty_problems"}}},
+            "data": {"round": {"type": "Iteration"}, "acc_prev": T, "sty_prev": T, **_CHECK_DATA},
+            "nodes": {"Write": {"kind": "agent", "handler": "agent:Writer",
+                                "in": {"question": "question", "notes": "notes", "accuracy_problems": "acc_prev",
+                                       "style_problems": "sty_prev"},
+                                "out": {"answer": "answer"}, "next": {"done": {"node": "Accuracy"}}},
+                      **_CHECKS,
+                      "AccuracyOk": {"kind": "branch", "in": {"selector": "acc_ok"}, "out": {"selected": "acc_case"},
+                                     "next": {"true": {"node": "StyleOk"}, "false": {"repeat": "Write"}}},
+                      "StyleOk": {"kind": "branch", "in": {"selector": "sty_ok"}, "out": {"selected": "sty_case"},
+                                  "next": {"true": {"exit": "accepted"}, "false": {"repeat": "Write"}}}},
+            "publish": {"accepted": {"answer": "answer"}, "budget_exhausted": {"answer": "answer"}},
+            "out": {"answer": "final", "reason": "why"}, "next": {"accepted": "End", "budget_exhausted": "End"}},
+            "End": {"kind": "end", "handler": "core.project@1", "in": {"answer": "final", "reason": "why"},
+                    "out": {"answer": "out_answer", "reason": "out_reason"}}}}),
+    "a person approves before an action that writes": _pattern([_WRITER], {
+        "entry": "Write",
+        "data": {**_IN, "answer": T, "decision": B, "receipt": T, "out_answer": T},
+        "nodes": {"Write": {"kind": "agent", "handler": "agent:Writer", "in": {"question": "question", "notes": "notes"},
+                            "out": {"answer": "answer"}, "next": {"done": {"node": "Approve"}}},
+                  "Approve": {"kind": "wait", "handler": "core.grant-approval@1", "in": {"subject": "answer"},
+                              "out": {"approved": "decision"},
+                              "next": {"approved": {"node": "Record"}, "refused": {"node": "End"}, "timeout": {"node": "End"}}},
+                  "Record": {"kind": "task", "handler": "core.authorized-write@1",
+                             "in": {"subject": "answer", "approval": "decision"}, "out": {"receipt": "receipt"},
+                             "next": {"done": {"node": "End"}}},
+                  "End": {"kind": "end", "handler": "core.project@1", "in": {"answer": "answer"},
+                          "out": {"answer": "out_answer"}}}}),
+}
 
 
 def _short(x: Any, n: int = 2000) -> str:
@@ -318,10 +452,25 @@ def _agents(db, actor: str, project: str) -> list[dict[str, Any]]:
 
 
 def _capabilities(db, actor: str, project: str, def_id: str) -> dict[str, Any]:
+    """The actions, Waits and Ends of the project's release (their ports, outcomes and effect) and the callable
+    workflows, as the prompt lists them."""
     pal = service.palette(db, actor, project)
-    hs = [{"handler": h["name"], "kind": h["kind"], "title": h["title"],
-           "inputs": {p["name"]: p["type"] for p in h["inputs"]}, "outputs": {p["name"]: p["type"] for p in h["outputs"]},
-           "outcomes": h["outcomes"]} for h in pal["handlers"] if h["kind"] in ("end", "wait")]
+    desc = release.descriptors(db)
+    hs = []
+    for h in pal["handlers"]:
+        if h["kind"] not in ("task", "end", "wait"):
+            continue
+        d = desc.get(h["name"]) or {}
+        hs.append({"handler": h["name"], "kind": h["kind"], "title": h["title"],
+                   "does": _short(d.get("description") or h.get("doc") or "", 400),
+                   "inputs": {p["name"]: (p["type"] if p.get("required", True) and not p.get("grant") else
+                                          {"type": p["type"], **({"required": False} if not p.get("required", True) else {}),
+                                           **({"grant": p["grant"]} if p.get("grant") else {})}) for p in h["inputs"]},
+                   "outputs": {p["name"]: (p["type"] if not p.get("grant") else {"type": p["type"], "grant": p["grant"]})
+                               for p in h["outputs"]},
+                   "outcomes": h.get("outputSets") or {o: [] for o in h["outcomes"]},
+                   **({"effect": d.get("effect", "none")} if h["kind"] == "task" else {}),
+                   **({"statuses": h["statuses"]} if h["kind"] == "end" and h.get("statuses") else {})})
     calls = [c for c in pal.get("calls") or [] if c["id"] != def_id]
     return {"handlers": hs, "types": sorted(pal["types"]), "calls": calls}
 
@@ -330,6 +479,9 @@ def _history(db, thread_id: str, before: int) -> list[str]:
     rows = db.execute("SELECT * FROM copilot_message WHERE thread_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
                       (thread_id, before, HISTORY)).fetchall()
     out = []
+    # the newest design that could not be applied is shown whole, so that a repair starts from it
+    broken = next((r["msg_id"] for r in rows if r["role"] == "copilot" and r["status"] == "done" and (
+        (loads(r["meta"]) or {}).get("unrealised") or (r["proposal_status"] == "open" and not (loads(r["proposal"]) or {}).get("valid", True)))), None)
     for r in reversed(rows):
         if r["role"] == "author":
             out.append(f"AUTHOR ({r['mode']}{', about ' + r['target'] if r['target'] else ''}): {_short(r['text'])}")
@@ -341,6 +493,11 @@ def _history(db, thread_id: str, before: int) -> list[str]:
                 line += "\n  (asked: " + " | ".join(_short(q, 300) for q in meta["questions"]) + ")"
             if p is not None:
                 line += f"\n  (proposed a design; the author {dict(open='has not applied it yet', applied='APPLIED it', discarded='discarded it').get(r['proposal_status'], '-')})"
+            if r["msg_id"] == broken:
+                d = (p or {}).get("design") or meta.get("design")
+                errs = service.errors_of((p or {}).get("diagnostics") or meta.get("diagnostics") or [])
+                line += ("\n  (that design could not be applied; it was: " + _short(d, 16000) + "\n  its problems: "
+                         + "; ".join(f"{e.get('path')}: {e.get('message')}" for e in errs[:30]) + ")")
             out.append(line)
         elif r["status"] == "failed":
             out.append("COPILOT: (no answer: " + _short(r["error"] or "", 300) + ")")
@@ -360,12 +517,14 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
     # (a new project's starter is an End not yet configured: nothing is designed)
     empty = all(isinstance(n, dict) and n.get("kind") == "end" and not n.get("handler")
                 for n in (base.get("nodes") or {}).values())
-    parts = [GUIDE, DISCUSS if ans["mode"] == "discuss" else PROPOSE]
+    parts = [GUIDE, DISCUSS if ans["mode"] == "discuss" else PROPOSE % {"pick": PICK}]
     if ans["mode"] == "propose":
-        parts += ["Example of a complete design (a different task; follow its shape, not its content):",
-                  json.dumps(EXAMPLE, ensure_ascii=False)]
+        parts.append("Examples of complete designs for other tasks (follow their shapes, not their content):")
+        parts += [f"- {k}: {json.dumps(v, ensure_ascii=False)}" for k, v in PATTERNS.items()]
     parts += ["", f"Project: {project[0] if project else t['project_id']}. Workflow: {d['name']}."]
-    parts.append("Ends and Waits you may use: " + json.dumps(caps["handlers"], ensure_ascii=False))
+    for kind, what in (("task", "Actions (task nodes)"), ("wait", "Waits"), ("end", "Ends")):
+        parts.append(f"{what} you may use: " + json.dumps([h for h in caps["handlers"] if h["kind"] == kind],
+                                                          ensure_ascii=False))
     parts.append("Types: " + ", ".join(caps["types"]) + " (use Text for prose, Boolean for yes/no, Integer for counts).")
     if caps["calls"]:
         parts.append("Callable workflows of the project: " + json.dumps(caps["calls"], ensure_ascii=False))
@@ -373,7 +532,7 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
         parts.append("Project Agents (reuse one by its name; change one by listing it with the same name): " + json.dumps(
             [{k: (_short(v, 600) if k == "instructions" else v) for k, v in a.items() if k in ("name", "instructions", "interface")}
              for a in agents], ensure_ascii=False))
-    shown = _named(base, agents)
+    shown = _named(db, t["project_id"], base, agents)
     parts.append("The workflow now: " + ("empty — nothing is designed yet; start from the author's words."
                                          if empty else json.dumps(shown, ensure_ascii=False)))
     if ans["target"]:
@@ -404,14 +563,21 @@ def _node_at(body: dict[str, Any], path: str) -> Any:
     return node
 
 
-def _named(body: dict[str, Any], agents: list[dict[str, Any]]) -> dict[str, Any]:
-    """`body` with every Agent node that pins the latest revision of a project Agent naming it (`agent:<Name>`, as
-    a design does); a node pinning an older revision keeps its `agent.<revision>` handler."""
+def _named(db, project: str, body: dict[str, Any], agents: list[dict[str, Any]]) -> dict[str, Any]:
+    """`body` with every Agent node of a project Agent naming it as a design does: `agent:<Name>` for its latest
+    revision, `agent:<Name>@r<N>` for an older one it pins (kept exactly by `realise`)."""
     latest = {release.agent_handler_name(a["revision"]): a["name"] for a in agents}
     out = copy.deepcopy(body)
     for _, n in release.handler_refs(out):
-        if n.get("kind") == "agent" and n.get("handler") in latest:
-            n["handler"] = "agent:" + latest[n["handler"]]
+        h = n.get("handler")
+        if n.get("kind") != "agent" or not isinstance(h, str):
+            continue
+        if h in latest:
+            n["handler"] = "agent:" + latest[h]
+        elif h.startswith("agent."):
+            row = release._rev(db, h[6:])
+            if row is not None and row["kind"] == "agent" and row["project_id"] == project:
+                n["handler"] = f"agent:{row['name']}@r{row['number']}"
     return out
 
 
@@ -447,19 +613,142 @@ def _design_problems(design: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _identities(db, project: str, existing: dict[str, dict[str, Any]], design: dict[str, Any]) -> dict[str, Any]:
+    """Every project Agent the design names, as it is now: `name` (lower case) → {definition, revision, number} of
+    its latest revision, or None when no Agent has that name; `name@rN` → that exact revision (None: not there)."""
+    names = {a["name"].strip().lower() for a in design.get("agents") or []}
+    exact = set()
+    for _, n in release.handler_refs(design.get("workflow") or {}):
+        h = n.get("handler")
+        if n.get("kind") == "agent" and isinstance(h, str) and h.startswith("agent:"):
+            nm, _, rn = h[6:].strip().lower().partition("@r")
+            (exact.add((nm, rn)) if rn else names.add(nm))
+    out: dict[str, Any] = {}
+    for nm in sorted(names):
+        a = existing.get(nm)
+        out[nm] = {"definition": a["definition"], "revision": a["revision"], "number": a["number"]} if a else None
+    for nm, rn in sorted(exact):
+        a, row = existing.get(nm), None
+        if a is not None and rn.isdigit():
+            row = db.execute("SELECT rev_id, number FROM revision WHERE def_id=? AND number=? AND project_id=?",
+                             (a["definition"], int(rn), project)).fetchone()
+        out[f"{nm}@r{rn}"] = {"definition": a["definition"], "revision": row["rev_id"], "number": row["number"]} \
+            if row is not None else None
+    return out
+
+
+def _drift(was: dict[str, Any], now: dict[str, Any]) -> str | None:
+    for k in sorted(set(was) | set(now)):
+        x, y = was.get(k), now.get(k)
+        if x == y:
+            continue
+        if x is None:
+            return f"an Agent named {k} was made since this proposal"
+        if y is None:
+            return f"the Agent {k} is gone since this proposal"
+        return f"the Agent {k} is at r{y['number']} now (the proposal was made with r{x['number']})"
+    return None
+
+
+def _scope_reach(nodes: dict[str, Any]) -> dict[str, set[str]]:
+    """Node → the nodes of the same scope a run reaches after it ({"node"} routes; a Loop's exits at the top)."""
+    edges: dict[str, set[str]] = {}
+    for nid, n in nodes.items():
+        nx = n.get("next") if isinstance(n, dict) else None
+        tg = set()
+        for r in (nx or {}).values() if isinstance(nx, dict) else ():
+            t = r.get("node") if isinstance(r, dict) else r
+            if isinstance(t, str) and t in nodes:
+                tg.add(t)
+        if isinstance(n, dict) and n.get("kind") == "fork":
+            tg |= {a.get("node") for a in n.get("arms") or [] if isinstance(a, dict) and a.get("node") in nodes}
+        edges[nid] = tg
+    out = {}
+    for nid in nodes:
+        seen, todo = set(), list(edges.get(nid, ()))
+        while todo:
+            x = todo.pop()
+            if x not in seen:
+                seen.add(x)
+                todo += edges.get(x, ())
+        out[nid] = seen
+    return out
+
+
+def _later_reads(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """A step that reads data a later step of its own scope writes (an optional port lets the validator accept it):
+    it never has that value when it runs."""
+    prod = grammar.producers_of(body)
+    out = []
+
+    def scope(nodes: Any, prefix: str) -> None:
+        if not isinstance(nodes, dict):
+            return
+        reach = _scope_reach(nodes)
+        for nid, n in nodes.items():
+            if not isinstance(n, dict):
+                continue
+            for port, did in (n.get("in") or {}).items() if isinstance(n.get("in"), dict) else ():
+                pp, pport = prod.get(did, (None, None)) if isinstance(did, str) else (None, None)
+                if not pp or not pp.startswith(prefix) or "/" in pp[len(prefix):] or pport.startswith(("slots.", "iteration")):
+                    continue
+                src = pp[len(prefix):]
+                if src != nid and src in reach.get(nid, ()):
+                    where = f"nodes.{(prefix + nid).replace('/', '.nodes.')}.in.{port}"
+                    out.append(service.diag(where, "reads_later_output",
+                                            f"{prefix}{nid} reads {did}, which {prefix}{src} writes after it: it never has "
+                                            f"that value when it runs",
+                                            "to give a step what a later step said, repeat in a Loop and carry the value "
+                                            "with a slot (initial, current, feedback for the repeat target); otherwise "
+                                            "remove the binding"))
+            if n.get("kind") == "loop":
+                scope(n.get("nodes"), f"{prefix}{nid}/")
+    scope(body.get("nodes"), "")
+    return out
+
+
+def _moved_pins(db, base: dict[str, Any], body: dict[str, Any], latest: set[str], target: str | None) -> list[dict[str, Any]]:
+    """Warnings: a step that pinned an older revision of an Agent pins another one now, without being the step the
+    author asked about."""
+    now = dict(release.handler_refs(body))
+    out = []
+    for path, n in release.handler_refs(base):
+        h0, m = n.get("handler"), now.get(path)
+        if n.get("kind") != "agent" or not isinstance(h0, str) or not h0.startswith("agent.") or h0 in latest:
+            continue
+        h1 = (m or {}).get("handler")
+        if not isinstance(h1, str) or h1 == h0 or not h1.startswith("agent.") or path == target:
+            continue
+        r0, r1 = release._rev(db, h0[6:]), release._rev(db, h1[6:])
+        if r0 is not None and r1 is not None and r0["def_id"] == r1["def_id"]:
+            d = service.diag(f"nodes.{path.replace('/', '.nodes.')}.handler", "pin_moved",
+                             f"{path} pinned {r0['name']} r{r0['number']} and now pins r{r1['number']}",
+                             f"keep agent:{r0['name']}@r{r0['number']} unless that step should change")
+            out.append(dict(d, severity="warning"))
+    return out
+
+
 def realise(db, actor: str, project: str, def_id: str, design: dict[str, Any], base: dict[str, Any],
-            live: dict[str, Any] | None, agent_bases: dict[str, str] | None = None) -> dict[str, Any]:
-    """Make the design's Agents (new ones on `live`, else the shared local Model; a changed one at its next revision,
-    from `agent_bases[def]` or the latest revision), resolve every `agent:<Name>` handler and validate the whole
-    graph. Returns the body, the Agents (with what changed), the diagnostics, the diff, the affected callers and
-    the other workflows that use a changed Agent. Writes: call it in a transaction (rolled back for a preview)."""
+            live: dict[str, Any] | None, expect: dict[str, Any] | None = None, target: str | None = None) -> dict[str, Any]:
+    """Make the design's Agents (new ones on `live`, else the shared local Model; a changed one at its next revision),
+    resolve every `agent:<Name>` (latest) and `agent:<Name>@r<N>` (that revision) handler and validate the whole
+    graph. `expect`: the Agent identities the preview saw (`_identities`); any drift is `stale_revision`, so an Agent
+    made or changed since is never overwritten or silently pinned. Returns the body, the Agents (with what
+    changed), the identities, the diagnostics, the diff, the affected callers and the other workflows that use a
+    changed Agent. Writes: call it in a transaction (rolled back for a preview)."""
     probs = _design_problems(design)
     if probs:
         raise rejected("the design is not complete", "invalid_design", probs)
-    existing = {a["name"].lower(): a for a in _agents(db, actor, project)}
+    agents_now = _agents(db, actor, project)
+    existing = {a["name"].lower(): a for a in agents_now}
+    ids = _identities(db, project, existing, design)
+    if expect is not None:
+        why = _drift(expect, ids)
+        if why:
+            raise conflict(f"{why}: ask the Copilot again (Regenerate)", "stale_revision")
     report: list[dict[str, Any]] = []
     handlers: dict[str, str] = {}  # agent name (lower) -> handler
-    moved: dict[str, str] = {}  # an old handler of a changed Agent -> its new handler
+    moved: dict[str, str] = {}  # the latest handler of a changed Agent -> its new handler
     for i, a in enumerate(design.get("agents") or []):
         name = a["name"].strip()
         old = existing.get(name.lower())
@@ -480,9 +769,8 @@ def realise(db, actor: str, project: str, def_id: str, design: dict[str, Any], b
                 if not changed:
                     handlers[name.lower()] = release.agent_handler_name(old["revision"])
                     continue
-                base_rev = (agent_bases or {}).get(old["definition"], old["revision"])
                 made = quickagent.apply_agent(db, actor, old["definition"],
-                                              {"baseRevision": base_rev, **{k: fields[k] for k in changed}})
+                                              {"baseRevision": old["revision"], **{k: fields[k] for k in changed}})
                 moved[release.agent_handler_name(old["revision"])] = made["handler"]
                 report.append({"name": made["name"], "change": "changed", "definition": made["definition"],
                                "from": {"revision": old["revision"], "number": old["number"]},
@@ -507,22 +795,31 @@ def realise(db, actor: str, project: str, def_id: str, design: dict[str, Any], b
         h = n.get("handler")
         if n.get("kind") != "agent" or not isinstance(h, str):
             continue
+        where = f"nodes.{path.replace('/', '.nodes.')}.handler"
         if h.startswith("agent:"):
-            nm = h[6:].strip().lower()
-            if nm in handlers:
+            nm, _, rn = h[6:].strip().lower().partition("@r")
+            got = ids.get(f"{nm}@r{rn}") if rn else None
+            if rn and got is not None:
+                n["handler"] = release.agent_handler_name(got["revision"])
+            elif rn:
+                unknown.append(service.diag(where, "unknown_agent", f"{h[6:]}: the project has no such Agent revision",
+                                            "name the Agent without @r<N> to use its latest revision"))
+            elif nm in handlers:
                 n["handler"] = handlers[nm]
             elif nm in existing:
                 n["handler"] = release.agent_handler_name(existing[nm]["revision"])
             else:
-                unknown.append(service.diag(f"nodes.{path.replace('/', '.nodes.')}.handler", "unknown_agent",
+                unknown.append(service.diag(where, "unknown_agent",
                                             f"{h[6:]} is neither a project Agent nor one of the design's Agents",
                                             "list it in design.agents with its instructions and interface"))
         elif h in moved:
             n["handler"] = moved[h]
-    diags = unknown + service.validate_component(db, project, "workflow", body, actor, def_id)
+    latest = {release.agent_handler_name(a["revision"]) for a in agents_now}
+    diags = unknown + service.validate_component(db, project, "workflow", body, actor, def_id) + _later_reads(body) \
+        + _moved_pins(db, base, body, latest, target)
     names = {release.agent_handler_name(a["revision"]): f"{a['name']} r{a['number']}" for a in existing.values()}
     names |= {release.agent_handler_name(r["revision"]): f"{r['name']} r{r.get('number', 1)}" for r in report}
-    return {"body": body, "agents": report, "diagnostics": diags,
+    return {"body": body, "agents": report, "identities": ids, "diagnostics": diags,
             "diff": diff(base, body, lambda h: _label(db, h, names)),
             "callers": callers(db, actor, def_id, base, body),
             "users": users(db, actor, def_id, report)}
@@ -663,11 +960,11 @@ def users(db, actor: str, def_id: str, agents: list[dict[str, Any]]) -> list[dic
 
 
 def preview(db, actor: str, project: str, def_id: str, design: dict[str, Any], base: dict[str, Any],
-            live: dict[str, Any] | None) -> dict[str, Any]:
+            live: dict[str, Any] | None, target: str | None = None) -> dict[str, Any]:
     """`realise` rolled back: what Apply would make, nothing stored (the Agents' revision ids are not kept)."""
     try:
         with _savepoint(db):
-            raise _Rollback(realise(db, actor, project, def_id, design, base, live))
+            raise _Rollback(realise(db, actor, project, def_id, design, base, live, target=target))
     except _Rollback as r:
         return r.result
 
@@ -687,7 +984,8 @@ class _savepoint:
 
 # --------------------------------------------------------------------------- one turn
 async def _ask(ctx: Any, provider: str, model: str, prompt: str) -> tuple[str, dict[str, Any]]:
-    """One fresh, read-only session of the CLI in an empty scratch folder: its answer and who answered."""
+    """One fresh session of the CLI started in an empty scratch folder (the host asks Codex and Antigravity for their
+    read-only modes; OpenCode keeps its own configured permissions, `hostcli.behaviour`): its answer and who answered."""
     from ..models import AgentSession
     from ..sessions import ModelChoiceIn, SessionService
     from ..workflows.adapters import TransientError
@@ -764,7 +1062,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
         live = {"provider": t["provider"], "model": t["model"]}
 
         def check(db):
-            return preview(db, actor, t["project_id"], t["def_id"], design, info["base"], live)
+            return preview(db, actor, t["project_id"], t["def_id"], design, info["base"], live, info["target"])
         try:
             res = await asyncio.to_thread(session.write, check)
             errs = service.errors_of(res["diagnostics"])
@@ -780,13 +1078,14 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
                    + "\n\nAnswer again with the whole corrected JSON object (the same form).")
             continue
         if res is None:
-            meta["diagnostics"] = errs
+            # no preview could be made (an Agent of the design is not valid, the design is not one object …): the
+            # problems and the design are kept, so the author sees them and can ask for a repair
+            meta |= {"diagnostics": errs, "design": design if isinstance(design, dict) else None, "unrealised": True}
             await asyncio.to_thread(session.write, _finish, msg_id, "done",
-                                    (reply + "\n\n" if reply else "") + "(The design could not be completed: see its problems.)",
-                                    None, None, meta)
+                                    reply or "Here is the design.", None, None, meta)
             return
         proposal = {"design": design, "base": info["base"], "baseDigest": service.digest_of(info["base"]),
-                    "agentBases": {a["definition"]: a["from"]["revision"] for a in res["agents"] if a["change"] == "changed"},
+                    "identities": res["identities"],
                     "agents": [{k: v for k, v in a.items() if a["change"] == "changed" or k not in ("revision", "definition")}
                                for a in res["agents"]],
                     "diagnostics": res["diagnostics"], "diff": res["diff"], "callers": res["callers"],
@@ -809,34 +1108,41 @@ def _proposal_row(db, actor: str, msg_id: str):
 def apply(db, actor: str, msg_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Freeze the proposal's new and changed Agents and return the resolved workflow body for the Designer's working
     copy (`workflow`: that working copy now; it must be the proposal's base). `agents`: `live` (default: the
-    Copilot's provider and model) or `local` (the project's local test Model) for the Agents it creates."""
+    Copilot's provider and model) or `local` (the project's local test Model) for the Agents it creates. An applied
+    proposal asked again on its base returns the same result (`replayed`) and freezes nothing: a lost reply, a
+    failed refresh or an Undo before the graph was placed is recovered without a second set of Agents."""
     row, t = _proposal_row(db, actor, msg_id)
+    now = _body_of(body.get("workflow"))
 
     def make():
-        if row["proposal_status"] != "open":
-            raise conflict(f"this proposal was {row['proposal_status']} already", "proposal_closed")
         p = loads(row["proposal"])
-        if service.digest_of(_body_of(body.get("workflow"))) != p["baseDigest"]:
+        if service.digest_of(now) != p["baseDigest"]:
             raise conflict("the workflow changed since this proposal was made: ask the Copilot again (Regenerate)",
                            "stale_proposal")
+        if row["proposal_status"] == "applied":
+            done = (loads(row["meta"]) or {}).get("applied") or {}
+            if "result" in done:
+                return dict(done["result"], replayed=True)
+        if row["proposal_status"] != "open":
+            raise conflict(f"this proposal was {row['proposal_status']} already", "proposal_closed")
         mode = body.get("agents", "live")
         if mode not in ("live", "local"):
             raise bad("agents is live or local", location="agents")
         res = realise(db, actor, t["project_id"], t["def_id"], p["design"], p["base"],
-                      p["live"] if mode == "live" else None, p.get("agentBases"))
+                      p["live"] if mode == "live" else None, p.get("identities"), p.get("target"))
         errs = service.errors_of(res["diagnostics"])
         if errs:
             raise rejected("the design has errors now: nothing was applied (ask the Copilot to fix them)", "invalid",
                            errs)
+        out = {"message": msg_id, "body": res["body"], "agents": res["agents"], "diff": res["diff"],
+               "diagnostics": res["diagnostics"], "callers": res["callers"], "users": res["users"]}
         db.execute("UPDATE copilot_message SET proposal_status='applied', meta=json_set(meta,'$.applied',json(?)) "
                    "WHERE msg_id=?", (service.canonical({"agents": [{"name": a["name"], "revision": a["revision"],
-                                                                      "change": a["change"]} for a in res["agents"]]}),
-                                      msg_id))
-        return {"message": msg_id, "body": res["body"], "agents": res["agents"], "diff": res["diff"],
-                "diagnostics": res["diagnostics"], "callers": res["callers"], "users": res["users"]}
+                                                                      "change": a["change"]} for a in res["agents"]],
+                                                          "result": out}), msg_id))
+        return out
     return service.receipt(db, actor, "copilot.apply:" + msg_id, body.get("requestId"),
-                           {**service.strip_key(body), "workflow": service.digest_of(_body_of(body.get("workflow")))},
-                           make)
+                           {**service.strip_key(body), "workflow": service.digest_of(now)}, make)
 
 
 def discard(db, actor: str, msg_id: str) -> dict[str, Any]:

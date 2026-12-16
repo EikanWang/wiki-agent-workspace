@@ -1989,8 +1989,12 @@ which close with Escape.
     tell me. Have somebody double-check the facts and the wording before I see it."*
     - **Opt in first.** Choose the agent CLI that answers (one this host enables) and optionally a model, then
       **Start Copilot**. Nothing is chosen for you and no setting is changed. If the host does not allow live model
-      calls, the tab says so and the Copilot is unavailable. The CLI works in an empty, read-only scratch folder: it
-      sees what the Copilot sends it (this workflow, the project's Agents, the conversation), never your files.
+      calls, the tab says so and the Copilot is unavailable. By starting, you agree that each message goes to that CLI
+      with this workflow, the selected step, the conversation so far and the project's Agents (names, instructions,
+      ports). What the CLI may do on its own is shown under the choice: Codex runs in its read-only sandbox and
+      Antigravity in plan mode, but OpenCode keeps its own configured permissions (its tools may read files, run
+      commands or use the web if your OpenCode configuration allows it). Each session starts in an empty scratch
+      folder. The conversation is kept in the store (a reload or a restart keeps it).
     - **Discuss** talks it through: the Copilot answers, says what is unclear or not possible, and asks a few plain
       questions. It remembers the conversation (a reload or a restart keeps it), so follow-ups like *"another agent is
       fine"* work.
@@ -2002,16 +2006,26 @@ which close with Escape.
     - **Review the proposal.** It lists the Agents it creates or changes (with their instructions), every change of
       the graph in words, the problems the validator still finds, what a caller of this workflow would see differently
       (and which workflows call it) and the other workflows that use a changed Agent (they keep the revision they
-      pin). A design with errors cannot be applied: **Ask Copilot to fix** sends the problems back.
-    - **Apply to draft** freezes the new and changed Agents (a changed one gets its next revision; a frozen one is
-      never edited) and puts the graph into your working copy as one change: **Undo** restores the graph (Agents
-      made stay in the library). Your unsaved edits are not lost: if the workflow changed since the proposal, or an
-      Agent it changes has a newer revision, Apply is refused and **Regenerate** asks again on what is there now.
+      pin). A design with errors cannot be applied: **Ask Copilot to fix** sends the problems back. When a design
+      cannot even be previewed (an Agent without ports, say), its problems are listed under the answer, with the
+      same **Ask Copilot to fix**. Older Agent revisions that a step pins are shown to the Copilot as
+      `agent:<Name>@r<N>` and kept unless you ask for that step to change (a warning names a pin it moved).
+    - **Apply to draft** freezes the new and changed Agents at once (a changed one gets its next revision; a frozen
+      one is never edited) and puts the graph into your working copy as one change: **Undo** restores the graph only,
+      the Agents it froze stay in the library. Your unsaved edits are not lost: if the workflow changed since the
+      proposal, or an Agent the design names changed or appeared since (a newer revision, or a new Agent of that
+      name), Apply is refused and **Regenerate** asks again on what is there now. If you edit the graph while Apply
+      runs, or the graph could not be put in (a lost connection), your edit is kept and the proposal shows **Put into
+      working copy** whenever the working copy is again what it was made on: it places the same graph and freezes
+      nothing again.
       Choose whether new Agents answer with the Copilot's model (live) or the local test model. Nothing is saved,
       frozen or run for you: save, validate, freeze and run as usual. **Discard** closes a proposal.
     - **Limits.** Agents here have no tools: they cannot search a wiki, browse or open files. A design that needs
       documents asks for them as an input that you paste when you run it, and the Copilot says so. Its answers come
-      from a model: read the proposal before you apply it.
+      from a model: read the proposal before you apply it. It can use this host's deterministic actions (with what
+      each reads, writes and changes), and routes on the checkers' yes/no answers rather than asking another model.
+    - **An existing store** (made before the Copilot) shows *migration required* until **Initialize** (or
+      `python -m backend.app.studio --server auto init`); that adds the Copilot's tables and changes nothing else.
   - **＋ New Agent** (palette → **Agents**) creates a reusable Agent of this project and places it in one step.
     Click it, press **Enter** on it, or drag it onto the canvas or into a Loop (with a Loop selected it goes inside).
     The new Agent is frozen at r1 and listed under Definitions as `Agent` (then `Agent 2`, …). It has one Text output

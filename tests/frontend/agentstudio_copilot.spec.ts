@@ -3,7 +3,8 @@
  * discusses it, and generates the workflow (the fake opencode's first design is invalid and is repaired). The
  * preview lists the Agents and the changes; Apply puts the graph into the working copy as one undoable change. A
  * selected step is then refined; an Undo makes that proposal stale (refused, Regenerate offered) and a Redo makes it
- * applicable again. A failed answer is reported. A child workflow opened with Edit child has its own Copilot. The CLI
+ * applicable again. A failed answer is reported. A design that cannot be previewed shows its problems and is fixed; an
+ * Apply whose reply is lost is recovered with Put into working copy (nothing frozen twice). A child workflow opened with Edit child has its own Copilot. The CLI
  * is the fake opencode (replies queued with /e2e/agent-replies): no provider is called. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { type Call, components, login, newStore, op, selectNode } from "./agentstudio_helpers";
@@ -36,6 +37,10 @@ async function optIn(cp: Locator) {
   await expect(cp).toHaveAttribute("data-state", "choose");
   await expect(cp.getByTestId("as-cp-start")).toBeDisabled(); // nothing is chosen for the author
   await cp.getByTestId("as-cp-provider").selectOption("opencode");
+  // what is sent, and what the chosen CLI itself may do (OpenCode: its own permissions, no sandbox claimed)
+  await expect(cp.getByTestId("as-cp-scope")).toContainText("the project's Agents");
+  await expect(cp.getByTestId("as-cp-behaviour")).toContainText("its own configured permissions");
+  await expect(cp).not.toContainText("read-only");
   await cp.getByTestId("as-cp-model").fill("fake/alpha");
   await cp.getByTestId("as-cp-start").click();
   await expect(cp).toHaveAttribute("data-state", "ready");
@@ -194,4 +199,47 @@ test("a child workflow opened with Edit child has its own Copilot conversation",
   const t = (await call("GET", `/studio/stores/copilot2/workflows/${child}/copilot`)).body;
   expect(t.threads.length).toBe(1); // the conversation belongs to the child workflow
   expect(errs).toEqual([]);
+});
+
+test("a design that cannot be previewed is shown with its problems, and a lost Apply reply is recovered", async ({ page, request }) => {
+  const { call, errs } = await login(page);
+  const { panel, view } = await newStore(page, "copilot3");
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Recover");
+  await panel.getByTestId("as-new-project-go").click();
+  const wf = view.getByTestId("as-workflow").first();
+  await expect(wf.getByTestId("as-title")).toHaveText("Recover");
+  await wf.getByTestId("as-d-copilot").click();
+  const cp = wf.getByTestId("as-cp");
+  await optIn(cp);
+  // every attempt names an Agent without ports: no preview, the problems are listed with a fix
+  const { interface: _i, ...noPorts } = ANSWERER;
+  void _i;
+  const bad = block({ reply: "Three steps.", design: { agents: [noPorts, CHECKER, EDITOR], workflow: graph() } });
+  await request.post("/e2e/agent-replies", { data: [bad, bad, bad] });
+  await cp.getByTestId("as-cp-text").fill(WIKI);
+  await cp.getByTestId("as-cp-propose").click();
+  let a = await answered(cp);
+  const un = a.getByTestId("as-cp-unrealised");
+  await expect(un.locator('[data-code="missing_interface"]')).toBeVisible();
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "Fixed: the Answerer has its ports.", design: { agents: [ANSWERER, CHECKER, EDITOR], workflow: graph() } })] });
+  await un.getByTestId("as-cp-fix").click();
+  a = await answered(cp);
+  const prop = a.getByTestId("as-cp-proposal");
+  await expect(prop).toHaveAttribute("data-valid", "true");
+  // the Agents are frozen but the reply is lost: the graph is not placed, the proposal offers to place it
+  await page.route("**/copilot/messages/*/apply", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await prop.getByTestId("as-cp-apply").click();
+  await expect(cp.getByTestId("as-cp-error")).toBeVisible();
+  await expect(prop).toHaveAttribute("data-status", "applied");
+  await expect(op(wf, "Answer")).toHaveCount(0);
+  const project = (await view.getAttribute("data-project"))!;
+  const agents = async () => (await call("GET", `/studio/stores/copilot3/projects/${project}/catalog`)).body;
+  const before = JSON.stringify(await agents());
+  await prop.getByTestId("as-cp-place").click();
+  for (const n of ["Answer", "Check", "Edit", "End"]) await expect(op(wf, n)).toBeVisible();
+  await expect(wf.getByTestId("as-msg").first()).toContainText("were frozen when it was applied");
+  await expect(prop.getByTestId("as-cp-place")).toHaveCount(0); // the working copy is no longer its base
+  expect(JSON.stringify(await agents())).toBe(before); // nothing frozen again
+  expect(errs.filter((e) => !/Failed to fetch|ERR_FAILED|NetworkError/.test(e))).toEqual([]);
 });

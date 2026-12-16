@@ -24,7 +24,7 @@ import { RunsPanel, TERMINAL } from "./StudioRuns";
 import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
 import AgentInspector, { type Applied } from "./StudioAgentInspector";
-import StudioCopilot, { type CopilotApplied } from "./StudioCopilot";
+import StudioCopilot, { canonicalJson, type CopilotApplied } from "./StudioCopilot";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
   /** Set when this Designer edits a child workflow a caller's Designer opened (Edit child): the caller bar on top. */
@@ -245,17 +245,21 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const ready = !!st && !!ed;
   // Apply in the Copilot: the palette is read with the Agent revisions the new graph pins, then the graph is one
   // undoable change of the working copy (nodes without a position are laid out by the canvas)
-  const copilotApplied = async (a: CopilotApplied) => {
+  const copilotApplied = async (a: CopilotApplied, base: Record<string, unknown>) => {
     const e = edNow.current;
     if (!e || e.readOnly) throw new Error(e?.readOnly ?? "the Designer is still loading");
+    const unchanged = () => !!edNow.current && canonicalJson(asBody(edNow.current.def)) === canonicalJson(base);
     const next = { ...(a.body as unknown as WDef), id: e.def.id, ...("title" in e.def ? { title: (e.def as WDef & { title?: string }).title } : {}),
       ...(e.def.revision != null ? { revision: e.def.revision } : {}) } as WDef;
     const reg = { ...(await capi.registry("studio@1", [...new Set([...agentPins(e.def), ...agentPins(next)])])), source: capi.key };
     setSt((current) => current && { ...current, reg });
     onChanged();
-    edNow.current?.commit(next);
+    // an edit made while the Agents were frozen and the palette read is never overwritten: the proposal stays
+    // applied, and "Put into working copy" places it once the working copy is its base again (Undo)
+    if (!unchanged()) throw new Error("the working copy changed while the design was applied: its Agents are frozen, the graph was not put in (undo your edit and choose Put into working copy, or ask again)");
+    edNow.current!.commit(next);
     const made = a.agents.filter((x) => x.change === "new").length, chg = a.agents.length - made;
-    setMsg({ text: `Copilot design applied to the working copy${made ? `: ${made} new Agent${made > 1 ? "s" : ""}` : ""}${chg ? `${made ? "," : ":"} ${chg} Agent${chg > 1 ? "s" : ""} changed` : ""} (Undo restores the graph; save or freeze it when it is right)` });
+    setMsg({ text: a.replayed ? "Copilot design put into the working copy (its Agents were frozen when it was applied; Undo restores the graph)" : `Copilot design applied to the working copy${made ? `: ${made} new Agent${made > 1 ? "s" : ""}` : ""}${chg ? `${made ? "," : ":"} ${chg} Agent${chg > 1 ? "s" : ""} changed` : ""}, frozen now (Undo restores the graph, not the Agents; save or freeze the workflow when it is right)` });
   };
   // the focus comes back when the Designer is shown again (it stays mounted while another component is edited)
   useEffect(() => {

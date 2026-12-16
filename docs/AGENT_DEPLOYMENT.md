@@ -248,6 +248,11 @@ scripts/service.sh start
 scripts/doctor.sh --quick
 ```
 
+Agent Studio stores are not migrated at startup: after an upgrade that adds a Studio migration, a store shows
+*migration required* until it is initialized, which only adds the new tables (data kept). Run, with the server up,
+`.venv/bin/python -m backend.app.studio --server auto stores` to see them and
+`.venv/bin/python -m backend.app.studio --server auto --store <name> init` for each one (or **Initialize** in the UI).
+
 The backups contain the database and the token: keep them private (`chmod 600`) and tell the user where they are.
 If the state directory is large, the user may prefer the API backup instead (account menu → **Download backup**,
 or `/api/v1/export`, see [OPERATIONS.md](OPERATIONS.md#backup)).

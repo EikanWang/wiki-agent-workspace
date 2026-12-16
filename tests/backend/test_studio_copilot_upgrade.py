@@ -1,0 +1,91 @@
+"""An existing store of schema 8 (made by the build before the Copilot) with a wiki-reader project in it: a reader and
+two checkers frozen as Agents, a workflow wiring them, a completed run. It shows *migration required* until it is
+initialized (the Designer's Initialize, or `python -m backend.app.studio --server auto init`), and `initialize` then
+adds migration 009 without changing a row of it: the same definitions, revisions, pins and run, the workflow still
+runs, and the Copilot works on it. No CLI is called."""
+import copy
+import shutil
+import sqlite3
+
+import pytest
+
+from backend.app.studio import copilot, service, store
+from studio_support import Studio
+
+TWO = "two checks must both pass; on a failure the problems are returned (no retry)"
+
+
+def _dump(path):
+    db = sqlite3.connect(path)
+    have = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'copilot_*' "
+                                     "AND name NOT GLOB 'sqlite_*' AND name != 'schema_migration'")]
+    out = {t: sorted(map(repr, db.execute(f'SELECT * FROM "{t}"').fetchall())) for t in have}
+    db.close()
+    return out
+
+
+def _wiki_reader(st):
+    st.new_project("Wiki reader")
+    draft = st.draft("workflow", "Answer from the wiki")
+    out = st.w(copilot.realise, st.actor, st.project, draft["definition"], copy.deepcopy(copilot.PATTERNS[TWO]),
+               service.empty_body("workflow"), None)
+    assert service.errors_of(out["diagnostics"]) == []
+    st.save(draft, out["body"])
+    rev = st.freeze(draft)["revision"]
+    return draft["definition"], rev, out["body"]
+
+
+def _ask(st, rev):
+    rid = st.launch(rev, {"question": st.input("question", "Text", "Who maintains the wiki?"),
+                          "notes": st.input("notes", "Text", "ops/README.md: the ops team maintains it.")})
+    run = st.run(rid)
+    assert run["status"] == "completed", run
+    return st.outputs(rid)
+
+
+def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypatch):
+    m8 = tmp_path / "m8"
+    m8.mkdir()
+    for f in sorted(store.MIGRATIONS.glob("00[1-8]_*.sql")):
+        shutil.copy(f, m8)
+    path = tmp_path / "old.sqlite3"
+    monkeypatch.setattr(store.plan, "__defaults__", (m8,))
+    monkeypatch.setattr(store.migrate, "__defaults__", (None, m8))
+    old = Studio(path)
+    def_id, rev, body = _wiki_reader(old)
+    first = _ask(old, rev)
+    project = old.project
+    old.close()
+    monkeypatch.undo()
+    before = _dump(path)
+    assert before["run_meta"] and before["revision"] and before["realised_definition"]
+    db = sqlite3.connect(path)
+    assert db.execute("SELECT max(version) FROM schema_migration").fetchone()[0] == 8
+    assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='copilot_thread'").fetchone()
+    db.close()
+    # this build opens it only once it is initialized (the step an upgrade needs; nothing is lost without it)
+    with pytest.raises(store.Invalid, match="migration required"):
+        store.status(path)
+    assert store.initialize(path)["schema"] == 9
+    assert store.initialize(path)["schema"] == 9  # idempotent
+    assert _dump(path) == before
+    db = sqlite3.connect(path)
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert db.execute("SELECT count(*) FROM copilot_thread").fetchone()[0] == 0
+    db.close()
+    new = Studio(path)
+    new.project = project
+    try:
+        # the frozen workflow still runs as before
+        assert set(_ask(new, rev)) == set(first)
+        # and the Copilot works on it: a conversation, a preview of a change made from the working copy
+        monkeypatch.setattr(copilot, "_refusal", lambda provider: [])
+        t = new.w(copilot.create_thread, new.actor, {"workflow": def_id, "provider": "opencode", "requestId": "t1"})
+        assert new.r(copilot.list_threads, new.actor, def_id)["threads"][0]["thread"] == t["thread"]
+        agents = new.r(copilot._agents, new.actor, project)
+        shown = new.r(copilot._named, project, body, agents)
+        assert shown["nodes"]["Accuracy"]["handler"] == "agent:Accuracy check"
+        res = new.w(copilot.preview, new.actor, project, def_id, {"agents": [], "workflow": shown}, body, None)
+        assert service.errors_of(res["diagnostics"]) == [] and res["body"] == body and res["agents"] == []
+    finally:
+        new.close()

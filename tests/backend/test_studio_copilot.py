@@ -173,8 +173,13 @@ async def test_a_blank_project_is_designed_from_plain_words_applied_frozen_and_r
     assert not [d for d in ap["diagnostics"] if d.get("severity", "error") == "error"]
     view = await h.ok("get", f"/agents/{made['Answerer']['definition']}")
     assert view["liveModel"] == LIVE and "Name the document" in view["body"]["instructions"]
-    r = await api.post(f"{h.base}/copilot/messages/{a3['message']}/apply", json={"workflow": start, "requestId": "ap2"})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "proposal_closed"
+    # applying it again on the same base (a lost reply, a failed refresh, an Undo before the graph was placed)
+    # returns the same body and freezes nothing more; on another base it is stale
+    again = await h.ok("post", f"/copilot/messages/{a3['message']}/apply", {"workflow": start, "requestId": "ap2"})
+    assert again["replayed"] is True and again["body"] == ap["body"] and again["agents"] == ap["agents"]
+    assert {k: len(v["revisions"]) for k, v in (await _agents(h, p)).items()} == {k: 1 for k in made}
+    r = await api.post(f"{h.base}/copilot/messages/{a3['message']}/apply", json={"workflow": ap["body"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale_proposal"
     t1 = await h.ok("get", f"/copilot/threads/{t}")
     assert t1["messages"][-1]["proposalStatus"] == "applied"
     # 5. the applied design is the working copy the Designer freezes: it runs, answering through the CLI
@@ -196,6 +201,15 @@ async def test_a_blank_project_is_designed_from_plain_words_applied_frozen_and_r
     assert got["status"] == "completed", got
     assert got["outputs"]["outputs"]["answer"] == "The ops team maintains the wiki."
     assert got["outputs"]["outputs"]["sources"] == "ops/README.md"
+    # each designed Agent answered as itself: its role (instructions), its own generated Skill, its typed inputs
+    asked = [x["prompt"] for x in _turns()[-3:]]
+    for prompt, spec in zip(asked, (ANSWERER, CHECKER, EDITOR)):
+        a = made[spec["name"]]
+        skill = (await h.ok("get", f"/agents/{a['definition']}"))["body"]["skill"]
+        assert prompt.startswith(f"# Role: {spec['name']}\n\n{spec['instructions']}"), prompt[:300]
+        assert f"# Skill skill.{skill}" in prompt and f"generated-for: {a['definition']}" in prompt
+        assert all(f"- `{port}`: Text" in prompt for port in spec["interface"]["inputs"])
+    assert "Who maintains the wiki?" in asked[0] and "Supported." in asked[2]
 
 
 async def _applied(api, settings):
@@ -302,3 +316,62 @@ async def test_a_failed_an_unparsable_and_an_interrupted_answer(api, settings):
     copilot.RUNNING.discard(r["answer"])
     m = next(x for x in (await h.ok("get", f"/copilot/threads/{t3}"))["messages"] if x["message"] == r["answer"])
     assert m["status"] == "failed" and "interrupted" in m["error"]
+
+
+async def test_apply_refuses_any_drift_of_the_agents_the_preview_saw(api, settings):
+    """The identities the preview resolved (a name with no Agent yet, an Agent used unchanged, one changed) are kept
+    with the proposal; at Apply any drift is stale_revision and nothing is made, changed or overwritten."""
+    h, p, root, t, body = await _applied(api, settings)
+    summ = {"name": "Summariser", "instructions": "Summarise the final answer in one line.",
+            "interface": {"inputs": {"final": "Text"}, "outputs": {"line": "Text"}, "outcomes": {"done": ["line"]}}}
+    g = wiki_graph()
+    g["nodes"]["Edit"]["next"] = {"done": {"node": "Sum"}}
+    g["nodes"]["Sum"] = {"kind": "agent", "handler": "agent:Summariser", "in": {"final": "final"}, "out": {"line": "line"},
+                         "next": {"done": {"node": "End"}}}
+    g["data"] |= {"line": {"type": "Text"}, "r_line": {"type": "Text"}}
+    g["nodes"]["End"]["in"]["line"], g["nodes"]["End"]["out"]["line"] = "line", "r_line"
+    _queue({"reply": "A one-line summary is added.", "design": {"agents": [summ], "workflow": g}})
+    _, a = await _say(h, t, "add a one-line summary", mode="propose", workflow=body)
+    ids = a["proposal"]["identities"]
+    assert ids["summariser"] is None and ids["answerer"]["number"] == 1
+    # 1. an Agent of that name is made in the meantime: Apply would have turned it into the design's Summariser
+    other = await h.ok("post", f"/projects/{p}/agents", {"name": "Summariser", "requestId": "na1"})
+    r = await api.post(f"{h.base}/copilot/messages/{a['message']}/apply", json={"workflow": body})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale_revision"
+    assert "Summariser" in r.json()["error"]["message"] or "summariser" in r.json()["error"]["message"]
+    s = (await _agents(h, p))["Summariser"]
+    assert len(s["revisions"]) == 1 and s["definition"] == other["definition"]  # left as it was
+    assert (await h.ok("get", f"/agents/{other['definition']}"))["body"]["instructions"] == other["body"]["instructions"]
+    # 2. an Agent the design uses as it is gets a newer revision: the design would pin it unseen
+    _queue({"reply": "Same, with the checker reused.", "design": {"agents": [], "workflow": wiki_graph()}})
+    _, b = await _say(h, t, "keep it as it is", mode="propose", workflow=body)
+    assert b["proposal"]["valid"] and b["proposal"]["identities"]["fact checker"]["number"] == 1
+    fc = (await _agents(h, p))["Fact checker"]
+    await h.ok("post", f"/agents/{fc['definition']}/apply", {"baseRevision": fc["revisions"][-1]["revision"],
+                                                             "instructions": "Other.", "requestId": "x1"})
+    r = await api.post(f"{h.base}/copilot/messages/{b['message']}/apply", json={"workflow": body})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale_revision"
+    assert "at r2 now" in r.json()["error"]["message"]
+    assert len((await _agents(h, p))["Fact checker"]["revisions"]) == 2
+
+
+async def test_a_design_that_cannot_be_previewed_keeps_its_problems_and_can_be_repaired(api, settings):
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    no_iface = {k: v for k, v in ANSWERER.items() if k != "interface"}
+    bad = design(agents=(no_iface, CHECKER, EDITOR))
+    _queue(bad, bad, bad)
+    _, a = await _say(h, t, WIKI, mode="propose", workflow=start)
+    assert a["status"] == "done" and a["proposal"] is None
+    m = a["meta"]
+    assert m["unrealised"] is True and m["design"]["agents"][0]["name"] == "Answerer"
+    assert m["diagnostics"] and m["diagnostics"][0]["code"] == "missing_interface"
+    assert await _agents(h, p) == {}
+    # Ask Copilot to fix: the next request carries that design and its problems
+    _queue(design())
+    _, b = await _say(h, t, "Fix these problems of your last design: " + m["diagnostics"][0]["message"], mode="propose",
+                      workflow=start)
+    pr = _turns()[-1]["prompt"]
+    assert "that design could not be applied; it was:" in pr and '"name": "Answerer"' in pr and "its problems:" in pr
+    assert b["proposal"]["valid"]

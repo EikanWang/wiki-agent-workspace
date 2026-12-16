@@ -429,27 +429,44 @@ from the author's plain words through one of the host's agent CLIs. The stored c
 - **Turns.** `POST …/threads/{t}/messages {text, mode: discuss|propose, target?, workflow}` stores the author's
   message and a pending answer (`202`; `409 copilot_busy` while one is answered) and answers in the background.
   `workflow` is the Designer's working copy and the base of a proposal; `target` the selected node path or
-  `data:<id>`. Each answer is a fresh read-only session of the thread's CLI in an empty folder under
-  `<state>/workflow-sandbox/` (`HostAgentModel._turn`, origin `agentsys`): it gets the guide (what Studio can do,
-  and that Agents have no tools, so evidence is a run input), the Ends, Waits and types of the release, the
-  callable workflows, the project's Agents, the working copy with its Agents named (`agent:<Name>`), the selection
-  and the last 24 messages. It answers one JSON object: `{reply, questions, ready}` (discuss) or `{reply,
+  `data:<id>`. Each answer is a fresh session of the thread's CLI started in an empty folder under
+  `<state>/workflow-sandbox/` (`HostAgentModel._turn`, origin `agentsys`). Studio offers it no tool, but does not
+  sandbox it: what it may do itself is the CLI's own behaviour (`hostcli.behaviour`, shown with the choice: Codex
+  read-only sandbox, Antigravity plan mode, OpenCode its own configured permissions). It gets the guide (what
+  Studio can do, and that Agents have no tools, so evidence is a run input), the actions (task handlers: ports,
+  grants, outcomes, `effect`), Waits, Ends and types of the release, the callable workflows, the project's Agents,
+  the working copy with its Agents named (`agent:<Name>` for the latest revision, `agent:<Name>@r<N>` for an older
+  pin), the selection and the last 24 messages (with the newest design that could not be applied and its
+  problems). The propose mode documents every node kind, Loop slots (`initial`, `current`, `feedback` per repeat
+  target), deterministic routing (chained Branches on the checkers' Booleans, no "combine" Agent, no retry the
+  author did not ask for) and how to change a graph without rebuilding it, with `copilot.PATTERNS` (each one a
+  valid design, `test_studio_copilot_patterns.py`). It answers one JSON object: `{reply, questions, ready}` (discuss) or `{reply,
   assumptions, design: {agents, workflow}}` (propose). A design's Agent nodes name Agents (`agent:<Name>`): a listed
   Agent that does not exist is created, a listed existing one is changed (`instructions`, `interface`), an unlisted
-  name pins the latest revision of that project Agent, and a literal `agent.<rev>` is kept. A pending answer that
+  name pins the latest revision of that project Agent, `@r<N>` that revision, and a literal `agent.<rev>` is kept.
+  Beyond the validator, a step that reads data a later step of its scope writes (accepted for an optional port, but
+  never there) is `reads_later_output`, and an older pin moved outside the selected step is a `pin_moved` warning.
+  A design that cannot be realised at all keeps its `diagnostics` and `design` in the answer's `meta`
+  (`unrealised`). A pending answer that
   no task of this process answers reads as `failed` (interrupted by a restart).
 - **Preview and repair.** The server realises the design inside a savepoint it rolls back (Agents created or
   applied with `quickagent`, handlers resolved, `service.validate_component` on the whole graph) and, while there
   are errors, sends them back to the CLI (at most `REPAIRS` = 2 times). The proposal keeps the design, the base and
-  its digest, the Agent revisions it changes, a diff in words, the diagnostics, `callers` (the interface change from
+  its digest, the `identities` of every Agent it names (each name's latest revision, or none; each `@r<N>`), a diff
+  in words, the diagnostics, `callers` (the interface change from
   `grammar.interface_of` and the workflows whose frozen revisions call this one, `service.reverse_dependencies`) and
   `users` (other workflows that pin a changed Agent).
 - **Apply.** `POST …/messages/{m}/apply {workflow, agents: live|local}` is refused when `workflow` is not the
-  proposal's base (`409 stale_proposal`), when a changed Agent has a newer revision (`409 stale_revision`), when the
-  proposal is closed (`proposal_closed`) or has errors (`422 invalid`); otherwise it freezes the Agents (new ones on
-  the thread's provider and model, or the shared local Model) and returns the resolved body. The Designer reads the
-  palette with its pins and commits it as one undoable change of the working copy. Nothing is saved, frozen, run or
-  deployed, and no frozen revision is edited. `POST …/discard` closes a proposal.
+  proposal's base (`409 stale_proposal`), when any Agent identity drifted (`409 stale_revision`: a newer revision,
+  or an Agent of a new name made since, which is never overwritten), when the proposal is discarded
+  (`proposal_closed`) or has errors (`422 invalid`); otherwise it freezes the Agents at once (new ones on the
+  thread's provider and model, or the shared local Model) and returns the resolved body, kept in `meta.applied`:
+  applied again on its base it returns the same body with `replayed` and freezes nothing. The Designer reads the
+  palette with its pins and commits it as one undoable change only if the working copy is still the base after
+  those awaits; otherwise, or after a lost reply, **Put into working copy** replays it once the working copy is the
+  base again. The workflow is not saved, frozen, run or deployed, and no frozen revision is edited; an Undo of the
+  graph does not remove the frozen Agents. A store of schema 8 gets the Copilot's tables at `init` (Initialize),
+  nothing else changing (`test_studio_copilot_upgrade.py`). `POST …/discard` closes a proposal.
 
 ## Composition
 
