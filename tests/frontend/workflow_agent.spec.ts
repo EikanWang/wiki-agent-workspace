@@ -98,7 +98,7 @@ test("+ New Agent: placed, configured in the inspector, wired, published and run
   await expect(view.getByTestId("ncv-agent-skill")).toHaveValue("workflow.agent@1");
   await expect(view.getByTestId("ncv-agent-permissions")).toContainText("Tools: none");
   await view.getByTestId("ncv-agent-out-type-result").selectOption("LatencyUs");
-  await view.getByTestId("ncv-agent-inputs").getByTestId("ncv-agent-new-type").selectOption("LatencyUs");
+  await view.getByTestId("ncv-agent-in-new-type").selectOption("LatencyUs");
   await view.getByTestId("ncv-agent-in-new").fill("latency");
   await view.getByTestId("ncv-agent-in-add").click();
   await expect(view.locator('[data-testid="ncv-agent-input"][data-port="latency"]')).toBeVisible();
@@ -210,9 +210,9 @@ test("The inspector shows the backend's diagnostics of an Agent; a placed Agent 
   await view.getByTestId("ncv-agent-instructions").fill("Halve it.");
   await view.getByTestId("ncv-agent-instructions").blur();
   await valid(view);
-  // a scripted profile is offered, but the inspector says it never answers a run
-  await view.getByTestId("ncv-agent-adapter").selectOption("scripted");
-  await expect(view.getByTestId("ncv-agent-scripted")).toBeVisible();
+  // only the live profile is offered: a placed Agent never runs on a scripted one
+  await expect(view.getByTestId("ncv-agent-adapter").locator("option:not([disabled])")).toHaveText(["Host agent CLI (live)"]);
+  await expect(view.getByTestId("ncv-agent-scripted")).toHaveCount(0);
   await expect(view.getByTestId("ncv-agent-setting-toolCalls")).toBeAttached();
   expect(errs).toEqual([]);
 });
@@ -242,7 +242,11 @@ test("Tools and permissions: opt into a read-only source tool on a host collecti
   await selectNode(view, "first");
   const perms = view.getByTestId("ncv-agent-permissions");
   // least privilege: nothing is ticked, and what is never offered says why
-  await expect(view.getByTestId("ncv-agent-access-summary")).toContainText("Tools: none");
+  const summary = view.getByTestId("ncv-agent-access-summary");
+  await expect(summary).toContainText("Tools: none");
+  await expect(summary).toContainText("depends on the provider");
+  await expect(summary).toContainText("opencode applies its own permission rules");
+  await expect(summary).not.toContainText("read-only session");
   await expect(view.getByTestId("ncv-agent-tool-sources_search")).not.toBeChecked();
   await expect(view.getByTestId("ncv-agent-not-offered")).toContainText("running commands");
   // a tool without a collection is refused by the backend, under its field
@@ -294,5 +298,147 @@ test("Tools and permissions: a collection this host does not configure is flagge
   await expect(view.getByTestId("ncv-agent-source-elsewhere")).toBeChecked();
   await expect(view.getByTestId("ncv-agent-source-missing")).toContainText("not configured on this host");
   await expect(view.getByTestId("ncv-agent-source-team_notes")).not.toBeChecked();
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("An Agent no node uses, in any scope, is kept for reuse and removed only when asked; Undo restores it", async ({ page }) => {
+  const id = "agent-stencil-unused";
+  const { call, errs } = await login(page);
+  const d = placed(id) as any;
+  d.agents = { halver, deep: { ...halver, title: "Deep" }, spare: "not an Agent spec" };
+  // the Agent `deep` is used only inside a Loop body: it counts as used
+  d.nodes.again = { kind: "loop", entry: "inner", maxIterations: 1, data: {}, nodes: { inner: { kind: "agent", handler: "agent:deep", role: "agent.deep", skill: "workflow.agent@1", in: {}, out: {}, next: {} } }, next: {} };
+  await draft(call, d);
+  const view = await openFromList(page, id);
+  const unused = view.locator('[data-testid="ncv-unused-agent"]');
+  await expect(unused).toHaveCount(1);
+  const spare = view.locator('[data-testid="ncv-unused-agent"][data-agent="spare"]');
+  await expect(spare).toBeVisible();
+  // it is invalid (and blocks publishing), yet still removable
+  await expect(spare).toContainText("problem");
+  await expect(view.getByTestId("wf-save")).toBeDisabled();
+  // asked first: cancelling keeps it
+  await spare.getByTestId("ncv-agent-remove").click();
+  await expect(view.getByTestId("ncv-agent-remove-panel")).toContainText("Remove the Agent spare?");
+  await view.getByTestId("ncv-agent-remove-cancel").click();
+  await expect(spare).toBeVisible();
+  await spare.getByTestId("ncv-agent-remove").click();
+  await view.getByTestId("ncv-agent-remove-confirm").click();
+  await expect(spare).toHaveCount(0);
+  await view.getByTestId("wf-save-draft").click();
+  await expect.poll(async () => Object.keys((await call("GET", `/workflows/${id}`)).body.draft?.definition?.agents ?? {}).sort()).toEqual(["deep", "halver"]);
+  // Undo restores it
+  await op(view, "first").focus();
+  await page.keyboard.press("Control+z");
+  await expect(spare).toBeVisible();
+  await page.keyboard.press("Control+Shift+z");
+  await expect(spare).toHaveCount(0);
+
+  // deleting the last node of an Agent keeps its definition for reuse: it is listed as unused, never dropped silently
+  await selectNode(view, "first");
+  await view.getByTestId("ncv-more").click();
+  await view.getByTestId("ncv-delete").click();
+  await view.getByTestId("ncv-delete-confirm").click();
+  await expect(view.locator('[data-testid="ncv-unused-agent"][data-agent="halver"]')).toBeVisible();
+  await expect(stencil(view, "agent:halver")).toBeVisible();
+  await expect(view.locator('[data-testid="ncv-unused-agent"][data-agent="deep"]')).toHaveCount(0);
+  // placing it again reuses it, and it is no longer offered for removal
+  await stencil(view, "agent:halver").click();
+  await expect(view.getByTestId("ncv-agent-form")).toHaveAttribute("data-agent", "halver");
+  await expect(unused).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("A placed Agent is offered live profiles only; an existing scripted profile and malformed values are shown and correctable", async ({ page }) => {
+  const id = "agent-stencil-profile";
+  const { call, errs } = await login(page);
+  const d = placed(id) as any;
+  d.agents.halver = { ...halver, model: { adapter: "scripted", settings: { bogus: 1 } }, outcomes: { done: "result" } };
+  await draft(call, d);
+  const e = placed(`${id}-extra`) as any;
+  e.agents.halver = { ...halver, model: { adapter: "agent-cli", settings: { provider: "opencode", model: "fake/alpha", bogus: 1 } } };
+  await draft(call, e);
+  const view = await openFromList(page, id);
+  await selectNode(view, "first");
+  const pick = view.getByTestId("ncv-agent-adapter");
+  // the existing choice is shown as it is, can't be chosen again, and says how to fix it
+  await expect(pick).toHaveValue("scripted");
+  await expect(pick.locator("option:checked")).toHaveText(/can't run a placed Agent/);
+  await expect(pick.locator('option[value="scripted"]')).toHaveAttribute("disabled", "");
+  await expect(view.getByTestId("ncv-agent-scripted")).toContainText("Choose Host agent CLI (live)");
+  await expect(view.getByTestId("ncv-agent-outcome-malformed")).toBeVisible();
+  // corrected in place
+  await pick.selectOption("agent-cli");
+  await expect(view.getByTestId("ncv-agent-scripted")).toHaveCount(0);
+  await expect(pick.locator('option[value="scripted"]')).toHaveCount(0);
+  await view.getByTestId("ncv-agent-setting-model").fill("fake/alpha");
+  await view.getByTestId("ncv-agent-setting-model").press("Enter");
+  await view.getByTestId("ncv-agent-writes-done-result").check();
+  await expect(view.getByTestId("ncv-agent-outcome-malformed")).toHaveCount(0);
+  await view.getByTestId("wf-save-draft").click();
+  await expect.poll(async () => (await call("GET", `/workflows/${id}`)).body.draft?.definition?.agents?.halver?.outcomes).toEqual({ done: ["result"] });
+  // a setting the profile has not: shown and removable
+  const again = await openFromList(page, e.id);
+  await selectNode(again, "first");
+  await expect(again.locator('[data-testid="ncv-agent-extra-setting"][data-setting="bogus"]')).toContainText("not a setting of this profile");
+  await again.getByTestId("ncv-agent-extra-remove-bogus").click();
+  await expect(again.getByTestId("ncv-agent-extra-setting")).toHaveCount(0);
+  await valid(again);
+  // a new Agent starts on the live profile
+  await again.getByTestId("ncv-new-agent").click();
+  await expect(again.getByTestId("ncv-agent-adapter")).toHaveValue("agent-cli");
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("When the host's Agent options can't be read the inspector says so and Retry reads them again", async ({ page }) => {
+  const id = "agent-stencil-options-down";
+  let down = true;
+  await page.route("**/api/v1/workflows/agents/options", (r) => (down
+    ? r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "UNAVAILABLE", message: "options are down", details: {} } }) })
+    : r.continue()));
+  const { call, errs } = await login(page);
+  await draft(call, placed(id));
+  const view = await openFromList(page, id);
+  await selectNode(view, "first");
+  await expect(view.getByTestId("ncv-agent-options-error")).toContainText("could not be read");
+  await expect(view.getByTestId("ncv-agent-tools-error")).toBeVisible();
+  await expect(view.getByTestId("ncv-agent-tool-sources_search")).toHaveCount(0);
+  down = false;
+  await view.getByTestId("ncv-agent-tools-error-retry").click();
+  await expect(view.getByTestId("ncv-agent-options-error")).toHaveCount(0);
+  await expect(view.getByTestId("ncv-agent-tool-sources_search")).toBeVisible();
+  await expect(view.getByTestId("ncv-agent-adapter").locator("option:not([disabled])")).toHaveText(["Host agent CLI (live)"]);
+  expect(errs).toEqual([]);
+});
+
+// e2e shard split
+test("The new input and output type pickers are separate and start on a type the release has", async ({ page }) => {
+  const id = "agent-stencil-types";
+  const { call, errs } = await login(page);
+  await draft(call, blank(id));
+  const view = await openFromList(page, id);
+  await view.getByTestId("ncv-new-agent").click();
+  // canvas-lab@1 has no Text type: its first text scalar is used, never a missing one
+  await expect(view.getByTestId("ncv-agent-out-type-result")).toHaveValue("Case");
+  await expect(view.getByTestId("ncv-agent-out-type-result").locator("option", { hasText: "(missing)" })).toHaveCount(0);
+  const inPick = view.getByTestId("ncv-agent-in-new-type"), outPick = view.getByTestId("ncv-agent-out-new-type");
+  await expect(inPick).toHaveValue("Case");
+  await expect(outPick).toHaveValue("Case");
+  await inPick.selectOption("LatencyUs");
+  await expect(outPick).toHaveValue("Case");
+  await outPick.selectOption("Boolean");
+  await expect(inPick).toHaveValue("LatencyUs");
+  await view.getByTestId("ncv-agent-in-new").fill("latency");
+  await view.getByTestId("ncv-agent-in-add").click();
+  await view.getByTestId("ncv-agent-out-new").fill("ok");
+  await view.getByTestId("ncv-agent-out-add").click();
+  await expect(view.getByTestId("ncv-agent-in-type-latency")).toHaveValue("LatencyUs");
+  await expect(view.getByTestId("ncv-agent-out-type-ok")).toHaveValue("Boolean");
+  await view.getByTestId("wf-save-draft").click();
+  const spec = (await call("GET", `/workflows/${id}`)).body.draft.definition.agents.agent;
+  expect([spec.inputs, spec.outputs]).toEqual([{ latency: { type: "LatencyUs" } }, { result: { type: "Case" }, ok: { type: "Boolean" } }]);
   expect(errs).toEqual([]);
 });

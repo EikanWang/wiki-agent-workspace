@@ -23,6 +23,9 @@
 .ncv-agent { display: flex; flex-direction: column; gap: 6px; }
 .ncv-agent-text { width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 6px; padding: 6px; background: var(--bg); color: var(--fg); font: inherit; resize: vertical; }
 .ncv-agent details > summary { cursor: pointer; }
+.ncv-unused-agents { display: flex; flex-direction: column; gap: 2px; }
+.ncv-unused-agents .ncv-line { flex-wrap: wrap; }
+.ncv-agents .ncv-confirm { margin-bottom: 0; display: flex; flex-direction: column; gap: 4px; }
 .ncv-toolbar { gap: 6px 10px; }
 .ncv-seg { display: inline-flex; align-items: center; gap: 4px; }
 .ncv-seg select { border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; background: var(--bg); color: var(--fg); }

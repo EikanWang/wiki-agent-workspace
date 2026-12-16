@@ -1002,6 +1002,29 @@ visible workflow places as an `agent` component with `placed: true` and its `spe
 that spec in, under an id of its own. Adopting a library Skill or model at a placed Agent is refused
 (`PLACED_AGENT`): you edit the Agent in its inspector, which makes a new revision.
 
+In the canvas (`NativeCanvas.tsx`):
+
+- **Profiles.** A placed Agent runs live only, so the inspector's **Profile** offers only the live adapters of
+  `agents/options` (those with `live`), and **＋ New Agent** starts on one. A spec that already names another profile
+  (for example `scripted`, copied or imported) shows it as it is, marked *can't run a placed Agent*. It can't be chosen
+  again, and the inspector says which profile to choose instead. A setting the profile doesn't have is listed with a
+  **Remove** button.
+- **Malformed values.** Ports, outcomes or settings that aren't the expected shape are shown with what they hold, and
+  editing that field replaces them. A spec that isn't an object at all can be replaced with a new Agent spec. Undo
+  restores it.
+- **Host options.** If `agents/options` can't be read, the inspector says so and offers **Retry**, instead of showing
+  no profiles or tools.
+- **New ports.** The new input and the new output each have their own type picker (`ncv-agent-in-new-type`,
+  `ncv-agent-out-new-type`). Both start on the release's `Text` type, else its first string scalar, else its first
+  type. They never start on a type the release lacks.
+- **Unused Agents.** Deleting the last node of an Agent keeps its spec, so it can be placed again from **Existing
+  Agent**. The Agents palette lists each Agent that no node places, in any scope (Loop bodies included), with its
+  problem count. **Remove…** deletes one after you confirm, even if it is invalid, and Undo restores it. An Agent in
+  use is never removed.
+- **Tools and permissions.** With no tool, the summary says that the workflow gives the Agent no tool and that the
+  host only sends it its inputs. It also says whether the CLI session is read-only depends on the provider (codex and
+  antigravity; not opencode). The only tools offered are the host's read-only source tools.
+
 ```bash
 # validation, a live run through the fake opencode CLI, restart, new revisions, reuse, refusals, export / import
 .venv/bin/python -m pytest tests/backend/test_workflows_inline_agents.py -q

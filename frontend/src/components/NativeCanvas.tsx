@@ -253,11 +253,39 @@ export function withAgents(reg: NRegistry, def: Pick<WDef, "agents">): NRegistry
   const names = new Set(as.map(([k]) => AGENT_HANDLER + k));
   return { ...reg, handlers: [...reg.handlers.filter((h) => !names.has(h.name)), ...as.map(([k, s]) => placedHandler(k, s))] };
 }
-/** What `+ New Agent` places: the host's default profile and Skill, no input, one text output written by `done`. */
-function newAgentSpec(reg: NRegistry, base?: AgentSpec | null): AgentSpec {
-  const text = typeFor(reg, "Text", isString);
-  return { ...clone(base ?? { title: "Agent", role: "", instructions: "Describe what this Agent does with its input.", model: { adapter: "agent-cli", settings: {} }, skill: AGENT_SKILL, tools: [], inputs: {}, outputs: {}, outcomes: {} }),
-    title: "Agent", inputs: {}, outputs: { result: { type: text } }, outcomes: { done: ["result"] } };
+/** The type a new port of an Agent starts with: a text scalar of the release, else its first type ("" when it has none). */
+const portType = (reg: NRegistry) => { const t = typeFor(reg, "Text", isString); return has(reg.types, t) ? t : Object.keys(reg.types)[0] ?? ""; };
+const LIVE_ADAPTER = "agent-cli";
+/** The adapters a placed Agent can run with (it runs live only): the live ones of the host's options. */
+const liveAdapters = (o: AgentOptions | null) => Object.entries(o?.adapters ?? {}).filter(([, a]) => a.live && !a.scripted).map(([k]) => k);
+/** What `+ New Agent` places: the host's default profile (a live one) and Skill, no input, one output written by `done`. */
+function newAgentSpec(reg: NRegistry, o?: AgentOptions | null): AgentSpec {
+  const base = o?.default ?? null, lives = liveAdapters(o ?? null);
+  const s: AgentSpec = clone(base ?? { title: "Agent", role: "", instructions: "Describe what this Agent does with its input.", model: { adapter: LIVE_ADAPTER, settings: {} }, skill: AGENT_SKILL, tools: [], inputs: {}, outputs: {}, outcomes: {} });
+  if (o && !lives.includes(String(s.model?.adapter ?? ""))) s.model = { adapter: lives[0] ?? LIVE_ADAPTER, settings: {} };
+  return { ...s, title: "Agent", tools: [], inputs: {}, outputs: { result: { type: portType(reg) } }, outcomes: { done: ["result"] } };
+}
+/** How many nodes place the Agent `id`, in every scope (Loop bodies and any other nested node map). */
+function agentUses(def: Pick<WDef, "nodes">, id: string): string[] {
+  const out: string[] = [];
+  const walk = (nodes: unknown, at: string) => {
+    if (!isObj(nodes)) return;
+    for (const [k, n] of Object.entries(nodes as Record<string, NNode>)) {
+      if (!isObj(n)) continue;
+      if (n.handler === AGENT_HANDLER + id || n.role === AGENT_ROLE + id) out.push(join(at, k));
+      walk(n.nodes, join(at, k));
+    }
+  };
+  walk(def.nodes, "");
+  return out;
+}
+/** The definition without the unused Agent `id` (null when a node still places it). */
+function removeAgent(def0: WDef, id: string): WDef | null {
+  if (agentUses(def0, id).length || !has(agentsOf(def0), id)) return null;
+  const def = clone(def0), as = { ...agentsOf(def) };
+  delete as[id];
+  if (Object.keys(as).length) def.agents = as; else delete def.agents;
+  return def;
 }
 /** Add `spec` to the definition's Agents (under a free id from `name`) and place a node of it in `loop`. */
 function placeAgent(def0: WDef, reg: NRegistry, spec: AgentSpec, name: string, loop: string): Res {
@@ -276,18 +304,23 @@ export interface AgentOptions {
   tools?: { name: string; doc: string; readOnly?: boolean }[]; notOffered?: Record<string, string>; sources?: string[]; maxToolCalls?: number;
 }
 let agentOptions: Promise<AgentOptions> | null = null;
-/** What a placed Agent may bind on this host (the reviewed Skills, the model adapters); null until read or without the
-    workflow engine's routes. */
-function useAgentOptions(on: boolean): AgentOptions | null {
+interface AgentOpts { opts: AgentOptions | null; error: string | null; retry: () => void }
+/** What a placed Agent may bind on this host (the reviewed Skills, the model adapters, the tools); `opts` is null until
+    read or without the workflow engine's routes, and a failed read says so (`error`) until `retry` reads it again. */
+function useAgentOptions(on: boolean): AgentOpts {
   const [o, setO] = useState<AgentOptions | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     if (!on) return;
     let alive = true;
+    setError(null);
     if (!agentOptions) { agentOptions = get<AgentOptions>("/workflows/agents/options"); agentOptions.catch(() => { agentOptions = null; }); }
-    agentOptions.then((x) => { if (alive) setO(x); }).catch(() => undefined);
+    agentOptions.then((x) => { if (alive) setO(x); }).catch((e) => { if (alive) setError(errText(e)); });
     return () => { alive = false; };
-  }, [on]);
-  return o;
+  }, [on, tries]);
+  const retry = useCallback(() => setTries((n) => n + 1), []);
+  return { opts: o, error, retry };
 }
 /** Rename a key of a map in place, keeping its position. */
 function rekey<V>(m: Record<string, V>, from: string, to: string) {
@@ -1150,6 +1183,8 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
    outcome, and the Loop / Decision / Branch / Merge / Fork / Join fields. Each control is labelled and Tab-reachable. */
 const peersOf = (def: WDef, loop: string) => Object.entries((loop ? nodeAt(def, loop)?.nodes : def.nodes) ?? {}).filter(([, n]) => isObj(n));
 const tid = (s: string) => s.replace(/[^A-Za-z0-9_]+/g, "_");
+/** `x` when it is a plain object, else an empty one (a malformed part of a spec is read as empty, never spread). */
+const objOf = <V,>(x: unknown): Record<string, V> => (isObj(x) ? x as Record<string, V> : {});
 function NameField({ value, label, test, disabled, hint, onRename }: { value: string; label: string; test: string; disabled?: boolean; hint?: string; onRename: (to: string) => void }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
@@ -1224,16 +1259,12 @@ function useModelList(provider: string | null): ModelList | null {
     its typed ports and outcomes. The spec is shared by every node that places it; each change is one edit of the draft. */
 function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegistry; id: string; path: string; ro: boolean; problems: Problem[] }) {
   const capi = useContext(CanvasApiContext);
-  const opts = useAgentOptions(capi.library);
-  const [type, setType] = useState("");
+  const { opts, error: optsError, retry } = useAgentOptions(capi.library);
+  const [inType, setInType] = useState(""), [outType, setOutType] = useState("");
   const spec = agentsOf(ed.def)[id];
-  const settings = isObj(spec?.model?.settings) ? spec.model.settings : {};
-  const list = useModelList(spec?.model?.adapter === "agent-cli" ? String(settings.provider ?? opts?.adapters["agent-cli"]?.settings.provider?.default ?? "opencode") : null);
-  if (!isObj(spec)) return <div className="small error-text" role="alert" data-testid="ncv-agent-missing">This workflow places no Agent <code>{id}</code>: choose another Agent or remove the node.</div>;
-  const users = entries(ed.def).filter((e) => e.node.handler === AGENT_HANDLER + id);
-  const types = Object.keys(reg.types);
-  const newType = type && has(reg.types, type) ? type : typeFor(reg, "Text", isString);
-  const typePick = <select value={newType} onChange={(e) => setType(e.target.value)} aria-label="Type of the new port" data-testid="ncv-agent-new-type">{types.map((t) => <option key={t}>{t}</option>)}</select>;
+  const model = objOf<unknown>(isObj(spec) ? spec.model : null);
+  const settings = objOf<unknown>(model.settings);
+  const list = useModelList(model.adapter === LIVE_ADAPTER ? String(settings.provider ?? opts?.adapters[LIVE_ADAPTER]?.settings.provider?.default ?? "opencode") : null);
   const edit = (f: (s: AgentSpec, d: WDef) => void | string) => {
     const d = clone(ed.def), s = agentsOf(d)[id];
     const err = f(s, d);
@@ -1242,37 +1273,66 @@ function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegi
   const nodesOf = (d: WDef) => entries(d).filter((e) => e.node.handler === AGENT_HANDLER + id);
   const at = (sub: string, exact = false) => problems.filter((p) => p.path === `agents.${id}${sub}` || (!exact && p.path.startsWith(`agents.${id}${sub}.`)))
     .map((p, i) => <span key={i} className="error-text small" role="alert" data-testid="ncv-agent-problem" data-path={p.path}>⚠ {p.message}{p.repair ? ` — ${p.repair}` : ""}</span>);
-  const ins = Object.entries(isObj(spec.inputs) ? spec.inputs : {}), outs = Object.entries(isObj(spec.outputs) ? spec.outputs : {});
-  const outcomes = Object.entries(isObj(spec.outcomes) ? spec.outcomes : {});
-  const adapter = String(spec.model?.adapter ?? "");
+  if (!isObj(spec)) {
+    if (!has(agentsOf(ed.def), id)) return <div className="small error-text" role="alert" data-testid="ncv-agent-missing">This workflow places no Agent <code>{id}</code>: choose another Agent or remove the node.</div>;
+    return (
+      <div className="ncv-agent" data-testid="ncv-agent-form" data-agent={id} data-malformed="true">
+        <div className="small error-text" role="alert" data-testid="ncv-agent-malformed">The definition of the Agent <code>{id}</code> is not an Agent spec (it is <code>{show(spec)}</code>), so it can't be edited field by field.</div>
+        {at("")}
+        <button className="btn" disabled={ro} onClick={() => edit((_s, d) => { d.agents = { ...agentsOf(d), [id]: newAgentSpec(reg, opts) }; })} data-testid="ncv-agent-replace"
+          title="Replaces the definition with a new Agent spec (the host's default live profile, one output); Undo restores it">Replace with a new Agent spec</button>
+      </div>);
+  }
+  const users = agentUses(ed.def, id);
+  const types = Object.keys(reg.types);
+  const pickType = (v: string, set: (v: string) => void, test: string, what: string) =>
+    <select value={has(reg.types, v) ? v : portType(reg)} disabled={ro || !types.length} onChange={(e) => set(e.target.value)} aria-label={`Type of the new ${what}`} data-testid={test}>{types.map((t) => <option key={t}>{t}</option>)}</select>;
+  const inNew = has(reg.types, inType) ? inType : portType(reg), outNew = has(reg.types, outType) ? outType : portType(reg);
+  const ins = Object.entries(objOf<unknown>(spec.inputs)), outs = Object.entries(objOf<unknown>(spec.outputs));
+  const outcomes = Object.entries(objOf<unknown>(spec.outcomes));
+  const portOf = (p: unknown) => objOf<unknown>(p) as { type?: unknown; required?: unknown };
+  const listOf = (x: unknown) => (Array.isArray(x) ? x.map(String) : []);
+  const adapter = typeof model.adapter === "string" ? model.adapter : "";
+  const lives = liveAdapters(opts);
   const adapters = opts?.adapters ?? (adapter ? { [adapter]: { title: adapter, settings: {} } } : {});
-  const contract = adapters[adapter];
-  const setSetting = (k: string, v: unknown) => edit((s) => { s.model = { ...s.model, settings: { ...(isObj(s.model?.settings) ? s.model.settings : {}), [k]: v } }; });
+  const contract = has(adapters, adapter) ? adapters[adapter] : undefined;
+  // a new choice is one of the live adapters; the current one is shown (and can be left) when it is not
+  const adapterOptions = [...(opts ? lives : adapter ? [adapter] : []).map((k) => ({ value: k, label: adapters[k]?.title ?? k })),
+    ...(opts && adapter && !lives.includes(adapter) ? [{ value: adapter, label: `${adapters[adapter]?.title ?? adapter} (can't run a placed Agent)`, disabled: true }] : [])];
+  const setSetting = (k: string, v: unknown) => edit((s) => { const m = objOf<unknown>(s.model); s.model = { ...m, settings: { ...objOf<unknown>(m.settings), [k]: v } } as AgentSpec["model"]; });
+  const dropSetting = (k: string) => edit((s) => { const m = objOf<unknown>(s.model), st = { ...objOf<unknown>(m.settings) }; delete st[k]; s.model = { ...m, settings: st } as AgentSpec["model"]; });
+  const extra = contract ? Object.keys(settings).filter((k) => !has(contract.settings, k)) : [];
   const settingField = (k: string, c: AgentSetting) => {
     const v = has(settings, k) ? settings[k] : c.default, t = `ncv-agent-setting-${tid(k)}`;
     if (c.fixed) return <div key={k} className="small muted" data-testid={t}>{k}: <code>{show(v)}</code> (fixed{c.doc ? `: ${c.doc}` : ""})</div>;
-    if (c.type === "choice") return <Pick key={k} label={k === "provider" ? "Provider" : k} test={t} value={String(v ?? "")} disabled={ro} none={false} options={(c.of ?? []).map((x) => ({ value: x }))} onChange={(x) => edit((s) => { s.model = { ...s.model, settings: { ...(isObj(s.model?.settings) ? s.model.settings : {}), [k]: x, ...(k === "provider" ? { model: "" } : {}) } }; })} />;
+    if (c.type === "choice") return <Pick key={k} label={k === "provider" ? "Provider" : k} test={t} value={String(v ?? "")} disabled={ro} none={false} options={(c.of ?? []).map((x) => ({ value: x }))} onChange={(x) => edit((s) => { const m = objOf<unknown>(s.model); s.model = { ...m, settings: { ...objOf<unknown>(m.settings), [k]: x, ...(k === "provider" ? { model: "" } : {}) } } as AgentSpec["model"]; })} />;
     if (c.type === "boolean") return <label key={k} className="ncv-line"><input type="checkbox" checked={v === true} disabled={ro} onChange={(e) => setSetting(k, e.target.checked)} data-testid={t} /> {k}{c.doc ? <span className="small muted"> — {c.doc}</span> : null}</label>;
     if (c.type === "integer") return <TextField key={k} label={k} type="number" value={String(v ?? "")} test={t} disabled={ro} hint={c.doc} onSave={(x) => { const n = Number(x); if (x.trim() && Number.isInteger(n)) setSetting(k, n); }} />;
     if (c.type === "list") return (
       <span key={k} className="ncv-line small" data-testid={t}>{k}:
+        {!Array.isArray(v) && v !== undefined && <span className="error-text"> (not a list: <code>{show(v)}</code>)</span>}
         {(c.of ?? []).map((x) => { const cur = Array.isArray(v) ? v as string[] : []; return <label key={x} className="ncv-line"><input type="checkbox" checked={cur.includes(x)} disabled={ro || (c.of ?? []).length < 2} onChange={(e) => setSetting(k, e.target.checked ? [...cur, x] : cur.filter((y) => y !== x))} /> {x}</label>; })}
       </span>);
     return <TextField key={k} label={k === "model" ? "Model" : k} value={String(v ?? "")} test={t} disabled={ro} list={k === "model" ? list?.models.map((m) => m.id) : undefined}
       hint={k === "model" ? `${c.patternDoc ?? c.doc ?? ""}${list?.default_model ? ` (the provider's default: ${list.default_model})` : ""}` : c.doc} onSave={(x) => setSetting(k, x.trim())} />;
   };
   const main = new Set(["provider", "model"]);
-  const skills = opts?.skills ?? [{ ref: spec.skill || AGENT_SKILL, package: "", release: null }];
-  const live = !!contract && "live" in contract && !!contract.live;
-  const chosen = Array.isArray(spec.tools) ? spec.tools.map(String) : [];
-  const reads = Array.isArray(spec.access?.sources) ? spec.access.sources.map(String) : [];
-  const offered = opts?.tools ?? chosen.map((name) => ({ name, doc: "" }));
+  const skill = typeof spec.skill === "string" && spec.skill ? spec.skill : AGENT_SKILL;
+  const skills = opts?.skills ?? [{ ref: skill, package: "", release: null }];
+  const live = !!contract && lives.includes(adapter);
+  const chosen = listOf(spec.tools);
+  const reads = listOf(objOf<unknown>(spec.access).sources);
+  // the tools the host offers; a chosen one it does not offer stays shown (and can be unticked)
+  const offered = [...(opts?.tools ?? []), ...chosen.filter((n) => !(opts?.tools ?? []).some((t) => t.name === n)).map((name) => ({ name, doc: opts ? "not offered by this host: untick it" : "chosen; the host's tools are not read yet", readOnly: false }))];
+  const optsDown = optsError
+    ? (test: string, what: string) => <div className="small error-text" role="alert" data-testid={test}>{what} could not be read from this host ({optsError}). <button className="btn small" onClick={retry} data-testid={`${test}-retry`}>Retry</button></div>
+    : null;
   const hostCols = opts?.sources ?? [];
   const collections = [...hostCols, ...reads.filter((c) => !hostCols.includes(c))];
   const notOffered = Object.values(opts?.notOffered ?? {});
   return (
     <div className="ncv-agent" data-testid="ncv-agent-form" data-agent={id} data-users={users.length}>
-      <div className="small muted" data-testid="ncv-agent-usage">Agent <code>{id}</code> placed in this workflow{users.length > 1 ? ` · used by ${users.length} nodes (${users.map((u) => u.path).join(", ")}): a change applies to each` : ""}.</div>
+      <div className="small muted" data-testid="ncv-agent-usage">Agent <code>{id}</code> placed in this workflow{users.length > 1 ? ` · used by ${users.length} nodes (${users.join(", ")}): a change applies to each` : ""}.</div>
       {at("", true)}
       <TextField label="Name" value={String(spec.title ?? "")} test="ncv-agent-title" disabled={ro} onSave={(v) => edit((s) => { s.title = v.trim(); })} />
       {at(".title")}
@@ -1282,39 +1342,47 @@ function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegi
       {at(".instructions")}
       <fieldset className="wf-fieldset" data-testid="ncv-agent-model" data-adapter={adapter}>
         <legend>Model</legend>
-        <Pick label="Profile" test="ncv-agent-adapter" value={adapter} disabled={ro} none={false} options={Object.entries(adapters).map(([k, a]) => ({ value: k, label: a.title }))}
+        {optsDown?.("ncv-agent-options-error", "The model profiles, Skills and tools")}
+        <Pick label="Profile" test="ncv-agent-adapter" value={adapter} disabled={ro} none={adapter ? false : "— choose a live profile —"} options={adapterOptions}
           onChange={(v) => edit((s) => { s.model = { adapter: v, settings: {} }; })} />
         {contract?.doc && <span className="small muted">{contract.doc}</span>}
+        {opts && adapter && !contract && <span className="small error-text" data-testid="ncv-agent-unknown-adapter">This host has no model profile <code>{adapter}</code>: choose a live profile.</span>}
+        {extra.map((k) => (
+          <span key={k} className="ncv-line small" data-testid="ncv-agent-extra-setting" data-setting={k}>
+            <span className="error-text">{k}: <code>{show(settings[k])}</code> is not a setting of this profile</span>
+            <button className="btn small" disabled={ro} onClick={() => dropSetting(k)} data-testid={`ncv-agent-extra-remove-${tid(k)}`}>Remove</button>
+          </span>))}
         {contract && Object.entries(contract.settings).filter(([k]) => main.has(k)).map(([k, c]) => settingField(k, c))}
         {contract && Object.keys(contract.settings).some((k) => !main.has(k)) && <details data-testid="ncv-agent-limits"><summary className="small">Output, limits and capabilities</summary>
           {Object.entries(contract.settings).filter(([k]) => !main.has(k)).map(([k, c]) => settingField(k, c))}
         </details>}
         {at(".model")}
-        {!live && contract && <span className="small muted" data-testid="ncv-agent-scripted">This profile never calls a model: a run that reaches this Agent is refused (a placed Agent runs live only).</span>}
+        {opts && contract && !live && <span className="small error-text" data-testid="ncv-agent-scripted">This profile never calls a model, and a placed Agent runs live only: a run that reaches this Agent is refused. Choose {lives.length ? lives.map((k) => adapters[k]?.title ?? k).join(" or ") : "a live profile"}.</span>}
         {live && opts && !opts.live && <span className="small error-text" data-testid="ncv-agent-live-off">Live model calls are off on this host ([workflows] live_models): the workflow can be saved, but not run, until they are on.</span>}
       </fieldset>
-      <Pick label="Skill (the reviewed package added to the Agent's prompt)" test="ncv-agent-skill" value={spec.skill || AGENT_SKILL} disabled={ro} none={false}
+      <Pick label="Skill (the reviewed package added to the Agent's prompt)" test="ncv-agent-skill" value={skill} disabled={ro} none={false}
         options={skills.map((k) => ({ value: k.ref, label: `${k.ref}${k.default ? " (the default)" : k.release ? ` (of ${k.release})` : ""}` }))}
         onChange={(v) => edit((s, d) => { s.skill = v; for (const u of nodesOf(d)) u.node.skill = v; })} />
       {at(".skill")}
       <fieldset className="wf-fieldset" data-testid="ncv-agent-permissions" data-tools={chosen.join(" ")} data-sources={reads.join(" ")}>
         <legend>Tools and permissions</legend>
         <div className="small" data-testid="ncv-agent-access-summary">{chosen.length === 0
-          ? <>Tools: <strong>none</strong>. The model answers in a fresh session in an empty scratch folder: it reads only the values wired to its inputs and writes only its outputs, through the outcome it answers.</>
+          ? <>Tools: <strong>none</strong>. The workflow gives this Agent no tool: the host sends it the values wired to its inputs, and its answer writes only its outputs, through the outcome it answers. The model's CLI runs in an empty scratch folder; whether that session is read-only depends on the provider (codex and antigravity make it read-only; opencode applies its own permission rules). The only tools it can be given are the host's read-only source tools{offered.length ? " below" : ""}.</>
           : <>Tools: <strong>{chosen.join(", ")}</strong>, run by the host (never by the model) on {reads.length ? <strong>{reads.join(", ")}</strong> : "no collection yet"}{opts?.maxToolCalls ? `, at most ${opts.maxToolCalls} calls per answer` : ""}. The model's own session still runs in an empty scratch folder (read-only for codex and antigravity; opencode applies its own permission rules there).</>}</div>
+        {optsDown?.("ncv-agent-tools-error", "The tools this host offers")}
         {offered.map((t) => (
           <label key={t.name} className="ncv-line small" title={t.doc}>
             <input type="checkbox" checked={chosen.includes(t.name)} disabled={ro} data-testid={`ncv-agent-tool-${tid(t.name)}`}
-              onChange={(e) => edit((s) => { const now = e.target.checked ? [...(s.tools ?? []).filter((x) => x !== t.name), t.name] : (s.tools ?? []).filter((x) => x !== t.name);
+              onChange={(e) => edit((s) => { const was = listOf(s.tools).filter((x) => x !== t.name), now = e.target.checked ? [...was, t.name] : was;
                 s.tools = offered.map((o) => o.name).filter((n) => now.includes(n)).concat(now.filter((n) => !offered.some((o) => o.name === n)));
                 if (!s.tools.length) delete s.access; })} />
-            <code>{t.name}</code> <span className="muted">— {t.doc} (read-only)</span>
+            <code>{t.name}</code> <span className={t.readOnly === false ? "error-text" : "muted"}>— {t.doc}{t.readOnly === false ? "" : " (read-only, run by the host)"}</span>
           </label>))}
         {chosen.length > 0 && <div className="small" data-testid="ncv-agent-sources">Source collections it may read:
           {collections.map((c) => (
             <label key={c} className="ncv-line">
               <input type="checkbox" checked={reads.includes(c)} disabled={ro} data-testid={`ncv-agent-source-${tid(c)}`}
-                onChange={(e) => edit((s) => { const cur = s.access?.sources ?? []; s.access = { ...(s.access ?? {}), sources: e.target.checked ? [...cur, c] : cur.filter((x) => x !== c) }; })} />
+                onChange={(e) => edit((s) => { const cur = listOf(objOf<unknown>(s.access).sources).filter((x) => x !== c); s.access = { ...objOf<unknown>(s.access), sources: e.target.checked ? [...cur, c] : cur }; })} />
               <code>{c}</code>{opts && !hostCols.includes(c) && <span className="error-text" data-testid="ncv-agent-source-missing"> not configured on this host: a live run is refused</span>}
             </label>))}
           {opts && hostCols.length === 0 && <div className="muted" data-testid="ncv-agent-no-sources">This host configures no source collection (<code>[workflows.sources]</code> in config.toml), so the source tools have nothing to read here.</div>}
@@ -1326,28 +1394,31 @@ function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegi
       </fieldset>
       <fieldset className="wf-fieldset" data-testid="ncv-agent-inputs">
         <legend>Inputs (typed ports: wire each below)</legend>
-        {ins.map(([port, p]) => (
+        {!isObj(spec.inputs) && spec.inputs !== undefined && <span className="small error-text" data-testid="ncv-agent-inputs-malformed">inputs is <code>{show(spec.inputs)}</code>, not a map of ports: adding an input replaces it.</span>}
+        {ins.map(([port, p0]) => { const p = portOf(p0), ty = typeof p.type === "string" ? p.type : ""; return (
           <span key={port} className="ncv-line" data-testid="ncv-agent-input" data-port={port}>
-            <Pick label={<code>{port}</code>} test={`ncv-agent-in-type-${tid(port)}`} value={String(p?.type ?? "")} disabled={ro} none={false} options={types.map((t) => ({ value: t }))} onChange={(v) => edit((s) => { s.inputs![port] = { ...s.inputs![port], type: v }; })} />
-            <label className="ncv-line small"><input type="checkbox" checked={p?.required !== false} disabled={ro} onChange={(e) => edit((s) => { const q = { ...s.inputs![port] }; if (e.target.checked) delete q.required; else q.required = false; s.inputs![port] = q; })} data-testid={`ncv-agent-in-required-${tid(port)}`} /> required</label>
-            <button className="btn" disabled={ro} aria-label={`Remove the input ${port}`} onClick={() => edit((s, d) => { delete s.inputs![port]; for (const u of nodesOf(d)) if (isObj(u.node.in)) delete u.node.in[port]; })} data-testid={`ncv-agent-in-remove-${tid(port)}`}>Remove</button>
+            <Pick label={<code>{port}</code>} test={`ncv-agent-in-type-${tid(port)}`} value={ty} disabled={ro} none={ty ? false : "— choose a type —"} options={types.map((t) => ({ value: t }))} onChange={(v) => edit((s) => { const m = objOf<unknown>(s.inputs); s.inputs = { ...m, [port]: { ...portOf(m[port]), type: v } } as AgentSpec["inputs"]; })} />
+            <label className="ncv-line small"><input type="checkbox" checked={p.required !== false} disabled={ro} onChange={(e) => edit((s) => { const m = objOf<unknown>(s.inputs), q: Record<string, unknown> = { ...portOf(m[port]) }; if (e.target.checked) delete q.required; else q.required = false; s.inputs = { ...m, [port]: q } as AgentSpec["inputs"]; })} data-testid={`ncv-agent-in-required-${tid(port)}`} /> required</label>
+            <button className="btn" disabled={ro} aria-label={`Remove the input ${port}`} onClick={() => edit((s, d) => { const m = { ...objOf<unknown>(s.inputs) }; delete m[port]; s.inputs = m as AgentSpec["inputs"]; for (const u of nodesOf(d)) if (isObj(u.node.in)) delete u.node.in[port]; })} data-testid={`ncv-agent-in-remove-${tid(port)}`}>Remove</button>
             {at(`.inputs.${port}`)}
-          </span>
-        ))}
-        <AddField label="New input" test="ncv-agent-in" placeholder="port name" disabled={ro} onAdd={(name) => edit((s) => {
-          if (!ID.test(name) || has(s.inputs, name)) return `${name} is not a free input name`;
-          s.inputs = { ...(s.inputs ?? {}), [name]: { type: newType } };
-        })}>{typePick}</AddField>
+          </span>); })}
+        <AddField label="New input" test="ncv-agent-in" placeholder="port name" disabled={ro || !inNew} onAdd={(name) => edit((s) => {
+          const m = objOf<unknown>(s.inputs);
+          if (!ID.test(name) || has(m, name)) return `${name} is not a free input name`;
+          s.inputs = { ...m, [name]: { type: inNew } } as AgentSpec["inputs"];
+        })}>{pickType(inType, setInType, "ncv-agent-in-new-type", "input")}</AddField>
       </fieldset>
       <fieldset className="wf-fieldset" data-testid="ncv-agent-outputs">
         <legend>Outputs (typed ports: each node writes its own data node)</legend>
-        {outs.map(([port, p]) => (
+        {!isObj(spec.outputs) && spec.outputs !== undefined && <span className="small error-text" data-testid="ncv-agent-outputs-malformed">outputs is <code>{show(spec.outputs)}</code>, not a map of ports: adding an output replaces it.</span>}
+        {outs.map(([port, p0]) => { const ty = typeof portOf(p0).type === "string" ? String(portOf(p0).type) : ""; return (
           <span key={port} className="ncv-line" data-testid="ncv-agent-output" data-port={port}>
-            <Pick label={<code>{port}</code>} test={`ncv-agent-out-type-${tid(port)}`} value={String(p?.type ?? "")} disabled={ro} none={false} options={types.map((t) => ({ value: t }))}
-              onChange={(v) => edit((s, d) => { s.outputs[port] = { type: v }; for (const u of nodesOf(d)) { const did = u.node.out?.[port]; const rec = did ? scopeAt(d, u.loop).data[did] : undefined; if (rec) rec.type = v; } })} />
+            <Pick label={<code>{port}</code>} test={`ncv-agent-out-type-${tid(port)}`} value={ty} disabled={ro} none={ty ? false : "— choose a type —"} options={types.map((t) => ({ value: t }))}
+              onChange={(v) => edit((s, d) => { s.outputs = { ...objOf<unknown>(s.outputs), [port]: { type: v } } as AgentSpec["outputs"]; for (const u of nodesOf(d)) { const did = u.node.out?.[port]; const rec = did ? scopeAt(d, u.loop).data[did] : undefined; if (rec) rec.type = v; } })} />
             <button className="btn" disabled={ro} aria-label={`Remove the output ${port}`} onClick={() => edit((s, d) => {
-              delete s.outputs[port];
-              for (const k of Object.keys(s.outcomes ?? {})) s.outcomes[k] = s.outcomes[k].filter((x) => x !== port);
+              const m = { ...objOf<unknown>(s.outputs) }; delete m[port]; s.outputs = m as AgentSpec["outputs"];
+              const ocs = objOf<unknown>(s.outcomes);
+              s.outcomes = Object.fromEntries(Object.entries(ocs).map(([k, v]) => [k, Array.isArray(v) ? v.filter((x) => x !== port) : v])) as AgentSpec["outcomes"];
               for (const u of nodesOf(d)) {
                 const did = u.node.out?.[port];
                 if (!did) continue;
@@ -1356,33 +1427,36 @@ function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegi
               }
             })} data-testid={`ncv-agent-out-remove-${tid(port)}`}>Remove</button>
             {at(`.outputs.${port}`)}
-          </span>
-        ))}
-        <AddField label="New output (creates its data node on each node of this Agent)" test="ncv-agent-out" placeholder="port name" disabled={ro} onAdd={(name) => edit((s, d) => {
-          if (!ID.test(name) || has(s.outputs, name)) return `${name} is not a free output name`;
-          s.outputs = { ...(s.outputs ?? {}), [name]: { type: newType } };
-          const ocs = Object.keys(s.outcomes ?? {});
-          if (ocs.length === 1) s.outcomes[ocs[0]] = [...s.outcomes[ocs[0]], name];
+          </span>); })}
+        <AddField label="New output (creates its data node on each node of this Agent)" test="ncv-agent-out" placeholder="port name" disabled={ro || !outNew} onAdd={(name) => edit((s, d) => {
+          const m = objOf<unknown>(s.outputs);
+          if (!ID.test(name) || has(m, name)) return `${name} is not a free output name`;
+          s.outputs = { ...m, [name]: { type: outNew } } as AgentSpec["outputs"];
+          const ocs = objOf<unknown>(s.outcomes), keys = Object.keys(ocs);
+          if (keys.length === 1 && Array.isArray(ocs[keys[0]])) s.outcomes = { ...ocs, [keys[0]]: [...listOf(ocs[keys[0]]), name] } as AgentSpec["outcomes"];
           const taken = dataIds(d);
-          for (const u of nodesOf(d)) { const did = uid(taken, name); scopeAt(d, u.loop).data[did] = { type: newType }; u.node.out = { ...(u.node.out ?? {}), [name]: did }; }
-        })}>{typePick}</AddField>
+          for (const u of nodesOf(d)) { const did = uid(taken, name); scopeAt(d, u.loop).data[did] = { type: outNew }; u.node.out = { ...(u.node.out ?? {}), [name]: did }; }
+        })}>{pickType(outType, setOutType, "ncv-agent-out-new-type", "output")}</AddField>
       </fieldset>
       <fieldset className="wf-fieldset" data-testid="ncv-agent-outcomes">
         <legend>Outcomes (the Agent answers one; each writes the outputs it ticks, and routes below)</legend>
+        {!isObj(spec.outcomes) && spec.outcomes !== undefined && <span className="small error-text" data-testid="ncv-agent-outcomes-malformed">outcomes is <code>{show(spec.outcomes)}</code>, not a map of outcomes: adding an outcome replaces it.</span>}
         {outcomes.map(([oc, ports]) => (
           <span key={oc} className="ncv-line" data-testid="ncv-agent-outcome" data-outcome={oc}>
             <strong className="small">{oc}</strong>
+            {!Array.isArray(ports) && <span className="small error-text" data-testid="ncv-agent-outcome-malformed"> writes <code>{show(ports)}</code>, not a list of outputs: ticking an output replaces it</span>}
             {outs.map(([port]) => (
               <label key={port} className="ncv-line small"><input type="checkbox" checked={Array.isArray(ports) && ports.includes(port)} disabled={ro}
-                onChange={(e) => edit((s) => { const cur = s.outcomes[oc] ?? []; s.outcomes[oc] = e.target.checked ? [...cur, port] : cur.filter((x) => x !== port); })} data-testid={`ncv-agent-writes-${tid(oc)}-${tid(port)}`} /> {port}</label>
+                onChange={(e) => edit((s) => { const m = objOf<unknown>(s.outcomes), cur = listOf(m[oc]).filter((x) => x !== port); s.outcomes = { ...m, [oc]: e.target.checked ? [...cur, port] : cur } as AgentSpec["outcomes"]; })} data-testid={`ncv-agent-writes-${tid(oc)}-${tid(port)}`} /> {port}</label>
             ))}
-            <button className="btn" disabled={ro || outcomes.length < 2} aria-label={`Remove the outcome ${oc}`} onClick={() => edit((s, d) => { delete s.outcomes[oc]; for (const u of nodesOf(d)) if (isObj(u.node.next)) delete u.node.next[oc]; })} data-testid={`ncv-agent-outcome-remove-${tid(oc)}`}>Remove</button>
+            <button className="btn" disabled={ro || outcomes.length < 2} aria-label={`Remove the outcome ${oc}`} onClick={() => edit((s, d) => { const m = { ...objOf<unknown>(s.outcomes) }; delete m[oc]; s.outcomes = m as AgentSpec["outcomes"]; for (const u of nodesOf(d)) if (isObj(u.node.next)) delete u.node.next[oc]; })} data-testid={`ncv-agent-outcome-remove-${tid(oc)}`}>Remove</button>
             {at(`.outcomes.${oc}`)}
           </span>
         ))}
         <AddField label="New outcome" test="ncv-agent-outcome" placeholder="outcome (lower case)" disabled={ro} onAdd={(name) => edit((s) => {
-          if (!OUTCOME.test(name) || name === "end" || name === "timeout" || has(s.outcomes, name)) return `${name} is not a free outcome: lower-case letters, digits and _, not end or timeout`;
-          s.outcomes = { ...(s.outcomes ?? {}), [name]: [] };
+          const m = objOf<unknown>(s.outcomes);
+          if (!OUTCOME.test(name) || name === "end" || name === "timeout" || has(m, name)) return `${name} is not a free outcome: lower-case letters, digits and _, not end or timeout`;
+          s.outcomes = { ...m, [name]: [] } as AgentSpec["outcomes"];
         })} />
         {at(".outcomes", true)}
       </fieldset>
@@ -1894,6 +1968,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const host = capi.host ?? {}, words = wordsOf(capi);
   const agentOpts = useAgentOptions(capi.library && ed.def.schemaVersion === 4);
   const [libAgents, setLibAgents] = useState<LibAgent[] | null | string>(null);
+  const [dropAgent, setDropAgent] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const [ownReplay, setOwnReplay] = useState(false);
@@ -2015,6 +2090,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     const mine = placedId(h.name) !== null;
     return { id: h.name, label: `${ICON.agent} ${h.title || h.name}`, hint: mine ? `The Agent ${h.title} placed in this workflow (used by ${uses(h.name)} node(s)): another node of it shares its spec` : `The Agent ${h.name} of the release ${release.release}`, mine };
   }).filter((s) => hit(s.id, s.label, s.hint, "agent"));
+  // the workflow's own Agents that no node places (a malformed one included): each may be removed explicitly
+  const unused = Object.entries(agentsOf(ed.def)).filter(([aid]) => !agentUses(ed.def, aid).length).map(([aid, s]) => ({
+    id: aid, title: isObj(s) && typeof s.title === "string" ? s.title : aid,
+    problems: ed.diag.errors.filter((p) => p.path === `agents.${aid}` || p.path.startsWith(`agents.${aid}.`)).length,
+  })).filter((u) => hit(u.id, u.title, "agent unused"));
   const openLibrary = () => {
     if (libAgents !== null && typeof libAgents !== "string") return setLibAgents(null);
     setLibAgents([]);
@@ -2033,6 +2113,28 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
         onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${NEW_AGENT}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(NEW_AGENT, scope)}>＋ New Agent</button>
       <div className="small muted" data-testid="ncv-existing-agents">Existing Agent{existing.length ? "" : `: none yet${needle ? " matches" : ""}`}</div>
       {existing.map((s) => stencilButton(s.id, s.label, s.hint))}
+      {unused.length > 0 && <div className="ncv-unused-agents" data-testid="ncv-unused-agents">
+        <div className="small muted">Not used by any node (kept for reuse until you remove it):</div>
+        {unused.map((u) => (
+          <span key={u.id} className="ncv-line small" data-testid="ncv-unused-agent" data-agent={u.id} data-problems={u.problems}>
+            <code title={u.title}>{u.id}</code>{u.problems ? <span className="error-text"> ⚠ {u.problems} problem{u.problems > 1 ? "s" : ""}</span> : null}
+            <button className="btn small" onClick={() => setDropAgent(u.id)} aria-expanded={dropAgent === u.id} data-testid="ncv-agent-remove"
+              title={`Remove the Agent ${u.id} from this workflow: no node uses it. You are asked to confirm, and Undo restores it.`}>Remove…</button>
+          </span>))}
+      </div>}
+      {dropAgent && has(agentsOf(ed.def), dropAgent) && (
+        <div className="agentsys-form ncv-confirm" role="alertdialog" aria-label={`Remove the Agent ${dropAgent}?`} data-testid="ncv-agent-remove-panel" data-agent={dropAgent}>
+          <strong className="small">Remove the Agent <code>{dropAgent}</code>?</strong>
+          <div className="small">No node of this workflow uses it, in any scope. Its definition (name, instructions, model, ports, tools) is deleted from the working copy; Undo restores it.</div>
+          <span className="ncv-line">
+            <button className="btn small" onClick={() => setDropAgent(null)} data-testid="ncv-agent-remove-cancel">Cancel</button>
+            <button className="btn small danger" onClick={() => {
+              const id = dropAgent, d = removeAgent(ed.def, id);
+              setDropAgent(null);
+              ed.run(d ? { def: d, layout, note: `Removed the unused Agent ${id} (Undo restores it).` } : { error: `The Agent ${id} is used by ${agentUses(ed.def, id).join(", ")}: it was not removed.` });
+            }} data-testid="ncv-agent-remove-confirm">Remove</button>
+          </span>
+        </div>)}
       <button className="btn small" disabled={!capi.library} aria-expanded={libAgents !== null} onClick={openLibrary} data-testid="ncv-library-agent"
         title={capi.library ? "Copy an Agent from the Component library: one placed in another workflow, or one of this release" : inlineWhy}>Agent from Library…</button>
       {libAgents !== null && (typeof libAgents === "string" ? <div className="small error-text" role="alert">{libAgents}</div>
@@ -2065,7 +2167,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
       onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${id}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(id, scope)} data-testid="ncv-stencil" data-stencil={id}>{label}</button>
   );
   const put = (stencil: string, into: string, at?: { x: number; y: number }, make?: (into: string) => Res) => {
-    const r = make ? make(into) : stencil === NEW_AGENT ? placeAgent(ed.def, reg, newAgentSpec(reg, agentOpts?.default), "agent", into) : place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
+    const r = make ? make(into) : stencil === NEW_AGENT ? placeAgent(ed.def, reg, newAgentSpec(reg, agentOpts.opts), "agent", into) : place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
     if (!("error" in r) && r.sel) setPlaced(r.sel);
     if ("error" in r || !at || !r.sel) return ed.run(r);
     const l = r.sel.startsWith("data:") ? { ...layout, data: { ...(layout.data ?? {}), [leaf(r.sel)]: { ...(layout.data?.[leaf(r.sel)] ?? {}), x: Math.round(at.x - DW / 2), y: Math.round(at.y - DH / 2) } } }
