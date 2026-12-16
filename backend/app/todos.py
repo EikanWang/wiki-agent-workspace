@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError
@@ -26,8 +27,6 @@ log = logging.getLogger("waw.todos")
 DISC = "@todos"  # the "repository" the to-dos' discussions are kept under (Repo Insights' discussion documents)
 RADAR = "AI Radar"
 STATUSES = ("open", "doing", "done")
-PRIORITIES = ("high", "normal", "low")
-SOURCES = ("insights", "radar", "manual")
 CLAIM_STALE = dt.timedelta(minutes=10)  # an issue being made for so long: its server stopped half-way (GitHub may have made it)
 # GitHub's answer to "make the issue" did not say whether it was made (gh_limits: a transient failure of a mutation)
 UNCERTAIN = ("GH_UNCERTAIN", "GH_TIMEOUT")
@@ -35,6 +34,13 @@ LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INSIGHTS_KEY = re.compile(r"^(r:[A-Za-z0-9-]{1,64}|f:[A-Za-z0-9_.-]{1,200})$")
 RADAR_KEY = re.compile(r"^(r:[A-Za-z0-9-]{1,64}|[dw]:\d{4}-\d{2}-\d{2})$")  # a report, a daily or (earlier) weekly digest
+
+
+def _title(value: str) -> str:
+    title = " ".join(value.split())
+    if not title:
+        raise ApiError(400, "INVALID_TITLE", "Enter a title for the to-do.")
+    return title
 
 
 def _login(v: str | None) -> str | None:
@@ -161,8 +167,8 @@ def todos_summary(today: str | None = Query(None, max_length=10), ctx: AppContex
     activity bar's badge, without loading every to-do."""
     day = _due(today) or dt.date.today().isoformat()
     with ctx.db.read() as s:
-        rows = s.query(Todo.status, Todo.due).filter(Todo.status != "done").all()
-    return {"active": len(rows), "overdue": sum(1 for _, d in rows if d and d < day)}
+        active, late = s.query(func.count(Todo.id), func.count(Todo.id).filter(Todo.due < day)).filter(Todo.status != "done").one()
+    return {"active": active, "overdue": late}
 
 
 @router.get("/todos/names")
@@ -207,7 +213,7 @@ def _check_item(it: NewItem) -> tuple[str | None, str | None]:
     else:
         repo = RADAR
         if not RADAR_KEY.match(key):
-            raise ApiError(400, "INVALID_KEY", "d:<day> or r:<report id>")
+            raise ApiError(400, "INVALID_KEY", "d:<day>, w:<week> or r:<report id>")
     return repo, new_key(it.title)
 
 
@@ -227,7 +233,7 @@ def add_todos(body: NewTodosIn, ctx: AppContext = Depends(require_auth_mutating)
                 if hit is not None:
                     existing.append(_public(ctx, hit))
                     continue
-            t = Todo(id=str(uuid.uuid4()), title=" ".join(it.title.split())[:300], notes=it.notes, status="open", source=it.source, repo=repo,
+            t = Todo(id=str(uuid.uuid4()), title=_title(it.title), notes=it.notes, status="open", source=it.source, repo=repo,
                      source_key=(it.source_key or "").strip() or None if repo else None,
                      source_label=(it.source_label or "").strip()[:200] or None, name_key=nk, context=it.context.strip(),
                      assignee=assignee, due=due, priority=body.priority)
@@ -257,7 +263,7 @@ def update_todo(tid: str, body: PatchIn, ctx: AppContext = Depends(require_auth_
         if t is None:
             raise ApiError(404, "TODO_NOT_FOUND", "no such to-do")
         if patch.get("title") is not None:
-            t.title = " ".join(patch["title"].split())[:300]
+            t.title = _title(patch["title"])
         if patch.get("notes") is not None:
             t.notes = patch["notes"]
         if patch.get("priority") is not None:
@@ -349,12 +355,12 @@ def issue_body(t: dict[str, Any]) -> str:
 
 
 @router.get("/todos/{tid}/issue-preview")
-def issue_preview(tid: str, ctx: AppContext = Depends(require_auth)):
+def issue_preview(tid: str, reset: bool = False, ctx: AppContext = Depends(require_auth)):
     """What "Create issue" publishes on GitHub unless it is edited first: the title, the text and the assignee (the
     to-do's own assignee, which GitHub is only told about by the issue)."""
     t = _get(ctx, tid)
     out = {"title": t["title"][:256], "body": issue_body(t), "assignee": t["assignee"], "repo": None, "retry": False}
-    if t["issue_state"] == "uncertain":  # making it again: what was sent then
+    if not reset and t["issue_state"] == "uncertain":  # making it again: what was sent then
         with ctx.db.read() as s:
             a = _attempt(s.get(Todo, tid)) or {}
         if a.get("title"):
@@ -433,13 +439,6 @@ def _made_since(ctx: AppContext, attempt: dict[str, Any], me: str = "") -> list[
     return out
 
 
-def _owner_login(ctx: AppContext) -> str:
-    try:
-        return _hooks(ctx)[1]() or ""
-    except Exception:  # noqa: BLE001 — not knowing it only widens the search
-        return ""
-
-
 @router.post("/todos/{tid}/issue", status_code=201)
 async def create_issue(tid: str, body: IssueIn, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
     """Opens a GitHub issue for the to-do in `repo` (as the server's gh account), assigned to `assignee` (by default the
@@ -447,8 +446,8 @@ async def create_issue(tid: str, body: IssueIn, auth: tuple[AppContext, str] = D
     who cannot be assigned there: the issue is made, and `warning` says so.
 
     When GitHub's answer does not say whether the issue was made (a timeout, a lost answer, the server stopping
-    half-way), it is never sent again by itself: GitHub is looked at once (the issue with that title the server's
-    account made since is linked), else the answer is ISSUE_UNCERTAIN and the to-do shows `issue_state` "uncertain"
+    half-way), it is never sent again by itself. Even a single same-title result may be unrelated, so the
+    answer is ISSUE_UNCERTAIN and the to-do shows `issue_state` "uncertain"
     until it is checked (`GET /todos/{id}/issue-check`), linked, made again with `retry`, or forgotten."""
     ctx, _ = auth
     owner, _, name = body.repo.strip().partition("/")
@@ -478,21 +477,6 @@ async def create_issue(tid: str, body: IssueIn, auth: tuple[AppContext, str] = D
             raise
     if unclear:
         log.warning("todo %s: unclear whether GitHub made its issue in %s/%s: %s", tid, owner, name, unclear)
-        found: list[dict[str, Any]] = []
-        me = _owner_login(ctx)
-        if me:
-            try:
-                attempt = {"repo": f"{owner}/{name}", **payload}
-                with ctx.db.read() as s:
-                    attempt["at"] = (_attempt(s.get(Todo, tid)) or {}).get("at")
-                found = [c for c in await asyncio.to_thread(_made_since, ctx, attempt, me) if c["match"] and (c["creator"] or "").lower() == me.lower()]
-            except Exception as e:  # noqa: BLE001 — GitHub cannot be looked at now: the to-do says to check it later
-                log.info("todo %s: could not look for its issue on GitHub: %s", tid, e)
-        if len(found) == 1:
-            url = found[0]["url"]
-            _release(ctx, tid, token, url)
-            return {"todo": _get(ctx, tid), "issue": {"url": url, "number": found[0]["number"]}, "reconciled": True,
-                    "warning": "GitHub's answer was lost, but the issue it made was found on GitHub and linked (check its assignee there)."}
         _release(ctx, tid, token, uncertain=True)
         raise ApiError(502, "ISSUE_UNCERTAIN", "GitHub did not answer clearly whether it made the issue. It is not made again by "
                        "itself: check GitHub, then link the issue it made, or make it again.", {"detail": unclear[-300:]})
@@ -510,7 +494,7 @@ async def issue_check(tid: str, auth: tuple[AppContext, str] = Depends(require_o
     """When it is not known whether GitHub made the to-do's issue: the issues made since in that repository (by the
     server's account), the one with the title that was sent marked `match`. Link one (PATCH issue_url), make it again
     (POST …/issue with `retry`), or forget the attempt (DELETE …/issue-attempt)."""
-    ctx, _ = auth
+    ctx, me = auth
     with ctx.db.read() as s:
         t = s.get(Todo, tid)
         if t is None:
@@ -520,7 +504,6 @@ async def issue_check(tid: str, auth: tuple[AppContext, str] = Depends(require_o
         raise ApiError(409, "ISSUE_NOT_UNCERTAIN", "nothing to check: its issue is " + ("being made" if state == "pending" else "not in doubt"))
     if not a.get("repo"):
         raise ApiError(409, "ISSUE_ATTEMPT_UNKNOWN", "what was sent is not known: look for the issue on GitHub yourself, then link it or forget the attempt")
-    me = _owner_login(ctx)
     found = await asyncio.to_thread(_made_since, ctx, a, me)
     return {"repo": a["repo"], "title": a.get("title"), "at": a.get("at"), "creator": me or None, "candidates": found}
 

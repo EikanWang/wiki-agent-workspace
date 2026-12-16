@@ -522,12 +522,9 @@ def add_fake_review_queue(app) -> None:
             return {"size": len(text), "sha": "blob1", "content": _b.b64encode(text.encode()).decode()}
         m_lost = re.match(r"repos/acme/(lost2?)/issues(\?|$)", path)
         if m_lost:  # the To-do list's issues whose answer is lost: acme/lost made it, acme/lost2 did not
-            box = state.setdefault("lost", {"lost": [], "lost2": [], "posts": {}, "down": set()})
+            box = state.setdefault("lost", {"lost": [], "lost2": [], "posts": {}})
             key = m_lost.group(1)
             if method == "GET":
-                if key in box["down"]:  # GitHub cannot be looked at right after (the server's own look): checked later
-                    box["down"].discard(key)
-                    raise ApiError(502, "GH_ERROR", "GitHub refused: connection reset")
                 return list(reversed(box[key]))
             tk = (key, body["title"])  # the first time a title is sent there, its answer is lost
             box["posts"][tk] = box["posts"].get(tk, 0) + 1
@@ -538,7 +535,6 @@ def add_fake_review_queue(app) -> None:
             if box["posts"][tk] == 1:
                 if key == "lost":
                     box[key].append(made)
-                box["down"].add(key)
                 raise ApiError(502, "GH_UNCERTAIN", "GitHub did not answer clearly whether 'POST' was done; check on GitHub before trying again")
             box[key].append(made)
             return made

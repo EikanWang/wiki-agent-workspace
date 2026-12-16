@@ -50,6 +50,8 @@ async def test_add_follow_up_and_discuss(running_app, tmp_path):
         assert (await api.post("/api/v1/todos", json=bad)).status_code == 400, bad
 
     tid = added[0]["id"]
+    assert (await api.post("/api/v1/todos", json={"items": [{"title": "  "}]})).status_code == 400
+    assert (await api.patch(f"/api/v1/todos/{tid}", json={"title": "  "})).status_code == 400
     r = await api.patch(f"/api/v1/todos/{tid}", json={"status": "done", "notes": "Asked Bob", "assignee": ""})
     t = r.json()
     assert (t["status"], t["notes"], t["assignee"]) == ("done", "Asked Bob", None) and t["done_at"] and t["source_path"].endswith(name)
@@ -275,8 +277,8 @@ async def test_issue_preview_edit_and_one_at_a_time(running_app, tmp_path):
 
 
 async def test_issue_unclear_answer_is_not_made_again_blindly(running_app, tmp_path):
-    """GitHub's answer lost (a timeout, an unclear 5xx, a garbled answer, a crash): the issue is looked for once and
-    linked when the server's account made it; else the to-do says it is uncertain and is only made again when asked to,
+    """GitHub's answer lost (a timeout, an unclear 5xx, a garbled answer, a crash):
+    the to-do says it is uncertain and is only made again when asked to,
     after checking GitHub (its issues made since are listed) — or the issue found there is linked. (A fake REST.)"""
     from backend.app.errors import ApiError
 
@@ -320,7 +322,7 @@ async def test_issue_unclear_answer_is_not_made_again_blindly(running_app, tmp_p
     url = f"/api/v1/todos/{a['id']}/issue"
     r = await api.post(url, json={"repo": "acme/proj", "body": "Edited"})
     assert r.status_code == 502 and r.json()["error"]["code"] == "ISSUE_UNCERTAIN", r.text
-    assert [c[0] for c in calls] == ["POST", "GET"]  # looked for once
+    assert [c[0] for c in calls] == ["POST"]
     t = (await api.get("/api/v1/todos")).json()["todos"][0]
     assert t["issue_state"] == "uncertain" and t["issue_pending"] is False and t["issue_attempt"]["repo"] == "acme/proj"
     assert t["issue_attempt"]["title"] == "Alpha" and t["issue_attempt"]["at"]
@@ -335,15 +337,17 @@ async def test_issue_unclear_answer_is_not_made_again_blindly(running_app, tmp_p
     assert r.status_code == 201 and r.json()["todo"]["issue_url"].endswith("/issues/100") and r.json()["todo"]["issue_state"] is None
     assert (await api.get(f"/api/v1/todos/{a['id']}/issue-check")).status_code == 409  # nothing in doubt any more
 
-    # 2. made, answer lost: found on GitHub at once and linked
-    mode["post"] = "lost-made"
-    b = (await new("Beta")).json()["added"][0]
+    # 2. The previous issue is the only same-title candidate but belongs to a different to-do.
+    mode["post"] = "lost"
+    b = (await new("Alpha")).json()["added"][0]
     r = await api.post(f"/api/v1/todos/{b['id']}/issue", json={"repo": "acme/proj"})
-    assert r.status_code == 201 and r.json()["reconciled"] is True and "found on GitHub" in r.json()["warning"]
-    assert r.json()["todo"]["issue_url"] == issues[-1]["html_url"] and r.json()["todo"]["issue_state"] is None
+    assert r.json()["error"]["code"] == "ISSUE_UNCERTAIN"
+    candidates = (await api.get(f"/api/v1/todos/{b['id']}/issue-check")).json()["candidates"]
+    assert len(candidates) == 1 and candidates[0]["match"]
+    assert not next(t for t in (await api.get("/api/v1/todos")).json()["todos"] if t["id"] == b["id"])["issue_url"]
 
     # 3. made, answer lost, and GitHub cannot be looked at then: uncertain; checked later, the issue is listed and linked
-    mode["get"] = "down"
+    mode.update(post="lost-made", get="down")
     c = (await new("Gamma")).json()["added"][0]
     r = await api.post(f"/api/v1/todos/{c['id']}/issue", json={"repo": "acme/proj"})
     assert r.json()["error"]["code"] == "ISSUE_UNCERTAIN"
@@ -352,16 +356,16 @@ async def test_issue_unclear_answer_is_not_made_again_blindly(running_app, tmp_p
     chk = (await api.get(f"/api/v1/todos/{c['id']}/issue-check")).json()
     hit = [x for x in chk["candidates"] if x["match"]]
     assert len(hit) == 1 and hit[0]["url"] == issues[-1]["html_url"] and hit[0]["creator"] == "EikanWang"
-    assert any(not x["match"] for x in chk["candidates"])  # Beta, made since too: listed, not matched
+    assert any(not x["match"] for x in chk["candidates"])  # Alpha: listed, not matched
     r = await api.patch(f"/api/v1/todos/{c['id']}", json={"issue_url": hit[0]["url"]})
     assert r.json()["issue_url"] == hit[0]["url"] and r.json()["issue_state"] is None and r.json()["issue_attempt"] is None
 
-    # 4. a crash after sending, and an answer without the issue: both uncertain (found and linked here)
+    # 4. a crash after sending, and an answer without the issue: both uncertain
     for m in ("crash", "garbled"):
         mode["post"] = m
         d = (await new(f"Delta {m}")).json()["added"][0]
         r = await api.post(f"/api/v1/todos/{d['id']}/issue", json={"repo": "acme/proj"})
-        assert r.status_code == 201 and r.json()["reconciled"] is True, (m, r.text)
+        assert r.status_code == 502 and r.json()["error"]["code"] == "ISSUE_UNCERTAIN", (m, r.text)
 
     # 5. a clear no from GitHub: forgotten, tried again as usual
     def refuse(method, path, body=None):

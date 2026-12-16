@@ -826,7 +826,7 @@ export function NewThings({ repo, readKey, text, read: initial, onRead, save, la
   const todoKey = Object.entries(todos).map(([k, v]) => `${k}=${v.status}`).join("\n");
   const radar = repo === "AI Radar";
   const addTodo = async (bs: HTMLElement[]) => {
-    const items: NewTodo[] = bs.map((b) => ({ ...thingOf(b), source: radar ? "radar" : "insights", repo, source_key: readKey, source_label: label ?? null }));
+    const items: NewTodo[] = bs.map((b) => ({ ...thingOf(b), source: radar ? "radar" : "insights", repo, source_key: readKey, source_label: label?.slice(0, 200) ?? null }));
     if (!items.length) return;
     setErr(null);
     try { await addTodos(items); } catch (e) { setErr((e as ApiError).message); }

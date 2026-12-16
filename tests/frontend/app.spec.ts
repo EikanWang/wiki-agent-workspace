@@ -8799,6 +8799,14 @@ test("Workflows: add a template, see the loop on the canvas, edit and validate, 
 
 test("To-do list: a new thing of Repo Insights added from its NEW badge, followed up (assignee, due date, status, notes), discussed, and back to its summary", async ({ page }) => {
   await login(page);
+  // The initial badge lookup can still be in flight when Add finishes.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const initial = page.waitForRequest("**/api/v1/todos/names?*");
+  await page.route("**/api/v1/todos/names?*", async (route) => {
+    await gate;
+    await route.fulfill({ json: { names: {} } });
+  }, { times: 1 });
   await page.getByTestId("activity-insights").click();
   await page.locator('[data-testid="insights-repo"][data-repo="pytorch/pytorch"]').click();
   await page.getByTestId("insights-tab-daily").click();
@@ -8807,8 +8815,12 @@ test("To-do list: a new thing of Repo Insights added from its NEW badge, followe
   const add = dayView.locator('.waw-todo-add[data-todo-name="ring buffer api"]').first();
   await expect(add).toHaveAttribute("data-label", "＋ To-do");
   try {
+    await initial;
     await add.click();
     await expect(add).toHaveAttribute("data-label", "✓ To-do");
+    const stale = page.waitForResponse("**/api/v1/todos/names?*");
+    release();
+    await stale;
     const listed = (await (await page.request.get("/api/v1/todos")).json()).todos as { title: string; context: string }[];
     expect(listed.map((t) => t.title)).toEqual(["Ring buffer API"]);
     expect(listed[0].context).toContain("a new API");
@@ -8844,6 +8856,7 @@ test("To-do list: a new thing of Repo Insights added from its NEW badge, followe
     await expect(page.getByTestId("insights-file-view")).toContainText("Old day");
     await expect(page.getByTestId("insights-file-view").locator('.waw-todo-add[data-todo-name="ring buffer api"]').first()).toHaveAttribute("data-label", "✓ Done");
   } finally {
+    release();
     await page.evaluate(async () => {
       const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
       for (const t of (await (await fetch("/api/v1/todos")).json()).todos as { id: string }[]) {
@@ -8952,6 +8965,10 @@ test("To-do list: new things of reports shown together and of an earlier weekly 
     await expect(detail).toHaveAttribute("data-id", sparse.id);
     await expect(detail.getByTestId("todo-notes")).toHaveValue("Read the paper first, then ask Ada (draft)");
     await expect(page.locator('[data-testid="todo-item"].selected')).toContainText("Sparse attention");
+    // A failed save survives a reload in this tab, without keeping the draft after the retry succeeds.
+    await page.reload();
+    await expect(detail.getByTestId("todo-notes")).toHaveValue("Read the paper first, then ask Ada (draft)");
+    await expect(detail.getByTestId("todo-error")).toContainText("Restored unsaved edits");
     // nor is a new one added meanwhile
     await page.getByTestId("todo-new-title").fill("Not yet");
     await page.getByTestId("todo-new-add").click();
@@ -8962,6 +8979,7 @@ test("To-do list: new things of reports shown together and of an earlier weekly 
     await page.locator('[data-testid="todo-item"]', { hasText: "Diffusion LMs" }).click();
     await expect(detail.getByTestId("todo-title")).toHaveValue("Diffusion LMs");
     expect((await listed()).find((t) => t.id === sparse.id)!.notes).toBe("Read the paper first, then ask Ada (draft)");
+    expect(await page.evaluate((id) => sessionStorage.getItem(`waw.todo.draft.${id}`), sparse.id)).toBeNull();
     await page.locator('[data-testid="todo-item"]', { hasText: "Sparse attention" }).click();
     await expect(detail.getByTestId("todo-notes")).toHaveValue("Read the paper first, then ask Ada (draft)");
     // a change of something else that failed (its priority) does not stop asking the agent afterwards
@@ -9114,7 +9132,7 @@ test("To-do list: a GitHub issue whose answer was lost is not made again by itse
     }, [lost, never]);
     await page.getByTestId("activity-todos").click();
     const detail = page.getByTestId("todo-detail");
-    // made on GitHub, its answer lost (and GitHub not reachable right after): not known, so not offered again
+    // Even one exact title match must be confirmed before linking.
     await page.locator('[data-testid="todo-item"]', { hasText: lost }).click();
     await detail.getByTestId("todo-issue-new").click();
     await detail.getByTestId("todo-issue-repo").fill("acme/lost");
@@ -9158,6 +9176,8 @@ test("To-do list: a GitHub issue whose answer was lost is not made again by itse
     await expect(form.getByTestId("todo-issue-retry-note")).toBeVisible();
     await expect(form.getByTestId("todo-issue-repo")).toHaveValue("acme/lost2");
     await expect(form.getByTestId("todo-issue-body")).toHaveValue("Sent once"); // what was sent then
+    await form.getByTestId("todo-issue-reset").click();
+    await expect(form.getByTestId("todo-issue-body")).toHaveValue(never); // back to the current to-do
     await expect(form.getByTestId("todo-issue-create")).toHaveText("Create it again");
     await form.getByTestId("todo-issue-create").click();
     await expect(detail.getByTestId("todo-issue-link")).toContainText("acme/lost2/issues/");

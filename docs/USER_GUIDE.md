@@ -2654,7 +2654,8 @@ own to-dos. Its red badge counts the to-dos that are overdue.
   is signed in to GitHub, the field suggests logins). That assignee is only yours: GitHub is not told unless you make
   an issue of the to-do. The title and notes are saved when you leave the field, and always before the agent is asked
   or an issue is made; if saving fails, that is not done and an error says so. Choosing another to-do or adding a new
-  one also saves first: if that fails, the to-do stays open with what you typed and the error, so nothing is lost. (A
+  one also saves first: if that fails, the to-do stays open with what you typed and the error. This browser tab keeps
+  unsaved title and note edits across reloads in session storage until saved. Closing the tab discards its draft. (A
   failed change of the status, priority or due date only shows its error: it does not stop the agent or an issue.)
 - **Finding**: the sidebar filters the list by status, priority, assignee (or nobody) and where it came from, with
   counts; **⚠ N overdue** at its top shows only the overdue ones (click again for all). Above the list, a search box
@@ -2680,8 +2681,7 @@ own to-dos. Its red badge counts the to-dos that are overdue.
   forgets the link (the issue stays on GitHub).
 - **When GitHub's answer is lost** (a timeout, an unclear GitHub error, the server stopping half-way — after 10
   minutes a to-do still *being made* counts as this), it is not known whether the issue was made, so it is never made
-  again by itself. The app first looks on GitHub once: an issue with the same title that the server's account made in
-  that repository since then is linked at once (a warning says so). Otherwise the to-do shows *Not known whether it
+  again by itself. A matching title alone cannot identify the issue. The to-do shows *Not known whether it
   was made*, with: **Check GitHub** (lists the issues made there since by the server's account, the one with the same
   title marked *same title*, each with **Link this**), **Search it on GitHub ↗**, a box to **Link** any issue's
   address, **Make it again…** (asks first, then opens the form with what was sent last time and **Create it again**)

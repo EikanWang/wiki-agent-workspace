@@ -588,8 +588,8 @@ backend/app/
   todos.py         the to-do list (/todos/…): new things of Repo Insights / AI Radar (or your own) to follow up
                    (table todos); its discussions (kv insights_disc:@todos:todo:<id>); GitHub issues (one at a
                    time per to-do: a claim in issue_claim; an outcome GitHub did not make clear — GH_UNCERTAIN, a lost
-                   answer, a stale claim — keeps issue_attempt: looked for once by title + the server's account,
-                   else "uncertain" until checked (/issue-check), linked, made again with retry, or forgotten) and
+                   answer, a stale claim — keeps issue_attempt: "uncertain" until the user links a candidate
+                   (/issue-check), explicitly retries, or forgets the attempt) and
                    assignee suggestions behind github_hub.require_owner;
                    /todos/summary for the overdue badge
 backend/migrations/   Alembic env + versions 0001 … 0027 (one hand-written file per schema change)

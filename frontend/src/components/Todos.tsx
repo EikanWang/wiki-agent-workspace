@@ -6,6 +6,7 @@ import { DiscussBody, Started, useInsightsDiscussion } from "./InsightsDiscussio
 import { GhAvatar, githubProfileUrl } from "./GhUser";
 import { confirmAction } from "./Confirm";
 import { utc8 } from "../time";
+import { tabGet, tabSet } from "../tabState";
 import MarkdownView from "./MarkdownView";
 
 export type TodoSort = "smart" | "due" | "priority" | "newest" | "updated" | "title";
@@ -89,7 +90,8 @@ function PriorityChip({ p }: { p: TodoPriority | undefined }) {
 export function TodoPanel({ todos, nav, onNav }: { todos: Todo[] | null; nav: TodoNav; onNav: (n: TodoNav) => void }) {
   const all = todos ?? [];
   const late = filterTodos(all, { ...nav, overdue: true }).length;
-  const people = [...new Set(all.filter((t) => t.assignee).map((t) => t.assignee!))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const people = [...new Map(all.flatMap((t) => t.assignee ? [[t.assignee.toLowerCase(), t.assignee] as const] : [])).values()]
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   const n = (patch: Partial<TodoNav>) => filterTodos(all, { ...nav, ...patch }).length;
   const item = (on: boolean, label: React.ReactNode, count: number, go: () => void, testid: string, extra?: string) => (
     <button key={`${testid}:${extra}`} className={`list-item ${on ? "selected" : ""}`} onClick={go} data-testid={testid} data-value={extra}>
@@ -191,7 +193,7 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
       <div className="insights-body">
         <Columns cols={cols} mainLabel="to-do" panel={disc.panel} panelShown={disc.shown} list={<>
           <form className="row nowrap todo-new" onSubmit={(e) => { e.preventDefault(); void add(); }}>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New to-do…" data-testid="todo-new-title" />
+            <input value={title} maxLength={300} onChange={(e) => setTitle(e.target.value)} placeholder="New to-do…" data-testid="todo-new-title" />
             <button className="btn small primary" disabled={!title.trim()} data-testid="todo-new-add">Add</button>
           </form>
           <div className="row nowrap todo-search">
@@ -245,21 +247,37 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
 
 interface IssueDraft { repo: string; title: string; body: string; assignee: string; alsoLocal: boolean; preview: boolean; retry: boolean }
 
-// what was typed in a to-do and not saved when it was closed (its save failed, or is still on its way): shown again
-// when it is opened, until it is saved
-const drafts = new Map<string, { title: string; notes: string }>();
+// Only the fields being edited belong in this tab's draft. Restoring notes should never revert
+// a title changed in another tab. Keep an in-memory fallback if session storage is unavailable.
+type Draft = Partial<Pick<Todo, "title" | "notes">>;
+const drafts = new Map<string, Draft>();
+function readDraft(id: string): Draft {
+  const local = drafts.get(id);
+  if (local) return local;
+  try {
+    const d = JSON.parse(tabGet(`waw.todo.draft.${id}`) ?? "{}");
+    return { title: typeof d.title === "string" ? d.title : undefined, notes: typeof d.notes === "string" ? d.notes : undefined };
+  } catch { return {}; }
+}
+
+function writeDraft(id: string, d: Draft) {
+  const empty = d.title === undefined && d.notes === undefined;
+  if (empty) drafts.delete(id);
+  else drafts.set(id, d);
+  tabSet(`waw.todo.draft.${id}`, empty ? null : JSON.stringify(d), false);
+}
 
 function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Todo; owner: boolean; onSource: (t: Todo) => void; onAsk: () => Promise<void>; onDeleted: () => void;
   flushRef: React.MutableRefObject<Flush> }) {
   const [draft] = useState(() => {
-    const d = drafts.get(t.id);
-    if (d && d.title === t.title && d.notes === t.notes) drafts.delete(t.id);
-    return drafts.get(t.id);
+    const d = readDraft(t.id);
+    return { title: d.title === t.title ? undefined : d.title, notes: d.notes === t.notes ? undefined : d.notes };
   });
+  useEffect(() => { writeDraft(t.id, draft); }, [t.id, draft]);
   const [title, setTitle] = useState(draft?.title ?? t.title);
   const [notes, setNotes] = useState(draft?.notes ?? t.notes);
   const [who, setWho] = useState(t.assignee ?? "");
-  const [err, setErr] = useState<string | null>(draft ? "Your earlier changes here are not saved yet: they are kept below, and saved when you leave the field." : null);
+  const [err, setErr] = useState<string | null>(draft.title !== undefined || draft.notes !== undefined ? "Restored unsaved edits from this tab. Leave the field to save them." : null);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<IssueDraft | null>(null);
   const [warn, setWarn] = useState<string | null>(null);
@@ -271,6 +289,11 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
   const saved = useRef({ title: t.title, notes: t.notes });
   const sent = useRef({ title: t.title, notes: t.notes }); // saved, or being saved (not sent twice)
   const chain = useRef<Promise<boolean>>(Promise.resolve(true));
+  const edit = (field: keyof Draft, value: string) => {
+    if (field === "title") setTitle(value);
+    else setNotes(value);
+    writeDraft(t.id, { ...readDraft(t.id), [field]: value === saved.current[field] && value === sent.current[field] ? undefined : value });
+  };
   const save = useCallback((body: Record<string, unknown>) => {
     if (typeof body.title === "string") sent.current.title = body.title;
     if (typeof body.notes === "string") sent.current.notes = body.notes;
@@ -279,6 +302,13 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
         await patch(`/todos/${t.id}`, body);
         if (typeof body.title === "string") saved.current.title = body.title;
         if (typeof body.notes === "string") saved.current.notes = body.notes;
+        if (body.title !== undefined || body.notes !== undefined) {
+          const d = { ...readDraft(t.id) };
+          // A delayed response must not clear a newer edit.
+          if (d.title === body.title) delete d.title;
+          if (d.notes === body.notes) delete d.notes;
+          writeDraft(t.id, d);
+        }
         todosChanged();
         return true;
       } catch (e) {
@@ -294,24 +324,22 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
   const flush = useCallback(async () => {
     const body: Record<string, string> = {};
     const { title: ti, notes: no } = typed.current;
-    if (ti.trim() && ti !== sent.current.title) body.title = ti;
+    if (!ti.trim()) { setErr("Enter a title before saving."); return false; }
+    if (ti !== sent.current.title) body.title = ti;
     if (no !== sent.current.notes) body.notes = no;
     if (Object.keys(body).length) {
       setErr(null);
       await save(body);
     } else await chain.current; // (a change of the status, due date… that failed does not matter here)
     const now = typed.current;
-    return now.notes === saved.current.notes && (!now.title.trim() || now.title === saved.current.title);
+    return now.notes === saved.current.notes && now.title === saved.current.title;
   }, [save]);
   useEffect(() => {
     flushRef.current = flush;
     return () => {
       flushRef.current = async () => true;
       // closed (another view, a to-do opened from elsewhere): what was typed is saved, and kept until it is
-      const d = { ...typed.current };
-      if (d.notes === saved.current.notes && (!d.title.trim() || d.title === saved.current.title)) { drafts.delete(t.id); return; }
-      drafts.set(t.id, d);
-      void flush().then((ok) => { if (ok && drafts.get(t.id) === d) drafts.delete(t.id); });
+      if (typed.current.notes !== saved.current.notes || typed.current.title !== saved.current.title) void flush();
     };
   }, [flush, flushRef, t.id]);
   // its issue being made (here or in another tab): looked at again until GitHub has answered
@@ -333,7 +361,7 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
     setIssue({ repo: p.repo ?? (t.repo && REPO.test(t.repo) ? t.repo : ""), title: p.title, body: p.body, assignee: p.assignee ?? "", alsoLocal: false, preview: false, retry: p.retry });
   });
   const resetText = () => guarded(async () => {
-    const p = await get<{ title: string; body: string }>(`/todos/${t.id}/issue-preview`);
+    const p = await get<{ title: string; body: string }>(`/todos/${t.id}/issue-preview?reset=true`);
     setIssue((x) => (x ? { ...x, body: p.body } : x));
   });
   const makeIssue = () => guarded(async () => {
@@ -356,14 +384,14 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
   return (
     <div className="insights-report todo-detail" data-testid="todo-detail" data-id={t.id}>
       <div className="row nowrap">
-        <input className="todo-title-input" value={title} onChange={(e) => setTitle(e.target.value)} onBlur={() => { void flush(); }}
+        <input className="todo-title-input" value={title} maxLength={300} onChange={(e) => edit("title", e.target.value)} onBlur={() => { void flush(); }}
           aria-label="Title" data-testid="todo-title" />
         <button className="btn small" disabled={busy} onClick={() => void guarded(onAsk)}
           title="Ask the agent how to follow it up (it reads the to-do and where it came from): a new discussion in the panel on the right" data-testid="todo-ask">💬 Ask the agent</button>
         <button className="icon-btn small" title={t.issue_state === "pending" ? "Its GitHub issue is being made: delete it once GitHub has answered" : "Delete this to-do"}
           disabled={t.issue_state === "pending"} data-testid="todo-delete" onClick={async () => {
           if (!(await confirmAction({ title: "Delete this to-do?", message: t.title, confirmLabel: "Delete" }))) return;
-          try { await del(`/todos/${t.id}`); saved.current = { ...typed.current }; sent.current = { ...typed.current }; drafts.delete(t.id); todosChanged(); onDeleted(); } catch (e) { setErr((e as ApiError).message); }
+          try { await del(`/todos/${t.id}`); saved.current = { ...typed.current }; sent.current = { ...typed.current }; writeDraft(t.id, {}); todosChanged(); onDeleted(); } catch (e) { setErr((e as ApiError).message); }
         }}>🗑</button>
       </div>
       {err && <div className="error-text small" role="alert" data-testid="todo-error">{err}</div>}
@@ -420,7 +448,7 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
           <div className="row nowrap"><span className="muted small">Repository</span>
             <input value={issue.repo} onChange={(e) => setIssue({ ...issue, repo: e.target.value })} placeholder="owner/name" autoFocus data-testid="todo-issue-repo" /></div>
           <div className="row nowrap"><span className="muted small">Title</span>
-            <input className="grow" value={issue.title} onChange={(e) => setIssue({ ...issue, title: e.target.value })} data-testid="todo-issue-title" /></div>
+            <input className="grow" maxLength={256} value={issue.title} onChange={(e) => setIssue({ ...issue, title: e.target.value })} data-testid="todo-issue-title" /></div>
           <div className="row nowrap"><span className="muted small">GitHub assignee</span>
             <AssigneeInput value={issue.assignee} onChange={(v) => setIssue({ ...issue, assignee: v })} owner={owner} repo={REPO.test(issue.repo.trim()) ? issue.repo.trim() : undefined} testid="todo-issue-assignee" />
             <span className="muted small" data-testid="todo-issue-assignee-hint">{issueWho ? "Of the issue only; GitHub assigns only people who can be assigned there." : "nobody"}</span></div>
@@ -455,7 +483,7 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
       )}
       {t.context && t.context !== t.title && <blockquote className="todo-context small" data-testid="todo-context">{t.context}</blockquote>}
       <label className="todo-notes">Notes
-        <textarea value={notes} onChange={(e) => setNotes(e.target.value)} onBlur={() => { void flush(); }} rows={6}
+        <textarea value={notes} maxLength={20000} onChange={(e) => edit("notes", e.target.value)} onBlur={() => { void flush(); }} rows={6}
           placeholder="What you found, who you asked, what is next…" data-testid="todo-notes" />
       </label>
       <div className="muted small">Added {t.created_at?.slice(0, 10)}{t.done_at ? ` · done ${t.done_at.slice(0, 10)}` : ""}</div>

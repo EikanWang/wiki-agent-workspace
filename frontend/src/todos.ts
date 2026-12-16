@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post } from "./api";
 
 export type TodoStatus = "open" | "doing" | "done";
@@ -25,7 +25,10 @@ const CHANGED = "waw-todos-changed";
 const OPEN = "waw-open-todo";
 
 /** Tells every to-do list and badge to load again. */
-export function todosChanged() { window.dispatchEvent(new Event(CHANGED)); }
+export function todosChanged() {
+  namesInFlight.clear(); // an earlier request may have read the list before this write
+  window.dispatchEvent(new Event(CHANGED));
+}
 
 /** Shows a to-do in the To-do list view (App listens). */
 export function openTodo(id: string) { window.dispatchEvent(new CustomEvent(OPEN, { detail: id })); }
@@ -57,18 +60,22 @@ export const overdue = (t: Todo) => t.status !== "done" && !!t.due && t.due < to
 export function useTodos(enabled: boolean) {
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++latest.current;
     try {
-      setTodos((await get<{ todos: Todo[] }>("/todos")).todos);
+      const result = await get<{ todos: Todo[] }>("/todos");
+      if (request !== latest.current) return;
+      setTodos(result.todos);
       setErr(null);
-    } catch (e) { setErr((e as Error).message || "the to-dos could not be loaded"); }
+    } catch (e) { if (request === latest.current) setErr((e as Error).message || "the to-dos could not be loaded"); }
   }, []);
   useEffect(() => {
     if (!enabled) return;
     void load();
     window.addEventListener(CHANGED, load);
     const t = setInterval(() => { if (document.visibilityState !== "hidden") void load(); }, 60_000);
-    return () => { window.removeEventListener(CHANGED, load); clearInterval(t); };
+    return () => { latest.current++; window.removeEventListener(CHANGED, load); clearInterval(t); };
   }, [enabled, load]);
   return { todos, err, reload: load };
 }
@@ -97,7 +104,9 @@ const namesInFlight = new Map<string, Promise<TodoNames>>();
 function loadNames(repo: string): Promise<TodoNames> {
   let p = namesInFlight.get(repo);
   if (!p) {
-    p = get<{ names: TodoNames }>(`/todos/names?repo=${encodeURIComponent(repo)}`).then((r) => r.names).finally(() => namesInFlight.delete(repo));
+    p = get<{ names: TodoNames }>(`/todos/names?repo=${encodeURIComponent(repo)}`).then((r) => r.names).finally(() => {
+      if (namesInFlight.get(repo) === p) namesInFlight.delete(repo);
+    });
     namesInFlight.set(repo, p);
   }
   return p;
@@ -106,13 +115,18 @@ function loadNames(repo: string): Promise<TodoNames> {
 /** The new things of `repo` (or "AI Radar") already in the to-do list, by name key. */
 export function useTodoNames(repo: string) {
   const [names, setNames] = useState<TodoNames>({});
-  const load = useCallback(async () => {
-    try { setNames(await loadNames(repo)); } catch { /* the badges just lack it */ }
-  }, [repo]);
   useEffect(() => {
+    let latest = 0;
+    const load = async () => {
+      const request = ++latest;
+      try {
+        const result = await loadNames(repo);
+        if (request === latest) setNames(result);
+      } catch { /* the badges just lack it */ }
+    };
     void load();
     window.addEventListener(CHANGED, load);
-    return () => window.removeEventListener(CHANGED, load);
-  }, [load]);
+    return () => { latest++; window.removeEventListener(CHANGED, load); };
+  }, [repo]);
   return names;
 }
