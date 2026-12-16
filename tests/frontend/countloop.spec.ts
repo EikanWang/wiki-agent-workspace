@@ -377,6 +377,7 @@ test("New workflow: the id and release are checked, a native release offers sche
     await page.getByTestId("wf-new-create").click();
     await expect(view.getByTestId("wf-title")).toHaveText("wfx-native-e2e");
     accept(how === "wf-delete" ? "Delete the unpublished draft wfx-native-e2e" : "Discard the unpublished draft wfx-native-e2e");
+    if (how === "wf-delete") await view.getByTestId("wf-more").click();
     await view.getByTestId(how).click();
     await expect(item(page, "wfx-native-e2e")).toHaveCount(0);
     await expect(page.getByTestId("wf-view")).toHaveCount(0);
@@ -483,6 +484,7 @@ test("CAN-12: moving the nodes and moving and folding the derived data of the tw
     await expect(view.getByTestId("wf-save-draft")).toHaveCount(0);
 
     // Export: the project carries the same definition, and the layout apart from it
+    await view.getByTestId("wf-more").click();
     const [download] = await Promise.all([page.waitForEvent("download"), view.getByTestId("wf-export").click()]);
     expect(download.suggestedFilename()).toBe(`${id}-r4.project.json`);
     const project = JSON.parse(fs.readFileSync((await download.path())!, "utf-8"));

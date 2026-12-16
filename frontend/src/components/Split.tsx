@@ -122,10 +122,12 @@ export function usePane(key: string, def: number, min: number, max: number, defF
  * `side`: which pane it sizes — "before" (left / top) or "after" (right / bottom); dragging toward the other pane
  * makes it bigger.
  */
-export function Splitter({ dir, side, pane, label, testId, className = "", style, other }: {
+export function Splitter({ dir, side, pane, label, testId, className = "", style, other, keyboard = false }: {
   dir: "x" | "y"; side: "before" | "after"; pane: Pane; label: string; testId?: string; className?: string; style?: React.CSSProperties;
   /** the pane on the other side of the bar can be folded too: a second button, pointing its way */
   other?: { label: string; onFold: () => void };
+  /** opt-in: the bar takes focus and the arrow keys resize the pane (Shift: bigger steps), Home resets it */
+  keyboard?: boolean;
 }) {
   const sign = side === "before" ? 1 : -1;
   const arrow = dir === "x"
@@ -145,6 +147,18 @@ export function Splitter({ dir, side, pane, label, testId, className = "", style
   return (
     <div className={`splitter ${dir} ${pane.folded ? "folded" : ""} ${className}`} style={style} role="separator" aria-orientation={dir === "x" ? "vertical" : "horizontal"}
       title={`Drag to resize the ${label} · double-click: default size`} data-testid={testId}
+      {...(keyboard ? {
+        tabIndex: 0, "aria-label": `Resize the ${label}`, "aria-valuenow": pane.size,
+        onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+          if (e.target !== e.currentTarget) return;
+          const [less, more] = dir === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+          const step = e.shiftKey ? 64 : 16;
+          if (e.key === less || e.key === more) pane.setSize(pane.size + sign * (e.key === more ? step : -step));
+          else if (e.key === "Home") pane.reset();
+          else return;
+          e.preventDefault();
+        },
+      } : {})}
       onMouseEnter={(e) => followPointer(e, dir)}
       onMouseMove={clearScrollbar}
       onDoubleClick={(e) => { if ((e.target as HTMLElement).closest(".splitter-fold")) return; pane.reset(); }}

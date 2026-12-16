@@ -7,6 +7,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, post } from "../api";
+import MoreMenu from "./MoreMenu";
 import { type BoundSite, CANVAS_WORDS, CanvasApiContext, type CanvasWords, type ExposeAdded as Added, wordsOf } from "./canvasApi";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
@@ -1827,7 +1828,13 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
   const kinds = def ? [...new Set(entries(def).map((e) => String(e.node.kind)))] : [];
   const runRow = runs.find((r) => r.id === run);
   const childOpen = !replaying && (view.open ?? []).length > 0;
-  const more = <>
+  const replayPick = !(defs && replaying) && <label className="small ncv-seg">Replay run
+      <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
+        <option value="">off (edit)</option>
+        {runs.map((r) => <option key={r.id} value={r.id}>{short(r.id)} · revision {r.revision} · {r.status}</option>)}
+      </select>
+    </label>;
+  const secondary = <>
     <span role="group" aria-label="Data nodes" className="ncv-seg">
       <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), true)} data-testid="ncv-fold-all" title="Fold every value (layout only): fields hidden; the Control view lists a produced value inside its producer">Fold all</button>
       <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), false)} data-testid="ncv-expand-all" title="Expand every value (layout only): its own data node, with its fields">Expand all</button>
@@ -1837,13 +1844,8 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
     {capi.library && !hideEdit && <button className={`btn small${extracting ? " toggle on" : ""}`} aria-pressed={extracting} disabled={ro || (!extracting && !ed.marks.length && (!sel || sel.startsWith("data:")))} onClick={() => setExtracting((x) => !x)} data-testid="ncv-extract"
       title="Move the marked nodes of one scope (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>}
     {!hideEdit && <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>}
-    {!(defs && replaying) && <label className="small ncv-seg">Replay run
-      <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
-        <option value="">off (edit)</option>
-        {runs.map((r) => <option key={r.id} value={r.id}>{short(r.id)} · revision {r.revision} · {r.status}</option>)}
-      </select>
-    </label>}
   </>;
+  const more = <>{secondary}{replayPick}</>;
   const legend = (
   <div className="agentsys-legend small">
     <span>▤ data node (dashed border, no control ports)</span><span>● input · ■ output · ▶ outcome</span><span>— solid arrow: control · ┄ dashed: data · ↺ repeat · ⇥ exit</span>
@@ -1913,7 +1915,10 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
             <button className="btn small" disabled={!selBox} onClick={zoomSel} data-testid="ncv-zoom-sel">Zoom to selection</button>
             <button className="btn small" onClick={() => fit()} data-testid="ncv-fit">Fit to graph</button>
           </span>
-          {tools && !replaying ? tools(<>{more}{legend}</>) : more}
+          {tools && !replaying ? tools(<>{more}{legend}</>) : !defs ? <>
+            {replayPick}
+            <MoreMenu float testId="ncv-more" title="Fold or expand the data nodes, group, extract or delete the selection, and the legend">{secondary}{legend}</MoreMenu>
+          </> : more}
           {replaying && rp?.replay && rp.def && Object.values(rp.def.nodes ?? {}).filter((n) => n.kind === "loop").length > 1 && (
             <label className="small ncv-seg">Loop
               <select value={rp.replay.loop ?? ""} onChange={(e) => { setIter(null); setLoopPick(e.target.value); }} data-testid="ncv-replay-loop" title="The Loop whose iterations are replayed">
@@ -1960,7 +1965,6 @@ export function NativeCanvas({ ed, reg, sel, onSel, viewer, fixtures, runs, run,
             </ul>
           </div>
         )}
-        {!defs && legend}
       </div>
       <div className="agentsys-inspector" data-testid="wf-inspector" ref={inspector} role={defs ? "region" : undefined} aria-label={defs ? "Inspector" : undefined}>
         {defs && <div className="as-context">

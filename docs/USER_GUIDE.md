@@ -1720,27 +1720,48 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 for each project. The other four workspaces use existing records and need no Studio store
 or project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
 
+The header is one compact row in every workspace. **Hide list** / **Show list** folds the list on the left
+(the team list in Teams). Every list and side panel with a divider can be resized by dragging the divider or
+by focusing it and pressing Left or Right (Shift for larger steps). Home restores the default width. Studio
+remembers the widths and, for the Teams list, whether it is folded. Secondary actions sit under **More** menus,
+which close with Escape.
+
 - **Teams.** Choose **Teams** or **Open Teams** on the welcome screen. No store or project is required. Select
   a saved team, or choose a template and **+ New**. See [designing teams](#agent-systems-teams-of-agents). Select a node to edit its role, instructions, model, skills
   and permissions. **Find agent** scrolls to a node; choose **Team settings** there for the entry and limits.
-  On a small screen, **Hide teams** gives the graph more room. You can also focus the graph and scroll with
-  the arrow keys. Edits autosave. If a save fails, reopen the team in the same tab and correct the unsaved
+  **Hide list** folds the team list. The team list and the inspector have dividers that you can resize and fold.
+  The graph fits its box by default (never above 100%, so no box is cut off). **100%** shows it at full size
+  with scroll bars, and **Fit** fits it again. Dragging and linking work at any scale. **Legend** explains the
+  shapes and lines and remembers whether it is open. You can also focus the graph and scroll with the arrow keys. Edits autosave. If a save fails, reopen the team in the same tab and correct the unsaved
   fields before reloading.
 - **Teams → Deploy & runs.** [Start a run](#deploying-and-following-a-run) here or open one from history,
   including runs started before the original activity was retired or from a discussion. Use **Approvals** to inspect a waiting turn, add a note and approve or stop it. **Stop**
-  cancels an active run. **Graph**, **Result** and **Steps** jump within the selected run. **Hide history**
-  frees space for the graph. Use **Show history** to expand it again. Returning to Teams from another Studio workspace reopens the selected run.
+  cancels an active run. **Graph**, **Result** and **Steps** jump within the selected run; they stay at the top
+  while you scroll. Opening Deploy & runs folds the team list to a thin strip so the run gets the width.
+  **Show list** (or the strip) opens it again, and **Design** keeps its own choice. The task box, **Hide history**
+  and **Run** share one row. **Hide history** frees space for the graph. Use **Show history** to expand it
+  again; its divider is resizable. Returning to Teams from another Studio workspace reopens the selected run.
   If it was deleted elsewhere, Teams opens the newest remaining run or shows **No run yet**.
   **Design** edits the current team; each run keeps its original team snapshot. Discussion links still open
   the corresponding run in **Teams**.
 - **Workflows.** Open a shared workflow or add, import or create one. **Hide list** gives the graph more room.
+  One toolbar holds the title, the views, the revision, the status and (for older workflows) Save. **More**
+  holds the registry, **Export** and **Delete**. The canvas toolbar keeps the view, zoom and replay controls
+  visible. Its own **More** holds Fold all, Expand all, Group into Loop, Extract as Agent, Delete and the legend.
   Switching workspaces keeps the current editor open. If you replace a workflow with unsaved changes, you can
   cancel, discard, or save a draft when available. Apply raw JSON before saving it.
 - **Skill packages.** Create, import or edit a shared draft. When leaving with unsaved operations, choose
   **Save**, **Discard** or **Cancel**. From a workflow, **Open bound Skill** shows the read-only package.
   **Create draft** makes an editable version without changing the binding. **Return to workflow** takes you back.
+  In a draft, **Details** shows or hides the package's identity (name, origin, token; hidden by default, and
+  remembered), and **Side panel** hides the diagnostics, review and export panel so the editor gets the width.
+  In the read-only view, the binding block folds; Studio remembers whether it is open.
 - **Component library.** Inspect shared revisions and callers. **Open caller**, **Open bound Skill**, **Open draft**
   and **Open workflow** stay in Studio. For components in the selected project, choose **Projects → Library**.
+  The list is resizable and foldable from its divider. A selected component shows a header with its name, kind,
+  status and id (with **Open workflow** for a workflow), then titled sections: Properties, Provenance, and
+  Fork and visibility. The project's **Library → Catalog** uses the same layout, and its component list is
+  resizable too.
 - **Projects** is the local designer and debugger for typed workflows. Project agents answer through deterministic
   local test providers. See [AGENT_STUDIO.md](AGENT_STUDIO.md).
 
@@ -1843,7 +1864,10 @@ or project. Returning to Projects during the same Studio visit keeps your draft,
     unfinished changes. Return to Designer to resume at the same canvas position, selection and keyboard focus.
   - The **dock** starts collapsed. **Validate** opens Diagnostics. Choose **Interact** to send a message, **Runs & history**
     to inspect runs, or the name of a definition opened from the left (with a run selected, also the Debugger). Drag the top edge
-    or focus it and press Up or Down to resize the dock. **Hide** collapses it. The workspace remembers your choice. Opening
+    or focus it and press Up or Down to resize the dock (Page Up / Page Down for larger steps, Home for the
+    smallest, End for the largest). The dock never covers the whole canvas. **Size** offers Small (¼), Half and
+    Large (¾). **Focus** gives the dock the whole designer, for example to read the Debugger. **Restore** brings
+    back the canvas exactly as it was. **Hide** collapses it. The workspace remembers your choice. Opening
     a component or editing a Skill in the dock leaves the canvas as it is: the same zoom, scroll,
     node positions, selection, keyboard focus and draft.
   - Click a diagnostic to select the node it points at. An incomplete draft can be saved and reopened, but it cannot

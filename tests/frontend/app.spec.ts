@@ -8768,6 +8768,7 @@ test("Workflows: add a template, see the loop on the canvas, edit and validate, 
     await expect(run.getByTestId("wf-output")).toContainText("\"reductionVsInitialPct\"");
     // export: the portable project, the definition as it was imported and the layout apart
     await page.getByTestId("wf-tab-design").click();
+    await page.getByTestId("wf-more").click();
     const dl = page.waitForEvent("download");
     await page.getByTestId("wf-export").click();
     const file = await (await dl).path();

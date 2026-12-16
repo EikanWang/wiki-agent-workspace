@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type React from "react";
 import { ApiError, del, get, post, put } from "../api";
 import NativeWorkflowView from "./DataEditor";
+import MoreMenu from "./MoreMenu";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { chooseAction } from "./Confirm";
 
@@ -765,8 +766,13 @@ export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown
   const fixtures = meta?.fixtures.filter((f) => f.workflow === id && (!f.release || f.release === release)) ?? [];
   return (
     <div className="agentsys-view wf-view" data-testid="wf-view">
-      <div className="agentsys-head">
+      <div className="agentsys-head wf-bar" role="toolbar" aria-label="Workflow">
         <span className="agentsys-name wf-title" data-testid="wf-title">{def.title || def.id}</span>
+        <div className="agentsys-tabs">
+          {(["design", "json", "runs"] as const).map((t) => (
+            <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)} data-testid={`wf-tab-${t}`}>{t === "json" ? "JSON" : t === "design" ? "Design" : "Runs"}</button>
+          ))}
+        </div>
         <label className="muted small">revision{" "}
           <select value={def.revision ?? ""} onChange={(e) => void load(Number(e.target.value))} data-testid="wf-revision" disabled={dirty || !!draft}
             title={draft ? "Save the draft as a revision, or discard it, first" : dirty ? "Save or discard the changes first" : "Open an earlier revision (runs pin the revision they started on)"}>
@@ -774,23 +780,20 @@ export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown
             {!revs.some((r) => r.revision === def.revision) && <option value={def.revision ?? ""}>{def.revision ? `${def.revision} (unsaved)` : "none yet"}</option>}
           </select>
         </label>
-        <span className="muted small" data-testid="wf-release" title={reg?.digest ? `manifest digest ${reg.digest}` : undefined}>
-          registry <code>{def.registry ?? "?"}</code></span>
-        <div className="agentsys-tabs">
-          {(["design", "json", "runs"] as const).map((t) => (
-            <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)} data-testid={`wf-tab-${t}`}>{t === "json" ? "JSON" : t === "design" ? "Design" : "Runs"}</button>
-          ))}
-        </div>
         <span className={`agentsys-save ${msg?.error ? "error" : ""} small`} data-testid="wf-msg" data-code={msg?.code}>{msg?.text ?? (changed ? "unsaved changes" : "")}</span>
-        <button className="btn primary" disabled={!dirty || problems.errors.length > 0} onClick={() => void save()} data-testid="wf-save"
+        <button className="btn small primary" disabled={!dirty || problems.errors.length > 0} onClick={() => void save()} data-testid="wf-save"
           title={problems.errors.length ? "Fix the validation errors first (Save draft keeps an incomplete graph)" : draft ? "Publish the draft as a new revision" : "Save as a new revision"}>Save</button>
-        {(dirty || draft) && <button className="btn" disabled={!changed} onClick={() => void saveDraft()} data-testid="wf-save-draft"
+        {(dirty || draft) && <button className="btn small" disabled={!changed} onClick={() => void saveDraft()} data-testid="wf-save-draft"
           title="Keep this graph as an unpublished draft, complete or not; it does not run until it is saved as a revision">Save draft</button>}
-        {changed && <button className="btn" onClick={() => void load(draft ? undefined : def.revision)} data-testid="wf-discard"
+        {changed && <button className="btn small" onClick={() => void load(draft ? undefined : def.revision)} data-testid="wf-discard"
           title={draft ? "Drop the changes made since the draft was saved" : "Drop the changes"}>Discard</button>}
-        <button className="btn" onClick={() => void exportIt()} disabled={!saved} data-testid="wf-export"
-          title={saved ? "Download the portable project: workflow.json and layout.json (keyed by workflow id, revision and node path)" : "Only a saved revision is exported"}>Export</button>
-        <button className="btn" onClick={() => void remove()} data-testid="wf-delete">Delete</button>
+        <MoreMenu float className="anchored" testId="wf-more" title="Registry, export and delete">
+          <span className="muted small" data-testid="wf-release" title={reg?.digest ? `manifest digest ${reg.digest}` : undefined}>
+            registry <code>{def.registry ?? "?"}</code></span>
+          <button className="btn small" onClick={() => void exportIt()} disabled={!saved} data-testid="wf-export"
+            title={saved ? "Download the portable project: workflow.json and layout.json (keyed by workflow id, revision and node path)" : "Only a saved revision is exported"}>Export</button>
+          <button className="btn small danger" onClick={() => void remove()} data-testid="wf-delete">Delete</button>
+        </MoreMenu>
       </div>
       {draft && (
         <div className="wfx-banner" role="status" data-testid="wf-draft-banner" data-base={draft.baseRevision ?? 0}>
