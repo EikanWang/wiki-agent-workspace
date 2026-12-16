@@ -6,7 +6,17 @@ V15.4 handoff on WAW's own workflow engine (`backend/app/workflows`, the native 
 (`NativeCanvas`). How each part reuses WAW is in [studio/ms1/REUSE.md](studio/ms1/REUSE.md); the MS1 evidence is in
 [studio/ms1/](studio/ms1/).
 
-Everything is local: no network, model, GPU or external write. Agents run on deterministic local provider
+The workspace picker separates **Projects** from four shared workspaces. **Workflows**, **Skill packages** and
+**Component library** use the same editors, records and settings as Agent systems, even before store setup.
+Opening a caller, bound Skill or draft stays in Studio. Use **Projects → Library** for the selected project's
+components. Switching workspaces keeps the project and shared workflow working copies in place.
+
+**Teams** uses the existing Agent systems list, templates, editor, providers and storage. **Deploy & runs**
+starts a task with the saved team or opens a previous run, including a wiki discussion answer. Either activity
+can follow, approve or stop the same run. Its graph and steps use the snapshot taken at launch, even after
+the design changes. See the [user guide](USER_GUIDE.md#deploying-and-following-a-run) for execution and history.
+
+The store and runtime described below apply to Projects. Project agents run on deterministic local provider
 implementations; source collections and run records live in the store file.
 
 ## Stores
@@ -16,7 +26,7 @@ Stores are independent: separate projects, catalogs, principals, runs and eviden
 every store; the default store is `[studio] store` / `WAW_STUDIO_STORE` ([CONFIGURATION.md](CONFIGURATION.md)).
 Names match `[a-z0-9][a-z0-9_-]{0,47}`.
 
-A store is created only on request (the UI's **Initialize** button or `init`), and **Reset…** deletes and
+A store is created only on request (**Initialize** or **Add store** in Studio Settings, or `init`), and **Reset…** deletes and
 re-creates it (it refuses a file that is not a Studio store). Reset is the only delete.
 
 The server checks a store fully (schema, pins, the probe history, `PRAGMA quick_check`, foreign keys) when it first
@@ -32,7 +42,7 @@ longer return its file path.
 Each store has two built-in principals: `local-owner` (every capability; the signed-in WAW user) and
 `local-reviewer` (read, approve, answer). Their tokens are in `<store>.sqlite3.principals.json` (created mode 0600,
 written once the store transaction that holds their digests has committed); send one as `X-Studio-Token` (the UI's
-**token** field) to act as that principal. A wrong token is refused (401). If the file is lost, `init` issues new
+**Settings → Principal token → Apply token**) to act as that principal. A wrong token is refused (401). If the file is lost, `init` issues new
 tokens (the store keeps only their digests).
 
 ## Capability packs and source collections
@@ -125,13 +135,22 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
       until the newer one arrives. The `pointer` is the held gate's site and phase, drawn on that node.
     - The run's event stream (`GET …/runs/{id}/stream`) sends a `status` event when the run's status or its held
       gate ids (`held`) change. A debugger hold or its release changes no status, so this is how a follower hears it.
-    - The Runs tab's launch line reads the launched run's status from the run list.
+    - The Runs & history tab's launch line reads the launched run's status from the run list.
   - The store, project and open component are kept across a reload in this browser (`persist.ts` key `studio.nav`),
     with the Designer's selection and dock per workflow (`studio.designer.<store>|<definition>`); a project that is
-    gone returns to the picker. The component column is folded while a workflow is open, so the palette is the one
-    list of components, unless the author brought it back (`studio.componentsShown`, kept); with the sidebar's list
-    hidden the view head has a store / project picker. The palette's search box (`ncv-palette-top`) is sticky.
-  - A resizable bottom dock with diagnostics, runs, the form of a definition opened from the left and, with a run
+    gone returns to the picker. The Studio header always has a store / project picker. **New project** calls
+    `POST /stores/{s}/projects` with `{name, requestId, withRoot: true}`. One transaction and receipt cover both
+    the project and its same-named workflow draft (`root` in the response is the definition ID). Omitting
+    `withRoot` keeps the empty-project API. The project header switches between **Designer** and **Library**.
+    The latter offers **Components** for authoring and **Catalog** for browsing. A project without workflows
+    opens in Library. Both editors stay mounted across switches. The palette's search box (`ncv-palette-top`) is sticky
+    above project definitions and grouped stencils. A dismissible first-workflow guide uses the same placement,
+    search and End configuration actions as the palette and inspector. Hidden canvases skip automatic fit.
+  - A resizable bottom dock, initially collapsed. **Validate** opens the single diagnostics list. Studio groups
+    missing handler and empty return-status messages for a placeholder End into one action in the inspector;
+    Freeze still checks the original validation result. **Runs & history** links the current run, event log and launch form.
+    Replay keeps a separate selection from design. Each followed root gate selects its site once unless history is
+    pinned. The dock also holds the form of a definition opened from the left and, with a run
     selected, the **Debugger** panes (`StudioDebugPanes`): data, computation, control and checks, all read from one
     cut. Clicking an event, a check or a value pins the cut there (a value also becomes the focus); while the run goes
     on only the "newer events" indication changes, and **Live** returns to the latest commit. A slow answer to an
@@ -150,8 +169,8 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   `debugger.stepModes` (`["into", "over", "out"]`) and the held gate allows them (Out is off at a root activation);
   each one posts `{command: "step", gate, mode}` to the run's commands.
 
-  The workspace stays the same while the dock changes: expanding a placed Agent, following a caller from the
-  **Library** tab and editing a Skill all open in the dock, and the canvas element, its zoom, scroll, node positions,
+  The workspace stays the same while the dock changes: expanding a placed Agent and editing a bound Skill
+  open in the dock. Following a caller in Library preserves that dock and the canvas element, its zoom, scroll, node positions,
   selection, keyboard focus and the stored draft are left as they were. An extraction the boundary check refuses
   (for example a Join without its Fork) shows `incomplete_boundary` with the nodes to add, keeps **Extract** disabled
   and changes nothing (the store answers `not_extractable`).
@@ -171,10 +190,10 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   newly required field) is refused at each port that reads the type. A folded collection lists its rows: pinning
   one is layout only, and exposing it to a free input port (`POST …/data/expose`) adds one typed projection task as
   a new revision, never a port per row; a restricted field is refused (`restricted_transfer`).
-- **Catalog** (`studio/catalogview.py`, `StudioCatalog.tsx`): the Designer's **Library** tab is WAW's `LibraryView`
+- **Catalog** (`studio/catalogview.py`, `StudioCatalog.tsx`): **Library → Catalog** uses WAW's `LibraryView`
   over the store (`…/components/library`, `…/components/library/skills/{definition}`,
   `…/components/library/skills/archive`): each Skill with its revisions, status (draft, revision, unused,
-  archived) and callers (the Agent revisions that pin it); **Open caller** opens the caller in the dock. A caller
+  archived) and callers (the Agent revisions that pin it); **Open caller** opens the caller in Components. A caller
   hidden from the viewer leaves no name, id or count. Archiving hides a revision from the default list; pins to it
   still resolve. `GET /stores/{store}/runs/{rid}/pins` lists a run's pins with their resolution: `exact` (the
   recorded revision and digest), or `missing_pin` when the bytes are gone; nothing newer is substituted and a launch
@@ -609,7 +628,8 @@ resolution fences the answer and fails the run with `access_denied`.
 | `GET /runs/{run}/transcript[?cut=N]` | message, question and answer items at their event cursors and the result with its End operation; reading sends nothing |
 
 The Interaction Panel (`frontend/src/components/StudioInteractionPanel.tsx`, API `studioInteractionApi.ts`) is the
-**Messages** tab of the Designer's dock. It offers the workflow's frozen revisions (newest first; a selected older
+**Interact** tab of the Designer's dock. It stays mounted across tab changes and dock collapse, preserving the
+conversation and in-progress answers. **Start run** creates a run; **Answer** continues one. The composer identifies the workflow and its frozen revisions (newest first; a selected older
 revision is never replaced by a newer one), Run Time as the only enabled target, the transcript of the current run,
 one answer box per open question and the run's other pending actions (an approval, with its grant) listed apart with
 no answer box. The result names its End operation and opens the run on that node. The unsent text is kept per store,

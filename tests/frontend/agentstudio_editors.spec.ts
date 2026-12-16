@@ -126,7 +126,7 @@ test("Agent Studio editors: a Model pins the adapter's settings, an unsupported 
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
-  await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
   await components(view);
   await view.locator('[data-testid="as-item"][data-kind="model"][data-name="Local"]').click();
   await expect(ed.getByTestId("as-title")).toHaveText("Local");
@@ -523,7 +523,7 @@ test("Agent Studio editors: an Agent binds its typed ports, an outcome, a new Sk
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
-  await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
   await components(view);
   await view.locator('[data-testid="as-item"][data-kind="agent"][data-name="Take"]').click();
   await expect(ed.getByTestId("as-title")).toHaveText("Take");

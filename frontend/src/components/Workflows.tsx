@@ -1,11 +1,18 @@
 /* Workflows: a visual editor for versioned workflow definitions (agents, tasks, waits, bounded loops) and the run
    view of the durable executor (backend/app/workflows, docs/WORKFLOWS.md). The canvas edits the definition; node
    positions are a separate layout and never change how a run executes. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, del, get, post, put } from "../api";
 import NativeWorkflowView from "./DataEditor";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
+import { chooseAction } from "./Confirm";
+
+/** The host keeps the editor across workspace switches. Ask only when replacing it. */
+export type WorkflowLeave = React.MutableRefObject<null | { dirty: () => boolean; leave: (proceed: () => void) => void }>;
+export function leaveWorkflow(ref: WorkflowLeave, proceed: () => void) {
+  if (ref.current) ref.current.leave(proceed); else proceed();
+}
 
 // --------------------------------------------------------------------------- types
 type Transition = { node?: string; repeat?: string; exit?: string };
@@ -533,7 +540,9 @@ export function WorkflowsList({ active, onOpen, version }: { active: string | nu
 }
 
 // --------------------------------------------------------------------------- the editor
-export default function WorkflowView({ id, onChanged, onDeleted }: { id: string; onChanged: () => void; onDeleted: () => void }) {
+export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown = true }: {
+  id: string; onChanged: () => void; onDeleted: () => void; leaveRef?: WorkflowLeave; shown?: boolean;
+}) {
   const [reg, setReg] = useState<Registry | null>(null);
   const [meta, setMeta] = useState<WfList | null>(null);
   const [def, setDef] = useState<Definition | null>(null);
@@ -620,7 +629,7 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
     }
   };
   const saveDraft = async () => {
-    if (!def) return;
+    if (!def) return false;
     const kept = { stored: text, layout: JSON.stringify(layout) };
     try {
       const r = await put<DraftInfo>(`/workflows/${id}/draft`, { definition: def, layout, baseRevision: base, token: draft?.token ?? null });
@@ -628,12 +637,27 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
       setStale(false);
       setMsg({ text: "draft saved (unpublished: Save publishes it as a revision once it is valid)" });
       onChanged();
+      return true;
     } catch (e) {
       const err = e as ApiError;
       if (err.code === "DRAFT_CONFLICT") setStale(true);
       setMsg({ text: err.message, error: true, code: err.code });
+      return false;
     }
   };
+  useLayoutEffect(() => {
+    if (!leaveRef || !def || def.schemaVersion === 3 || def.schemaVersion === 4) return;
+    const raw = tab === "json" && json !== JSON.stringify(def, null, 2);
+    if (!changed && !raw) return;
+    leaveRef.current = { dirty: () => true, leave: async (proceed) => {
+      const choice = await chooseAction({ title: "Unsaved workflow changes",
+        message: raw ? `Apply the JSON in ${id} before saving, or discard the edits.` : `Keep the edits to ${id} as an unpublished draft?`,
+        actions: [{ key: "discard", label: "Discard", danger: true }, ...(raw ? [] : [{ key: "save", label: "Save draft" }])],
+      });
+      if (choice === "discard" || (choice === "save" && await saveDraft())) proceed();
+    } };
+    return () => { leaveRef.current = null; };
+  });
   const discardDraft = async () => {
     if (!window.confirm(saved ? `Discard the unpublished draft of ${id}? The saved revisions stay.` : `Discard the unpublished draft ${id}? It was never published: nothing of it stays.`)) return;
     try {
@@ -736,7 +760,7 @@ export default function WorkflowView({ id, onChanged, onDeleted }: { id: string;
 
   if (!def) return <div className="agentsys-view">{msg && <div className={msg.error ? "error-text" : "muted"} style={{ padding: 12 }}>{msg.text}</div>}</div>;
   // schema 3 / 4 (native data-flow graphs): the Data editor
-  if (def.schemaVersion === 3 || def.schemaVersion === 4) return <NativeWorkflowView id={id} onChanged={onChanged} onDeleted={onDeleted} />;
+  if (def.schemaVersion === 3 || def.schemaVersion === 4) return <NativeWorkflowView id={id} onChanged={onChanged} onDeleted={onDeleted} leaveRef={leaveRef} shown={shown} />;
   const release = def.registry ?? meta?.currentRelease;
   const fixtures = meta?.fixtures.filter((f) => f.workflow === id && (!f.release || f.release === release)) ?? [];
   return (

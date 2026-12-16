@@ -7,7 +7,8 @@
 
    Nothing here knows a particular workflow: nodes and data are read through allNodes / allData (which recurse into
    loops), restricted fields are found by the paths the server lists, and row ids come from the mapping's candidates. */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { WorkflowLeave } from "./Workflows";
 import type React from "react";
 import { ApiError, del, get, post } from "../api";
 import { chooseAction, confirmAction } from "./Confirm";
@@ -689,7 +690,9 @@ interface RunDraft { viewer: string; fixture?: string; src: Record<string, strin
 const TABS = { design: "Design", json: "JSON", runs: "Runs" } as const;
 type Tab = keyof typeof TABS;
 
-export default function NativeWorkflowView({ id, onChanged, onDeleted }: { id: string; onChanged: () => void; onDeleted: () => void }) {
+export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef, shown }: {
+  id: string; onChanged: () => void; onDeleted: () => void; leaveRef?: WorkflowLeave; shown?: boolean;
+}) {
   const [st, setSt] = useState<Loaded | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("design");
@@ -701,6 +704,11 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted }: { id: s
   const [version, setVersion] = useState(0);
   const [runDraft, setRunDraft] = useState<RunDraft | null>(null);
   const guard = useGuard();
+  useLayoutEffect(() => {
+    if (!leaveRef) return;
+    leaveRef.current = { dirty: guard.any, leave: (proceed) => void guard.leave("revision", `Leaving ${id}`, proceed) };
+    return () => { leaveRef.current = null; };
+  }, [guard, id, leaveRef]);
   const seq = useSeq();
   const runSeq = useSeq();
   const base = `/workflows/${encodeURIComponent(id)}`;
@@ -832,7 +840,7 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted }: { id: s
         <EditorBar ed={ed} />
         {problems.length > 0 && <ul className="wf-problems" data-testid="wf-problems">{problems.map((p, i) => <li key={i} className="error-text"><code>{p.path}</code> {p.message}</li>)}</ul>}
         {tab === "design" && (
-          <NativeCanvas ed={ed} reg={reg} sel={sel} onSel={(k) => { if (k !== sel) void guard.leave("node", "Selecting another node", () => setSel(k)); }} viewer={viewer} fixtures={fixtures}
+          <NativeCanvas shown={shown} ed={ed} reg={reg} sel={sel} onSel={(k) => { if (k !== sel) void guard.leave("node", "Selecting another node", () => setSel(k)); }} viewer={viewer} fixtures={fixtures}
             runs={runs} run={run} setRun={setRun} onCommitted={committed}
             dataEditor={(key) => (saved && hasOwn(allData(saved), key)
               ? <DataInspector key={key} wf={id} d={saved} reg={reg} did={key} viewer={viewer} layout={ed.layout} saveLayout={ed.setLayout} fixtures={fixtures} runs={runs} run={run} setRun={setRun} version={version}
@@ -1038,7 +1046,7 @@ function StructureView({ api, d, reg, type, viewer, onMsg, onCommitted }: {
     }
   };
   useDirty(`schema:${type}`, draft != null && draft !== j(t)
-    ? { label: `the schema draft of ${type}`, lost: ["node", "view", "tab"], discard: () => setDraft(null) } : null);
+    ? { label: `the schema draft of ${type}`, lost: ["node", "view", "tab", "revision"], discard: () => setDraft(null) } : null);
   const check = async () => {
     if (draft == null) return;
     const n = seq.next();

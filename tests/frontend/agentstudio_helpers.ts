@@ -22,28 +22,35 @@ export async function login(page: Page): Promise<{ call: Call; errs: string[] }>
   return { call, errs };
 }
 
-/** Open Agent Studio, add a new store and a blank project in it. */
-export async function blankProject(page: Page, store: string, name = "Blank"): Promise<{ panel: Locator; view: Locator; project: string }> {
+export async function newStore(page: Page, store: string) {
   const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view");
-  // (an earlier test on this server may have left Agent Studio the open activity: clicking it again would fold it)
   if (!(await panel.isVisible())) await page.getByTestId("activity-agentstudio").click();
   await expect(panel).toBeVisible();
+  await panel.getByTestId("as-settings").click();
   await panel.getByTestId("as-new-store").fill(store);
   await panel.getByTestId("as-new-store-go").click();
   await expect(panel.getByTestId("as-store")).toHaveValue(store);
-  await expect(panel.getByTestId("as-store-status")).toHaveAttribute("data-ready", "true");
+  await expect(panel.getByTestId("as-project-new")).toBeEnabled();
+  return { panel, view };
+}
+
+/** Open the starter workflow, then return to the project's component list for component authoring. */
+export async function blankProject(page: Page, store: string, name = "Blank"): Promise<{ panel: Locator; view: Locator; project: string }> {
+  const { panel, view } = await newStore(page, store);
+  await panel.getByTestId("as-project-new").click();
   await panel.getByTestId("as-new-project").fill(name);
   await panel.getByTestId("as-new-project-go").click();
-  await expect(view).not.toHaveAttribute("data-project", "");
+  await expect(view.getByTestId("as-workflow").getByTestId("as-title")).toHaveText(name);
+  await components(view);
   return { panel, view, project: (await view.getAttribute("data-project"))! };
 }
 
-/** Show the component column: it is folded while a workflow is open (the canvas's palette lists the same
- * components); unfolding it is remembered for the rest of the test. */
+/** Enter the project Library and choose the component editor. */
 export async function components(view: Locator) {
-  const strip = view.getByTestId("as-components-unfold");
-  if (await strip.isVisible()) await strip.click();
-  await expect(view.getByTestId("as-components")).toBeVisible();
+  const button = view.getByTestId("as-tab-library"), list = view.getByTestId("as-components");
+  await button.click();
+  await view.getByTestId("as-library-components").click();
+  await expect(list).toBeVisible();
 }
 
 /** Create a component: its editor opens on a new draft. */
@@ -57,7 +64,7 @@ export async function create(view: Locator, kind: string, name: string): Promise
     await expect(wf.getByTestId("as-title")).toHaveText(name);
     return wf;
   }
-  const ed = view.getByTestId("as-editor");
+  const ed = view.getByTestId("as-library-space").getByTestId("as-editor");
   await expect(ed).toHaveAttribute("data-kind", kind);
   await expect(ed.getByTestId("as-title")).toHaveText(name);
   return ed;

@@ -26,16 +26,16 @@ function sitesOf(body: Record<string, unknown> | null): string[] {
 const parseOther = (t: string): unknown => { try { return JSON.parse(t); } catch { return t; } };
 const external = (w: Wait): boolean => !!w.event && w.event !== "studio.reply";
 
-export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0 = "normal", onView, follow = true, values = [] }: {
+export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode, setMode, onView, follow = true, values = [], replay }: {
   store: string; project: string; view: DefView; runs: RunRow[]; run: string | null; setRun: (r: string | null) => void;
-  mode?: "normal" | "debug"; onView?: (v: RunView | null) => void; follow?: boolean; values?: ValueVersion[];
+  mode: "normal" | "debug"; setMode: (mode: "normal" | "debug") => void;
+  onView: (v: RunView | null) => void; follow?: boolean; values?: ValueVersion[]; replay: boolean; ready: boolean;
 }) {
   const base = storePath(store);
   const [number, setNumber] = useState<number | null>(view.revisions.length ? view.revisions[view.revisions.length - 1].number : null);
   const [rev, setRev] = useState<{ revision: string; body: Record<string, unknown> } | null>(null);
   const [vals, setVals] = useState<Record<string, unknown>>({});
   const [frozen, setFrozen] = useState<Record<string, string>>({});
-  const [mode, setMode] = useState<"normal" | "debug">(mode0);
   const [rules, setRules] = useState<Rule[]>([]);
   const [rule, setRule] = useState<{ kind: "break" | "assert"; site: string; expr: string; round: string }>({ kind: "break", site: "", expr: "", round: "" });
   const [budget, setBudget] = useState("");
@@ -44,18 +44,33 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
   // the run this form launched: its line reads the run's status from the run list as it is followed
   const [launched, setLaunched] = useState<{ run: string; status: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setMode(mode0); }, [mode0]);
+  const panel = useRef<HTMLDivElement>(null);
+  const jump = (selector: string) => {
+    const el = panel.current?.querySelector<HTMLElement>(selector);
+    if (!el) return;
+    if (el instanceof HTMLDetailsElement) el.open = true;
+    el.scrollIntoView({ block: "start" });
+    (el.matches(".as-run") ? el : el.querySelector<HTMLElement>("summary, select"))?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
+    const body = panel.current?.closest(".as-dock-body");
+    if (body) body.scrollTop = 0;
+  }, [run, replay]);
   useEffect(() => { sget<{ types: Record<string, unknown> }>(`${base}/types`).then((r) => setTypes(r.types)).catch(() => undefined); }, [base]);
   useEffect(() => { if (view.revisions.length && (number == null || !view.revisions.some((r) => r.number === number))) setNumber(view.revisions[view.revisions.length - 1].number); }, [view.revisions]);
   const pick = view.revisions.find((r) => r.number === number);
   useEffect(() => {
-    if (!pick) { setRev(null); return; }
-    sget<{ revision: string; body: Record<string, unknown> }>(`${base}/revisions/${cap(pick.revision)}`).then(setRev).catch((e) => setMsg({ text: errText(e), error: true }));
+    setRev(null);
+    if (!pick) return;
+    let active = true;
+    sget<{ revision: string; body: Record<string, unknown> }>(`${base}/revisions/${cap(pick.revision)}`)
+      .then((r) => { if (active) setRev(r); }).catch((e) => { if (active) setMsg({ text: errText(e), error: true }); });
+    return () => { active = false; };
   }, [base, pick?.revision]);
   const ports = inputsOf(rev?.body ?? null);
   const sites = sitesOf(rev?.body ?? null);
   const launch = async () => {
-    if (!rev) return;
+    if (!rev || rev.revision !== pick?.revision) return;
     setBusy(true); setMsg(null); setLaunched(null);
     try {
       const inputs: Record<string, string> = {};
@@ -80,8 +95,21 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
     setRules([...rules, r]);
   };
   return (
-    <div className="as-runs" data-testid="as-runs">
-      <fieldset className="wf-fieldset" data-testid="as-launch">
+    <div ref={panel} className={`as-runs${replay ? " replay" : ""}`} data-testid="as-runs">
+      <div className="as-row as-history">
+        <label className="small">Run history{" "}
+          <select value={run ?? ""} onChange={(e) => setRun(e.target.value || null)} data-testid="as-run-pick">
+            <option value="">{runs.length ? "Choose a run…" : "No runs yet"}</option>
+            {runs.map((r) => <option key={r.id} value={r.id}>{short(r.id)} · revision {r.revision} · {r.status}</option>)}
+          </select>
+        </label>
+        {run && <>
+          <button className="btn small" disabled={!ready} onClick={() => { if (!replay) setRun(run); jump(".as-run"); }}>Current run</button>
+          <button className="btn small" disabled={!ready} onClick={() => jump(".as-events")} data-testid="as-event-log">Event log</button>
+          <button className="btn small" onClick={() => jump(".as-launch")}>New run</button>
+        </>}
+      </div>
+      <fieldset className="wf-fieldset as-launch" data-testid="as-launch">
         <legend>Launch</legend>
         {!view.revisions.length ? <div className="small muted">Freeze the workflow first: a run starts on a frozen revision.</div> : <>
           <label className="small">revision{" "}
@@ -117,17 +145,11 @@ export function RunsPanel({ store, project, view, runs, run, setRun, mode: mode0
               {rules.map((r, i) => <div key={r.id} className="small" data-testid="as-run-rule" data-site={r.site} data-kind={r.kind}>{r.kind} at <code>{r.site}</code>{r.round ? ` Round ${r.round}` : ""}{r.expr ? `: ${r.expr}` : ""} <button type="button" className="link-btn" onClick={() => setRules(rules.filter((_, n) => n !== i))}>remove</button></div>)}
             </div>
           )}
-          <button className="btn primary small" disabled={busy || !rev} onClick={() => void launch()} data-testid="as-launch-go">Launch</button>
+          <button className="btn primary small" disabled={busy || !rev || rev.revision !== pick?.revision} onClick={() => void launch()} data-testid="as-launch-go">Launch</button>
         </>}
         <Status msg={msg ?? (launched ? { text: `run ${short(launched.run)} launched (${runs.find((x) => x.id === launched.run)?.status ?? launched.status})` } : null)} />
       </fieldset>
-      <label className="small">run{" "}
-        <select value={run ?? ""} onChange={(e) => setRun(e.target.value || null)} data-testid="as-run-pick">
-          <option value="">—</option>
-          {runs.map((r) => <option key={r.id} value={r.id}>{short(r.id)} · revision {r.revision} · {r.status}</option>)}
-        </select>
-      </label>
-      {run && <RunDetail key={run} store={store} run={run} onFork={(r) => setRun(r)} onView={onView} follow={follow} />}
+      {run && <RunDetail key={run} store={store} run={run} onFork={(r) => setRun(r)} onView={onView} follow={follow} replay={replay} />}
     </div>
   );
 }
@@ -166,7 +188,7 @@ export function useRunEvents(store: string, run: string, onStatus: () => void, f
   return { events, live };
 }
 
-export function RunDetail({ store, run, onFork, onView, follow = true }: { store: string; run: string; onFork: (run: string) => void; onView?: (v: RunView | null) => void; follow?: boolean }) {
+export function RunDetail({ store, run, onFork, onView, follow = true, replay }: { store: string; run: string; onFork: (run: string) => void; onView?: (v: RunView | null) => void; follow?: boolean; replay?: boolean }) {
   const path = `${storePath(store)}/runs/${cap(run)}`;
   const [v, setV] = useState<RunView | null>(null);
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
@@ -176,15 +198,21 @@ export function RunDetail({ store, run, onFork, onView, follow = true }: { store
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [fork, setFork] = useState<{ boundary: Boundary; overrides: Record<string, string>; slots?: string[]; preview?: ForkPreview } | null>(null);
   const viewCb = useRef(onView);
-  viewCb.current = onView;
+  useEffect(() => { viewCb.current = onView; }, [onView]);
+  // A delayed status from a previous run or stop must not move the live inspector.
+  const latest = useRef(0);
   const refresh = useCallback(() => {
-    sget<RunView>(path).then((x) => { setV(x); viewCb.current?.(x); }).catch((e) => setMsg({ text: errText(e), error: true }));
+    const request = ++latest.current;
+    sget<RunView>(path).then((x) => {
+      if (latest.current !== request) return;
+      setV(x); viewCb.current?.(x);
+    }).catch((e) => { if (latest.current === request) setMsg({ text: errText(e), error: true }); });
     sget<{ verdicts: Verdict[] }>(`${path}/verdicts`).then((r) => setVerdicts(r.verdicts)).catch(() => undefined);
     sget<Record<string, unknown>>(`${path}/usage`).then(setUsage).catch(() => undefined);
     sget<{ boundaries: Boundary[] }>(`${path}/boundaries`).then((r) => setBounds(r.boundaries)).catch(() => undefined);
   }, [path]);
   useEffect(() => { refresh(); }, [refresh]);
-  useEffect(() => () => viewCb.current?.(null), []);
+  useEffect(() => () => { latest.current++; viewCb.current?.(null); viewCb.current = undefined; }, []);
   const { events, live } = useRunEvents(store, run, refresh, follow);
   const act = async (what: string, f: () => Promise<unknown>) => {
     setMsg(null);
@@ -193,7 +221,7 @@ export function RunDetail({ store, run, onFork, onView, follow = true }: { store
   if (!v) return <div className="muted small">{msg?.text ?? "Loading the run…"}</div>;
   const overrides = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).filter(([, t]) => t.trim() !== "").map(([k, t]) => [k, parseOther(t)]));
   return (
-    <div className="as-run" data-testid="as-run" data-run={run} data-status={v.status} data-live={live ? "true" : "false"}>
+    <div className="as-run" tabIndex={-1} data-testid="as-run" data-run={run} data-status={v.status} data-live={live ? "true" : "false"}>
       <div className="as-row">
         <b>run {short(run)}</b> <span data-testid="as-run-status">{v.status}</span>{v.exitReason ? <span className="muted"> ({v.exitReason})</span> : null}
         <span className="muted small">mode {v.mode} · origin {v.origin} · budget {v.budget.used}/{v.budget.limit}{v.round ? ` · ${v.loop} Round ${v.round}` : ""}</span>
@@ -202,7 +230,7 @@ export function RunDetail({ store, run, onFork, onView, follow = true }: { store
       </div>
       {v.outputs && <pre className="as-pre" data-testid="as-run-outputs">{j(v.outputs)}</pre>}
       <RunPins store={store} run={run} version={v.status} />
-      {v.gate && (
+      {v.gate && !replay && (
         <fieldset className="wf-fieldset" data-testid="as-gate" data-site={v.gate.site}>
           <legend>Held at {v.gate.site} ({v.gate.phase}{v.gate.round ? `, Round ${v.gate.round}` : ""}) by rule {v.gate.rule}</legend>
           {(["step", "continue", "stop"] as const).map((c) => <button key={c} className="btn small" onClick={() => void act(c, () => spost(`${path}/commands`, { command: c, gate: v.gate!.gate }))} data-testid={`as-gate-${c}`}>{c}</button>)}
@@ -242,8 +270,8 @@ export function RunDetail({ store, run, onFork, onView, follow = true }: { store
         </fieldset>
       )}
       {usage && <details className="small" data-testid="as-usage"><summary>usage</summary><pre className="as-pre">{j(usage)}</pre></details>}
-      <details className="small" open data-testid="as-events"><summary>events ({events.length}){live ? " · live" : ""}</summary>
-        <table className="as-table"><tbody>{events.map((e) => (
+      <details className="small as-events" open data-testid="as-events"><summary>Event log ({events.length}){live ? " · live" : ""}</summary>
+        <table className="as-table"><thead><tr>{["#", "Call", "Event", "Round", "Node", "Outcome", "Note"].map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead><tbody>{events.map((e) => (
           <tr key={e.cursor} data-testid="as-event" data-kind={e.kind}><td>{e.cursor}</td><td>{e.callPath ?? ""}</td><td>{e.kind}</td><td>{e.loop ? `${e.loop} R${e.round}` : ""}</td><td>{e.node ?? ""}</td><td>{e.outcome ?? ""}</td><td className="muted">{e.note ?? ""}</td></tr>
         ))}</tbody></table>
       </details>

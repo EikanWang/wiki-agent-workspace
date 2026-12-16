@@ -36,7 +36,7 @@ async function reviewFlow(page: Page, call: Call, store: string): Promise<Locato
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
-  await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
   await components(view);
   await view.locator('[data-testid="as-item"][data-kind="workflow"][data-name="Review"]').click();
   const wf = view.getByTestId("as-workflow");
@@ -97,6 +97,12 @@ test("Agent Studio debugger: the panes agree at a pinned failed check while the 
   await expect(dbg).toHaveAttribute("data-commit", at);
   const p0 = await panes(dbg);
   const cut0 = (await dbg.getAttribute("data-cut"))!;
+  await wf.getByTestId("as-tab-runs").click();
+  await wf.getByTestId("as-event-log").click();
+  await expect(wf.getByTestId("as-events").locator("summary")).toBeFocused();
+  await wf.getByTestId("as-tab-debugger").click();
+  await expect(dbg).toHaveAttribute("data-cut", cut0);
+  await expect(dbg).toHaveAttribute("data-focus", focus);
   // a slow reply to an older click lands after a newer one: it moves neither the cut nor the focus
   let held = 0;
   await page.route("**/pin", async (route) => {
@@ -208,8 +214,7 @@ test("Agent Studio debugger: with Follow live the canvas holds its pointer at th
   await expect(op(wf, "Sum")).toHaveAttribute("data-pointer", "before");
   await expect(wf.getByTestId("ncv-pointer")).toHaveAttribute("data-node", "Sum");
   await expect(op(wf, "Sum")).toHaveAttribute("data-state", "pending");
-  await op(wf, "Sum").focus();
-  await op(wf, "Sum").press("Enter");
+  // The live gate itself selects the node, without a click or keyboard action.
   const insp = wf.getByTestId("ncv-replay-inspector");
   await expect(insp).toHaveAttribute("data-node", "Sum");
   const left = insp.locator('[data-testid="ncv-rp-input"][data-port="left"]'), right = insp.locator('[data-testid="ncv-rp-input"][data-port="right"]');
@@ -228,7 +233,7 @@ test("Agent Studio debugger: with Follow live the canvas holds its pointer at th
   // Continue, followed live: the replay, its selector, the inspector and the launch line reach the committed end
   await bar.getByTestId("as-r-continue").click();
   await expect(bar.getByTestId("as-r-state")).toHaveText("completed", { timeout: 20000 });
-  await expect(wf.getByTestId("ncv-replay").locator("option:checked")).toContainText("completed");
+  await expect(wf.getByTestId("as-run-pick").locator("option:checked")).toContainText("completed");
   await expect(wf.getByTestId("ncv-replay-banner")).toContainText("completed");
   await expect(op(wf, "Sum")).toHaveAttribute("data-state", "ran");
   await expect(op(wf, "End")).toHaveAttribute("data-state", "ran");

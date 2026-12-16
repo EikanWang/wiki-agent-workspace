@@ -4,7 +4,7 @@
  *
  * Each test adds its own store (a new name per test), so nothing depends on an earlier test. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { components } from "./agentstudio_helpers";
+import { components, newStore } from "./agentstudio_helpers";
 
 const TOKEN = "test-access-token-0123456789abcdef";
 const TAKE_SKILL = `---
@@ -47,18 +47,13 @@ async function login(page: Page): Promise<{ call: Call; errs: string[] }> {
 
 /** Open Agent Studio, add a new store and a blank project in it. */
 async function blankProject(page: Page, store: string): Promise<{ panel: Locator; view: Locator; project: string }> {
-  await page.getByTestId("activity-agentstudio").click();
-  const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view");
-  await expect(panel).toBeVisible();
-  await panel.getByTestId("as-new-store").fill(store);
-  await panel.getByTestId("as-new-store-go").click();
-  await expect(panel.getByTestId("as-store")).toHaveValue(store);
-  await expect(panel.getByTestId("as-store-status")).toHaveAttribute("data-ready", "true");
+  const { panel, view } = await newStore(page, store);
   await expect(panel.getByTestId("as-projects")).toContainText("No project yet.");
+  await panel.getByTestId("as-project-new").click();
   await panel.getByTestId("as-new-project").fill("Blank");
   await panel.getByTestId("as-new-project-go").click();
   await expect(view).toHaveAttribute("data-store", store);
-  await expect(view).not.toHaveAttribute("data-project", "");
+  await expect(view.getByTestId("as-workflow").getByTestId("as-title")).toHaveText("Blank");
   return { panel, view, project: (await view.getAttribute("data-project"))! };
 }
 
@@ -181,7 +176,8 @@ async function drawTake(page: Page, view: Locator, agentRev: string): Promise<Lo
   await wf.getByTestId("ncv-route-kind-done").selectOption("node");
   await wf.getByTestId("ncv-route-target-done").selectOption("End");
   // the store checks the working copy: no diagnostics, it may be frozen
-  await expect(wf.getByTestId("ncv-diagnostics")).toContainText("none: the graph is valid");
+  await wf.getByTestId("as-d-validate").click();
+  await expect(wf.getByTestId("as-d-diagnostics")).toContainText("none: the graph is valid");
   await expect(wf.getByTestId("as-d-freeze")).toBeEnabled();
   await wf.getByTestId("as-d-freeze").click();
   await expect(wf).toHaveAttribute("data-saved", "1");
@@ -194,11 +190,15 @@ test("Agent Studio: a workflow drawn from a blank project is frozen, run and ste
   const store = `ui-${Date.now().toString(36)}`;
   const { view, project } = await blankProject(page, store);
   // Run Time only: Design Time is shown and disabled
-  await expect(view.getByTestId("as-mode-runtime")).toHaveAttribute("aria-pressed", "true");
-  await expect(view.getByTestId("as-mode-designtime")).toBeDisabled();
+  await view.getByTestId("as-tab-interact").click();
+  await expect(view.getByTestId("as-ip-runtime")).toHaveAttribute("aria-pressed", "true");
+  await expect(view.getByTestId("as-ip-design")).toBeDisabled();
+  await view.getByTestId("as-settings").click();
   await expect(view.getByTestId("as-whoami")).toContainText("local-owner");
-  // the new project is empty
-  expect((await call("GET", `/studio/stores/${store}/projects/${project}/catalog`)).body.definitions).toEqual([]);
+  await view.getByTestId("as-settings-close").click();
+  // The starter draft is the only definition. Draw a separate workflow below.
+  expect((await call("GET", `/studio/stores/${store}/projects/${project}/catalog`)).body.definitions)
+    .toMatchObject([{ kind: "workflow", name: "Blank", revisions: [] }]);
 
   const agentRev = await takeAgent(view, call, store, project);
   const wf = await drawTake(page, view, agentRev);
@@ -230,10 +230,9 @@ test("Agent Studio: a workflow drawn from a blank project is frozen, run and ste
   await expect(wf.locator('[data-testid="as-run-rule"][data-site="A"]')).toHaveAttribute("data-kind", "break");
   await wf.getByTestId("as-launch-go").click();
   await expect(run).not.toHaveAttribute("data-run", first!);
-  const gate = run.getByTestId("as-gate");
-  await expect(gate).toHaveAttribute("data-site", "A", { timeout: 20000 });
+  await expect(wf.getByTestId("as-stop")).toContainText("Paused before A", { timeout: 20000 });
   await expect(run).toHaveAttribute("data-status", /held|waiting|running/);
-  await gate.getByTestId("as-gate-continue").click();
+  await wf.getByTestId("as-r-continue").click();
   await expect(run).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   await expect(run.getByTestId("as-run-outputs")).toContainText('"left": 5');
   const debug = (await call("GET", `/studio/stores/${store}/runs/${await run.getAttribute("data-run")}`)).body;
@@ -250,6 +249,7 @@ test("Agent Studio: a reset asks for the store, empties only that store; a bad p
   await expect(panel.getByTestId("as-project")).toHaveCount(1);
   const before = (await call("GET", `/studio/stores/${store}`)).body.store;
 
+  await panel.getByTestId("as-settings").click();
   // cancelled: nothing changes
   await panel.getByTestId("as-reset").click();
   await expect(page.getByTestId("confirm-dialog")).toContainText(`Reset the store ${store}?`);
@@ -265,13 +265,16 @@ test("Agent Studio: a reset asks for the store, empties only that store; a bad p
   expect(((await call("GET", `/studio/stores/${other}/projects`)).body.projects as { name: string }[]).map((p) => p.name)).toEqual(["Kept"]);
 
   // a principal token the store does not know: every Studio call is refused, nothing is shown as the owner
+  await view.getByTestId("as-settings").click();
   await view.getByTestId("as-token").fill("not-a-token");
-  await view.getByTestId("as-token").blur();
+  await view.getByTestId("as-token-apply").click();
+  await panel.getByTestId("as-project-new").click();
   await panel.getByTestId("as-new-project").fill("Refused");
   await panel.getByTestId("as-new-project-go").click();
   await expect(panel.getByTestId("as-msg")).toHaveAttribute("data-error", "true");
-  await expect(panel.getByTestId("as-projects")).toContainText("No project yet.");
+  await expect(panel.getByTestId("as-picker-project")).toBeDisabled();
+  await view.getByTestId("as-settings").click();
   await view.getByTestId("as-token").fill("");
-  await view.getByTestId("as-token").blur();
+  await view.getByTestId("as-token-apply").click();
   expect(errs).toEqual([]);
 });

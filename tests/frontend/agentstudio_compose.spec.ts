@@ -33,9 +33,9 @@ function designer(view: Locator) {
   return { wf, bar: wf.getByTestId("as-design-bar").first(), cv: wf.getByTestId("as-d-canvas").first(), dock: wf.getByTestId("as-dock").first() };
 }
 const draftOf = async (call: Call, store: string, def: string) => (await call("GET", `/studio/stores/${store}/definitions/${def}`)).body;
-async function valid(cv: Locator) {
-  await expect(cv.getByTestId("ncv-diagnostics")).toHaveAttribute("data-state", "ready");
-  await expect(cv.getByTestId("ncv-diagnostics")).toHaveAttribute("data-count", "0");
+async function valid(wf: Locator) {
+  await expect(wf.getByTestId("ncv-diagnostics").first()).toHaveAttribute("data-state", "ready");
+  await expect(wf.getByTestId("ncv-diagnostics").first()).toHaveAttribute("data-count", "0");
 }
 /** A literal Integer data node `name` = `value` that nothing reads. */
 async function literal(cv: Locator, name: string, value: string) {
@@ -51,12 +51,13 @@ async function literal(cv: Locator, name: string, value: string) {
 async function runOnce(call: Call, store: string, d: ReturnType<typeof designer>, n: number) {
   await d.bar.getByTestId("as-d-run").click();
   await expect(d.dock).toHaveAttribute("data-tab", "runs");
-  await d.dock.getByTestId("as-run-revision").selectOption(String(n));
-  await d.dock.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
-  await d.dock.locator('[data-testid="as-run-input"][data-port="width"]').fill("3");
-  const run = d.dock.getByTestId("as-run");
+  const runs = d.dock.getByTestId("as-runs").filter({ visible: true });
+  await runs.getByTestId("as-run-revision").selectOption(String(n));
+  await runs.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
+  await runs.locator('[data-testid="as-run-input"][data-port="width"]').fill("3");
+  const run = runs.getByTestId("as-run");
   const before = (await run.count()) ? await run.getAttribute("data-run") : null;
-  await d.dock.getByTestId("as-launch-go").click();
+  await runs.getByTestId("as-launch-go").click();
   if (before) await expect(run).not.toHaveAttribute("data-run", before);
   await expect(run).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   const r = (await call("GET", `/studio/stores/${store}/runs/${await run.getAttribute("data-run")}`)).body;
@@ -114,7 +115,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await selectNode(cv, "A");
   await cv.getByTestId("ncv-route-kind-done").selectOption("node");
   await cv.getByTestId("ncv-route-target-done").selectOption("End");
-  await valid(cv);
+  await valid(d.wf);
   await bar.getByTestId("as-d-freeze").click();
   await expect(d.wf).toHaveAttribute("data-saved", "1");
   const leafRun = await runOnce(call, store, d, 1);
@@ -141,7 +142,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await panel.getByTestId("cmp-convert-go").click();
   await expect(panel.getByTestId("cmp-convert-msg")).toHaveAttribute("data-error", "true");
   await expect(panel.getByTestId("cmp-convert-msg")).toContainText("name_taken");
-  expect((await catalog(call, store, project)).filter((i) => i.kind === "workflow").map((i) => i.name)).toEqual(["Take once"]);
+  expect((await catalog(call, store, project)).filter((i) => i.kind === "workflow").map((i) => i.name).sort()).toEqual(["Blank", "Take once"]);
   v = await draftOf(call, store, caller);
   expect(v.draft.generation).toBe(gen);
   expect(v.draft.body.nodes.A).toMatchObject({ kind: "agent", handler: `agent.${agent}` });
@@ -211,7 +212,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   expect((await draftOf(call, store, caller)).draft.body.nodes.A).toEqual(callNode);
 
   // the caller frozen with the call (revision 2) gives the leaf's results
-  await valid(cv);
+  await valid(d.wf);
   await bar.getByTestId("as-d-freeze").click();
   await expect(d.wf).toHaveAttribute("data-saved", "2");
   const callRun = await runOnce(call, store, d, 2);
@@ -221,7 +222,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await dock.getByTestId("as-tab-component").click();
   await expect(child).toBeVisible();
   await literal(child.getByTestId("as-d-canvas"), "extra", "7");
-  await valid(child.getByTestId("as-d-canvas"));
+  await valid(child);
   await child.getByTestId("as-d-freeze").click();
   await expect(child).toHaveAttribute("data-saved", "2");
   let items = await catalog(call, store, project);
@@ -256,7 +257,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await selectData(cv, "spare");
   await cv.getByTestId("ncv-data-literal").fill("5");
   await cv.getByTestId("ncv-data-literal").press("Enter");
-  await valid(cv);
+  await valid(d.wf);
   await bar.getByTestId("as-d-freeze").click();
   await expect(d.wf).toHaveAttribute("data-saved", "4");
   await selectNode(cv, "A");
@@ -296,7 +297,7 @@ test("Agent Studio composition: nodes marked on the canvas are extracted into a 
   await selectNode(cv, "A");
   await cv.getByTestId("ncv-route-kind-done").selectOption("node");
   await cv.getByTestId("ncv-route-target-done").selectOption("End");
-  await valid(cv);
+  await valid(d.wf);
   await bar.getByTestId("as-d-freeze").click();
   await expect(d.wf).toHaveAttribute("data-saved", "1");
   const flat = await runOnce(call, store, d, 1);
@@ -322,7 +323,7 @@ test("Agent Studio composition: nodes marked on the canvas are extracted into a 
   expect(v.draft.body.nodes.A).toBeUndefined();
   await expect(op(cv, res.callNode)).toBeVisible();
   await expect(op(cv, "A")).toHaveCount(0);
-  await valid(cv);
+  await valid(d.wf);
   await bar.getByTestId("as-d-freeze").click();
   await expect(d.wf).toHaveAttribute("data-saved", "2");
   expect(result(await runOnce(call, store, d, 2))).toEqual(result(flat));

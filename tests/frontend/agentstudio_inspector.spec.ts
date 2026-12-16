@@ -1,0 +1,30 @@
+import { expect, test } from "@playwright/test";
+import { login, newStore, selectNode, op } from "./agentstudio_helpers";
+
+test("The Studio inspector configures the selected End and keeps real port problems visible", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { errs } = await login(page);
+  const { panel, view } = await newStore(page, `inspect-${Date.now().toString(36)}`);
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Order summary");
+  await panel.getByTestId("as-new-project-go").click();
+  const wf = view.getByTestId("as-workflow");
+  await wf.getByRole("button", { name: "Configure End", exact: true }).click();
+  await expect(wf.getByLabel("Configure End")).toBeFocused();
+  await wf.getByTestId("as-d-validate").click();
+  await expect(wf.getByTestId("as-d-diagnostics")).toHaveAttribute("data-state", "ready");
+  const inspector = wf.getByRole("region", { name: "Inspector" });
+  await expect(wf).not.toContainText("no handler None");
+  await expect(wf.getByTestId("as-d-diagnostic").filter({ hasText: "Configure End" })).toHaveCount(1);
+  await expect(wf.getByTestId("as-d-freeze")).toBeDisabled();
+  await wf.getByRole("button", { name: "Add input" }).click();
+  await inspector.getByRole("button", { name: "Values", exact: true }).click();
+  await expect(inspector.getByText("Values and history", { exact: true })).toBeFocused();
+  await selectNode(wf, "End");
+  await expect.poll(() => inspector.evaluate(el => el.scrollTop)).toBe(0);
+  await inspector.getByLabel("Configure End").selectOption("core.value-end@1");
+  await expect(op(wf, "End")).toContainText("core.value-end@1");
+  await expect(wf.locator('[data-testid="as-d-diagnostic"][data-node="End"][data-port]')).toContainText(/value/i);
+  await expect(wf.getByTestId("as-d-freeze")).toBeDisabled();
+  expect(errs).toEqual([]);
+});

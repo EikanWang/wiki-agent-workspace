@@ -339,11 +339,13 @@ def capabilities(db, actor: str, kind: str | None = None) -> list[dict[str, Any]
 
 
 # ====================================================================== projects
-def create_project(db, actor: str, name: Any, key: Any = None) -> dict[str, Any]:
+def create_project(db, actor: str, name: Any, key: Any = None, with_root: bool = False) -> dict[str, Any]:
     if not (isinstance(name, str) and NAME.fullmatch(name)):
         raise bad("project name must be 1-80 letters, digits, spaces or ._-", location="name")
     if "admin" not in caps(db, actor, "local"):
         raise forbidden("creating projects requires admin")
+    if not isinstance(with_root, bool):
+        raise bad("withRoot must be a boolean", location="withRoot")
 
     def make():
         pid = "p" + new_id()[:15]
@@ -358,8 +360,17 @@ def create_project(db, actor: str, name: Any, key: Any = None) -> dict[str, Any]
             for c in REVIEWER_CAPS:
                 db.execute("INSERT INTO project_grant(principal_id,project_id,capability,granted_seq) VALUES(?,?,?,?)",
                            (REVIEWER, pid, c, seq))
-        return {"project": pid, "name": name, "origin": "blank"}
-    return receipt(db, actor, "project", key, {"name": name}, make)
+        result = {"project": pid, "name": name, "origin": "blank"}
+        if with_root:
+            # One transaction and receipt for both objects. Run inputs live in the initially empty data map.
+            graph = empty_body("workflow")
+            graph["nodes"]["End"] = {"kind": "end", "in": {}, "out": {}}
+            graph["returns"] = []
+            root = create_draft(db, actor, {"project": pid, "kind": "workflow", "name": name, "body": graph})
+            result["root"] = root["definition"]
+        return result
+    payload = {"name": name, "withRoot": True} if with_root else {"name": name}
+    return receipt(db, actor, "project", key, payload, make)
 
 
 def list_projects(db, actor: str) -> list[dict[str, Any]]:

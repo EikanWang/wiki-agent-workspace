@@ -93,14 +93,15 @@ function Diags({ list }: { list: Diag[] }) {
 }
 
 function Callers({ list, empty }: { list: Caller[]; empty: string }) {
-  const { onOpenCaller } = useLib();
+  const { onOpenCaller, features } = useLib();
   if (!list.length) return <span className="muted">{empty}</span>;
   return (
     <ul className="lib-callers">
       {list.map((c) => (
         <li key={`${c.workflow}@${c.revision}/${c.nodePath.join("/")}`} data-testid="lib-caller" data-workflow={c.workflow}>
           <code>{c.workflow}</code> revision {c.revision} · <code>{c.nodePath.join("/")}</code> <span className="muted">({c.registry})</span>{" "}
-          {onOpenCaller ? <button className="btn small" onClick={() => onOpenCaller(c)} data-testid="lib-open-caller" title="Open this caller">Open caller</button> : <button className="btn small" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: c.workflow, revision: c.revision, nodePath: c.nodePath, returnTo: `wf:${c.workflow}` }))}
+          {onOpenCaller && <button className="btn small" onClick={() => onOpenCaller(c)} data-testid="lib-open-caller" title="Open this caller">Open caller</button>}
+          {features.drafts && <button className="btn small" onClick={() => openSkillPackage(boundSkillId({ host: "local", workflow: c.workflow, revision: c.revision, nodePath: c.nodePath, returnTo: `wf:${c.workflow}` }))}
             title="Open the Skill this Agent node binds, read-only">Open bound Skill</button>}
         </li>
       ))}

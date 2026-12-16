@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError, MachineInfo, del, get, post, put } from "../api";
 import { AgentsMdList, atMachine, onMachine, ticked, type AgentsMdFile } from "./AgentsMd";
@@ -30,6 +30,34 @@ export interface SystemDef {
 }
 interface SystemRow { id: string; name: string; description: string; agents: number; modules?: number; updated: string | null }
 interface Template { id: string; title: string; about: string }
+
+// Both activities edit the same records. A departing editor queues its last edit before
+// the next editor reads, including when another PUT is already in flight. Keep rejected
+// changes in this signed-in window so the user can correct them on reopening the team.
+export function createTeamSession() {
+  let tail = Promise.resolve();
+  const failed = new Map<string, { draft: SystemDef; error: string }>();
+  function write<T>(action: () => Promise<T>) {
+    const result = tail.then(action);
+    tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  return {
+    ready: () => tail, write, failed,
+    editor: null as null | { id: string; rename: (name: string) => void },
+    save: (draft: SystemDef) => write(async () => {
+      const { id, agents, edges, entry, limits, name, description } = draft;
+      try {
+        await put(`/agent-systems/${id}`, { name, description, agents, edges, entry, limits });
+        failed.delete(id);
+      } catch (e) {
+        failed.set(id, { draft, error: (e as ApiError).message });
+        throw e;
+      }
+    }),
+  };
+}
+export const TeamSession = createContext<ReturnType<typeof createTeamSession> | null>(null);
 /** `own`: a skill of the app's own, made in the designer (offered to every agent); `reference`: the reference folder of
  * the agent it was found in (offered to that agent only) */
 interface Skill { name: string; description: string; path: string; folder: string; own?: boolean; reference?: string; skillFolder?: string; single?: boolean }
@@ -97,11 +125,16 @@ function nameAt(tree: SystemDef, key: string): string {
 }
 
 /** The agent systems in the sidebar, and a new one from a template. */
-export function AgentSystemsPanel({ active, onOpen, version, onRenamed }: {
+export function AgentSystemsPanel({ active, onOpen, version, onRenamed, title = "Agent systems" }: {
   active: string | null; onOpen: (id: string) => void; version: number;
+  title?: string;
   /** a system renamed from the list (✎): the open view shows the new name */
   onRenamed?: (id: string, name: string) => void;
 }) {
+  const session = useContext(TeamSession)!;
+  const request = useRef(0);
+  const mounted = useRef(false);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [rows, setRows] = useState<SystemRow[] | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [tpl, setTpl] = useState("supervisor");
@@ -113,7 +146,15 @@ export function AgentSystemsPanel({ active, onOpen, version, onRenamed }: {
     if (!name || name === rows?.find((r) => r.id === id)?.name) return;
     setErr(null);
     try {
-      await put(`/agent-systems/${id}/name`, { name });
+      if (session.editor?.id === id) {
+        session.editor.rename(name);
+        return;
+      }
+      await session.write(async () => {
+        await put(`/agent-systems/${id}/name`, { name });
+        const pending = session.failed.get(id);
+        if (pending) pending.draft = { ...pending.draft, name };
+      });
       setRows((rs) => rs?.map((r) => (r.id === id ? { ...r, name } : r)) ?? rs);
       onRenamed?.(id, name);
     } catch (e) {
@@ -121,28 +162,31 @@ export function AgentSystemsPanel({ active, onOpen, version, onRenamed }: {
     }
   };
   const load = useCallback(async () => {
+    const n = ++request.current;
     try {
+      await session.ready();
       const r = await get<{ systems: SystemRow[]; templates: Template[] }>("/agent-systems");
+      if (n !== request.current) return;
       setRows(r.systems);
       setTemplates(r.templates);
     } catch (e) {
-      setErr((e as ApiError).message);
+      if (n === request.current) setErr((e as ApiError).message);
     }
-  }, []);
+  }, [session]);
   useEffect(() => { void load(); }, [load, version]);
   const create = async () => {
     setErr(null);
     try {
-      const s = await post<SystemDef>("/agent-systems", { template: tpl });
+      const s = await session.write(() => post<SystemDef>("/agent-systems", { template: tpl }));
       await load();
-      onOpen(s.id);
+      if (mounted.current) onOpen(s.id);
     } catch (e) {
       setErr((e as ApiError).message);
     }
   };
   return (
     <div className="agentsys-panel" data-testid="agentsys-panel">
-      <div className="panel-head"><span className="panel-title">Agent systems</span></div>
+      <div className="panel-head"><span className="panel-title">{title}</span></div>
       <div className="agentsys-new">
         <select value={tpl} onChange={(e) => setTpl(e.target.value)} aria-label="Template" data-testid="agentsys-template"
           title={templates.find((t) => t.id === tpl)?.about}>
@@ -171,7 +215,8 @@ export function AgentSystemsPanel({ active, onOpen, version, onRenamed }: {
                 title="Double-click to rename">{r.name}</span>
             )}
             <span className="muted small">{r.agents - (r.modules ?? 0)} agent{r.agents - (r.modules ?? 0) === 1 ? "" : "s"}
-                  {r.modules ? ` · ${r.modules} module${r.modules === 1 ? "" : "s"}` : ""}</span></span>
+                  {r.modules ? ` · ${r.modules} module${r.modules === 1 ? "" : "s"}` : ""}</span>
+            {session.failed.has(r.id) && <span className="small error-text">Unsaved edits</span>}</span>
           {editing?.id !== r.id && (
             <button className="icon-btn small agentsys-rename" title="Rename (Enter saves, Esc cancels)" aria-label={`Rename ${r.name}`}
               onClick={(e) => { e.stopPropagation(); setEditing({ id: r.id, draft: r.name }); }} data-testid="agentsys-rename">✎</button>
@@ -221,7 +266,7 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states, moduleText, onOp
   };
   const up = () => { setDrag(null); setLinking(null); };
   return (
-    <div className="agentsys-graph-box">
+    <div className="agentsys-graph-box" tabIndex={0} role="region" aria-label="Team graph">
       <svg ref={ref} width={width} height={height} className={`agentsys-graph ${linking ? "linking" : ""}`} onPointerMove={move} onPointerUp={up}
         onPointerLeave={up} onClick={(e) => { if (linked.current) linked.current = false; else if (e.target === ref.current) onSel?.(null); }} data-testid="agentsys-graph">
         <defs>
@@ -266,6 +311,8 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states, moduleText, onOp
           return (
             <g key={a.id} transform={`translate(${a.x},${a.y})`} className={`agentsys-node ${mod ? "module" : ""} ${selected ? "selected" : ""} ${st ? "st-" + st : ""}`}
               data-testid="agentsys-node" data-agent={a.id} data-module={mod ? "1" : undefined}
+              tabIndex={onSel ? 0 : undefined} role={onSel ? "button" : undefined} aria-label={a.name}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSel?.({ t: "agent", id: a.id }); } }}
               onDoubleClick={(e) => { if (mod && onOpen) { e.stopPropagation(); onOpen(a); } }}
               onPointerDown={(e) => {
                 if (!onMove) return;
@@ -311,17 +358,20 @@ function slug(name: string, taken: string[]): string {
 
 /** An agent system: its design (agents, modules, links, skills, machines) and its runs. Opening a module shows the
  * system it runs, with breadcrumbs back to the systems it was opened from. */
-export default function AgentSystemView({ id, machines, onChanged, onDeleted, onOpenSystem, openRun, renamed }: {
+export default function AgentSystemView({ id, machines, onChanged, onDeleted, onOpenSystem, openRun, renamed, studioRun }: {
   id: string; machines: MachineInfo[]; onChanged: () => void; onDeleted: () => void; onOpenSystem?: (id: string) => void;
   /** a run to show (from "open the run" on a discussion's answer); `at` makes the same run open again */
   openRun?: { run: string; at: number } | null;
   /** the last system renamed from the side list: its new name replaces the old one here (title, breadcrumbs, modules) */
   renamed?: { id: string; name: string; at: number } | null;
+  /** Studio remembers the selected run across workspace switches without keeping a second poller. */
+  studioRun?: React.MutableRefObject<{ team: string; run: string } | null>;
 }) {
+  const session = useContext(TeamSession)!;
   const [sys, setSys] = useState<SystemDef | null>(null);
   const [opts, setOpts] = useState<Options | null>(null);
   const [all, setAll] = useState<SystemRow[]>([]);
-  const [tab, setTab] = useState<"design" | "runs">("design");
+  const [tab, setTab] = useState<"design" | "runs">(studioRun?.current?.team === id ? "runs" : "design");
   const [sel, setSel] = useState<Sel>(null);
   const [kind, setKind] = useState<LinkKind>("delegate");
   const [save, setSave] = useState<"saved" | "saving" | "dirty" | string>("saved");
@@ -331,24 +381,40 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
   const navTo = useRef<string | null>(null); // the system being opened from a module or a breadcrumb (keeps the trail)
   const timer = useRef<number | null>(null);
   const latest = useRef<SystemDef | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let active = true;
+    latest.current = null;
     setSys(null);
     setSel(null);
     setSave("saved");
     setHint(null);
     if (navTo.current !== id) setTrail([]);
     navTo.current = null;
-    get<SystemDef>(`/agent-systems/${id}`).then(setSys).catch((e) => setSave((e as ApiError).message));
-    get<{ systems: SystemRow[] }>("/agent-systems").then((r) => setAll(r.systems)).catch(() => undefined);
-  }, [id]);
+    const load = async () => {
+      // A list rename can land while the editor is still loading. Re-read in that case.
+      while (active) {
+        const barrier = session.ready();
+        await barrier;
+        if (!active) return;
+        const s = await get<SystemDef>(`/agent-systems/${id}`);
+        if (!active) return;
+        if (barrier !== session.ready()) continue;
+        const pending = session.failed.get(id);
+        latest.current = pending?.draft ?? s;
+        setSys(latest.current);
+        if (pending) setSave(pending.error);
+        get<{ systems: SystemRow[] }>("/agent-systems").then((r) => { if (active) setAll(r.systems); }).catch(() => undefined);
+        return;
+      }
+    };
+    void load().catch((e) => { if (active) setSave((e as ApiError).message); });
+    return () => { active = false; };
+  }, [id, session]);
   useEffect(() => { get<Options>("/agent-systems-options").then(setOpts).catch(() => undefined); }, []);
   useEffect(() => { if (openRun) setTab("runs"); }, [openRun]);
   useEffect(() => {
     if (!renamed) return;
     const { id: rid, name } = renamed;
-    // a save still pending here must not put the old name back
-    if (latest.current?.id === rid) latest.current = { ...latest.current, name };
-    setSys((s) => (s && s.id === rid ? { ...s, name } : s));
     setTrail((t) => t.map((x) => (x.id === rid ? { ...x, name } : x)));
     setAll((rows) => rows.map((x) => (x.id === rid ? { ...x, name } : x)));
   }, [renamed]);
@@ -358,30 +424,46 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
     timer.current = null;
     setSave("saving");
     try {
-      const { id: sid, agents, edges, entry, limits, name, description } = s;
-      await put(`/agent-systems/${sid}`, { name, description, agents, edges, entry, limits });
-      setSave((v) => (latest.current === s ? "saved" : v));
-      onChanged();
+      await session.save(s);
+      if (latest.current === s) setSave("saved");
     } catch (e) {
-      setSave((e as ApiError).message);
+      if (latest.current === s) setSave((e as ApiError).message);
+    } finally {
+      onChanged();
     }
-  }, [onChanged]);
-  useEffect(() => () => { if (timer.current) { window.clearTimeout(timer.current); void flush(); } }, [flush]);
-  const edit = (fn: (s: SystemDef) => SystemDef) => {
-    setSys((cur) => {
-      if (!cur) return cur;
-      const next = fn(cur);
-      latest.current = next;
-      return next;
-    });
+  }, [onChanged, session]);
+  useLayoutEffect(() => () => {
+    if (timer.current) { window.clearTimeout(timer.current); void flush(); }
+  }, [id, flush]);
+  // A user can keep typing while a PUT is in flight. Drain the debounce and the
+  // shared queue until both describe the same edit, including title edits on Runs.
+  const savedForRun = async () => {
+    const editor = session.editor;
+    while (editor?.id === id && session.editor === editor && latest.current?.id === id) {
+      if (timer.current) { window.clearTimeout(timer.current); void flush(); }
+      const barrier = session.ready();
+      await barrier;
+      if (timer.current || barrier !== session.ready()) continue;
+      return session.editor === editor && !session.failed.has(id);
+    }
+    return false;
+  };
+  const edit = useCallback((fn: (s: SystemDef) => SystemDef) => {
+    if (!latest.current) return;
+    latest.current = fn(latest.current);
+    setSys(latest.current);
     setSave("dirty");
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void flush(), 600);
-  };
+  }, [flush]);
+  useLayoutEffect(() => {
+    if (!sys) return;
+    session.editor = { id, rename: (name) => edit((s) => ({ ...s, name })) };
+    return () => { session.editor = null; };
+  }, [session, id, !!sys, edit]);
   if (!sys) return <div className="agentsys-view"><div className="muted">{save !== "saved" ? save : "Loading…"}</div></div>;
-  const openSystem = async (target: string, nextTrail: { id: string; name: string }[]) => {
+  const openSystem = (target: string, nextTrail: { id: string; name: string }[]) => {
     if (!onOpenSystem || target === sys.id) return;
-    if (timer.current) { window.clearTimeout(timer.current); await flush(); }
     setTrail(nextTrail);
     navTo.current = target;
     onOpenSystem(target);
@@ -443,10 +525,9 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
   const remove = async () => {
     if (!window.confirm(`Delete the agent system "${sys.name}"? Its runs stay in the list of runs until you delete them.`)) return;
     try {
-      if (timer.current) window.clearTimeout(timer.current);
-      timer.current = null;
-      latest.current = null;
-      await del(`/agent-systems/${sys.id}`);
+      if (timer.current) { window.clearTimeout(timer.current); void flush(); }
+      await session.write(() => del(`/agent-systems/${sys.id}`));
+      session.failed.delete(sys.id);
       onDeleted();
     } catch (e) {
       setSave((e as ApiError).message);
@@ -466,13 +547,23 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
       <div className="agentsys-head">
         <input className="agentsys-name" value={sys.name} maxLength={120} onChange={(e) => edit((s) => ({ ...s, name: e.target.value }))} aria-label="Name of the system"
           data-testid="agentsys-name" />
-        <nav className="agentsys-tabs">
-          <button className={tab === "design" ? "active" : ""} onClick={() => setTab("design")} data-testid="agentsys-tab-design">Design</button>
-          <button className={tab === "runs" ? "active" : ""} onClick={async () => { if (timer.current) { window.clearTimeout(timer.current); await flush(); } setTab("runs"); }}
+        <nav className="agentsys-tabs" aria-label="Team views">
+          <button className={tab === "design" ? "active" : ""} aria-pressed={tab === "design"} onClick={() => { if (studioRun) studioRun.current = null; setTab("design"); }} data-testid="agentsys-tab-design">Design</button>
+          <button className={tab === "runs" ? "active" : ""} aria-pressed={tab === "runs"} onClick={async () => { if (await savedForRun()) setTab("runs"); }}
             data-testid="agentsys-tab-runs">▶ Deploy &amp; runs</button>
         </nav>
+        {studioRun && tab === "design" && <label className="small">Find agent{" "}
+          <select value={sel?.t === "agent" ? sel.id : sel ? ":link" : ""} onChange={(e) => {
+            const aid = e.target.value;
+            if (inspPane.folded) inspPane.setFolded(false);
+            setSel(aid ? { t: "agent", id: aid } : null);
+            const node = e.currentTarget.closest(".agentsys-view")?.querySelector<SVGGElement>(`[data-agent="${CSS.escape(aid)}"]`);
+            requestAnimationFrame(() => node?.scrollIntoView({ block: "nearest", inline: "center" }));
+          }}><option value="">Team settings</option>{link && <option disabled value=":link">Link settings</option>}
+            {sys.agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+        </label>}
         <span className={`muted small agentsys-save ${save !== "saved" && save !== "saving" && save !== "dirty" ? "error" : ""}`} data-testid="agentsys-save">
-          {save === "saved" ? "saved" : save === "saving" || save === "dirty" ? "saving…" : save}</span>
+          {save === "saved" ? "saved" : save === "saving" || save === "dirty" ? "saving…" : `Unsaved: ${save}`}</span>
       </div>
       {tab === "design" ? (
         <div className="agentsys-design">
@@ -489,14 +580,7 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
               {hint && <span className="error-text small">{hint}</span>}
             </div>
             <Graph sys={sys} sel={sel} onSel={setSel} kind={kind} onLink={addLink} moduleText={moduleText} onOpen={openModule}
-              onMove={(aid, x, y) => setSys((s) => {
-                if (!s) return s;
-                const next = { ...s, agents: s.agents.map((a) => (a.id === aid ? { ...a, x, y } : a)) };
-                latest.current = next;
-                if (timer.current) window.clearTimeout(timer.current);
-                timer.current = window.setTimeout(() => void flush(), 600);
-                return next;
-              })} />
+              onMove={(aid, x, y) => edit((s) => ({ ...s, agents: s.agents.map((a) => (a.id === aid ? { ...a, x, y } : a)) }))} />
             <div className="agentsys-legend small">
               {(Object.keys(KIND_TEXT) as LinkKind[]).map((k) => <span key={k}><span className={`agentsys-swatch ${k}`} /> A {KIND_TEXT[k]} B</span>)}
               <span>★ entry agent (gets the task) · ⏸ waits for your approval · ⇉ delegates before answering · ▣ module: another system working as one agent (double-click to open it)</span>
@@ -570,7 +654,7 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
           </div>}
         </div>
       ) : (
-        <Runs sys={sys} openRun={openRun ?? null} />
+        <Runs key={sys.id} sys={sys} openRun={openRun ?? null} studioRun={studioRun} savedForRun={savedForRun} />
       )}
     </div>
   );
@@ -968,29 +1052,62 @@ function routeText(r: Record<string, unknown> | null): string | null {
   return null;
 }
 
-function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: number } | null }) {
+function Runs({ sys, openRun, studioRun, savedForRun }: {
+  sys: SystemDef; openRun: { run: string; at: number } | null;
+  studioRun?: React.MutableRefObject<{ team: string; run: string } | null>; savedForRun: () => Promise<boolean>;
+}) {
+  const session = useContext(TeamSession)!;
+  const detail = useRef<HTMLDivElement>(null);
+  const jump = (selector: string) => {
+    const target = detail.current?.querySelector<HTMLElement>(selector);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
+  };
   const [rows, setRows] = useState<RunRow[]>([]);
   const listPane = usePane("agentsys.runlist", 260, 160, 700);
   const [task, setTask] = useState("");
+  // A remembered Studio selection is only a hint: another view may have deleted it.
+  // Explicit discussion links, clicks and launches take precedence over list responses.
+  const remembered = useRef(studioRun?.current?.team === sys.id ? studioRun.current.run : null);
   const [open, setOpen] = useState<string | null>(openRun?.run ?? null);
+  useEffect(() => { if (studioRun && open) studioRun.current = { team: sys.id, run: open }; }, [studioRun, sys.id, open]);
   useEffect(() => { if (openRun) setOpen(openRun.run); }, [openRun]);
-  const [run, setRun] = useState<Run | null>(null);
+  const [loaded, setRun] = useState<Run | null>(null);
+  const run = loaded?.id === open ? loaded : null;
+  const [starting, setStarting] = useState(false);
+  const launching = useRef(false);
+  const [acting, setActing] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [runPath, setRunPath] = useState<string[]>([]);
-  useEffect(() => setRunPath([]), [open]);
+  useEffect(() => { setRunPath([]); setNotes({}); setErr(null); }, [open]);
+  const listRequest = useRef(0);
   const loadRows = useCallback(async () => {
+    const request = ++listRequest.current;
     try {
       const r = await get<{ runs: RunRow[] }>(`/agent-systems/${sys.id}/runs`);
+      if (request !== listRequest.current) return;
       setRows(r.runs);
-      setOpen((o) => o ?? r.runs[0]?.id ?? null);
+      const restore = remembered.current;
+      remembered.current = null;
+      const fallback = r.runs.find((row) => row.id === restore) ?? r.runs[0];
+      if (!fallback && studioRun?.current?.team === sys.id && studioRun.current.run === restore) studioRun.current = null;
+      setOpen((o) => o ?? fallback?.id ?? null);
     } catch (e) {
       setErr((e as ApiError).message);
     }
-  }, [sys.id]);
+  }, [sys.id, studioRun]);
   useEffect(() => { void loadRows(); }, [loadRows]);
+  // The open run has its own detail poll; keep other live rows current while browsing history.
+  const otherLive = rows.some((r) => r.id !== open && RUNNING(r.status));
+  useEffect(() => {
+    if (!otherLive) return;
+    const timer = window.setInterval(() => void loadRows(), 4000);
+    return () => window.clearInterval(timer);
+  }, [loadRows, otherLive]);
   useEffect(() => {
     if (!open) { setRun(null); return; }
+    if (acting) return; // invalidate the pre-approval poll; resume with a fresh read after the action
     let alive = true;
     let t: number | undefined;
     const tick = async () => {
@@ -1006,26 +1123,36 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
     };
     void tick();
     return () => { alive = false; window.clearTimeout(t); };
-  }, [open, loadRows]);
+  }, [open, loadRows, acting]);
   const start = async () => {
+    if (launching.current || !task.trim() || !sys.agents.length) return;
+    launching.current = true;
+    setStarting(true);
     setErr(null);
     try {
-      const r = await post<Run>(`/agent-systems/${sys.id}/runs`, { task });
+      if (!(await savedForRun())) { setErr("Run not started. Correct the unsaved team settings and try again."); return; }
+      // A different activity reopening the team waits for this launch before reading history.
+      const r = await session.write(() => post<Run>(`/agent-systems/${sys.id}/runs`, { task }));
       setTask("");
       setOpen(r.id);
       await loadRows();
     } catch (e) {
       setErr((e as ApiError).message);
+    } finally {
+      launching.current = false;
+      setStarting(false);
     }
   };
   const act = async (fn: () => Promise<unknown>) => {
+    setActing(true);
     setErr(null);
     try {
       await fn();
-      if (open) setRun(await get<Run>(`/agent-runs/${open}`));
       await loadRows();
     } catch (e) {
       setErr((e as ApiError).message);
+    } finally {
+      setActing(false);
     }
   };
   // the state of every node of the run by its address; a module takes the state of its latest turn inside, or
@@ -1049,20 +1176,30 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
   const prefix = runPath.join("/");
   const levelStates = level ? Object.fromEntries(level.agents.map((a) => [a.id, states[prefix ? `${prefix}/${a.id}` : a.id]]).filter(([, v]) => v)) : {};
   const waitings = run ? (run.waitings ?? (run.waiting ? [run.waiting] : [])) : [];
+  const history = rows.map((r) => run?.id === r.id ? run : r);
   return (
     <div className="agentsys-runs" data-testid="agentsys-runs">
       <div className="agentsys-start">
-        <textarea rows={3} value={task} onChange={(e) => setTask(e.target.value)} placeholder={`The task for ${sys.agents.find((a) => a.id === sys.entry)?.name ?? "the entry agent"}…`}
+        <textarea rows={studioRun ? 2 : 3} disabled={starting} aria-label="Task for the team" value={task} onChange={(e) => setTask(e.target.value)} placeholder={`The task for ${sys.agents.find((a) => a.id === sys.entry)?.name ?? "the entry agent"}…`}
           onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && task.trim()) void start(); }} data-testid="agentsys-task" />
-        <button className="btn primary" disabled={!task.trim() || !sys.agents.length} onClick={() => void start()} data-testid="agentsys-run">▶ Run</button>
+        <button className="btn primary" disabled={starting || !task.trim() || !sys.agents.length} onClick={() => void start()} data-testid="agentsys-run">{starting ? "Starting…" : "▶ Run"}</button>
       </div>
-      <p className="muted small">Scripts can start a run too: <code>POST /api/v1/agent-systems/{sys.id}/runs</code> with <code>{"{\"task\": \"…\"}"}</code>.</p>
-      {err && <div className="error-text">{err}</div>}
+      {studioRun ? <nav className="agentsys-run-nav" aria-label="Run navigation">
+        <button className="btn small" aria-expanded={!listPane.folded} onClick={() => listPane.setFolded(!listPane.folded)} data-testid="agentsys-history">{listPane.folded ? "Show" : "Hide"} history</button>
+        {run && <>
+          <strong className="small">Run snapshot</strong>
+          {!!waitings.length && <button className="btn small" onClick={() => jump(".agentsys-waiting")}>Approvals ({waitings.length})</button>}
+          <button className="btn small" onClick={() => jump(".agentsys-graph-box")}>Graph</button>
+          {run.result != null && <button className="btn small" onClick={() => jump(".agentsys-result")}>Result</button>}
+          <button className="btn small" onClick={() => jump(".agentsys-steps")}>Steps</button>
+        </>}
+      </nav> : <p className="muted small">Scripts can start a run too: <code>POST /api/v1/agent-systems/{sys.id}/runs</code> with <code>{"{\"task\": \"…\"}"}</code>.</p>}
+      {err && <div className="error-text" role="alert">{err}</div>}
       <div className="agentsys-runs-body">
         {!listPane.folded && <div className="agentsys-run-list" style={{ width: listPane.size }} data-testid="agentsys-run-list">
-          {rows.map((r) => (
+          {history.map((r) => (
             <div key={r.id} className={`list-item ${r.id === open ? "selected" : ""}`} role="button" tabIndex={0} onClick={() => setOpen(r.id)}
-              onKeyDown={(e) => { if (e.key === "Enter") setOpen(r.id); }} data-testid="agentsys-run-item" data-status={r.status}>
+              onKeyDown={(e) => { if (e.key === "Enter") setOpen(r.id); }} data-testid="agentsys-run-item" data-run={r.id} data-status={r.status}>
               <span className="terminals-text"><span className="terminals-label">{(r.title ?? r.task).slice(0, 80)}</span>
                 <span className="muted small"><span className={`agentsys-status ${r.status}`}>{r.status}</span> · {r.turns} turn{r.turns === 1 ? "" : "s"} · {new Date(r.created).toLocaleString()}</span></span>
             </div>
@@ -1071,26 +1208,27 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
         </div>}
         <Splitter dir="x" side="before" pane={listPane} label="run list" testId="agentsys-runlist-splitter" />
         {run && (
-          <div className="agentsys-run" data-testid="agentsys-run-view">
+          <div key={run.id} ref={detail} className="agentsys-run" data-run={run.id} data-testid="agentsys-run-view">
             <div className="agentsys-run-head">
               <span className={`agentsys-status ${run.status}`} data-testid="agentsys-run-status">{run.status}</span>
-              <span className="muted small">{run.turns} turn{run.turns === 1 ? "" : "s"} · shared folder <code>{run.folder}</code></span>
-              {RUNNING(run.status) && <button className="btn danger" onClick={() => void act(() => post(`/agent-runs/${run.id}/cancel`))} data-testid="agentsys-stop">■ Stop</button>}
-              {!RUNNING(run.status) && <button className="btn" onClick={() => void act(async () => { await del(`/agent-runs/${run.id}`); setOpen(null); })}>Delete the run</button>}
+              <span className="muted small">{run.turns} turn{run.turns === 1 ? "" : "s"}{!studioRun && <> · shared folder <code>{run.folder}</code></>}</span>
+              {studioRun && <details className="small muted"><summary>Shared folder</summary><code>{run.folder}</code></details>}
+              {RUNNING(run.status) && <button disabled={acting} className="btn danger" onClick={() => void act(() => post(`/agent-runs/${run.id}/cancel`))} data-testid="agentsys-stop">■ Stop</button>}
+              {!RUNNING(run.status) && <button disabled={acting} className="btn" onClick={() => void act(async () => { await del(`/agent-runs/${run.id}`); setOpen(null); if (studioRun) studioRun.current = null; })}>Delete the run</button>}
             </div>
             {waitings.map((w) => {
               const n = w.step ?? 0;
               const note = notes[n] ?? "";
               return (
-                <div key={n} className="agentsys-waiting" data-testid="agentsys-waiting" data-step={w.step}>
+                <div key={n} tabIndex={-1} className="agentsys-waiting" data-testid="agentsys-waiting" data-step={w.step}>
                   <b>{who(w.key ?? w.agent)}</b> waits for your approval before its turn ({STEP_TEXT[w.kind] ?? w.kind}).
                   <details><summary>What it was given</summary><pre>{w.message}</pre></details>
                   <input value={note} onChange={(e) => setNotes((v) => ({ ...v, [n]: e.target.value }))} placeholder="A note for it (optional)" />
-                  <button className="btn primary" onClick={() => void act(async () => {
+                  <button disabled={acting} className="btn primary" onClick={() => void act(async () => {
                     await post(`/agent-runs/${run.id}/approve`, { approve: true, note, step: w.step ?? null });
                     setNotes((v) => { const c = { ...v }; delete c[n]; return c; });
                   })} data-testid="agentsys-approve">Approve</button>
-                  <button className="btn" onClick={() => void act(() => post(`/agent-runs/${run.id}/approve`, { approve: false, note, step: w.step ?? null }))}>Stop the run</button>
+                  <button disabled={acting} className="btn" onClick={() => void act(() => post(`/agent-runs/${run.id}/approve`, { approve: false, note, step: w.step ?? null }))}>Stop the run</button>
                 </div>
               );
             })}
@@ -1115,7 +1253,7 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
               <ul className="small warn agentsys-run-notices" data-testid="agentsys-run-notices">{run.notices.map((n, i) => <li key={i}>{n}</li>)}</ul>
             )}
             {run.result != null && (
-              <div className="agentsys-result" data-testid="agentsys-result"><h4>Result</h4><MarkdownView text={run.result} /></div>
+              <div tabIndex={-1} className="agentsys-result" data-testid="agentsys-result"><h4>Result</h4><MarkdownView text={run.result} /></div>
             )}
             {run.discussion && (
               <p className="muted small" data-testid="agentsys-run-discussion">Answers a {run.discussion.side ? "side question" : "question"} asked in a discussion of <code>{run.discussion.document_path}</code>
@@ -1123,7 +1261,7 @@ function Runs({ sys, openRun }: { sys: SystemDef; openRun: { run: string; at: nu
                 {run.discussion.side ? " The agent given a side question delegates before it answers." : ""}</p>
             )}
             <details open={!run.result && !run.discussion}><summary>{run.discussion ? "The task (the prompt the discussion built)" : "The task"}</summary><pre className="agentsys-task-text">{run.task}</pre></details>
-            <ol className="agentsys-steps">
+            <ol tabIndex={-1} className="agentsys-steps">
               {run.steps.map((st) => (
                 <li key={st.n} className={`agentsys-step ${st.status}`} data-testid="agentsys-step" data-agent={st.agent} data-key={st.key ?? st.agent} data-kind={st.kind}>
                   <div className="agentsys-step-head">

@@ -8,8 +8,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readPersistentState, writePersistentState } from "../../persist";
 import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
-import type { NRegistry, RunRow } from "../DataEditor";
-import { EditorBar, NativeCanvas, nodeAt, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
+import { createPortal } from "react-dom";
+import type { NRegistry, Problem, RunRow } from "../DataEditor";
+import { EditorBar, NativeCanvas, nodeAt, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -18,12 +19,11 @@ import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
 import { ComposeSite } from "./StudioComposition";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
-import { StudioLibrary } from "./StudioCatalog";
 import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
-type DockTab = "diagnostics" | "runs" | "messages" | "component" | "debugger" | "library";
+type DockTab = "diagnostics" | "runs" | "interact" | "component" | "debugger";
 /** What the author was looking at, per workflow, while the Designer was closed (a return, or a reload, restores it). */
 type Kept = { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null };
 const memo = new Map<string, Kept>();
@@ -31,6 +31,42 @@ const memo = new Map<string, Kept>();
     are shown disabled. */
 let stepModes: Promise<string[]> | null = null;
 const loadStepModes = () => (stepModes ??= sget<{ debugger?: { stepModes?: string[] } }>("/health").then((h) => h.debugger?.stepModes ?? []).catch(() => []));
+
+// Only translate known empty fields of the starter graph. Validation and freeze still use the server result.
+function explainStarter(def: WDef, problems: Problem[]) {
+  const ends = Object.entries(def.nodes).filter(([, n]) => n.kind === "end");
+  if (ends.length !== 1 || ends[0][1].handler != null) return problems;
+  const node = ends[0][0];
+  let explained = false;
+  return problems.flatMap((p): Problem[] => {
+    if ((p.path === `nodes.${node}.handler` && (p.code === "unknown_handler" || p.code === "missing_field")) ||
+        (p.path === "returns" && p.code === "bad_returns" && def.returns?.length === 0)) {
+      if (explained) return [];
+      explained = true;
+      return [{ ...p, node, message: "Configure End to choose what the workflow returns. Then connect its inputs.", repair: undefined }];
+    }
+    if (p.path === "data" && p.code === "bad_data" && !Object.keys(def.data).length)
+      return [{ ...p, message: "Add an input or a node that produces data.", repair: undefined }];
+    if (p.path === "entry" && p.code === "dangling_route" && def.entry === "")
+      return [{ ...p, message: "Place a starting node and route its outcome to End.", repair: undefined }];
+    return [p];
+  });
+}
+
+function MoreTools({ children }: { children: React.ReactNode }) {
+  return (
+    <details className="as-more" onBlur={(e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+    }} onKeyDown={(e) => {
+      if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); }
+    }}>
+      <summary className="btn small" data-testid="as-more">More</summary>
+      <div className="as-more-panel" onClick={(e) => {
+        if ((e.target as Element).closest("button")) e.currentTarget.closest("details")!.open = false;
+      }}>{children}</div>
+    </details>
+  );
+}
 
 export default function StudioDesigner(p: DesignerProps) {
   // the canvas editor (useCanvasEditor) reads its source from the context: it is provided above the editor
@@ -42,7 +78,7 @@ export default function StudioDesigner(p: DesignerProps) {
 
 function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi, skill }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]> }) {
   const key = `${store}|${item.definition}`;
-  const kept = memo.get(key) ?? readPersistentState<Kept | null>(`studio.designer.${key}`, null) ?? undefined;
+  const kept = memo.get(key) ?? readPersistentState<(Omit<Kept, "dock"> & { dock: DockTab | "library" | "messages" }) | null>(`studio.designer.${key}`, null);
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
   const [view, setView] = useState<DefView | null>(null);
   const [sel, setSel] = useState<string | null>(kept?.sel ?? null);
@@ -51,12 +87,16 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [run, setRun] = useState<string | null>(null);
   const [runMode, setRunMode] = useState<"normal" | "debug">("normal");
   const [replay, setReplay] = useState(false);
+  const [runSel, setRunSel] = useState<string | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const [debugRun, setDebugRun] = useState<string | null>(null);
   const [runView, setRunView] = useState<RunView | null>(null);
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [follow, setFollow] = useState(true);
-  const [dock, setDock] = useState<DockTab>(kept?.dock ?? "diagnostics");
-  const [dockOpen, setDockOpen] = useState(kept?.open ?? true);
-  const [height, setHeight] = useState(kept?.height ?? 300);
+  const [dock, setDock] = useState<DockTab>(kept?.dock === "messages" ? "interact" : kept?.dock === "library" ? "diagnostics" : kept?.dock ?? "diagnostics");
+  const [tools, setTools] = useState<HTMLDivElement | null>(null);
+  const [dockOpen, setDockOpen] = useState(kept?.dock !== "library" && (kept?.open ?? false));
+  const [height, setHeight] = useState(kept?.height ?? 240);
   const [opened, setOpenedDef] = useState<string | null>(null);
   const [pinnedRev, setPinnedRev] = useState<{ number: number; note: string } | null>(null);
   const setOpened = (d: string | null) => { setOpenedDef(d); setPinnedRev(null); };
@@ -82,6 +122,20 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     } catch (e) { setMsg({ text: `The workflow could not be loaded — ${errText(e)}`, error: true }); }
   }, [base, capi, item.definition, loadRuns]);
   useEffect(() => { void load(); }, [load]);
+  // Library can freeze or archive a definition while this canvas is kept. Refresh the
+  // available stencils without loading a new source (which would reset unsaved edits).
+  const paletteVersion = useMemo(() => JSON.stringify(items.map((i) => [i.definition, i.archived, i.revisions[i.revisions.length - 1]?.revision])), [items]);
+  const loadedPalette = useRef(paletteVersion);
+  useEffect(() => {
+    if (!shown || !st || loadedPalette.current === paletteVersion) return;
+    let live = true;
+    capi.registry("studio@1").then((reg) => {
+      if (!live) return;
+      loadedPalette.current = paletteVersion;
+      setSt((current) => current && { ...current, reg: { ...reg, source: capi.key } });
+    }).catch((e) => { if (live) setMsg({ text: `Refresh palette — ${errText(e)}`, error: true }); });
+    return () => { live = false; };
+  }, [capi, paletteVersion, shown, st]);
   // a save keeps the working copy: only the draft's generation shown in the bar is read again
   const refreshView = useCallback(() => { sget<DefView>(`${base}/definitions/${cap(item.definition)}`).then(setView).catch(() => undefined); }, [base, item.definition]);
   const changed = useCallback(() => { refreshView(); onChanged(); }, [refreshView, onChanged]);
@@ -126,6 +180,15 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       pointer: g ? { node: g.site, phase: g.phase, round: g.round, label: `held ${g.phase}` } : null };
   }
   const followed = live.current && live.current.run === run ? live.current : null;
+  const gate = runView?.run === run && runView?.gate?.run === run ? runView.gate : null;
+  // Apply a live stop once, never on a poll, or while inspecting a historical cut.
+  const lastStop = useRef<string | null>(null);
+  useEffect(() => {
+    if (!replay || !follow || pinned || !gate || lastStop.current === gate.gate) return;
+    lastStop.current = gate.gate;
+    setRunSel(gate.site);
+  }, [replay, follow, pinned, gate]);
+  useEffect(() => { if (dock === "debugger" && replay) setDebugRun(run); }, [dock, replay, run]);
   useEffect(() => { if (followed) void loadRuns(); }, [followed?.token, loadRuns]);
   useEffect(() => {
     if (!run || !runView || runView.run !== run) { setVerdicts([]); return; }
@@ -140,7 +203,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const genText = ed.draft && generation != null ? `draft generation ${generation}` : ed.draft ? "draft (not stored yet)" : "no draft";
   const running = replay && !!run;
   const rv = runView && runView.run === run ? runView : null;
-  const errors = ed.diag.errors, warnings = ed.diag.warnings;
+  const errors = explainStarter(ed.def, ed.diag.errors), warnings = ed.diag.warnings;
   const openDock = (t: DockTab) => { setDock(t); setDockOpen(true); };
   // the store resolves the exact Skill revision the Agent revision of the frozen site pins (nothing newer)
   skill.current = (r: BoundSite) => void (async () => {
@@ -155,7 +218,11 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setPinnedRev({ number: n, note: `${s.name} r${n}: the Skill the Agent at ${site} pins in revision ${r.revision} (package ${b.digest.slice(0, 12)})` });
     openDock("component");
   })().catch((e) => setMsg({ text: `Open bound Skill — ${errText(e)}`, error: true }));
-  const pickRun = (r: string | null) => { setRun(r); setReplay(!!r); void loadRuns(); };
+  const pickRun = (r: string | null) => {
+    if (r !== run) { lastStop.current = null; setRunSel(null); setPinned(false); setDebugRun(null); setRunView(null); }
+    setRun(r); setReplay(!!r); void loadRuns();
+  };
+  const backToDesign = () => { setReplay(false); if (dock === "debugger") setDock("runs"); };
   const act = async (f: () => Promise<string | null>) => {
     setMsg(null);
     try { const t = await f(); if (t) setMsg({ text: t }); } catch (e) { setMsg({ text: errText(e), error: true }); }
@@ -207,17 +274,16 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="agentsys-head as-topbar as-d-bar" role="toolbar" aria-label="Design" data-testid="as-design-bar">
           {/* groups that wrap whole (never one orphaned button); the status texts truncate, their full text in the title */}
           <span className="as-d-group as-d-ident" title={`${projectName} · ${item.name}`}>
-            <span className="small muted" data-testid="as-d-project">{projectName}</span>
             <span className="agentsys-name" data-testid="as-title">{item.name}</span>
           </span>
           <span className="as-d-group as-d-state" title={`revision ${ed.saved ? ed.saved.revision : "none (draft)"} · ${genText} · ${unsaved ? "unsaved changes" : "saved"}`}>
-            <label className="small muted">revision{" "}
+            <label className="small muted">Revision{" "}
               <select value={ed.saved?.revision ?? ""} disabled={!ed.saved} onChange={(e) => void load(Number(e.target.value))} data-testid="as-revision">
-                {!ed.saved && <option value="">none (draft)</option>}
+                {!ed.saved && <option value="">Draft</option>}
                 {st.view.revisions.map((r) => <option key={r.revision} value={r.number}>{r.number}</option>)}
               </select>
             </label>
-            <span className="small" data-testid="as-d-generation" data-generation={generation ?? ""}>{genText}</span>
+            <span className="small as-generation" data-testid="as-d-generation" data-generation={generation ?? ""}>{genText}</span>
             <span className={`small ${unsaved ? "error-text" : "muted"}`} data-testid="as-d-unsaved">{unsaved ? "unsaved changes" : "saved"}</span>
           </span>
           <span className="as-d-group ncv-seg" role="group" aria-label="Workflows">
@@ -232,25 +298,26 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               {flows.filter((f) => f.definition !== item.definition).map((f) => <option key={f.definition} value={f.definition}>{f.name}</option>)}
             </select>
           </span>
-          <span className="as-d-group" role="group" aria-label="Edit, freeze and run" data-testid="as-d-actions">
+          <span className="as-d-group as-actions" role="group" aria-label="Edit, freeze and run" data-testid="as-d-actions">
             <button className="btn small" disabled={!ed.canUndo || !!ed.readOnly} onClick={() => ed.undo()} data-testid="as-d-undo" aria-keyshortcuts="Control+Z">Undo</button>
             <button className="btn small" disabled={!ed.canRedo || !!ed.readOnly} onClick={() => ed.redo()} data-testid="as-d-redo" aria-keyshortcuts="Control+Y">Redo</button>
             <button className="btn small" disabled={ed.busy || !!ed.readOnly || (!ed.edited && !ed.dirty)} onClick={() => void ed.saveDraft()} data-testid="as-d-save">Save draft</button>
             <button className="btn small" onClick={() => { openDock("diagnostics"); setMsg({ text: ed.diag.state !== "ready" ? "checking…" : errors.length ? `${errors.length} diagnostics` : "valid" }); }} data-testid="as-d-validate">Validate</button>
-            <button className="btn small primary" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
-            <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
+            <button className="btn small" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || ed.diag.errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
+            <button className="btn small primary" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
             <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("debug"); openDock("runs"); }} data-testid="as-d-debug">Debug</button>
             {run && <button className="btn small" onClick={() => setReplay(true)} data-testid="as-d-to-run">Run {short(run)}</button>}
           </span>
+          <div ref={setTools} className="as-tools" />
           <span className="as-d-status" title={msg?.text ?? ""}><Status msg={msg} /></span>
         </div>
       ) : (
         <div className="agentsys-head as-topbar" role="toolbar" aria-label="Run" data-testid="as-run-bar" data-run={run ?? ""} data-status={rv?.status ?? ""}>
-          <button className="btn small" onClick={() => setReplay(false)} data-testid="as-r-design">◂ Design</button>
+          <button className="btn small" onClick={backToDesign} data-testid="as-r-design">← Back to design</button>
           <span className="agentsys-name" data-testid="as-title">{item.name}</span>
           <span className="small">run <code data-testid="as-r-id">{short(run!)}</code></span>
           <span className="small" data-testid="as-r-revision">revision {rows.find((r) => r.id === run)?.revision ?? "?"} (pinned)</span>
-          <span className="small" data-testid="as-r-state">{rv ? `${rv.status}${rv.gate ? ` · held at ${rv.gate.site}` : ""}` : "…"}</span>
+          <span className="small" role="status" data-testid="as-r-state">{rv?.gate ? `held at ${rv.gate.site}` : rv?.status ?? "…"}</span>
           <span className="small" data-testid="as-r-verdict" data-failed={failed}>{verdict}</span>
           {(["into", "over", "out"] as const).map((m) => (
             <button key={m} className="btn small" disabled={!rv?.gate || !modes.includes(m) || rv.gate.modes?.[m] === false} onClick={() => void command("step", m)} data-testid={`as-r-${m}`}
@@ -266,6 +333,13 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       <div className="as-d-body">
         {running && (
           <aside className="as-d-left" aria-label="Invocations" data-testid="as-d-left">
+            {gate && <div className="as-stop small" data-testid="as-stop">
+              <strong>Paused {gate.phase} {gate.site}</strong>
+              <span>Rule {gate.rule}{gate.round ? ` · Round ${gate.round}` : ""}</span>
+              {pinned ? <span>History pinned. Choose Live in Debugger to resume following.</span> :
+                <button className="btn small" onClick={() => { setFollow(true); setRunSel(gate.site); }}>Inspect inputs</button>}
+            </div>}
+            <strong className="small">Invocations</strong>
             <ul className="as-list small" data-testid="as-d-invocations">
               {(rv?.invocations ?? []).map((v) => (
                 <li key={v.run} data-testid="as-d-invocation" data-status={v.status} style={{ paddingLeft: v.depth * 10 }}>
@@ -277,8 +351,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           </aside>
         )}
         <div className="as-d-canvas" data-testid="as-d-canvas">
-          <NativeCanvas ed={ed} reg={st.reg} sel={sel} onSel={setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={(r) => setRun(r)}
-            replay={running} onReplay={(on) => setReplay(on)} followed={followed?.token} pointer={followed?.pointer} defs={defs}
+          <NativeCanvas tools={(content) => tools && createPortal(<MoreTools>{content}</MoreTools>, tools)} ed={{ ...ed, diag: { ...ed.diag, errors } }} reg={st.reg} sel={running ? runSel : sel} onSel={running ? setRunSel : setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={pickRun}
+            shown={shown} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
             dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
               onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
@@ -289,50 +363,53 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               return <><BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
                 onOpen={(d) => { setOpened(d); openDock("component"); }} onPin={pin} />{compose(path)}</>;
             }}
-            overview={<div className="agentsys-form"><h4>{item.name}{ed.saved ? ` · revision ${ed.saved.revision}` : " · not frozen yet"}</h4>
-              <div className="small muted">Place stencils from the palette, wire data to ports and outcomes to nodes, then Freeze: the store freezes an immutable revision with its exact pins. Run and Debug open the runs in the dock below; a selected run is shown on this same canvas.</div>{compose(null)}</div>} />
+            overview={<div className="agentsys-form">{compose(null)}</div>} />
         </div>
       </div>
       <div className="as-dock" data-testid="as-dock" data-open={dockOpen ? "true" : "false"} data-tab={dock} data-height={Math.round(height)} style={dockOpen ? { height } : undefined}>
         <div className="as-dock-resize" role="separator" aria-orientation="horizontal" aria-label="Resize the dock" aria-valuenow={Math.round(height)} tabIndex={0} data-testid="as-dock-resize"
           onPointerDown={drag} onKeyDown={(e) => { if (e.key === "ArrowUp") { e.preventDefault(); resize(40); } else if (e.key === "ArrowDown") { e.preventDefault(); resize(-40); } }} />
         <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Dock">
-          <button role="tab" aria-selected={dock === "diagnostics"} className={dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics">Diagnostics ({errors.length})</button>
-          <button role="tab" aria-selected={dock === "runs"} className={dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs</button>
-          <button role="tab" aria-selected={dock === "messages"} className={dock === "messages" ? "active" : ""} onClick={() => openDock("messages")} data-testid="as-tab-messages" title="Send a message to a frozen revision of this workflow (Run Time)">Messages</button>
-          {running && <button role="tab" aria-selected={dock === "debugger"} className={dock === "debugger" ? "active" : ""} onClick={() => openDock("debugger")} data-testid="as-tab-debugger">Debugger</button>}
-          <button role="tab" aria-selected={dock === "library"} className={dock === "library" ? "active" : ""} onClick={() => openDock("library")} data-testid="as-tab-library">Library</button>
-          {openItem && <button role="tab" aria-selected={dock === "component"} className={dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
+          <button role="tab" aria-selected={dockOpen && dock === "diagnostics"} className={dockOpen && dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics"><span data-testid="ncv-diagnostics" data-state={ed.diag.state} data-count={errors.length}>Diagnostics ({ed.diag.state === "pending" ? "…" : ed.diag.error ? "!" : errors.length})</span></button>
+          <button role="tab" aria-selected={dockOpen && dock === "runs"} className={dockOpen && dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs &amp; history</button>
+          <button role="tab" aria-selected={dockOpen && dock === "interact"} className={dockOpen && dock === "interact" ? "active" : ""} onClick={() => openDock("interact")} data-testid="as-tab-interact">Interact</button>
+          {running && <button role="tab" aria-selected={dockOpen && dock === "debugger"} className={dockOpen && dock === "debugger" ? "active" : ""} onClick={() => openDock("debugger")} data-testid="as-tab-debugger">Debugger</button>}
+          {openItem && <button role="tab" aria-selected={dockOpen && dock === "component"} className={dockOpen && dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
           <button className="btn small" onClick={() => setDockOpen(!dockOpen)} aria-expanded={dockOpen} data-testid="as-dock-toggle">{dockOpen ? "▾ Hide" : "▴ Show"}</button>
         </div>
-        {dockOpen && <div className="as-dock-body">
+        {/* Keep the conversation, target and answer fields alive even when the dock is collapsed. */}
+        <div className="as-dock-body" hidden={!dockOpen || dock !== "interact"}>
+          <StudioInteractionPanel store={store} project={project} workflow={item.name} scope={item.definition} revisions={[...st.view.revisions].sort((a, b) => b.number - a.number).map((r) => ({ revision: r.revision, label: `r${r.number}` }))} onOpenRun={(r, _op, _cursor, node) => { pickRun(r); if (node) setRunSel(node); openDock("runs"); }} />
+        </div>
+        {debugRun && debugRun === run && <div className="as-dock-body" hidden={!dockOpen || !running || dock !== "debugger"}>
+          <StudioDebugPanes key={run} store={store} run={run} onPinned={setPinned} stamp={`${rv?.status ?? ""}|${rv?.gate?.gate ?? ""}|${(rv?.waits ?? []).length}`} done={!!rv && TERMINAL.has(rv.status)} />
+        </div>}
+        <div className="as-dock-body" hidden={!dockOpen || dock === "interact" || dock === "debugger"}>
           {dock === "diagnostics" && (
-            <div data-testid="as-d-diagnostics" data-state={ed.diag.state} data-count={errors.length}>
+            <div role="region" aria-label="Diagnostics" data-testid="as-d-diagnostics" data-state={ed.diag.state} data-count={errors.length}>
               {ed.diag.state === "pending" ? <div className="small muted">checking…</div> : ed.diag.error ? <div className="small error-text">{ed.diag.error}</div>
                 : !errors.length && !warnings.length ? <div className="small muted">none: the graph is valid</div> : (
-                  <ul className="as-diags">{[...errors.map((d) => ({ d, e: true })), ...warnings.map((d) => ({ d, e: false }))].map(({ d, e }, i) => (
-                    <li key={i} className={e ? "error-text" : "muted"} data-testid="as-d-diagnostic" data-node={d.node ?? ""} data-port={d.port ?? ""}>
-                      {d.node ? <button className="link-btn" onClick={() => { setSel(d.node!); setReplay(false); }} data-testid="as-d-diagnostic-go">{d.node}{d.port ? `.${d.port}` : ""}</button> : <code>{d.path || "·"}</code>}{" "}
+                  <ul className="as-diags">{[...errors, ...warnings].map((d, i) => {
+                    const w = whereOf(d);
+                    const target = w.data ? `data:${w.data}` : w.node && nodeAt(ed.def, w.node) ? w.node : null;
+                    return <li key={i} className={i < errors.length ? "error-text" : "muted"} data-testid="as-d-diagnostic" data-code={d.code} data-node={w.node ?? ""} data-port={w.port ?? ""}>
+                      {target ? <button className="link-btn" onClick={() => { setSel(target); setReplay(false); }} data-testid="as-d-diagnostic-go">{w.data ?? w.node}{w.port ? `.${w.port}` : ""}</button> : <code>{d.path || "·"}</code>}{" "}
                       {d.message}{d.repair ? <span className="muted"> — {d.repair}</span> : null}
-                    </li>
-                  ))}</ul>
+                    </li>;
+                  })}</ul>
                 )}
             </div>
           )}
           {/* the runs stay mounted while another tab shows: a followed run keeps its event log */}
           <div hidden={dock !== "runs"}>
-            <RunsPanel store={store} project={project} view={st.view} runs={rows} run={run} setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} onView={setRunView} follow={follow} values={vals.values} />
+            <RunsPanel store={store} project={project} replay={running} view={st.view} runs={rows} run={run} ready={!!rv}
+              setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} setMode={setRunMode} onView={setRunView} follow={follow} values={vals.values} />
           </div>
-          {dock === "debugger" && running && <StudioDebugPanes store={store} run={run!} stamp={`${rv?.status ?? ""}|${rv?.gate?.gate ?? ""}|${(rv?.waits ?? []).length}`} done={!!rv && TERMINAL.has(rv.status)} />}
-          <div hidden={dock !== "messages"}>
-            <StudioInteractionPanel store={store} project={project} scope={item.definition} revisions={[...st.view.revisions].sort((a, b) => b.number - a.number).map((r) => ({ revision: r.revision, label: `r${r.number}` }))} onOpenRun={(r, _op, _cursor, node) => { pickRun(r); if (node) setSel(node); openDock("runs"); }} />
-          </div>
-          {dock === "library" && <StudioLibrary store={store} project={project} onChanged={onChanged} onOpen={(d, k) => { if (k === "workflow") { if (d !== item.definition) onOpen(d); } else { setOpened(d); openDock("component"); } }} />}
-          {dock === "component" && openItem && (openItem.kind === "workflow"
+          {openItem && <div hidden={dock !== "component"}>{openItem.kind === "workflow"
             ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={onOpen} />
             : <ComponentEditor key={`${store}|${openItem.definition}|${pinnedRev?.number ?? ""}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged}
-              revision={pinnedRev?.number} note={pinnedRev?.note} />)}
-        </div>}
+              revision={pinnedRev?.number} note={pinnedRev?.note} />}</div>}
+        </div>
       </div>
     </div>
   );

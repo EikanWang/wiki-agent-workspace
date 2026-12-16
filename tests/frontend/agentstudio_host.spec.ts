@@ -90,6 +90,7 @@ test("Agent Studio host canvas: the Designer has one bar in Studio's words — n
   await expect(wf).not.toContainText(/never published|unpublished|Publish/);
 
   // in design selection the edit tools are there; in a selected run they are not
+  await wf.getByTestId("as-more").click();
   for (const t of ["ncv-group", "ncv-delete"]) await expect(wf.getByTestId(t)).toBeVisible();
   await wf.getByTestId("as-d-run").click();
   await wf.locator('[data-testid="as-run-input"][data-port="a"]').fill("2");
@@ -100,6 +101,7 @@ test("Agent Studio host canvas: the Designer has one bar in Studio's words — n
   await expect(wf.getByTestId("ncv-replay-banner")).toBeVisible();
   for (const t of ["ncv-undo", "ncv-redo", "ncv-group", "ncv-delete", "ncv-exec", "as-d-undo", "as-d-redo", "ncv-palette"]) await expect(wf.getByTestId(t)).toHaveCount(0);
   await wf.getByTestId("as-r-design").click();
+  await wf.getByTestId("as-more").click();
   await expect(wf.getByTestId("ncv-group")).toBeVisible();
 
   // the Workflows view (no host options) keeps its banner, Publish, never-published status and Undo / Redo
@@ -132,8 +134,8 @@ test("Agent Studio host canvas: at 1680 px with the sidebar open the canvas is w
   const wf = await flow(page, view);
   const box = wf.getByTestId("ncv-box");
   // opening the workflow folded the component column away: the palette is the one list, the canvas has the width
-  await expect(view.getByTestId("as-components")).toHaveCount(0);
-  await expect(view.getByTestId("as-components-unfold")).toBeVisible();
+  await expect(view.getByTestId("as-components")).toBeHidden();
+  await expect(view.getByTestId("as-tab-library")).toBeVisible();
   for (const name of ["MyType", "MyAgent"]) expect(await shownTimes(view, name), `${name} is listed once`).toBe(1);
   expect(await shownTimes(view, "Flow", '[data-testid="as-title"]'), "Flow is listed once besides its title").toBe(1);
   const folded = await width(box);
@@ -180,23 +182,28 @@ test("Agent Studio host canvas: at 1680 px with the sidebar open the canvas is w
   await expect(wf.getByTestId("as-tab-component")).toHaveText("MyType");
   await expect(op(wf, "End")).toBeVisible();
 
-  // the Components strip brings the column back (the canvas gives up the room); that choice is kept across a reload
-  await view.getByTestId("as-components-unfold").click();
+  // Visit Library and return to the same Designer with the same canvas width.
+  await view.getByTestId("as-tab-library").click();
   await expect(view.getByTestId("as-components")).toBeVisible();
-  expect(await width(box)).toBeLessThanOrEqual(folded - 180);
+  await expect(pal).toBeHidden();
+  await expect(wf).toBeHidden();
+  await view.getByTestId("as-tab-designer").click();
+  expect(await width(box)).toBeGreaterThanOrEqual(folded - 1);
   await wf.getByTestId("as-d-save").click();
   await expect(wf).toHaveAttribute("data-unsaved", "false");
   await reload(page);
   await expect(wf).toHaveAttribute("data-definition", /.+/);
+  await expect(pal).toBeVisible();
+  await view.getByTestId("as-tab-library").click();
   await expect(view.getByTestId("as-components")).toBeVisible();
   // folded again: the canvas has at least the folded width, with the graph in view
-  await view.getByTestId("as-components-fold").click();
-  await expect(view.getByTestId("as-components")).toHaveCount(0);
-  await expect(view.getByTestId("as-components-unfold")).toBeVisible();
+  await view.getByTestId("as-tab-designer").click();
+  await expect(view.getByTestId("as-components")).toBeHidden();
+  await expect(view.getByTestId("as-tab-library")).toBeVisible();
   expect(await width(box)).toBeGreaterThanOrEqual(folded - 1);
   for (const n of ["Sum", "End"]) expect(await inside(box, op(wf, n))).toBe(true);
   await reload(page);
-  await expect(view.getByTestId("as-components-unfold")).toBeVisible();
+  await expect(view.getByTestId("as-tab-library")).toBeVisible();
   expect(errs).toEqual([]);
 });
 
@@ -224,33 +231,38 @@ test("Agent Studio host canvas: a reload restores the store, project, open workf
   await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoom);
   await expect(op(wf, "End")).toBeVisible();
 
-  // the sidebar folded: the store and project are picked inside the view
-  await expect(view.getByTestId("as-picker")).toHaveCount(0);
+  // One picker regardless of sidebar state.
+  await expect(view.getByTestId("as-picker")).toHaveCount(1);
   await page.getByTestId("toggle-sidebar").click();
-  await expect(page.getByTestId("as-panel")).toBeHidden();
+  await expect(page.getByTestId("as-panel")).toBeVisible();
   const picker = view.getByTestId("as-picker");
   await expect(picker).toBeVisible();
-  await expect(picker.getByTestId("as-picker-store")).toHaveValue(store);
+  await expect(picker.getByTestId("as-store")).toHaveValue(store);
   await expect(picker.getByTestId("as-picker-project")).toHaveValue(project);
   await picker.getByTestId("as-picker-project").selectOption("");
-  await expect(view.getByTestId("as-empty")).toContainText("Pick a store and a project above");
+  await expect(view.getByTestId("as-empty")).toContainText("Open a project");
   await picker.getByTestId("as-picker-project").selectOption(project);
   await expect(view).toHaveAttribute("data-project", project);
-  await view.locator('[data-testid="as-item"][data-kind="workflow"][data-name="Flow"]').click();
+  await wf.getByTestId("as-d-open").selectOption({ label: "Flow" });
   await expect(wf).toHaveAttribute("data-definition", definition);
   await page.getByTestId("toggle-sidebar").click();
-  await expect(view.getByTestId("as-picker")).toHaveCount(0);
+  await expect(view.getByTestId("as-picker")).toHaveCount(1);
   expect(errs).toEqual([]);
 });
 
 test("Agent Studio host canvas: the Run Time / Design Time group is labelled Interaction mode", async ({ page }) => {
   const { errs } = await login(page);
   const { view } = await blankProject(page, `um-${Date.now().toString(36)}`);
-  const mode = view.getByTestId("as-mode");
-  await expect(mode).toHaveAttribute("aria-label", "Interaction mode");
-  await expect(mode.getByTestId("as-mode-label")).toHaveText("Interaction mode");
-  await expect(page.getByRole("group", { name: "Interaction mode" })).toBeVisible();
-  await expect(mode.getByTestId("as-mode-runtime")).toHaveAttribute("aria-pressed", "true");
-  await expect(mode.getByTestId("as-mode-designtime")).toBeDisabled();
+  await expect(view.getByTestId("as-panel").getByRole("group", { name: "Interaction mode" })).toHaveCount(0);
+  await view.getByTestId("as-tab-designer").click();
+  await view.getByRole("tab", { name: "Interact" }).click();
+  const ip = view.getByTestId("as-interaction");
+  const mode = ip.getByRole("group", { name: "Interaction mode" });
+  await expect(mode).toBeVisible();
+  await expect(mode.getByTestId("as-ip-runtime")).toHaveAttribute("aria-pressed", "true");
+  await expect(mode.getByTestId("as-ip-design")).toBeDisabled();
+  await expect(ip).toContainText("Draft only");
+  await ip.getByTestId("as-ip-text").fill("Keep this until freeze");
+  await expect(ip.getByTestId("as-ip-send")).toBeDisabled();
   expect(errs).toEqual([]);
 });

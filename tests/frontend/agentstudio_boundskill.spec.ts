@@ -92,8 +92,8 @@ test("Agent Studio Open bound Skill: the placed Agent of a frozen revision opens
   await cv.getByTestId("ncv-route-target-done").selectOption("End");
   await expect(cv.getByTestId("ncv-skill-unresolved")).toBeVisible();
   await expect(cv.getByTestId("ncv-open-skill")).toHaveCount(0);
-  await expect(cv.getByTestId("ncv-diagnostics")).toHaveAttribute("data-state", "ready");
-  await expect(cv.getByTestId("ncv-diagnostics")).toHaveAttribute("data-count", "0");
+  await expect(wf.getByTestId("ncv-diagnostics")).toHaveAttribute("data-state", "ready");
+  await expect(wf.getByTestId("ncv-diagnostics")).toHaveAttribute("data-count", "0");
   await wf.getByTestId("as-d-freeze").click();
   await expect(wf).toHaveAttribute("data-saved", "1");
 

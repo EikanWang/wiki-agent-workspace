@@ -1302,7 +1302,9 @@ editing a module during a run does not change that run.
 
 ### Deploying and following a run
 
-The **▶ Deploy & runs** tab starts a run: type the task and click **▶ Run** (Ctrl+Enter). The bar between the list
+In **Agent systems** or **Agent Studio → Teams**, select a team and open **▶ Deploy & runs**. Type the task and
+click **▶ Run** (Ctrl+Enter). Pending team edits save before launch. If saving fails, check the **Unsaved**
+message, correct the settings and try again. While a launch is pending, repeated submissions are ignored. The bar between the list
 of runs and the open run resizes or folds the list, like the inspector's. Scripts can start one
 too with `POST /api/v1/agent-systems/<id>/runs` and `{"task": "…"}` (signed in, with the CSRF token). The run shows
 the graph with each agent's state (working, waiting, done, failed), every turn in order — who, why (the task, a
@@ -1709,20 +1711,56 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 
 ## Agent Studio (design, run and debug typed agent workflows)
 
-**Agent Studio** in the activity bar is a local designer and debugger for typed agent workflows that you build by
-hand, from an empty project. Its reference is [AGENT_STUDIO.md](AGENT_STUDIO.md). Nothing in it reaches the
-network or a real model: Agents answer through deterministic local test providers.
+**Agent Studio** in the activity bar has a workspace picker beside its title. **Projects** has its own Library
+for each project. The other four workspaces share records with **Agent systems** and need no Studio store
+or project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
 
-- **Stores.** The side panel shows the selected store (`ready · schema 8` once initialized). A store is a separate
-  file with its own projects, components, runs and people. **Initialize** creates it. **Reset…** deletes and
-  re-creates it after you confirm (the dialog names its file, `agent-studio/<store>.sqlite3` in the state
-  directory; the status no longer shows the full path). **Add store** selects a new name; nothing is created until
-  you initialize it.
-- **Projects.** **New project** starts empty. The project's components are listed by kind.
+- **Teams.** Choose **Teams** or **Open Teams** on the welcome screen. No store or project is required. Select
+  a saved team, or choose a template and **+ New**. These are the same records as in
+  [Agent systems](#agent-systems-teams-of-agents). Select a node to edit its role, instructions, model, skills
+  and permissions. **Find agent** scrolls to a node; choose **Team settings** there for the entry and limits.
+  On a small screen, **Hide teams** gives the graph more room. You can also focus the graph and scroll with
+  the arrow keys. Edits autosave. If a save fails, reopen the team in the same tab and correct the unsaved
+  fields before reloading.
+- **Teams → Deploy & runs.** [Start a run](#deploying-and-following-a-run) here or open one from history,
+  including runs started in Agent systems or from a discussion. Both activities show the same live approvals,
+  steps and results. Use **Approvals** to inspect a waiting turn, add a note and approve or stop it. **Stop**
+  cancels an active run. **Graph**, **Result** and **Steps** jump within the selected run. **Hide history**
+  frees space for the graph. The two activities share this preference; click the **Run list** strip in Agent
+  systems to expand it again. Returning to Teams from another Studio workspace reopens the selected run.
+  If it was deleted elsewhere, Teams opens the newest remaining run or shows **No run yet**.
+  **Design** edits the current team; each run keeps its original team snapshot. Discussion links still open
+  the corresponding run in Agent systems.
+- **Workflows.** Open a shared workflow or add, import or create one. **Hide list** gives the graph more room.
+  Switching workspaces keeps the current editor open. If you replace a workflow with unsaved changes, you can
+  cancel, discard, or save a draft when available. Apply raw JSON before saving it.
+- **Skill packages.** Create, import or edit a shared draft. When leaving with unsaved operations, choose
+  **Save**, **Discard** or **Cancel**. From a workflow, **Open bound Skill** shows the read-only package.
+  **Create draft** makes an editable version without changing the binding. **Return to workflow** takes you back.
+- **Component library.** Inspect shared revisions and callers. **Open caller**, **Open bound Skill**, **Open draft**
+  and **Open workflow** stay in Studio. For components in the selected project, choose **Projects → Library**.
+- **Projects** is the local designer and debugger for typed workflows. Project agents answer through deterministic
+  local test providers. See [AGENT_STUDIO.md](AGENT_STUDIO.md).
+
+- **Stores.** Choose a store in the Studio header. Each has its own projects, components, runs and people.
+  On first use, choose **Set up store** → **Initialize**. In **Settings**, **Add store** creates, initializes
+  and selects a named store. Settings also shows readiness, schema and the acting principal. **Apply token**
+  changes the principal for this tab and closes the current project; clear the token and apply to return to the
+  store owner. **Reset…** deletes and re-creates the selected store after you confirm its name and file
+  (`agent-studio/<store>.sqlite3` in the state directory).
+- **Projects.** Choose **New project**, enter a name and select **Create** (store admins). The Designer opens a saved root workflow
+  draft with the same name, no inputs and one unconfigured **End**. **Add input** creates a run input in the Data
+  editor. **Add Node** focuses the searchable palette. Choosing an End stencil configures the existing End.
+  You can **Save draft** while the graph is incomplete. **Validate** shows what to fix before you can freeze and
+  run it. Use **New** for another workflow in this project or **Open…** to switch workflows. The **Project**
+  picker opens the project's matching workflow, or its first available workflow. The picker and **New project**
+  are available even with the main sidebar hidden.
 - **Coming back.** After a reload, Agent Studio opens the same store, project and component again, and a workflow
-  keeps its selection and viewport. With the sidebar hidden, the view's head has its own **Store** and **Project**
-  pickers (creating stores and projects stays in the sidebar).
-- **Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role, source), name it and **Create**.
+  keeps its selection and viewport.
+- **Library → Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role, source), name it and **Create**.
+  Projects without workflows open here. You can build reusable components before creating a workflow. Creating or
+  opening a workflow takes you to **Designer**. **Library → Catalog** searches the project by kind and status,
+  shows revisions and callers, and lets you manage archives. **Open caller** opens the Agent in Components.
   Edit the draft, **Validate** (every problem points at its field), **Save draft**, then **Freeze revision**. A
   revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
   **Archive** hides a component from pickers without breaking anything that pins it.
@@ -1779,25 +1817,32 @@ network or a real model: Agents answer through deterministic local test provider
     a new check before Adopt. If two tabs save the same package, one save wins. The other tab keeps its text and can
     **Reload** or **Save as separate draft**.
 - **Workflows open in the Designer.** It is one workspace per workflow:
-  - The **design bar** shows the project, the workflow, the draft generation and any unsaved changes, with New, Open,
+  - The **design bar** shows the workflow, revision and any unsaved changes, with New, Open,
     Undo, Redo, Save draft, Validate, Freeze, Run and Debug. It is the only bar: the canvas adds no draft banner,
     Publish button or second Undo / Redo here, and speaks of *frozen* revisions (Workflows keeps its own bar and
     says *published*). It fits on one row; in a narrow window it wraps by whole groups (the buttons stay together),
-    and a long name or message is shortened (hover it for the full text).
+    and a long name or message is shortened (hover it for the full text). **More** holds Fold all, Expand all,
+    Group into Loop, Extract as Agent, Delete, replay and the graph legend. View and zoom are below the graph.
   - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right. Its palette is
-    one searchable list of the stencils and the project's definitions: each definition shows its kind, revision (or
+    searchable by node or definition. Stencils are grouped by purpose (Data, Actions, Control flow, Waits and
+    Results). Each project definition shows its kind, revision (or
     *draft*) and what it can be used for (a node, bound by an Agent, granted to an Agent, a port and data type);
     click its name to open it (a workflow in the Designer, anything else in the dock), and place a frozen Agent or
     another frozen workflow with **＋ place**.
+  - On a new blank workflow the **First workflow** guide lets you create an input, focus palette search or
+    configure the existing End. **Dismiss** hides the guide; those actions remain available in the palette and inspector.
+  - The inspector follows the selection. **Overview** returns to workflow properties; **Values** jumps to data
+    history and **Bindings** to the selected Agent's pins. For a blank workflow, choose **Configure End** and
+    select a result in the inspector. This fills in the existing End; connect its inputs and route a starting
+    node to it. The draft can be saved before it is valid.
   - The graph is fitted into view when it opens without a stored viewport, and again when a placed node lands
     outside the view (never zoomed in above 100%).
-  - Opening a workflow folds the component list away, so each component is listed once (in the palette) and the
-    canvas gets the width. The **Components** strip brings the list back and **‹ Fold** folds it again; once you
-    have brought it back it stays open for later workflows. The palette's search box stays at its top while you
-    scroll the stencils.
-  - The **dock** at the bottom holds the diagnostics, the runs, the messages, the **Library** and the form of a
-    definition you open from the left (with a run selected, also the Debugger). Drag its edge to resize it. Opening
-    a component, following a caller or editing a Skill in the dock leaves the canvas as it is: the same zoom, scroll,
+  - Switch between **Designer** and **Library** in the Studio header. Each keeps its current editor, including
+    unfinished changes. Return to Designer to resume at the same canvas position, selection and keyboard focus.
+  - The **dock** starts collapsed. **Validate** opens Diagnostics. Choose **Interact** to send a message, **Runs & history**
+    to inspect runs, or the name of a definition opened from the left (with a run selected, also the Debugger). Drag the top edge
+    or focus it and press Up or Down to resize the dock. **Hide** collapses it. The workspace remembers your choice. Opening
+    a component or editing a Skill in the dock leaves the canvas as it is: the same zoom, scroll,
     node positions, selection, keyboard focus and draft.
   - Click a diagnostic to select the node it points at. An incomplete draft can be saved and reopened, but it cannot
     be frozen or run until its diagnostics are gone.
@@ -1826,29 +1871,31 @@ network or a real model: Agents answer through deterministic local test provider
     - A large collection is one data node: its rows are listed with a filter. **Pin** keeps a row in view (layout
       only). **Expose** wires one row to an input of another node through one small projection step, as a new
       revision; it never adds a port per row.
-  - **Library tab.** Lists the project's Skills with their revisions, status and callers (the Agents that pin
-    them). **Open caller** opens the caller in the dock. **Archive** hides a revision from the default list (tick
+  - **Library → Catalog** lists the project's Skills with their revisions, status and callers (the Agents that pin
+    them). **Open caller** opens the caller in Components. **Archive** hides a revision from the default list (tick
     **Archived** to see it); runs and Agents that pin it keep working. A caller hidden from you is not shown or
     counted.
   - **Run pins.** A selected run lists the exact revision and digest of each component it pinned. If a pinned
     component's bytes are gone, the pin says **missing pin**: nothing newer is used instead, and launching that
     revision is refused until the same bytes are back.
-- **Running from the Designer.** Selecting a run swaps the design bar for the **run bar**: run id, pinned revision,
+- **Running from the Designer.** Open **Runs & history** and choose a run from **Run history**. Jump to
+  **Current run**, **Event log** or **New run** without losing launch inputs. Selecting a run swaps the design bar for the **run bar**: run id, pinned revision,
   state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas
   without the edit tools (Undo, Redo, Group into Loop, Extract, Delete), and a left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
-  and the held step allows them (Out is off at the top-level workflow). **Design** returns to the draft.
+  and the held step allows them (Out is off at the top-level workflow). **Back to design** restores the draft selection.
   - With **Follow live** ticked, the canvas keeps up with the run without a reload. When the run stops at a
-    breakpoint, the node it waits at gets a **▶ held before** pointer. Its inspector says the same and names the
+    breakpoint, Studio selects the held node once, scrolls it into view at the current zoom and identifies the rule and phase. You can select a different
+    node, then choose **Inspect inputs** to return. The **▶ held before** pointer and inspector identify the
     node's control predecessor (for the first node, the workflow entry), and it shows the input values that are
     already committed but not read yet. After **Continue**, the nodes that ran, the values they committed, the
-    inspector's outputs, the replay list and the launch line in the Runs tab show the run's new state. Untick it to
+    inspector's outputs, the replay list and the launch line in Runs & history show the run's new state. Untick it to
     keep the canvas as it is. Once the run has ended, every run control in the run bar is off.
   - The run inspector names each value's producer (a node's port, a run input or a literal). It lists as missing
     only the inputs that have no value yet, and mentions the iteration only for a run with a Loop.
 - **Debugger tab.** With a run selected, the dock's **Debugger** tab shows the data, computation, control and check
   panes of one moment of the run. Click an event, a check or a value to pin that moment (a value also becomes the
   focus); **Prev** / **Next** move between moments. While the run goes on, a pinned view does not change: only
-  *N newer events* appears. **Live** follows the run again. **Producer** shows where the focused value came from.
+  *N newer events* appears. The pin survives dock tab changes. **Live** follows the run again. **Producer** shows where the focused value came from.
 - **Agent tools.** Besides its pins and policy, an Agent stays within what the host currently grants. Tools an
   Agent cannot work without go in its required tools; if they are not granted, validation says `missing_grant`.
   - An Agent names the secrets it may use by reference (`"secrets": ["NAME"]`), never by value. The host keeps
@@ -1896,7 +1943,7 @@ network or a real model: Agents answer through deterministic local test provider
   - **Export / import** a project as one document (**Export / import project** under the component list). An import
     creates a new project and opens it; if any part is invalid, nothing is imported and every problem names its
     place in the document and a repair.
-- **Interaction mode** (Run Time / Design Time). Only Run Time is available. Design Time is shown but disabled.
+- **Interaction mode** appears beside the **Interact** composer. Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
@@ -1961,11 +2008,14 @@ network or a real model: Agents answer through deterministic local test provider
   question; answer it once (`…/runs/{run}/waits/{wait}/answers`) and the same run continues. A question left
   unanswered past its deadline ends the run `partial` with the open fields listed; so does running out of replies.
   Text in a message or an answer is only data: it never approves anything or grants access. In a workflow's
-  Designer, the **Messages** tab of the bottom dock does all of this: pick the frozen revision (the newest is
-  preselected; an older one you pick stays picked), write the message and **Send**. The run's transcript, its
+  Designer, open **Interact** in the bottom dock. Check the workflow name and frozen revision (the newest is
+  preselected; an older one you pick stays picked). Draft edits are excluded. You can write before freezing, but
+  starting a run requires a frozen revision. Enter adds a line; **Start run** or Ctrl/⌘+Enter starts a new run.
+  **Answer** continues the existing run. The run's transcript, its
   questions (each with its own **Answer** box) and its result appear there; **operation …** on the result opens the
   run on its last step. Approvals the run waits for are listed separately and are given in the run view, never from
-  the Messages tab. Unsent text stays with its workflow while you look at other projects. If your access is removed,
+  Interact. Switching dock tabs or collapsing the dock keeps the conversation, unsent message and unfinished answers.
+  Unsent message text stays with its workflow while you look at other projects. If your access is removed,
   the tab clears what it showed. **Design Time** is shown but not available yet.
 - **Performance requests.** With the `intake`, `perf` and `perftask` packs a performance optimizer can start from a
   sentence ("Optimize the kernel in the local test profile."). The workflow asks for what is missing (the metric,
@@ -1973,7 +2023,7 @@ network or a real model: Agents answer through deterministic local test provider
   profiles (the optional `profile` input); a pin outside them fails the run with `access_denied`. A request for a
   device no authorized profile covers ends `partial` with `profile_unavailable`; no other device is used instead.
 - **People.** The signed-in user is the store's owner. To act as the store's reviewer, paste its token (from the
-  store's `.principals.json`) into **token**.
+  store's `.principals.json`) into **Settings → Principal token** and choose **Apply token**.
 
 Capability packs and a project's source documents are installed by the operator with
 `python -m backend.app.studio` (see [AGENT_STUDIO.md](AGENT_STUDIO.md#capability-packs-and-source-collections)).

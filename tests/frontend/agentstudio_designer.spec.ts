@@ -54,14 +54,15 @@ test("Agent Studio Designer: an incomplete draft is saved and reopened, blocked 
   const wf = await drawIncomplete(page, view);
   // the design bar: project, root, draft generation, unsaved state and the actions
   const bar = wf.getByTestId("as-design-bar");
-  await expect(bar.getByTestId("as-d-project")).toHaveText("Blank");
+  await expect(page.getByTestId("as-picker-project").locator("option:checked")).toHaveText("Blank");
   await expect(bar.getByTestId("as-title")).toHaveText("Sum");
   for (const id of ["as-d-new", "as-d-open", "as-d-undo", "as-d-redo", "as-d-save", "as-d-validate", "as-d-freeze", "as-d-run", "as-d-debug"]) await expect(bar.getByTestId(id)).toBeVisible();
   await expect(bar.getByTestId("as-d-unsaved")).toHaveText("unsaved changes");
   await expect(wf).toHaveAttribute("data-unsaved", "true");
 
   // the missing operand is a diagnostic at its port: Freeze and Run are blocked
-  const diag = wf.locator('[data-testid="ncv-diagnostic"][data-node="Sum"][data-port="right"]');
+  await wf.getByTestId("as-d-validate").click();
+  const diag = wf.locator('[data-testid="as-d-diagnostic"][data-node="Sum"][data-port="right"]');
   await expect(diag).toHaveAttribute("data-code", "missing_port");
   await expect(diagnostics(wf)).toHaveAttribute("data-count", "1");
   await expect(port(wf, "Sum", "right", "in")).toHaveAttribute("data-bad", "true");
@@ -94,15 +95,15 @@ test("Agent Studio Designer: an incomplete draft is saved and reopened, blocked 
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
-  await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
   await openItem(view, "workflow", "Sum");
   await expect(wf).toHaveAttribute("data-draft", "true");
   // the design bar says it (no second draft banner from the canvas)
   await expect(wf.getByTestId("wf-draft-banner")).toHaveCount(0);
   await expect(wf.getByTestId("as-d-generation")).toHaveAttribute("data-generation", String(gen));
-  await expect(wf.locator('[data-testid="ncv-diagnostic"][data-node="Sum"][data-port="right"]')).toBeVisible();
   // the dock's diagnostic selects the node
   await wf.getByTestId("as-tab-diagnostics").click();
+  await expect(wf.locator('[data-testid="as-d-diagnostic"][data-node="Sum"][data-port="right"]')).toBeVisible();
   await wf.locator('[data-testid="as-d-diagnostic"][data-node="Sum"]').getByTestId("as-d-diagnostic-go").click();
   const inspector = wf.getByTestId("ncv-node-inspector");
   await expect(inspector).toHaveAttribute("data-node", "Sum");
@@ -134,7 +135,7 @@ test("Agent Studio Designer: an incomplete draft is saved and reopened, blocked 
   }
   await expect(inspector).toHaveAttribute("data-node", "Sum");
   await valid(wf);
-  await expect(wf.getByTestId("ncv-diagnostic")).toHaveCount(0);
+  await expect(wf.getByTestId("as-d-diagnostic")).toHaveCount(0);
   await wf.getByTestId("as-tab-diagnostics").click();
   await expect(wf.getByTestId("as-d-diagnostics")).toContainText("none: the graph is valid");
 
@@ -254,12 +255,13 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await expect(wf.locator('[data-testid="ncv-data-consumer"][data-node="Max"]')).toHaveCount(0);
   await expect(wf.locator('[data-testid="ncv-data-consumer"][data-node="Sum"]')).toHaveCount(1);
   await expect(dat(wf, "a")).toBeVisible();
-  const diag = wf.locator('[data-testid="ncv-diagnostic"][data-node="Max"][data-port="left"]');
+  await wf.getByTestId("as-d-validate").click();
+  const diag = wf.locator('[data-testid="as-d-diagnostic"][data-node="Max"][data-port="left"]');
   await expect(diag).toHaveAttribute("data-code", "missing_port");
   await expect(port(wf, "Max", "left", "in")).toHaveAttribute("data-bad", "true");
   await expect(wf.getByTestId("as-d-freeze")).toBeDisabled();
   await expect(wf.getByTestId("ncv-exec")).toHaveAttribute("data-blocked", "true");
-  await diag.click();
+  await diag.getByTestId("as-d-diagnostic-go").click();
   await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "Max");
   // the reader is added back: the working copy is revision 1 again, so there is nothing to freeze
   await wf.getByTestId("ncv-in-left").selectOption("a");
@@ -275,6 +277,7 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
 
   // folding and zoom are layout only: kept across a reload, the revision unchanged
   await wf.getByTestId("ncv-mode-control").click();
+  await wf.getByTestId("as-more").click();
   await wf.getByTestId("ncv-fold-all").click();
   await expect(op(wf, "Sum").locator('[data-testid="ncv-folded"][data-data="value"]')).toHaveCount(1);
   await expect(dat(wf, "value")).toHaveCount(0);
@@ -312,7 +315,7 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
-  await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
   await openItem(view, "workflow", "Shared");
   await expect(wf.getByTestId("dat-graph")).toHaveAttribute("data-mode", "control");
   await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
@@ -425,6 +428,12 @@ test("Agent Studio Designer: A1 — a placed leaf Agent shows its exact pins in 
   let items = await catalog(call, store, project);
   const a1 = latest(items, "Take");
 
+  // This Designer was mounted before Library froze the Agent. It can now place that revision.
+  await view.getByTestId("as-tab-designer").click();
+  const take = view.locator('[data-testid="ncv-def"][data-name="Take"]');
+  await expect(take.getByTestId("ncv-def-meta")).toContainText("r1");
+  await expect(take.getByRole("button", { name: /place/i })).toBeEnabled();
+
   // remaining, width -> A (the Agent) -> End (a pure End of left and taken)
   const wf = await create(view, "workflow", "Take once");
   await input(wf, "remaining");
@@ -440,6 +449,8 @@ test("Agent Studio Designer: A1 — a placed leaf Agent shows its exact pins in 
   await wf.getByTestId("ncv-route-target-done").selectOption("End");
 
   // the inspector tells the definition from the site, and shows the exact versions it resolves
+  await wf.getByRole("button", { name: "Bindings", exact: true }).click();
+  await expect(wf.getByText("Agent bindings", { exact: true })).toBeFocused();
   const bound = wf.getByTestId("as-d-bound");
   const pin = (site: string) => bound.locator(`[data-testid="as-d-bound-pin"][data-site="${site}"]`);
   await expect(bound).toHaveAttribute("data-revision", a1);

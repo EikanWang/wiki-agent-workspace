@@ -1,4 +1,4 @@
-/** Agent Studio catalog (V13 LIB-03, NATIVE/CATALOG): WAW's component library (Library.tsx) in the Designer's dock on
+/** Agent Studio catalog (V13 LIB-03, NATIVE/CATALOG): WAW's component library (Library.tsx) in the Library of
  * a Studio project, and the exact pins of a run. A pinned Skill is archived and its run reopened exactly; its bytes
  * are then removed from the store (as a lost or pruned blob would be) and the pin says missing_pin, with no newer
  * revision put in its place and no launch; the same bytes restored resolve it again. The reverse dependencies of a
@@ -36,9 +36,10 @@ const restoreBytes = (db: string, kept: { digest: string; size: number; hex: str
   for (const k of kept) sql(db, `INSERT OR IGNORE INTO blob(digest,size,bytes) VALUES('${k.digest}',${k.size},X'${k.hex}')`);
 };
 
-async function library(wf: Locator): Promise<Locator> {
-  await wf.getByTestId("as-tab-library").click();
-  const lib = wf.getByTestId("as-library");
+async function library(view: Locator): Promise<Locator> {
+  await view.getByTestId("as-tab-library").click();
+  await view.getByTestId("as-library-catalog").click();
+  const lib = view.getByTestId("as-library");
   await expect(lib.getByTestId("lib-list")).toBeVisible();
   return lib;
 }
@@ -54,8 +55,9 @@ async function openRun(wf: Locator, rid: string): Promise<Locator> {
 }
 const pin = (pins: Locator, kind: string) => pins.locator(`[data-testid="as-run-pin"][data-kind="${kind}"]`);
 const asPrincipal = async (page: Page, view: Locator, token: string) => {
+  await view.getByTestId("as-settings").click();
   await view.getByTestId("as-token").fill(token);
-  await view.getByTestId("as-token").blur();
+  await view.getByTestId("as-token-apply").click();
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem("waw.studio.token") ?? "")).toBe(token);
 };
 
@@ -92,8 +94,8 @@ test("Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; 
   const sk2 = (await P.ok("POST", `/drafts/${d.draft}/freeze`, { generation: upd.generation, requestId: `f2-${Date.now()}` })).revision as string;
   expect(sk2).not.toBe(sk1);
 
-  // archive r1 in the library (the dock): the run reopens on the same revision and digest, marked archived
-  let lib = await library(wf);
+  // archive r1 in the Library catalog: the run reopens on the same revision and digest, marked archived
+  let lib = await library(view);
   await lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`).click();
   const r1 = lib.locator(`[data-testid="lib-revision"][data-ref="${sk1}"]`);
   await r1.getByTestId("lib-archive").click();
@@ -126,7 +128,7 @@ test("Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; 
   await expect(wf.getByTestId("as-launch").getByTestId("as-msg")).toContainText("The run was not launched");
   await expect(wf.getByTestId("as-launch").getByTestId("as-msg")).toContainText(sk1);
   expect((await P.ok("GET", `/projects/${project}/runs`)).runs.length).toBe(runsBefore);
-  lib = await library(wf);
+  lib = await library(view);
   await lib.getByTestId("lib-archived").check();
   await lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`).click();
   const ld = lib.locator(`[data-testid="lib-revision"][data-ref="${sk1}"]`).getByTestId("lib-diags");
@@ -145,7 +147,7 @@ test("Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; 
   expect(errs).toEqual([]);
 });
 
-test("Agent Studio catalog: NATIVE/CATALOG — a Skill's reverse dependencies are its callers; archived, it leaves the default list and still realises its run; a caller hidden from the reviewer leaves no name, id or count", async ({ page }) => {
+test("Agent Studio catalog: NATIVE/CATALOG — a Skill's reverse dependencies are its callers; archived, it leaves the default list and still realises its run; a caller hidden from the reviewer leaves no name, id or count", async ({ page }, info) => {
   const { call, errs } = await login(page);
   const store = `cb-${Date.now().toString(36)}`;
   const { view, project, P, second, db } = await sample(page, call, store, true);
@@ -153,23 +155,29 @@ test("Agent Studio catalog: NATIVE/CATALOG — a Skill's reverse dependencies ar
   const rid = await launch(wf, { profile: "v1", goalUs: "v1" });
 
   // the owner sees both callers and follows one to its editor
-  let lib = await library(wf);
+  let lib = await library(view);
   const item = lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`);
   await expect(item.getByTestId("lib-item-callers")).toHaveText(" 2 callers");
   await item.click();
   const callers = lib.locator(`[data-testid="lib-revision"][data-ref="${P.skill.revision}"] [data-testid="lib-caller"]`);
   await expect(callers).toHaveCount(2);
   await expect(lib.getByTestId("lib-skill")).toContainText("Second analyst");
+  const original = page.viewportSize()!;
+  for (const width of [1366, 1024]) {
+    await page.setViewportSize({ width, height: 768 });
+    await page.screenshot({ path: info.outputPath(`catalog-${width}.png`) });
+  }
+  await page.setViewportSize(original);
   await callers.filter({ hasText: "Second analyst" }).getByTestId("lib-open-caller").click();
-  await expect(wf.getByTestId("as-editor")).toHaveAttribute("data-kind", "agent");
-  await expect(wf.getByTestId("as-editor")).toContainText("Second analyst");
+  await expect(view.getByTestId("as-library-space").getByTestId("as-editor")).toHaveAttribute("data-kind", "agent");
+  await expect(view.getByTestId("as-library-space").getByTestId("as-editor")).toContainText("Second analyst");
 
   // hidden from the reviewer: one caller, no name, id or revision of the hidden one anywhere the reviewer looks
   await P.ok("POST", `/projects/${project}/visibility`, { principal: "local-reviewer", definition: second!.definition, visible: false });
   const reviewer = JSON.parse(readFileSync(`${db}.principals.json`, "utf8"))["local-reviewer"] as string;
   await asPrincipal(page, view, reviewer);
   const rwf = await reopen(page, view, store, "Analysis");
-  lib = await library(rwf);
+  lib = await library(view);
   await expect(lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`).getByTestId("lib-item-callers")).toHaveText(" 1 caller");
   await lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`).click();
   await expect(lib.locator(`[data-testid="lib-revision"][data-ref="${P.skill.revision}"] [data-testid="lib-caller"]`)).toHaveCount(1);
@@ -177,6 +185,7 @@ test("Agent Studio catalog: NATIVE/CATALOG — a Skill's reverse dependencies ar
   const html = await page.content();
   for (const s of ["Second analyst", second!.definition, second!.revision]) { expect(seen).not.toContain(s); expect(html).not.toContain(s); }
   // the reviewer reopens the run: its pins resolve exactly; the hidden caller is not among them
+  await view.getByTestId("as-tab-designer").click();
   let pins = await openRun(rwf, rid);
   await expect(pin(pins, "skill")).toHaveAttribute("data-resolution", "exact");
   expect(await page.content()).not.toContain(second!.definition);
@@ -184,11 +193,12 @@ test("Agent Studio catalog: NATIVE/CATALOG — a Skill's reverse dependencies ar
   // archived by the owner: out of the default list, listed with "archived", and still realising its pinned run
   await P.ok("POST", `/projects/${project}/components/library/skills/archive`, { ref: P.skill.revision, archived: true });
   const awf = await reopen(page, view, store, "Analysis");
-  lib = await library(awf);
+  lib = await library(view);
   await expect(lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`)).toHaveCount(0);
   await lib.getByTestId("lib-archived").check();
   await lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`).click();
   await expect(lib.locator(`[data-testid="lib-revision"][data-ref="${P.skill.revision}"]`)).toHaveAttribute("data-status", "archived");
+  await view.getByTestId("as-tab-designer").click();
   pins = await openRun(awf, rid);
   await expect(pin(pins, "skill")).toHaveAttribute("data-archived", "true");
   await expect(pin(pins, "skill")).toHaveAttribute("data-resolution", "exact");

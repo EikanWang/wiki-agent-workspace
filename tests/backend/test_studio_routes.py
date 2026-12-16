@@ -3,7 +3,7 @@ guard, the error envelope, principals, the event stream and restart recovery (MS
 import asyncio
 import json
 
-from backend.app.studio import store
+from backend.app.studio import service, store
 from studio_support import TAKE_IFACE, TAKE_SKILL, approval_graph, leaf, loop_graph, s1_graph
 
 S = "/api/v1/studio"
@@ -90,6 +90,29 @@ async def test_sign_in_and_csrf_guard_every_route(api, running_app):
     assert r.status_code == 403
 
 
+async def test_project_root_is_atomic_and_retries_return_the_same_draft(api, monkeypatch):
+    await init(api)
+    h = Http(api)
+    body = {"name": "First", "withRoot": True, "requestId": "first"}
+
+    def reject(*args):
+        raise service.bad("draft creation failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(service, "create_draft", reject)
+        await h.ok("post", "/projects", body, status=(400,))
+    assert (await h.ok("get", "/projects"))["projects"] == []
+    p = await h.ok("post", "/projects", body)
+    assert await h.ok("post", "/projects", body) == {**p, "replayed": True}
+    await h.ok("post", "/projects", {**body, "withRoot": False}, status=(409,))
+    assert len((await h.ok("get", "/projects"))["projects"]) == 1
+    root = await h.ok("get", f"/definitions/{p['root']}")
+    assert root["project"] == p["project"] and root["draft"]["generation"] == 1
+    legacy = await h.ok("post", "/projects", {"name": "Legacy"})
+    assert "root" not in legacy
+    assert (await h.ok("get", f"/projects/{legacy['project']}/catalog"))["definitions"] == []
+
+
 async def test_author_and_run_through_the_api(api):
     await init(api)
     h = Http(api)
@@ -154,6 +177,7 @@ async def test_principals_the_reviewer_approves_but_cannot_author(api, settings)
                         .read_text())
     owner, reviewer = Http(api), Http(api, token=tokens["local-reviewer"])
     assert (await reviewer.ok("get", "/whoami"))["principal"] == "local-reviewer"
+    await reviewer.ok("post", "/projects", {"name": "Refused", "withRoot": True}, status=(403,))
     p = (await owner.ok("post", "/projects", {"name": "Review", "requestId": "p1"}))["project"]
     await owner.ok("post", f"/projects/{p}/grants", {"principal": "local-reviewer", "capability": "read"})
     await owner.ok("post", f"/projects/{p}/grants", {"principal": "local-reviewer", "capability": "approve"})

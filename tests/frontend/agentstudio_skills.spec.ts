@@ -92,7 +92,7 @@ async function reopenSkill(page: Page, view: Locator, store: string, name: strin
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
-  await page.locator('[data-testid="as-project"][data-name="Blank"]').click();
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
   await components(view);
   await view.locator(`[data-testid="as-item"][data-kind="skill"][data-name="${name}"]`).click();
   const ed = view.getByTestId("as-editor");

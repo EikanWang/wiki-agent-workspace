@@ -191,7 +191,8 @@ def projects(name: str, request: Request, ctx: AppContext = Depends(require_auth
 def create_project(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                    ctx: AppContext = Depends(require_auth_mutating)):
     h = _host(ctx, name)
-    return h.session.write(service.create_project, _actor(request, h), body.get("name"), body.get("requestId"))
+    return h.session.write(service.create_project, _actor(request, h), body.get("name"), body.get("requestId"),
+                           body.get("withRoot", False))
 
 
 @router.post("/stores/{name}/projects/{project}/grants")

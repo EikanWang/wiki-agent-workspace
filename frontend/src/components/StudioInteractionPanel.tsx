@@ -1,7 +1,7 @@
 /* The Interaction Panel (Run Time): one composer per store tab, an explicit target (Run Time; Design Time is shown and
    disabled), the selected frozen workflow revision, the transcript of the current run projected from its event log,
    the open clarification questions with their own answer box, and the run's other pending actions listed separately
-   (an approval is never given from the composer). Mounted as the Messages tab of the Designer's dock. */
+   (an approval is never given from the composer). Mounted as the Interact tab of the Designer's dock. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api";
 import { requestId } from "./agentStudioApi";
@@ -14,6 +14,7 @@ export interface RevisionChoice { revision: string; label: string }
 interface Props {
   store: string;
   project: string;
+  workflow: string;
   /** Frozen workflow revisions of this project; the newest is never substituted for the selected one. */
   revisions: RevisionChoice[];
   /** What the composer's unsent text belongs to inside the project (the workflow definition): a buffer is never
@@ -31,7 +32,7 @@ const loadBuffer = (key: string) => sessionStorage.getItem(key) ?? "";
 const describe = (e: unknown) => (e instanceof ApiError ? `${e.code}: ${e.message}` : String(e));
 const denied = (e: unknown) => e instanceof ApiError && (e.status === 403 || e.status === 404);
 
-export function StudioInteractionPanel({ store, project, revisions, scope = "", designTimeReason, onOpenRun, pollMs = 1500 }: Props) {
+export function StudioInteractionPanel({ store, project, workflow, revisions, scope = "", designTimeReason, onOpenRun, pollMs = 1500 }: Props) {
   const target: Target = "runtime";
   const [revision, setRevision] = useState<string>(revisions[0]?.revision ?? "");
   const bkey = bufferKey(store, project, scope);
@@ -85,7 +86,7 @@ export function StudioInteractionPanel({ store, project, revisions, scope = "", 
 
   const send = async () => {
     const body = text;
-    if (!body.trim() || !revision) return;
+    if (!body.trim() || !revision || pending !== null) return;
     sendKey.current = sendKey.current ?? requestId("msg");
     setPending(body);
     setError(null);
@@ -108,19 +109,8 @@ export function StudioInteractionPanel({ store, project, revisions, scope = "", 
   };
 
   return (
-    <section className="as-panel as-interaction" aria-label="Interaction Panel" data-testid="as-interaction">
-      <div className="as-row">
-        <span role="group" aria-label="Interaction target" className="ncv-seg" data-testid="as-ip-target">
-          <button className="btn small toggle on" aria-pressed="true" data-testid="as-ip-runtime">Run Time</button>
-          <button className="btn small" disabled aria-pressed="false" data-testid="as-ip-design" title={designTimeReason ?? "Design Time is a later milestone"}>Design Time</button>
-        </span>
-        <label className="small">workflow{" "}
-          <select value={revision} onChange={(e) => setRevision(e.target.value)} data-testid="as-ip-revision" aria-label="Workflow revision">
-            {revisions.map((r) => <option key={r.revision} value={r.revision}>{r.label}</option>)}
-          </select>
-        </label>
-      </div>
-      <div className="as-list" data-testid="as-ip-transcript">
+    <section className="as-panel as-interaction" aria-label="Interact" data-testid="as-interaction">
+      <div role="log" aria-label="Conversation" data-testid="as-ip-transcript">
         {tr?.items.map((i) => (
           <div key={`${i.kind}-${i.cursor}-${"turn" in i ? i.turn : i.op}`} className={`as-ip-item as-ip-${i.kind}`} data-testid={`as-ip-t-${i.kind}`}>
             {i.kind === "message" && <><b className="small">You</b> <span className="as-pre">{i.text}</span> <span className="small muted">version {i.version}</span></>}
@@ -149,10 +139,26 @@ export function StudioInteractionPanel({ store, project, revisions, scope = "", 
           ))}
         </div>
       )}
+      <div className="as-row small" data-testid="as-ip-target">
+        <span role="group" aria-label="Interaction mode" className="ncv-seg">
+          <button className="btn small toggle on" aria-pressed="true" data-testid="as-ip-runtime">Run Time</button>
+          <button className="btn small" disabled aria-pressed="false" data-testid="as-ip-design" title={designTimeReason ?? "Design Time is a later milestone"}>Design Time</button>
+        </span>
+        <strong>{workflow}</strong>
+        {revisions.length ? <>
+          <label>Frozen revision{" "}
+            <select value={revision} disabled={pending !== null} onChange={(e) => { setRevision(e.target.value); sendKey.current = null; }} data-testid="as-ip-revision" aria-label="Workflow revision">
+              {revisions.map((r) => <option key={r.revision} value={r.revision}>{r.label}</option>)}
+            </select>
+          </label>
+          <span className="muted">Draft edits are excluded.</span>
+        </> : <span className="muted">Draft only. Freeze this workflow to start a run.</span>}
+      </div>
       <form className="as-row" onSubmit={(e) => { e.preventDefault(); void send(); }}>
-        <textarea value={text} onChange={(e) => { setText(e.target.value); sendKey.current = null; }} rows={3}
+        <textarea value={text} disabled={pending !== null} onChange={(e) => { setText(e.target.value); sendKey.current = null; }} rows={3}
+                  onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
                   aria-label="Message" data-testid="as-ip-text" placeholder="Write a request for the selected workflow" />
-        <button className="btn small primary" disabled={!text.trim() || !revision || pending !== null} data-testid="as-ip-send">Send</button>
+        <button className="btn small primary" aria-keyshortcuts="Control+Enter Meta+Enter" title="Ctrl or ⌘ + Enter" disabled={!text.trim() || !revision || pending !== null} data-testid="as-ip-send">Start run</button>
       </form>
       {error && <div className="small" role="alert" data-testid="as-ip-error">{error}</div>}
     </section>

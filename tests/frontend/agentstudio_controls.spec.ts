@@ -34,7 +34,7 @@ async function reopen(page: Page, view: Locator, store: string, project: string,
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
-  await page.locator(`[data-testid="as-project"][data-project="${project}"]`).click();
+  await page.getByTestId("as-picker-project").selectOption(project);
   await components(view);
   await view.locator(`[data-testid="as-item"][data-kind="workflow"][data-name="${name}"]`).click();
   const wf = view.getByTestId("as-workflow");
@@ -109,6 +109,7 @@ test("Agent Studio controls: UIX-01 — from blank, two inputs and two outputs, 
     await wf.getByTestId("ncv-mark").check();
   }
   await expect(wf.getByTestId("ncv-group")).toHaveText("Group into Loop (5)");
+  await wf.getByTestId("as-more").click();
   await wf.getByTestId("ncv-group").click();
   await expect(node).toHaveAttribute("data-kind", "loop");
   await rename(wf, "ncv-name", "Grow");

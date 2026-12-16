@@ -152,6 +152,7 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
 
   // Group a child Loop: the sum arm becomes a Loop in the draft (the Fork's arm now enters it); the draft is saved
   await selectNode(wf, "S");
+  await wf.getByTestId("as-more").click();
   await wf.getByTestId("ncv-group").click();
   await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-kind", "loop");
   await rename(wf, "ncv-name", "Again");
@@ -160,9 +161,9 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await expect(wf.getByTestId("ncv-arm-node-sum")).toHaveValue("Again");
   // the viewport and the layout: zoomed, scrolled, End moved
   // the canvas may have fitted the graph when it opened: zoom in two steps from there
-  const zoomed = `${parseInt((await wf.getByTestId("ncv-zoom").textContent())!, 10) + 20}%`;
-  await wf.getByTestId("ncv-zoom-in").click();
-  await wf.getByTestId("ncv-zoom-in").click();
+  // With the dock collapsed the graph can fit vertically even after two zoom steps.
+  const zoomed = `${parseInt((await wf.getByTestId("ncv-zoom").textContent())!, 10) + 40}%`;
+  for (let i = 0; i < 4; i++) await wf.getByTestId("ncv-zoom-in").click();
   await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await op(wf, "End").scrollIntoViewIfNeeded();
   const end = (await op(wf, "End").locator("rect").first().boundingBox())!;
@@ -209,9 +210,10 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await expect(form.getByTestId("as-agent-skill")).toHaveValue(skill1);
   await same();
 
-  // follow the caller: the Skill's caller in the library is the Agent, opened in the same dock
-  await wf.getByTestId("as-tab-library").click();
-  const lib = wf.getByTestId("as-library");
+  // follow the caller: the Skill's caller in the library is the Agent, opened in Library without replacing the dock editor
+  await view.getByTestId("as-tab-library").click();
+  await view.getByTestId("as-library-catalog").click();
+  const lib = view.getByTestId("as-library");
   const sk = lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${items0.find((i) => i.name === "Take skill")!.definition}"]`);
   await expect(sk.getByTestId("lib-item-callers")).toHaveText(" 1 caller");
   await sk.click();
@@ -219,10 +221,11 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await expect(caller).toHaveCount(1);
   await expect(caller).toContainText("Take");
   await caller.getByTestId("lib-open-caller").click();
-  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "component");
-  form = wf.getByTestId("as-editor");
+  const callerForm = view.getByTestId("as-library-space").getByTestId("as-editor");
+  await expect(callerForm).toHaveAttribute("data-kind", "agent");
+  await expect(callerForm.getByTestId("as-title")).toHaveText("Take");
+  await view.getByTestId("as-tab-designer").click();
   await expect(form).toHaveAttribute("data-kind", "agent");
-  await expect(form.getByTestId("as-title")).toHaveText("Take");
   await same();
 
   // edit the Skill in the dock: a new package snapshot in the Skill's own draft
@@ -239,7 +242,9 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await op(wf, "A").focus();
   await page.keyboard.press("Enter");
   await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  await same();
   await components(view);
+  await expect(wf).toBeHidden();
   await view.locator('[data-testid="as-item"][data-kind="skill"][data-name="Take skill"]').click();
   await expect(wf).toBeHidden();
   await expect(view.getByTestId("as-editor").filter({ visible: true }).getByTestId("as-title")).toHaveText("Take skill");

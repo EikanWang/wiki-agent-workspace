@@ -16,7 +16,7 @@ interface Link { version?: string; data?: string; node?: string | null; how?: st
 
 const where = (callPath: string | null) => (callPath ? `${callPath}/` : "");
 
-export default function StudioDebugPanes({ store, run, stamp, done }: { store: string; run: string; stamp: string; done: boolean }) {
+export default function StudioDebugPanes({ store, run, stamp, done, onPinned }: { store: string; run: string; stamp: string; done: boolean; onPinned: (pinned: boolean) => void }) {
   const base = `${storePath(store)}/runs/${cap(run)}`;
   const [cut, setCut] = useState<Cut | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -27,7 +27,7 @@ export default function StudioDebugPanes({ store, run, stamp, done }: { store: s
   // only the answer to the newest action is shown: an older one arriving later is dropped, and a re-read of the
   // current cut (`poll`) never supersedes an action
   const acting = useRef(0);
-  const show = useCallback(async (read: () => Promise<Cut>, poll?: "reread" | "tick") => {
+  const show = useCallback(async (read: () => Promise<Cut>, poll?: "reread" | "tick", pinResult = !poll) => {
     if ((poll === "tick" && polling.current) || (poll && acting.current)) return;
     const n = poll ? seq.current : ++seq.current;
     if (poll === "tick") polling.current = true;
@@ -35,16 +35,20 @@ export default function StudioDebugPanes({ store, run, stamp, done }: { store: s
     try {
       const c = await read().finally(() => { if (!poll) acting.current--; });
       if (n !== seq.current || (poll && acting.current)) return;
-      pinned.current = c.live ? null : c.cut;
-      setCut(c);
+      // The server's live flag means "at the head". Pinning today's head must still
+      // hold it when the next event arrives, until the user explicitly chooses Live.
+      const hold = poll ? pinned.current !== null : pinResult;
+      pinned.current = hold ? c.cut : null;
+      onPinned(hold);
+      setCut({ ...c, live: !hold });
       setErr(null);
     } catch (e) { if (n === seq.current) setErr(errText(e)); } finally { if (poll === "tick") polling.current = false; }
-  }, []);
+  }, [onPinned]);
   const refresh = useCallback((poll: "reread" | "tick" = "reread") => show(() => sget<Cut>(`${base}/cut${pinned.current ? `?at=${cap(pinned.current)}` : ""}`), poll), [base, show]);
   const pin = (cursor: number, focus?: string) => { setTrace(null); return show(() => spost<Cut>(`${base}/pin`, { cursor, ...(focus ? { focus } : {}) })); };
-  const live = () => { pinned.current = null; setTrace(null); return show(() => sget<Cut>(`${base}/cut`)); };
+  const live = () => { setTrace(null); return show(() => sget<Cut>(`${base}/cut`), undefined, false); };
   const step = (direction: "prev" | "next") => cut && show(() => sget<Cut>(`${base}/history?direction=${direction}&at=${cap(cut.cut)}`));
-  useEffect(() => { pinned.current = null; setCut(null); setTrace(null); }, [run]);
+  useEffect(() => { pinned.current = null; setCut(null); setTrace(null); return () => { seq.current++; }; }, [run]);
   useEffect(() => { void refresh(); }, [refresh, stamp]);
   useEffect(() => {
     if (done) return;

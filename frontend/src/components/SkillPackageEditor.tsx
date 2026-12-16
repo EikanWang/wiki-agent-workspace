@@ -274,12 +274,14 @@ const stashChanged = () => {
   stashSubs.forEach((f) => f());
 };
 const useStash = () => useSyncExternalStore((f) => { stashSubs.add(f); return () => { stashSubs.delete(f); }; }, () => stashVersion);
-let leaveGuard: (() => Promise<boolean>) | null = null;
+// A project package can stay mounted behind the shared workspace. Only consult the
+// editor belonging to the list being used, even if both stores have the same draft id.
+const leaveGuards = new Map<string, () => Promise<boolean>>();
 let flash: string | null = null;
 
 /** Before the open draft is left: asks Save / Discard / Cancel when it has unsaved operations. False: stay. */
-export function leaveSkillPackage(): Promise<boolean> {
-  return leaveGuard ? leaveGuard() : Promise.resolve(true);
+export function leaveSkillPackage(base = "/skill-packages"): Promise<boolean> {
+  return leaveGuards.get(base)?.() ?? Promise.resolve(true);
 }
 
 // --------------------------------------------------------------------------- safe preview
@@ -440,9 +442,9 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
     live.current.ops = next;
     setOpsState(next);
     const s = live.current.saved;
-    if (next.length && s) stash.set(id, { base: s.snapshot, token: s.token, ops: next }); else stash.delete(id);
+    if (next.length && s) stash.set(`${API}/${id}`, { base: s.snapshot, token: s.token, ops: next }); else stash.delete(`${API}/${id}`);
     stashChanged();
-  }, [id]);
+  }, [API, id]);
 
   /** The working tree of `next` and, with `loadFile`, the selected file as it is in that tree. Nothing is written.
    * Null: the server refused the operations, or a newer request has replaced this one. */
@@ -482,7 +484,7 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
     window.clearTimeout(timer.current);
     try {
       const d = await get<Draft>(url);
-      const st = restore ? stash.get(id) : undefined;
+      const st = restore ? stash.get(`${API}/${id}`) : undefined;
       const s = st ? { token: st.token, snapshot: st.base } : { token: d.token, snapshot: d.snapshot };
       live.current.draft = d;
       live.current.saved = s;
@@ -698,10 +700,10 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
   useEffect(() => {
     const guard = () => (live.current.ops.length === 0 ? Promise.resolve(true)
       : new Promise<boolean>((resolve) => setAsk((prev) => { prev?.resolve(false); return { resolve }; })));
-    leaveGuard = guard;
-    return () => { if (leaveGuard === guard) leaveGuard = null; };
-  }, []);
-  const leave = async (then: () => void) => { if (await leaveSkillPackage()) then(); };
+    leaveGuards.set(API, guard);
+    return () => { if (leaveGuards.get(API) === guard) leaveGuards.delete(API); };
+  }, [API]);
+  const leave = async (then: () => void) => { if (await leaveSkillPackage(API)) then(); };
 
   // which files are binary (the tree does not say): asked once per content, a few files at a time
   const treeId = view?.tree.snapshot;
@@ -1217,7 +1219,7 @@ function BoundView({ target, onOpen, onReturn, onChanged, onClosed }: { target: 
         <span className="chip skp-ro">bound Skill · read-only</span>
         <span className="spacer" />
         {pkg && <button type="button" className="btn small primary" onClick={() => void createDraft()} disabled={busy} data-testid="skp-create-draft" title="Copy this package into a draft of your own; the workflow keeps the Skill it has">Create draft</button>}
-        {ref?.returnTo ? <button type="button" className="btn small" onClick={() => void leaveSkillPackage().then((ok) => { if (ok) onReturn(ref.returnTo!); })} data-testid="skp-return"
+        {ref?.returnTo ? <button type="button" className="btn small" onClick={() => void leaveSkillPackage(API).then((ok) => { if (ok) onReturn(ref.returnTo!); })} data-testid="skp-return"
           title="Back to the workflow, as it was left">Return to workflow</button>
           : <button type="button" className="btn small" onClick={onClosed} data-testid="skp-close">Close</button>}
       </div>
@@ -1328,7 +1330,7 @@ function PackagesList({ active, onOpen, onDeleted, version }: ListProps) {
 
   const open = async (id: string) => {
     if (active === `skp:${id}`) return;
-    if (await leaveSkillPackage()) onOpen(id);
+    if (await leaveSkillPackage(API)) onOpen(id);
   };
   /** New / Import: a refusal is shown in the dialog with the server's code, and nothing opens. */
   const create = async (body: Record<string, unknown>) => {
@@ -1347,7 +1349,7 @@ function PackagesList({ active, onOpen, onDeleted, version }: ListProps) {
     setBusy(true);
     try {
       await del(`${API}/drafts/${d.id}`);
-      stash.delete(d.id);
+      stash.delete(`${API}/${d.id}`);
       stashChanged();
       sessionStorage.removeItem(returnKey(d.id));
       setDlg(null);
@@ -1375,7 +1377,7 @@ function PackagesList({ active, onOpen, onDeleted, version }: ListProps) {
           <span className="terminals-text">
             <span className="terminals-label">{d.name}
               {d.changed && <span className="skp-mark modified" title="The saved version differs from the origin" data-testid="skp-item-changed">changed</span>}
-              {stash.has(d.id) && <span className="skp-mark added" title="Operations not saved yet" data-testid="skp-item-unsaved">unsaved</span>}
+              {stash.has(`${API}/${d.id}`) && <span className="skp-mark added" title="Operations not saved yet" data-testid="skp-item-unsaved">unsaved</span>}
             </span>
             <span className="muted small" data-testid="skp-item-saved">saved {when(d.savedAt)} · {plural(d.files, "file")}</span>
           </span>
@@ -1416,7 +1418,7 @@ function PackagesList({ active, onOpen, onDeleted, version }: ListProps) {
         <Dialog id="skp-delete" title={`Delete the draft “${dlg.draft.name}”?`} onCancel={() => setDlg(null)} buttons={
           <button type="button" className="btn danger-solid" onClick={() => void remove(dlg.draft)} disabled={busy} data-testid="skp-delete-confirm">Delete draft</button>
         }>
-          <div className="confirm-message">The draft and its saved versions are deleted{stash.has(dlg.draft.id) ? ", with the operations not saved yet" : ""}. Its origin and anything you exported stay as they are.</div>
+          <div className="confirm-message">The draft and its saved versions are deleted{stash.has(`${API}/${dlg.draft.id}`) ? ", with the operations not saved yet" : ""}. Its origin and anything you exported stay as they are.</div>
           {dlg.error && <div className="skp-msg error" role="alert" data-testid="skp-delete-error">{dlg.error}</div>}
         </Dialog>
       )}

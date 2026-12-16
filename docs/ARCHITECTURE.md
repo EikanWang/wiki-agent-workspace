@@ -636,23 +636,40 @@ frontend/src/
                    FileViewer, MarkdownPreview, UmlDiagram, GraphView,
                    SequenceView; lazy-loaded)
     Local files    LocalPanel, LocalEditor, LocalChat
-    agent studio   AgentStudio (activity "Agent Studio": store picker, projects, components of eight kinds, the
-                   workflow canvas, launch / runs / debugger / fork), agentStudioApi (store-scoped /studio calls,
+    agent studio   AgentStudio's workspace picker separates Projects from four shared workspaces.
+                   SharedResources hosts WorkflowsList/WorkflowView, SkillPackagesList/SkillPackageEditor and
+                   LibraryView on their default host APIs. Studio handles package links while active; the workflow
+                   list handles composition links even when folded. WorkflowLeave consults the mounted editor
+                   before replacement or a handoff between the two activities. Package guards and unsaved
+                   operations are keyed by API base to isolate project and host edits.
+                   Teams mounts AgentSystemsPanel and AgentSystemView, including Runs, outside the project/store
+                   boundary. Both activities use /agent-systems and /agent-runs. Studio keeps a selected run ID
+                   across workspace switches; remounting reads the live run and its system snapshot. Discussion
+                   links still target the original activity. Run submission drains pending edits, blocks on
+                   rejected saves and queues one launch while the request is pending. App's
+                   TeamSession orders writes and waits before reopening; editor cleanup queues pending changes
+                   and rejected edits stay in memory for correction in the same tab. Projects and the open shared
+                   workflow stay mounted across switches; hidden canvases receive shown=false.
+                   Projects (store/project picker and Settings independent of the sidebar,
+                   Designer and Library workspaces kept mounted; Library's Components editor and Catalog work even
+                   without a workflow), agentStudioApi (store-scoped /studio calls,
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
                    (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here; its
                    optional openSkill opens Open bound Skill's Skill in the Studio dock, and a source without the
                    library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
-                   mounted, inspector, resizable dock with the StudioDebugPanes Debugger tab and the Library tab),
+                   mounted, contextual inspector, resizable dock with Diagnostics, Runs & history, Interact,
+                   StudioDebugPanes for a selected run and contextual component editors),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
                    TypeEditor, StudioData (the data inspector: DataEditor's ValueEditor on value versions, attachments,
                    projection preview, type impact, row exposure), StudioCatalog (Library.tsx's LibraryView through
-                   its apiBase / headers / features / onOpenCaller props; RunPins),
-                   SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns, common,
+                   its apiBase / headers / features / onOpenCaller props in Library; RunPins in run details),
+                   SkillEditor (SkillPackageEditor with apiBase on the store's package drafts), StudioRuns (launch,
+                   history, current run, event log, waits and forks), common,
                    StudioComposition + compositionApi (convert, extract, per-site binding and project transfer,
                    mounted by StudioDesigner's inspector and AgentStudio's component list)
                    StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
-                   clarification answers over /studio/.../messages, questions, answers, transcript; the Messages tab
+                   clarification answers over /studio/.../messages, questions, answers, transcript; the Interact tab
                    of StudioDesigner's dock)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
                    InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)

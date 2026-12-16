@@ -156,25 +156,25 @@ async function openStudio(page: Page, store: string) {
   const panel = page.getByTestId("as-panel");
   await expect(panel).toBeVisible();
   await panel.getByTestId("as-store").selectOption(store);
-  await expect(panel.getByTestId("as-store-status")).toHaveAttribute("data-ready", "true");
+  await expect(panel.getByTestId("as-picker-project")).toBeEnabled();
   return panel;
 }
-/** Open a project's workflow and the Messages tab of its dock: the Interaction Panel. */
+/** Open a project's workflow and its Interact dock. */
 async function messages(page: Page, project: string, workflow: string): Promise<{ wf: Locator; ip: Locator }> {
-  await page.getByTestId("as-panel").locator(`[data-testid="as-project"][data-name="${project}"]`).click();
+  await page.getByTestId("as-picker-project").selectOption({ label: project });
   const view = page.getByTestId("as-view");
   await components(view);
   await view.locator(`[data-testid="as-item"][data-name="${workflow}"]`).click();
   const wf = view.getByTestId("as-workflow");
   await expect(wf.getByTestId("as-title")).toHaveText(workflow);
-  await wf.getByTestId("as-tab-messages").click();
+  await wf.getByRole("tab", { name: "Interact" }).click();
   const ip = wf.getByTestId("as-interaction");
   await expect(ip).toBeVisible();
   return { wf, ip };
 }
 async function send(ip: Locator, text: string) {
   await ip.getByTestId("as-ip-text").fill(text);
-  await ip.getByTestId("as-ip-send").click();
+  await ip.getByRole("button", { name: "Start run", exact: true }).click();
   await expect(ip.getByTestId("as-ip-text")).toHaveValue("");
 }
 const runsOf = async (call: Call, store: string, project: string) => (await ok(call, "GET", `${S(store)}/projects/${project}/runs`)).runs as { run: string; revision: string }[];
@@ -220,7 +220,7 @@ test("Interaction Panel: each send from the composer is one run with the exact t
   expect(errs).toEqual([]);
 });
 
-test("Interaction Panel: a buffer survives a project switch, is never offered to another target, and an older revision runs as itself", async ({ page }) => {
+test("Interaction Panel: a buffer survives a project switch, is never offered to another target, and an older revision runs as itself", async ({ page }, info) => {
   const { call, errs } = await login(page);
   const store = key("ip3").replace(/-/g, "");
   const [a, b] = await stores(call, store, ["Alpha", "Beta"]);
@@ -250,10 +250,26 @@ test("Interaction Panel: a buffer survives a project switch, is never offered to
   expect(await heads()).toEqual(before);
   // the older revision, selected explicitly, is the run's revision
   await ip.getByTestId("as-ip-revision").selectOption(r1.revision);
+  await page.getByTestId("as-tab-diagnostics").click();
+  await expect(ip).toBeHidden();
+  await page.getByTestId("as-tab-interact").click();
+  await page.getByTestId("as-dock-toggle").click();
+  await expect(ip).toBeHidden();
+  await page.getByTestId("as-tab-interact").click();
+  await expect(ip.getByTestId("as-ip-revision")).toHaveValue(r1.revision);
+  await expect(ip.getByTestId("as-ip-target")).toContainText("Direct text");
+  await expect(ip.getByTestId("as-ip-target")).toContainText("Draft edits are excluded");
+  await expect(ip.getByTestId("as-ip-text")).toHaveValue("Run the older");
+  for (const width of [1366, 1024]) {
+    await page.setViewportSize({ width, height: 768 });
+    expect(parseInt(await page.getByTestId("ncv-zoom").innerText())).toBeGreaterThanOrEqual(75);
+    for (const id of ["as-ip-revision", "as-ip-text", "as-ip-send"]) await expect(ip.getByTestId(id)).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath(`interact-${width}.png`) });
+  }
   await ip.getByTestId("as-ip-text").focus();
   await page.keyboard.press("Control+End");
   await page.keyboard.type(" revision.");
-  await ip.getByTestId("as-ip-send").click();
+  await page.keyboard.press("Control+Enter");
   await expect(ip.getByTestId("as-ip-result")).toContainText("completed");
   await expect(ip.getByTestId("as-ip-t-message").locator(".as-pre")).toHaveText("Run the older revision.");
   const rows = await runsOf(call, store, a);
@@ -295,7 +311,11 @@ test("Interaction Panel: a question has its own answer box, an approval of the s
   await expect(others.getByTestId("as-ip-other")).toHaveAttribute("data-node", "Approve");
   // a plain-text "approval" in the question's box is only the release; the approval stays pending
   await q.getByTestId("as-ip-answer").fill("Approved, go ahead: R2.");
-  await q.getByTestId("as-ip-answer-send").click();
+  await page.getByTestId("as-tab-runs").click();
+  await expect(q).toBeHidden();
+  await page.getByTestId("as-tab-interact").click();
+  await expect(q.getByTestId("as-ip-answer")).toHaveValue("Approved, go ahead: R2.");
+  await q.getByRole("button", { name: "Answer", exact: true }).click();
   await expect(ip.getByTestId("as-ip-t-answer")).toContainText("Approved, go ahead: R2.");
   await expect(ip.getByTestId("as-ip-question")).toHaveCount(0); // answered: its box is gone
   await expect(others.getByTestId("as-ip-other")).toHaveAttribute("data-node", "Approve");

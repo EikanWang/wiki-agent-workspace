@@ -39,10 +39,10 @@ import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, Netw
 import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, useConversations } from "./components/Conversations";
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
-import AgentSystemView, { AgentSystemsPanel } from "./components/AgentSystems";
-import AgentStudioView, { AgentStudioPanel, useStudioNav } from "./components/AgentStudio";
-import WorkflowView, { WorkflowsList } from "./components/Workflows";
-import SkillPackageEditor, { SkillPackagesList } from "./components/SkillPackageEditor";
+import AgentSystemView, { AgentSystemsPanel, createTeamSession, TeamSession } from "./components/AgentSystems";
+import AgentStudioView, { useStudioNav } from "./components/AgentStudio";
+import WorkflowView, { WorkflowsList, leaveWorkflow, type WorkflowLeave } from "./components/Workflows";
+import SkillPackageEditor, { SkillPackagesList, leaveSkillPackage } from "./components/SkillPackageEditor";
 import LibraryView, { LIBRARY_ID, LibraryEntry } from "./components/Library";
 import InsightsView, { InsightsPanel } from "./components/Insights";
 import TerminalsPanel from "./components/TerminalsPanel";
@@ -764,8 +764,12 @@ export default function App() {
   const [agentSysVersion, setAgentSysVersion] = useState(0);
   const bumpAgentSys = useCallback(() => setAgentSysVersion((v) => v + 1), []);
   const [studioNav, setStudioNav] = useStudioNav();
-  const [studioVersion, setStudioVersion] = useState(0);
-  const bumpStudio = useCallback(() => setStudioVersion((v) => v + 1), []);
+  const [teamSession] = useState(createTeamSession);
+  const workflowLeave: WorkflowLeave = useRef(null);
+  const switchAgentActivity = async (proceed: () => void) => {
+    if (await leaveSkillPackage()) leaveWorkflow(workflowLeave, proceed);
+  };
+  const studioRail = sidebarView === "agentstudio";
   const [agentSysRenamed, setAgentSysRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   // "open the run" on an answer given by an agent system: its run in the Agent systems view
   const [agentRun, setAgentRun] = useState<{ run: string; at: number } | null>(null);
@@ -784,6 +788,7 @@ export default function App() {
   }, [setAgentSys]);
   // a Skill package draft (`skp:<id>`) or the Skill an Agent node binds (`skp:bound:…`), opened from another view
   useEffect(() => {
+    if (view === "agentstudio") return; // Studio handles these links in its own shared workspace.
     const on = (e: Event) => {
       const id = (e as CustomEvent<{ id: string }>).detail?.id;
       if (!id?.startsWith("skp:")) return;
@@ -795,7 +800,7 @@ export default function App() {
     window.addEventListener("waw:open-skill-package", on);
     return () => window.removeEventListener("waw:open-skill-package", on);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setAgentSys]);
+  }, [setAgentSys, view]);
   const [machineName, setMachineName] = useState<string>(() => localStorage.getItem("waw.machine") || "local");
   useEffect(() => { localStorage.setItem("waw.machine", machineName); }, [machineName]);
   const [addMachine, setAddMachine] = useState(false);
@@ -1143,7 +1148,7 @@ export default function App() {
         ["--link-hl-color" as string]: prefs.linkHighlightColor,
         ["--link-hl-ms" as string]: String(prefs.linkHighlightMs),
         // the activity bar (Files · PR Review · PR Development) comes on top of the tree's own width
-        ["--sidebar-width" as string]: sidebarOpen ? `${(listOpen ? prefs.sidebarWidth : FOLD_STRIP_PX) + ACTIVITY_BAR_PX}px` : `${FOLD_STRIP_PX}px`,
+        ["--sidebar-width" as string]: sidebarOpen ? `${(studioRail ? 0 : listOpen ? prefs.sidebarWidth : FOLD_STRIP_PX) + ACTIVITY_BAR_PX}px` : `${FOLD_STRIP_PX}px`,
         ["--panel-width" as string]: panelOpen ? `${prefs.panelWidth}px` : "36px",
       }}
     >
@@ -1213,6 +1218,7 @@ export default function App() {
       {boot.settings.watcher_error && <div className="banner warn">{boot.settings.watcher_error}</div>}
       {!watcherReady && <div className="banner">The file watcher is still indexing this workspace; until it finishes, use the ↻ button in the file tree to see new files and changes.</div>}
 
+      <TeamSession.Provider value={teamSession}>
       <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentsys" || view === "agentstudio" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
         <aside className={`sidebar with-activity ${listOpen ? "" : "list-folded"}`} data-list={listOpen ? "open" : "folded"}>
           {!sidebarOpen && (
@@ -1269,20 +1275,27 @@ export default function App() {
                 <ServerIcon size={20} />
                 {machinesState.machines.some((m) => m.status !== "online" && m.status !== "unknown") && <span className="activity-badge alarm" title="A machine is not reachable">!</span>}
               </button>,
-              agentsys: <button className={sidebarView === "agentsys" ? "active" : ""} onClick={() => { if (sidebarView === "agentsys") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "agentsys", listOpen: true }); setView("agentsys"); }}
+              agentsys: <button className={sidebarView === "agentsys" ? "active" : ""} onClick={() => {
+                if (sidebarView === "agentsys") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; }
+                const open = () => { updatePrefs({ sidebarView: "agentsys", listOpen: true }); setView("agentsys"); };
+                if (view === "agentstudio") void switchAgentActivity(open); else open();
+              }}
                 title="Agent systems: design teams of agents (roles, skills, machines, how they work together) and run them on a task" aria-label="Agent systems" aria-pressed={sidebarView === "agentsys"} data-testid="activity-agentsys">
                 <NetworkIcon size={20} />
               </button>,
-              agentstudio: <button className={sidebarView === "agentstudio" ? "active" : ""} onClick={() => { if (sidebarView === "agentstudio") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "agentstudio", listOpen: true }); setView("agentstudio"); }}
+              agentstudio: <button className={studioRail ? "active" : ""} onClick={() => {
+                const open = () => { updatePrefs({ sidebarView: "agentstudio" }); setView("agentstudio"); setMobilePane("doc"); };
+                if (view === "agentsys") void switchAgentActivity(open); else open();
+              }}
                 title="Agent Studio: draw workflows of typed components from blank, freeze them as revisions, run, debug and fork them" aria-label="Agent Studio" aria-pressed={sidebarView === "agentstudio"} data-testid="activity-agentstudio">
                 <StudioIcon size={20} />
               </button>,
             }} />
             <span className="activity-spacer" />
-            <button onClick={() => updatePrefs({ listOpen: !listOpen })} title={listOpen ? "Fold the list (folders, projects, pull requests…) — click the current icon to unfold it again" : "Show the list"}
-              aria-label={listOpen ? "Fold the list" : "Show the list"} aria-pressed={!listOpen} data-testid="sidebar-list-fold">{listOpen ? "«" : "»"}</button>
+            {!studioRail && <button onClick={() => updatePrefs({ listOpen: !listOpen })} title={listOpen ? "Fold the list (folders, projects, pull requests…) — click the current icon to unfold it again" : "Show the list"}
+              aria-label={listOpen ? "Fold the list" : "Show the list"} aria-pressed={!listOpen} data-testid="sidebar-list-fold">{listOpen ? "«" : "»"}</button>}
           </nav>
-          {sidebarOpen && !listOpen && (
+          {sidebarOpen && !listOpen && !studioRail && (
             <button className="sidebar-strip" onClick={() => updatePrefs({ listOpen: true })} title="Show the list" aria-label="Show the list" data-testid="sidebar-list-unfold">
               <span>›</span><span className="fold-strip-label">{SIDEBAR_VIEW_NAMES[sidebarView]}</span>
             </button>
@@ -1368,11 +1381,6 @@ export default function App() {
               <LibraryEntry active={view === "agentsys" ? agentSys : null} onOpen={() => { setAgentSys(LIBRARY_ID); setAgentRun(null); setView("agentsys"); }} />
             </div>
           )}
-          {sidebarView === "agentstudio" && (
-            <div className="sidebar-content">
-              <AgentStudioPanel nav={studioNav} version={studioVersion} onChanged={bumpStudio} onNav={(n) => { setStudioNav(n); setView("agentstudio"); }} />
-            </div>
-          )}
           {sidebarView === "machines" && (
             <div className="sidebar-content">
               <MachinesPanel machines={machinesState.machines} active={view === "machines" ? currentMachine?.name ?? null : null}
@@ -1395,7 +1403,7 @@ export default function App() {
                 preset={devPreset} onPresetUsed={() => setDevPreset(null)} onFold={() => updatePrefs({ listOpen: false })} />
             </div>
           )}
-          {sidebarOpen && listOpen && <Resizer side="right" onResize={resizeSidebar} onEnd={persistPrefs} onFold={() => updatePrefs({ listOpen: false })} label="side list" testId="sidebar-fold"
+          {sidebarOpen && listOpen && !studioRail && <Resizer side="right" onResize={resizeSidebar} onEnd={persistPrefs} onFold={() => updatePrefs({ listOpen: false })} label="side list" testId="sidebar-fold"
             other={view === "document" && panelDoc && panelOpen && !centerFolded ? { label: "document", onFold: () => updatePrefs({ centerFolded: true }), testId: "sidebar-fold-other" }
               : view === "local" && localChat && !localChatPane.folded && !localEditorFolded ? { label: "file editor", onFold: () => setLocalEditorFolded(true), testId: "sidebar-fold-other" } : undefined} />}
         </aside>
@@ -1564,7 +1572,11 @@ export default function App() {
         )}
         {view === "agentstudio" && authed && (
           <section className="center agentsys-center" data-testid="view-agentstudio">
-            <AgentStudioView nav={studioNav} onNav={setStudioNav} onChanged={bumpStudio} listShown={sidebarOpen && listOpen && sidebarView === "agentstudio"} />
+            <AgentStudioView nav={studioNav} onNav={setStudioNav} machines={machinesState.machines} leaveRef={workflowLeave}
+              version={agentSysVersion} onChanged={bumpAgentSys} onDeleted={(id) => {
+                if (agentSys === id) setAgentSys(null);
+                else if (agentWf === id) setAgentWf(null);
+              }} />
           </section>
         )}
         {view === "agentsys" && authed && (
@@ -1579,7 +1591,7 @@ export default function App() {
               : <div className="agentsys-empty muted">Pick an agent system or a workflow in the list, or make a new one from a template.</div>}
             {agentWf && (
               <div className={agentSys === agentWf ? "wfx-keep" : "wfx-keep wfx-kept-hidden"} data-testid="wf-keep" data-shown={agentSys === agentWf}>
-                <WorkflowView key={agentWf} id={agentWf.slice(3)} onChanged={bumpAgentSys} onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
+                <WorkflowView key={agentWf} id={agentWf.slice(3)} leaveRef={workflowLeave} onChanged={bumpAgentSys} onDeleted={() => { setAgentSys(null); bumpAgentSys(); }} />
               </div>
             )}
           </section>
@@ -1708,6 +1720,7 @@ export default function App() {
           />
         )}
       </main>
+      </TeamSession.Provider>
 
       <nav className="mobile-nav">
         <button className={mobilePane === "tree" ? "active" : ""} onClick={() => { setView("document"); setMobilePane("tree"); }}>Wiki</button>
