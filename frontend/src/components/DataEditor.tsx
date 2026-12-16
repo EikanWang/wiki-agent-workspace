@@ -48,8 +48,9 @@ interface NodeEntry { path: string; id: string; node: NNode; loop?: string }
 interface Flow { node: string; port: string; data: string; dir: "in" | "out" }
 interface Edge { from: string; to?: string; label: string; kind: "forward" | "repeat" | "exit" | "body" }
 export interface DataLayout { folded?: boolean; pinned?: string[]; x?: number; y?: number }
-/** The Focus view's own state (layout only): the Loops shown open, the data nodes shown, and positions of its own. */
-export interface FocusLayout { open?: string[]; shown?: string[]; nodes?: Record<string, { x: number; y: number }>; data?: Record<string, { x: number; y: number }> }
+/** The Main flow view's own state (layout only; `view.mode` "focus"): the Loops shown open, the data nodes shown, the
+    call nodes expanded inline, and positions of its own. */
+export interface FocusLayout { open?: string[]; shown?: string[]; calls?: string[]; nodes?: Record<string, { x: number; y: number }>; data?: Record<string, { x: number; y: number }> }
 export interface NLayout { data?: Record<string, DataLayout>; nodes?: Record<string, { x: number; y: number }>; view?: { x?: number; y?: number; zoom?: number; mode?: string; open?: string[] }; calls?: Record<string, { expanded?: boolean }>; focus?: FocusLayout }
 export interface Problem { path: string; message: string; code?: string; node?: string; port?: string; edge?: { from?: string; outcome?: string; to?: string }; repair?: string }
 export interface HandlerPort { name: string; type: string; label?: string; required?: boolean }

@@ -1553,15 +1553,26 @@ profile (see **Runs** below). See
   draft. If the draft was changed elsewhere, your copy is kept and **Reload the stored draft** is offered.
   **Export** downloads the saved revision as a project file, which **Import…** on the workflow list reads back.
 - **Views.** **Combined** (the full view) shows control arrows and data connectors, **Data** dims the control arrows,
-  and **Control** folds each produced value into its producer. **Focus** shows only the main workflow. Each Loop is
-  drawn as one node (**⊞ N nodes inside** opens its body, **⊟ fold** folds it again), and a call node keeps its child
-  folded until you expand it. Data nodes are hidden, and so are the data ports of a node whose data are all hidden.
-  Each node has a **▤ data** row that shows or hides the data it reads and writes, and **−** on a shown data node
-  hides just that one. A bar above the graph counts what is folded and offers **Expand all**, **Fold all** and
-  **Full view** (back to Combined). Focus keeps node positions of its own, so moving a node there leaves the full
-  view as it was. Selecting a hidden node (a diagnostic, for example) opens what hides it. Editing works as in the
-  other views. Focus, **Fold all** / **Expand all** (in Focus they fold or open every Loop and data node), the zoom
-  buttons, **Zoom to selection** and **Fit to graph** change the layout only: they never create a revision.
+  and **Control** folds each produced value into its producer. **Main flow** shows only the main workflow:
+  - Each Loop is drawn as one node. **⊞ N nodes inside** opens its body and **⊟ fold** folds it again.
+  - A call node keeps its child folded until you expand it. Main flow remembers this apart from the other views, so
+    a child expanded in the full view still starts folded here.
+  - Data nodes are hidden, and so are the data ports of a node whose data are all hidden. The **▤ data** row of a
+    node shows or hides the data it reads and writes that can be shown. A folded Loop offers only the values outside
+    it. **−** on a shown data node hides just that one.
+  - **Values** in the bar above the graph lists every data node by its scoped name (`Loop / value`), unconnected ones
+    included. Tick one to show it by itself; a value inside a folded Loop opens that Loop. Untick it to hide it again.
+  - The bar counts what is folded. **Expand all** opens every Loop and child workflow and shows every data node;
+    **Fold all** folds them all again. Each is offered only when it would change something; the same applies to
+    **Fold all** / **Expand all** under **More**. In a replay they act on the replayed revision.
+  - Main flow keeps node positions of its own, so moving a node there leaves the full view as it was.
+  - The selection is never left on something Main flow hides. Entering Main flow, folding a Loop or **Fold all**
+    moves it to the folded Loop around it (a hidden data node is deselected). Selecting a hidden node later, for
+    example from a diagnostic or a held stop, opens what hides it.
+  - **Full view** returns to Combined. Editing works as in the other views.
+
+  Main flow, **Fold all** / **Expand all**, the zoom buttons, **Zoom to selection** and **Fit to graph** change the
+  layout only: they never create a revision.
 - **Replay run** (in the toolbar) draws a finished or running run on the revision it pinned, read-only. Choose the
   **Iteration** (and the **Loop**, when the graph has several). Each node shows whether it ran, was skipped or is
   pending, the route it took, and the exact value each port read in that iteration; a later value is never shown
@@ -1942,9 +1953,9 @@ which close with Escape.
     says *published*). It fits on one row; in a narrow window it wraps by whole groups (the buttons stay together),
     and a long name or message is shortened (hover it for the full text). **More** holds Fold all, Expand all,
     Group into Loop, Extract as Agent, Delete, replay and the graph legend. View and zoom are below the graph.
-    Choose the **Focus** view there to see only the main workflow of a large agent system, then open its Loops,
-    child workflows and data one at a time (see **Views** under Workflows; **Full view** shows everything again).
-    It is not the dock's **Focus** button, which gives the dock the whole designer.
+    Choose the **Main flow** view there to see only the main workflow of a large agent system, then open its
+    Loops, child workflows and data one at a time (see **Views** under Workflows; **Full view** shows everything
+    again).
   - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right. Its palette is
     searchable by node or definition. Stencils are grouped by purpose (Data, Actions, Control flow, Waits and
     Results). Each project definition shows its kind, revision (or

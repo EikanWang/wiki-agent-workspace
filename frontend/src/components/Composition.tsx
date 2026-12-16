@@ -115,9 +115,15 @@ export function callChildNodes(n: NNode, source?: string): { path: string; node:
 export function openCalls(ed: Editor, sites: string[]) {
   ed.setLayout({ ...ed.layout, view: { ...(ed.layout.view ?? {}), open: sites.length ? sites.slice(0, 8) : undefined } });
 }
-export const callExpanded = (l: NLayout, path: string) => !!l.calls?.[path]?.expanded;
+/** Whether a call node shows its child inline. Main flow (`view.mode` "focus") keeps its own list, so a call expanded
+    in the full view starts folded there. */
+export const callExpanded = (l: NLayout, path: string) => (l.view?.mode === "focus" ? !!l.focus?.calls?.includes(path) : !!l.calls?.[path]?.expanded);
 export function toggleCall(ed: Editor, path: string) {
-  ed.setLayout({ ...ed.layout, calls: { ...(ed.layout.calls ?? {}), [path]: { expanded: !callExpanded(ed.layout, path) } } });
+  const l = ed.layout;
+  if (l.view?.mode === "focus") {
+    const c = l.focus?.calls ?? [];
+    ed.setLayout({ ...l, focus: { ...(l.focus ?? {}), calls: c.includes(path) ? c.filter((p) => p !== path) : [...c, path] } });
+  } else ed.setLayout({ ...l, calls: { ...(l.calls ?? {}), [path]: { expanded: !callExpanded(l, path) } } });
 }
 /** Reads the children `def` calls; the returned number changes each time an interface arrives (a geometry dependency). */
 export function useCallInterfaces(def: { nodes?: Record<string, NNode> } | null): number {

@@ -477,6 +477,44 @@ test("replay: each iteration shows its own values, routes and pending inputs", a
   expect(errs).toEqual([]);
 });
 
+test("Main flow in a replay: Expand all and Fold all act on the replayed revision, not on the working draft", async ({ page }) => {
+  const { view, call, errs } = await install(page, LATENCY);
+  const rid = await startRun(view, call, LATENCY, "latency-default");
+  await expect(view.getByTestId("dat-run-status")).toHaveText("completed");
+  await view.getByTestId("wf-tab-design").click();
+  await view.getByTestId("ncv-mode-focus").click();
+  const bar = view.getByTestId("ncv-focus-bar");
+  await expect(view.getByTestId("dat-node")).toHaveCount(0);
+  // the working draft gets a data node the replayed revision does not have: placing it shows it, − hides it again
+  await stencil(view, "data").click();
+  const added = (await view.getByTestId("ncv-data-inspector").getAttribute("data-data"))!;
+  await expect(dat(view, added)).toBeVisible();
+  await view.locator(`[data-testid="ncv-focus-hide"][data-data="${added}"]`).click();
+  await expect(dat(view, added)).toHaveCount(0);
+
+  await replay(view, rid);
+  await expect(op(view, "tune/measure")).toHaveCount(0);
+  await bar.getByTestId("ncv-focus-expand-all").click();
+  await expect(op(view, "tune/measure")).toBeVisible();
+  await expect(bar).toHaveAttribute("data-data", "0");
+  await expect(bar.getByTestId("ncv-focus-expand-all")).toHaveCount(0);
+  await expect(value(view, "tune/verified")).toBeVisible();
+  await view.getByTestId("ncv-more").click();
+  await expect(view.getByTestId("ncv-expand-all")).toBeDisabled();
+  await view.getByTestId("ncv-fold-all").click();
+  await expect(view.getByTestId("dat-node")).toHaveCount(0);
+  await expect(op(view, "tune/measure")).toHaveCount(0);
+  await bar.getByTestId("ncv-focus-expand-all").click();
+
+  // back in the editor: the draft's own data node was not in the replay, so Expand all did not show it
+  await view.getByTestId("ncv-replay").selectOption("");
+  await expect(view.getByTestId("ncv-replay-banner")).toHaveCount(0);
+  await expect(op(view, "tune/measure")).toBeVisible();
+  await expect(dat(view, added)).toHaveCount(0);
+  await expect(bar).toHaveAttribute("data-data", "1");
+  expect(errs).toEqual([]);
+});
+
 // --------------------------------------------------------------------------- VIS-01
 test("VIS-01: the three views are synchronized and never change the definition", async ({ page }) => {
   const id = "vis01-views";

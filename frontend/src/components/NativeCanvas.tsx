@@ -644,12 +644,21 @@ function group(def0: WDef, layout: NLayout, reg: NRegistry, paths: string[]): { 
 // --------------------------------------------------------------------------- geometry (derived; layout stores overrides)
 const NW = 190, DW = 156, DH = 38, ROW = 16, HEAD = 40, GAP = 76, PADL = 92, PADR = 112, PADT = 46;
 type Mode = "focus" | "combined" | "data" | "control";
-const MODES: Record<Mode, string> = { focus: "Focus", combined: "Combined", data: "Data", control: "Control" };
+const MODES: Record<Mode, string> = { focus: "Main flow", combined: "Combined", data: "Data", control: "Control" };
 const modeOf = (l: NLayout): Mode => (l.view?.mode === "focus" || l.view?.mode === "data" || l.view?.mode === "control" ? l.view.mode : "combined");
 interface Box { x: number; y: number; w: number; h: number }
 /** What the Focus view folds: Loops drawn as one node (`shut`), nodes drawn without their data ports (`compact`), the
     data each node reads or writes (`touch`), and the data nodes shown. Empty outside Focus. */
 interface Fold { on: boolean; shut: Set<string>; compact: Set<string>; touch: Map<string, Set<string>>; shown: Set<string>; hidden: { nodes: number; data: number } }
+/** Main flow (layout only): a node is drawn when every Loop around it is open, a data node when it is shown and every
+    Loop around it (its own scope included) is open. */
+const nodeOpenIn = (f: FocusLayout, path: string) => loopsAbove(path).every((l) => (f.open ?? []).includes(l));
+const dataOpenIn = (f: FocusLayout, key: string) => (f.shown ?? []).includes(leaf(key)) && nodeOpenIn(f, key);
+/** What Main flow shows to reveal a node or a data node: the Loops around it opened (and the data node shown). */
+function revealIn(f: FocusLayout, key: string, data: boolean): FocusLayout {
+  const open = [...new Set([...(f.open ?? []), ...loopsAbove(key)])];
+  return data ? { ...f, open, shown: [...new Set([...(f.shown ?? []), leaf(key)])] } : { ...f, open };
+}
 interface Geo {
   ents: Ent[]; data: DataEnt[]; edges: Edge[]; ports: Record<string, Ports>; op: Record<string, Box>; dat: Record<string, Box>;
   producer: Map<string, DRef>; folded: Map<string, DRef>; fold: Fold; width: number; height: number;
@@ -683,8 +692,10 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
   const ents = all.filter((e) => !shutAbove(e.path));
   const visible = new Set(ents.map((e) => e.path));
   const edges = edgesOf(def).filter((x) => visible.has(x.from) && (!x.to || visible.has(x.to)));
-  const touch = on ? touchOf(def) : new Map<string, Set<string>>();
-  const shown = new Set(on ? data.filter((d) => shownIds.has(d.id) && !(d.scope && (shutAbove(d.scope) || !open.has(d.scope)))).map((d) => d.id) : []);
+  // a node's data toggle offers only what it can show: not the values inside a Loop that is folded
+  const reach = new Set(data.filter((d) => !shutAbove(d.key)).map((d) => d.id));
+  const touch = new Map(on ? [...touchOf(def)].map(([k, v]) => [k, new Set([...v].filter((id) => reach.has(id)))] as const).filter(([, v]) => v.size) : []);
+  const shown = new Set(on ? data.filter((d) => shownIds.has(d.id) && reach.has(d.id)).map((d) => d.id) : []);
   const shut = new Set(on ? ents.filter((e) => e.node.kind === "loop" && !open.has(e.path)).map((e) => e.path) : []);
   const compact = new Set(on ? ents.filter((e) => ![...(touch.get(e.path) ?? [])].some((id) => shown.has(id))).map((e) => e.path) : []);
   const fold: Fold = { on, shut, compact, touch, shown, hidden: { nodes: all.length - ents.length, data: on ? data.length - shown.size : 0 } };
@@ -1291,7 +1302,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
             {fold.on && <g className="ncv-folded ncv-focus-hide" transform={`translate(${b.w - 24},4)`} role="button" tabIndex={onShowData ? 0 : -1} aria-label={`Hide the data node ${d.id} (layout only)`}
               onClick={(ev) => { ev.stopPropagation(); onShowData?.([d.id], false); }} onKeyDown={onKey(() => onShowData?.([d.id], false))} onPointerDown={(ev) => ev.stopPropagation()}
               data-testid="ncv-focus-hide" data-data={d.key}>
-              <title>{`Hide ${d.id}: Focus folds it again (layout only)`}</title>
+              <title>{`Hide ${d.id}: Main flow folds it again (layout only)`}</title>
               <path d={`M0,0 h16 v14 h-16 z`} />
               <text x={8} y={11} textAnchor="middle" className="meta">−</text>
             </g>}
@@ -2237,32 +2248,49 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     setSeek({ x, y, n: Date.now() });
   };
   const setFolded = (ids: string[], folded: boolean) => ed.setLayout({ ...layout, data: { ...(layout.data ?? {}), ...Object.fromEntries(ids.map((id) => [id, { ...(layout.data?.[id] ?? {}), folded }])) } });
-  // Focus (layout only): which Loops are open and which data nodes are shown
-  const focus = layout.focus ?? {}, focusing = mode === "focus";
-  const setFocus = (f: FocusLayout) => ed.setLayout({ ...layout, focus: { ...focus, ...f } });
-  const loopPaths = () => entries(ed.def).filter((e) => e.node.kind === "loop").map((e) => e.path);
+  // Main flow (layout only; the mode "focus"): which Loops are open, which data nodes are shown, which calls expanded
+  const focus = layout.focus ?? {}, focusing = mode === "focus", shownDef = def ?? ed.def;
+  const loopPaths = (d: WDef = shownDef) => entries(d).filter((e) => e.node.kind === "loop").map((e) => e.path);
+  // a call can be expanded where its child's nodes are known (and not in a replay, which offers no call toggle)
+  const callPaths = (d: WDef = shownDef) => (replaying ? [] : entries(d).filter((e) => e.node.kind === "workflowAgent" && !!callChildNodes(e.node, reg.source)?.length).map((e) => e.path));
+  const hiddenIn = (f: FocusLayout, k: string) => (k.startsWith("data:") ? !dataOpenIn(f, k.slice(5)) : !nodeOpenIn(f, k));
+  /** The selection (and the marks) a Main flow state hides: a node goes to the folded Loop around it, data to none. */
+  const keepShown = (f: FocusLayout) => {
+    if (sel && hiddenIn(f, sel)) onSel(sel.startsWith("data:") ? null : loopsAbove(sel).find((l) => !(f.open ?? []).includes(l)) ?? null);
+    if (!replaying) for (const m of ed.marks) if (hiddenIn(f, m)) ed.mark(m);
+  };
+  const setFocus = (f: FocusLayout) => { const next = { ...focus, ...f }; ed.setLayout({ ...layout, focus: next }); keepShown(next); };
   const foldLoop = (path: string) => {
     const opened = (focus.open ?? []).includes(path);
     setFocus({ open: opened ? (focus.open ?? []).filter((p) => p !== path) : [...(focus.open ?? []), path] });
-    if (opened && sel && (sel.startsWith(`${path}/`) || (sel.startsWith("data:") && sel.slice(5).startsWith(`${path}/`)))) onSel(path);
   };
   const showData = (ids: string[], show: boolean) => {
     const now = new Set(focus.shown ?? []);
     for (const id of ids) if (show) now.add(id); else now.delete(id);
     setFocus({ shown: [...now] });
-    if (!show && sel?.startsWith("data:") && ids.includes(leaf(sel.slice(5)))) onSel(null);
   };
-  const focusAll = (open: boolean) => setFocus(open ? { open: loopPaths(), shown: dataList(ed.def).map((d) => d.id) } : { open: [], shown: [] });
-  // a selection Focus hides (a diagnostic, a placed node, a held breakpoint) opens the Loops around it and shows it
+  /** One value of the chooser: shown together with the Loops around it, or hidden by itself. */
+  const pickData = (key: string, show: boolean) => (show ? setFocus(revealIn(focus, key, true)) : showData([leaf(key)], false));
+  const canExpand = focusing && (loopPaths().some((p) => !(focus.open ?? []).includes(p)) || dataList(shownDef).some((d) => !dataOpenIn(focus, d.key))
+    || callPaths().some((p) => !(focus.calls ?? []).includes(p)));
+  const canFold = focusing && (loopPaths().some((p) => (focus.open ?? []).includes(p)) || dataList(shownDef).some((d) => (focus.shown ?? []).includes(d.id))
+    || entries(shownDef).some((e) => e.node.kind === "workflowAgent" && (focus.calls ?? []).includes(e.path)));
+  const focusAll = (open: boolean) => setFocus(open ? { open: loopPaths(), shown: dataList(shownDef).map((d) => d.id), calls: callPaths() } : { open: [], shown: [], calls: [] });
+  // Main flow never leaves the selection on something it hides. Entering it (or opening the graph in it) moves a hidden
+  // selection to what is drawn; a later selection of something hidden (a diagnostic, a placed node, a held stop)
+  // opens the Loops around it and shows it, even when the graph it names arrives later.
+  const track = useRef<{ sel: string | null; focusing: boolean; reveal: string | null } | null>(null);
   useEffect(() => {
-    if (!focusing || !sel || !geo || !def) return;
+    const was = track.current, entered = !was || (focusing && !was.focusing);
+    const reveal = !entered && sel && was!.sel !== sel ? sel : entered ? null : was?.reveal ?? null;
+    track.current = { sel, focusing, reveal: def ? null : reveal };
+    if (!focusing || !sel || !def) return;
     const isData = sel.startsWith("data:"), key = isData ? sel.slice(5) : sel;
-    const drawn = isData ? !!geo.dat[key] : !!geo.op[key];
-    if (drawn || (isData ? !dataList(def).some((d) => d.key === key) : !nodeAt(def, key))) return;
-    const open = [...new Set([...(focus.open ?? []), ...loopsAbove(key)])];
-    setFocus(isData ? { open, shown: [...new Set([...(focus.shown ?? []), leaf(key)])] } : { open });
+    if (!hiddenIn(focus, sel) || (isData ? !dataList(def).some((d) => d.key === key) : !nodeAt(def, key))) return;
+    if (reveal === sel) ed.setLayout({ ...layout, focus: revealIn(focus, key, isData) });
+    else keepShown(focus);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sel, focusing, !!def]);
+  }, [sel, focusing, def]);
 
   // placement: by keyboard at the next free position (inside the selected Loop), by drag where it is dropped
   const loops = entries(ed.def).filter((e) => e.node.kind === "loop").map((e) => e.path);
@@ -2413,7 +2441,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
       const nodes = { ...(focus.nodes ?? {}) }, data = { ...(focus.data ?? {}) };
       if (key.startsWith("data:")) { const k = key.slice(5); if (geo.dat[k]) data[leaf(k)] = at(geo.dat[k]); }
       else {
-        const opened = geo.fold.shut.has(key) ? geometry(ed.def, reg, { ...layout, focus: { ...focus, open: [...new Set([...(focus.open ?? []), ...loopPaths().filter((p) => p === key || p.startsWith(`${key}/`))])] } }, mode) : geo;
+        const opened = geo.fold.shut.has(key) ? geometry(ed.def, reg, { ...layout, focus: { ...focus, open: [...new Set([...(focus.open ?? []), ...loopPaths(ed.def).filter((p) => p === key || p.startsWith(`${key}/`))])] } }, mode) : geo;
         for (const [p, b] of Object.entries(opened.op)) if (p.startsWith(`${key}/`)) nodes[p] = at(b);
         if (geo.op[key]) nodes[key] = at(geo.op[key]);
         for (const d of opened.data) if ((d.scope === key || d.scope.startsWith(`${key}/`)) && opened.dat[d.key]) data[d.id] = at(opened.dat[d.key]);
@@ -2492,10 +2520,10 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     </label>;
   const secondary = <>
     <span role="group" aria-label="Data nodes" className="ncv-seg">
-      <button className="btn small" onClick={() => (focusing ? focusAll(false) : setFolded(dataList(ed.def).map((d) => d.id), true))} data-testid="ncv-fold-all"
-        title={focusing ? "Fold every Loop and hide every data node (layout only): only the main workflow stays" : "Fold every value (layout only): fields hidden; the Control view lists a produced value inside its producer"}>Fold all</button>
-      <button className="btn small" onClick={() => (focusing ? focusAll(true) : setFolded(dataList(ed.def).map((d) => d.id), false))} data-testid="ncv-expand-all"
-        title={focusing ? "Open every Loop and show every data node, in the Focus view's own compact positions (layout only)" : "Expand every value (layout only): its own data node, with its fields"}>Expand all</button>
+      <button className="btn small" disabled={focusing && !canFold} onClick={() => (focusing ? focusAll(false) : setFolded(dataList(shownDef).map((d) => d.id), true))} data-testid="ncv-fold-all"
+        title={focusing ? "Fold every Loop and child workflow and hide every data node (layout only): only the main workflow stays" : "Fold every value (layout only): fields hidden; the Control view lists a produced value inside its producer"}>Fold all</button>
+      <button className="btn small" disabled={focusing && !canExpand} onClick={() => (focusing ? focusAll(true) : setFolded(dataList(shownDef).map((d) => d.id), false))} data-testid="ncv-expand-all"
+        title={focusing ? "Open every Loop and child workflow and show every data node, in Main flow's own positions (layout only)" : "Expand every value (layout only): its own data node, with its fields"}>Expand all</button>
     </span>
     {!hideEdit && <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
       title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>}
@@ -2565,7 +2593,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </>}
           <span role="group" aria-label="View" className="ncv-seg">
             {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m} onClick={() => setView({ mode: m })} data-testid={`ncv-mode-${m}`}
-              title={m === "focus" ? "The main workflow only: Loops, child workflows and data nodes stay folded until you open each one (layout only)" : m === "combined" ? "Full view: control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
+              title={m === "focus" ? "Main flow: the main workflow only; Loops, child workflows and data nodes stay folded until you open each one (layout only)" : m === "combined" ? "Full view: control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
           </span>
           <span role="group" aria-label="Zoom" className="ncv-seg">
             <button className="btn small" aria-label="Zoom out" onClick={() => setView({ zoom: clamp(zoom - 0.1) })} data-testid="ncv-zoom-out">−</button>
@@ -2602,15 +2630,31 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
         )}
         {ed.notice && !replaying && <div className={`small ncv-notice${ed.notice.error ? " error-text" : ""}`} role={ed.notice.error ? "alert" : "status"} data-testid="ncv-notice" data-error={ed.notice.error ? "true" : "false"}>{ed.notice.text}</div>}
         {focusing && geo && !childOpen && (() => {
-          const calls = geo.ents.filter((e) => e.node.kind === "workflowAgent" && !callExpanded(layout, e.path)).length;
+          const calls = geo.ents.filter((e) => e.node.kind === "workflowAgent" && !callExpanded(layout, e.path) && callPaths().includes(e.path)).length;
           const parts = [geo.fold.shut.size ? `${geo.fold.shut.size} Loop${geo.fold.shut.size === 1 ? "" : "s"} (${geo.fold.hidden.nodes} node${geo.fold.hidden.nodes === 1 ? "" : "s"})` : "",
             calls ? `${calls} child workflow${calls === 1 ? "" : "s"}` : "", geo.fold.hidden.data ? `${geo.fold.hidden.data} data node${geo.fold.hidden.data === 1 ? "" : "s"}` : ""].filter(Boolean);
+          const values = dataList(shownDef), on = values.filter((d) => dataOpenIn(focus, d.key)).length;
           return (
             <div className="small ncv-focus-bar" role="status" data-testid="ncv-focus-bar" data-loops={geo.fold.shut.size} data-nodes={geo.fold.hidden.nodes} data-data={geo.fold.hidden.data} data-calls={calls}>
-              <span><b>Focus</b> · {parts.length ? <>folded: {parts.join(", ")}. Click ⊞ on a node to open it.</> : "nothing is folded."}</span>
+              <span><b>Main flow</b> · {parts.length ? <>folded: {parts.join(", ")}. Click ⊞ on a node to open it.</> : "nothing is folded."}</span>
               <span className="ncv-line">
-                {parts.length > 0 && <button className="btn small" onClick={() => focusAll(true)} data-testid="ncv-focus-expand-all" title="Open every Loop and show every data node (layout only)">Expand all</button>}
-                {(focus.open?.length || focus.shown?.length) ? <button className="btn small" onClick={() => focusAll(false)} data-testid="ncv-focus-fold-all" title="Fold every Loop and hide every data node (layout only)">Fold all</button> : null}
+                {values.length > 0 && <details className="ncv-focus-values" data-testid="ncv-focus-values">
+                  <summary className="btn small" title="Show or hide each data node on its own (layout only)">Values {on}/{values.length}</summary>
+                  <fieldset className="ncv-focus-list" aria-label="Data nodes shown in Main flow">
+                    {values.map((d) => {
+                      const loops = loopsAbove(d.key).filter((l) => !(focus.open ?? []).includes(l)), checked = dataOpenIn(focus, d.key);
+                      return (
+                        <label key={d.key} className="wf-inline" title={`${d.scope ? `${d.id} in the Loop ${d.scope}` : d.id}${!checked && loops.length ? `: showing it opens ${loops.join(", ")}` : ""}`}>
+                          <input type="checkbox" checked={checked} onChange={(ev) => pickData(d.key, ev.target.checked)} data-testid="ncv-focus-value" data-data={d.key}
+                            aria-label={`Show ${d.scope ? `${d.id} in the Loop ${d.scope}` : d.id}${!checked && loops.length ? ` (opens ${loops.join(", ")})` : ""}`} />
+                          <span>{d.scope ? <span className="muted">{d.scope} / </span> : null}{d.id}</span>
+                        </label>
+                      );
+                    })}
+                  </fieldset>
+                </details>}
+                {canExpand && <button className="btn small" onClick={() => focusAll(true)} data-testid="ncv-focus-expand-all" title="Open every Loop and child workflow and show every data node (layout only)">Expand all</button>}
+                {canFold && <button className="btn small" onClick={() => focusAll(false)} data-testid="ncv-focus-fold-all" title="Fold every Loop and child workflow and hide every data node (layout only)">Fold all</button>}
                 <button className="btn small" onClick={() => setView({ mode: "combined" })} data-testid="ncv-full-view" title="Show every node, Loop body and data node (the Combined view)">Full view</button>
               </span>
             </div>
@@ -2705,7 +2749,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
 export function GraphPreview({ def, reg, layout, sel, onSel, onOpen }: { def: WDef; reg: NRegistry; layout: NLayout | null; sel: string | null; onSel: (k: string | null) => void; onOpen?: (path: string) => void }) {
   const calls = useCallInterfaces(def);
   // a preview has no folding controls: Focus is drawn as the full view
-  const l = useMemo(() => layout ?? {}, [layout]), m = modeOf(l), mode = m === "focus" ? "combined" : m;
+  const l = useMemo(() => { const x = layout ?? {}; return modeOf(x) === "focus" ? { ...x, view: { ...x.view, mode: "combined" } } : x; }, [layout]), mode = modeOf(l);
   const geo = useMemo(() => geometry(def, reg, l, mode), [def, reg, l, mode, calls]);
   const none = () => undefined;
   return (

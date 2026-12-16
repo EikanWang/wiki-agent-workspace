@@ -1,8 +1,9 @@
-/** Agent Studio Designer, the Focus view (NativeCanvas.tsx): the main workflow only, its Loops, child workflows and
- * data nodes folded and each opened on its own, in a compact layout with positions of its own; Full view shows
- * everything again. Folding is layout only: the definition and the full view's positions stay as they were, editing
- * still works, and the Focus state is kept across a reload. The graph is authored through the store API in a new
- * store's blank project and grouped into a Loop in the Designer; nothing calls a provider. */
+/** Agent Studio Designer, the Main flow view (NativeCanvas.tsx; the layout mode "focus"): the main workflow only, its
+ * Loops, child workflows and data nodes folded and each opened on its own, in a compact layout with positions of its
+ * own; Full view shows everything again. Folding is layout only: the definition and the full view's positions and
+ * call expansion stay as they were, editing still works, a hidden selection moves to what is drawn, and the state is
+ * kept across a reload. The graphs are authored through the store API in a new store's blank project (a Loop is
+ * grouped in the Designer); nothing calls a provider. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { blankProject, type Call, components, dat, login, op, port, selectNode } from "./agentstudio_helpers";
 
@@ -13,7 +14,7 @@ const add = (left: string, right: string, value: string, next: string) =>
   ({ kind: "task", handler: "core.add@1", in: { left, right }, out: { value }, next: { done: { node: next } } });
 const FLOW = {
   schemaVersion: 4, registry: "studio@1", entry: "A", returns: ["completed"],
-  data: { x: { type: "Integer", input: "x" }, y: { type: "Integer", input: "y" }, a: { type: "Integer" }, b: { type: "Integer" }, c: { type: "Integer" }, r: { type: "Integer" } },
+  data: { x: { type: "Integer", input: "x" }, y: { type: "Integer", input: "y" }, a: { type: "Integer" }, b: { type: "Integer" }, c: { type: "Integer" }, r: { type: "Integer" }, u: { type: "Integer", literal: 7 } },
   nodes: {
     A: add("x", "x", "a", "B"), B: add("a", "y", "b", "C"), C: add("b", "a", "c", "End"),
     End: { kind: "end", handler: "core.value-end@1", in: { value: "c" }, out: { value: "r" } },
@@ -50,7 +51,7 @@ const size = async (v: Locator) => {
 };
 const toggle = (v: Locator, what: "loop" | "data", node: string) => v.locator(`[data-testid="ncv-focus-${what}"][data-node="${node}"]`);
 
-test("Agent Studio Focus view: only the main workflow is drawn; each Loop and each node's data opens on its own, in a compact layout of its own; Full view shows everything; folding never changes the definition and is kept across a reload", async ({ page }) => {
+test("Agent Studio Main flow view: only the main workflow is drawn; each Loop and each node's data opens on its own, in a compact layout of its own; Full view shows everything; folding never changes the definition and is kept across a reload", async ({ page }) => {
   const { call, errs } = await login(page);
   const store = `fcs-${Date.now().toString(36)}`;
   const { view, project } = await blankProject(page, store);
@@ -78,8 +79,14 @@ test("Agent Studio Focus view: only the main workflow is drawn; each Loop and ea
   const dataCount = await cv.getByTestId("dat-node").count();
   expect(dataCount).toBeGreaterThan(5);
 
-  // Focus: the main workflow, A → the Loop → End; the Loop is one node, every data node folded, no data ports drawn
+  // a node inside the Loop is selected in the full view: entering Main flow moves the selection to the folded Loop
+  await selectNode(cv, `${loop}/C`);
+  await expect(inspector).toHaveAttribute("data-node", `${loop}/C`);
+
+  // Main flow: the main workflow, A → the Loop → End; the Loop is one node, every data node folded, no data ports drawn
+  await expect(cv.getByTestId("ncv-mode-focus")).toHaveText("Main flow");
   await cv.getByTestId("ncv-mode-focus").click();
+  await expect(inspector).toHaveAttribute("data-node", loop);
   await expect(cv.getByTestId("dat-graph")).toHaveAttribute("data-mode", "focus");
   const bar = cv.getByTestId("ncv-focus-bar");
   await expect(bar).toHaveAttribute("data-loops", "1");
@@ -96,6 +103,54 @@ test("Agent Studio Focus view: only the main workflow is drawn; each Loop and ea
   const compact = await size(cv);
   expect(compact.w).toBeLessThan(full.w);
   expect(compact.h).toBeLessThan(full.h);
+
+  // the folded Loop's data toggle offers only the values outside it (its own iteration data stay inside), and toggles back
+  const values = cv.getByTestId("ncv-focus-values"), value = (key: string) => values.locator(`[data-testid="ncv-focus-value"][data-data="${key}"]`);
+  await values.locator("summary").click();
+  const inner = (await values.getByTestId("ncv-focus-value").evaluateAll((xs) => xs.map((x) => x.getAttribute("data-data")!))).filter((k) => k.startsWith(`${loop}/`));
+  expect(inner.length).toBeGreaterThan(0);
+  const outer = Number(await toggle(cv, "data", loop).getAttribute("data-count"));
+  expect(outer).toBeGreaterThan(0);
+  await toggle(cv, "data", loop).click();
+  await expect(toggle(cv, "data", loop)).toHaveAttribute("data-expanded", "true");
+  await expect(cv.getByTestId("dat-node")).toHaveCount(outer);
+  for (const k of inner) await expect(dat(cv, k)).toHaveCount(0);
+  await toggle(cv, "data", loop).click();
+  await expect(toggle(cv, "data", loop)).toHaveAttribute("data-expanded", "false");
+  await expect(cv.getByTestId("dat-node")).toHaveCount(0);
+
+  // the chooser shows one value by itself: an unconnected literal, then a value inside the folded Loop (opening it)
+  await expect(value("u")).toHaveAccessibleName("Show u");
+  await value("u").check();
+  await expect(dat(cv, "u")).toBeVisible();
+  await expect(cv.getByTestId("dat-node")).toHaveCount(1);
+  await value("u").uncheck();
+  await expect(dat(cv, "u")).toHaveCount(0);
+  await expect(value(inner[0])).toHaveAccessibleName(`Show ${inner[0].slice(loop.length + 1)} in the Loop ${loop} (opens ${loop})`);
+  await value(inner[0]).check();
+  await expect(dat(cv, inner[0])).toBeVisible();
+  await expect(cv.getByTestId("dat-node")).toHaveCount(1);
+  await expect(toggle(cv, "loop", loop)).toHaveAttribute("data-expanded", "true");
+  await value(inner[0]).uncheck();
+  await expect(dat(cv, inner[0])).toHaveCount(0);
+  await values.locator("summary").click();
+
+  // Fold all with a node inside the Loop selected: the selection (and so the delete target) moves to the folded Loop
+  await selectNode(cv, `${loop}/B`);
+  await cv.getByTestId("ncv-focus-fold-all").click();
+  await expect(op(cv, `${loop}/B`)).toHaveCount(0);
+  await expect(inspector).toHaveAttribute("data-node", loop);
+  await expect(cv.getByTestId("ncv-focus-fold-all")).toHaveCount(0);
+  // a later diagnostic of a node inside the folded Loop still opens it and selects that node
+  await wf.getByTestId("as-d-validate").click();
+  const diag = wf.locator(`[data-testid="as-d-diagnostic"][data-node^="${loop}/"]`).first();
+  const target = (await diag.getAttribute("data-node"))!;
+  await diag.getByTestId("as-d-diagnostic-go").click();
+  await expect(toggle(cv, "loop", loop)).toHaveAttribute("data-expanded", "true");
+  await expect(op(cv, target)).toBeVisible();
+  await expect(inspector).toHaveAttribute("data-node", target);
+  await toggle(cv, "loop", loop).click();
+  await expect(inspector).toHaveAttribute("data-node", loop);
 
   // open the Loop on its own (by keyboard): its body is drawn inside it, its data stay folded
   await toggle(cv, "loop", loop).focus();
@@ -167,5 +222,68 @@ test("Agent Studio Focus view: only the main workflow is drawn; each Loop and ea
   await expect(op(cv2, `${loop}/C`)).toBeVisible();
   await expect(port(cv2, "A", "left", "in")).toHaveCount(1);
   expect(await size(cv2)).toEqual(full);
+  expect(errs).toEqual([]);
+});
+
+const CHILD = {
+  schemaVersion: 4, registry: "studio@1", entry: "Add", returns: ["completed"],
+  data: { x: { type: "Integer", input: "x" }, y: { type: "Integer" }, r: { type: "Integer" } },
+  nodes: {
+    Add: { kind: "task", handler: "core.add@1", in: { left: "x", right: "x" }, out: { value: "y" }, next: { done: { node: "End" } } },
+    End: { kind: "end", handler: "core.value-end@1", in: { value: "y" }, out: { value: "r" } },
+  },
+};
+const callOf = (id: string, x: string, value: string, next: string) =>
+  ({ kind: "workflowAgent", workflow: { id, revision: 1 }, in: { x }, out: { value }, next: { completed: { node: next } } });
+
+test("Agent Studio Main flow view: child workflows fold independently of the full view; Expand all and Fold all cover calls, Loops and data and are offered only when they do something", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `fcc-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const child = await frozen(call, store, project, "Child", CHILD);
+  await frozen(call, store, project, "Caller", {
+    schemaVersion: 4, registry: "studio@1", entry: "A", returns: ["completed"],
+    data: { x: { type: "Integer", input: "x" }, a: { type: "Integer" }, b: { type: "Integer" }, r: { type: "Integer" } },
+    nodes: { A: callOf(child, "x", "a", "B"), B: callOf(child, "a", "b", "End"), End: { kind: "end", handler: "core.value-end@1", in: { value: "b" }, out: { value: "r" } } },
+  });
+  const wf = await openFlow(page, view, store, "Caller");
+  const cv = wf.getByTestId("as-d-canvas").first();
+  const callToggle = (n: string) => cv.locator(`[data-testid="ncv-call-toggle"][data-node="${n}"]`);
+
+  // the full view expands A inline
+  await callToggle("A").click();
+  await expect(callToggle("A")).toHaveAttribute("data-expanded", "true");
+  await expect(callToggle("B")).toHaveAttribute("data-expanded", "false");
+
+  // Main flow starts with both children folded: its own expansion, not the full view's
+  await cv.getByTestId("ncv-mode-focus").click();
+  const bar = cv.getByTestId("ncv-focus-bar");
+  for (const n of ["A", "B"]) await expect(callToggle(n)).toHaveAttribute("data-expanded", "false");
+  await expect(bar).toHaveAttribute("data-calls", "2");
+  await expect(bar.getByTestId("ncv-focus-fold-all")).toHaveCount(0);
+
+  // one child on its own, then Expand all opens every child (and shows the data): nothing is left to expand
+  await callToggle("B").click();
+  await expect(callToggle("B")).toHaveAttribute("data-expanded", "true");
+  await expect(bar).toHaveAttribute("data-calls", "1");
+  await bar.getByTestId("ncv-focus-expand-all").click();
+  for (const n of ["A", "B"]) await expect(callToggle(n)).toHaveAttribute("data-expanded", "true");
+  await expect(cv.getByTestId("dat-node")).toHaveCount(4);
+  await expect(bar).toHaveAttribute("data-calls", "0");
+  await expect(bar.getByTestId("ncv-focus-expand-all")).toHaveCount(0);
+  await wf.getByTestId("as-more").click();
+  await expect(wf.getByTestId("ncv-expand-all")).toBeDisabled();
+  await expect(wf.getByTestId("ncv-fold-all")).toBeEnabled();
+  // Fold all (the More menu's) folds the children again
+  await wf.getByTestId("ncv-fold-all").click();
+  for (const n of ["A", "B"]) await expect(callToggle(n)).toHaveAttribute("data-expanded", "false");
+  await expect(cv.getByTestId("dat-node")).toHaveCount(0);
+  await expect(bar.getByTestId("ncv-focus-fold-all")).toHaveCount(0);
+  await expect(bar.getByTestId("ncv-focus-expand-all")).toBeVisible();
+
+  // the full view kept its own expansion
+  await bar.getByTestId("ncv-full-view").click();
+  await expect(callToggle("A")).toHaveAttribute("data-expanded", "true");
+  await expect(callToggle("B")).toHaveAttribute("data-expanded", "false");
   expect(errs).toEqual([]);
 });
