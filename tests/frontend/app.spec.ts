@@ -147,6 +147,33 @@ function e2eWorktree(root: string): string {
   })!;
 }
 
+/** PR Development with the "feature/e2e" workspace open. "PR Development: new branch workspace …" makes it and leaves
+ * lib.py edited and test_lib.py committed; a test run without that one before it (scripts/test.sh --e2e runs parts of
+ * this file on servers of their own) makes the same workspace here. */
+async function openE2eDevWorkspace(page: Page) {
+  const src = fs.readFileSync(`/tmp/waw-e2e-devsrc-${E2E_PORT}`, "utf-8").trim();
+  const root = path.join(src, "..", "worktrees");
+  await page.getByTestId("activity-development").click();
+  if (!fs.existsSync(root) || !e2eWorktree(root)) {
+    await page.getByTestId("dev-new").click();
+    await page.getByTestId("dev-branch").fill("feature/e2e");
+    await page.getByTestId("dev-source").fill(src);
+    await expect(page.getByTestId("dev-wiki")).not.toHaveValue("");
+    await page.getByTestId("dev-create").click();
+    await expect(page.getByTestId("dev-item").first()).toHaveAttribute("data-status", "ready", { timeout: 20000 });
+    const wt = e2eWorktree(root);
+    fs.appendFileSync(path.join(wt, "lib.py"), "\nEDITED = True\nFROM_DISK = 1\n");
+    fs.writeFileSync(path.join(wt, "test_lib.py"), "from lib import add\ndef test_add():\n    assert add(1, 2) == 3\n");
+    const cp = require("child_process") as typeof import("child_process");
+    for (const args of [["add", "lib.py", "test_lib.py"], ["commit", "-q", "-m", "Add a test for add()"]]) {
+      for (let i = 0; ; i++) { // the app's own `git status` may hold the index lock for a moment
+        try { cp.execFileSync("git", ["-C", wt, "-c", "user.name=e2e", "-c", "user.email=e2e@x", ...args]); break; } catch (e) { if (i >= 9 || !String(e).includes("index.lock")) throw e; cp.execFileSync("sleep", ["0.3"]); }
+      }
+    }
+  }
+  await page.getByTestId("dev-item").first().click();
+}
+
 test("A3: unauthenticated UI shows login; one login then repeated actions without prompts", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByTestId("login-token")).toBeVisible();
@@ -3127,7 +3154,7 @@ test("GitHub PR tab: the Overview reads like GitHub's Conversation tab — timel
   await lab.getByTestId("pr-labels-item").filter({ hasText: "topic: not user facing" }).click(); // remove it again
   await expect.poll(async () => (await posted()).some((x) => x.method === "DELETE" && x.path === "repos/pytorch/pytorch/issues/101/labels/topic%3A%20not%20user%20facing")).toBe(true);
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("pr-labels").locator(".ghc-chip")).toHaveText("module: xpu");
+  await expect(page.getByTestId("pr-labels").locator(".ghc-chip")).toHaveText(["module: xpu"]); // (an array: the removed chip may still be shown for a moment)
   // the comment box: Write / Preview (rendered like the comments), the text stays
   await page.getByTestId("pr-conv-text").fill("Looks **good**, see #555");
   await page.getByTestId("pr-conv-preview-tab").click();
@@ -3313,7 +3340,9 @@ test("review learning: severity, edits and discard reasons are learned; you acce
   await page.getByTestId("reviews-settings").click();
   await expect(page.getByTestId("reviews-learning-badge")).toHaveCount(0);
   await page.locator('[data-testid="review-pr"][data-number="101"]').click();
-  await expect(page.getByTestId("pr-wiki-select")).toBeVisible();
+  await expect(page.getByTestId("pr-wiki-select").or(page.getByTestId("pr-wiki-use"))).toBeVisible({ timeout: 15000 });
+  if (await page.getByTestId("pr-wiki-use").isVisible()) await page.getByTestId("pr-wiki-use").click();
+  await expect(page.getByTestId("pr-wiki-select")).toBeVisible({ timeout: 10000 });
   await page.getByTestId("pr-agent-review").click();
   await page.getByTestId("selection-send").click();
   await expect(page.getByTestId("pr-agent-review-done")).toContainText("suggested 2 comment(s)", { timeout: 25000 });
@@ -3474,6 +3503,7 @@ test("back / forward after following a link in an answer return to the document 
   }
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("references: a link to a section of a Word document (heading text, no id of its own) opens it at that heading", async ({ page }) => {
   const ws = workspaceDir();
   const file = path.join(ws, "docs", "e2e-spec.docx");
@@ -3854,6 +3884,8 @@ test("folder chat: distill into a page of another wiki folder open in the window
     await page.getByTestId("view-chats").click();
     await page.getByTestId("chat-project").selectOption(firstId!);
     await page.getByTestId("chat-history").selectOption({ label: await page.getByTestId("chat-history").locator("option").filter({ hasText: "Across wikis" }).first().innerText() });
+    // loaded before sending (a load still on its way would show the chat without the reply)
+    await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 15000 });
     await page.getByTestId("chat-input").fill("And then?");
     await page.getByTestId("chat-send").click();
     await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(3, { timeout: 20000 });
@@ -4235,8 +4267,7 @@ test("PR Development: new branch workspace, the web editor and the VS Code optio
 
 test("PR Development: discuss a selection (marked in the margin), selected files as context, a terminal in the worktree", async ({ page }) => {
   await login(page);
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   await page.locator('[data-testid="webide-tree-item"][data-path="lib.py"] .webide-name').click();
   await page.locator(".monaco-editor .view-lines").click();
@@ -4295,8 +4326,7 @@ test("PR Development: discuss a selection (marked in the margin), selected files
 
 test("PR Development: Markdown like a wiki page, Bazel/YAML navigation, a session per file", async ({ page }) => {
   await login(page);
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   await page.getByTestId("dev-view-file").click();
   // Markdown: rendered (Preview), outline, select → Discuss, highlighted, links open files
@@ -4357,8 +4387,7 @@ test("chat about a folder or a file: from the file tree, in PR Development's exp
   await expect(page.getByTestId("chat-history").locator("option", { hasText: "[docs]" })).toHaveCount(1);
   await page.getByTestId("view-document").click();
   // PR Development: 💬 on a folder of the worktree
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   const row = page.locator('[data-testid="webide-tree-item"][data-path="tools"]');
   await row.hover();
@@ -4373,8 +4402,7 @@ test("chat about a folder or a file: from the file tree, in PR Development's exp
 
 test("PR Development: chat about any type of file — text, image, binary", async ({ page }) => {
   await login(page);
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   await page.getByTestId("dev-view-file").click();
   // each explorer entry has the icon of its type, as in the wiki tree
@@ -4425,11 +4453,10 @@ test("PR Development: chat about any type of file — text, image, binary", asyn
 
 test("PR Development: Changes view like the wiki's Diff: per-file diffs, side by side, more context, ask about lines, open in editor, commit picked files, a commit's changes", async ({ page }) => {
   const src = fs.readFileSync(`/tmp/waw-e2e-devsrc-${E2E_PORT}`, "utf-8").trim();
-  const devWt = e2eWorktree(path.join(src, "..", "worktrees"));
   const cp = require("child_process") as typeof import("child_process");
   await login(page);
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
+  const devWt = e2eWorktree(path.join(src, "..", "worktrees"));
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   // changes made outside the app's commit panel: an edit in the middle of a longer file, a new file
   const lib = fs.readFileSync(path.join(devWt, "lib.py"), "utf-8");
@@ -4726,10 +4753,10 @@ test("PR Development: remove a workspace and clear everything it has locally (wo
   await page.getByTestId("activity-files").click();
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("PR Development: resize the bottom panel; choose a model for a discussion and a chat", async ({ page }) => {
   await login(page);
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   const bottom = page.locator(".dev-bottom");
   const h0 = (await bottom.boundingBox())!.height;
@@ -4874,7 +4901,10 @@ test("Local files: open a folder and a file, edit and save like a file manager; 
   const root = page.locator(`[data-testid="local-root"][data-path="${dir}"]`);
   await expect(root).toBeVisible();
   const notes = page.locator(`[data-testid="local-item"][data-path="${dir}/notes.txt"]`);
-  if (!(await notes.isVisible())) await root.click();
+  await expect(async () => { // the new root may still be unfolding by itself: a click then would fold it again
+    if (!(await notes.isVisible())) await root.click();
+    await expect(notes).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 15000 });
   // each entry has the icon of its type, as in the wiki tree
   await expect(notes.locator(".fi-wrap")).toHaveAttribute("title", "Text");
   await expect(page.locator(`[data-testid="local-item"][data-path="${dir}/README.md"] .fi-wrap`)).toHaveAttribute("title", "Markdown document");
@@ -5805,6 +5835,7 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   await page.getByTestId("activity-files").click();
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("Agents: find sessions in folders, add one by id, alarms, a session on stage, continue it", async ({ page }) => {
   await login(page);
   await openGuide(page);
@@ -5850,7 +5881,8 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await expect(page.getByTestId("agent-monitor")).toBeVisible();
   // the recent sessions of the checked folders (the wiki folder) are monitored without picking them
   const card = page.getByTestId("mon-card").first();
-  await expect(card).toBeVisible({ timeout: 15000 });
+  // the folder's listing from before the sessions above is shown first, the new one by a later check (every 8 s)
+  await expect(card).toBeVisible({ timeout: 30000 });
   await expect(card).toHaveAttribute("data-state", /idle|working|needs_input/);
   // a session given by its id that is not on this machine
   await page.getByTestId("mon-manual-provider").selectOption("codex");
@@ -5882,7 +5914,10 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await expect(starredOpts).toHaveCount(1);
   await expect(starredOpts.first()).toHaveAttribute("value", newest.id);
   await expect(page.getByTestId("selection-session").locator('optgroup[label="Other sessions"]')).toHaveCount(1);
-  await page.keyboard.press("Escape");
+  await expect(async () => { // on a busy host the first Escape can come before the sheet listens for it
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".sheet-backdrop")).toHaveCount(0, { timeout: 2000 });
+  }).toPass({ timeout: 15000 });
   await page.getByTestId("activity-agents").click();
   await expect(page.getByTestId("agent-monitor")).toBeVisible();
   await mine.hover();
@@ -5969,7 +6004,11 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   const auto = page.locator('[data-testid="mon-found"][data-auto="1"]').first();
   await expect(auto).toBeChecked({ timeout: 15000 });
   const key = await auto.getAttribute("data-key");
-  await auto.uncheck();
+  const autoBox = page.locator(`[data-testid="mon-found"][data-key="${key}"]`);
+  await expect(async () => { // a folder listing still on its way can tick it again
+    if (await autoBox.isChecked()) await autoBox.uncheck({ timeout: 3000 });
+    await expect(autoBox).not.toBeChecked({ timeout: 3000 });
+  }).toPass({ timeout: 15000 });
   await page.getByTestId("mon-refresh").click();
   await expect(page.locator(`[data-testid="mon-card"][data-key="${key}"]`)).toHaveCount(0, { timeout: 15000 });
   // a folder can be unchecked (its sessions are no longer monitored) and checked again; the choice is saved
@@ -6006,8 +6045,7 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
 
 test("layout: panes can be resized by dragging, folded and unfolded, and keep their size", async ({ page }) => {
   await login(page);
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   const drag = async (testId: string, dx: number, dy = 0) => {
     const b = (await page.getByTestId(testId).boundingBox())!;
@@ -6066,15 +6104,24 @@ test("layout: panes can be resized by dragging, folded and unfolded, and keep th
 test("Agents: rename a session, select all of a folder, delete selected after confirming", async ({ page }) => {
   await login(page);
   await openGuide(page);
+  // two sessions at least, whatever the tests before left: the document's session and a new one to delete
   await selectText(page, "while running Python");
   await page.getByTestId("ask-current-selection").click();
-  await page.getByTestId("selection-session").selectOption("new"); // a second session to delete
+  await page.getByTestId("selection-question").fill("to be kept");
+  await page.getByTestId("selection-send").click();
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("to be kept", { timeout: 20000 });
+  await expect(async () => { // the page settles after the answer first
+    await selectText(page, "while running Python");
+    await page.getByTestId("ask-current-selection").click({ timeout: 3000 });
+    await expect(page.getByTestId("selection-session")).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 30000 });
+  await page.getByTestId("selection-session").selectOption("new");
   await page.getByTestId("selection-question").fill("to be deleted");
   await page.getByTestId("selection-send").click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("to be deleted", { timeout: 20000 });
   await page.getByTestId("activity-agents").click();
   const cards = page.getByTestId("mon-card");
-  await expect.poll(() => cards.count(), { timeout: 20000 }).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => cards.count(), { timeout: 30000 }).toBeGreaterThanOrEqual(2);
   const n0 = await cards.count();
   // rename
   const wrap = page.locator(".mon-card-wrap").first();
@@ -6091,9 +6138,11 @@ test("Agents: rename a session, select all of a folder, delete selected after co
   await expect.poll(() => cards.count()).toBeGreaterThanOrEqual(n0);
   // one selected, confirmed: gone
   await page.getByTestId("mon-select-folder").first().uncheck();
-  const victim = await page.locator(".mon-card-wrap").last().getByTestId("mon-card").getAttribute("data-key");
-  await page.locator(".mon-card-wrap").last().getByTestId("mon-pick").check();
-  await expect(page.getByTestId("mon-pick").first()).not.toBeChecked(); // the folder could be deselected
+  // the session made for it (not the document's, which later tests ask in)
+  const victimWrap = page.locator(".mon-card-wrap").filter({ hasText: "to be deleted" }).last();
+  const victim = await victimWrap.getByTestId("mon-card").getAttribute("data-key");
+  await victimWrap.getByTestId("mon-pick").check();
+  await expect(page.locator('[data-testid="mon-pick"]:checked')).toHaveCount(1); // the folder could be deselected
   await page.getByTestId("mon-delete-selected").click();
   await page.getByTestId("confirm-ok").click();
   await expect(page.locator(`[data-testid="mon-card"][data-key="${victim}"]`)).toHaveCount(0, { timeout: 15000 });
@@ -6366,6 +6415,8 @@ test("Machines: the agent drives a machine — from this server through the app'
   await opened.getByTestId("local-close-root").click();
   await expect(opened).toHaveCount(0);
   await page.getByTestId("activity-machines").click();
+  // the chat is loaded again before typing (text typed into it while it loads is lost)
+  await expect(page.getByTestId("machine-chat").locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(3, { timeout: 15000 });
   // the same from a link in an HTML page of the answer
   await page.getByTestId("machine-chat").locator(".chat-composer textarea").fill(`Page:\n\n\`\`\`waw-html\n<!doctype html><html><head><title>P</title></head><body><a id="f" href="${dir}/made.txt">made</a></body></html>\n\`\`\``);
   await page.getByTestId("machine-chat").locator(".chat-composer textarea").press("Enter");
@@ -6439,8 +6490,7 @@ test("Machines: the answer form chosen in a machine's chat is kept — replies, 
 
 test("Benchmarks: define one, run it twice, compare with the baseline, explain, the machine's history", async ({ page }) => {
   await login(page);
-  await page.getByTestId("activity-development").click();
-  await page.getByTestId("dev-item").first().click();
+  await openE2eDevWorkspace(page);
   await page.getByTestId("dev-tab-bench").click();
   await expect(page.getByTestId("dev-bench")).toBeVisible({ timeout: 20000 });
   await page.getByTestId("bench-new").click();
@@ -6607,6 +6657,12 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   const sentPngs = () => fs.readFileSync(lastFiles, "utf-8").trim().split("\n").filter((f) => fs.readFileSync(f).subarray(0, 4).toString("latin1") === "\x89PNG");
   await login(page);
   await openGuide(page);
+  // a discussion of the guide to reply in, whatever the tests before left
+  await selectText(page, "forms a graph");
+  await page.getByTestId("ask-current-selection").click();
+  await page.getByTestId("selection-question").fill("Pictures e2e: a discussion to reply in");
+  await page.getByTestId("selection-send").click();
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("a discussion to reply in", { timeout: 20000 });
   await page.getByTestId("mode-individual").click();
   const panel = page.getByTestId("discussion-panel");
   await panel.getByTestId("reply-input").fill("Pictures e2e: what is shown here?");
