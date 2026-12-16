@@ -516,7 +516,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
     return (
     <button key={`${p.repo}#${p.number}`} className={`review-pr ${p.draft ? "draft" : ""} ${p.priority ? "priority" : ""} ${on ? "selected" : ""} ${isActive ? "active" : ""}`} onClick={(e) => { if (selected.size && (e.ctrlKey || e.metaKey)) { pick(p, false); return; } onOpen(p); }} role="button"
       aria-current={isActive ? "page" : undefined}
-      title={`${p.repo}#${p.number}\n${p.title}\n${CI_LABEL[p.ci ?? ""] ?? "no checks"}${p.requested_by ? `\nreview requested by ${p.requested_by}${p.requested_by_company ? ` (${p.requested_by_company})` : ""}${p.requested_by_roles ? ` — ${p.requested_by_roles}` : ""}` : ""}${p.author_roles ? `\nauthor ${p.author}: ${p.author_roles}` : ""}${p.teams.length ? `\nalso requested from: ${p.teams.join(", ")}` : ""}${ownedTitle(p)}${isActive ? "\nOpen in the PR tab" : ""}`}
+      title={`${p.repo}#${p.number}\n${p.title}\nby ${p.author} · updated ${ago(p.updated_at)} ago · +${p.additions} −${p.deletions}\n${CI_LABEL[p.ci ?? ""] ?? "no checks"}${p.requested_by ? `\nreview requested by ${p.requested_by}${p.requested_by_company ? ` (${p.requested_by_company})` : ""}${p.requested_by_roles ? ` — ${p.requested_by_roles}` : ""}` : ""}${p.author_roles ? `\nauthor ${p.author}: ${p.author_roles}` : ""}${p.teams.length ? `\nalso requested from: ${p.teams.join(", ")}` : ""}${ownedTitle(p)}${isActive ? "\nOpen in the PR tab" : ""}`}
       data-testid="review-pr" data-number={p.number} data-repo={p.repo} data-priority={p.priority ? "1" : "0"} data-selected={on ? "1" : "0"} data-active={isActive ? "1" : undefined}>
       <span role="checkbox" aria-checked={on} tabIndex={0} className={`review-check ${on ? "on" : ""}`} aria-label={`Select ${p.repo}#${p.number}`}
         title="Select for Agent review (Shift-click: a range)" data-testid="review-select"
@@ -527,7 +527,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
         <span className="review-pr-title">{p.title}</span>
         <span className="review-pr-line muted small">
           <PrStatus state={p.state} draft={p.draft} compact />
-          <span className="review-pr-id">{showRepo ? `${p.repo}` : ""}#{p.number}</span> · <span className="review-pr-author"><GhUser login={p.author} bold={false} inButton /></span> · {ago(p.updated_at)} · <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span>
+          <span className="review-pr-id">{showRepo ? `${p.repo}` : ""}#{p.number}</span><span className="review-pr-author"> · <GhUser login={p.author} bold={false} inButton /></span><span className="review-pr-age"> · {ago(p.updated_at)}</span><span className="review-pr-size"> · <span className="add">+{p.additions}</span> <span className="del">−{p.deletions}</span></span>
         </span>
         {/* what waits for you (the agent's suggestions, Copilot's must-fix, a deferral): its own line, never cut off */}
         <span className="review-pr-status small" data-testid="review-pr-status">
@@ -547,7 +547,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
           {p.hidden_ended && <span className="git-badge approved-news" title={`You hid it (${new Date(p.hidden_ended.at).toLocaleString()}); it is back: ${p.hidden_ended.why.join(", ")}. Hide it again to start over.`} data-testid="review-hide-ended"> back: {p.hidden_ended.why.join(", ")}</span>}
         </span>
         <span className="review-pr-meta muted small">
-          {reviewRequested(p) && <span className="git-badge" title="GitHub formally requests your review" data-testid="review-requested"> review requested</span>}
+          {reviewRequested(p) && <span className="git-badge" title="GitHub formally requests your review" data-testid="review-requested"> <span className="review-badge-more">review </span>requested</span>}
           {p.mentioned && p.mention_by !== "bot" && <span className="git-badge" title={p.mention_who ? `@${p.mention_who} mentioned you in the description or discussion` : "GitHub's mention search includes you in this PR's description or discussion"} data-testid="review-mentioned"> @mentioned{p.mention_who ? ` by ${p.mention_who}` : ""}</span>}
           {p.mention_by === "bot" && <span className="git-badge clean" title="Only a bot's cc line mentions you (e.g. pytorch-bot adding the subscribers of the PR's labels); no person asked for you" data-testid="review-bot-cc"> cc'd by bot</span>}
           {p.requested === "codeowner" && (
@@ -733,7 +733,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
           {selectBox(prs, repo, "review-select-group", "group")}
           <button className="review-group-head" onClick={() => toggle(id)} aria-expanded={open}>
             <span className="chev">{open ? "⌄" : "›"}</span>
-            <span className="review-repo">{repo}</span>
+            <span className="review-repo" title={repo}>{repo.includes("/") && <span className="review-repo-owner">{repo.split("/")[0]}/</span>}{repo.includes("/") ? repo.slice(repo.indexOf("/") + 1) : repo}</span>
             {prs[0]?.private && <span className="git-badge" title="private repository">private</span>}
             {watched && <span className="git-badge" title="Open PRs of a repository you added (not requested from you)">watching</span>}
             <span className="spacer" />

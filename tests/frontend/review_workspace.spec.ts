@@ -568,6 +568,42 @@ test("review queue at its least width and on a phone: search, Filters and the ro
     return out;
   });
   expect(await fits()).toEqual([]);
+  // readable, not cut: whole words in the category names, the row's #number · age whole, badges whole or left out
+  const cut = await page.evaluate(() => {
+    const out: string[] = [];
+    const broken = (el: Element) => {
+      const text = el.textContent ?? "";
+      const node = [...el.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
+      if (!node) return false;
+      let at = 0;
+      for (const word of text.split(/\s+/).filter(Boolean)) {
+        const start = text.indexOf(word, at);
+        at = start + word.length;
+        const r = document.createRange();
+        r.setStart(node, start);
+        r.setEnd(node, at);
+        if (new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > 1) return true;
+      }
+      return false;
+    };
+    for (const t of document.querySelectorAll('[data-testid="reviews-panel"] .review-section-title')) if (broken(t)) out.push(`word broken: ${t.textContent}`);
+    for (const line of document.querySelectorAll('[data-testid="reviews-list"] .review-pr-line, [data-testid="reviews-list"] .review-pr-meta')) {
+      const box = line.getBoundingClientRect();
+      for (const c of line.children) {
+        const r = c.getBoundingClientRect();
+        // left out: not shown, for screen readers only, or on the hidden second line
+        if (!r.width || getComputedStyle(c).position === "absolute" || r.top >= box.bottom - 1) continue;
+        if (r.right > box.right + 0.5 || r.bottom > box.bottom + 0.5) out.push(`cut: ${c.textContent}`);
+        if (c.scrollWidth > c.clientWidth + 1 && c.clientWidth) out.push(`clipped: ${c.textContent}`);
+      }
+    }
+    for (const e of document.querySelectorAll('[data-testid="reviews-list"] .review-pr-age')) if (!e.getBoundingClientRect().width) out.push("age hidden");
+    const input = document.querySelector<HTMLInputElement>('[data-testid="reviews-filter"]')!;
+    if (input.getBoundingClientRect().width < 120) out.push(`filter box ${input.getBoundingClientRect().width}px`);
+    return out;
+  });
+  expect(cut).toEqual([]);
+  await page.screenshot({ path: test.info().outputPath("review-queue-160.png") });
   const rows = page.locator('[data-testid="reviews-list"] [data-testid="review-pr"]');
   const inWindow = async (id: string) => {
     const r = (await page.getByTestId(id).boundingBox())!;

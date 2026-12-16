@@ -440,7 +440,10 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
   holds the level badge and, under it, **⏰ defer** and **⊘ hide**: always there (dimmed until you hover or Tab to
   the row; full size on touch screens), in a column of their own so they cover no text; `Enter` or `Space` uses
   them from the keyboard (also **Back now** of a deferred PR), `Esc` closes the defer and level menus. In a narrow
-  list or on a row near the bottom these menus open where they fit in the window (above the row if needed). Hover a row for all the details. The PR open in front is highlighted in the list (a coloured bar,
+  list or on a row near the bottom these menus open where they fit in the window (above the row if needed).
+  A very narrow queue leaves things out whole rather than cutting them: rows keep *#number · age* (author and
+  size are in the row's tooltip), badges are shortened (*requested*), categories lose their caps and level badge
+  (the colour bar still shows it), repositories their owner, and the filter box gets a row of its own. Hover a row for all the details. The PR open in front is highlighted in the list (a coloured bar,
   its title in bold) and comes into view when you open it from somewhere else;
 - the **filter box** at the top filters by repository, title, author, requester or label (Esc clears it); 🔍 next
   to it searches GitHub beyond the queue. **Filters ▾** unfolds the rest: **Source**, **Sort** (*recently

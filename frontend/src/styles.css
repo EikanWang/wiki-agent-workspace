@@ -1448,13 +1448,29 @@ body.resizing-h iframe { pointer-events: none; }
    22px = the box's 3px + 15px + 4px: the arrow stays where it was */
 .review-section-head-row { display: flex; align-items: center; margin-left: -22px; }
 .review-section-head-row .review-section-head { flex: 1; min-width: 0; }
-/* a narrow queue: the category's name wraps (even inside a word), its level and count stay in the row */
 .review-section-head > .review-section-title { flex: 0 1 auto; min-width: 0; }
+.review-pr-line > .review-pr-size { white-space: nowrap; }
+/* a narrow queue (the least widths of the side list): what does not fit is left out whole, never cut inside a word —
+   the PR row keeps #number · age (author and size are in its tooltip), the categories their names in plain case
+   (their colour bar tells the level), the repositories their names without the owner (tooltip), the filter box a row
+   of its own; a badge too long for the row ends in "…" */
 .reviews-panel { container-type: inline-size; }
-@container (max-width: 220px) {
-  .review-section-head > .review-section-title { overflow-wrap: anywhere; }
+@container (max-width: 230px) {
+  .review-section-head { text-transform: none; letter-spacing: 0; }
+  .review-section-head > .review-level { display: none; }
+  .review-repo-owner { display: none; }
+  .review-pr-line > .review-pr-author, .review-pr-line > .review-pr-size { display: none; }
+  .reviews-search-row { flex-wrap: wrap; }
+  .reviews-search-row .reviews-filter { flex: 1 0 100%; }
+  .reviews-search-row .reviews-filters-toggle { margin-left: auto; }
+  .reviews-panel .review-pr-meta > * { white-space: nowrap; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .reviews-summary-line .gh-refresh { margin: 0 4px 0 0; min-width: 0; }
   .reviews-summary-line .gh-refresh select { max-width: 64px; }
+  /* the categories' step in gives way to the PR titles (their colour bar still sets them apart) */
+  .review-group > .review-section { margin-left: 6px; }
+  .review-section-head-row { margin-left: 0; }
+  .review-pr { padding-right: 2px; gap: 4px; }
+  .review-pr-meta .review-badge-more { display: none; }
 }
 .review-section-head > .review-level, .review-section-head > .git-badge, .review-section-head > .chev { flex: none; }
 .review-check.category { margin: 0 4px 0 3px; }
