@@ -203,7 +203,8 @@ def _native(reg: Any, d: dict[str, Any], n: dict[str, Any], h: Any, pins: dict[s
                 "contract": {"inputs": {p: port(s, (n.get("in") or {}).get(p)) for p, s in h.inputs.items()},
                              "outputs": {p: port(s, (n.get("out") or {}).get(p)) for p, s in h.outputs.items()},
                              "outputSets": {k: list(v) for k, v in h.outcomes.items()},
-                             "tools": list((reg.model or {}).get("externalTools") or []), "grants": list(h.role.grants),
+                             "tools": list((h.config.get("inline") or {}).get("tools") or []) if inline.is_placed(n)
+                             else list((reg.model or {}).get("externalTools") or []), "grants": list(h.role.grants),
                              "model": h.role.model}}
     if n.get("role") not in (None, h.role.id) or n.get("skill") not in (None, ref):
         diags.append(_diag("error", "binding_mismatch", f"{reg.release} binds {h.name} to the role {h.role.id} and the "

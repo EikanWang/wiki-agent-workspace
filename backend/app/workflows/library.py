@@ -739,8 +739,9 @@ def components(ctx: AppContext, eng: Any, viewer: str) -> list[dict[str, Any]]:
                             "handler": inline.handler_of(aid), "role": inline.role_of(aid),
                             "skill": spec.get("skill") or inline.DEFAULT_SKILL, "model": inline.model_ref(aid),
                             "adapter": (spec.get("model") or {}).get("adapter"), "spec": copy.deepcopy(spec),
-                            "inputs": ins, "outputs": outs, "outcomes": list(spec.get("outcomes") or {}), "tools": [],
-                            "grants": [], "status": "revision", "types": sorted({*ins.values(), *outs.values()} - {None})})
+                            "inputs": ins, "outputs": outs, "outcomes": list(spec.get("outcomes") or {}),
+                            "tools": inline.access_of(spec).get("tools", []),
+                            "access": {"sources": inline.access_of(spec).get("sources", [])}, "grants": [], "status": "revision", "types": sorted({*ins.values(), *outs.values()} - {None})})
         for v in values:
             if visible(ctx, v.wf_id, viewer) and v.origin in ("example", "input", "correction"):
                 out.append({"kind": "example", "id": v.id, "title": f"{v.wf_id} · {v.name} v{v.version}",

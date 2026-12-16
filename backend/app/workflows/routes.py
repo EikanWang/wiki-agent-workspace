@@ -403,12 +403,16 @@ def get_registry(release: str | None = None, ctx: AppContext = Depends(require_a
 @router.get("/workflows/agents/options")
 def agent_options(ctx: AppContext = Depends(require_auth)):
     """What an Agent placed in a workflow may bind on this host: the reviewed Skills, the model adapters with their
-    option contracts, whether live calls are on, and the spec `+ New Agent` starts from."""
+    option contracts, the tools it may opt into and the source collections the host configures, whether live calls
+    are on, and the spec `+ New Agent` starts from."""
+    from .live import source_collections
     from .native.registry import MODEL_ADAPTERS
 
     return {"skills": inline.skills(engine(ctx).releases), "adapters": MODEL_ADAPTERS, "defaultSkill": inline.DEFAULT_SKILL,
             "live": hostmodel.live_enabled(ctx), "default": inline.default_spec("agent"),
-            "handlerPrefix": inline.HANDLER_PREFIX, "rolePrefix": inline.ROLE_PREFIX}
+            "handlerPrefix": inline.HANDLER_PREFIX, "rolePrefix": inline.ROLE_PREFIX,
+            "tools": inline.tool_catalogue(), "notOffered": dict(inline.NOT_OFFERED),
+            "sources": sorted(source_collections(ctx)), "maxToolCalls": int(engine(ctx).policy.get("maxToolCalls", 0))}
 
 
 @router.get("/workflows/registry/manifest")

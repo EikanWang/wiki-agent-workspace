@@ -1,7 +1,8 @@
 """Agents placed directly in a workflow (the Agent stencil): a schema-4 definition's top-level `agents` map.
 
     "agents": {"<agentId>": {"title", "role", "instructions", "model": {"adapter", "settings", "from"?}, "skill"?,
-                             "tools": [], "inputs": {port: {type, required?}}, "outputs": {port: {type}},
+                             "tools": [tool…], "access"?: {"sources": [collection…]},
+                             "inputs": {port: {type, required?}}, "outputs": {port: {type}},
                              "outcomes": {outcome: [output ports]}}}
 
 A node places one with `kind: "agent"`, `handler: "agent:<agentId>"`, `role: "agent.<agentId>"` and the Skill the
@@ -12,8 +13,12 @@ package. The composition is deterministic, so its digest is pinned by the run li
 it again: a changed base release, Skill package or Agent spec stops the run (`registry_changed`), never another
 revision.
 
-What an Agent may do is what the release's own Agent leaves may do, never more: it is offered no tool (`tools` must be
-empty), its outputs issue no grant, its ports use the release's types, its Skill is a reviewed package one of the
+What an Agent may do is opted into, never more than the host offers. By default it is offered no tool. It may opt into
+the host's read-only source tools (`TOOLS`: `sources.search`, `sources.read`), which the host runs for it through a
+gateway (the model's own session still runs in an empty scratch folder, see the opencode limitation in
+WORKFLOWS.md), on the source collections it names
+under `access.sources` only. A collection must be one the host configures (`[workflows.sources]`, checked before a
+live run and again at every call), and the host policy may revoke a tool or the whole role. Its outputs issue no grant, its ports use the release's types, its Skill is a reviewed package one of the
 host's releases registers by an immutable reference (default: the shipped `workflow.agent@1`), and its model is a
 profile of a registered adapter with every option checked (`profile_settings`, fixed options cannot be widened)."""
 
@@ -35,7 +40,15 @@ DEFAULT_SKILL = "workflow.agent@1"
 HANDLER_PREFIX = "agent:"
 ROLE_PREFIX = "agent."
 MODEL_PREFIX = "agent."
-AGENT_KEYS = {"title", "role", "instructions", "model", "skill", "tools", "inputs", "outputs", "outcomes"}
+AGENT_KEYS = {"title", "role", "instructions", "model", "skill", "tools", "access", "inputs", "outputs", "outcomes"}
+# The tools an Agent placed in a workflow may opt into: the host's read-only source tools, run by the host through a
+# gateway on the collections in `access.sources`. Nothing else is offered: a tool that writes, runs a command, reaches
+# the network or another agent would need an approval the native leaf boundary cannot ask for.
+TOOLS = ("sources.search", "sources.read")
+NOT_OFFERED = {"fs.read": "reading the host's files", "fs.write": "writing files", "shell": "running commands",
+               "web": "the network", "roles.invoke": "calling another agent", "publish.answer": "publishing"}
+ACCESS_KEYS = {"sources"}
+COLLECTION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 REQUIRED = {"title", "instructions", "model", "outputs", "outcomes"}
 MODEL_KEYS = {"adapter", "settings", "from"}
 ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
@@ -182,13 +195,45 @@ def spec_problems(spec: Any, ap: str, base: NativeRegistry, releases: dict[str, 
     elif skill_package(sk, base, releases) is None:
         e(f"{ap}.skill", "skill_unavailable", f"no reviewed package is registered as {sk} on this host",
           f"bind a reviewed Skill (or remove skill: {DEFAULT_SKILL})")
-    # tools: what the native leaf boundary offers (none): the list documents the request, it can never widen it
+    # tools and access: opted into, each one checked; nothing here can widen what the host offers
     tools = spec.get("tools", [])
+    good: list[str] = []
     if not isinstance(tools, list):
         e(f"{ap}.tools", "bad_tools", "tools is a list")
-    elif tools:
-        e(f"{ap}.tools", "tool_unavailable", "an Agent leaf on this host is offered no tool (the model runs in a "
-                                             "read-only session in an empty scratch folder)", "remove every tool")
+    else:
+        if len(set(map(str, tools))) != len(tools):
+            e(f"{ap}.tools", "bad_tools", "tools lists each tool once")
+        for i, t in enumerate(tools):
+            if t in TOOLS:
+                good.append(t)
+                continue
+            what = NOT_OFFERED.get(t) if isinstance(t, str) else None
+            e(f"{ap}.tools.{i}", "tool_unavailable",
+              f"{t!r} is not offered to an Agent placed in a workflow"
+              + (f" ({what} needs an approval the workflow leaf cannot ask for)" if what else "")
+              + f": it may use only the host's read-only source tools ({', '.join(TOOLS)})", f"remove {t!r}")
+    acc = spec.get("access", {})
+    cols: list[Any] = []
+    if not isinstance(acc, dict):
+        e(f"{ap}.access", "bad_access", "access is {sources: [collection…]}")
+    else:
+        for k in acc:
+            if k not in ACCESS_KEYS:
+                e(f"{ap}.access.{k}", "unknown_field", f"unknown access {k!r} (an Agent may be given only sources)",
+                  f"remove {k!r}")
+        cols = acc.get("sources", [])
+        if not isinstance(cols, list) or len(set(map(str, cols))) != len(cols):
+            e(f"{ap}.access.sources", "bad_access", "access.sources lists distinct source collection names")
+            cols = []
+        for i, c in enumerate(cols):
+            if not isinstance(c, str) or not COLLECTION_RE.fullmatch(c):
+                e(f"{ap}.access.sources.{i}", "bad_access", "a source collection name is letters, digits, . _ or -")
+    if good and not cols:
+        e(f"{ap}.access.sources", "missing_access", f"{', '.join(good)} needs at least one source collection to read",
+          "name the collections under access.sources, or remove the tools")
+    if cols and isinstance(tools, list) and not good:
+        e(f"{ap}.access.sources", "unused_access", "source collections are read only through a source tool",
+          "add sources.search or sources.read, or remove access.sources")
     # ports
     for side in ("inputs", "outputs"):
         ports = spec.get(side, {})
@@ -262,7 +307,7 @@ def handler(agent_id: str, spec: dict[str, Any], pkg_ref: str) -> NativeHandler:
         inputs={p: Port(v["type"], bool(v.get("required", True))) for p, v in (spec.get("inputs") or {}).items()},
         outputs={p: Port(v["type"]) for p, v in spec["outputs"].items()},
         outcomes={k: tuple(v) for k, v in spec["outcomes"].items()}, run=_run, check=_check,
-        config={"inline": {"agent": agent_id, "specSha256": sha(spec)}},
+        config={"inline": {"agent": agent_id, "specSha256": sha(spec), **access_of(spec)}},
         role=NativeRole(role_of(agent_id), title, instr, pkg_ref, model_ref(agent_id)))
 
 
@@ -317,6 +362,21 @@ def release_for(releases: dict[str, Any], d: Any) -> Any:
     if reg is not None and getattr(reg, "native", False) and agents_of(d):
         return compose(reg, agents_of(d), releases)
     return reg
+
+
+def access_of(spec: Any) -> dict[str, list[str]]:
+    """What an Agent opted into ({} when nothing: a tool-less Agent's handler config stays as it was)."""
+    tools = [t for t in (spec.get("tools") or []) if t in TOOLS] if isinstance(spec, dict) else []
+    acc = spec.get("access") if isinstance(spec, dict) else None
+    cols = [c for c in ((acc or {}).get("sources") or []) if isinstance(c, str)] if isinstance(acc, dict) else []
+    return {"tools": tools, "sources": cols} if tools else {}
+
+
+def tool_catalogue() -> list[dict[str, Any]]:
+    """The tools an Agent may opt into, as the gateway describes them to the model, and the ones never offered."""
+    from ..isolation import TOOLS as ALL
+
+    return [{"name": t, "doc": ALL[t].doc, "params": ALL[t].params, "readOnly": True} for t in TOOLS]
 
 
 def is_placed(n: Any) -> bool:

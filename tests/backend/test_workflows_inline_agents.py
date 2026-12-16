@@ -79,7 +79,7 @@ async def test_a_placed_agent_validates_with_its_own_diagnostics_and_old_graphs_
                              outputs={"result": {"type": "LatencyUs"}, "extra": {"type": "LatencyUs"}},
                              model={"adapter": "agent-cli", "settings": {"provider": "gpt", "toolCalls": True}}, colour=1))
     got = {(e["path"], e["code"]) for e in (await _validate(api, bad))["errors"]}
-    assert {("agents.halver.tools", "tool_unavailable"), ("agents.halver.skill", "skill_unavailable"),
+    assert {("agents.halver.tools.0", "tool_unavailable"), ("agents.halver.skill", "skill_unavailable"),
             ("agents.halver.inputs.latency.type", "unknown_type"), ("agents.halver.outputs.extra", "unused_output"),
             ("agents.halver.model.settings.provider", "bad_setting"),
             ("agents.halver.model.settings.toolCalls", "unsupported_setting"),
