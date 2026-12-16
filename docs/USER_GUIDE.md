@@ -1665,10 +1665,11 @@ You can add an Agent to a schema-4 workflow and configure it in place. You don't
 somewhere else first. The **Agents** category of the palette has three ways in:
 
 - **＋ New Agent** places a new Agent node. It starts with the host's agent CLI as its model, the default Skill and one
-  text output `result`, written by the outcome `done`. Drag it onto the canvas, or press **Enter** to place it.
+  output `result`, written by the outcome `done`. It uses a text type when available. Drag it onto the canvas, or press **Enter** to place it.
 - **Existing Agent** lists the Agents this workflow already places and the Agents of its release. Placing one
   of this workflow's Agents again adds a second node of the same Agent. A change to its spec applies to both nodes.
   **Make a separate Agent for …** in the inspector gives one node its own copy.
+  Deleting the last node keeps the Agent for reuse. You can remove an unused Agent from the palette and undo that removal.
 - **Agent from Library…** lists the Agents that other published workflows place (and the Agents of this release).
   **＋ place** copies the Agent's whole spec into this workflow as a new Agent of its own. An Agent whose port types
   this release lacks can't be placed here, and the list says which type is missing.
@@ -1677,13 +1678,13 @@ Selecting an Agent node opens its form in the inspector:
 
 - **Name**, **Role** (who the Agent is), and **Instructions** (what it does with its inputs). Each field is saved
   when you press **Enter** or leave the field. The host adds the inputs, outputs and outcomes to the prompt itself.
-- **Model.** The **Profile** is either *Host agent CLI (live)*, whose **Provider** and **Model** are suggested from
-  the provider's model list, or *Scripted model (offline)*. Limits and capabilities are under **Output, limits and
+- **Model.** Choose a live profile and select the **Provider** and **Model**. If an imported Agent uses a scripted
+  profile, switch it to a live one before running. Limits and capabilities are under **Output, limits and
   capabilities**. A setting the adapter fixes, such as tool calls, is shown but can't be changed.
 - **Skill**: the reviewed package added to the prompt. The default is `workflow.agent@1`; the Skills of the
   host's releases are offered too.
-- **Tools and permissions**: none by default. The Agent answers in a fresh session in an empty folder. It reads only
-  the values wired to its inputs and writes only its outputs. You can opt into the host's two read-only source
+- **Tools and permissions**: none by default. The Agent answers in a fresh session in an empty folder. Workflow tool
+  settings don't restrict the provider CLI's own permissions. You can opt into the host's two read-only source
   tools, **sources.search** and **sources.read**, and then tick the source collections it may read. These are the
   collections your administrator lists under `[workflows.sources]` in `config.toml`. The host runs each tool call
   for the Agent (the model only asks), checks it against what you ticked and records it in the run, allowed or
@@ -1698,7 +1699,7 @@ Selecting an Agent node opens its form in the inspector:
 Problems are checked as you edit, and each one is shown under its field (for example, empty instructions or a
 type the release lacks). You can't publish until they're fixed.
 
-A placed Agent only runs **live**, never on a fixture: a fixture run is refused (`AGENTS_LIVE_ONLY`), and so is
+A placed Agent only runs **live**. Fixture runs are refused (`AGENTS_LIVE_ONLY`) even when the Agent is in a called workflow. Live runs also refuse
 a scripted profile or a host with live model calls off (the inspector says so). Each run pins the exact revision
 of the Agent. Its run record lists the Agent's role, Skill package digest, model profile and the model the
 provider reported. A later edit is a new workflow revision and never changes an earlier run. **Export** and
