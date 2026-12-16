@@ -160,10 +160,16 @@ def live_problems(ctx: AppContext, eng: Any, d: dict[str, Any]) -> list[dict[str
     """Why `d` cannot run live on this host (empty: it can). Checked before anything is stored."""
     reg: NativeRegistry = eng.reg(d)
     out: list[dict[str, Any]] = []
-    if reg.family not in LIVE_FAMILIES:
+    # A release outside LIVE_FAMILIES has tasks that act on a fixture world. A graph of such a release still runs
+    # live when it uses none of them: only Agents (their model call is the whole step), control nodes and an End
+    # (which returns its inputs).
+    world = [path for path, n, _ in walk(d) if reg.family not in LIVE_FAMILIES
+             and (h := reg.handlers.get(n.get("handler", ""))) is not None and h.kind not in ("agent", "end")]
+    if world:
         out.append({"path": "registry", "code": "fixture_world",
-                    "message": f"{reg.release} runs in fixture mode only: its tasks act on a fixture world (live "
-                               f"releases on this host: {', '.join(LIVE_FAMILIES)})"})
+                    "message": f"{reg.release} runs in fixture mode only: its tasks act on a fixture world (here: "
+                               f"{', '.join(world)}; live releases on this host: {', '.join(LIVE_FAMILIES)}). A "
+                               f"graph of Agents, control nodes and an End runs live on any release"})
     providers = set((getattr(ctx.providers, "adapters", None) or {}).keys())
     agents = 0
     for path, n, _ in walk(d):

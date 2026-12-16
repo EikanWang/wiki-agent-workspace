@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from ..definition import WF_ID_RE, Problems
+from . import inline
 from .registry import NativeHandler, NativeRegistry, Port
 from .types import RESTRICTED, resolve, restricted_paths, type_label
 from .types import check as check_value
@@ -63,7 +64,8 @@ SCHEMA_VERSIONS = (3, 4)
 ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 RETURNS = ("completed", "partial")
 TOP_KEYS = {3: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes"},
-            4: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes", "returns"}}
+            4: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes", "returns", "agents"}}
+OPTIONAL_TOP = {"agents"}  # schema 4: the Agents placed in the workflow (inline.py)
 DATA_KEYS = {"type", "input", "literal", "required"}
 NODE_KEYS = {
     "task": {"kind", "handler", "in", "out", "next"},
@@ -156,7 +158,7 @@ def validate(d: Any, regs: dict[str, Any], resolve: Any = None, stack: tuple[str
     if type(sv) is not int or sv not in SCHEMA_VERSIONS:
         p.e("schemaVersion", "bad_schema", "a native graph has schemaVersion 3 or 4 (a whole number)")
         return p
-    _closed(p, d, TOP_KEYS[sv], TOP_KEYS[sv], "")
+    _closed(p, d, TOP_KEYS[sv], TOP_KEYS[sv] - OPTIONAL_TOP, "")
     if "id" in d and not (isinstance(d["id"], str) and WF_ID_RE.fullmatch(d["id"])):
         p.e("id", "bad_id", "id: lower-case letters, digits, - and _ (at most 64)")
     if "revision" in d and not (type(d["revision"]) is int and d["revision"] >= 1):
@@ -185,6 +187,11 @@ def validate(d: Any, regs: dict[str, Any], resolve: Any = None, stack: tuple[str
         return p
     if reg is None:
         return p
+    if sv == 4 and "agents" in d:  # Agents placed in this workflow: checked, then composed with the release
+        for x in inline.problems(d["agents"], reg, regs):
+            x = dict(x)
+            p.e(x.pop("path"), x.pop("code"), x.pop("message"), repair=x.pop("repair", None), **x)
+        reg = inline.compose(reg, inline.agents_of(d), regs)
     v = _V(d, data, nodes, reg, p, sv)
     v.resolve, v.stack = resolve, stack
     v.max_depth = int(getattr(resolve, "max_depth", MAX_DEPTH) or MAX_DEPTH)

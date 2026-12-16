@@ -25,7 +25,7 @@ from ..deps import AppContext
 from ..errors import ApiError
 from ..models import WfRun
 from ..skill_packages import ENTRY, HOST_ID, PackageProblem, build_tree, file_view, tree_view
-from .native import nesting
+from .native import inline, nesting
 from .native import packages as npk
 from .native.grammar import all_data, all_nodes
 
@@ -140,7 +140,7 @@ def _resolve(ctx: AppContext, host: str | None, workflow: str | None, revision: 
         "digest": None, "outcomes": [], "next": {oc: _target(r) for oc, r in (n.get("next") or {}).items()},
         "contract": {"inputs": {}, "outputs": {}}, "sourceAccess": "unavailable"}
     diags: list[dict[str, str]] = []
-    reg = engine(ctx).releases.get(d.get("registry") or "")
+    reg = inline.release_for(engine(ctx).releases, d)
     h = reg.handlers.get(n.get("handler") or "") if reg is not None else None
     if reg is None or h is None or h.role is None:
         what = f"the registry release {d.get('registry')!r}" if reg is None else f"the Agent handler {n.get('handler')!r}"

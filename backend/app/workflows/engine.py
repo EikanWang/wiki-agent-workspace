@@ -305,6 +305,12 @@ class Engine:
         r = self.releases.get(rel)
         if r is None:
             raise Fail("registry_unavailable", f"registry release {rel!r} is not available on this host")
+        d = run.definition if isinstance(run, RunView) else run
+        if getattr(r, "native", False) and isinstance(d, dict) and d.get("agents"):
+            # the Agents placed in the workflow, composed with its release (deterministic: the same digest each time)
+            from .native import inline
+
+            r = inline.compose(r, inline.agents_of(d), self.releases)
         return r
 
     # ------------------------------------------------------------------ adapters

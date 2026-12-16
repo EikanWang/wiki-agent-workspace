@@ -1098,6 +1098,10 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
         raise Fail("skill_changed", f"{role.skill} is not the Skill the run pinned ({pin.get('skill')})")
     if "*" in engine.revoked.get(role.id, set()):
         raise Denied(f"the host policy revoked role {role.id}")
+    if h.config.get("inline") and not getattr(hc.adapters.model, "live", False):
+        # a fixture world scripts only its release's own leaves: an Agent placed in the workflow is never faked
+        raise Fail("agent_live_only", f"{h.title} ({role.id}) is an Agent placed in this workflow: it answers only in "
+                                      f"a live run, and a fixture run never substitutes a scripted reply")
     text, receipt = reg.packages.load(role.skill, pin.get("packageDigest", ""))
     key = sha({"inputs": key, "package": receipt["digest"]})
     with engine.db.read() as s:
