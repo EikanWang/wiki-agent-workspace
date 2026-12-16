@@ -1682,9 +1682,14 @@ Selecting an Agent node opens its form in the inspector:
   capabilities**. A setting the adapter fixes, such as tool calls, is shown but can't be changed.
 - **Skill**: the reviewed package added to the prompt. The default is `workflow.agent@1`; the Skills of the
   host's releases are offered too.
-- **Tools and permissions**: none. The Agent answers in a fresh, read-only session in an empty folder. It reads only
-  the values wired to its inputs and writes only its outputs. It can never widen what the workflow may read or
-  do. Use a Team or a release Agent when you need tools.
+- **Tools and permissions**: none by default. The Agent answers in a fresh session in an empty folder. It reads only
+  the values wired to its inputs and writes only its outputs. You can opt into the host's two read-only source
+  tools, **sources.search** and **sources.read**, and then tick the source collections it may read. These are the
+  collections your administrator lists under `[workflows.sources]` in `config.toml`. The host runs each tool call
+  for the Agent (the model only asks), checks it against what you ticked and records it in the run, allowed or
+  refused. A collection this host doesn't configure is flagged, and a live run is refused. Nothing else is offered
+  (files, commands, the network, other agents, publishing), because each would need an approval a workflow Agent
+  can't ask for. Use a Team for such work.
 - **Inputs** and **Outputs**: typed ports, using the types of the release. Each input can be required or optional.
   Adding an output creates its data node on every node of this Agent.
 - **Outcomes**: the answers the Agent can give. Each one ticks the outputs it writes. Where each outcome continues

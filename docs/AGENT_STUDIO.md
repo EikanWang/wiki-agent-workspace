@@ -13,7 +13,7 @@ components. Switching workspaces keeps the project and shared workflow working c
 
 The Workflows canvas palette always has an **Agents** category: **＋ New Agent**, **Existing Agent** and **Agent
 from Library…**. An Agent placed this way is configured in the inspector (name, role, instructions, model, Skill,
-typed ports, outcomes) and stored in the workflow's own `agents` map. It's validated, pinned and run live by the
+the read-only source tools and collections it opts into, typed ports, outcomes) and stored in the workflow's own `agents` map. It's validated, pinned and run live by the
 workflow engine, and nothing has to be created or frozen first. See
 [WORKFLOWS.md](WORKFLOWS.md#agents-placed-in-a-workflow) and the
 [user guide](USER_GUIDE.md#agents-placed-in-a-workflow-the-agent-stencil). In a Project's Designer the category

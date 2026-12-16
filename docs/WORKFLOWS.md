@@ -737,7 +737,7 @@ the host's agent CLIs instead of the scripted fixture. It is the only live adapt
 | `provider` | `opencode`, `codex` or `antigravity`: a provider enabled in `[providers]` of `config.toml` |
 | `model` | the provider's model identifier (up to 200 characters); empty means the provider's default |
 | `structuredOutput` | `true`: the reply is the last JSON object of the answer, checked like a scripted reply |
-| `toolCalls` | fixed `false`: the workflow offers the leaf no tool (but see the opencode limitation below) |
+| `toolCalls` | fixed `false`: the CLI session is offered no tool of the workflow (but see the opencode limitation below; a placed Agent's source tools are run by the host, see [Source tools of a placed Agent](#source-tools-of-a-placed-agent)) |
 | `inputModalities` | `["text"]` |
 | `maxOutputChars` | at most 20000 |
 | `timeoutSeconds` | at most 300 |
@@ -926,7 +926,12 @@ The spec has these fields:
 - `skill` must be a reviewed package registered on this host: the shipped default `workflow.agent@1`
   (`native/inline/packages/workflow-agent`), or a package of the base release or another native release
   (`skill_unavailable`).
-- `tools` must stay empty (`tool_unavailable`). The native leaf boundary offers no tool.
+- `tools` is empty by default. It may list `sources.search` and `sources.read` (`inline.TOOLS`), each once
+  (`bad_tools`). Any other tool is `tool_unavailable`, with the reason for the known ones (`inline.NOT_OFFERED`:
+  `fs.read`, `fs.write`, `shell`, `web`, `roles.invoke`, `publish.answer`).
+- `access` is optional: `{"sources": [collection…]}`, distinct names (`bad_access`; any other key is
+  `unknown_field`). A source tool needs at least one collection (`missing_access`), and collections need a source
+  tool (`unused_access`).
 - Port types are types of the release (`unknown_type`). Each outcome lists distinct output ports, and every output
   is written by at least one outcome (`unused_output`).
 
@@ -943,6 +948,40 @@ restart composes the same digest again. An old run keeps its own (`registry_chan
 
 Permissions only narrow. Outputs issue no grant, and a host revocation of the role (`agent.<id>`) refuses the call
 before the model is asked.
+
+### Source tools of a placed Agent
+
+An Agent with tools gets a gateway of its own (`runtime._SourceTools`) instead of the tool-less one, and its handler
+`config.inline` also carries `tools` and `sources`. An Agent without tools composes exactly as before, so its digest
+is unchanged. The model is not given tools of its own. `HostAgentModel` adds the tool protocol of the live adapters
+(`live.TOOL_PROTOCOL`) and the manifest to the prompt. When the answer is `{"tool", "args"}`, the host runs it through
+the gateway and sends the result back in the same session as untrusted data, or `Tool call denied: …`, until the
+answer is an outcome. Each call is checked against:
+
+- the tools the run pinned, minus those the current host policy revokes (`engine.revoked["agent.<id>"]`; a revoked
+  tool also leaves the manifest; there is no API that sets it);
+- the Agent's `access.sources` that the host configures now (`[workflows.sources]`, `live.source_collections`).
+  A live run of an Agent that names a collection the host doesn't configure is refused before it starts
+  (`source_unavailable` in `FIXTURE_ONLY`);
+- the pinned `maxToolCalls` (`_policy`): one call too many fails the step (`tool_limit`). The adapter also stops
+  after `MAX_TOOL_ROUNDS` rounds.
+
+`GitSources` reads only pages inside a collection: never an absolute path, `..`, a hidden file such as `.git`, or a
+link out of it, and a `revision` must look like a revision, never an option. Every decision is in the invocation's
+`authz`, and its `tools` lists the manifest. The run's `resolved._nodes.<node>` pins `tools` and `access`. The library
+item of a placed Agent shows them too. `GET /workflows/agents/options` adds `tools` (the catalogue), `notOffered`,
+`sources` (the host's collections) and `maxToolCalls`.
+
+Limitations:
+
+- The `agent-cli` capability `toolCalls` stays fixed `false`. It describes tools of the model's own CLI session, and
+  none are offered. The source tools are run by the host, not by that session.
+- The model's session is still the one described under [Live model profiles](#live-model-profiles). opencode applies
+  its own permission rules in the empty scratch folder, so a read-only session is not enforced there.
+- Web search, writing files, running commands and calling other agents are not offered. The host can enforce web
+  search only for codex, and read-only only for codex and antigravity (`agents/jobs.py`), and the native leaf
+  boundary has no step that asks for an approval. Such tools would need an approval step at the leaf and a provider
+  that enforces the scope. Until then they are refused at validation.
 
 A placed Agent only runs live:
 
@@ -966,6 +1005,8 @@ that spec in, under an id of its own. Adopting a library Skill or model at a pla
 ```bash
 # validation, a live run through the fake opencode CLI, restart, new revisions, reuse, refusals, export / import
 .venv/bin/python -m pytest tests/backend/test_workflows_inline_agents.py -q
+# the source tools: permitted and refused choices, host-run calls, host policy, the call limit, pins, escapes
+.venv/bin/python -m pytest tests/backend/test_workflows_inline_agent_tools.py -q
 ```
 
 The browser tests are `tests/frontend/workflow_agent.spec.ts`.
@@ -980,7 +1021,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `GET /workflows` | workflows, templates, fixtures (with release, inputs and expected end), releases, the current release, live adapter status |
 | `GET /workflows/registry[?release=]` · `GET /workflows/registry/manifest[?release=]` | handlers, roles, fields, views, and for a native release its `types` and `principals` (`{name: [visibility, …]}`: the observers the Data editor offers under "View as"); the release manifest and digest |
 | `GET /workflows/schemas/{name}` | a shipped JSON Schema |
-| `GET /workflows/agents/options` | what the Agent stencil may offer: `skills` (reviewed packages), `adapters` (option contracts), `defaultSkill`, `live`, the `default` spec, `handlerPrefix` / `rolePrefix` ([Agents placed in a workflow](#agents-placed-in-a-workflow)) |
+| `GET /workflows/agents/options` | what the Agent stencil may offer: `skills` (reviewed packages), `adapters` (option contracts), `defaultSkill`, `live`, the `default` spec, `handlerPrefix` / `rolePrefix`, `tools`, `notOffered`, `sources`, `maxToolCalls` ([Agents placed in a workflow](#agents-placed-in-a-workflow)) |
 | `POST /workflows/validate` | `{definition}`, `{bundle}` or `{text}` → `{errors, warnings}` |
 | `POST /workflows/import` · `POST /workflows/templates/{id}` | add a project, bundle, definition or text (or a template) |
 | `GET /workflows/{id}[?revision=N]` · `PUT /workflows/{id}` · `DELETE /workflows/{id}` | read, save a revision, delete |
