@@ -70,6 +70,12 @@ if [ "$E2E" = 1 ]; then
     # every test, to check afterwards that the shards together ran all of them
     (cd frontend && PWTEST_CACHE_DIR="$RUN_TMP/pw-cache-list" npx playwright test --list --reporter=json) >"$OUT/list.json"
     mapfile -t PLAN < <(.venv/bin/python tests/frontend/shards.py plan "$SHARDS" "${WAW_E2E_PORT_BASE:-18800}")
+    [ "${#PLAN[@]}" -gt 0 ] || { echo "shards.py planned no shards" >&2; RC=1; exit 1; }
+    for line in "${PLAN[@]}"; do
+      read -r _ _ filters <<<"$line"
+      # Playwright given no spec or test location runs every test: such a shard would repeat the whole suite
+      [ -n "$filters" ] || { echo "shards.py planned a shard without specs: $line" >&2; RC=1; exit 1; }
+    done
     echo "browser tests: ${#PLAN[@]} shards, logs in $OUT/shard-*/log"
     i=0
     for line in "${PLAN[@]}"; do

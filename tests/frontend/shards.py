@@ -129,10 +129,11 @@ def _tests(suite: dict, out: set[tuple[str, int, str]]) -> None:
 
 
 def check(run_dir: Path) -> int:
-    """Every test of DIR/list.json (`playwright test --list --reporter=json`) is in a shard's report: a shard that
-    leaves tests out (a filter that matched nothing) must not pass as green."""
+    """Every test of DIR/list.json (`playwright test --list --reporter=json`) is in exactly one shard's report: a
+    shard that leaves tests out (a filter that matched nothing) or repeats others' (no filter: Playwright then runs
+    every test) must not pass as green."""
     listed: set[tuple[str, int, str]] = set()
-    ran: set[tuple[str, int, str]] = set()
+    ran: dict[tuple[str, int, str], int] = {}
     for suite in json.loads((run_dir / "list.json").read_text()).get("suites", []):
         _tests(suite, listed)
     for report in sorted(run_dir.glob("shard-*/report.json")):
@@ -140,12 +141,18 @@ def check(run_dir: Path) -> int:
             data = json.loads(report.read_text())
         except (OSError, ValueError):
             continue
+        tests: set[tuple[str, int, str]] = set()
         for suite in data.get("suites", []):
-            _tests(suite, ran)
-    missing = sorted(listed - ran)
+            _tests(suite, tests)
+        for t in tests:
+            ran[t] = ran.get(t, 0) + 1
+    missing = sorted(listed - ran.keys())
     for file, line, title in missing:
         print(f"  not run by any shard: {file}:{line} › {title}")
-    return 1 if missing else 0
+    repeated = sorted(t for t, n in ran.items() if n > 1)
+    for file, line, title in repeated:
+        print(f"  run by {ran[(file, line, title)]} shards: {file}:{line} › {title}")
+    return 1 if missing or repeated else 0
 
 
 def main(argv: list[str]) -> int:

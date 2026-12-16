@@ -848,8 +848,8 @@ CPUs / 4; never more than the groups there are to run). Each group runs `npx pla
 `app.spec.ts` (serial: its tests use what earlier ones made) at its `// e2e shard split` comments, each before a
 test that passes on a fresh server. Groups are balanced by the durations of the last run
 (`test-results/e2e-durations.json`). Logs, JSON reports and failure artifacts go to `test-results/e2e/shard-N/`.
-After the run, every test of `npx playwright test --list` must appear in some shard's report, so a filter that
-matches nothing fails the run. In a container, allow enough processes (`podman run --pids-limit`, 2048 by default):
+After the run, every test of `npx playwright test --list` must appear in exactly one shard's report, so a filter
+that matches nothing, or a shard that repeats others' tests, fails the run. In a container, allow enough processes (`podman run --pids-limit`, 2048 by default):
 `git grep` starts a thread per CPU, and a failed fork shows up as a flaky browser test.
 
 Lint/type checks used in review: `.venv/bin/ruff check --select F,E9 backend tests` and
