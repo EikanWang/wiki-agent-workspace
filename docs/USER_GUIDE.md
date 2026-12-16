@@ -1716,7 +1716,7 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 
 ## Agent Studio (design, run and debug typed agent workflows)
 
-**Agent Studio** in the activity bar has a workspace picker beside its title. **Projects** has its own Library
+**Agent Studio** uses the three linked boxes icon in the activity bar. The workspace picker is beside its title. **Projects** has its own Library
 for each project. The other four workspaces use existing records and need no Studio store
 or project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
 
