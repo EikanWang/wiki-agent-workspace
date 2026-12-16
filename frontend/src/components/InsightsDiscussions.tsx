@@ -22,7 +22,9 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
   /** the panel's bar can also fold what is on its left (the report / summary) */
   foldOther?: { label: string; onFold: () => void },
   /** where the material's discussion document is looked up (default: the repository's) */
-  lookup?: string) {
+  lookup?: string,
+  /** where the panel's width, fold and mode are remembered ("insights": Repo Insights and AI Radar share them) */
+  prefs = "insights") {
   const [doc, setDoc] = useState<DiscussionDoc | null>(null);
   const docRef = useRef<DiscussionDoc | null>(null);
   docRef.current = doc;
@@ -30,9 +32,9 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
   const [active, setActive] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [open, setOpen] = usePersistentState("insights.discOpen", true);
-  const [mode, setMode] = usePersistentState<"individual" | "flat">("insights.discMode", "individual");
-  const [width, setWidth] = usePersistentState("insights.discWidth", 420);
+  const [open, setOpen] = usePersistentState(`${prefs}.discOpen`, true);
+  const [mode, setMode] = usePersistentState<"individual" | "flat">(`${prefs}.discMode`, "individual");
+  const [width, setWidth] = usePersistentState(`${prefs}.discWidth`, 420);
   const resize = useCallback((dx: number) => setWidth((w) => Math.min(900, Math.max(280, w - dx))), [setWidth]);
 
   const loadThreads = useCallback(async (d: DiscussionDoc) => {

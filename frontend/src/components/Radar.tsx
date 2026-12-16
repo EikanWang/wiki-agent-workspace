@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSession, ApiError, del, get, post, put } from "../api";
 import TrendChat from "./TrendChat";
 import { DiscussBody, Started, useInsightsDiscussion } from "./InsightsDiscussions";
-import { Columns, MONTHS, NewCount, NewThings, useColumns, weeksOf } from "./Insights";
+import { Columns, useColumns } from "./Columns";
+import { MONTHS, NewCount, NewThings, weeksOf } from "./Insights";
 import SelectionAsk from "./SelectionAsk";
-import MarkdownView from "./MarkdownView";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { confirmAction } from "./Confirm";
 import { utc8 } from "../time";
@@ -267,7 +267,7 @@ function DigestPage({ ov, nav, onNav, sessions, running, onRead }: { ov: Overvie
     </>} main={
       <div className="insights-main">
         {exists && day
-          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} read={ov.read[`d:${day}`] ?? []} running={running} onDiscuss={disc.ask} onRead={onRead}
+          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} read={ov.read[`${weekly ? "w" : "d"}:${day}`] ?? []} running={running} onDiscuss={disc.ask} onRead={onRead}
               onTopic={(t) => onNav({ tab: "items", day, topic: t })} onItems={() => onNav({ tab: "items", day })} />
           : <NoDigest ov={ov} weekly={weekly} running={running} />}
       </div>} />
@@ -343,9 +343,8 @@ function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, o
       {opening && <div className="muted small" data-testid="radar-opening">Opening {opening} in the reader…</div>}
       <div ref={textRef} className="insights-report-text radar-digest-text" onClickCapture={openLink}
         title="Links open in the reader, where you discuss any part with the agent (Ctrl/⌘-click: the original page)">
-        {kind === "daily"
-          ? <NewThings repo="AI Radar" readKey={`d:${day}`} text={d.text.replace(/^# .*\n/, "")} read={read} onRead={() => undefined} save={(names, on) => saveRead(`d:${day}`, names, on)} label={`Daily digest ${day}`} />
-          : <MarkdownView text={d.text.replace(/^# .*\n/, "")} className="insights-md" />}</div>
+        <NewThings repo="AI Radar" readKey={`${kind === "daily" ? "d" : "w"}:${day}`} text={d.text.replace(/^# .*\n/, "")} read={read} onRead={() => undefined}
+          save={(names, on) => saveRead(`${kind === "daily" ? "d" : "w"}:${day}`, names, on)} label={kind === "daily" ? `Daily digest ${day}` : `Weekly digest · week of ${day}`} /></div>
       <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-sel"
         hint="A new discussion in the panel on the right, with the digest as its material"
         onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, answer_format: format }); }} />

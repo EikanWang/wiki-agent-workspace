@@ -586,8 +586,9 @@ backend/app/
                    from the backup
     routes.py      /radar/… (/radar/people… behind github_hub.require_owner, like PR Review)
   todos.py         the to-do list (/todos/…): new things of Repo Insights / AI Radar (or your own) to follow up
-                   (table todos); its discussions (kv insights_disc:@todos:todo:<id>); GitHub issues and assignee
-                   suggestions behind github_hub.require_owner
+                   (table todos); its discussions (kv insights_disc:@todos:todo:<id>); GitHub issues (one at a
+                   time per to-do: a claim in issue_claim) and assignee suggestions behind github_hub.require_owner;
+                   /todos/summary for the overdue badge
 backend/migrations/   Alembic env + versions 0001 … 0027 (one hand-written file per schema change)
 vscode-extension/waw-dev/  the editor's integration extension (plain JS, no build step): Agent commands, quick fix,
                    inline completion provider, status bar; talks to /dev/ext/<id>/… with its token

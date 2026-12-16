@@ -3,10 +3,15 @@ import { get, post } from "./api";
 
 export type TodoStatus = "open" | "doing" | "done";
 export type TodoSource = "insights" | "radar" | "manual";
+export type TodoPriority = "high" | "normal" | "low";
 export interface Todo {
-  id: string; title: string; notes: string; status: TodoStatus; source: TodoSource; repo: string | null; source_key: string | null;
+  id: string; title: string; notes: string; status: TodoStatus; priority: TodoPriority; source: TodoSource; repo: string | null; source_key: string | null;
   source_label: string | null; name_key: string | null; context: string; assignee: string | null; due: string | null; issue_url: string | null;
+  /** its GitHub issue is being made (from this or another tab) */
+  issue_pending?: boolean;
   created_at: string | null; updated_at: string | null; done_at: string | null; source_path?: string | null;
+  /** the summary, report or digest it came from is still there (null: a to-do of your own) */
+  source_exists?: boolean | null;
 }
 export interface NewTodo { title: string; source: TodoSource; repo?: string | null; source_key?: string | null; source_label?: string | null; context?: string; notes?: string }
 export type TodoNames = Record<string, { id: string; status: TodoStatus }>;
@@ -28,7 +33,7 @@ export function useOpenTodo(on: (id: string) => void) {
   }, [on]);
 }
 
-export async function addTodos(items: NewTodo[], extra: { assignee?: string | null; due?: string | null } = {}) {
+export async function addTodos(items: NewTodo[], extra: { assignee?: string | null; due?: string | null; priority?: TodoPriority } = {}) {
   const r = await post<{ added: Todo[]; existing: Todo[] }>("/todos", { items, ...extra });
   todosChanged();
   return r;
@@ -42,7 +47,8 @@ export function today(): string {
 
 export const overdue = (t: Todo) => t.status !== "done" && !!t.due && t.due < today();
 
-/** Every to-do (loaded again when they change, and every minute so that what becomes overdue shows). */
+/** Every to-do while `enabled` (the To-do list shows): loaded again when they change, and every minute so that what
+ * becomes overdue shows. A failed load keeps what was shown and says why (`err`; `reload` tries again). */
 export function useTodos(enabled: boolean) {
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -50,23 +56,53 @@ export function useTodos(enabled: boolean) {
     try {
       setTodos((await get<{ todos: Todo[] }>("/todos")).todos);
       setErr(null);
-    } catch (e) { setErr((e as Error).message); }
+    } catch (e) { setErr((e as Error).message || "the to-dos could not be loaded"); }
   }, []);
   useEffect(() => {
     if (!enabled) return;
     void load();
     window.addEventListener(CHANGED, load);
-    const t = setInterval(() => void load(), 60_000);
+    const t = setInterval(() => { if (document.visibilityState !== "hidden") void load(); }, 60_000);
     return () => { window.removeEventListener(CHANGED, load); clearInterval(t); };
   }, [enabled, load]);
   return { todos, err, reload: load };
+}
+
+/** How many to-dos are overdue (the activity bar's badge) while the list itself is not loaded: a small request, again
+ * when they change, every minute while the page is visible and when it becomes visible again. */
+export function useOverdueCount(enabled: boolean) {
+  const [n, setN] = useState(0);
+  const load = useCallback(async () => {
+    try { setN((await get<{ overdue: number }>(`/todos/summary?today=${today()}`)).overdue); } catch { /* the badge keeps what it showed */ }
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    void load();
+    const vis = () => { if (document.visibilityState === "visible") void load(); };
+    window.addEventListener(CHANGED, load);
+    document.addEventListener("visibilitychange", vis);
+    const t = setInterval(() => { if (document.visibilityState !== "hidden") void load(); }, 60_000);
+    return () => { window.removeEventListener(CHANGED, load); document.removeEventListener("visibilitychange", vis); clearInterval(t); };
+  }, [enabled, load]);
+  return n;
+}
+
+// the badges of several texts of the same repository (e.g. reports shown together) share one request
+const namesInFlight = new Map<string, Promise<TodoNames>>();
+function loadNames(repo: string): Promise<TodoNames> {
+  let p = namesInFlight.get(repo);
+  if (!p) {
+    p = get<{ names: TodoNames }>(`/todos/names?repo=${encodeURIComponent(repo)}`).then((r) => r.names).finally(() => namesInFlight.delete(repo));
+    namesInFlight.set(repo, p);
+  }
+  return p;
 }
 
 /** The new things of `repo` (or "AI Radar") already in the to-do list, by name key. */
 export function useTodoNames(repo: string) {
   const [names, setNames] = useState<TodoNames>({});
   const load = useCallback(async () => {
-    try { setNames((await get<{ names: TodoNames }>(`/todos/names?repo=${encodeURIComponent(repo)}`)).names); } catch { /* the badges just lack it */ }
+    try { setNames(await loadNames(repo)); } catch { /* the badges just lack it */ }
   }, [repo]);
   useEffect(() => {
     void load();

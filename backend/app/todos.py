@@ -23,11 +23,13 @@ router = APIRouter()
 DISC = "@todos"  # the "repository" the to-dos' discussions are kept under (Repo Insights' discussion documents)
 RADAR = "AI Radar"
 STATUSES = ("open", "doing", "done")
+PRIORITIES = ("high", "normal", "low")
 SOURCES = ("insights", "radar", "manual")
+CLAIM_STALE = dt.timedelta(minutes=10)  # an issue being made for so long: its server stopped half-way, it may be made again
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INSIGHTS_KEY = re.compile(r"^(r:[A-Za-z0-9-]{1,64}|f:[A-Za-z0-9_.-]{1,200})$")
-RADAR_KEY = re.compile(r"^(r:[A-Za-z0-9-]{1,64}|d:\d{4}-\d{2}-\d{2})$")
+RADAR_KEY = re.compile(r"^(r:[A-Za-z0-9-]{1,64}|[dw]:\d{4}-\d{2}-\d{2})$")  # a report, a daily or (earlier) weekly digest
 
 
 def _login(v: str | None) -> str | None:
@@ -67,12 +69,39 @@ def _source_path(ctx: AppContext, source: str, repo: str | None, key: str | None
     return next((r["path"] for r in store.index(ctx, repo) if r["name"] == name), None)
 
 
+def _source_exists(ctx: AppContext, source: str, repo: str | None, key: str | None, path: str | None) -> bool | None:
+    """Whether the summary, report or digest a to-do came from is still there (None: a to-do of your own). Only looks
+    at the files, without reading them."""
+    kind, _, ref = (key or "").partition(":")
+    try:
+        if source == "insights" and repo:
+            if kind == "f":
+                return path is not None
+            if kind == "r":
+                from .insights import settings as ist
+
+                return (ist.data_dir(ctx) / "reports" / repo / f"{ref}.json").is_file()
+        if source == "radar":
+            from .radar import settings as rst
+
+            if kind in ("d", "w"):
+                return (rst.data_dir(ctx) / "digests" / ("daily" if kind == "d" else "weekly") / f"{ref}.md").is_file()
+            if kind == "r":
+                return (rst.data_dir(ctx) / "reports" / f"{ref}.json").is_file()
+    except OSError:
+        return False
+    return None if source == "manual" else False
+
+
 def _public(ctx: AppContext, t: Todo, paths: bool = True) -> dict[str, Any]:
-    return {"id": t.id, "title": t.title, "notes": t.notes, "status": t.status, "source": t.source, "repo": t.repo,
-            "source_key": t.source_key, "source_label": t.source_label, "name_key": t.name_key, "context": t.context,
-            "assignee": t.assignee, "due": t.due, "issue_url": t.issue_url, "created_at": _iso(t.created_at),
-            "updated_at": _iso(t.updated_at), "done_at": _iso(t.done_at),
-            **({"source_path": _source_path(ctx, t.source, t.repo, t.source_key)} if paths else {})}
+    out = {"id": t.id, "title": t.title, "notes": t.notes, "status": t.status, "priority": t.priority or "normal", "source": t.source,
+           "repo": t.repo, "source_key": t.source_key, "source_label": t.source_label, "name_key": t.name_key, "context": t.context,
+           "assignee": t.assignee, "due": t.due, "issue_url": t.issue_url, "issue_pending": bool(t.issue_claim) and not t.issue_url,
+           "created_at": _iso(t.created_at), "updated_at": _iso(t.updated_at), "done_at": _iso(t.done_at)}
+    if paths:
+        path = _source_path(ctx, t.source, t.repo, t.source_key)
+        out.update(source_path=path, source_exists=_source_exists(ctx, t.source, t.repo, t.source_key, path))
+    return out
 
 
 def _get(ctx: AppContext, tid: str) -> dict[str, Any]:
@@ -92,6 +121,16 @@ def list_todos(ctx: AppContext = Depends(require_auth)):
     counts = {k: sum(1 for t in out if t["status"] == k) for k in STATUSES}
     assignees = sorted({t["assignee"] for t in out if t["assignee"]}, key=str.lower)
     return {"todos": out, "counts": counts, "assignees": assignees}
+
+
+@router.get("/todos/summary")
+def todos_summary(today: str | None = Query(None, max_length=10), ctx: AppContext = Depends(require_auth)):
+    """How many to-dos are not done, and how many of them are overdue (due before `today`, the browser's day): the
+    activity bar's badge, without loading every to-do."""
+    day = _due(today) or dt.date.today().isoformat()
+    with ctx.db.read() as s:
+        rows = s.query(Todo.status, Todo.due).filter(Todo.status != "done").all()
+    return {"active": len(rows), "overdue": sum(1 for _, d in rows if d and d < day)}
 
 
 @router.get("/todos/names")
@@ -116,6 +155,7 @@ class NewTodosIn(BaseModel):
     items: list[NewItem] = Field(..., min_length=1, max_length=500)
     assignee: str | None = Field(None, max_length=100)
     due: str | None = Field(None, max_length=10)
+    priority: Literal["high", "normal", "low"] = "normal"
 
 
 def _check_item(it: NewItem) -> tuple[str | None, str | None]:
@@ -153,17 +193,17 @@ def add_todos(body: NewTodosIn, ctx: AppContext = Depends(require_auth_mutating)
             if repo and nk:
                 hit = seen.get((repo, nk)) or s.query(Todo).filter_by(repo=repo, name_key=nk).first()
                 if hit is not None:
-                    existing.append(_public(ctx, hit, paths=False))
+                    existing.append(_public(ctx, hit))
                     continue
             t = Todo(id=str(uuid.uuid4()), title=" ".join(it.title.split())[:300], notes=it.notes, status="open", source=it.source, repo=repo,
                      source_key=(it.source_key or "").strip() or None if repo else None,
                      source_label=(it.source_label or "").strip()[:200] or None, name_key=nk, context=it.context.strip(),
-                     assignee=assignee, due=due)
+                     assignee=assignee, due=due, priority=body.priority)
             s.add(t)
             s.flush()
             if repo and nk:
                 seen[(repo, nk)] = t
-            added.append(_public(ctx, t, paths=False))
+            added.append(_public(ctx, t))
     return {"added": added, "existing": existing}
 
 
@@ -171,6 +211,7 @@ class PatchIn(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=300)
     notes: str | None = Field(None, max_length=20_000)
     status: Literal["open", "doing", "done"] | None = None
+    priority: Literal["high", "normal", "low"] | None = None
     assignee: str | None = Field(None, max_length=100)  # "" unassigns
     due: str | None = Field(None, max_length=10)  # "" clears it
     issue_url: str | None = Field(None, max_length=500)  # "" unlinks the issue
@@ -187,6 +228,8 @@ def update_todo(tid: str, body: PatchIn, ctx: AppContext = Depends(require_auth_
             t.title = " ".join(patch["title"].split())[:300]
         if patch.get("notes") is not None:
             t.notes = patch["notes"]
+        if patch.get("priority") is not None:
+            t.priority = patch["priority"]
         if "assignee" in patch:
             t.assignee = _login(patch["assignee"])
         if "due" in patch:
@@ -260,47 +303,94 @@ def issue_body(t: dict[str, Any]) -> str:
         lines += [t["notes"].strip(), ""]
     if where:
         lines.append(f"_Seen in {where}{' · ' + t['source_label'] if t['source_label'] else ''}._")
+    if t.get("priority") and t["priority"] != "normal":
+        lines.append(f"_Priority: {t['priority']}._")
     if t["due"]:
         lines.append(f"_Due {t['due']}._")
     return "\n".join(lines).strip() or t["title"]
+
+
+@router.get("/todos/{tid}/issue-preview")
+def issue_preview(tid: str, ctx: AppContext = Depends(require_auth)):
+    """What "Create issue" publishes on GitHub unless it is edited first: the title, the text and the assignee (the
+    to-do's own assignee, which GitHub is only told about by the issue)."""
+    t = _get(ctx, tid)
+    return {"title": t["title"][:256], "body": issue_body(t), "assignee": t["assignee"]}
 
 
 class IssueIn(BaseModel):
     repo: str = Field(..., max_length=200)
     title: str | None = Field(None, max_length=300)
     body: str | None = Field(None, max_length=60_000)
-    assign: bool = True
+    assign: bool = True  # (without `assignee`) assign the issue to the to-do's assignee
+    assignee: str | None = Field(None, max_length=100)  # the issue's GitHub assignee ("" nobody); the to-do's stays as it is
+
+
+def _aware(v: dt.datetime | None) -> dt.datetime | None:
+    return v if v is None or v.tzinfo else v.replace(tzinfo=dt.timezone.utc)
+
+
+def _claim(ctx: AppContext, tid: str) -> str:
+    """Marks the to-do as having its issue made now (once: a second "Create issue" meanwhile, from another tab or a
+    double click, gets ISSUE_PENDING instead of making a second issue)."""
+    token = str(uuid.uuid4())
+    now = dt.datetime.now(dt.timezone.utc)
+    with ctx.db.write() as s:
+        t = s.get(Todo, tid)
+        if t is None:
+            raise ApiError(404, "TODO_NOT_FOUND", "no such to-do")
+        if t.issue_url:
+            raise ApiError(409, "ISSUE_EXISTS", f"this to-do already has an issue: {t.issue_url}")
+        at = _aware(t.issue_claim_at)
+        if t.issue_claim and at and now - at < CLAIM_STALE:
+            raise ApiError(409, "ISSUE_PENDING", "its GitHub issue is being made already")
+        cond = Todo.issue_claim.is_(None) if t.issue_claim is None else Todo.issue_claim == t.issue_claim
+        n = (s.query(Todo).filter(Todo.id == tid, Todo.issue_url.is_(None), cond)
+             .update({Todo.issue_claim: token, Todo.issue_claim_at: now}, synchronize_session=False))
+        if n != 1:
+            raise ApiError(409, "ISSUE_PENDING", "its GitHub issue is being made already")
+    return token
+
+
+def _release(ctx: AppContext, tid: str, token: str, url: str | None = None) -> None:
+    with ctx.db.write() as s:
+        t = s.get(Todo, tid)
+        if t is None or t.issue_claim != token:
+            return
+        t.issue_claim, t.issue_claim_at = None, None
+        if url:
+            t.issue_url = url
+            t.updated_at = dt.datetime.now(dt.timezone.utc)
 
 
 @router.post("/todos/{tid}/issue", status_code=201)
 async def create_issue(tid: str, body: IssueIn, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
-    """Opens a GitHub issue for the to-do in `repo` (as the server's gh account), assigned to the to-do's assignee, and
-    links it to the to-do. GitHub leaves out an assignee who cannot be assigned there: the issue is made, and `warning`
-    says so."""
+    """Opens a GitHub issue for the to-do in `repo` (as the server's gh account), assigned to `assignee` (by default the
+    to-do's assignee), and links it to the to-do. Only one is made at a time for a to-do. GitHub leaves out an assignee
+    who cannot be assigned there: the issue is made, and `warning` says so."""
     ctx, _ = auth
     owner, _, name = body.repo.strip().partition("/")
     _check_names(owner, name)
     t = _get(ctx, tid)
-    if t["issue_url"]:
-        raise ApiError(409, "ISSUE_EXISTS", f"this to-do already has an issue: {t['issue_url']}")
-    payload: dict[str, Any] = {"title": (body.title or t["title"]).strip()[:256] or t["title"], "body": body.body if body.body is not None else issue_body(t)}
-    who = t["assignee"] if body.assign else None
+    who = _login(body.assignee) if body.assignee is not None else (t["assignee"] if body.assign else None)
+    payload: dict[str, Any] = {"title": (body.title or t["title"]).strip()[:256] or t["title"],
+                               "body": body.body if body.body is not None else issue_body(t)}
     if who:
         payload["assignees"] = [who]
-    r = await asyncio.to_thread(_rest(ctx), "POST", f"repos/{owner}/{name}/issues", payload)
-    url = (r or {}).get("html_url") if isinstance(r, dict) else None
-    if not url:
-        raise ApiError(502, "GH_ERROR", "GitHub did not return the new issue")
+    token = _claim(ctx, tid)
+    url = None
+    try:
+        r = await asyncio.to_thread(_rest(ctx), "POST", f"repos/{owner}/{name}/issues", payload)
+        url = (r or {}).get("html_url") if isinstance(r, dict) else None
+        if not url:
+            raise ApiError(502, "GH_ERROR", "GitHub did not return the new issue")
+    finally:
+        _release(ctx, tid, token, url)
     got = {(a.get("login") or "").lower() for a in (r.get("assignees") or []) if isinstance(a, dict)}
     warning = None
     if who and who.lower() not in got:
         warning = (f"The issue is made, but GitHub did not assign {who}: only people with access to {owner}/{name} can be "
                    "assigned, and assigning others needs triage or write access.")
-    with ctx.db.write() as s:
-        row = s.get(Todo, tid)
-        if row is not None:
-            row.issue_url = url
-            row.updated_at = dt.datetime.now(dt.timezone.utc)
     return {"todo": _get(ctx, tid), "issue": {"url": url, "number": r.get("number")}, "warning": warning}
 
 
@@ -323,8 +413,8 @@ def source_text(ctx: AppContext, t: dict[str, Any]) -> str | None:
             from .radar import reports as rrp
             from .radar import store as rstore
 
-            if key.startswith("d:"):
-                d = rstore.digest(ctx, "daily", key[2:])
+            if key[:2] in ("d:", "w:"):
+                d = rstore.digest(ctx, "daily" if key[0] == "d" else "weekly", key[2:])
                 return d["text"] if d else None
             if key.startswith("r:"):
                 r = rrp.report(ctx, key[2:])
@@ -337,7 +427,7 @@ def source_text(ctx: AppContext, t: dict[str, Any]) -> str | None:
 def material(ctx: AppContext, t: dict[str, Any]) -> tuple[str, str, str]:
     """(title, the material for the agent, the default question) of a to-do's discussion."""
     where = {"insights": f"Repo Insights · {t['repo']}", "radar": "AI Radar"}.get(t["source"], "added by hand")
-    lines = [f"To-do: {t['title']}", f"Status: {t['status']}", f"From: {where}{' · ' + t['source_label'] if t['source_label'] else ''}",
+    lines = [f"To-do: {t['title']}", f"Status: {t['status']}", f"Priority: {t.get('priority') or 'normal'}", f"From: {where}{' · ' + t['source_label'] if t['source_label'] else ''}",
              f"Assigned to: {('GitHub user ' + t['assignee']) if t['assignee'] else 'nobody yet'}"]
     if t["due"]:
         lines.append(f"Due: {t['due']}")
@@ -349,6 +439,8 @@ def material(ctx: AppContext, t: dict[str, Any]) -> tuple[str, str, str]:
         lines.append(f"The user's notes:\n{t['notes'].strip()}")
     brief = "Material: a to-do of the user's follow-up list:\n" + "\n".join(lines)
     src = source_text(ctx, t)
+    if src is None and t["source"] != "manual":
+        brief += "\n\n(The summary, report or digest it came from is no longer there.)"
     if src:
         brief += f"\n\nThe {'digest or report' if t['source'] == 'radar' else 'summary or report'} it came from:\n<<<SOURCE\n{src[:200_000]}\nSOURCE>>>"
     q = (f"Help me follow up on “{t['title']}”: what it is, where it stands now (look up the issues, pull requests or pages it "

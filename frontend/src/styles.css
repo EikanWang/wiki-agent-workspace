@@ -1742,7 +1742,7 @@ a.ref-path code { text-decoration: underline dotted; }
 /* PR diff: go to definition (Ctrl/⌘-click a name) */
 .def-peek { position: fixed; top: 64px; right: 16px; bottom: 16px; width: min(760px, calc(100vw - 32px)); z-index: 55; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); }
 .def-peek-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
-.def-peek .def-sym { font-family: var(--mono, monospace); }
+.def-peek .def-sym { font-family: var(--mono); }
 .def-peek .def-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .def-list, .def-file { flex: 1; min-height: 0; overflow: auto; }
 .def-hit { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 6px 10px; border: 0; border-bottom: 1px solid var(--border); background: transparent; cursor: pointer; color: inherit; }
@@ -2853,9 +2853,21 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .todo-fields > label { display: contents; }
 .todo-assignee-input { width: 180px; }
 .todo-issue-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
-.todo-issue-form .row > .muted:first-child { width: 80px; }
+.todo-issue-form .row > .muted:first-child { width: 110px; flex: none; }
 .todo-issue-form .grow { flex: 1; }
 .todo-context { margin: 0; padding: 4px 10px; border-left: 3px solid var(--new); background: var(--new-bg); }
 .todo-notes { display: flex; flex-direction: column; gap: 4px; }
 .todo-notes textarea { width: 100%; resize: vertical; }
 .activity-badge.todos-late { background: var(--red); color: #fff; }
+.todo-search input { flex: 1; min-width: 0; }
+.todo-search select { max-width: 45%; }
+.chip.todo-prio { margin-right: 4px; }
+.chip.todo-prio.high { background: var(--red); color: #fff; }
+.chip.todo-prio.low { color: var(--muted); }
+button.chip.todo-overdue-toggle { border: none; cursor: pointer; }
+button.chip.todo-overdue-toggle.on { outline: 2px solid var(--red); outline-offset: 1px; }
+.todo-assignee-field { display: flex; flex-direction: column; gap: 2px; }
+.todo-issue-form textarea { width: 100%; resize: vertical; font-family: var(--mono); }
+.todo-issue-preview { max-height: 320px; overflow: auto; padding: 6px 10px; border: 1px solid var(--border); border-radius: 4px; }
+.todo-issue-form .mode-switch, .todo-fields .mode-switch { flex: none; }
+.todo-issue-form .mode-switch button { white-space: nowrap; }

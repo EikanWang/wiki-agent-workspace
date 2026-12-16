@@ -236,15 +236,18 @@ once. Its discussions with the agent are `kv_settings` `insights_disc:@todos:tod
 | `title` | TEXT | What to follow up: the new thing's name, or your own text. |
 | `notes` | TEXT | Your notes. |
 | `status` | VARCHAR(12) | `open`, `doing` (in progress) or `done`. |
+| `priority` | VARCHAR(8) | `high`, `normal` (default) or `low`. |
 | `source` | VARCHAR(12) | Where it came from: `insights`, `radar` or `manual`. |
 | `repo` | TEXT, nullable, indexed | The Repo Insights repository (`owner/name`), `AI Radar`, or null (by hand). |
-| `source_key` | TEXT, nullable | What it was seen in: a Repo Insights summary file (`f:<file name>`) or report (`r:<id>`); an AI Radar daily digest (`d:<day>`) or report (`r:<id>`). |
+| `source_key` | TEXT, nullable | What it was seen in: a Repo Insights summary file (`f:<file name>`) or report (`r:<id>`); an AI Radar daily digest (`d:<day>`), earlier weekly digest (`w:<Monday>`) or report (`r:<id>`). |
 | `source_label` | TEXT, nullable | How that is shown (e.g. `Daily 2026-12-01`, a report's label). |
 | `name_key` | TEXT, nullable | The new thing's name as read marks keep it (lower case, spaces collapsed): one to-do per name and `repo`. |
 | `context` | TEXT | The bullet or paragraph it appeared in (plain text). |
-| `assignee` | VARCHAR(100), nullable | The GitHub login it is assigned to. |
+| `assignee` | VARCHAR(100), nullable | The GitHub login it is assigned to in this list (GitHub is only told when an issue is made of it). |
 | `due` | VARCHAR(10), nullable | Due date (`YYYY-MM-DD`). |
 | `issue_url` | TEXT, nullable | The GitHub issue made for it (or linked to it). |
+| `issue_claim` | VARCHAR(36), nullable | Set while its GitHub issue is being made, so that a second "Create issue" meanwhile is refused instead of making a second issue; cleared when GitHub answers. |
+| `issue_claim_at` | DATETIME, nullable | When that began (a claim older than 10 minutes is stale: the server stopped half-way). |
 | `created_at` | DATETIME | Added. |
 | `updated_at` | DATETIME | Last change. |
 | `done_at` | DATETIME, nullable | When it was marked done (null while not done). |

@@ -8853,3 +8853,216 @@ test("To-do list: a new thing of Repo Insights added from its NEW badge, followe
   }
   await page.getByTestId("activity-files").click();
 });
+
+async function clearTodos(page: Page) {
+  await page.evaluate(async () => {
+    const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+    for (const t of (await (await fetch("/api/v1/todos")).json()).todos as { id: string }[]) {
+      await fetch(`/api/v1/todos/${t.id}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf } });
+    }
+  });
+}
+
+test("To-do list: new things of reports shown together and of an earlier weekly AI Radar digest, added at once; edits saved before the agent is asked; search, priority, overdue; back to each source", async ({ page }) => {
+  expect((await page.request.post("/e2e/todo-sources")).ok()).toBe(true);
+  await login(page);
+  type T = { id: string; title: string; source_key: string; source_label: string; repo: string; priority: string; notes: string };
+  const listed = async () => (await (await page.request.get("/api/v1/todos")).json()).todos as T[];
+  try {
+    // two Repo Insights reports opened together: each one's new things become to-dos of that report
+    await page.getByTestId("activity-insights").click();
+    await page.locator('[data-testid="insights-repo"][data-repo="pytorch/pytorch"]').click();
+    await page.getByTestId("insights-tab-reports").click();
+    for (const id of ["e2e-todo-a", "e2e-todo-b"]) await page.locator(`[data-testid="insights-report"][data-id="${id}"]`).getByTestId("insights-report-pick").check();
+    await page.getByTestId("insights-picked-chat").click();
+    const together = page.getByTestId("insights-reports-view");
+    const partA = together.getByTestId("insights-reports-part").filter({ hasText: "seen in report A" });
+    const partB = together.getByTestId("insights-reports-part").filter({ hasText: "seen in report B" });
+    await partA.getByTestId("insights-new-all-todo").click();
+    await expect(partA.locator('.waw-todo-add[data-todo-name="tensor maps"]')).toHaveAttribute("data-label", "✓ To-do");
+    await partB.locator('.waw-todo-add[data-todo-name="graph capture"]').click();
+    await expect(partB.locator('.waw-todo-add[data-todo-name="graph capture"]')).toHaveAttribute("data-label", "✓ To-do");
+    await expect(partB.getByTestId("insights-new-all-todo")).toBeDisabled();
+    let todos = await listed();
+    expect(todos.map((t) => [t.title, t.source_key, t.source_label]).sort()).toEqual([
+      ["Graph capture", "r:e2e-todo-b", "Report Todo week B"], ["Tensor maps", "r:e2e-todo-a", "Report Todo week A"]]);
+    // an earlier weekly digest of AI Radar: all its new things at once
+    await page.getByTestId("activity-radar").click();
+    await page.getByTestId("radar-nav-digest").click();
+    await page.getByTestId("radar-digest-weekly").click();
+    await page.locator('[data-testid="radar-digest-item"][data-day="2026-11-02"]').click();
+    const weekly = page.locator('[data-testid="radar-digest"][data-kind="weekly"]');
+    await expect(weekly).toContainText("Sparse attention");
+    await weekly.getByTestId("insights-new-all-todo").click();
+    await expect(weekly.locator('.waw-todo-add[data-todo-name="diffusion lms"]')).toHaveAttribute("data-label", "✓ To-do");
+    todos = await listed();
+    expect(todos.filter((t) => t.repo === "AI Radar").map((t) => [t.title, t.source_key]).sort()).toEqual([
+      ["Diffusion LMs", "w:2026-11-02"], ["Sparse attention", "w:2026-11-02"]]);
+    // read marks of the weekly digest
+    await weekly.locator('.waw-new-badge[data-new-name="sparse attention"]').click();
+    await expect(weekly.getByTestId("insights-new-unread")).toHaveText("🆕 1 of 2 unread");
+
+    // the list filtered to Repo Insights only: a Radar to-do opened from its badge is still shown (the filter gives way)
+    await page.getByTestId("activity-todos").click();
+    await page.locator('[data-testid="todo-filter-source"][data-value="insights"]').click();
+    await expect(page.getByTestId("todo-item")).toHaveCount(2);
+    await page.getByTestId("activity-radar").click();
+    await weekly.locator('.waw-todo-add[data-todo-name="sparse attention"]').click();
+    const detail = page.getByTestId("todo-detail");
+    await expect(detail.getByTestId("todo-title")).toHaveValue("Sparse attention");
+    await expect(page.locator('[data-testid="todo-filter-source"][data-value=""]')).toHaveClass(/selected/);
+    await expect(page.locator('[data-testid="todo-item"].selected')).toContainText("Sparse attention");
+    const sparse = todos.find((t) => t.title === "Sparse attention")!;
+
+    // notes typed and "Ask the agent" at once: the agent is asked only once they are saved
+    const order: string[] = [];
+    await page.route(`**/api/v1/todos/${sparse.id}`, async (route) => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      await new Promise((r) => setTimeout(r, 700));
+      const resp = await route.fetch();
+      order.push("saved");
+      await route.fulfill({ response: resp });
+    });
+    page.on("request", (r) => { if (r.url().endsWith("/api/v1/todos/discuss")) order.push("asked"); });
+    await detail.getByTestId("todo-notes").fill("Read the paper first");
+    await detail.getByTestId("todo-ask").click();
+    await expect(page.locator('[data-testid="message-agent"][data-status="completed"]')).toContainText("echo: Help me follow up on “Sparse attention”", { timeout: 20000 });
+    expect(order).toEqual(["saved", "asked"]);
+    expect((await listed()).find((t) => t.id === sparse.id)!.notes).toBe("Read the paper first");
+    await page.unroute(`**/api/v1/todos/${sparse.id}`);
+    // the save fails: the agent is not asked, the error says so; once it works, it is
+    await page.route(`**/api/v1/todos/${sparse.id}`, (route) => (route.request().method() === "PATCH"
+      ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "BOOM", message: "disk full" } }) }) : route.continue()));
+    order.length = 0;
+    await detail.getByTestId("todo-notes").fill("Read the paper first, then ask Ada");
+    await detail.getByTestId("todo-ask").click();
+    await expect(detail.getByTestId("todo-error")).toContainText("Not saved");
+    expect(order).toEqual([]);
+    await page.unroute(`**/api/v1/todos/${sparse.id}`);
+    await detail.getByTestId("todo-ask").click();
+    await expect.poll(() => order).toEqual(["asked"]);
+    expect((await listed()).find((t) => t.id === sparse.id)!.notes).toBe("Read the paper first, then ask Ada");
+
+    // priority, search, order, overdue only
+    await detail.getByTestId("todo-priority-high").click();
+    await expect(page.locator(`[data-testid="todo-item"][data-id="${sparse.id}"]`)).toHaveAttribute("data-priority", "high");
+    await expect(page.getByTestId("todo-item").first()).toHaveAttribute("data-id", sparse.id); // high first
+    await page.getByTestId("todo-sort").selectOption("title");
+    await expect(page.getByTestId("todo-item").first()).toContainText("Diffusion LMs");
+    await page.getByTestId("todo-search").fill("ask ada");
+    await expect(page.getByTestId("todo-item")).toHaveCount(1); // found by its notes
+    await page.getByTestId("todo-search").fill("report B");
+    await expect(page.getByTestId("todo-item")).toHaveCount(1);
+    await expect(page.getByTestId("todo-item")).toContainText("Graph capture");
+    await page.getByTestId("todo-search").fill("");
+    await page.locator('[data-testid="todo-filter-priority"][data-value="low"]').click();
+    await expect(page.getByTestId("todo-empty")).toBeVisible();
+    await page.getByTestId("todo-clear-filters").click();
+    await expect(page.getByTestId("todo-item")).toHaveCount(4);
+    await page.locator('[data-testid="todo-item"]', { hasText: "Diffusion LMs" }).click();
+    await detail.getByTestId("todo-due-input").fill("2020-01-01");
+    await expect(page.getByTestId("activity-todos-badge")).toHaveText("1");
+    await page.getByTestId("todo-filter-overdue").click();
+    await expect(page.getByTestId("todo-item")).toHaveCount(1);
+    await page.getByTestId("todo-filter-overdue").click();
+    // a new to-do of your own while the list shows only Done: the list shows it
+    await page.locator('[data-testid="todo-filter-status"][data-value="done"]').click();
+    await page.getByTestId("todo-new-title").fill("Write the plan");
+    await page.getByTestId("todo-new-add").click();
+    await expect(detail.getByTestId("todo-title")).toHaveValue("Write the plan");
+    await expect(page.locator('[data-testid="todo-item"].selected')).toContainText("Write the plan");
+    await expect(page.locator('[data-testid="todo-filter-status"][data-value="active"]')).toHaveClass(/selected/);
+    // the overdue badge elsewhere (a small request), not the whole list
+    const lists: string[] = [];
+    page.on("request", (r) => { if (/\/api\/v1\/todos(\?|$)/.test(r.url()) && r.method() === "GET") lists.push(r.url()); });
+    await page.getByTestId("activity-files").click();
+    await page.reload();
+    await expect(page.getByTestId("activity-todos-badge")).toHaveText("1");
+    expect(lists).toEqual([]);
+
+    // back to where each was seen: the weekly digest (at the new thing), the report
+    await page.getByTestId("activity-todos").click();
+    await page.locator('[data-testid="todo-item"]', { hasText: "Sparse attention" }).click();
+    await detail.getByTestId("todo-source").click();
+    await expect(page.locator('[data-testid="radar-digest"][data-kind="weekly"][data-day="2026-11-02"]')).toBeVisible();
+    await expect(page.locator(".waw-new-focus")).toContainText("Sparse attention");
+    await page.getByTestId("activity-todos").click();
+    await page.locator('[data-testid="todo-item"]', { hasText: "Graph capture" }).click();
+    await detail.getByTestId("todo-source").click();
+    await expect(page.getByTestId("insights-report-view").or(page.locator(".insights-report")).first()).toContainText("seen in report B");
+    await expect(page.locator(".waw-new-focus")).toContainText("Graph capture");
+    // the sources gone: the to-dos say so
+    expect((await page.request.delete("/e2e/todo-sources")).ok()).toBe(true);
+    await page.getByTestId("activity-todos").click();
+    await page.reload();
+    await page.locator('[data-testid="todo-item"]', { hasText: "Graph capture" }).click();
+    await expect(detail.getByTestId("todo-source-missing")).toBeVisible();
+    await expect(detail.getByTestId("todo-source")).toHaveCount(0);
+  } finally {
+    await clearTodos(page);
+    await page.request.delete("/e2e/todo-sources");
+  }
+  await page.getByTestId("activity-files").click();
+});
+
+test("To-do list: the GitHub issue's text is shown and edited before it is published, its assignee is the issue's, one issue at a time; a list that fails to load can be retried", async ({ page }) => {
+  await ensureGithubSignIn(page);
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  try {
+    const r = await page.evaluate(async () => {
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      return (await (await fetch("/api/v1/todos", { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [{ title: "Port the ring buffer", context: "a lock-free queue" }], assignee: "octocat" }) })).json());
+    });
+    const id = r.added[0].id as string;
+    // the list fails to load once: it says so, and Retry loads it
+    let failOnce = true;
+    await page.route("**/api/v1/todos", (route) => {
+      if (route.request().method() === "GET" && failOnce) { failOnce = false; return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "DOWN", message: "server busy" } }) }); }
+      return route.continue();
+    });
+    await page.getByTestId("activity-todos").click();
+    await expect(page.getByTestId("todo-load-error")).toContainText("server busy");
+    await page.getByTestId("todo-load-retry").click();
+    await expect(page.getByTestId("todo-item")).toHaveCount(1);
+    await page.unroute("**/api/v1/todos");
+    await page.getByTestId("todo-item").click();
+    const detail = page.getByTestId("todo-detail");
+    await expect(detail.getByTestId("todo-assignee-hint")).toContainText("In this list only");
+    // notes typed just before: the preview has them
+    await detail.getByTestId("todo-notes").fill("Needs a benchmark");
+    await detail.getByTestId("todo-issue-new").click();
+    const form = detail.getByTestId("todo-issue-form");
+    await expect(form.getByTestId("todo-issue-body")).toHaveValue(/> a lock-free queue[\s\S]*Needs a benchmark/);
+    await expect(form.getByTestId("todo-issue-assignee")).toHaveValue("octocat");
+    await form.getByTestId("todo-issue-repo").fill("acme/todos");
+    await form.getByTestId("todo-issue-title").fill("Port the ring buffer to XPU");
+    await form.getByTestId("todo-issue-body").fill("Edited **text**");
+    await form.getByTestId("todo-issue-preview").click();
+    await expect(form.getByTestId("todo-issue-preview-text")).toContainText("Edited text");
+    await expect(form.getByTestId("todo-issue-preview-text").locator("strong")).toHaveText("text");
+    await form.getByTestId("todo-issue-assignee").fill("e2e-user");
+    await expect(form.getByTestId("todo-issue-also-local")).not.toBeChecked();
+    // created, and meanwhile a second request (another tab) is refused instead of making a second issue
+    const before = ((await (await page.request.get("/fake-github/posted")).json()) as { path: string }[]).filter((x) => x.path === "repos/acme/todos/issues").length;
+    await form.getByTestId("todo-issue-create").click();
+    const second = await page.evaluate(async (tid) => {
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      const res = await fetch(`/api/v1/todos/${tid}/issue`, { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: JSON.stringify({ repo: "acme/todos" }) });
+      return (await res.json()).error?.code;
+    }, id);
+    expect(["ISSUE_PENDING", "ISSUE_EXISTS"]).toContain(second);
+    await expect(detail.getByTestId("todo-issue-link")).toContainText("acme/todos/issues/");
+    const posted = ((await (await page.request.get("/fake-github/posted")).json()) as { path: string; body: { title: string; body: string; assignees?: string[] } }[])
+      .filter((x) => x.path === "repos/acme/todos/issues");
+    expect(posted.length - before).toBe(1);
+    expect(posted[posted.length - 1].body).toEqual({ title: "Port the ring buffer to XPU", body: "Edited **text**", assignees: ["e2e-user"] });
+    // the to-do keeps its own assignee
+    await expect(detail.getByTestId("todo-assignee")).toHaveValue("octocat");
+    await expect(detail.getByTestId("todo-issue-warning")).toHaveCount(0);
+  } finally {
+    await clearTodos(page);
+  }
+});

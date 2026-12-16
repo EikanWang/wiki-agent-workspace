@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePersistentState } from "../persist";
 import { uiSet } from "../uiState";
 import { AgentSession, ApiError, del, get, post, put } from "../api";
 import TrendChat from "./TrendChat";
@@ -10,7 +9,7 @@ import FolderPicker from "./FolderPicker";
 import MarkdownView from "./MarkdownView";
 import GithubRate from "./GithubRate";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
-import { FoldStrip, Splitter, usePane } from "./Split";
+import { Columns, useColumns } from "./Columns";
 import { BadgeMode, countOf, setBadgeMode, unreadChanged, useInsightsUnread } from "../insightsUnread";
 import { utc8 } from "../time";
 import { confirmAction } from "./Confirm";
@@ -398,7 +397,7 @@ function RepoPage({ repo, onOpenPrReview, sessions, jump }: { repo: string; onOp
             <div className="insights-main" ref={mainRef}>
               {extErr && <div className="banner warn small" data-testid="insights-extends-error">{extErr}</div>}
               {open?.kind === "report" ? <ReportViewer key={`${open.id}:${readRev}`} repo={repo} id={open.id} onDiscuss={disc.ask} onDeleted={() => { setOpen(null); void load(); }} onRead={() => void load()} />
-                : open?.kind === "reports" ? <ReportsViewer repo={repo} ids={open.ids} onDiscuss={disc.ask} onClose={() => setOpen(null)} />
+                : open?.kind === "reports" ? <ReportsViewer key={readRev} repo={repo} ids={open.ids} onDiscuss={disc.ask} onClose={() => setOpen(null)} onRead={() => void load()} />
                 : open?.kind === "file" ? <FileViewer key={`${open.path}:${readRev}:${open.focus?.name ?? ""}`} repo={repo} path={open.path} onDiscuss={disc.ask} onRead={() => void load()}
                     focus={open.focus} onBack={open.back ? () => setOpen(open.back!) : undefined} />
                 : <div className="muted pad">Choose a report or a day.</div>}
@@ -676,7 +675,7 @@ function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string
 }
 
 /** Several reports, one after the other: discussed together (e.g. to compare them). */
-function ReportsViewer({ repo, ids, onDiscuss, onClose }: { repo: string; ids: string[]; onDiscuss: (b: DiscussBody) => Promise<void>; onClose: () => void }) {
+function ReportsViewer({ repo, ids, onDiscuss, onClose, onRead }: { repo: string; ids: string[]; onDiscuss: (b: DiscussBody) => Promise<void>; onClose: () => void; onRead: () => void }) {
   const [reps, setReps] = useState<ReportMeta[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -703,7 +702,8 @@ function ReportsViewer({ repo, ids, onDiscuss, onClose }: { repo: string; ids: s
         {reps.map((r) => (
           <section key={r.id} data-testid="insights-reports-part">
             <h2>{r.label} <span className="muted small">{r.since} – {r.until}</span></h2>
-            <MarkdownView text={(r.text ?? "").split("\n").slice(1).join("\n")} className="insights-md" />
+            {/* each report's new things: read marks and to-dos of that report (its source) */}
+            <NewThings repo={repo} readKey={`r:${r.id}`} text={(r.text ?? "").split("\n").slice(1).join("\n")} read={r.read_new ?? []} onRead={onRead} label={`Report ${r.label}`} />
           </section>
         ))}
       </div>
@@ -1370,30 +1370,5 @@ function InsightsSettings() {
       {note && <div className="small" data-testid="insights-note">{note}</div>}
       {err && <div className="error-text small" role="alert">{err}</div>}
     </div>
-  );
-}
-
-
-/** The list ┃ material ┃ discussions columns of Repo Insights: the list is resizable and foldable, and every bar
- * can fold the panel on either side of it (like the other pages). */
-export function useColumns() {
-  const list = usePane("insights.list", 300, 180, 700);
-  const [mainFolded, setMainFolded] = usePersistentState("insights.mainFolded", false);
-  return { list, mainFolded, setMainFolded };
-}
-
-export function Columns({ cols, list, main, panel, mainLabel, panelShown }: {
-  cols: ReturnType<typeof useColumns>; list: React.ReactNode; main: React.ReactNode; panel: React.ReactNode; mainLabel: string; panelShown: boolean;
-}) {
-  const mainFolded = cols.mainFolded && (!cols.list.folded || panelShown);
-  return (
-    <>
-      {!cols.list.folded && <div className={`insights-list ${mainFolded && !panelShown ? "wide" : ""}`} style={mainFolded && !panelShown ? undefined : { width: cols.list.size }}>{list}</div>}
-      {!mainFolded && <Splitter dir="x" side="before" pane={cols.list} label="list" testId="insights-list-splitter"
-        other={{ label: mainLabel, onFold: () => cols.setMainFolded(true) }} />}
-      {mainFolded ? <FoldStrip label={mainLabel[0].toUpperCase() + mainLabel.slice(1)} onShow={() => cols.setMainFolded(false)} side={cols.list.folded ? "left" : "right"} testId="insights-main-unfold" />
-        : main}
-      {panel}
-    </>
   );
 }

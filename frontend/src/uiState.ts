@@ -12,6 +12,7 @@ import { api, ApiError, getCsrf } from "./api";
 const KEEP = new Set([
   "local.editorFolded", "machine.mainFolded", "dev.mainFolded", "dev.bottomOpen", "dev.bottomHeight", "dev.logFolded", "pr.mainFolded",
   "mon.stageFolded", "insights.mainFolded", "insights.discOpen", "insights.discMode", "insights.discWidth",
+  "todos.mainFolded", "todos.discOpen", "todos.discMode", "todos.discWidth",
   "chat.sideOpen", "chat.sideMode", "chat.sideWidth", "conversations.filters",
 ]);
 const EXACT = new Set([

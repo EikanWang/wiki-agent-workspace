@@ -39,7 +39,7 @@ import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, Rada
 import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, useConversations } from "./components/Conversations";
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
 import TodoView, { TODO_NAV, TodoNav, TodoPanel } from "./components/Todos";
-import { Todo, overdue, useOpenTodo, useTodos } from "./todos";
+import { Todo, overdue, useOpenTodo, useOverdueCount, useTodos } from "./todos";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import { createTeamSession, TeamSession } from "./components/AgentSystems";
 import AgentStudioView, { useStudioNav, type StudioLink } from "./components/AgentStudio";
@@ -753,8 +753,11 @@ export default function App() {
   useEffect(() => { tabSet("waw.radar.nav", JSON.stringify(radarNav)); }, [radarNav]);
   const [todoNav, setTodoNav] = useState<TodoNav>(() => { try { return { ...TODO_NAV, ...JSON.parse(tabGet("waw.todos.nav") || "") } as TodoNav; } catch { return TODO_NAV; } });
   useEffect(() => { tabSet("waw.todos.nav", JSON.stringify(todoNav)); }, [todoNav]);
-  const todoList = useTodos(!!authed);
-  const todosLate = (todoList.todos ?? []).filter(overdue).length;
+  // every to-do only while the To-do list shows; elsewhere only how many are overdue (the activity bar's badge)
+  const todosShown = view === "todos" || sidebarView === "todos";
+  const todoList = useTodos(!!authed && todosShown);
+  const overdueCount = useOverdueCount(!!authed && !todosShown);
+  const todosLate = todosShown && todoList.todos ? todoList.todos.filter(overdue).length : overdueCount;
   // a to-do's "Open it": the summary / report to open once Repo Insights shows (used when its page mounts)
   const [insightsJump, setInsightsJump] = useState<InsightsJump | null>(null);
   useEffect(() => { if (insightsJump) setInsightsJump(null); }, [insightsJump]);
@@ -849,7 +852,7 @@ export default function App() {
         setView("insights");
         return;
       case "todos":
-        setTodoNav((n) => ({ ...n, id: String(x.todo) }));
+        setTodoNav((n) => ({ ...n, id: String(x.todo), reveal: true }));
         setView("todos");
         return;
       case "radar":
@@ -869,7 +872,7 @@ export default function App() {
 
   // the To-do list: a to-do's ✓ To-do badge opens it there; its "Open it" goes back to the new thing where it was seen
   const showTodo = useCallback((id: string) => {
-    setTodoNav((n) => ({ ...n, id }));
+    setTodoNav((n) => ({ ...n, id, reveal: true }));
     updatePrefs({ sidebarView: "todos", listOpen: true });
     setView("todos");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -886,7 +889,7 @@ export default function App() {
       updatePrefs({ sidebarView: "insights", listOpen: true });
       setView("insights");
     } else if (t.source === "radar") {
-      setRadarNav(key.startsWith("r:") ? { tab: "reports", report: id } : { tab: "digest", day: id, weekly: false });
+      setRadarNav(key.startsWith("r:") ? { tab: "reports", report: id } : { tab: "digest", day: id, weekly: key.startsWith("w:") });
       updatePrefs({ sidebarView: "radar", listOpen: true });
       setView("radar");
     } else return;
@@ -1582,7 +1585,7 @@ export default function App() {
         )}
         {view === "todos" && authed && (
           <section className="center insights-center">
-            <TodoView key={convJump} todos={todoList.todos} nav={todoNav} onNav={setTodoNav} sessions={sessions} owner={!!hub?.available} onSource={openTodoSource} />
+            <TodoView key={convJump} todos={todoList.todos} err={todoList.err} onRetry={() => void todoList.reload()} nav={todoNav} onNav={setTodoNav} sessions={sessions} owner={!!hub?.available} onSource={openTodoSource} />
           </section>
         )}
         {view === "agentstudio" && authed && (

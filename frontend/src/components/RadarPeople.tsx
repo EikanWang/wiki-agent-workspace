@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AgentSession, ApiError, del, get, post, put } from "../api";
 import { Started, useInsightsDiscussion } from "./InsightsDiscussions";
-import { Columns, useColumns } from "./Insights";
+import { Columns, useColumns } from "./Columns";
 import { confirmAction } from "./Confirm";
 import { utc8 } from "../time";
 

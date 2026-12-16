@@ -541,6 +541,12 @@ def add_fake_review_queue(app) -> None:
         if method == "POST" and path.endswith("/issues/555/comments"):
             issue["comments"]["nodes"].append({"databaseId": 7000 + len(posted), "author": {"login": "e2e-user"}, "body": body["body"], "createdAt": "2026-11-10T00:00:00Z", "url": None})
             return {"id": 7000 + len(posted)}
+        if method == "POST" and path == "repos/acme/todos/issues":  # the To-do list's "Create issue" (slow: a second click meanwhile is refused)
+            import time as _tt
+
+            _tt.sleep(0.8)
+            n = 40 + len(posted)
+            return {"html_url": f"https://github.com/acme/todos/issues/{n}", "number": n, "assignees": [{"login": a} for a in body.get("assignees") or [] if a == "e2e-user"]}
         raise AssertionError(path)
 
     ctx.extra["gh_rest"] = rest
@@ -567,6 +573,29 @@ def add_fake_review_queue(app) -> None:
         return _J(L.state()["state"])
 
     app.router.routes.insert(0, _R("/fake-github/rate", set_rate))
+
+    async def todo_sources(request):  # POST: two Repo Insights reports of pytorch/pytorch and an earlier weekly AI Radar digest, with new things; DELETE: gone
+        from backend.app.insights import pipeline as _ipl
+        from backend.app.radar import store as _rstore
+        from backend.app.radar import settings as _rst
+
+        wk = _rst.data_dir(ctx) / "digests" / "weekly"
+        if request.method == "DELETE":
+            for rid in ("e2e-todo-a", "e2e-todo-b"):
+                _ipl.delete_report(ctx, "pytorch/pytorch", rid)
+            for ext in (".md", ".json"):
+                (wk / f"2026-11-02{ext}").unlink(missing_ok=True)
+            return _J({"ok": True})
+        for rid, label, text in (("e2e-todo-a", "Todo week A", "# Report A\n\n## 🆕 What's new\n\n- 🆕 **Tensor maps** (new API): seen in report A.\n"),
+                                 ("e2e-todo-b", "Todo week B", "# Report B\n\n## 🆕 What's new\n\n- 🆕 **Graph capture** (new feature): seen in report B.\n")):
+            _ipl._meta_write(ctx, {"id": rid, "repo": "pytorch/pytorch", "since": "2026-11-02", "until": "2026-11-08", "label": label, "kind": "dates",
+                                   "sources": {"issues": True}, "focus": "", "preset": None, "status": "done", "created_at": "2026-11-09T00:00:00+00:00"})
+            (_ipl._reports_dir(ctx, "pytorch/pytorch") / f"{rid}.md").write_text(text, encoding="utf-8")
+        _rstore.save_digest(ctx, "weekly", "2026-11-02", "# AI Radar — week of 2026-11-02\n\n## 🆕 What's new\n\n- 🆕 **Sparse attention** (new technique): a weekly thing.\n"
+                            "- 🆕 **Diffusion LMs** (new idea): another one.\n", {"items": 2, "topics": []})
+        return _J({"ok": True})
+
+    app.router.routes.insert(0, _R("/e2e/todo-sources", todo_sources, methods=["POST", "DELETE"]))
     # who maintains pytorch/pytorch (its governance page): metadev is a core maintainer
     ctx.extra["maintainer_files"] = {"pytorch/pytorch": {"docs/source/community/persons_of_interest.md":
                                      "## Core Maintainers\n\n- Meta Dev ([metadev](https://github.com/metadev))\n"}}

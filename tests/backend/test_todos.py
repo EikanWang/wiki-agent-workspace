@@ -119,3 +119,137 @@ async def test_github_issue_and_assignees(running_app, tmp_path):
     c = (await api.get("/api/v1/todos/assignee-candidates", params={"q": "", "repo": "acme/proj"})).json()["candidates"]
     assert [x["login"] for x in c] == ["EikanWang", "bob"]
     assert json.dumps(calls[-1]) == json.dumps({"owner": "acme", "name": "proj", "q": ""})
+
+
+def _report(h, repo, rid, label, text):
+    from backend.app.insights import pipeline as ipl
+
+    ipl._meta_write(h.ctx, {"id": rid, "repo": repo, "since": "2026-12-01", "until": "2026-12-07", "label": label, "kind": "week",
+                            "sources": {}, "focus": "", "preset": None, "status": "done", "created_at": "2026-12-08T00:00:00+00:00"})
+    (ipl._reports_dir(h.ctx, repo) / f"{rid}.md").write_text(text, encoding="utf-8")
+
+
+async def test_reports_together_and_weekly_digests(running_app, tmp_path):
+    """New things of reports shown together (each to-do keeps its own report) and of the earlier weekly AI Radar
+    digests (`w:<Monday>`): added in one go, their source found, read marks kept, discussed with their text."""
+    h = await make(running_app, tmp_path)
+    api = h.api
+    _report(h, "acme/proj", "rep-a", "Week 49", "# A\n\n- 🆕 **Ring buffer API**: in A\n")
+    _report(h, "acme/proj", "rep-b", "Week 50", "# B\n\n- 🆕 **Tensor maps**: in B\n")
+    rstore.save_digest(h.ctx, "weekly", "2026-11-30", "# Week\n\n- 🆕 **Sparse attention**: a weekly thing\n", {"items": 3, "topics": []})
+    r = await api.post("/api/v1/todos", json={"items": [
+        {"title": "Ring buffer API", "source": "insights", "repo": "acme/proj", "source_key": "r:rep-a", "source_label": "Report Week 49"},
+        {"title": "Tensor maps", "source": "insights", "repo": "acme/proj", "source_key": "r:rep-b", "source_label": "Report Week 50"},
+        {"title": "Sparse attention", "source": "radar", "source_key": "w:2026-11-30", "source_label": "Weekly digest · week of 2026-11-30"}],
+        "priority": "high"})
+    assert r.status_code == 201, r.text
+    added = {t["title"]: t for t in r.json()["added"]}
+    assert added["Ring buffer API"]["source_key"] == "r:rep-a" and added["Tensor maps"]["source_key"] == "r:rep-b"
+    assert all(t["source_exists"] is True and t["priority"] == "high" for t in added.values())
+    weekly = added["Sparse attention"]
+    assert (weekly["repo"], weekly["source_key"]) == ("AI Radar", "w:2026-11-30")
+    assert (await api.post("/api/v1/todos", json={"items": [{"title": "x", "source": "radar", "source_key": "w:2026-1-1"}]})).status_code == 400
+    # the weekly digest's read marks
+    rm = await api.put("/api/v1/radar/read-new", json={"key": "w:2026-11-30", "names": ["Sparse attention"]})
+    assert rm.status_code == 200 and rm.json()["read"] == ["sparse attention"]
+    assert (await api.put("/api/v1/radar/read-new", json={"key": "w:2026-11-23", "names": ["x"]})).status_code == 404
+    # each one is discussed with its own source as material
+    for title, want in (("Tensor maps", "in B"), ("Sparse attention", "a weekly thing")):
+        d = await api.post("/api/v1/todos/discuss", json={"discussion": f"todo:{added[title]['id']}"})
+        assert d.status_code == 201, d.text
+        await api.wait_job(d.json()["job_id"])
+        with h.ctx.db.read() as s:
+            p = s.get(Job, d.json()["job_id"]).prompt
+        assert want in p and "Priority: high" in p
+    # a source that is gone: the to-do says so, and its discussion goes on without it
+    (rst.data_dir(h.ctx) / "digests" / "weekly" / "2026-11-30.md").unlink()
+    from backend.app.insights import pipeline as ipl
+
+    ipl.delete_report(h.ctx, "acme/proj", "rep-b")
+    ls = {t["title"]: t for t in (await api.get("/api/v1/todos")).json()["todos"]}
+    assert ls["Sparse attention"]["source_exists"] is False and ls["Tensor maps"]["source_exists"] is False and ls["Ring buffer API"]["source_exists"] is True
+    d = await api.post("/api/v1/todos/discuss", json={"discussion": f"todo:{weekly['id']}", "question": "Still relevant?"})
+    await api.wait_job(d.json()["job_id"])
+    with h.ctx.db.read() as s:
+        p = s.get(Job, d.json()["job_id"]).prompt
+    assert "no longer there" in p and "<<<SOURCE" not in p
+
+
+async def test_priority_and_overdue_summary(running_app, tmp_path):
+    h = await make(running_app, tmp_path)
+    api = h.api
+    r = await api.post("/api/v1/todos", json={"items": [{"title": "Late"}, {"title": "Later"}], "due": "2026-12-10"})
+    late, later = r.json()["added"]
+    assert late["priority"] == "normal" and late["source_exists"] is None
+    await api.patch(f"/api/v1/todos/{later['id']}", json={"due": "2026-12-30", "priority": "low"})
+    assert (await api.patch(f"/api/v1/todos/{late['id']}", json={"priority": "urgent"})).status_code == 400
+    s = (await api.get("/api/v1/todos/summary", params={"today": "2026-12-16"})).json()
+    assert s == {"active": 2, "overdue": 1}
+    await api.patch(f"/api/v1/todos/{late['id']}", json={"status": "done"})
+    assert (await api.get("/api/v1/todos/summary", params={"today": "2026-12-31"})).json() == {"active": 1, "overdue": 1}
+    assert (await api.get("/api/v1/todos/summary", params={"today": "16/12"})).status_code == 400
+    assert {t["id"]: t["priority"] for t in (await api.get("/api/v1/todos")).json()["todos"]}[later["id"]] == "low"
+
+
+async def test_issue_preview_edit_and_one_at_a_time(running_app, tmp_path):
+    """The issue's text is shown (and can be edited) before it is published; its GitHub assignee can differ from the
+    to-do's; two "Create issue" at once make one issue; a failure lets you try again. (No real GitHub: a fake REST.)"""
+    import asyncio
+    import datetime as dt
+    import time
+
+    from backend.app.errors import ApiError
+    from backend.app.models import Todo
+
+    h = await make(running_app, tmp_path)
+    api = h.api
+    t = (await api.post("/api/v1/todos", json={"items": [{"title": "Ring buffer API", "notes": "Port it", "context": "a queue"}],
+                                               "assignee": "alice", "due": "2026-12-20", "priority": "high"})).json()["added"][0]
+    pv = (await api.get(f"/api/v1/todos/{t['id']}/issue-preview")).json()
+    assert pv["title"] == "Ring buffer API" and pv["assignee"] == "alice"
+    assert "> a queue" in pv["body"] and "Port it" in pv["body"] and "_Priority: high._" in pv["body"] and "_Due 2026-12-20._" in pv["body"]
+    h.ctx.extra["gh_owner"] = lambda: "EikanWang"
+    as_github(h, "EikanWang")
+    sent = []
+    fail = {"on": True}
+
+    def rest(method, path, body=None):
+        sent.append((method, path, body))
+        time.sleep(0.4)
+        if fail["on"]:
+            raise ApiError(502, "GH_ERROR", "GitHub refused: timeout")
+        return {"html_url": "https://github.com/acme/proj/issues/9", "number": 9, "assignees": [{"login": "bob"}]}
+
+    h.ctx.extra["gh_rest"] = rest
+    url = f"/api/v1/todos/{t['id']}/issue"
+    body = {"repo": "acme/proj", "title": "Port the ring buffer", "body": "Edited text", "assignee": "bob"}
+    r = await api.post(url, json=body)
+    assert r.status_code == 502 and len(sent) == 1
+    t2 = next(x for x in (await api.get("/api/v1/todos")).json()["todos"] if x["id"] == t["id"])
+    assert t2["issue_url"] is None and t2["issue_pending"] is False  # the claim is let go: you can try again
+    fail["on"] = False
+    a, b = await asyncio.gather(api.post(url, json=body), api.post(url, json=body))
+    codes = sorted([a.status_code, b.status_code])
+    assert codes == [201, 409], (a.text, b.text)
+    other = a if a.status_code == 409 else b
+    assert other.json()["error"]["code"] == "ISSUE_PENDING"
+    assert len(sent) == 2
+    ok = a if a.status_code == 201 else b
+    assert sent[-1][2] == {"title": "Port the ring buffer", "body": "Edited text", "assignees": ["bob"]}
+    assert ok.json()["warning"] is None and ok.json()["todo"]["issue_url"].endswith("/issues/9")
+    assert ok.json()["todo"]["assignee"] == "alice" and ok.json()["todo"]["issue_pending"] is False  # the to-do's own assignee stays
+    assert (await api.post(url, json=body)).json()["error"]["code"] == "ISSUE_EXISTS"
+    # nobody assigned on GitHub ("" = nobody, whoever the to-do's assignee is); a stale claim (a server stopped half-way) is taken over
+    t3 = (await api.post("/api/v1/todos", json={"items": [{"title": "Other"}], "assignee": "alice"})).json()["added"][0]
+    with h.ctx.db.write() as s:
+        row = s.get(Todo, t3["id"])
+        row.issue_claim, row.issue_claim_at = "stale", dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    r = await api.post(f"/api/v1/todos/{t3['id']}/issue", json={"repo": "acme/proj", "assignee": ""})
+    assert r.status_code == 201, r.text
+    assert "assignees" not in sent[-1][2] and sent[-1][2]["body"] == "Other"
+    with h.ctx.db.write() as s:
+        s.get(Todo, t3["id"]).issue_url = None
+        row = s.get(Todo, t3["id"])
+        row.issue_claim, row.issue_claim_at = "fresh", dt.datetime.now(dt.timezone.utc)
+    assert (await api.post(f"/api/v1/todos/{t3['id']}/issue", json={"repo": "acme/proj"})).json()["error"]["code"] == "ISSUE_PENDING"
+    assert next(x for x in (await api.get("/api/v1/todos")).json()["todos"] if x["id"] == t3["id"])["issue_pending"] is True

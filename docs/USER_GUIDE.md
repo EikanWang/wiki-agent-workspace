@@ -2592,25 +2592,43 @@ interests. A **•** on the icon means a new digest.
 The checklist icon in the activity bar: the new things of Repo Insights and AI Radar you want to follow up, and your
 own to-dos. Its red badge counts the to-dos that are overdue.
 
-- **Adding**: next to every NEW badge in a Repo Insights report or daily summary, and in an AI Radar digest or report,
-  **＋ To-do** adds that new thing to the list (with the line it appeared in and where it was seen); **＋ All to
-  to-do** in the bar above the text adds every new thing there that is not in the list yet. A new thing is in the
-  list once per repository (or once for AI Radar), even if another day or report names it again; its button then
-  reads **✓ To-do** (or **✓ Done**) and opens it in the list. Adding a to-do does not mark anything read. **New
-  to-do…** at the top of the list adds one of your own.
-- **Following up**: each to-do has a status (**Open**, **In progress**, **Done** — or tick its box in the list), notes,
-  a due date (past it, an *overdue* badge shows and the to-do goes to the top) and a GitHub user it is assigned to
-  (their avatar links to their GitHub page; when the server is signed in to GitHub, the field suggests logins). The
-  sidebar filters the list by status, assignee (or nobody) and where it came from, with counts.
-- **Open it ↗** goes back to the summary, report or digest the to-do came from, scrolled to the new thing.
-- **💬 Ask the agent** starts a discussion in the panel on the right, with the to-do (status, assignee, due date,
-  notes, issue) and the whole summary, report or digest it came from as material: by default it asks where it stands
-  and what to do next. Each further question is one more discussion there; they are also listed in Agent sessions.
-- **Create issue…** (only for the server's owner signed in with GitHub, like PR Review): opens a GitHub issue in the
-  repository you choose (by default the to-do's Repo Insights repository), with the to-do's line, notes and source
-  as its text, assigned to the to-do's assignee, and links it to the to-do. GitHub only assigns people who have
-  access to that repository; otherwise the issue is made unassigned and a warning says so. **Unlink** forgets the
-  link (the issue stays on GitHub).
+- **Adding**: next to every NEW badge in a Repo Insights report or daily summary (also in reports opened together),
+  and in an AI Radar digest (daily, or an earlier weekly one) or report, **＋ To-do** adds that new thing to the list
+  (with the line it appeared in and where it was seen: each report of several opened together is its own source);
+  **＋ All to to-do** in the bar above the text adds every new thing there that is not in the list yet. A new thing is
+  in the list once per repository (or once for AI Radar), even if another day or report names it again; its button
+  then reads **✓ To-do** (or **✓ Done**) and opens it in the list. Adding a to-do does not mark anything read. **New
+  to-do…** at the top of the list adds one of your own. A to-do just added or opened from its button is always shown:
+  the filters that would hide it are cleared.
+- **Following up**: each to-do has a status (**Open**, **In progress**, **Done** — or tick its box in the list), a
+  priority (**High**, **Normal**, **Low**), notes, a due date (past it, an *overdue* badge shows and the to-do goes to
+  the top) and a GitHub user it is assigned to *in this list* (their avatar links to their GitHub page; when the server
+  is signed in to GitHub, the field suggests logins). That assignee is only yours: GitHub is not told unless you make
+  an issue of the to-do. The title and notes are saved when you leave the field, and always before the agent is asked
+  or an issue is made; if saving fails, that is not done and an error says so.
+- **Finding**: the sidebar filters the list by status, priority, assignee (or nobody) and where it came from, with
+  counts; **⚠ N overdue** at its top shows only the overdue ones (click again for all). Above the list, a search box
+  finds to-dos by their title, notes, line, repository, source or assignee, and the order can be the default (overdue,
+  then priority, then due date), due date, priority, newest, last changed or title. These, and the widths and folds of
+  the To-do list's columns, are remembered apart from Repo Insights'. If the list cannot be loaded, it says so, with
+  **Retry**.
+- **Open it ↗** goes back to the summary, report or digest the to-do came from, scrolled to the new thing. When that
+  was deleted, the to-do says *no longer there* instead (it keeps the line it came from).
+- **💬 Ask the agent** starts a discussion in the panel on the right, with the to-do (status, priority, assignee, due
+  date, notes, issue) and the whole summary, report or digest it came from as material: by default it asks where it
+  stands and what to do next. Each further question is one more discussion there; they are also listed in Agent
+  sessions.
+- **Create issue…** (only for the server's owner signed in with GitHub, like PR Review): shows what will be published
+  before anything is: the repository (by default the to-do's Repo Insights repository), the title, the GitHub
+  assignee of the issue (by default the to-do's assignee; empty: nobody) and the text, made from the to-do's line,
+  notes, source, priority and due date. Edit any of them (**Preview** shows the text as GitHub will; **Reset from the
+  to-do** writes it again), then **Create issue** opens it on GitHub and links it to the to-do. Changing the issue's
+  assignee leaves the to-do's own as it is, unless you tick **Also assign the to-do…**. GitHub only assigns people who
+  have access to that repository; otherwise the issue is made unassigned and a warning says so. Only one issue is made
+  at a time for a to-do: a second **Create issue** meanwhile (another tab, a double click) is refused. **Unlink**
+  forgets the link (the issue stays on GitHub).
+- The overdue badge is kept up to date with a small request every minute (the whole list loads only while the To-do
+  list shows).
 - The to-dos are kept in the app's database (`todos`), so they are in the backup export.
 
 ## Keyboard

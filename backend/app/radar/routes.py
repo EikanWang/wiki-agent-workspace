@@ -258,7 +258,7 @@ def delete_report(rid: str, ctx: AppContext = Depends(require_auth_mutating)):
 
 
 class ReadNewIn(BaseModel):
-    key: str = Field(..., max_length=100)  # d:<day> (a daily digest) | r:<report id>
+    key: str = Field(..., max_length=100)  # d:<day> (a daily digest) | w:<Monday> (an earlier weekly digest) | r:<report id>
     names: list[str] = Field(..., min_length=1, max_length=500)
     read: bool = True
 
@@ -267,7 +267,7 @@ class ReadNewIn(BaseModel):
 def read_new(body: ReadNewIn, ctx: AppContext = Depends(require_auth_mutating)):
     """Marks new things of a digest or a report read (or unread again)."""
     kind, _, ref = body.key.partition(":")
-    if not ((kind == "d" and store.digest(ctx, "daily", _day(ref))) or (kind == "r" and rp.report(ctx, ref))):
+    if not ((kind in ("d", "w") and store.digest(ctx, "daily" if kind == "d" else "weekly", _day(ref))) or (kind == "r" and rp.report(ctx, ref))):
         raise ApiError(404, "NOT_FOUND", "no such digest or report")
     return {"key": body.key, "read": rp.mark_read(ctx, body.key, [n[:200] for n in body.names], body.read)}
 
