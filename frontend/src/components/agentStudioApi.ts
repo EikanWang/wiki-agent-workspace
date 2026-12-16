@@ -56,8 +56,21 @@ export const spost = <T,>(path: string, body?: unknown) => api<T>("POST", `/stud
 export const sput = <T,>(path: string, body?: unknown) => api<T>("PUT", `/studio${path}`, body ?? {}, { headers: hdr() });
 export const sdel = <T,>(path: string) => api<T>("DELETE", `/studio${path}`, undefined, { headers: hdr() });
 export const storePath = (store: string) => `/stores/${cap(store)}`;
-/** A store as the UI names it: a workspace. The built-in default store is the user's Personal workspace. */
-export const workspaceLabel = (store: string) => (store === "default" ? "Personal" : store);
+/** A store as the UI names it: a workspace. The built-in store `default` is the user's Personal workspace; a store
+    that was named `personal` before that is told apart from it. */
+export const workspaceLabel = (store: string) => (store === "default" ? "Personal" : store === "personal" ? "personal (separate workspace)" : store);
+/** The server's store names (backend/app/studio/store.py STORE_NAME). */
+export const WORKSPACE_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+export const WORKSPACE_NAME_RULE = "A workspace name uses lowercase letters, digits, - and _, starts with a letter or digit and has at most 48 characters.";
+/** New workspaces may not take these: both would read as the Personal workspace. */
+export const RESERVED_WORKSPACES = ["default", "personal"];
+/** Why a new workspace cannot have this name (null: it can), given the workspaces already known. */
+export function newWorkspaceProblem(name: string, known: string[]): string | null {
+  if (RESERVED_WORKSPACES.includes(name.toLowerCase())) return `“${name}” is reserved for your Personal workspace. Choose another name.`;
+  if (!WORKSPACE_NAME.test(name)) return WORKSPACE_NAME_RULE;
+  if (known.includes(name)) return `A workspace named ${workspaceLabel(name)} already exists. Choose it in the workspace picker, or pick another name.`;
+  return null;
+}
 let issued = 0;
 /** A request id: a retried request with the same id is answered once. */
 export const requestId = (tag: string) => `${tag}-${Date.now().toString(36)}-${(issued++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

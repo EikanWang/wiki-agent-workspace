@@ -3,11 +3,11 @@ import { login, openStudio } from "./agentstudio_helpers";
 
 /** Give this browser context a default workspace of its own without touching the server's shared default: the
  * store list shows only the stores whose names start with `name` (all writes use the real routes). */
-async function isolate(page: Page, name: string) {
+async function isolate(page: Page, name: string, hidden: Set<string> = new Set()) {
   await page.context().route("**/studio/stores", async (route) => {
     const response = await route.fetch();
     const { stores } = await response.json();
-    const mine = (stores as { name: string }[]).filter((s) => s.name.startsWith(name) && s.name !== name);
+    const mine = (stores as { name: string }[]).filter((s) => s.name.startsWith(name) && s.name !== name && !hidden.has(s.name));
     const isolated = stores.find((s: { name: string }) => s.name === name) ?? { name, exists: false, ready: false };
     await route.fulfill({ response, json: { default: name, stores: [{ ...isolated, default: true }, ...mine] } });
   });
@@ -133,5 +133,119 @@ test("An existing workspace that needs an update is never changed by itself; the
   await panel.getByTestId("as-advanced").locator("summary").click();
   await expect(panel.getByTestId("as-store-status")).toContainText("migration required");
   expect(writes).toEqual([]);
+  expect(errs).toEqual([]);
+});
+
+test("New workspace refuses taken, reserved and malformed names before anything is set up", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { call, errs } = await login(page);
+  const name = `taken-${Date.now().toString(36)}`, listed = `${name}-listed`, late = `${name}-late`;
+  expect((await call("POST", `/studio/stores/${name}/init`)).status).toBe(200);
+  expect((await call("POST", `/studio/stores/${listed}/init`)).status).toBe(200);
+  expect((await call("POST", `/studio/stores/${listed}/projects`, { name: "Kept", requestId: "kept-1" })).status).toBe(201);
+  await isolate(page, name);
+  await page.getByTestId("activity-agentstudio").click();
+  const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view");
+  await expect(panel.getByTestId("as-project-new")).toBeEnabled();
+  // made by someone else after this page read the list: found by asking the server first
+  expect((await call("POST", `/studio/stores/${late}/init`)).status).toBe(200);
+  // from here on (the test's own calls above also go through the page)
+  const inits: string[] = [];
+  page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/init")) inits.push(r.url()); });
+  await panel.getByTestId("as-settings").click();
+  const field = panel.getByTestId("as-new-store"), go = panel.getByTestId("as-new-store-go"), out = panel.getByTestId("as-settings-msg");
+  for (const [typed, says] of [
+    [listed, `A workspace named ${listed} already exists`],
+    ["personal", "reserved for your Personal workspace"],
+    ["Personal", "reserved for your Personal workspace"],
+    ["default", "reserved for your Personal workspace"],
+    ["Team Notes", "lowercase letters, digits, - and _"],
+    ["x".repeat(49), "at most 48 characters"],
+  ]) {
+    await field.fill(typed);
+    await go.click();
+    await expect(out).toHaveAttribute("data-error", "true");
+    await expect(out).toContainText(says);
+    await expect(out).not.toContainText("bad store name");
+    await expect(panel.getByTestId("as-settings-panel")).toBeVisible();
+  }
+  await field.fill(late);
+  await go.click();
+  await expect(out).toContainText(`A workspace named ${late} already exists`);
+  await expect(view).toHaveAttribute("data-store", name);
+  expect(inits).toEqual([]);
+  // the refused names were not opened: the existing workspace is offered in the picker as it is
+  await panel.getByTestId("as-settings-close").click();
+  await expect(panel.getByTestId("as-store").locator("option")).toHaveText([`${name} (default)`, late, listed]);
+  expect(((await call("GET", `/studio/stores/${listed}/projects`)).body.projects as { name: string }[]).map((p) => p.name)).toEqual(["Kept"]);
+  expect(errs).toEqual([]);
+});
+
+test("A store named personal is told apart from the Personal workspace in the picker, Settings and reset", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { errs } = await login(page);
+  const writes: string[] = [];
+  page.on("request", (r) => { if (r.url().includes("/api/v1/studio/") && r.method() !== "GET") writes.push(r.url()); });
+  // the shared server's stores stay untouched: both workspaces are answered here
+  const ready = { exists: true, ready: true, schema: 1, store: "s-0123456789ab" };
+  await page.route("**/studio/stores", (route) => route.fulfill({ json: { default: "default", stores: [
+    { name: "default", default: true, ...ready }, { name: "personal", default: false, ...ready }] } }));
+  await page.route(/\/studio\/stores\/(default|personal)\/(projects|whoami)$/, (route) =>
+    route.fulfill({ json: route.request().url().endsWith("whoami") ? { principal: "local-owner", viewer: "local-owner" } : { projects: [] } }));
+  await page.getByTestId("activity-agentstudio").click();
+  const panel = page.getByTestId("as-panel");
+  const picker = panel.getByTestId("as-store");
+  await expect(picker.locator("option")).toHaveText(["Personal", "personal (separate workspace)"]);
+  await picker.selectOption("personal");
+  await panel.getByTestId("as-settings").click();
+  await expect(panel).toContainText("Workspace · personal (separate workspace)");
+  await panel.getByTestId("as-reset").click();
+  const dialog = page.getByTestId("confirm-dialog");
+  await expect(dialog).toContainText("Reset the workspace personal (separate workspace)?");
+  await expect(dialog).toContainText("Your Personal workspace is not touched.");
+  await page.getByTestId("confirm-cancel").click();
+  await panel.getByTestId("as-settings-close").click();
+  await picker.selectOption("default");
+  await panel.getByTestId("as-settings").click();
+  await expect(panel).toContainText("Workspace · Personal");
+  expect(writes).toEqual([]);
+  expect(errs).toEqual([]);
+});
+
+test("Failed reads of the workspaces and of the projects offer Try again and leave no stale error; a removed workspace falls back to the default", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { call, errs } = await login(page);
+  const name = `read-${Date.now().toString(36)}`, gone = `${name}-gone`;
+  for (const [store, project] of [[name, "Home"], [gone, "Gone"]]) {
+    expect((await call("POST", `/studio/stores/${store}/init`)).status).toBe(200);
+    expect((await call("POST", `/studio/stores/${store}/projects`, { name: project, withRoot: true, requestId: `${store}-1` })).status).toBe(201);
+  }
+  const hidden = new Set<string>();
+  await isolate(page, name, hidden);
+  let listFails = 1, projectFails = 1;
+  await page.route("**/studio/stores", (route) => (listFails-- > 0 ? route.abort() : route.fallback()));
+  await page.route(`**/studio/stores/${name}/projects`, (route) =>
+    route.request().method() === "GET" && projectFails-- > 0 ? route.abort() : route.fallback());
+  await page.getByTestId("activity-agentstudio").click();
+  const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view"), status = panel.getByTestId("as-msg");
+  await expect(view.getByTestId("as-load-error")).toContainText("cannot reach the server");
+  await view.getByTestId("as-load-retry").click();
+  await expect(view.getByTestId("as-projects-error")).toContainText("cannot reach the server");
+  await expect(view.getByTestId("as-opening")).toHaveCount(0);
+  await view.getByTestId("as-projects-retry").click();
+  await expect(panel.getByTestId("as-picker-project").locator("option")).toHaveText(["Open project…", "Home"]);
+  await expect(view.getByTestId("as-projects-error")).toHaveCount(0);
+  await expect(status).toHaveAttribute("data-error", "false");
+  await expect(status).toHaveText("");
+  // open the other workspace, then it disappears: a reload opens the default with its own projects only
+  await panel.getByTestId("as-store").selectOption(gone);
+  await panel.getByTestId("as-picker-project").selectOption({ label: "Gone" });
+  await expect(view.getByTestId("as-workflow").getByTestId("as-title")).toHaveText("Gone");
+  hidden.add(gone);
+  await page.reload();
+  await expect(view).toHaveAttribute("data-store", name);
+  await expect(panel.getByTestId("as-picker-project").locator("option")).toHaveText(["Open project…", "Home"]);
+  await expect(view.getByTestId("as-workflow")).toHaveCount(0);
+  await expect(panel.getByTestId("as-store")).toHaveCount(0);
   expect(errs).toEqual([]);
 });

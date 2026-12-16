@@ -14,7 +14,7 @@ import { type Pane, Splitter, usePane } from "./Split";
 import { confirmAction } from "./Confirm";
 import {
   type Draft, type Item, KINDS, type Kind, type Project, requestId, setStudioToken, sget, spost, type StoreStatus, storePath, studioToken,
-  workspaceLabel,
+  newWorkspaceProblem, WORKSPACE_NAME_RULE, workspaceLabel,
 } from "./agentStudioApi";
 import { cap, errText, type Msg, short, Status } from "./studio/common";
 import { StudioLibrary } from "./studio/StudioCatalog";
@@ -120,7 +120,9 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const navigation = useRef(0);
   useEffect(() => () => { navigation.current++; }, []);
   const [stores, setStores] = useState<{ default: string; stores: StoreStatus[] } | null>(null);
-  const [projects, setProjects] = useState<Project[] | null>(null);
+  // the projects of one store: never shown for another (a switch, or a fallback from a removed store)
+  const [projectsOf, setProjectsOf] = useState<{ store: string; list: Project[] } | null>(null);
+  const [projectsError, setProjectsError] = useState<{ store: string; text: string } | null>(null);
   const [name, setName] = useState("");
   const [settings, setSettings] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
@@ -141,7 +143,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   useEffect(() => {
     let live = true; // only the latest answer counts (an older one may describe a store still being created)
     sget<{ default: string; stores: StoreStatus[] }>("/stores").then((r) => { if (live) { setStores(r); setLoadError(null); } })
-      .catch((e) => { if (live) { setLoadError(errText(e)); setMsg({ text: errText(e), error: true }); } });
+      .catch((e) => { if (live) setLoadError(errText(e)); });
     return () => { live = false; };
   }, [tick]);
   /** Put a store's status from an init answer into the list now, before the list is read again. */
@@ -175,7 +177,9 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   useEffect(() => {
     if (!store || !st?.ready) return;
     let live = true;
-    sget<{ projects: Project[] }>(`${storePath(store)}/projects`).then((r) => { if (live) setProjects(r.projects); }).catch((e) => live && setMsg({ text: errText(e), error: true }));
+    sget<{ projects: Project[] }>(`${storePath(store)}/projects`).then((r) => {
+      if (live) { setProjectsOf({ store, list: r.projects }); setProjectsError(null); }
+    }).catch((e) => { if (live) setProjectsError({ store, text: errText(e) }); });
     return () => { live = false; };
   }, [store, st?.ready, tick]);
   const refresh = () => setTick((t) => t + 1);
@@ -186,7 +190,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     setSettings(false);
     setLibrary(false);
     if (next.project !== project) setWorkflow(null);
-    if (next.store !== store) setProjects(null);
+    if (next.store !== store) setProjectsOf(null);
     onNav(next);
   };
   const openProject = (id: string | null) => navigate({ store, project: id, item: null });
@@ -213,12 +217,16 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const closeSettings = () => { setSettings(false); settingsButton.current?.focus(); };
   const storeChanged = (next: string, message: string, status?: StoreStatus) => {
     if (status) known(status);
-    setProjects(null);
+    setProjectsOf(null);
     setWorkflow(null);
     navigate({ store: next, project: null, item: null });
     setMsg({ text: message });
     refresh();
   };
+  const projects = projectsOf?.store === store ? projectsOf.list : null;
+  const listFailed = projectsError?.store === store ? projectsError.text : undefined;
+  // a failed read with something already shown (an older list) is reported beside it, and gone once a read succeeds
+  const loadNote: Msg = loadError && st ? { text: loadError, error: true } : listFailed && projects ? { text: listFailed, error: true } : null;
   const projectName = projects?.find((p) => p.project === project)?.name;
   const switchSection = async (next: Section) => {
     if (section === "packages" && !(await leaveSkillPackage())) return;
@@ -280,12 +288,12 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           <button className="btn small primary" disabled={creating || !name.trim()} data-testid="as-new-project-go">Create</button>
           <button type="button" className="btn small" onClick={() => setNaming(false)}>Close</button>
         </form>}
-        {settings && <StudioSettings key={store} st={st} creating={creating} onClose={closeSettings} onChange={storeChanged}
+        {settings && <StudioSettings key={store} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} creating={creating} onClose={closeSettings} onChange={storeChanged}
           onReset={(target, status) => {
             known(status);
             if (activeStore.current === target) storeChanged(target, `${workspaceLabel(target)} was reset`);
           }} />}
-        {inProject && <Status msg={msg} />}
+        {inProject && <Status msg={msg ?? loadNote} />}
       </div>
       {teams && <section className="as-teams" aria-label="Teams" data-testid="as-teams" data-list={listShown ? "shown" : "folded"} data-tab={team ? teamTab : ""}>
         {listShown && <div className="as-list-pane" style={{ inlineSize: teamList.size }} data-testid="as-team-pane">
@@ -320,7 +328,11 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
               <strong>{label} needs an update</strong>
               <span className="muted">This workspace was made by an older version or cannot be opened. Settings shows why and can update it.</span>
               <button className="btn primary" data-testid="as-setup" onClick={() => setSettings(true)}>Open settings</button>
-            </> : !projects ? <span>Opening {label}…</span> : <>
+            </> : !projects && listFailed ? <>
+              <strong>The projects of {label} could not be read</strong>
+              <span className="muted" role="alert" data-testid="as-projects-error">{listFailed}</span>
+              <button className="btn primary" data-testid="as-projects-retry" onClick={refresh}>Try again</button>
+            </> : !projects ? <span data-testid="as-opening">Opening {label}…</span> : <>
               <strong>{projects.length ? "Open a project" : "Start your first project"}</strong>
               <span className="muted">{projects.length ? "Choose a project above, or start a new one with a blank workflow." : "A project holds your workflows and their components. It starts with a blank workflow."}</span>
               <button className="btn primary" disabled={creating} data-testid="as-start-project" onClick={() => { setSettings(false); setNaming(true); }}>New project</button>
@@ -393,9 +405,9 @@ function SharedResources({ section, flowList, pkgList, select, version, onChange
   </>;
 }
 
-function StudioSettings({ st, creating, onClose, onChange, onReset }: {
-  st?: StoreStatus; creating: boolean; onClose: () => void; onChange: (store: string, message: string, status?: StoreStatus) => void;
-  onReset: (store: string, status: StoreStatus) => void;
+function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown }: {
+  st?: StoreStatus; names: string[]; creating: boolean; onClose: () => void; onChange: (store: string, message: string, status?: StoreStatus) => void;
+  onReset: (store: string, status: StoreStatus) => void; onKnown: (status: StoreStatus) => void;
 }) {
   const [name, setName] = useState("");
   const [token, setToken] = useState(studioToken);
@@ -416,7 +428,9 @@ function StudioSettings({ st, creating, onClose, onChange, onReset }: {
   const save = async (target: string, reset = false) => {
     if (!target || busy || creating) return;
     const what = workspaceLabel(target);
-    if (reset && !(await confirmAction({ title: `Reset the workspace ${what}?`, message: `Delete every project, component, revision and run in the workspace ${what} and start it again empty. Other workspaces are not touched.`, confirmLabel: `Reset ${what}` }))) return;
+    // a store named "personal" is not the Personal workspace: say so where it is reset
+    const apart = target === "personal" ? " Your Personal workspace is not touched." : "";
+    if (reset && !(await confirmAction({ title: `Reset the workspace ${what}?`, message: `Delete every project, component, revision and run in the workspace ${what} and start it again empty. Other workspaces are not touched.${apart}`, confirmLabel: `Reset ${what}` }))) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -424,10 +438,33 @@ function StudioSettings({ st, creating, onClose, onChange, onReset }: {
         onReset(target, await spost<StoreStatus>(`${storePath(target)}/reset`, { confirm: target }));
       } else {
         const s = await spost<StoreStatus>(`${storePath(target)}/init`);
-        if (mounted.current) onChange(target, target === store ? `${what} is ready` : `Workspace ${what} created`, s);
+        if (mounted.current) onChange(target, `${what} is ready`, s);
       }
     } catch (e) { setMsg({ text: errText(e), error: true }); }
     finally { setBusy(false); }
+  };
+  /** A new workspace only: a name already taken (listed, or made since the list was read) is refused, never opened
+      or upgraded under the name of a new one. */
+  const create = async () => {
+    const target = name.trim();
+    if (!target || busy || creating) return;
+    const problem = newWorkspaceProblem(target, names);
+    if (problem) { setMsg({ text: problem, error: true }); return; }
+    setBusy(true);
+    setMsg(null);
+    try {
+      const now = await sget<StoreStatus>(storePath(target));
+      if (now.exists) {
+        onKnown(now);
+        setMsg({ text: newWorkspaceProblem(target, [target]) ?? "", error: true });
+        return;
+      }
+      const s = await spost<StoreStatus>(`${storePath(target)}/init`);
+      setName("");
+      if (mounted.current) onChange(target, `Workspace ${workspaceLabel(target)} created`, s);
+    } catch (e) {
+      setMsg({ text: e instanceof ApiError && e.code === "bad_store_name" ? WORKSPACE_NAME_RULE : errText(e), error: true });
+    } finally { setBusy(false); }
   };
   return (
     <section className="as-settings" id="studio-settings" role="region" aria-label="Studio settings" data-testid="as-settings-panel"
@@ -439,9 +476,9 @@ function StudioSettings({ st, creating, onClose, onChange, onReset }: {
           {st.ready ? "Ready" : st.exists ? "Needs an update before it can open" : "Not set up yet"}</div>
         {!st.ready && <button className="btn primary" disabled={busy || creating} onClick={() => void save(st.name)} data-testid="as-init">{st.exists ? `Update ${label}` : `Set up ${label}`}</button>}
       </>}
-      <form className="as-block" onSubmit={(e) => { e.preventDefault(); void save(name.trim()); }}>
+      <form className="as-block" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <label className="small">New workspace <input value={name} onChange={(e) => setName(e.target.value)} placeholder="name, e.g. team-notes" aria-label="New workspace name" data-testid="as-new-store" /></label>
-        <span className="small muted">Lowercase letters, digits, - and _. Each workspace has its own projects, runs and people.</span>
+        <span className="small muted">Lowercase letters, digits, - and _ (at most 48). Each workspace has its own projects, runs and people.</span>
         <button className="btn small" disabled={busy || creating || !name.trim()} data-testid="as-new-store-go">Create workspace</button>
       </form>
       {st?.ready && <>
