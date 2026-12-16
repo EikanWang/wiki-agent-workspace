@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,9 @@ def fake_env(tmp_path, monkeypatch):
     state = tmp_path / "fake-agent-state"
     state.mkdir()
     monkeypatch.setenv("FAKE_AGENT_STATE", str(state))
+    # background GitHub calls (issue watch, rate-limit probes) would otherwise run the host's logged-in gh, reach
+    # GitHub and hold up every app shutdown until they return
+    monkeypatch.setenv("PATH", f"{FAKES / 'nogh'}{os.pathsep}{os.environ.get('PATH', '')}")
     codex_home = tmp_path / "codex-home"
     codex_home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(codex_home))

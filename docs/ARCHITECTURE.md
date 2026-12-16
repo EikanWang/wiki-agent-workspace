@@ -824,14 +824,33 @@ because the proxy keeps `Host`).
 Tests:
 
 ```bash
-scripts/test.sh                      # backend (pytest -q --timeout 120; extra arguments go to pytest; ~13 min)
-scripts/test.sh --e2e                # + Playwright (needs `npx playwright install chromium` once)
-scripts/test.sh -k terminal
+scripts/test.sh                      # backend (pytest-xdist; extra arguments go to pytest; ~1 min on 48 workers)
+scripts/test.sh --e2e                # + Playwright in parallel shards (needs `npx playwright install chromium` once)
+scripts/test.sh --e2e-only --shards 1   # the browser suite on one server (port 8799), as `npx playwright test`
+scripts/test.sh -j 1 -k terminal     # one process (-j N: N pytest workers)
+scripts/test.sh tests/backend/test_docs.py
 cd frontend && npx playwright test -g "Recent"
 ```
 Backend tests build a temp Git workspace, point the providers at `tests/fakes/fake-*` (controlled with prompt
 directives like `[[fail:msg]]`, `[[sleep:N]]`, `[[edit:path:::old:::new]]`, `[[auth]]`, `[[busy]]`), and use the
-real tmux. `tests/frontend/start_server.py` does the same for the browser suite on port 8799.
+real tmux. `tests/fakes/nogh/gh` comes first on their `PATH`: a `gh` that is not signed in, so no test reaches the
+real GitHub CLI of the account. `tests/frontend/start_server.py` does the same for the browser suite on port 8799.
+
+`scripts/test.sh` runs pytest on `-j` workers (default `$WAW_TEST_JOBS`, else the CPU count up to 48) with
+`--dist worksteal`. Each run gets a `TMPDIR` of its own (pytest's `tmp_path`, the e2e servers' folders, the SSH
+control-socket fallback folders): removed after a passing run, kept and named after a failure. Tests must not
+depend on each other or on the machine's processes (for example, look only at the agent processes started with the
+test's own `FAKE_AGENT_STATE`).
+
+With `--e2e`, `tests/frontend/shards.py` splits the specs into `--shards` groups (default `$WAW_E2E_SHARDS`, else
+CPUs / 4 up to 8). Each group runs `npx playwright test` against its own e2e server on a free port from
+`$WAW_E2E_PORT_BASE` (default 18800) and with its own Playwright transform cache. A spec is never split, except
+`app.spec.ts` (serial: its tests use what earlier ones made) at its `// e2e shard split` comments, each before a
+test that passes on a fresh server. Groups are balanced by the durations of the last run
+(`test-results/e2e-durations.json`). Logs, JSON reports and failure artifacts go to `test-results/e2e/shard-N/`.
+After the run, every test of `npx playwright test --list` must appear in some shard's report, so a filter that
+matches nothing fails the run. In a container, allow enough processes (`podman run --pids-limit`, 2048 by default):
+`git grep` starts a thread per CPU, and a failed fork shows up as a flaky browser test.
 
 Lint/type checks used in review: `.venv/bin/ruff check --select F,E9 backend tests` and
 `cd frontend && npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters`.

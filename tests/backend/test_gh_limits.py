@@ -401,7 +401,11 @@ async def test_a_resumed_daily_run_skips_the_days_it_finished(running_app, monke
     async def fake_day(ctx, repo, d, j=None, force=False):
         made.append(d)
         return ""
+
+    async def no_prefetch(ctx, repo, days, j):
+        return None
     monkeypatch.setattr(pl, "daily_summary", fake_day)
+    monkeypatch.setattr(pl, "prefetch_days", no_prefetch)
     gh_queue.add(h.ctx, "run1", "insights.run", {"repo": "acme/proj", "kind": "daily", "since": "2026-11-01", "until": "2026-11-03"})
     gh_queue.progress(h.ctx, "run1", done=["2026-11-01"])
     j = pl.new_job("daily", "acme/proj", jid="run1")

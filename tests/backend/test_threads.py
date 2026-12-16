@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 
@@ -377,15 +378,19 @@ async def test_server_shutdown_interrupts_running_jobs_and_ends_children(running
         await asyncio.sleep(0.1)
         if (await h.api.get(f"/api/v1/jobs/{r.json()['job_id']}")).json()["status"] == "running":
             break
+    mine = f"FAKE_AGENT_STATE={os.environ['FAKE_AGENT_STATE']}".encode()
+
     def fake_pids() -> list[str]:
-        # processes whose own argv[0]/argv[1] is the fake agent (pgrep -f would match this shell too)
+        # processes whose own argv[0]/argv[1] is the fake agent (pgrep -f would match this shell too), started by this
+        # test (tests running in parallel have their own)
         pids = []
         for p in subprocess.run(["pgrep", "-f", "fake-opencode"], capture_output=True, text=True).stdout.split():
             try:
                 argv = Path(f"/proc/{p}/cmdline").read_bytes().split(b"\0")
+                env = Path(f"/proc/{p}/environ").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if any(a.endswith(b"tests/fakes/fake-opencode") for a in argv[:2]):
+            if any(a.endswith(b"tests/fakes/fake-opencode") for a in argv[:2]) and mine in env:
                 pids.append(p)
         return pids
 

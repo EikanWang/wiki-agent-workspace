@@ -794,6 +794,8 @@ def main() -> None:
     codex_home.mkdir()
     os.environ["CODEX_HOME"] = str(codex_home)
     os.environ["ANTIGRAVITY_HOME"] = str(tmp / "antigravity-home")  # never the real ~/.gemini/antigravity-cli
+    # never the host's logged-in gh: the fake GitHub answers come from the routes and patches below
+    os.environ["PATH"] = f"{ROOT / 'tests' / 'fakes' / 'nogh'}{os.pathsep}{os.environ.get('PATH', '')}"
     if not os.environ.get("WAW_REAL_AGENT"):  # the agent CLIs' global AGENTS.md: a test one, never the real ~/.config/opencode
         from backend.app import instructions
 

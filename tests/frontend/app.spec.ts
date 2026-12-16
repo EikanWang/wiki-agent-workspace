@@ -131,6 +131,8 @@ async function dragSideList(page: Page, dx: number) {
   await page.mouse.up();
 }
 
+// in order: later tests use what earlier ones made. scripts/test.sh --e2e splits the file only at the
+// "e2e shard split" comments below (each part on a fresh server, from a test that needs nothing before it)
 test.describe.configure({ mode: "serial" });
 
 /** The worktree of the "feature/e2e" workspace (other workspaces' worktrees have the same files). */
@@ -618,7 +620,11 @@ test("Terminal activity: its own list of terminals (home or a chosen folder), th
   // close the two terminals again
   for (let i = 0; i < 2; i++) {
     const item = page.getByTestId("terminals-item").last();
-    await item.hover();
+    // × shows on hover: hover again if the list was laid out anew under the mouse (it reloads when the panel opens)
+    await expect(async () => {
+      await item.hover();
+      await expect(item.getByTestId("terminals-close")).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 15000 });
     await item.getByTestId("terminals-close").click();
     await page.getByTestId("confirm-ok").click();
     await expect(page.getByTestId("terminals-item")).toHaveCount(n0 + 1 - i);
@@ -942,6 +948,7 @@ test("selection popover offers Copy; the model of a session can be switched from
   await expect(page.getByTestId("session-model-tag")).toHaveCount(0, { timeout: 10000 });
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("diff: multi-line range comments, side-by-side layout, Diff tab follows the open document", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await login(page);
@@ -1906,6 +1913,8 @@ test("discussions: ask about the whole document (Markdown and PDF), not only a s
 async function signOut(page: Page) {
   await page.getByTestId("account-menu").click();
   await page.getByTestId("sign-out").click();
+  // signed out once the app left (after POST /auth/logout): a goto right away could cancel the logout request
+  await expect(page.getByTestId("account-menu")).toHaveCount(0, { timeout: 15000 });
 }
 
 /** First "Continue with GitHub" on the login page sets it up (app manifest flow against the fake GitHub) and signs in. */
@@ -1929,12 +1938,12 @@ test("login page: Sign in with GitHub (allowed account), refused account and can
   await expect(page.getByTestId("login-github")).toBeVisible();
   await expect(page.getByTestId("login-token")).toBeVisible(); // the token stays available
   // an account that is not allowed
-  await context.addCookies([{ name: "fake_gh_user", value: "someone-else", url: "http://127.0.0.1:8799" }]);
+  await context.addCookies([{ name: "fake_gh_user", value: "someone-else", url: `http://127.0.0.1:${E2E_PORT}` }]);
   await page.getByTestId("login-github").click();
   await expect(page.locator(".login-card [role=alert]")).toContainText("not allowed");
   expect(page.url()).not.toContain("login_error"); // address bar cleaned
   // cancelled on GitHub
-  await context.addCookies([{ name: "fake_gh_cancel", value: "1", url: "http://127.0.0.1:8799" }]);
+  await context.addCookies([{ name: "fake_gh_cancel", value: "1", url: `http://127.0.0.1:${E2E_PORT}` }]);
   await page.getByTestId("login-github").click();
   await expect(page.locator(".login-card [role=alert]")).toContainText("cancelled");
   // the allowed account: straight into the app, named on the Sign out button
@@ -1951,7 +1960,7 @@ test("login page: Continue with Google (verified, allowed email); other accounts
   await page.goto("/");
   await expect(page.getByTestId("login-google")).toHaveText("Continue with Google");
   await expect(page.getByTestId("login-github")).toHaveText("Continue with GitHub");
-  await context.addCookies([{ name: "fake_google_user", value: "stranger@example.com", url: "http://127.0.0.1:8799" }]);
+  await context.addCookies([{ name: "fake_google_user", value: "stranger@example.com", url: `http://127.0.0.1:${E2E_PORT}` }]);
   await page.getByTestId("login-google").click();
   await expect(page.locator(".login-card [role=alert]")).toContainText("Google account is not allowed");
   await context.clearCookies();
@@ -2369,6 +2378,7 @@ test("GitHub review sources: requests, mentions, overlap and persistence", async
   await page.screenshot({ path: test.info().outputPath("review-sources-mobile.png") });
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("GitHub reviews: PRs only cc'd by a bot are hidden unless asked for", async ({ page }) => {
   await ensureGithubSignIn(page);
   await page.route("**/api/v1/github/reviews*", async (route) => {
@@ -3935,6 +3945,7 @@ test("a reload (or closing the browser) brings back what was shown: view, PR tab
   await signOut(page);
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("PR Development: view the code of the main branch, Alt+← / Alt+→ between places, a UML class diagram", async ({ page }) => {
   const src = fs.readFileSync(`/tmp/waw-e2e-devsrc-${E2E_PORT}`, "utf-8").trim();
   await login(page);
@@ -6652,6 +6663,7 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   expect(errs).toEqual([]);
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("Agents: a sound of your choice when a session starts needing you", async ({ page }) => {
   // count the notes played (Web Audio) and the files played (<audio>)
   await page.addInitScript(() => {
@@ -7180,7 +7192,8 @@ test("Account menu: default agent and model for new sessions", async ({ page }) 
   await expect(dlg.getByTestId("agent-defaults-model")).toHaveValue("gpt-5");
   await dlg.getByTestId("agent-defaults-provider").selectOption("");
   await dlg.getByTestId("agent-defaults-save").click();
-  expect((await (await page.request.get("/api/v1/agent-defaults")).json()).provider).toBeNull();
+  await expect(dlg).toHaveCount(0);
+  await expect.poll(async () => (await (await page.request.get("/api/v1/agent-defaults")).json()).provider).toBeNull();
 });
 
 test("Account menu: API key files — select a file for the pool, find a working key, remove an added one", async ({ page }) => {

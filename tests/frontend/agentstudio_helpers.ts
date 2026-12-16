@@ -24,8 +24,9 @@ export async function login(page: Page): Promise<{ call: Call; errs: string[] }>
 
 /** Open Agent Studio, add a new store and a blank project in it. */
 export async function blankProject(page: Page, store: string, name = "Blank"): Promise<{ panel: Locator; view: Locator; project: string }> {
-  await page.getByTestId("activity-agentstudio").click();
   const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view");
+  // (an earlier test on this server may have left Agent Studio the open activity: clicking it again would fold it)
+  if (!(await panel.isVisible())) await page.getByTestId("activity-agentstudio").click();
   await expect(panel).toBeVisible();
   await panel.getByTestId("as-new-store").fill(store);
   await panel.getByTestId("as-new-store-go").click();

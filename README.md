@@ -223,8 +223,8 @@ separately (`~/.config/wiki-agent-workspace/config.toml`). Backup, restore and m
 ## Running the tests
 
 ```bash
-scripts/test.sh            # backend: pytest (~440 tests; real git + tmux + fake agents)
-scripts/test.sh --e2e      # + Playwright browser suite (~115 scenarios) against the production build
+scripts/test.sh            # backend: pytest on parallel workers (~1300 tests; real git + tmux + fake agents)
+scripts/test.sh --e2e      # + Playwright browser suite (~235 scenarios, in parallel shards) against the production build
 .venv/bin/python -m backend.app.workflows run-fixtures   # every revision-4 workflow fixture end to end, with the trace oracle (synthetic data)
 # or individually
 .venv/bin/python -m pytest tests/backend -q

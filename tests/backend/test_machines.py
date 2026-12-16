@@ -532,8 +532,8 @@ def test_real_openssh_chain_mux_and_strict_keys(tmp_path, sshd):
     import time
 
     dev = DevSettings()
-    dev.control_dir = tmp_path / "cm"
-    dev.control_dir.mkdir(mode=0o700)
+    dev.control_dir = conn.control_dir_for(tmp_path)  # as the app does: short enough for a socket under a deep tmp_path
+    dev.control_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     dev.known_hosts = tmp_path / "known_hosts"
     p, key = sshd["port"], sshd["key"]
     me = getpass.getuser()
