@@ -15,6 +15,7 @@ import { BadgeMode, countOf, setBadgeMode, unreadChanged, useInsightsUnread } fr
 import { utc8 } from "../time";
 import { confirmAction } from "./Confirm";
 import { tabGet, tabSet } from "../tabState";
+import { NewTodo, addTodos, openTodo, useTodoNames } from "../todos";
 
 /** Repo Insights: what happens in GitHub repositories — summaries of issues and pull requests, commits, RFCs and XPU
  * highlights — over a day, week, month, quarter, year or any dates. */
@@ -268,9 +269,12 @@ export function InsightsPanel({ active, onOpen, unread }: { active: string | nul
 /** Main page: a repository (reports, daily summaries, highlights) or the settings. */
 type OpenPr = (repo: string, number: number, title?: string) => void;
 
-export default function InsightsView({ repo, onOpenPrReview, sessions = [] }: { repo: string | null; onOpenPrReview?: OpenPr; sessions?: AgentSession[] }) {
+/** What to open when the page shows (a to-do's source): a report, or a daily summary's file. */
+export type InsightsJump = { repo: string; open: { kind: "report"; id: string } | { kind: "file"; path: string } };
+
+export default function InsightsView({ repo, onOpenPrReview, sessions = [], jump }: { repo: string | null; onOpenPrReview?: OpenPr; sessions?: AgentSession[]; jump?: InsightsJump | null }) {
   if (!repo) return <InsightsSettings />;
-  return <RepoPage key={repo} repo={repo} onOpenPrReview={onOpenPrReview} sessions={sessions} />;
+  return <RepoPage key={repo} repo={repo} onOpenPrReview={onOpenPrReview} sessions={sessions} jump={jump?.repo === repo ? jump.open : null} />;
 }
 
 type Tab = "reports" | "daily" | "highlights" | "chat";
@@ -307,12 +311,12 @@ function useExtendsLinks(box: React.RefObject<HTMLDivElement | null>, repo: stri
   }, [box, repo, onFound, onError, shown]);
 }
 
-function RepoPage({ repo, onOpenPrReview, sessions }: { repo: string; onOpenPrReview?: OpenPr; sessions: AgentSession[] }) {
+function RepoPage({ repo, onOpenPrReview, sessions, jump }: { repo: string; onOpenPrReview?: OpenPr; sessions: AgentSession[]; jump: InsightsJump["open"] | null }) {
   const [ov, setOv] = useState<Overview | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>(() => (tabGet("waw.insights.tab") as Tab) || "reports");
+  const [tab, setTab] = useState<Tab>(() => (jump ? (jump.kind === "file" ? "daily" : "reports") : (tabGet("waw.insights.tab") as Tab) || "reports"));
   useEffect(() => tabSet("waw.insights.tab", tab), [tab]);
-  const [open, setOpen] = useState<Opened | null>(null);
+  const [open, setOpen] = useState<Opened | null>(jump);
   const [readRev, setReadRev] = useState(0); // bumped by "mark read" on a selection: the open report / summary reloads its marks
   const [refs, setRefs] = useState(false);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -659,7 +663,7 @@ function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string
       {r.status === "failed" && <div className="banner warn small" role="alert">Failed: {r.error}</div>}
       {r.status === "interrupted" && <div className="banner warn small">Interrupted (the server restarted): make it again.</div>}
       {r.facts && <details className="small muted"><summary>Material</summary><ul>{r.facts.map((f) => <li key={f}>{f}</li>)}</ul></details>}
-      {text && <div ref={textRef} className="insights-report-text"><NewThings repo={repo} readKey={`r:${id}`} text={text} read={r.read_new ?? []} onRead={onRead} /></div>}
+      {text && <div ref={textRef} className="insights-report-text"><NewThings repo={repo} readKey={`r:${id}`} text={text} read={r.read_new ?? []} onRead={onRead} label={`Report ${r.label}`} /></div>}
       {text && r.status === "done" && (
         <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
           hint="A new discussion in the panel on the right, with the report as its material"
@@ -778,7 +782,7 @@ function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack }: { repo: st
       </div>
       {err && <div className="error-text small">{err}</div>}
       <div ref={textRef} className="insights-report-text">
-        {f.repo && f.name ? <NewThings repo={f.repo} readKey={`f:${f.name}`} text={rest.join("\n")} read={f.read_new ?? []} onRead={onRead} />
+        {f.repo && f.name ? <NewThings repo={f.repo} readKey={`f:${f.name}`} text={rest.join("\n")} read={f.read_new ?? []} onRead={onRead} label={head.replace(/^#+\s*/, "").slice(0, 200)} />
           : <MarkdownView text={rest.join("\n")} className="insights-md" />}
       </div>
       {!f.failed && (
@@ -792,13 +796,41 @@ function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack }: { repo: st
 }
 
 /** A summary or report whose new things can be marked read (click a NEW badge), or all at once; the lists count the unread ones. */
-export function NewThings({ repo, readKey, text, read: initial, onRead, save }: { repo: string; readKey: string; text: string; read: string[]; onRead: () => void;
+/** A new thing the to-do list asked to show (in the summary, report or digest opened for it): scrolled to once it shows. */
+let pendingFocus: { repo: string; name: string } | null = null;
+export function focusNewThing(repo: string, name: string) { pendingFocus = { repo, name }; }
+
+/** A new thing's to-do: its name as written and the bullet or paragraph it is in (plain text). */
+function thingOf(b: HTMLElement): { title: string; context: string } {
+  const title = (b.nextElementSibling?.textContent ?? b.dataset.newName ?? "").replace(/\s+/g, " ").trim();
+  const where = b.closest("li, p, td");
+  let context = title;
+  if (where) {
+    const c = where.cloneNode(true) as HTMLElement;
+    c.querySelectorAll(".waw-new-badge, .waw-todo-add, ul, ol").forEach((x) => x.remove());
+    context = (c.textContent ?? "").replace(/\s+/g, " ").trim();
+  }
+  return { title, context: context.slice(0, 4000) };
+}
+
+export function NewThings({ repo, readKey, text, read: initial, onRead, save, label }: { repo: string; readKey: string; text: string; read: string[]; onRead: () => void;
   /** marks them read (or unread) elsewhere than Repo Insights (AI Radar); returns what is read now */
-  save?: (names: string[], on: boolean) => Promise<string[]> }) {
+  save?: (names: string[], on: boolean) => Promise<string[]>;
+  /** what the text is, as its to-dos show where they came from (e.g. "Daily 2026-12-01") */
+  label?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [read, setRead] = useState<string[]>(initial);
   const [names, setNames] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const todos = useTodoNames(repo);
+  const todoKey = Object.entries(todos).map(([k, v]) => `${k}=${v.status}`).join("\n");
+  const radar = repo === "AI Radar";
+  const addTodo = async (bs: HTMLElement[]) => {
+    const items: NewTodo[] = bs.map((b) => ({ ...thingOf(b), source: radar ? "radar" : "insights", repo, source_key: readKey, source_label: label ?? null }));
+    if (!items.length) return;
+    setErr(null);
+    try { await addTodos(items); } catch (e) { setErr((e as ApiError).message); }
+  };
   useEffect(() => setRead(initial), [readKey, initial.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const el = box.current;
@@ -815,9 +847,38 @@ export function NewThings({ repo, readKey, text, read: initial, onRead, save }: 
       b.textContent = on ? "READ" : "NEW";
       b.title = on ? "Read: click to mark it unread" : "New to the project: click to mark it read";
       b.closest("li, p, td")?.classList.toggle("waw-new-read", on);
+      const name = b.nextElementSibling;
+      let add = name?.nextElementSibling as HTMLElement | null | undefined;
+      if (name && !add?.classList.contains("waw-todo-add")) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "waw-todo-add";
+        btn.dataset.todoName = n;
+        btn.dataset.testid = "new-todo-add";
+        name.after(btn);
+        add = btn;
+      }
+      if (add) {
+        const t = todos[n];
+        add.classList.toggle("in", !!t);
+        add.classList.toggle("done", t?.status === "done");
+        // shown by CSS (::after), so that the text of the line (selections, quotes, searches) stays without it
+        add.dataset.label = t ? (t.status === "done" ? "✓ Done" : "✓ To-do") : "＋ To-do";
+        add.setAttribute("aria-label", t ? "Open its to-do" : "Add to the to-do list");
+        add.title = t ? "In your to-do list: click to open it there" : "Add it to your to-do list, to follow it up";
+      }
     });
     setNames((old) => (old.join("\n") === [...all].join("\n") ? old : [...all]));
-  }, [text, read]);
+    if (pendingFocus && pendingFocus.repo === repo) {
+      const hit = el.querySelector<HTMLElement>(`.waw-new-badge[data-new-name="${CSS.escape(pendingFocus.name)}"]`);
+      if (hit) {
+        pendingFocus = null;
+        const row = hit.closest<HTMLElement>("li, p, td") ?? hit;
+        row.classList.add("waw-new-focus");
+        setTimeout(() => row.scrollIntoView({ block: "center" }), 0);
+      }
+    }
+  }, [text, read, todoKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const mark = async (list: string[], on: boolean) => {
     if (!list.length) return;
     setErr(null);
@@ -827,12 +888,35 @@ export function NewThings({ repo, readKey, text, read: initial, onRead, save }: 
     } catch (e) { setErr((e as ApiError).message); }
   };
   const onClick = (e: React.MouseEvent) => {
+    const td = (e.target as HTMLElement).closest<HTMLElement>(".waw-todo-add[data-todo-name]");
+    if (td) {
+      e.preventDefault();
+      e.stopPropagation();
+      const hit = todos[td.dataset.todoName!];
+      const badge = td.previousElementSibling?.previousElementSibling as HTMLElement | null;
+      if (hit) openTodo(hit.id);
+      else if (badge) void addTodo([badge]);
+      return;
+    }
     const b = (e.target as HTMLElement).closest<HTMLElement>(".waw-new-badge[data-new-name]");
     if (!b?.dataset.newName) return;
     e.preventDefault();
     void mark([b.dataset.newName], !read.includes(b.dataset.newName));
   };
   const unread = names.filter((n) => !read.includes(n)).length;
+  const notListed = names.filter((n) => !todos[n]);
+  const addAll = () => {
+    const el = box.current;
+    if (!el) return;
+    const seen = new Set<string>();
+    const bs = [...el.querySelectorAll<HTMLElement>(".waw-new-badge[data-new-name]")].filter((b) => {
+      const n = b.dataset.newName!;
+      if (!n || todos[n] || seen.has(n)) return false;
+      seen.add(n);
+      return true;
+    });
+    void addTodo(bs);
+  };
   return (
     <>
       {names.length > 0 && (
@@ -842,6 +926,8 @@ export function NewThings({ repo, readKey, text, read: initial, onRead, save }: 
           <span className="spacer" />
           <button className="btn small" disabled={unread === 0} onClick={() => void mark(names.filter((n) => !read.includes(n)), true)} data-testid="insights-new-all-read">Mark all read</button>
           <button className="btn small" disabled={unread === names.length} onClick={() => void mark(names.filter((n) => read.includes(n)), false)} data-testid="insights-new-all-unread">Mark all unread</button>
+          <button className="btn small" disabled={notListed.length === 0} onClick={addAll} title="Add every new thing here that is not in your to-do list yet, to follow them up"
+            data-testid="insights-new-all-todo">＋ All to to-do{notListed.length && notListed.length < names.length ? ` (${notListed.length})` : ""}</button>
         </div>
       )}
       {err && <div className="error-text small">{err}</div>}

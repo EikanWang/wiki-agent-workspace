@@ -163,6 +163,8 @@ def _about(ctx: AppContext, wid: str, wss: dict[str, dict[str, Any]], doc: Any, 
     if d is not None:
         if d[0] == "@radar":
             return {"area": "radar", **base, "title": title, "context": {"material": d[1]}}
+        if d[0] == "@todos":
+            return {"area": "todos", **base, "title": title, "context": {"todo": d[1].removeprefix("todo:")}}
         return {"area": "insights", **base, "title": title, "context": {"repo": d[0], "material": d[1]}}
     return {"area": "chat", **base, "title": title, "context": {"about": chat_about(ctx, wid, path), "scope": chat_scope(ctx, wid, path)}}
 

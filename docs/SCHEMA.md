@@ -46,7 +46,7 @@ named_workspaces 1─* terminals  (named_workspaces.folders: JSON list of worksp
 github_pr_drafts, review_cases, review_lessons: per pull request / repository (owner/name)
 machines ── machine_jobs, machine_recipe_state *─1 machine_recipes   (by machine name)
 bench_defs, bench_runs (soft ref → dev_workspaces, dev_task_runs)
-kv_settings, login_sessions, idempotency_keys, alembic_version: standalone
+kv_settings, todos, login_sessions, idempotency_keys, alembic_version: standalone
 ```
 
 ---
@@ -206,7 +206,7 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `chat_local:<ws>:<path>`, `local_chats` | A Local chat (`{path, kind, cwd, machine?, wiki?}`); the list of them. A machine chat uses the same record with `drive` (the machine it drives) and `mode` (`server` or `machine`; `machine` set in machine mode). |
 | `machine_chats` | The machine chats (Machines view; `[{workspace_id, path}]`), listed apart from `local_chats`. |
 | `chat_trend:<ws>:<path>`, `insights_chats:<repo>` | A Repo Insights trend chat's repository; the trend chats of a repository. |
-| `insights_disc:<repo>:<key>`, `insights_disc_doc:<ws>:<path>`, `chat_insights:<ws>:<path>` | Repo Insights discussions: the chat holding the discussions of a material (e.g. `report:<id>`); the material of such a chat; the repository of a chat about reports. |
+| `insights_disc:<repo>:<key>`, `insights_disc_doc:<ws>:<path>`, `chat_insights:<ws>:<path>` | Repo Insights discussions: the chat holding the discussions of a material (e.g. `report:<id>`); the material of such a chat; the repository of a chat about reports. AI Radar's discussions are kept under the repository `@radar`, the to-dos' under `@todos` (key `todo:<todos.id>`). |
 | `chat_radar:<ws>:<path>`, `radar_chats` | An AI Radar chat; the list of them. |
 | `chat_private:<ws>:<path>` | A chat only its owner can read (`{owner}`: the login identity): a discussion of a post of someone followed in AI Radar · People. Left out of the backup export with its document, threads, messages and jobs. |
 | `local_roots` | Local files: the root folders listed (absolute paths, `<machine>:/path` on a machine). |
@@ -223,6 +223,31 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 | `key` | TEXT, PK | Setting name (see above). |
 | `value` | TEXT (JSON) | Setting value. |
 | `updated_at` | DATETIME | Last change. |
+
+## `todos` — the to-do list (new things to follow up)
+
+A new thing of Repo Insights or AI Radar (a name marked 🆕 in a daily summary, a report or a digest) added to the
+to-do list, or a to-do added by hand (`backend/app/todos.py`). The same new thing of the same repository is added
+once. Its discussions with the agent are `kv_settings` `insights_disc:@todos:todo:<id>`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | UUID, PK | To-do id. |
+| `title` | TEXT | What to follow up: the new thing's name, or your own text. |
+| `notes` | TEXT | Your notes. |
+| `status` | VARCHAR(12) | `open`, `doing` (in progress) or `done`. |
+| `source` | VARCHAR(12) | Where it came from: `insights`, `radar` or `manual`. |
+| `repo` | TEXT, nullable, indexed | The Repo Insights repository (`owner/name`), `AI Radar`, or null (by hand). |
+| `source_key` | TEXT, nullable | What it was seen in: a Repo Insights summary file (`f:<file name>`) or report (`r:<id>`); an AI Radar daily digest (`d:<day>`) or report (`r:<id>`). |
+| `source_label` | TEXT, nullable | How that is shown (e.g. `Daily 2026-12-01`, a report's label). |
+| `name_key` | TEXT, nullable | The new thing's name as read marks keep it (lower case, spaces collapsed): one to-do per name and `repo`. |
+| `context` | TEXT | The bullet or paragraph it appeared in (plain text). |
+| `assignee` | VARCHAR(100), nullable | The GitHub login it is assigned to. |
+| `due` | VARCHAR(10), nullable | Due date (`YYYY-MM-DD`). |
+| `issue_url` | TEXT, nullable | The GitHub issue made for it (or linked to it). |
+| `created_at` | DATETIME | Added. |
+| `updated_at` | DATETIME | Last change. |
+| `done_at` | DATETIME, nullable | When it was marked done (null while not done). |
 
 ## `documents` — identity of a Markdown file
 

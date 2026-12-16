@@ -15,7 +15,7 @@ Contents: [Signing in](#signing-in) · [Window layout](#window-layout) · [Folde
 [Editing through the agent](#editing-through-the-agent) · [Locks](#locks) · [Diff review](#diff-review) ·
 [Reviews](#reviews-stash-then-submit) · [Committing, pushing, pull requests](#committing-pushing-pull-requests) ·
 [Recent work](#recent-work) · [Terminal](#terminal) · [Repo Insights](#repo-insights) · [AI Radar](#ai-radar) ·
-[Keyboard](#keyboard) · [Mobile](#mobile)
+[To-do list](#to-do-list) · [Keyboard](#keyboard) · [Mobile](#mobile)
 
 ## Signing in
 
@@ -2586,6 +2586,32 @@ interests. A **•** on the icon means a new digest.
   new items then go to the model and into the digests, which every login sees). They are kept in
   `<state dir>/radar-people/` (outside the radar's data folder and any wiki folder) and are left out of the backup
   export, together with the discussions of their posts and the summaries.
+
+## To-do list
+
+The checklist icon in the activity bar: the new things of Repo Insights and AI Radar you want to follow up, and your
+own to-dos. Its red badge counts the to-dos that are overdue.
+
+- **Adding**: next to every NEW badge in a Repo Insights report or daily summary, and in an AI Radar digest or report,
+  **＋ To-do** adds that new thing to the list (with the line it appeared in and where it was seen); **＋ All to
+  to-do** in the bar above the text adds every new thing there that is not in the list yet. A new thing is in the
+  list once per repository (or once for AI Radar), even if another day or report names it again; its button then
+  reads **✓ To-do** (or **✓ Done**) and opens it in the list. Adding a to-do does not mark anything read. **New
+  to-do…** at the top of the list adds one of your own.
+- **Following up**: each to-do has a status (**Open**, **In progress**, **Done** — or tick its box in the list), notes,
+  a due date (past it, an *overdue* badge shows and the to-do goes to the top) and a GitHub user it is assigned to
+  (their avatar links to their GitHub page; when the server is signed in to GitHub, the field suggests logins). The
+  sidebar filters the list by status, assignee (or nobody) and where it came from, with counts.
+- **Open it ↗** goes back to the summary, report or digest the to-do came from, scrolled to the new thing.
+- **💬 Ask the agent** starts a discussion in the panel on the right, with the to-do (status, assignee, due date,
+  notes, issue) and the whole summary, report or digest it came from as material: by default it asks where it stands
+  and what to do next. Each further question is one more discussion there; they are also listed in Agent sessions.
+- **Create issue…** (only for the server's owner signed in with GitHub, like PR Review): opens a GitHub issue in the
+  repository you choose (by default the to-do's Repo Insights repository), with the to-do's line, notes and source
+  as its text, assigned to the to-do's assignee, and links it to the to-do. GitHub only assigns people who have
+  access to that repository; otherwise the issue is made unassigned and a warning says so. **Unlink** forgets the
+  link (the issue stays on GitHub).
+- The to-dos are kept in the app's database (`todos`), so they are in the backup export.
 
 ## Keyboard
 

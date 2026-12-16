@@ -35,13 +35,15 @@ import { splitLocal } from "./localPath";
 import WorkspaceMenu from "./components/WorkspaceMenu";
 import AccountMenu from "./components/AccountMenu";
 import ReviewsPanel, { loadReviews, reviewBadge, useReviews } from "./components/ReviewsPanel";
-import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, SessionsIcon, StudioIcon, TerminalIcon, WikiIcon } from "./components/Icons";
+import { CodeIcon, DashboardIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, SessionsIcon, StudioIcon, TerminalIcon, TodoIcon, WikiIcon } from "./components/Icons";
 import ConversationsPage, { Conversation, ConversationsPanel, useConvFilters, useConversations } from "./components/Conversations";
 import RadarView, { RadarNav, RadarPanel, useRadarFresh } from "./components/Radar";
+import TodoView, { TODO_NAV, TodoNav, TodoPanel } from "./components/Todos";
+import { Todo, overdue, useOpenTodo, useTodos } from "./todos";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import { createTeamSession, TeamSession } from "./components/AgentSystems";
 import AgentStudioView, { useStudioNav, type StudioLink } from "./components/AgentStudio";
-import InsightsView, { InsightsPanel } from "./components/Insights";
+import InsightsView, { InsightsJump, InsightsPanel, focusNewThing } from "./components/Insights";
 import TerminalsPanel from "./components/TerminalsPanel";
 import { useGhAutoRefresh } from "./ghRefresh";
 import AgentMonitor, { AgentsPanel, Watch } from "./components/AgentMonitor";
@@ -76,10 +78,10 @@ const ACTIVITY_BAR_PX = 45;
 /** the strip a folded side list (or the hidden sidebar) leaves, to click it open again */
 const FOLD_STRIP_PX = 22;
 const SIDEBAR_VIEW_NAMES: Record<Prefs["sidebarView"], string> = {
-  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", machines: "Machines", agentstudio: "Agent Studio",
+  files: "Wiki", sessions: "Agent sessions", local: "Local files", reviews: "Reviews", development: "PR Development", agents: "Agents", terminal: "Terminal", insights: "Repo Insights", radar: "AI Radar", todos: "To-do list", machines: "Machines", agentstudio: "Agent Studio",
 };
 
-type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "machines" | "agentstudio" | "sessions";
+type View = "document" | "terminal" | "diff" | "chats" | "development" | "local" | "agents" | "insights" | "radar" | "todos" | "machines" | "agentstudio" | "sessions";
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
@@ -449,6 +451,7 @@ export default function App() {
       if (prefs.sidebarView === "agents") setView("agents"); // the Agents activity always shows the agents' status
       else if (prefs.sidebarView === "insights") setView("insights");
       else if (prefs.sidebarView === "radar") setView("radar");
+      else if (prefs.sidebarView === "todos") setView("todos");
       else if (prefs.sidebarView === "machines") setView("machines");
       else if (prefs.sidebarView === "agentstudio") setView("agentstudio");
       else if (prefs.sidebarView === "terminal") setView("terminal"); // the Terminal activity: the terminals
@@ -549,7 +552,7 @@ export default function App() {
       if (t?.closest(".xterm, .monaco-editor")) return;
       e.preventDefault();
       updatePrefs({ sidebarView: "files", listOpen: true });
-      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "machines" || v === "agentstudio" ? "document" : v));
+      setView((v) => (v === "development" || v === "local" || v === "agents" || v === "insights" || v === "radar" || v === "todos" || v === "machines" || v === "agentstudio" ? "document" : v));
       setSearchFocus((k) => k + 1);
     };
     window.addEventListener("keydown", onKey);
@@ -748,6 +751,13 @@ export default function App() {
   useEffect(() => { if (insightsRepo) tabSet("waw.insights.repo", insightsRepo); }, [insightsRepo]);
   const [radarNav, setRadarNav] = useState<RadarNav>(() => { try { return JSON.parse(tabGet("waw.radar.nav") || "") as RadarNav; } catch { return { tab: "digest" }; } });
   useEffect(() => { tabSet("waw.radar.nav", JSON.stringify(radarNav)); }, [radarNav]);
+  const [todoNav, setTodoNav] = useState<TodoNav>(() => { try { return { ...TODO_NAV, ...JSON.parse(tabGet("waw.todos.nav") || "") } as TodoNav; } catch { return TODO_NAV; } });
+  useEffect(() => { tabSet("waw.todos.nav", JSON.stringify(todoNav)); }, [todoNav]);
+  const todoList = useTodos(!!authed);
+  const todosLate = (todoList.todos ?? []).filter(overdue).length;
+  // a to-do's "Open it": the summary / report to open once Repo Insights shows (used when its page mounts)
+  const [insightsJump, setInsightsJump] = useState<InsightsJump | null>(null);
+  useEffect(() => { if (insightsJump) setInsightsJump(null); }, [insightsJump]);
   const machinesState = useMachines(!!authed);
   const [studioNav, setStudioNav] = useStudioNav();
   const [teamSession] = useState(createTeamSession);
@@ -787,7 +797,7 @@ export default function App() {
     const keep = fromRadar.current && sidebarView === "radar" && view === "document";
     fromRadar.current = false;
     if (keep) return;
-    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "machines" || sidebarView === "agentstudio") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
+    if (uiRestored && (sidebarView === "agents" || sidebarView === "insights" || sidebarView === "radar" || sidebarView === "todos" || sidebarView === "machines" || sidebarView === "agentstudio") && (view === "document" || view === "terminal" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     if (uiRestored && sidebarView === "terminal" && (view === "document" || view === "chats" || view === "diff")) updatePrefs({ sidebarView: "files" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -802,7 +812,7 @@ export default function App() {
   const openConversation = useCallback((c: Conversation) => {
     const x = c.context as Record<string, string | number | boolean | null>;
     setConvOpen(c.thread_id);
-    if (c.area === "local" || c.area === "machine" || c.area === "insights" || (c.area === "radar" && !c.context.item)) setConvJump((n) => n + 1);
+    if (c.area === "local" || c.area === "machine" || c.area === "insights" || c.area === "todos" || (c.area === "radar" && !c.context.item)) setConvJump((n) => n + 1);
     if (c.side) {
       writePersistentState(`chat.focusSide.${c.document_id}`, c.thread_id);
       setTimeout(() => window.dispatchEvent(new Event("waw-focus-side")), 0);
@@ -838,6 +848,10 @@ export default function App() {
         setInsightsRepo(String(x.repo));
         setView("insights");
         return;
+      case "todos":
+        setTodoNav((n) => ({ ...n, id: String(x.todo) }));
+        setView("todos");
+        return;
       case "radar":
         if (!x.item) {
           if (x.chat) chatOf("trend.chat.AI Radar");
@@ -852,6 +866,33 @@ export default function App() {
     void openDocument(c.path).then((ok) => { if (ok) setMobilePane("chat"); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPr, openDev, openChats, openDocument, switchWorkspace, machineChatPane, radarNav, panelOpen]);
+
+  // the To-do list: a to-do's ✓ To-do badge opens it there; its "Open it" goes back to the new thing where it was seen
+  const showTodo = useCallback((id: string) => {
+    setTodoNav((n) => ({ ...n, id }));
+    updatePrefs({ sidebarView: "todos", listOpen: true });
+    setView("todos");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useOpenTodo(showTodo);
+  const openTodoSource = useCallback((t: Todo) => {
+    const key = t.source_key ?? "";
+    const id = key.slice(2);
+    if (t.name_key && t.repo) focusNewThing(t.repo, t.name_key);
+    if (t.source === "insights" && t.repo) {
+      if (key.startsWith("r:")) setInsightsJump({ repo: t.repo, open: { kind: "report", id } });
+      else if (t.source_path) setInsightsJump({ repo: t.repo, open: { kind: "file", path: t.source_path } });
+      setInsightsRepo(t.repo);
+      updatePrefs({ sidebarView: "insights", listOpen: true });
+      setView("insights");
+    } else if (t.source === "radar") {
+      setRadarNav(key.startsWith("r:") ? { tab: "reports", report: id } : { tab: "digest", day: id, weekly: false });
+      updatePrefs({ sidebarView: "radar", listOpen: true });
+      setView("radar");
+    } else return;
+    setConvJump((n) => n + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ---------------------------------------------------------------- global events
   useEffect(() => {
@@ -1156,7 +1197,7 @@ export default function App() {
           <span className="muted small hide-mobile" title={activeWsInfo?.root ?? boot.workspace.root}>{activeWsInfo?.name ?? boot.workspace.name}{(activeWsInfo?.git ?? boot.workspace.git)?.branch ? ` · ${(activeWsInfo?.git ?? boot.workspace.git)!.branch}` : ""}</span>
         )}
         <span className="spacer" />
-        {panelDoc && view !== "agents" && view !== "insights" && view !== "radar" && !terminalMode && (
+        {panelDoc && view !== "agents" && view !== "insights" && view !== "radar" && view !== "todos" && !terminalMode && (
           <div className="session-area" data-testid="session-area">
             <span className="muted small hide-mobile">Document session</span>
             <button className="btn small session-btn" onClick={() => setShowSessions(true)} data-testid="session-button" title="Choose or link the session new discussions use">
@@ -1195,7 +1236,7 @@ export default function App() {
       {!watcherReady && <div className="banner">The file watcher is still indexing this workspace; until it finishes, use the ↻ button in the file tree to see new files and changes.</div>}
 
       <TeamSession.Provider value={teamSession}>
-      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentstudio" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
+      <main className={`layout view-${view === "diff" || view === "chats" || view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "todos" || view === "machines" || view === "agentstudio" || view === "sessions" ? "terminal" : view} ${view === "diff" ? "view-diff" : ""} ${view === "chats" ? "view-chats" : ""} ${view === "document" && !panelDoc ? "no-panel" : ""} ${centerFolded ? "center-folded" : ""}`} data-testid="layout">
         <aside className={`sidebar with-activity ${listOpen ? "" : "list-folded"}`} data-list={listOpen ? "open" : "folded"}>
           {!sidebarOpen && (
             <button className="sidebar-strip" onClick={() => setSidebarOpen(() => true)} title="Show the sidebar" aria-label="Show the sidebar" data-testid="sidebar-unhide">
@@ -1204,7 +1245,7 @@ export default function App() {
           )}
           <nav className="activity-bar" aria-label="Sidebar views">
             <ActivityButtons order={orderOf(prefs.activityOrder)} onOrder={(o) => updatePrefs({ activityOrder: o })} buttons={{
-              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentstudio" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
+              files: <button className={sidebarView === "files" ? "active" : ""} onClick={() => { if (sidebarView === "files") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "files", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "todos" || view === "machines" || view === "agentstudio" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Wiki: read, discuss and edit the wiki folders with the agent" aria-label="Wiki" aria-pressed={sidebarView === "files"} data-testid="activity-files">
                 <WikiIcon size={20} />
               </button>,
               sessions: <button className={sidebarView === "sessions" ? "active" : ""} onClick={() => { if (sidebarView === "sessions" && view === "sessions") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "sessions", listOpen: true }); setView("sessions"); }}
@@ -1217,7 +1258,7 @@ export default function App() {
                 <FilesIcon size={20} />
               </button>,
               reviews: hub?.available ? (
-                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "machines" || view === "agentstudio" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
+                <button className={sidebarView === "reviews" ? "active" : ""} onClick={() => { if (sidebarView === "reviews") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "reviews", listOpen: true }); if (view === "development" || view === "local" || view === "agents" || view === "insights" || view === "radar" || view === "todos" || view === "machines" || view === "agentstudio" || view === "sessions" || sidebarView === "terminal") setView("document"); }} title="Pull requests waiting for your review" aria-label="Reviews" aria-pressed={sidebarView === "reviews"} data-testid="activity-reviews">
                   <PullRequestIcon size={20} />
                   {reviewBadge(reviews.queue) > 0 && <span className="activity-badge" data-testid="activity-reviews-badge">{reviewBadge(reviews.queue)}</span>}
                 </button>
@@ -1245,6 +1286,11 @@ export default function App() {
                 title="AI Radar: what is new in AI / deep learning — papers, models, releases, lab blogs — in daily and weekly digests, with the trends" aria-label="AI Radar" aria-pressed={sidebarView === "radar"} data-testid="activity-radar">
                 <RadarIcon size={20} />
                 {radarFresh && <span className="activity-badge unread" title="A new digest" data-testid="activity-radar-badge">•</span>}
+              </button>,
+              todos: <button className={sidebarView === "todos" ? "active" : ""} onClick={() => { if (sidebarView === "todos") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "todos", listOpen: true }); setView("todos"); }}
+                title="To-do list: the new things of Repo Insights and AI Radar (and your own) to follow up — status, notes, due dates, GitHub assignees and issues" aria-label="To-do list" aria-pressed={sidebarView === "todos"} data-testid="activity-todos">
+                <TodoIcon size={20} />
+                {todosLate > 0 && <span className="activity-badge todos-late" title={`${todosLate} to-do(s) overdue`} data-testid="activity-todos-badge">{todosLate > 99 ? "99+" : todosLate}</span>}
               </button>,
               machines: <button className={sidebarView === "machines" ? "active" : ""} onClick={() => { if (sidebarView === "machines") { updatePrefs({ listOpen: !listOpen }); if (listOpen) return; } updatePrefs({ sidebarView: "machines", listOpen: true }); setView("machines"); }}
                 title="Machines: this server and SSH machines to work on — connection checks, host keys, keys, what they have" aria-label="Machines" aria-pressed={sidebarView === "machines"} data-testid="activity-machines">
@@ -1338,6 +1384,11 @@ export default function App() {
           {sidebarView === "radar" && (
             <div className="sidebar-content">
               <RadarPanel nav={view === "radar" ? radarNav : null} onNav={(n) => { setRadarNav(n); setView("radar"); }} owner={!!hub?.available} />
+            </div>
+          )}
+          {sidebarView === "todos" && (
+            <div className="sidebar-content">
+              <TodoPanel todos={todoList.todos} nav={todoNav} onNav={(n) => { setTodoNav(n); setView("todos"); }} />
             </div>
           )}
           {sidebarView === "machines" && (
@@ -1516,7 +1567,7 @@ export default function App() {
 
         {view === "insights" && authed && (
           <section className="center insights-center">
-            <InsightsView key={convJump} repo={insightsRepo} sessions={sessions}
+            <InsightsView key={convJump} repo={insightsRepo} sessions={sessions} jump={insightsJump}
               onOpenPrReview={hub?.available ? (r, n, t) => { updatePrefs({ sidebarView: "reviews", listOpen: true }); setView("document"); openPr(r, n, t ? `#${n} ${t}` : undefined); } : undefined} />
           </section>
         )}
@@ -1527,6 +1578,11 @@ export default function App() {
               if (r.pr) { openPr(r.pr.repo, r.pr.number); return; }
               if (await openDocument(r.path)) setDocTabs((tabs) => tabs.map((t) => (t.path === r.path ? { ...t, title: r.title } : t)));
             }} />
+          </section>
+        )}
+        {view === "todos" && authed && (
+          <section className="center insights-center">
+            <TodoView key={convJump} todos={todoList.todos} nav={todoNav} onNav={setTodoNav} sessions={sessions} owner={!!hub?.available} onSource={openTodoSource} />
           </section>
         )}
         {view === "agentstudio" && authed && (

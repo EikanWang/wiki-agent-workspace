@@ -447,6 +447,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .radar import routes as radar_routes
 
     api.include_router(radar_routes.router)
+    from . import todos
+
+    api.include_router(todos.router)
     app.include_router(api)
     app.include_router(dev_proxy.router)  # /dev-editor/<id>/… (the editor, through the app's login)
 

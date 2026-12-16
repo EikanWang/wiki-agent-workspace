@@ -344,7 +344,7 @@ function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, o
       <div ref={textRef} className="insights-report-text radar-digest-text" onClickCapture={openLink}
         title="Links open in the reader, where you discuss any part with the agent (Ctrl/⌘-click: the original page)">
         {kind === "daily"
-          ? <NewThings repo="AI Radar" readKey={`d:${day}`} text={d.text.replace(/^# .*\n/, "")} read={read} onRead={() => undefined} save={(names, on) => saveRead(`d:${day}`, names, on)} />
+          ? <NewThings repo="AI Radar" readKey={`d:${day}`} text={d.text.replace(/^# .*\n/, "")} read={read} onRead={() => undefined} save={(names, on) => saveRead(`d:${day}`, names, on)} label={`Daily digest ${day}`} />
           : <MarkdownView text={d.text.replace(/^# .*\n/, "")} className="insights-md" />}</div>
       <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-sel"
         hint="A new discussion in the panel on the right, with the digest as its material"
@@ -516,7 +516,7 @@ function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted }: { id: str
       {opening && <div className="muted small" data-testid="radar-opening">Opening {opening} in the reader…</div>}
       {r.status === "done" && (
         <div ref={textRef} className="insights-report-text radar-digest-text radar-report-text" onClickCapture={openLink} title="Links open in the reader (Ctrl/⌘-click: the original page)">
-          <NewThings repo="AI Radar" readKey={`r:${id}`} text={text} read={read} onRead={() => undefined} save={(names, on) => saveRead(`r:${id}`, names, on)} />
+          <NewThings repo="AI Radar" readKey={`r:${id}`} text={text} read={read} onRead={() => undefined} save={(names, on) => saveRead(`r:${id}`, names, on)} label={`Report ${r.label}`} />
         </div>
       )}
       {r.status === "done" && <SelectionAsk container={textRef} within=".radar-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-report-sel"

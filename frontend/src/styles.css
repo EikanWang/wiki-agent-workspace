@@ -2826,3 +2826,36 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .wfx-ports { width: auto; }
 .wfx-ports td { padding-right: 14px; word-break: break-word; }
 /* ===== end of the Workflows additions ===== */
+
+/* To-do list (new things of Repo Insights / AI Radar to follow up) */
+.markdown-body .waw-todo-add { margin-left: 6px; padding: 0 6px; border: 1px dashed var(--new); border-radius: 4px; background: transparent; color: var(--new);
+  font-size: 0.72em; font-weight: 600; line-height: 1.5; vertical-align: 0.12em; cursor: pointer; opacity: 0.7; }
+.markdown-body .waw-todo-add::after { content: attr(data-label); }
+.markdown-body .waw-todo-add:hover { opacity: 1; background: var(--new-bg); }
+.markdown-body .waw-todo-add.in { border-style: solid; opacity: 1; }
+.markdown-body .waw-todo-add.done { border-color: var(--border); color: var(--muted); }
+.markdown-body .waw-new-focus { outline: 2px solid var(--new); outline-offset: 2px; }
+.todo-panel { display: flex; flex-direction: column; }
+.todo-panel .list-item { align-items: center; }
+.todo-filter-head { padding: 8px 10px 2px; text-transform: uppercase; letter-spacing: 0.04em; font-size: 11px; }
+.todo-new input { flex: 1; min-width: 0; }
+.todo-list { display: flex; flex-direction: column; overflow: auto; min-height: 0; }
+.todo-item { justify-content: flex-start; align-items: flex-start; gap: 8px; }
+.todo-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.todo-item-title { overflow-wrap: anywhere; }
+.todo-item.done .todo-item-title { text-decoration: line-through; color: var(--muted); }
+.chip.todo-doing { background: var(--accent); color: var(--primary); }
+.chip.todo-due.overdue { background: var(--red); color: #fff; font-weight: 600; }
+.chip.todo-due.today { background: var(--new-bg); color: var(--new); }
+.todo-detail { display: flex; flex-direction: column; gap: 10px; }
+.todo-title-input { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; }
+.todo-fields { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; }
+.todo-fields > label { display: contents; }
+.todo-assignee-input { width: 180px; }
+.todo-issue-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.todo-issue-form .row > .muted:first-child { width: 80px; }
+.todo-issue-form .grow { flex: 1; }
+.todo-context { margin: 0; padding: 4px 10px; border-left: 3px solid var(--new); background: var(--new-bg); }
+.todo-notes { display: flex; flex-direction: column; gap: 4px; }
+.todo-notes textarea { width: 100%; resize: vertical; }
+.activity-badge.todos-late { background: var(--red); color: #fff; }

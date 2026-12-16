@@ -585,6 +585,9 @@ backend/app/
                    (kv chat_private:…, read only by their owner via chats.can_read_chat); scrub_export strips it all
                    from the backup
     routes.py      /radar/… (/radar/people… behind github_hub.require_owner, like PR Review)
+  todos.py         the to-do list (/todos/…): new things of Repo Insights / AI Radar (or your own) to follow up
+                   (table todos); its discussions (kv insights_disc:@todos:todo:<id>); GitHub issues and assignee
+                   suggestions behind github_hub.require_owner
 backend/migrations/   Alembic env + versions 0001 … 0027 (one hand-written file per schema change)
 vscode-extension/waw-dev/  the editor's integration extension (plain JS, no build step): Agent commands, quick fix,
                    inline completion provider, status bar; talks to /dev/ext/<id>/… with its token

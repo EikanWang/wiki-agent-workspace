@@ -3,9 +3,9 @@ import type React from "react";
 import { ApiError, del, get, patch } from "../api";
 import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
-import { ChatIcon, CodeIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, WikiIcon } from "./Icons";
+import { ChatIcon, CodeIcon, FilesIcon, InsightsIcon, PullRequestIcon, RadarIcon, ServerIcon, TodoIcon, WikiIcon } from "./Icons";
 
-export type ConvArea = "wiki" | "chat" | "local" | "machine" | "pr" | "dev" | "insights" | "radar";
+export type ConvArea = "wiki" | "chat" | "local" | "machine" | "pr" | "dev" | "insights" | "radar" | "todos";
 
 /** One agent conversation of the window (GET /conversations): a discussion, a chat or a side question of a chat. */
 export interface Conversation {
@@ -46,6 +46,7 @@ export const AREAS: { id: ConvArea; label: string; icon: (p: { size?: number }) 
   { id: "dev", label: "PR Development", icon: CodeIcon },
   { id: "insights", label: "Repo Insights", icon: InsightsIcon },
   { id: "radar", label: "AI Radar", icon: RadarIcon },
+  { id: "todos", label: "To-do list", icon: TodoIcon },
 ];
 const AREA = Object.fromEntries(AREAS.map((a) => [a.id, a])) as Record<ConvArea, (typeof AREAS)[number]>;
 
@@ -109,6 +110,9 @@ export function whereOf(c: Conversation): { text: string; title: string; mono?: 
       break;
     case "radar":
       add(x.chat ? "radar chat" : str(x.item) ?? str(x.material), "about", !!x.item);
+      break;
+    case "todos":
+      add("to-do", "a to-do of your list");
       break;
   }
   return out;

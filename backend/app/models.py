@@ -154,6 +154,28 @@ class KvSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class Todo(Base):
+    """A to-do: a new thing of Repo Insights or AI Radar (or your own) to follow up, maybe assigned to a GitHub user."""
+
+    __tablename__ = "todos"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="open")  # open | doing | done
+    source: Mapped[str] = mapped_column(String(12), nullable=False, default="manual")  # insights | radar | manual
+    repo: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    source_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    name_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    context: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    assignee: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    due: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    issue_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class Document(Base):
     __tablename__ = "documents"
     __table_args__ = (UniqueConstraint("workspace_id", "path", name="uq_documents_workspace_path"),)

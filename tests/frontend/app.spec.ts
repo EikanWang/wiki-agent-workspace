@@ -6825,7 +6825,7 @@ test("activity bar: drag the icons into the order you like, or move them with th
   const initial = await order();
   expect(initial.slice(0, 2)).toEqual(["files", "sessions"]);
   expect(initial).not.toContain("agentsys");
-  expect(initial.slice(-6)).toEqual(["agents", "terminal", "insights", "radar", "machines", "agentstudio"]);
+  expect(initial.slice(-7)).toEqual(["agents", "terminal", "insights", "radar", "todos", "machines", "agentstudio"]);
   // drag Agents onto the top half of Wiki: it goes first
   const wiki = page.locator('[data-activity="files"]');
   await page.locator('[data-activity="agents"]').dragTo(wiki, { targetPosition: { x: 18, y: 4 } });
@@ -8015,10 +8015,10 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await expect(card(main)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("conv-parts-menu")).toHaveCount(0);
-    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ 7 of 8 parts");
+    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ 8 of 9 parts");
     await page.reload();
-    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ 7 of 8 parts");
-    await expect(page.getByTestId("conversations-panel").getByTestId("conv-parts")).toHaveText("⚙ 7/8");
+    await expect(pg.getByTestId("conv-parts")).toHaveText("⚙ 8 of 9 parts");
+    await expect(page.getByTestId("conversations-panel").getByTestId("conv-parts")).toHaveText("⚙ 8/9");
     await expect(card(main)).toBeVisible();
     await expect(card(local)).toHaveCount(0);
     await expect(page.getByTestId("conversations-panel").locator(`[data-thread="${local}"]`)).toHaveCount(0);
@@ -8795,4 +8795,61 @@ test("Workflows: add a template, see the loop on the canvas, edit and validate, 
     await call("DELETE", "/workflows/kernel-performance-optimization");
   }
   expect(errs).toEqual([]);
+});
+
+test("To-do list: a new thing of Repo Insights added from its NEW badge, followed up (assignee, due date, status, notes), discussed, and back to its summary", async ({ page }) => {
+  await login(page);
+  await page.getByTestId("activity-insights").click();
+  await page.locator('[data-testid="insights-repo"][data-repo="pytorch/pytorch"]').click();
+  await page.getByTestId("insights-tab-daily").click();
+  await page.locator('[data-testid="insights-day"][data-day="2026-11-10"]').click();
+  const dayView = page.getByTestId("insights-file-view");
+  const add = dayView.locator('.waw-todo-add[data-todo-name="ring buffer api"]').first();
+  await expect(add).toHaveAttribute("data-label", "＋ To-do");
+  try {
+    await add.click();
+    await expect(add).toHaveAttribute("data-label", "✓ To-do");
+    const listed = (await (await page.request.get("/api/v1/todos")).json()).todos as { title: string; context: string }[];
+    expect(listed.map((t) => t.title)).toEqual(["Ring buffer API"]);
+    expect(listed[0].context).toContain("a new API");
+    // its ✓ To-do opens it in the To-do list
+    await add.click();
+    await expect(page.getByTestId("todo-view")).toBeVisible();
+    const detail = page.getByTestId("todo-detail");
+    await expect(detail.getByTestId("todo-title")).toHaveValue("Ring buffer API");
+    await expect(detail.getByTestId("todo-context")).toContainText("a new API");
+    await detail.getByTestId("todo-assignee").fill("octocat");
+    await detail.getByTestId("todo-assignee-save").click();
+    await expect(page.locator('[data-testid="todo-item"]').first()).toContainText("octocat");
+    await detail.getByTestId("todo-due-input").fill("2020-01-01");
+    await expect(detail.getByTestId("todo-overdue")).toBeVisible();
+    await expect(page.getByTestId("activity-todos-badge")).toHaveText("1");
+    await detail.getByTestId("todo-status-doing").click();
+    await expect(page.locator('[data-testid="todo-item"]').first()).toHaveAttribute("data-status", "doing");
+    await detail.getByTestId("todo-notes").fill("Asked the team");
+    await detail.getByTestId("todo-title").click();
+    await expect.poll(async () => (await (await page.request.get("/api/v1/todos")).json()).todos[0].notes).toBe("Asked the team");
+    // the sidebar filters it by its assignee
+    await page.locator('[data-testid="todo-filter-assignee"][data-value="-"]').click();
+    await expect(page.getByTestId("todo-item")).toHaveCount(0);
+    await page.locator('[data-testid="todo-filter-assignee"][data-value="octocat"]').click();
+    await expect(page.getByTestId("todo-item")).toHaveCount(1);
+    // the agent discusses it with its summary as material
+    await detail.getByTestId("todo-ask").click();
+    await expect(page.locator('[data-testid="message-agent"][data-status="completed"]')).toContainText("echo: Help me follow up on “Ring buffer API”", { timeout: 20000 });
+    // done: the badge stops counting it; back to where it was seen
+    await detail.getByTestId("todo-status-done").click();
+    await expect(page.getByTestId("activity-todos-badge")).toHaveCount(0);
+    await detail.getByTestId("todo-source").click();
+    await expect(page.getByTestId("insights-file-view")).toContainText("Old day");
+    await expect(page.getByTestId("insights-file-view").locator('.waw-todo-add[data-todo-name="ring buffer api"]').first()).toHaveAttribute("data-label", "✓ Done");
+  } finally {
+    await page.evaluate(async () => {
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      for (const t of (await (await fetch("/api/v1/todos")).json()).todos as { id: string }[]) {
+        await fetch(`/api/v1/todos/${t.id}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf } });
+      }
+    });
+  }
+  await page.getByTestId("activity-files").click();
 });
