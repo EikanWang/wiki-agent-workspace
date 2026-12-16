@@ -60,7 +60,7 @@ RESERVED_OUTCOMES = ("end", "timeout")
 
 _default = PackageStore()
 _default.register(DEFAULT_SKILL, PACKAGES / "workflow-agent")
-_cache: dict[tuple[str, str, str], NativeRegistry] = {}
+_cache: dict[tuple[NativeRegistry, str, str, tuple[int, ...]], NativeRegistry] = {}
 
 
 def handler_of(agent_id: str) -> str:
@@ -178,7 +178,7 @@ def spec_problems(spec: Any, ap: str, base: NativeRegistry, releases: dict[str, 
                 if k not in MODEL_KEYS:
                     e(f"{ap}.model.{k}", "unknown_field", f"unknown field {k!r} (the format is closed)", f"remove {k!r}")
             ad = m.get("adapter")
-            if ad not in MODEL_ADAPTERS:
+            if not isinstance(ad, str) or ad not in MODEL_ADAPTERS:
                 e(f"{ap}.model.adapter", "unknown_adapter",
                   f"this host registers no model adapter {ad!r} (registered: {', '.join(MODEL_ADAPTERS)})")
             elif "settings" in m and not isinstance(m["settings"], dict):
@@ -248,7 +248,7 @@ def spec_problems(spec: Any, ap: str, base: NativeRegistry, releases: dict[str, 
             if not isinstance(ps, dict) or set(ps) - {"type", "required"} or "type" not in ps:
                 e(pp, "bad_port", "a port is {type, required?}")
                 continue
-            if ps["type"] not in base.types:
+            if not isinstance(ps["type"], str) or ps["type"] not in base.types:
                 e(f"{pp}.type", "unknown_type", f"{base.release} has no type {ps['type']!r}",
                   f"use one of: {', '.join(sorted(base.types))}")
             if "required" in ps and not isinstance(ps["required"], bool):
@@ -271,7 +271,7 @@ def spec_problems(spec: Any, ap: str, base: NativeRegistry, releases: dict[str, 
                     e(op, "bad_outcome", "an outcome lists distinct output ports")
                     continue
                 for x in ports:
-                    if x not in outs:
+                    if not isinstance(x, str) or x not in outs:
                         e(op, "unknown_port", f"{x!r} is not an output of this Agent", f"declare outputs.{x}")
                 used |= {x for x in ports if isinstance(x, str)}
             for x in outs:
@@ -317,7 +317,12 @@ def compose(base: NativeRegistry, agents: dict[str, Any], releases: dict[str, An
     Deterministic: the same base, Agents and packages give the same release (cached) and the same digest."""
     if not agents:
         return base
-    key = (base.release, base.digest, sha(agents))
+    # An Agent may bind a Skill from another release. Its availability and package root are not
+    # captured by the base manifest. Keep cached handlers local to the host and those packages.
+    refs = sorted({ref for spec in agents.values() if isinstance(spec, dict)
+                   and isinstance(ref := spec.get("skill", DEFAULT_SKILL), str)})
+    packages = {ref: skill_package(ref, base, releases) for ref in refs}
+    key = (base, base.digest, sha(agents), tuple(map(id, packages.values())))
     hit = _cache.get(key)
     if hit is not None:
         return hit
@@ -332,10 +337,10 @@ def compose(base: NativeRegistry, agents: dict[str, Any], releases: dict[str, An
     added = []
     for aid in sorted(agents):
         spec = agents[aid]
-        if aid in bad or handler_of(aid) in reg.handlers:
+        if not ID_RE.fullmatch(aid) or aid in bad or handler_of(aid) in reg.handlers:
             continue
         ref = spec.get("skill") or DEFAULT_SKILL
-        pkg = skill_package(ref, base, releases)
+        pkg = packages[ref]
         assert pkg is not None
         reg.packages.packages[ref] = pkg
         m = spec["model"]

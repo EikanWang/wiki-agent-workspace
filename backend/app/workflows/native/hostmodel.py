@@ -1,6 +1,6 @@
 """Live model profiles of native releases: the host's agent CLIs as the `agent-cli` model adapter (module 02).
 
-- `HostAgentModel` answers the Agent leaves of a live native run. Each call is a fresh read-only session of the
+- `HostAgentModel` answers the Agent leaves of a live native run. Each call is a fresh session of the
   profile's provider and model in an empty scratch folder under `<state dir>/workflow-sandbox/`, so no call shares
   messages or memory with another. The reply is the last JSON object of the answer; the runtime checks it like a
   scripted reply. Every call reports the requested and the observed model identity, recorded with the invocation.
@@ -211,9 +211,9 @@ def live_problems(ctx: AppContext, eng: Any, d: dict[str, Any]) -> list[dict[str
                                    f"configure ([workflows.sources]: {', '.join(sorted(source_collections(ctx))) or 'none'})"})
         p = reg.model_profile(h.role.model)
         if not is_live(p["adapter"]):
+            action = "choose a live profile in the Agent inspector" if opted else "adopt a live profile at this site"
             out.append({"path": f"nodes.{path}", "code": "scripted_model",
-                        "message": f"{h.role.id} binds {h.role.model}, a {p['adapter']} profile: adopt a live profile "
-                                   f"({ADAPTER}) at this site first"})
+                        "message": f"{h.role.id} binds {h.role.model}, a {p['adapter']} profile: {action} ({ADAPTER}) first"})
         elif p["settings"].get("provider") not in providers:
             out.append({"path": f"nodes.{path}", "code": "provider_unavailable",
                         "message": f"{h.role.model} answers through {p['settings'].get('provider')}, which this host "

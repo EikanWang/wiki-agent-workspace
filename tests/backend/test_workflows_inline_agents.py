@@ -13,6 +13,8 @@ from sqlalchemy import func, select
 
 from backend.app.models import WfRun
 from backend.app.workflows import routes
+from backend.app.workflows.native import inline
+from backend.app.workflows.native.registry import NativeRegistry
 
 W = "/api/v1/workflows"
 L = "/api/v1/library"
@@ -100,6 +102,27 @@ async def test_a_placed_agent_validates_with_its_own_diagnostics_and_old_graphs_
     assert ("agents", "unknown_field") in {(e["path"], e["code"]) for e in (await _validate(api, d))["errors"]}
 
 
+def test_agent_composition_tracks_skills_added_or_removed_on_another_release():
+    base = NativeRegistry(LAB, {})
+    other = NativeRegistry("other@1", {})
+    agents = {"a": agent(skill="other.skill@1", inputs={}, outputs={}, outcomes={"done": []})}
+    releases = {LAB: base, other.release: other}
+    assert "agent:a" not in inline.compose(base, agents, releases).handlers
+    other.packages.register("other.skill@1", inline.PACKAGES / "workflow-agent")
+    assert "agent:a" in inline.compose(base, agents, releases).handlers
+    del releases[other.release]
+    assert "agent:a" not in inline.compose(base, agents, releases).handlers
+
+
+async def test_incomplete_agent_edits_return_field_diagnostics_together(running_app):
+    h = await running_app()
+    d = graph(halver=agent(model={"adapter": []}, inputs={"latency": {"type": {}}}, outcomes={"done": [[]]}))
+    d["agents"]["not an id"] = None
+    got = {(e["path"], e["code"]) for e in (await _validate(h.api, d))["errors"]}
+    assert {("agents.halver.model.adapter", "unknown_adapter"), ("agents.halver.inputs.latency.type", "unknown_type"),
+            ("agents.halver.outcomes.done", "unknown_port"), ("agents.not an id", "bad_id")} <= got
+
+
 async def test_a_placed_agent_runs_live_through_the_host_cli_and_its_history_pins_it(running_app, settings):
     settings.workflows = {"live_models": True}
     h = await running_app()
@@ -159,6 +182,24 @@ async def test_a_new_revision_of_the_agent_is_a_new_pin_and_never_changes_an_old
     assert b["resolved"]["_nodes"]["first"]["modelSettings"]["model"] == "fake/beta"
     assert a["resolved"]["_release"]["digest"] != b["resolved"]["_release"]["digest"]
     assert (_state() / "opencode_last_model").read_text() == "fake/beta"
+
+
+async def test_a_fixture_cannot_run_a_placed_agent_through_a_child_workflow(running_app):
+    h = await running_app()
+    parent = graph("caller")
+    del parent["agents"], parent["nodes"]["second"], parent["data"]["half"]
+    parent["nodes"]["first"] = {"kind": "workflowAgent", "workflow": {"id": "placed-agent", "revision": 1},
+                                "in": {"startUs": "start"}, "out": {"final": "quarter"},
+                                "next": {"completed": {"node": "done"}}}
+    for d in (graph(), parent):
+        r = await h.api.post(f"{W}/import", json={"bundle": d})
+        assert r.status_code == 201, r.text
+    url = f"{W}/caller/runs?wait=true"
+    r = await h.api.post(url, json={"inputs": {"startUs": 100}})
+    assert r.json()["error"]["code"] == "AGENTS_LIVE_ONLY", r.text
+    assert [p["path"] for p in r.json()["error"]["details"]["problems"]] == [
+        "definitions.placed-agent@1.nodes.first", "definitions.placed-agent@1.nodes.second"]
+    assert _runs(h) == 0 and _turns() == []
 
 
 async def test_a_placed_agent_never_runs_in_a_fixture_and_never_widens_what_it_may_do(running_app, settings):

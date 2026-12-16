@@ -32,6 +32,7 @@ from .native import catalogue as ncat
 from .native import calls
 from .native import hostmodel
 from .native import inline
+from .native.runtime import pin_definitions
 from .native import dependencies as deps
 from .native import service as native
 from .native import typerev
@@ -785,7 +786,9 @@ async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: St
             else:
                 _spawn(ctx, _drive(ctx, rid))
             return run_summary(ctx, rid)
-        placed = [f"nodes.{p}" for p, n, _ in walk(d) if str(n.get("handler", "")).startswith(inline.HANDLER_PREFIX)]
+        placed = [f"nodes.{p}" for p, n, _ in walk(d) if inline.is_placed(n)]
+        for ref, pin in pin_definitions(eng.resolver, d).items():
+            placed.extend(f"definitions.{ref}.nodes.{p}" for p, n, _ in walk(pin["definition"]) if inline.is_placed(n))
         if placed:
             raise bad_request(f"{wf_id} has Agents placed in the workflow: they answer only in a live run (a fixture "
                               f"run never fakes them)", "AGENTS_LIVE_ONLY",
