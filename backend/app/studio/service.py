@@ -891,6 +891,42 @@ def _limit_problems(db, project: str, path: str, n: dict[str, Any], descs: dict[
     return out
 
 
+def interface_problems(iface: Any, types: dict[str, Any]) -> list[dict[str, Any]]:
+    """An Agent's `interface` {inputs, outputs, outcomes}, whatever an inspector or API sends: each problem at its
+    field (a value of any shape is reported, never raised on)."""
+    if iface is None:
+        iface = {}
+    if not isinstance(iface, dict):
+        return [diag("interface", "invalid_interface", "the interface maps inputs, outputs and outcomes")]
+    out: list[dict[str, Any]] = []
+    for side in ("inputs", "outputs"):
+        spec = iface.get(side)
+        if not isinstance(spec, dict):
+            out.append(diag(f"interface.{side}", "invalid_interface", f"{side} maps port names to types"))
+            continue
+        for port, t in spec.items():
+            name = t if isinstance(t, str) else t.get("type") if isinstance(t, dict) else None
+            if not grammar.ID_RE.fullmatch(str(port)):
+                out.append(diag(f"interface.{side}.{port}", "invalid_port", "a port name is an identifier"))
+            if isinstance(t, dict) and "required" in t and not isinstance(t["required"], bool):
+                out.append(diag(f"interface.{side}.{port}.required", "invalid_port", "required is true or false"))
+            if not isinstance(name, str) or name not in types:
+                out.append(diag(f"interface.{side}.{port}", "unknown_type",
+                                f"{name!r} is not a known type" if isinstance(name, str) else "a port has a type name",
+                                "create the type, or pick a catalog type"))
+    oc = iface.get("outcomes")
+    outs = iface.get("outputs") if isinstance(iface.get("outputs"), dict) else {}
+    if not isinstance(oc, dict) or not oc:
+        out.append(diag("interface.outcomes", "missing_outcomes", "declare at least one outcome"))
+    else:
+        for name, ports in oc.items():
+            if not grammar.ID_RE.fullmatch(str(name)) or not isinstance(ports, list) \
+                    or not all(isinstance(p, str) and p in outs for p in ports):
+                out.append(diag(f"interface.outcomes.{name}", "invalid_outcome",
+                                "an outcome is an identifier listing output ports"))
+    return out
+
+
 def validate_component(db, project: str, kind: str, body: Any, actor: str | None = None,
                        def_id: str | None = None) -> list[dict[str, Any]]:
     """Every diagnostic of one component body ({path, code, message, severity[, repair, line]}); `def_id` is the
@@ -950,28 +986,7 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
         else:
             out += model_problems(db, pd, body, types)
     elif kind == "agent":
-        iface = body.get("interface") or {}
-        for side in ("inputs", "outputs"):
-            spec = iface.get(side)
-            if not isinstance(spec, dict):
-                out.append(diag(f"interface.{side}", "invalid_interface", f"{side} maps port names to types"))
-                continue
-            for port, t in spec.items():
-                name = t if isinstance(t, str) else (t or {}).get("type") if isinstance(t, dict) else None
-                if not grammar.ID_RE.fullmatch(str(port)):
-                    out.append(diag(f"interface.{side}.{port}", "invalid_port", "a port name is an identifier"))
-                if name not in types:
-                    out.append(diag(f"interface.{side}.{port}", "unknown_type", f"{name!r} is not a known type",
-                                    "create the type, or pick a catalog type"))
-        oc = iface.get("outcomes")
-        if not isinstance(oc, dict) or not oc:
-            out.append(diag("interface.outcomes", "missing_outcomes", "declare at least one outcome"))
-        else:
-            for name, ports in oc.items():
-                if not grammar.ID_RE.fullmatch(str(name)) or not isinstance(ports, list) \
-                        or not set(ports) <= set(iface.get("outputs") or {}):
-                    out.append(diag(f"interface.outcomes.{name}", "invalid_outcome",
-                                    "an outcome is an identifier listing output ports"))
+        out += interface_problems(body.get("interface"), types)
         model = _project_rev(db, project, body.get("model"), "model")
         if model is not None and json.loads(model["body"]).get("provider") not in descs:
             out.append(diag("model", "unknown_provider", "the model's provider is not installed"))
@@ -1197,10 +1212,12 @@ def check_body(db, actor: str, project: str, kind: str, body: Any, def_id: str |
     return {"valid": not errors_of(diags), "diagnostics": diags}
 
 
-def palette(db, actor: str, project: str) -> dict[str, Any]:
+def palette(db, actor: str, project: str, agents: list[str] | None = None) -> dict[str, Any]:
     """What a project's workflow graph may use, as the canvas reads a registry release (`NativeRegistry.describe`):
-    every installed task, wait and End capability, the latest revision of each of the project's Agents (`agent.<rev>`)
-    and every type (the catalog's and the project's latest revisions). Realised like a run's release, so the ports
+    every installed task, wait and End capability, the latest revision of each of the project's Agents (`agent.<rev>`;
+    `latest` lists them: what the Agents category offers), the exact older revisions `agents` names (the ones an open
+    graph still pins, so a saved old pin or an Undo shows its own ports; a revision that is not one of this project's
+    visible Agents is left out) and every type (the catalog's and the project's latest revisions). Realised like a run's release, so the ports
     shown are the ports that run. An Agent hidden from the actor is not offered; one whose Skill's bytes are gone is
     not offered either (`unavailable` names the Skill revisions; the canvas still opens and no run reaches them)."""
     require_cap(db, actor, project, "read")
@@ -1215,6 +1232,12 @@ def palette(db, actor: str, project: str) -> dict[str, Any]:
                           "def_id=d.def_id) ORDER BY d.created_seq", (project,)):
         if row[1] not in hidden:
             nodes[f"a{len(nodes)}"] = {"kind": "agent", "handler": release.agent_handler_name(row[0])}
+    latest = [n["handler"] for n in nodes.values() if n["kind"] == "agent"]
+    for rev in dict.fromkeys(agents or []):
+        r = _project_rev(db, project, rev, "agent")
+        h = release.agent_handler_name(rev) if r is not None else None
+        if h and h not in latest and r["def_id"] not in hidden:
+            nodes[f"a{len(nodes)}"] = {"kind": "agent", "handler": h}
     body = {"nodes": nodes, "data": {}}
     ps, _ = pins(db, project, "workflow", body)
     cl = release.collect(db, "workflow", body, ps, "palette")
@@ -1226,6 +1249,7 @@ def palette(db, actor: str, project: str) -> dict[str, Any]:
                           (project,)):
         out["types"].setdefault(row[0], json.loads(row[1])["type"])
     out["release"] = "studio@1"
+    out["latest"] = latest
     calls = []
     for row in db.execute("SELECT d.def_id, d.name, r.number, r.body FROM revision r JOIN definition d USING(def_id) WHERE "
                           "d.project_id=? AND d.kind='workflow' AND d.archived=0 AND r.number=(SELECT max(number) FROM "

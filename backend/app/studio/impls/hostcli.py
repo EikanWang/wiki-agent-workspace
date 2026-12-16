@@ -1,6 +1,12 @@
 """The live provider of Agent Studio (`provider.host-cli@1`): an Agent's call answered by one of this host's agent
-CLIs, the same way a live native run calls one (`workflows/native/hostmodel.HostAgentModel`: a fresh read-only
-session of the Model's `provider` and `model` in an empty scratch folder; the reply is the last JSON object).
+CLIs, the same way a live native run calls one (`workflows/native/hostmodel.HostAgentModel`: a new session of the
+Model's `provider` and `model`, started in an empty scratch folder; the reply is the last JSON object).
+
+What the workflow controls is only what it offers: no workflow tool, Source or Toolbox reaches the CLI. What the CLI
+itself may do in that session (its own built-in tools, files outside the folder, the network) is the provider's
+own behaviour under its own configuration on this host, not something Studio enforces: the host asks Codex for its
+read-only sandbox and Antigravity for plan mode, and starts OpenCode with no restriction of its own, so OpenCode
+applies its own configured permissions (`behaviour`).
 
 The model sees the runtime's request: the Agent's role and instructions, its Skill, the typed input data and the
 outcomes and output types it must answer with (`runtime.build_request`). The runtime checks the reply like any other
@@ -18,7 +24,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from . import provider
+from . import RefusedReply, provider
 
 REF = "provider.host-cli@1"
 IMPL = "provider.hostCli"
@@ -33,6 +39,19 @@ def attach(ctx: Any, loop: asyncio.AbstractEventLoop) -> None:
 def detach(ctx: Any) -> None:
     if _BRIDGE.get("ctx") is ctx:
         _BRIDGE.clear()
+
+
+BEHAVIOUR = {
+    "codex": "Codex runs in its read-only sandbox (the host asks for it); its own tools follow Codex's rules.",
+    "antigravity": "Antigravity runs in plan mode (the host asks for it); its own tools follow Antigravity's rules.",
+    "opencode": "OpenCode runs with its own configured permissions: the host adds no restriction, so its built-in "
+                "tools (reading files, commands, the web) are whatever your OpenCode configuration allows.",
+}
+
+
+def behaviour(provider_name: str) -> str:
+    """What the CLI itself may do in a live call's session (beyond the workflow, which offers it no tool)."""
+    return BEHAVIOUR.get(provider_name, "This CLI applies its own configured permissions; the host adds none.")
 
 
 def choices() -> list[str]:
@@ -107,9 +126,26 @@ class HostCliProvider:
         except TimeoutError as exc:
             fut.cancel()
             raise TransientError(f"the model call took longer than {st['timeoutSeconds']} s") from exc
-        if not isinstance(got, dict):
-            return "", {}
-        if "_refused" in got or "_unparsable" in got:
-            # an answer the runtime cannot check: it asks again, saying the reply is one JSON object
-            return "", {}
-        return str(got.get("outcome") or ""), got.get("data") if isinstance(got.get("data"), dict) else {}
+        return envelope(got)
+
+
+def envelope(got: Any) -> tuple[str, dict[str, Any]]:
+    """The (outcome, data) of a CLI's answer, only when it is one reply envelope: a non-empty text `outcome` and an
+    object `data`, nothing else. Anything else is refused with why (`RefusedReply`): the runtime asks again, and an
+    outcome that writes no output is never taken from a reply without a valid `data`."""
+    if not isinstance(got, dict):
+        raise RefusedReply("the answer is not one JSON object with outcome and data")
+    if "_refused" in got:
+        raise RefusedReply(str(got["_refused"]))
+    if "_unparsable" in got:
+        raise RefusedReply("the answer has no JSON object: answer with exactly one JSON object with outcome and data")
+    extra = sorted(set(got) - {"outcome", "data"})
+    if extra:
+        raise RefusedReply(f"the reply has only outcome and data, not {', '.join(extra)}")
+    if not isinstance(got.get("outcome"), str) or not got["outcome"].strip():
+        raise RefusedReply("outcome must be the name of one outcome (a text)")
+    if "data" not in got:
+        raise RefusedReply("data is missing: give data as an object (empty, {}, when the outcome writes no output)")
+    if not isinstance(got["data"], dict):
+        raise RefusedReply(f"data must be an object, not {type(got['data']).__name__}")
+    return got["outcome"], got["data"]

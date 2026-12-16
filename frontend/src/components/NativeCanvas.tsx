@@ -56,6 +56,10 @@ const errText = (e: unknown): string => {
   return `${e.code}: ${e.message}${more.length ? ` — ${more.join("; ")}` : ""}`;
 };
 
+/** The Studio Agent handlers (`agent.<revision>`) a graph's nodes pin, nested scopes included. */
+export function agentPins(def: Pick<WDef, "nodes">): string[] {
+  return [...new Set(entries(def).map((e) => e.node.handler).filter((h): h is string => typeof h === "string" && h.startsWith("agent.")))].sort();
+}
 function entries(def: Pick<WDef, "nodes">): Ent[] {
   const out: Ent[] = [];
   const walk = (nodes: Record<string, NNode> | undefined, loop: string) => {
@@ -2165,7 +2169,8 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const inlineWhy = !own && ed.def.schemaVersion !== 4 ? "An Agent placed in the workflow needs a schema 4 graph" : making ? "Creating the new Agent…" : !capi.library && !own ? "This host places its own Agent components (the Definitions list)" : "";
   const libraryWhy = !capi.library ? "This host's reusable Agents are its own components: place one from the Definitions list" : "";
   const uses = (name: string) => entries(ed.def).filter((e) => e.node.handler === name).length;
-  const existing = reg.handlers.filter((h) => h.kind === "agent" && !claimed.has(h.name)).map((h) => {
+  // (a Studio palette also carries the older Agent revisions this graph pins: only the latest ones are offered here)
+  const existing = reg.handlers.filter((h) => h.kind === "agent" && !claimed.has(h.name) && (!reg.latest || reg.latest.includes(h.name))).map((h) => {
     const mine = placedId(h.name) !== null;
     return { id: h.name, label: `${ICON.agent} ${h.title || h.name}`, hint: mine ? `The Agent ${h.title} placed in this workflow (used by ${uses(h.name)} node(s)): another node of it shares its spec` : `The Agent ${h.name} of the release ${release.release}`, mine };
   }).filter((s) => hit(s.id, s.label, s.hint, "agent"));

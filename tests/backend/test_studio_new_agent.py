@@ -293,3 +293,55 @@ def test_a_live_model_is_refused_unless_the_host_calls_it(st):
         apply(st, a, liveModel={"provider": "nope", "model": ""})
     assert e.value.code == "invalid" and e.value.details["diagnostics"][0]["path"] == "liveModel.provider"
     assert [m["name"] for m in items(st, "model")] == [qa.MODEL_NAME]
+
+
+@pytest.mark.parametrize("field,value,path", [
+    ("interface", ["not", "a", "map"], "interface"),
+    ("interface", {"inputs": {}, "outputs": {"answer": "Text"}, "outcomes": {"done": None}}, "interface.outcomes.done"),
+    ("interface", {"inputs": {}, "outputs": {"answer": "Text"}, "outcomes": {"done": [{"x": 1}]}},
+     "interface.outcomes.done"),
+    ("interface", {"inputs": {"q": 5}, "outputs": {"answer": "Text"}, "outcomes": {"done": ["answer"]}},
+     "interface.inputs.q"),
+    ("interface", {"inputs": {"q": {"type": ["Text"]}}, "outputs": {"answer": {"type": "Nope"}},
+                   "outcomes": {"done": ["answer"]}}, "interface.inputs.q"),
+    ("interface", {"inputs": {"q": {"type": "Text", "required": "yes"}}, "outputs": {"a": "Text"},
+                   "outcomes": {"done": ["a"]}}, "interface.inputs.q.required"),
+    ("interface", {"inputs": None, "outputs": {"a": "Text"}, "outcomes": {"done": ["a"]}}, "interface.inputs"),
+    ("instructions", {"text": "not text"}, "instructions"),
+    ("name", 7, "name"),
+    ("model", ["x"], "model"),
+])
+def test_apply_refuses_incomplete_fields_at_the_field_and_makes_nothing(st, field, value, path):
+    a = new(st)
+    before = {k: [len(i["revisions"]) for i in items(st, k)] for k in ("agent", "skill", "model")}
+    with pytest.raises(ApiError) as e:
+        apply(st, a, **{field: value})
+    assert e.value.code == "invalid", e.value
+    assert path in [x["path"] for x in e.value.details["diagnostics"]]
+    assert {k: [len(i["revisions"]) for i in items(st, k)] for k in ("agent", "skill", "model")} == before
+
+
+def test_a_live_skill_text_never_raises_on_incomplete_values():
+    for iface in ([], None, {"outcomes": {"done": None}}, {"outputs": {"a": None}, "outcomes": {"x": [1, "a"]}}):
+        text = qa.skill_text("ag_x", "A", "", iface, {}, live=True)
+        assert text.startswith("---\n") and "## Outcomes" in text
+
+
+def test_a_saved_older_pin_keeps_its_ports_validates_and_runs_after_another_workflow_applies(st):
+    r, c = reader_checker(st)
+    old = st.component("workflow", "Pinned", flat_graph(r, c))  # pins Reader r2
+    d = st.draft_from(old["revision"])  # a saved draft of it, still on r2
+    # another workflow's Apply moves Reader on: a new output, and `answer` gone
+    moved = apply(st, r, interface={"inputs": READER["inputs"], "outputs": {"reply": "Text"},
+                                    "outcomes": {"done": ["reply"]}})
+    assert moved["handler"] not in {r["handler"]} and r["handler"] not in palette_handlers(st)
+    # the palette offers the latest only, plus the exact older revisions an open graph asks for, with their own ports
+    pal = st.r(service.palette, st.actor, st.project, [r["revision"], "rv_nonexistent"])
+    hs = {h["name"]: h for h in pal["handlers"]}
+    assert moved["handler"] in pal["latest"] and r["handler"] not in pal["latest"]
+    assert [p["name"] for p in hs[r["handler"]]["outputs"]] == ["answer"]
+    assert hs[r["handler"]]["role"] == {**hs[r["handler"]]["role"], "id": r["handler"], "skill": f"skill.{r['body']['skill']}"}
+    assert "agent.rv_nonexistent" not in hs
+    # the saved draft still validates and the frozen revision still runs, on r2's own ports
+    assert st.validate(d)["valid"], st.validate(d)
+    assert run_text(st, old["revision"]).startswith("Checker verdict:")

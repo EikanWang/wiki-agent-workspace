@@ -21,7 +21,9 @@ export interface CanvasApi {
   runDefinition: (run: string) => Promise<{ definition: WDef }>;
   replay: (run: string, q: { iteration: number | null; loop: string | null; viewer: string }) => Promise<Replay>;
   child: (ref: ChildRef) => Promise<{ definition: NativeDef | null; layout: NLayout | null }>;
-  registry: (release: string) => Promise<NRegistry>;
+  /** `pins`: handlers the open graph uses that the release may not offer by default (a Studio graph's older Agent
+   *  revisions), so their nodes show their own ports. */
+  registry: (release: string, pins?: string[]) => Promise<NRegistry>;
   runData: (run: string, viewer: string) => Promise<{ versions: { id: string; value?: unknown }[] }>;
   invocations: (run: string, viewer: string) => Promise<{ root: string; tree: unknown }>;
   /** A source without the library's routes may still expose one keyed row of a collection to another consumer (a

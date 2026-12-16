@@ -40,6 +40,11 @@ def is_double(provider: Any) -> bool:
     return getattr(provider, "double", False) is True
 
 
+class RefusedReply(Exception):
+    """A provider's answer that is not one reply envelope (a text `outcome` and an object `data`): the call is
+    recorded as invalid, and the runtime refuses the reply with this reason and asks again."""
+
+
 def tool(name: str) -> Callable:
     def deco(fn: Callable) -> Callable:
         assert name not in TOOLS, name

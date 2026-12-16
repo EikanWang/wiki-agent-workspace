@@ -34,14 +34,36 @@ draft (`skill_draft`). What `quickagent.py` freezes carries a `note` on the revi
 `quickagent:live-model`, `quickagent:skill:<agent>`). It reuses a Model or Skill only while the latest revision is
 still its own, unarchived and without an unsaved draft. A Model that merely has the name is never adopted.
 `GET /stores/{store}/agents/{definition}` reports `draft` and `liveModel`. A failed request creates and places
-nothing.
+nothing. Apply checks its fields before it makes anything (`service.interface_problems`, `quickagent._check_fields`).
+The interface must be a map; inputs and outputs must map names to known types (`required` true or false); each
+outcome must list declared output names. Instructions must be text, and `model` / `skill` revision ids. Any other
+value is a 422 `invalid` with a diagnostic at its field (`interface`, `interface.outcomes.done`,
+`interface.inputs.q.required`, …). No Model, Skill or revision is created, and the Skill generators never iterate a
+value of the wrong shape.
+
+**Older pins.** The palette (`GET /stores/{store}/projects/{project}/palette`) offers each Agent's latest revision
+(`latest`). With `?agents=<rev>,<rev>` it also realises those exact older revisions of the project's visible Agents,
+at most 200. The Designer asks for every `agent.<rev>` its graph pins (`agentPins`) when it loads, after Apply, and
+whenever the graph gains a pin the palette lacks (an Undo). So a workflow that still pins r1 after another
+workflow's Apply froze r2 shows r1's own ports, validates without `unknown_handler` / `bad_binding`, freezes and
+runs. An Undo after Apply restores a pin that works. The Agents category lists only the `latest` ones.
 
 **Live Models.** Apply with `liveModel: {provider, model}` binds a Model of `provider.host-cli@1` (core pack,
 `impls/hostcli.py`; settings `provider`, `model`, `timeoutSeconds`, `maxOutputChars`, validated against the
 `agent-cli` adapter contract). It calls one of the host's agent CLIs through `workflows/native/hostmodel.py`. Each
-answer gets the full request (role title, instructions, Skill text, typed inputs, outcome and output schema) and no
-tools. A reply that is not one valid outcome object is refused and asked again by the runtime's reply check. It's
-an explicit opt-in per Agent; nothing global changes. The host's settings decide:
+call is a new CLI session started in an empty scratch folder. It gets the full request (role title, instructions,
+Skill text, typed inputs, outcome and output schema).
+- **Workflow tools:** the workflow offers none. No Tool, Source or Toolbox of the Agent reaches the CLI.
+- **The CLI's own behaviour:** what the CLI does in its session is up to the provider and its configuration on this
+  host, not Studio. That covers its built-in tools, files outside the folder and the network. The host asks Codex
+  for its read-only sandbox and Antigravity for plan mode. It adds no restriction for OpenCode, which applies its own
+  configured permissions. `GET /stores/{store}/live` reports this per provider (`behaviour`).
+- **Replies:** the reply must be one envelope: a text `outcome` and an object `data` (`{}` when the outcome writes no
+  output), nothing else. Anything else is refused with the reason (`impls.RefusedReply`; the call is recorded
+  `invalid`, `malformed_reply: …`). The runtime then asks again with that reason, up to its output retries. A missing
+  or non-object `data` is never read as `{}`.
+
+It's an explicit opt-in per Agent; nothing global changes. The host's settings decide:
 - `[workflows] live_models` must be on, and the provider must be enabled. Otherwise Apply refuses (`live_off`,
   `provider_unavailable`), as do launch (`runs.live_problems`) and the call itself (`Fail`).
 - `GET /stores/{store}/live` reports whether live is on and which providers are enabled.

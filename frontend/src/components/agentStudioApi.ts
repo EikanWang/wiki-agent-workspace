@@ -149,7 +149,10 @@ export function studioCanvasApi(store: string, project: string): CanvasApi {
       const v = await view(r.id, r.revision);
       return { definition: asDef(v, v.body, v.number), layout: revisionLayout(store, v.revision, v.layout) };
     },
-    registry: () => sget<NRegistry>(`${base}/projects/${cap(project)}/palette`),
+    registry: (_release, pins) => {
+      const revs = [...new Set((pins ?? []).filter((h) => h.startsWith("agent.")).map((h) => h.slice("agent.".length)))].sort();
+      return sget<NRegistry>(`${base}/projects/${cap(project)}/palette${revs.length ? `?agents=${revs.map(encodeURIComponent).join(",")}` : ""}`);
+    },
     runData: (run) => sget(`${base}/runs/${cap(run)}/data`),
     invocations: (run) => sget(`${base}/runs/${cap(run)}/invocations`),
     expose: async (id, b) => {

@@ -10,7 +10,7 @@ import { readPersistentState, writePersistentState } from "../../persist";
 import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import { createPortal } from "react-dom";
 import type { NRegistry, Problem, RunRow } from "../DataEditor";
-import { EditorBar, NativeCanvas, nodeAt, repinAgent, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
+import { agentPins, EditorBar, NativeCanvas, nodeAt, repinAgent, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -107,8 +107,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   }, [base, project]);
   const load = useCallback(async (revision?: number) => {
     try {
-      const [v, reg] = await Promise.all([sget<DefView>(`${base}/definitions/${cap(item.definition)}${revision ? `?revision=${revision}` : ""}`), capi.registry("studio@1")]);
+      const v = await sget<DefView>(`${base}/definitions/${cap(item.definition)}${revision ? `?revision=${revision}` : ""}`);
       const d = v.draft;
+      // the palette with the exact Agent revisions this graph pins (an older one keeps its own ports)
+      const reg = await capi.registry("studio@1", agentPins(((d && !revision ? d.body : v.body) ?? { nodes: {} }) as WDef));
       const draft: DraftInfo | null = d ? { definition: asDef(v, d.body), layout: d.layout, baseRevision: v.revisions.find((r) => r.revision === d.baseRevision)?.number ?? null, token: `${d.draft}:${d.generation}` } : null;
       const head = Math.max(0, ...v.revisions.map((r) => r.number));
       setSt({ view: v, reg: { ...reg, source: capi.key }, src: { stamp: ++stamp.current, id: item.definition, saved: v.body ? asDef(v, v.body, v.number) : null, layout: revisionLayout(store, v.revision, v.layout), draft, head } });
@@ -124,7 +126,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   useEffect(() => {
     if (!shown || !st || loadedPalette.current === paletteVersion) return;
     let live = true;
-    capi.registry("studio@1").then((reg) => {
+    capi.registry("studio@1", edNow.current ? agentPins(edNow.current.def) : []).then((reg) => {
       if (!live) return;
       loadedPalette.current = paletteVersion;
       setSt((current) => current && { ...current, reg: { ...reg, source: capi.key } });
@@ -140,11 +142,26 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   edNow.current = ed;
   const selNow = useRef(sel);
   selNow.current = sel;
+  // (with the Agent revisions the graph pins now: after Apply the old pin stays resolvable, so Undo restores a
+  // node that still shows its ports, validates and runs)
   const palette = async () => {
-    const reg = { ...(await capi.registry("studio@1")), source: capi.key };
+    const reg = { ...(await capi.registry("studio@1", edNow.current ? agentPins(edNow.current.def) : [])), source: capi.key };
     setSt((current) => current && { ...current, reg });
     return reg;
   };
+  // a pin the palette lacks (an Undo past a refresh, a pin moved by hand): read the palette again with it, once per set
+  const pinsNow = ed ? agentPins(ed.def).join(",") : "";
+  const asked = useRef("");
+  useEffect(() => {
+    if (!st || !pinsNow) return;
+    const have = new Set(st.reg.handlers.map((h) => h.name));
+    const want = pinsNow.split(",");
+    if (want.every((h) => have.has(h)) || asked.current === pinsNow) return;
+    asked.current = pinsNow;
+    // (no cleanup: a later render must not drop the answer, and `asked` keeps it to one request per set)
+    capi.registry("studio@1", want).then((reg) => setSt((current) => current && { ...current, reg: { ...reg, source: capi.key } }))
+      .catch((e) => { asked.current = ""; setMsg({ text: `Refresh palette — ${errText(e)}`, error: true }); });
+  }, [capi, pinsNow, st]);
   agent.current = async () => {
     const a = await spost<Applied>(`${base}/projects/${cap(project)}/agents`, { requestId: requestId("agent-new") });
     const registry = await palette();

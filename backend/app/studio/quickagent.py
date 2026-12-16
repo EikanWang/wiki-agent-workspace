@@ -193,6 +193,10 @@ def _value(t: Any, types: dict[str, Any], text: str, depth: int = 0) -> Any:
     return "null"
 
 
+def _ports(x: Any) -> list[str]:
+    return [p for p in x if isinstance(p, str)] if isinstance(x, list) else []
+
+
 def _live_text(def_id: str, name: str, ins: dict[str, Any], outs: dict[str, Any], ocs: dict[str, Any]) -> str:
     meta = {"name": skill_root(def_id),
             "description": f"Generated for the Agent {name} (a live Model): how it answers with its typed ports. Apply "
@@ -202,11 +206,12 @@ def _live_text(def_id: str, name: str, ins: dict[str, Any], outs: dict[str, Any]
     line = (lambda p, spec: f"- `{p}`: {_type_name(spec) or '?'}"
             + (" (optional)" if isinstance(spec, dict) and spec.get("required") is False else ""))
     parts = [f"# {name}", "",
-             "Answer the task in your role instructions from the input data only. Do not use any tool, file or command.",
+             "Answer the task in your role instructions from the input data below only: the workflow gives you no tool, "
+             "and nothing outside that data is evidence.",
              "", "## Inputs", ""] + ([line(p, s) for p, s in ins.items()] or ["(none)"])
     parts += ["", "## Outputs", ""] + ([line(p, s) for p, s in outs.items()] or ["(none)"])
     parts += ["", "## Outcomes", "", "Choose the one outcome that holds; give exactly the outputs it lists.", ""]
-    parts += [f"- `{oc}`: {', '.join(f'`{x}`' for x in ports) or 'no output'}" for oc, ports in ocs.items()]
+    parts += [f"- `{oc}`: {', '.join(f'`{x}`' for x in _ports(ports)) or 'no output'}" for oc, ports in ocs.items()]
     return f"---\n{front}---\n" + "\n".join(parts) + "\n"
 
 
@@ -215,6 +220,7 @@ def skill_text(def_id: str, name: str, instructions: str, iface: dict[str, Any],
     """The SKILL.md of the Skill generated for an Agent: each output a deterministic expression over the required
     text inputs ("<Agent> <port>: <input> | <input>"), the outcome `done` when the Agent declares it. For a live
     Model (`live`), prose naming the typed ports and outcomes (the instructions are the role's own)."""
+    iface = iface if isinstance(iface, dict) else {}
     ins = iface.get("inputs") if isinstance(iface.get("inputs"), dict) else {}
     outs = iface.get("outputs") if isinstance(iface.get("outputs"), dict) else {}
     ocs = iface.get("outcomes") if isinstance(iface.get("outcomes"), dict) else {}
@@ -317,6 +323,21 @@ def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str
     return service.receipt(db, actor, "agent.new:" + str(project), body.get("requestId"), service.strip_key(body), make)
 
 
+def _check_fields(db, project: str, name: str, content: dict[str, Any], body: dict[str, Any]) -> None:
+    """Refuse an Apply whose fields are incomplete or of the wrong shape, each at its field (422 `invalid`), before
+    anything is made: no Model, Skill or revision is created from them."""
+    errs = service.errors_of(service.interface_problems(content.get("interface"), _types(db, project)))
+    if content.get("instructions") is not None and not isinstance(content["instructions"], str):
+        errs.append(service.diag("instructions", "invalid_instructions", "instructions are text"))
+    if "name" in body and not (isinstance(body["name"], str) and service.NAME.fullmatch(body["name"].strip())):
+        errs.append(service.diag("name", "invalid_name", "name must be 1-80 letters, digits, spaces or ._-"))
+    for k in ("model", "skill"):
+        if content.get(k) is not None and not isinstance(content[k], str):
+            errs.append(service.diag(k, f"invalid_{k}", f"{k} is a revision id"))
+    if errs:
+        raise rejected(f"the agent {name} has errors", "invalid", errs)
+
+
 def _rev_name(db, rev_id: str) -> str:
     return db.execute("SELECT d.name FROM revision r JOIN definition d USING(def_id) WHERE r.rev_id=?",
                       (rev_id,)).fetchone()[0]
@@ -351,6 +372,7 @@ def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, 
                 content[k] = body[k]
         if content.get("role") is None:
             content.pop("role", None)
+        _check_fields(db, project, d["name"], content, body)
         made: list[dict[str, Any]] = []
         if body.get("liveModel") is not None:
             content["model"], new = live_model(db, actor, project, body["liveModel"])

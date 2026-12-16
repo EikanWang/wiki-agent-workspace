@@ -1974,6 +1974,10 @@ which close with Escape.
     - **Apply** freezes the Agent's next revision, regenerates its generated Skill and pins this workflow's nodes of
       the Agent to it. **Undo** restores the old pin; the revision stays in the project. **Reset** drops your edits.
       If someone froze the Agent since you opened it, Apply is refused: select the node again to reload it.
+    - A workflow keeps working on the revision it pins. If another workflow Applies a newer revision, this one
+      still shows, checks and runs its own (older) ports until you re-pin it. The palette offers only the newest.
+    - A field Apply can't use (an outcome without a list of outputs, a port without a known type, …) is refused at
+      that field, and nothing is frozen.
     - Apply also fixes up the re-pinned nodes, in the same single Undo step, even inside Loops. Each node gets the
       new handler's role and Skill ids. A binding to an input that no longer exists is removed. A new output gets a
       new typed record. Routes of outcomes that are gone are dropped. A wire that still fits is kept. Anything still
@@ -1995,6 +1999,14 @@ which close with Escape.
       (`[workflows] live_models = true`) and enable that provider; a project can't turn it on. Each run spends that
       account's credits. The host is checked again at Apply, at launch and at every call, so a run is refused if
       live models were turned off or the provider was disabled since.
+    - The workflow gives a live Agent no tools: it answers from its inputs. That's not a sandbox, though. What the
+      CLI itself may do in its session is the provider's own behaviour under its configuration on this host:
+      - Codex runs in its read-only sandbox, and Antigravity in plan mode (the host asks for both);
+      - OpenCode runs with whatever permissions your OpenCode configuration gives it.
+
+      The inspector shows this for the chosen provider. An answer that isn't one JSON object with a text `outcome`
+      and an object `data` is refused, and the model is asked again with the reason. The refused reply stays in
+      the run's trace.
     - **Validate** shows "checking…" while the diagnostics are being computed, then their actual result, unless
       another message has replaced it meanwhile.
     - A node that pins an older revision shows it read-only: **Pin rN here** first, then edit.

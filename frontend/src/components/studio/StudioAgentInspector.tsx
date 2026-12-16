@@ -16,7 +16,7 @@ interface AgentView {
   liveModel: LiveChoice | null; draft: string | null;
 }
 /** What this host offers a live Model (`GET /studio/stores/{name}/live`): read once per store. */
-interface LiveOpts { live: boolean; providers: string[]; choices: string[]; provider: string }
+interface LiveOpts { live: boolean; providers: string[]; choices: string[]; behaviour?: Record<string, string>; provider: string }
 const liveOpts = new Map<string, Promise<LiveOpts>>();
 function useLive(base: string): LiveOpts | null {
   const [o, setO] = useState<LiveOpts | null>(null);
@@ -157,7 +157,7 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
             {models.map((m) => <option key={m.revision} value={m.revision}>{m.label}</option>)}
           </select>
         </label>
-        {view.liveModel && !live && <div className="small muted" data-testid="as-d-agent-live-now">Live: {view.liveModel.provider} · {view.liveModel.model || "its default model"}. Each run calls it and spends that account's credits.</div>}
+        {view.liveModel && !live && <div className="small muted" data-testid="as-d-agent-live-now">Live: {view.liveModel.provider} · {view.liveModel.model || "its default model"}. Each run calls it and spends that account's credits. No workflow tools; {lo?.behaviour?.[view.liveModel.provider] ?? "the CLI applies its own configured permissions."}</div>}
         {liveNote && <div className="small muted" data-testid="as-d-agent-live-off">{liveNote}</div>}
         {live && <div className="as-agent-live" role="group" aria-label="Live model" data-testid="as-d-agent-live">
           <label className="small as-input">Provider
@@ -172,6 +172,8 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
             <datalist id="as-d-agent-live-models">{(list?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.label ?? m.id}</option>)}</datalist>
           </label>
           <div className="small muted">Apply binds a live Model of this provider and model (made once, reused). Each run calls the host's CLI and spends its account's credits; the generated Skill describes the ports in prose.</div>
+          <div className="small muted" data-testid="as-d-agent-live-tools"><b>Workflow tools:</b> none. This Agent's Tools and Sources are not offered to the CLI; it answers from its inputs.</div>
+          <div className="small muted" data-testid="as-d-agent-live-behaviour"><b>The CLI itself:</b> {lo?.behaviour?.[live.provider] ?? "it applies its own configured permissions."} Studio does not sandbox it.</div>
         </div>}
         <label className="small as-input">Skill
           <select value={skill} onChange={(e) => setSkill(e.target.value)} data-testid="as-d-agent-skill" aria-label="Agent skill">

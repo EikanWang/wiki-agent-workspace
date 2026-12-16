@@ -262,10 +262,13 @@ def project_catalog(name: str, project: str, request: Request, kind: str | None 
 
 
 @router.get("/stores/{name}/projects/{project}/palette")
-def project_palette(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
-    """What a workflow graph of the project may use, in the shape the canvas reads a registry release."""
+def project_palette(name: str, project: str, request: Request, agents: str | None = None,
+                    ctx: AppContext = Depends(require_auth)):
+    """What a workflow graph of the project may use, in the shape the canvas reads a registry release. `agents`:
+    comma-separated Agent revisions the open graph pins besides the latest ones (at most 200)."""
     h = _host(ctx, name)
-    return dict(h.session.read(service.palette, _actor(request, h), project), source=f"studio:{name}")
+    extra = [x for x in (agents or "").split(",") if x.strip()][:200]
+    return dict(h.session.read(service.palette, _actor(request, h), project, extra), source=f"studio:{name}")
 
 
 @router.post("/stores/{name}/projects/{project}/check")
@@ -300,12 +303,13 @@ def new_agent(name: str, project: str, request: Request, body: dict[str, Any] = 
 @router.get("/stores/{name}/live")
 def live_options(name: str, ctx: AppContext = Depends(require_auth)):
     """What a project Agent may choose as a live Model on this host: whether the host allows live calls
-    (`[workflows] live_models`), the agent CLIs it enables, and the live provider's descriptor ref. Read-only."""
+    (`[workflows] live_models`), the agent CLIs it enables, what each CLI itself may do in a call's session
+    (`behaviour`: the provider's own rules, not the workflow's), and the live provider's descriptor ref."""
     from .impls import hostcli
 
     _host(ctx, name)
     return {"live": hostcli.live_on(ctx), "providers": hostcli.enabled(ctx), "choices": hostcli.choices(),
-            "provider": hostcli.REF}
+            "behaviour": {p: hostcli.behaviour(p) for p in hostcli.choices()}, "provider": hostcli.REF}
 
 
 @router.get("/stores/{name}/agents/{def_id}")

@@ -1224,6 +1224,11 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
 
 
 def _check_reply(h: NativeHandler, hc: NativeContext, values: dict[str, Any], reply: Any) -> list[str]:
+    # an answer the model adapter already refused (`_refused`: why) or found no JSON object in (`_unparsable`)
+    if isinstance(reply, dict) and set(reply) == {"_refused"}:
+        return [str(reply["_refused"])]
+    if isinstance(reply, dict) and set(reply) == {"_unparsable"}:
+        return ["the answer has no JSON object: answer with exactly one JSON object with outcome and data"]
     if not isinstance(reply, dict) or set(reply) - {"outcome", "data", "memory"}:
         return ["the reply is one object with outcome and data"]
     if reply.get("outcome") not in h.outcomes:

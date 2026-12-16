@@ -665,7 +665,8 @@ frontend/src/
                    Designer and Library workspaces kept mounted; Library's Components editor and Catalog work even
                    without a workflow), agentStudioApi (store-scoped /studio calls,
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
-                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here; its
+                   (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here, the palette
+                   with the Agent revisions the graph pins, `registry(release, pins)`; its
                    optional openSkill opens Open bound Skill's Skill in the Studio dock, and a source without the
                    library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept

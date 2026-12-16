@@ -149,3 +149,65 @@ async def test_the_call_itself_checks_the_host_again(api, settings):
     assert e.value.code == "provider_unavailable"
     assert not impls.is_double(hostcli.HostCliProvider)  # the test faults never act on it
     assert _turns() == []
+
+
+GATE = {"inputs": {"question": "Text"}, "outputs": {"note": "Text"}, "outcomes": {"done": ["note"], "skip": []}}
+
+
+def gate_graph(g):
+    """One live Agent with an outcome `skip` that writes no output, then a Text End of the question."""
+    return {"schemaVersion": 4, "registry": "studio@1", "entry": "Gate", "returns": ["completed"],
+            "data": {"question": {"type": "Text", "input": "question"}, "note": {"type": "Text"}, "text": {"type": "Text"}},
+            "nodes": {"Gate": {"kind": "agent", "handler": g["handler"], "role": g["handler"],
+                               "skill": f"skill.{g['body']['skill']}", "in": {"question": "question"}, "out": {"note": "note"},
+                               "next": {"done": {"node": "End"}, "skip": {"node": "End"}}},
+                      "End": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "question"},
+                              "out": {"text": "text"}}}}
+
+
+@pytest.mark.parametrize("bad,why", [
+    ('{"outcome": "skip"}', "data is missing"),
+    ('{"outcome": "skip", "data": "fine"}', "data must be an object, not str"),
+    ('{"outcome": "skip", "data": []}', "data must be an object, not list"),
+    ('{"outcome": 1, "data": {}}', "outcome must be the name of one outcome"),
+    ('{"outcome": "skip", "data": {}, "note": "x"}', "not note"),
+    ('["skip"]', "the answer has no JSON object"),
+])
+async def test_a_malformed_envelope_is_refused_with_why_and_asked_again_never_read_as_empty(api, settings, bad, why):
+    settings.workflows = {"live_models": True}
+    h, p, g, _ = await _project(api)
+    g = (await _apply(h, g, "a1", liveModel=LIVE, interface=GATE)).json()
+    w = await h.component(p, "workflow", "Gate", gate_graph(g))
+    ins = {"question": await h.input(p, "question", "Text", "Is this in scope?")}
+    # refused, then answered properly: the run completes on the second reply
+    _queue(bad, '{"outcome": "skip", "data": {}}')
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
+    got = await _finish(h, run["run"])
+    assert got["status"] == "completed", got
+    turns = _turns()
+    assert len(turns) == 2 and "Your last answer was refused" in turns[1]["prompt"] and why in turns[1]["prompt"]
+    # malformed twice: the step fails; the malformed reply is never taken as `skip` with empty data
+    _queue(bad, bad)
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r2"})
+    got = await _finish(h, run["run"])
+    assert got["status"] == "failed", got
+    assert why in json.dumps(got)
+
+
+def test_the_envelope_is_strict():
+    assert hostcli.envelope({"outcome": "done", "data": {}}) == ("done", {})
+    assert hostcli.envelope({"outcome": "done", "data": {"a": 1}}) == ("done", {"a": 1})
+    for bad in (None, "x", [], {"data": {}}, {"outcome": "", "data": {}}, {"outcome": "done"},
+                {"outcome": "done", "data": None}, {"_refused": "too long"}, {"_unparsable": "text"}):
+        with pytest.raises(impls.RefusedReply):
+            hostcli.envelope(bad)
+
+
+async def test_the_live_options_say_what_the_cli_itself_may_do(api, settings):
+    h, *_ = await _project(api)
+    lo = await h.ok("get", "/live")
+    assert set(lo["behaviour"]) == set(lo["choices"])
+    assert "own configured permissions" in lo["behaviour"]["opencode"] and "read-only" in lo["behaviour"]["codex"]
+    desc = next(d for d in json.loads((Path(hostcli.__file__).parents[1] / "catalog" / "core.json").read_text())
+                ["descriptors"] if d["ref"] == hostcli.REF)
+    assert "fresh read-only" not in desc["description"] and "own configured permissions" in desc["description"]
