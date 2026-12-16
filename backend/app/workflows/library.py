@@ -46,6 +46,7 @@ from ..errors import ApiError, bad_request, conflict, not_found
 from ..models import WfAdoption, WfDefinition, WfDraft, WfLayout, WfRun, WfValue
 from .definition import WF_ID_RE
 from .native import catalogue as ncat
+from .native import inline
 from .native import packages as npk
 from .native.grammar import walk
 from .native.registry import CAPABILITIES, MODEL_ADAPTERS, NativeRegistry, missing_capabilities, profile_settings
@@ -604,7 +605,7 @@ def _definitions(ctx: AppContext, viewer: str) -> list[tuple[dict[str, Any], boo
 def callers(ctx: AppContext, eng: Any, viewer: str) -> list[dict[str, Any]]:
     out = []
     for d, head in _definitions(ctx, viewer):
-        reg = eng.releases.get(d.get("registry") or "")
+        reg = inline.release_for(eng.releases, d)
         for path, n in sites(d):
             b = site_binding(reg, n)
             if b is not None:
@@ -727,6 +728,20 @@ def components(ctx: AppContext, eng: Any, viewer: str) -> list[dict[str, Any]]:
             origin = origins.get(wf_id)
             if origin and visible(ctx, origin["workflow"], viewer):  # a fork names its origin only to who may see it
                 out[-1]["origin"] = dict(origin)
+            for aid, spec in sorted(inline.agents_of(d).items()) if revs and allowed(ctx, wf_id, viewer, "source") else ():
+                if not isinstance(spec, dict):
+                    continue  # (an Agent placed in a workflow: its whole spec is reusable — "Agent from Library")
+                ins = {p: v.get("type") for p, v in (spec.get("inputs") or {}).items() if isinstance(v, dict)}
+                outs = {p: v.get("type") for p, v in (spec.get("outputs") or {}).items() if isinstance(v, dict)}
+                out.append({"kind": "agent", "id": f"{wf_id}/{aid}", "title": spec.get("title") or aid,
+                            "description": spec.get("role") or f"an Agent placed in {wf_id}", "placed": True,
+                            "workflow": wf_id, "revision": revs[-1].revision, "agent": aid, "release": d.get("registry"),
+                            "handler": inline.handler_of(aid), "role": inline.role_of(aid),
+                            "skill": spec.get("skill") or inline.DEFAULT_SKILL, "model": inline.model_ref(aid),
+                            "adapter": (spec.get("model") or {}).get("adapter"), "spec": copy.deepcopy(spec),
+                            "inputs": ins, "outputs": outs, "outcomes": list(spec.get("outcomes") or {}),
+                            "tools": inline.access_of(spec).get("tools", []),
+                            "access": {"sources": inline.access_of(spec).get("sources", [])}, "grants": [], "status": "revision", "types": sorted({*ins.values(), *outs.values()} - {None})})
         for v in values:
             if visible(ctx, v.wf_id, viewer) and v.origin in ("example", "input", "correction"):
                 out.append({"kind": "example", "id": v.id, "title": f"{v.wf_id} · {v.name} v{v.version}",
@@ -899,6 +914,10 @@ def _selection(eng: Any, d: dict[str, Any], selected: list[list[str]]) -> tuple[
         if k not in all_sites:
             raise bad_request(f"{d['id']} revision {d['revision']} has no Agent node {k}: only an Agent node binds a "
                               f"Skill and a model", "NOT_AGENT", nodePath=k.split("/"))
+        if inline.is_placed(all_sites[k]):
+            raise bad_request(f"{k} is an Agent placed in {d['id']}: its Skill and model are part of the workflow; "
+                              f"change them in the Agent's inspector (a new revision)", "PLACED_AGENT",
+                              nodePath=k.split("/"))
     if reg is None:
         raise conflict("NO_RELEASE", f"the registry release {d.get('registry')!r} is not available on this host")
     before = {k: site_binding(reg, all_sites[k]) for k in all_sites}

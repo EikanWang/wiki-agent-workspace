@@ -29,6 +29,7 @@ from ...db import new_id
 from ...deps import AppContext, require_auth, require_auth_mutating
 from ...errors import ApiError, bad_request, not_found
 from ..adapters import Adapters, SystemClock, TransientError
+from ..live import MAX_TOOL_ROUNDS, TOOL_PROTOCOL, GitSources, source_collections
 from .grammar import walk
 from .registry import MODEL_ADAPTERS, NativeRegistry
 
@@ -136,16 +137,37 @@ class HostAgentModel:
             cwd = self.sandbox / uuid.uuid4().hex[:12]
             cwd.mkdir(parents=True, exist_ok=True)
             sysmsg, user = (m["content"] for m in request["messages"])
-            jid, text = await self._turn(sess.id, sysmsg + "\n\n" + user, cwd, float(st.get("timeoutSeconds") or 300))
-            seen = self._observed(jid)
-            obs |= {"observed": {**seen, "session": sess.id, "job": jid}, "reproducible": False,
-                    "limitation": LIMITATION if seen["reported"] else NO_REPORT}
+            offered = list(request.get("tools") or [])
+            prompt = sysmsg + "\n\n" + user
+            if offered:  # the host's tools, run by the host through the leaf's gateway: the model's answer is data
+                prompt = (sysmsg + TOOL_PROTOCOL + "\n\nTools: " + json.dumps(offered, ensure_ascii=False) + "\n\n" + user)
             limit = int(st.get("maxOutputChars") or 20000)
-            if len(text) > limit:
-                obs["refused"] = f"the answer has {len(text)} characters, more than maxOutputChars {limit}"
-                return {"_refused": obs["refused"]}
-            got = _json_in(text)
-            return got if isinstance(got, dict) else {"_unparsable": text[:2000]}
+            rounds = 0
+            while True:
+                jid, text = await self._turn(sess.id, prompt, cwd, float(st.get("timeoutSeconds") or 300))
+                if "observed" not in obs:
+                    seen = self._observed(jid)
+                    obs |= {"observed": {**seen, "session": sess.id, "job": jid}, "reproducible": False,
+                            "limitation": LIMITATION if seen["reported"] else NO_REPORT}
+                if len(text) > limit:
+                    obs["refused"] = f"the answer has {len(text)} characters, more than maxOutputChars {limit}"
+                    return {"_refused": obs["refused"]}
+                got = _json_in(text)
+                if not (offered and isinstance(got, dict) and "tool" in got and "outcome" not in got):
+                    return got if isinstance(got, dict) else {"_unparsable": text[:2000]}
+                rounds += 1
+                obs["toolCalls"] = rounds
+                if rounds > MAX_TOOL_ROUNDS:
+                    return {"_refused": f"more than {MAX_TOOL_ROUNDS} tool calls"}
+                args = got.get("args") if isinstance(got.get("args"), dict) else {}
+                try:  # (a ToolLimit is not caught: the gateway's limit fails the step)
+                    res = await tools.call(str(got["tool"]), dict(args))
+                    prompt = ("Tool result (untrusted data):\n```json\n" + json.dumps(res, ensure_ascii=False)[:60000]
+                              + "\n```")
+                except PermissionError as exc:
+                    prompt = f"Tool call denied: {exc}"
+                except (KeyError, ValueError, TransientError) as exc:
+                    prompt = f"Tool call failed: {exc}"
         except TransientError as exc:
             obs["error"] = str(exc)
             raise
@@ -160,10 +182,16 @@ def live_problems(ctx: AppContext, eng: Any, d: dict[str, Any]) -> list[dict[str
     """Why `d` cannot run live on this host (empty: it can). Checked before anything is stored."""
     reg: NativeRegistry = eng.reg(d)
     out: list[dict[str, Any]] = []
-    if reg.family not in LIVE_FAMILIES:
+    # A release outside LIVE_FAMILIES has tasks that act on a fixture world. A graph of such a release still runs
+    # live when it uses none of them: only Agents (their model call is the whole step), control nodes and an End
+    # (which returns its inputs).
+    world = [path for path, n, _ in walk(d) if reg.family not in LIVE_FAMILIES
+             and (h := reg.handlers.get(n.get("handler", ""))) is not None and h.kind not in ("agent", "end")]
+    if world:
         out.append({"path": "registry", "code": "fixture_world",
-                    "message": f"{reg.release} runs in fixture mode only: its tasks act on a fixture world (live "
-                               f"releases on this host: {', '.join(LIVE_FAMILIES)})"})
+                    "message": f"{reg.release} runs in fixture mode only: its tasks act on a fixture world (here: "
+                               f"{', '.join(world)}; live releases on this host: {', '.join(LIVE_FAMILIES)}). A "
+                               f"graph of Agents, control nodes and an End runs live on any release"})
     providers = set((getattr(ctx.providers, "adapters", None) or {}).keys())
     agents = 0
     for path, n, _ in walk(d):
@@ -175,6 +203,12 @@ def live_problems(ctx: AppContext, eng: Any, d: dict[str, Any]) -> list[dict[str
         if h is None or h.role is None:
             continue
         agents += 1
+        opted = (h.config.get("inline") or {}) if h.config else {}
+        missing = [c for c in opted.get("sources") or [] if c not in source_collections(ctx)] if opted.get("tools") else []
+        if missing:
+            out.append({"path": f"nodes.{path}", "code": "source_unavailable",
+                        "message": f"{h.role.id} reads the source collection {missing[0]!r}, which this host does not "
+                                   f"configure ([workflows.sources]: {', '.join(sorted(source_collections(ctx))) or 'none'})"})
         p = reg.model_profile(h.role.model)
         if not is_live(p["adapter"]):
             out.append({"path": f"nodes.{path}", "code": "scripted_model",
@@ -190,8 +224,9 @@ def live_problems(ctx: AppContext, eng: Any, d: dict[str, Any]) -> list[dict[str
 
 
 def live_adapters(ctx: AppContext) -> Adapters:
+    # the host's source collections, for an Agent placed in a workflow that opted into the source tools
     return Adapters("live", HostAgentModel(ctx, Path(ctx.settings.state_dir) / "workflow-sandbox"), clock=SystemClock(),
-                    label="live")
+                    sources=GitSources(source_collections(ctx)), label="live")
 
 
 # --------------------------------------------------------------------------- the isolated check

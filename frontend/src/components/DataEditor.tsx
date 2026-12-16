@@ -13,7 +13,7 @@ import type React from "react";
 import { ApiError, del, get, post } from "../api";
 import { chooseAction, confirmAction } from "./Confirm";
 import MoreMenu from "./MoreMenu";
-import { EditorBar, NativeCanvas, execOf, useCanvasEditor } from "./NativeCanvas";
+import { EditorBar, NativeCanvas, execOf, useCanvasEditor, withAgents } from "./NativeCanvas";
 import type { DraftInfo, Source } from "./NativeCanvas";
 import { InvocationTree } from "./Composition";
 
@@ -35,6 +35,14 @@ export interface NNode {
 export interface NativeDef {
   schemaVersion: number; id: string; revision: number; registry: string; entry: string; title?: string; returns?: string[];
   data: Record<string, DataRec>; nodes: Record<string, NNode>;
+  /** Agents placed directly in this (schema 4) workflow: an Agent node names one as `agent:<id>` (backend native/inline.py) */
+  agents?: Record<string, AgentSpec>;
+}
+/** One Agent placed in a workflow: who it is, what it is told, the model profile and Skill it binds, its typed ports
+    and the outcomes it answers with (each lists the output ports it writes). `tools` stays empty: a leaf has none. */
+export interface AgentSpec {
+  title: string; role?: string; instructions: string; model: { adapter: string; settings?: Record<string, unknown>; from?: string };
+  skill?: string; tools?: string[]; access?: { sources?: string[] }; inputs?: Record<string, { type: string; required?: boolean }>; outputs: Record<string, { type: string }>; outcomes: Record<string, string[]>;
 }
 interface NodeEntry { path: string; id: string; node: NNode; loop?: string }
 interface Flow { node: string; port: string; data: string; dir: "in" | "out" }
@@ -848,13 +856,13 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
             dataEditor={(key) => (saved && hasOwn(allData(saved), key)
               ? <DataInspector key={key} wf={id} d={saved} reg={reg} did={key} viewer={viewer} layout={ed.layout} saveLayout={ed.setLayout} fixtures={fixtures} runs={runs} run={run} setRun={setRun} version={version}
                 onCommitted={committed} onMsg={setMsg} /> : null)}
-            opDetails={(path) => (saved && allNodes(saved).some((e) => e.path === path) ? <OpInspector key={path} d={saved} reg={reg} nid={path} run={run} viewer={viewer} version={version} onMsg={setMsg} /> : null)}
+            opDetails={(path) => (saved && allNodes(saved).some((e) => e.path === path) ? <OpInspector key={path} d={saved} reg={withAgents(reg, saved)} nid={path} run={run} viewer={viewer} version={version} onMsg={setMsg} /> : null)}
             overview={saved ? (
               <div className="agentsys-form">
                 <h4>{saved.id} · revision {saved.revision}</h4>
                 <div className="small">Returns: {(saved.returns ?? []).join(", ") || "—"}</div>
                 <div className="small muted">Select a data node (▤) to open the Data editor, or an operation to see its binding.</div>
-                <PinsBox reg={reg} d={saved} />
+                <PinsBox reg={withAgents(reg, saved)} d={saved} />
               </div>
             ) : null} />
         )}

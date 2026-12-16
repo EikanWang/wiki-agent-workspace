@@ -31,10 +31,11 @@ from .live import live_adapters, live_status
 from .native import catalogue as ncat
 from .native import calls
 from .native import hostmodel
+from .native import inline
 from .native import dependencies as deps
 from .native import service as native
 from .native import typerev
-from .native.grammar import all_data, all_nodes, inputs_of
+from .native.grammar import all_data, all_nodes, inputs_of, walk
 
 log = logging.getLogger(__name__)
 # every route that names a workflow or a run answers 404 when the `?as=` principal may not see that workflow
@@ -397,6 +398,21 @@ def get_registry(release: str | None = None, ctx: AppContext = Depends(require_a
         raise not_found(f"no registry release {release!r}", "NO_RELEASE")
     return reg.describe() | {"releases": [{"release": k, "digest": r.digest} for k, r in sorted(rels.items())],
                              "current": CURRENT_RELEASE}
+
+
+@router.get("/workflows/agents/options")
+def agent_options(ctx: AppContext = Depends(require_auth)):
+    """What an Agent placed in a workflow may bind on this host: the reviewed Skills, the model adapters with their
+    option contracts, the tools it may opt into and the source collections the host configures, whether live calls
+    are on, and the spec `+ New Agent` starts from."""
+    from .live import source_collections
+    from .native.registry import MODEL_ADAPTERS
+
+    return {"skills": inline.skills(engine(ctx).releases), "adapters": MODEL_ADAPTERS, "defaultSkill": inline.DEFAULT_SKILL,
+            "live": hostmodel.live_enabled(ctx), "default": inline.default_spec("agent"),
+            "handlerPrefix": inline.HANDLER_PREFIX, "rolePrefix": inline.ROLE_PREFIX,
+            "tools": inline.tool_catalogue(), "notOffered": dict(inline.NOT_OFFERED),
+            "sources": sorted(source_collections(ctx)), "maxToolCalls": int(engine(ctx).policy.get("maxToolCalls", 0))}
 
 
 @router.get("/workflows/registry/manifest")
@@ -769,6 +785,12 @@ async def _start_native(ctx: AppContext, wf_id: str, d: dict[str, Any], body: St
             else:
                 _spawn(ctx, _drive(ctx, rid))
             return run_summary(ctx, rid)
+        placed = [f"nodes.{p}" for p, n, _ in walk(d) if str(n.get("handler", "")).startswith(inline.HANDLER_PREFIX)]
+        if placed:
+            raise bad_request(f"{wf_id} has Agents placed in the workflow: they answer only in a live run (a fixture "
+                              f"run never fakes them)", "AGENTS_LIVE_ONLY",
+                              problems=[{"path": p, "code": "agent_live_only",
+                                         "message": "an Agent placed in the workflow runs live only"} for p in placed])
         # a release this host derived for a published Skill revision runs in the worlds of the release it started from
         shipped = getattr(eng.releases.get(d["registry"]), "base", None) or d["registry"]
         name = body.fixture or next(iter(ncat.for_workflow(wf_id)), None) or ncat.generic(shipped)

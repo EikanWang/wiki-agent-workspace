@@ -23,6 +23,8 @@ run with no credentials, no network and no GPU.
   profile demonstration
 - [The component library](#the-component-library): find, publish a Skill revision, adopt it at one caller, archive
 - [Composition](#composition): child workflows, their invocations, dependencies, extraction and recovery
+- [Agents placed in a workflow](#agents-placed-in-a-workflow): the Agent stencil, its spec, validation, live runs
+  and pins
 - [Live model profiles](#live-model-profiles): the host's agent CLIs as a model adapter, the isolated check, live
   native runs
 - [V7 qualification](ACCEPTANCE.md): every case of the requirements package with its verdict, the integration
@@ -735,7 +737,7 @@ the host's agent CLIs instead of the scripted fixture. It is the only live adapt
 | `provider` | `opencode`, `codex` or `antigravity`: a provider enabled in `[providers]` of `config.toml` |
 | `model` | the provider's model identifier (up to 200 characters); empty means the provider's default |
 | `structuredOutput` | `true`: the reply is the last JSON object of the answer, checked like a scripted reply |
-| `toolCalls` | fixed `false`: the workflow offers the leaf no tool (but see the opencode limitation below) |
+| `toolCalls` | fixed `false`: the CLI session is offered no tool of the workflow (but see the opencode limitation below; a placed Agent's source tools are run by the host, see [Source tools of a placed Agent](#source-tools-of-a-placed-agent)) |
 | `inputModalities` | `["text"]` |
 | `maxOutputChars` | at most 20000 |
 | `timeoutSeconds` | at most 300 |
@@ -898,6 +900,117 @@ import.
 **Simulated in this host:** the composition fixture's leaves (`ScriptedLeaves`: scripted Analyst and Implementer
 replies, with the protected system message recorded as a digest only) and its events (`native/composition.py`).
 
+## Agents placed in a workflow
+
+A schema-4 graph can place its own Agents (the Agent stencil of the canvas, requirements `Agent_System_V7`
+contracts `Composition.md` "One Agent stencil"). The optional top-level `agents` map holds one spec per Agent id.
+Schema 3 has no such map (`unknown_field`), so older graphs and editors are unchanged:
+
+```json
+"agents": {"halver": {
+  "title": "Halver", "role": "a careful latency analyst", "instructions": "Halve the latency you are given.",
+  "model": {"adapter": "agent-cli", "settings": {"provider": "opencode", "model": "fake/alpha"}},
+  "skill": "workflow.agent@1", "tools": [],
+  "inputs": {"latency": {"type": "LatencyUs"}}, "outputs": {"result": {"type": "LatencyUs"}},
+  "outcomes": {"done": ["result"]}}}
+```
+
+An Agent node names one Agent: `{"kind": "agent", "handler": "agent:halver", "role": "agent.halver", "skill":
+"workflow.agent@1", "in", "out", "next"}`. Several nodes can name the same Agent.
+
+The spec has these fields:
+
+- `title`, `instructions`, `model`, `outputs` and `outcomes` are required. `role` is optional.
+- `model` is `{adapter, settings, from?}`. Its settings are checked against the adapter's option contract
+  (`registry.MODEL_ADAPTERS`, `profile_settings`), and a fixed setting such as `toolCalls` can't be changed.
+- `skill` must be a reviewed package registered on this host: the shipped default `workflow.agent@1`
+  (`native/inline/packages/workflow-agent`), or a package of the base release or another native release
+  (`skill_unavailable`).
+- `tools` is empty by default. It may list `sources.search` and `sources.read` (`inline.TOOLS`), each once
+  (`bad_tools`). Any other tool is `tool_unavailable`, with the reason for the known ones (`inline.NOT_OFFERED`:
+  `fs.read`, `fs.write`, `shell`, `web`, `roles.invoke`, `publish.answer`).
+- `access` is optional: `{"sources": [collection…]}`, distinct names (`bad_access`; any other key is
+  `unknown_field`). A source tool needs at least one collection (`missing_access`), and collections need a source
+  tool (`unused_access`).
+- Port types are types of the release (`unknown_type`). Each outcome lists distinct output ports, and every output
+  is written by at least one outcome (`unused_output`).
+
+Every problem has a path under `agents.<id>.` and is reported by `POST /workflows/validate`, on the draft and on
+publish.
+
+`native/inline.py` composes the base release with the Agents of a definition (`compose`). The result is a release
+of the **same name** with a digest of its own. Its metadata records `derivedFrom`, `baseDigest`, `inlineAgents`
+and `agentsSha256`. Each Agent becomes an `agent` handler with a role (`agent.<id>`), its Skill package and a model
+profile `agent.<id>@inline`, and its handler `config.inline` carries the spec's sha256. `Engine.reg`, the grammar,
+the library, the bindings and the Agent grants all read a definition's release through this composition
+(`inline.release_for`). A run pins the composed digest, so a revision with a changed spec is a new pin, and a
+restart composes the same digest again. An old run keeps its own (`registry_changed` guards a step).
+
+Permissions only narrow. Outputs issue no grant, and a host revocation of the role (`agent.<id>`) refuses the call
+before the model is asked.
+
+### Source tools of a placed Agent
+
+An Agent with tools gets a gateway of its own (`runtime._SourceTools`) instead of the tool-less one, and its handler
+`config.inline` also carries `tools` and `sources`. An Agent without tools composes exactly as before, so its digest
+is unchanged. The model is not given tools of its own. `HostAgentModel` adds the tool protocol of the live adapters
+(`live.TOOL_PROTOCOL`) and the manifest to the prompt. When the answer is `{"tool", "args"}`, the host runs it through
+the gateway and sends the result back in the same session as untrusted data, or `Tool call denied: …`, until the
+answer is an outcome. Each call is checked against:
+
+- the tools the run pinned, minus those the current host policy revokes (`engine.revoked["agent.<id>"]`; a revoked
+  tool also leaves the manifest; there is no API that sets it);
+- the Agent's `access.sources` that the host configures now (`[workflows.sources]`, `live.source_collections`).
+  A live run of an Agent that names a collection the host doesn't configure is refused before it starts
+  (`source_unavailable` in `FIXTURE_ONLY`);
+- the pinned `maxToolCalls` (`_policy`): one call too many fails the step (`tool_limit`). The adapter also stops
+  after `MAX_TOOL_ROUNDS` rounds.
+
+`GitSources` reads only pages inside a collection: never an absolute path, `..`, a hidden file such as `.git`, or a
+link out of it, and a `revision` must look like a revision, never an option. Every decision is in the invocation's
+`authz`, and its `tools` lists the manifest. The run's `resolved._nodes.<node>` pins `tools` and `access`. The library
+item of a placed Agent shows them too. `GET /workflows/agents/options` adds `tools` (the catalogue), `notOffered`,
+`sources` (the host's collections) and `maxToolCalls`.
+
+Limitations:
+
+- The `agent-cli` capability `toolCalls` stays fixed `false`. It describes tools of the model's own CLI session, and
+  none are offered. The source tools are run by the host, not by that session.
+- The model's session is still the one described under [Live model profiles](#live-model-profiles). opencode applies
+  its own permission rules in the empty scratch folder, so a read-only session is not enforced there.
+- Web search, writing files, running commands and calling other agents are not offered. The host can enforce web
+  search only for codex, and read-only only for codex and antigravity (`agents/jobs.py`), and the native leaf
+  boundary has no step that asks for an approval. Such tools would need an approval step at the leaf and a provider
+  that enforces the scope. Until then they are refused at validation.
+
+A placed Agent only runs live:
+
+- A fixture run of a graph that places one is refused with `AGENTS_LIVE_ONLY`, and the runtime fails such a leaf
+  (`agent_live_only`) rather than script it.
+- A live run needs `[workflows] live_models = true` and a live profile (`agent-cli`): `LIVE_OFF`, `FIXTURE_ONLY`
+  with `scripted_model`.
+- A graph made only of placed Agents, control nodes and an End may run live on any release. A task or wait of a
+  fixture release still makes it fixture-only (`fixture_world`).
+
+Each call goes through the host agent CLI, the same way as a live model profile (`hostmodel.py`), with the role
+sentence and the instructions as the protected prompt. The run's `resolved._nodes.<node>` records the handler,
+role, Skill, package digest, model adapter and settings. Each invocation records the model the provider reported.
+
+`GET /workflows/agents/options` lists what the canvas may offer: the reviewed Skills, the adapters with their
+option contracts, whether live calls are on, and the default spec. The component library lists each Agent a
+visible workflow places as an `agent` component with `placed: true` and its `spec`. **Agent from Library** copies
+that spec in, under an id of its own. Adopting a library Skill or model at a placed Agent is refused
+(`PLACED_AGENT`): you edit the Agent in its inspector, which makes a new revision.
+
+```bash
+# validation, a live run through the fake opencode CLI, restart, new revisions, reuse, refusals, export / import
+.venv/bin/python -m pytest tests/backend/test_workflows_inline_agents.py -q
+# the source tools: permitted and refused choices, host-run calls, host policy, the call limit, pins, escapes
+.venv/bin/python -m pytest tests/backend/test_workflows_inline_agent_tools.py -q
+```
+
+The browser tests are `tests/frontend/workflow_agent.spec.ts`.
+
 ## HTTP API
 
 All endpoints are under `/api/v1` and need the session; mutating ones also need the CSRF header. Errors are
@@ -908,6 +1021,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `GET /workflows` | workflows, templates, fixtures (with release, inputs and expected end), releases, the current release, live adapter status |
 | `GET /workflows/registry[?release=]` · `GET /workflows/registry/manifest[?release=]` | handlers, roles, fields, views, and for a native release its `types` and `principals` (`{name: [visibility, …]}`: the observers the Data editor offers under "View as"); the release manifest and digest |
 | `GET /workflows/schemas/{name}` | a shipped JSON Schema |
+| `GET /workflows/agents/options` | what the Agent stencil may offer: `skills` (reviewed packages), `adapters` (option contracts), `defaultSkill`, `live`, the `default` spec, `handlerPrefix` / `rolePrefix`, `tools`, `notOffered`, `sources`, `maxToolCalls` ([Agents placed in a workflow](#agents-placed-in-a-workflow)) |
 | `POST /workflows/validate` | `{definition}`, `{bundle}` or `{text}` → `{errors, warnings}` |
 | `POST /workflows/import` · `POST /workflows/templates/{id}` | add a project, bundle, definition or text (or a template) |
 | `GET /workflows/{id}[?revision=N]` · `PUT /workflows/{id}` · `DELETE /workflows/{id}` | read, save a revision, delete |
@@ -969,7 +1083,7 @@ All endpoints are under `/api/v1` and need the session; mutating ones also need 
 | `routes.py`, `views2.py` | the API; the author's reduced view of a schema-2 run |
 | `__main__.py` | the CLI |
 | `templates/`, `templates/legacy/`, `skills/` | the templates (revision 4; the `reference@1` ones) and the roles' Skills |
-| `native/` | schema 3 / 4: `grammar.py`, `runtime.py`, `types.py`, `packages.py`, `registry.py`, `profile.py` (the profile releases, handlers, scripted model and fixtures; the copied fixture files in `profile/`), `service.py` (the Data editor's server side), `calls.py`, `nesting.py`, `dependencies.py`, `composition.py` and `composition/` (composition: the runtime, nested paths, the dependency graph, the fixture project) |
+| `native/` | schema 3 / 4: `grammar.py`, `runtime.py`, `types.py`, `packages.py`, `registry.py`, `profile.py` (the profile releases, handlers, scripted model and fixtures; the copied fixture files in `profile/`), `service.py` (the Data editor's server side), `calls.py`, `nesting.py`, `dependencies.py`, `composition.py` and `composition/` (composition: the runtime, nested paths, the dependency graph, the fixture project), `inline.py` and `inline/` (Agents placed in a workflow: spec checks, composition with the release, the default Skill) |
 | `agents.py`, `library.py`, `bindings.py` | switch / adopt / extract an Agent implementation; the component library; bound Skills |
 
 The UI is `frontend/src/components/Workflows.tsx` (`DataEditor.tsx` for schema 3 / 4). The tests are

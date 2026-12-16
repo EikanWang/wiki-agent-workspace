@@ -17,6 +17,12 @@
 .ncv-def.active { background: var(--hover, rgba(127, 127, 127, 0.15)); }
 .ncv-def-name { text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .ncv-def .ncv-stencil { margin-left: auto; }
+/* the Agents category of the palette and the inspector of an Agent placed in the workflow */
+.ncv-agents { display: flex; flex-direction: column; gap: 4px; flex: none; }
+.ncv-agents > .btn { flex: none; text-align: left; }
+.ncv-agent { display: flex; flex-direction: column; gap: 6px; }
+.ncv-agent-text { width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 6px; padding: 6px; background: var(--bg); color: var(--fg); font: inherit; resize: vertical; }
+.ncv-agent details > summary { cursor: pointer; }
 .ncv-toolbar { gap: 6px 10px; }
 .ncv-seg { display: inline-flex; align-items: center; gap: 4px; }
 .ncv-seg select { border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; background: var(--bg); color: var(--fg); }

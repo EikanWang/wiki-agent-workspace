@@ -864,6 +864,11 @@ def main() -> None:
     settings.port = int(os.environ.get("WAW_E2E_PORT", "8799"))
     # live model profiles may be called: here they are the fake opencode (library.spec.ts, native.spec.ts)
     settings.workflows = {**settings.workflows, "live_models": True}
+    # one source collection, for the source tools of an Agent placed in a workflow (workflow_agent.spec.ts)
+    notes = tmp / "team-notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    (notes / "goal.md").write_text("The agreed goal is 40 microseconds.\n")
+    settings.workflows["sources"] = {**(settings.workflows.get("sources") or {}), "team-notes": str(notes)}
     # Repo Insights: some history in the folder (as copied from the earlier jobs)
     ins = settings.state_dir / "insights"
     (ins / "summary" / "pytorch" / "pytorch").mkdir(parents=True, exist_ok=True)

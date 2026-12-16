@@ -39,6 +39,7 @@ from ..models import WfAdoption, WfDefinition, WfDraft
 from . import library
 from .definition import WF_ID_RE
 from .native import dependencies as deps
+from .native import inline
 from .native.grammar import ID_RE, all_data, all_nodes, call_contract, interface_of, validate
 
 router = APIRouter()
@@ -92,7 +93,7 @@ def grants(eng: Any, resolve: Any, d: dict[str, Any]) -> list[str]:
     """Every grant an Agent leaf in `d` or anything it calls holds, as `role: grant` (sorted, once each)."""
     out: set[str] = set()
     for x in _closure(resolve, d):
-        reg = eng.releases.get(x.get("registry") or "")
+        reg = inline.release_for(eng.releases, x)
         for n in all_nodes(x).values():
             h = reg.handlers.get(n.get("handler") or "") if reg is not None else None
             if h is not None and h.role is not None:

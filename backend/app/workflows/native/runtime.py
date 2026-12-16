@@ -173,6 +173,8 @@ def resolve_pins(engine: Any, d: dict[str, Any], definitions: dict[str, Any] | N
             e |= {"role": h.role.id, "skill": h.role.skill, "package": pkg.name, "packageDigest": pkg.digest,
                   "model": h.role.model, "modelAdapter": prof["adapter"], "modelSettings": prof["settings"],
                   "grants": list(h.role.grants)}
+            if (h.config.get("inline") or {}).get("tools"):
+                e |= {"tools": list(h.config["inline"]["tools"]), "access": {"sources": list(h.config["inline"]["sources"])}}
             packages[h.role.skill] = {"root": pkg.name, "digest": pkg.digest}
         if h.config:
             e["config"] = copy.deepcopy(h.config)
@@ -1040,6 +1042,63 @@ class _NoTools:
         raise Denied(f"the tool {tool} is not granted to this leaf")
 
 
+class _SourceTools(_NoTools):
+    """The tool gateway of an Agent placed in a workflow that opted into the host's read-only source tools. The host
+    runs each call, never the model: only the tools the run pinned, minus what the host policy revoked now, on the
+    collections the Agent names that the host configures now. Every decision is recorded, a refusal included."""
+
+    def __init__(self, limit: int, role: str, tools: list[str], sources: list[str], adapter: Any, revoked: set[str]):
+        super().__init__(limit)
+        self.role, self.adapter = role, adapter
+        self.granted = [t for t in tools if t not in revoked]
+        self.revoked = set(revoked)
+        configured = set(getattr(adapter, "collections", {}) or {}) if adapter is not None else set()
+        self.sources = [c for c in sources if c in configured]
+        self.missing = [c for c in sources if c not in configured]
+
+    def manifest(self) -> list[dict[str, Any]]:
+        from ..isolation import TOOLS
+
+        return [{"name": t, "doc": TOOLS[t].doc, "params": TOOLS[t].params,
+                 **({"collections": list(self.sources)} if t == "sources.search" else {})} for t in self.granted]
+
+    def _decide(self, tool: str, args: dict[str, Any], allowed: bool, reason: str) -> None:
+        from ..isolation import _brief
+
+        self.decisions.append({"role": self.role, "tool": tool, "args": _brief(args), "allowed": allowed, "reason": reason})
+        if not allowed:
+            raise Denied(f"{self.role} may not {tool}: {reason}")
+
+    def _collection(self, tool: str, args: dict[str, Any], col: str) -> None:
+        if col in self.sources:
+            return
+        self._decide(tool, args, False, f"the source collection {col!r} is not configured on this host"
+                     if col in self.missing else f"the source collection {col!r} is not in this Agent's access")
+
+    async def call(self, tool: str, args: dict[str, Any]) -> Any:
+        args = dict(args or {})
+        if len(self.decisions) >= self.limit:
+            self.decisions.append({"role": self.role, "tool": tool, "allowed": False,
+                                   "reason": f"more than {self.limit} tool calls"})
+            raise ToolLimit(f"more than {self.limit} tool calls in one invocation")
+        if tool in self.revoked:
+            self._decide(tool, args, False, "revoked by the current host policy")
+        if tool not in self.granted:
+            self._decide(tool, args, False, "not one of this Agent's tools")
+        if tool == "sources.search":
+            want = args.get("collections") or list(self.sources)
+            if not isinstance(want, list) or not want:
+                self._decide(tool, args, False, "no source collection this Agent may read is configured on this host")
+            for c in want:
+                self._collection(tool, args, str(c))
+            self._decide(tool, args, True, "the Agent's source collections")
+            return {"results": await self.adapter.search(str(args.get("query") or ""), [str(c) for c in want])}
+        ref = str(args.get("sourceRef") or "")
+        self._collection(tool, args, ref.split("/", 1)[0])
+        self._decide(tool, args, True, "a source collection of the Agent")
+        return await self.adapter.read(ref, args.get("revision"))
+
+
 class _Boundary:
     """The model adapter boundary: what is handed to the adapter is captured here, byte for byte."""
 
@@ -1061,7 +1120,7 @@ class _Boundary:
 
 
 def build_request(h: NativeHandler, data: dict[str, Any], skill_text: str, receipt: dict[str, Any],
-                  feedback: list[str]) -> dict[str, Any]:
+                  feedback: list[str], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     role = h.role
     assert role is not None
     system = (f"# Role: {role.title}\n\n{role.instructions}\n\n# Skill {role.skill}\n\n{skill_text}\n\n"
@@ -1073,7 +1132,7 @@ def build_request(h: NativeHandler, data: dict[str, Any], skill_text: str, recei
     return {"role": {"id": role.id, "title": role.title}, "handler": h.name,
             "skill": {"ref": role.skill, "package": receipt["package"], "digest": receipt["digest"]},
             "model": role.model, "outcomes": list(h.outcomes), "output": {p: v.type for p, v in h.outputs.items()},
-            "tools": [], "memory": [], "data": data, "feedback": feedback,
+            "tools": list(tools or []), "memory": [], "data": data, "feedback": feedback,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
 
 
@@ -1098,6 +1157,10 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
         raise Fail("skill_changed", f"{role.skill} is not the Skill the run pinned ({pin.get('skill')})")
     if "*" in engine.revoked.get(role.id, set()):
         raise Denied(f"the host policy revoked role {role.id}")
+    if h.config.get("inline") and not getattr(hc.adapters.model, "live", False):
+        # a fixture world scripts only its release's own leaves: an Agent placed in the workflow is never faked
+        raise Fail("agent_live_only", f"{h.title} ({role.id}) is an Agent placed in this workflow: it answers only in "
+                                      f"a live run, and a fixture run never substitutes a scripted reply")
     text, receipt = reg.packages.load(role.skill, pin.get("packageDigest", ""))
     key = sha({"inputs": key, "package": receipt["digest"]})
     with engine.db.read() as s:
@@ -1111,7 +1174,14 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
     data = {p: values[p] for p in h.inputs if p in values}
     boundary = _Boundary(hc.adapters.model, {"ref": pin.get("model"), "adapter": pin.get("modelAdapter", "scripted"),
                                              "settings": pin.get("modelSettings") or {}}, hc)
-    tools = _NoTools(int(policy["maxToolCalls"]))
+    opted = (pin.get("config") or {}).get("inline") or {}
+    if opted.get("tools"):
+        tools: _NoTools = _SourceTools(int(policy["maxToolCalls"]), role.id, list(opted["tools"]),
+                                       list(opted.get("sources") or []), getattr(hc.adapters, "sources", None),
+                                       engine.revoked.get(role.id, set()))
+    else:
+        tools = _NoTools(int(policy["maxToolCalls"]))
+    manifest = tools.manifest() if isinstance(tools, _SourceTools) else []
     feedback: list[str] = []
     requests: list[dict[str, Any]] = []
     replies: list[Any] = []
@@ -1119,7 +1189,7 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
     parsed: Any = None
     try:
         for _ in range(1 + engine.output_retries):
-            request = build_request(h, copy.deepcopy(data), text, receipt, feedback)
+            request = build_request(h, copy.deepcopy(data), text, receipt, feedback, manifest)
             requests.append(request)
             reply = await boundary.invoke(request, tools)
             replies.append(reply)
@@ -1133,7 +1203,7 @@ async def _agent(engine: Any, hc: NativeContext, values: dict[str, Any], key: st
             iid = new_id()
             s.add(WfInvocation(id=iid, run_id=hc.run.id, op_id=hc.op_id, node=hc.node, iteration=hc.run.iteration,
                                attempt=hc.op_attempt or hc.run.attempt, role=role.id, skill_ref=role.skill,
-                               skill_sha256=hashlib.sha256(text.encode()).hexdigest(), tools_json="[]",
+                               skill_sha256=hashlib.sha256(text.encode()).hexdigest(), tools_json=_dumps([t["name"] for t in manifest]),
                                artifacts_json="[]", authz_json=_dumps(tools.decisions), outcome=outcome,
                                input_json=captured, input_sha256=hashlib.sha256(captured.encode()).hexdigest() if captured else None,
                                loader_json=_dumps({**receipt, "model": boundary.observed[-1]} if boundary.observed else receipt)))

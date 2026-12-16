@@ -138,9 +138,16 @@ class GitSources:
     def _path(self, ref: str) -> tuple[Path, str]:
         col, _, name = ref.partition("/")
         root = self.collections.get(col)
-        if root is None or not name or ".." in Path(name).parts:
+        parts = Path(name).parts
+        # a page inside the collection only: never an absolute path, `..`, a hidden file (.git) or a link out of it
+        if root is None or not name or Path(name).is_absolute() or any(p == ".." or p.startswith(".") for p in parts):
             raise KeyError(ref)
-        return root, name if Path(name).suffix else name + ".md"
+        rel = name if Path(name).suffix else name + ".md"
+        try:
+            (root / rel).resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            raise KeyError(ref) from None
+        return root, rel
 
     async def _rev(self, root: Path, rel: str) -> str:
         code, out, _ = await _sh(["git", "log", "-1", "--format=%h", "--", rel], cwd=root, timeout=30)
@@ -159,8 +166,9 @@ class GitSources:
                 if any(part.startswith(".") for part in p.relative_to(root).parts):
                     continue
                 try:
+                    p.resolve().relative_to(root.resolve())  # (never a link out of the collection)
                     text = p.read_text("utf-8")
-                except (OSError, UnicodeDecodeError):
+                except (OSError, UnicodeDecodeError, ValueError):
                     continue
                 low = text.lower()
                 if terms and all(t in low for t in terms[:1]) and sum(t in low for t in terms) >= max(1, len(terms) // 2):
@@ -180,6 +188,8 @@ class GitSources:
             text = (root / rel).read_text("utf-8")
             rev = latest
         else:
+            if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._/~^-]{0,127}", str(revision)):  # a revision, never an option
+                raise KeyError(f"{source_ref}@{revision}")
             code, text, _ = await _sh(["git", "show", f"{revision}:./{rel}"], cwd=root, timeout=30)
             if code != 0:
                 raise KeyError(f"{source_ref}@{revision}")
@@ -596,15 +606,21 @@ class FilePublisher:
         return {"ref": p.name, "url": None} if p.is_file() else None
 
 
+def source_collections(ctx) -> dict[str, Path]:
+    """The source collections the host configures (`[workflows.sources]`): name → its folder."""
+    cfg = dict(getattr(ctx.settings, "workflows", {}) or {})
+    root = Path(ctx.workspace_root or ctx.settings.workspace_root)
+    return {str(k): (Path(v).expanduser() if Path(v).expanduser().is_absolute() else root / v)
+            for k, v in (cfg.get("sources") or {}).items()}
+
+
 def live_adapters(ctx, spec: dict[str, Any]) -> Adapters:
     """The live adapters from `[workflows]` (settings.workflows) for a run of `spec["workflow"]`."""
     cfg = dict(getattr(ctx.settings, "workflows", {}) or {})
     m = dict(cfg.get("model") or {})
     state = Path(ctx.settings.state_dir)
     model = LiveModel(ctx, m.get("provider"), m.get("model"), state / "workflow-sandbox")
-    root = Path(ctx.workspace_root or ctx.settings.workspace_root)
-    cols = {str(k): (Path(v).expanduser() if Path(v).expanduser().is_absolute() else root / v)
-            for k, v in (cfg.get("sources") or {}).items()}
+    cols = source_collections(ctx)
     bench = CommandBench(dict(cfg.get("bench") or {}), state) if cfg.get("bench") else None
     gh = GhGitHub(str((cfg.get("github") or {}).get("gh") or "gh"), state)
     return Adapters("live", model, sources=GitSources(cols), bench=bench, github=gh,

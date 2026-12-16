@@ -25,7 +25,7 @@ from ..deps import AppContext
 from ..errors import ApiError
 from ..models import WfRun
 from ..skill_packages import ENTRY, HOST_ID, PackageProblem, build_tree, file_view, tree_view
-from .native import nesting
+from .native import inline, nesting
 from .native import packages as npk
 from .native.grammar import all_data, all_nodes
 
@@ -140,7 +140,7 @@ def _resolve(ctx: AppContext, host: str | None, workflow: str | None, revision: 
         "digest": None, "outcomes": [], "next": {oc: _target(r) for oc, r in (n.get("next") or {}).items()},
         "contract": {"inputs": {}, "outputs": {}}, "sourceAccess": "unavailable"}
     diags: list[dict[str, str]] = []
-    reg = engine(ctx).releases.get(d.get("registry") or "")
+    reg = inline.release_for(engine(ctx).releases, d)
     h = reg.handlers.get(n.get("handler") or "") if reg is not None else None
     if reg is None or h is None or h.role is None:
         what = f"the registry release {d.get('registry')!r}" if reg is None else f"the Agent handler {n.get('handler')!r}"
@@ -203,7 +203,8 @@ def _native(reg: Any, d: dict[str, Any], n: dict[str, Any], h: Any, pins: dict[s
                 "contract": {"inputs": {p: port(s, (n.get("in") or {}).get(p)) for p, s in h.inputs.items()},
                              "outputs": {p: port(s, (n.get("out") or {}).get(p)) for p, s in h.outputs.items()},
                              "outputSets": {k: list(v) for k, v in h.outcomes.items()},
-                             "tools": list((reg.model or {}).get("externalTools") or []), "grants": list(h.role.grants),
+                             "tools": list((h.config.get("inline") or {}).get("tools") or []) if inline.is_placed(n)
+                             else list((reg.model or {}).get("externalTools") or []), "grants": list(h.role.grants),
                              "model": h.role.model}}
     if n.get("role") not in (None, h.role.id) or n.get("skill") not in (None, ref):
         diags.append(_diag("error", "binding_mismatch", f"{reg.release} binds {h.name} to the role {h.role.id} and the "
