@@ -895,7 +895,9 @@ the caller's `call`/`return` decisions with `restricted`. An export leaves the h
 
 **Layout.** A graph's layout also keeps which call nodes are expanded inline (`calls: {nodePath: {expanded}}`) and
 the child canvas opened last (`view.open`: the call node paths, outermost first). Both round-trip through export and
-import.
+import. The Focus view (`view.mode: "focus"`) keeps its own state in `focus`: `open` (the Loop paths shown open),
+`shown` (the data ids shown) and its own positions in `nodes` / `data`. Saving drops entries that no longer name a
+Loop, node or data id of the graph.
 
 **Simulated in this host:** the composition fixture's leaves (`ScriptedLeaves`: scripted Analyst and Implementer
 replies, with the protected system message recorded as a digest only) and its events (`native/composition.py`).

@@ -274,6 +274,15 @@ def clean_layout(wf_id: str, layout: dict[str, Any], d: dict[str, Any]) -> dict[
         if isinstance(calls, dict):  # a workflow Agent shown expanded inline (folding is a layout action)
             lay["calls"] = {k: {"expanded": v.get("expanded") is True} for k, v in calls.items()
                             if k in sites and isinstance(v, dict)}
+        focus = layout.get("focus")
+        if isinstance(focus, dict):  # the Focus view: the Loops opened, the data nodes shown and its own positions
+            loops = {k for k, n in all_nodes(d).items() if isinstance(n, dict) and n.get("kind") == "loop"}
+            lists = {"open": loops, "shown": ids}
+            lay["focus"] = {k: [x for x in dict.fromkeys(y for y in focus[k] if isinstance(y, str)) if x in allowed]
+                            for k, allowed in lists.items() if isinstance(focus.get(k), list)}
+            for k, allowed in (("nodes", paths), ("data", ids)):
+                if isinstance(focus.get(k), dict):
+                    lay["focus"][k] = {p: _xy(v) for p, v in focus[k].items() if p in allowed and _xy(v)}
     elif isinstance(layout.get("data"), dict) and layout["data"]:
         # a schema-2 graph: the canvas state of its derived data nodes (derived2.py), keyed by field
         ids2 = derived2.ids(d)

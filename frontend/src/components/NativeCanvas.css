@@ -32,6 +32,8 @@
 .ncv-exec { flex-basis: 100%; color: var(--muted); }
 .ncv-exec.blocked { color: var(--red); font-weight: 600; }
 .ncv-notice { padding: 4px 12px; }
+.ncv-focus-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding: 3px 12px; border-bottom: 1px solid var(--border); color: var(--muted); }
+.ncv-focus-bar b { color: var(--fg); }
 .ncv-bar .btn { flex: none; }
 .ncv-box { position: relative; }
 .ncv-empty { position: absolute; left: 16px; top: 16px; pointer-events: none; }
@@ -65,6 +67,8 @@
 .ncv-graph .ncv-folded { cursor: pointer; }
 .ncv-graph .ncv-folded path { fill: color-mix(in srgb, var(--green) 7%, var(--bg)); stroke: var(--green); stroke-dasharray: 4 2; }
 .ncv-graph .ncv-folded:focus { outline: none; }
+.ncv-graph .ncv-focus-toggle path { fill: color-mix(in srgb, var(--primary) 6%, var(--bg)); stroke: var(--primary); }
+.ncv-graph .ncv-focus-hide path { stroke-dasharray: none; }
 .ncv-graph .ncv-folded:focus-visible path { stroke: var(--primary); stroke-width: 2.5; stroke-dasharray: none; }
 .ncv-graph .wf-edge.open path { stroke: var(--red); stroke-dasharray: 2 3; }
 .ncv-graph .wf-edge.exit path { stroke-dasharray: 10 3 2 3; }

@@ -12,7 +12,7 @@ import { type BoundSite, CANVAS_WORDS, CanvasApiContext, type CanvasWords, type 
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
-import type { AgentSpec, CallStencil, DataRec, Fixture, Handler, HandlerPort, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
+import type { AgentSpec, CallStencil, DataRec, Fixture, FocusLayout, Handler, HandlerPort, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
 import "./NativeCanvas.css";
 
 // --------------------------------------------------------------------------- the model
@@ -643,13 +643,28 @@ function group(def0: WDef, layout: NLayout, reg: NRegistry, paths: string[]): { 
 
 // --------------------------------------------------------------------------- geometry (derived; layout stores overrides)
 const NW = 190, DW = 156, DH = 38, ROW = 16, HEAD = 40, GAP = 76, PADL = 92, PADR = 112, PADT = 46;
-type Mode = "combined" | "data" | "control";
-const MODES: Record<Mode, string> = { combined: "Combined", data: "Data", control: "Control" };
-const modeOf = (l: NLayout): Mode => (l.view?.mode === "data" || l.view?.mode === "control" ? l.view.mode : "combined");
+type Mode = "focus" | "combined" | "data" | "control";
+const MODES: Record<Mode, string> = { focus: "Focus", combined: "Combined", data: "Data", control: "Control" };
+const modeOf = (l: NLayout): Mode => (l.view?.mode === "focus" || l.view?.mode === "data" || l.view?.mode === "control" ? l.view.mode : "combined");
 interface Box { x: number; y: number; w: number; h: number }
+/** What the Focus view folds: Loops drawn as one node (`shut`), nodes drawn without their data ports (`compact`), the
+    data each node reads or writes (`touch`), and the data nodes shown. Empty outside Focus. */
+interface Fold { on: boolean; shut: Set<string>; compact: Set<string>; touch: Map<string, Set<string>>; shown: Set<string>; hidden: { nodes: number; data: number } }
 interface Geo {
   ents: Ent[]; data: DataEnt[]; edges: Edge[]; ports: Record<string, Ports>; op: Record<string, Box>; dat: Record<string, Box>;
-  producer: Map<string, DRef>; folded: Map<string, DRef>; width: number; height: number;
+  producer: Map<string, DRef>; folded: Map<string, DRef>; fold: Fold; width: number; height: number;
+}
+/** The Loops a node path or a data key is inside, outermost first. */
+const loopsAbove = (path: string) => {
+  const seg = path.split("/"), out: string[] = [];
+  for (let i = 1; i < seg.length; i++) out.push(seg.slice(0, i).join("/"));
+  return out;
+};
+/** The data ids each node reads or writes. */
+function touchOf(def: WDef): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  eachData(def, (id, r) => { if (!out.has(r.node)) out.set(r.node, new Set()); out.get(r.node)!.add(id); });
+  return out;
 }
 const fieldsOf = (reg: NRegistry, type: string) => {
   let t: T = has(reg.types, type) ? reg.types[type] : {};
@@ -657,19 +672,35 @@ const fieldsOf = (reg: NRegistry, type: string) => {
   return t.fields ?? [];
 };
 function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values = false): Geo {
-  const ents = entries(def), data = dataList(def), edges = edgesOf(def);
-  const ports: Record<string, Ports> = Object.fromEntries(ents.map((e) => [e.path, portsOf(e.node, reg)]));
+  const all = entries(def), data = dataList(def);
   const producer = new Map<string, DRef>();
   eachData(def, (id, r) => { if (r.write && !producer.has(id)) producer.set(id, r); });
+  // Focus: a Loop is one node until it is opened, and a data node is hidden until it is shown; a node whose data are
+  // all hidden is drawn without its data ports. Positions are the Focus view's own.
+  const on = mode === "focus", f = on ? layout.focus ?? {} : {};
+  const open = new Set(f.open ?? []), shownIds = new Set(f.shown ?? []);
+  const shutAbove = (path: string) => on && loopsAbove(path).some((l) => !open.has(l));
+  const ents = all.filter((e) => !shutAbove(e.path));
+  const visible = new Set(ents.map((e) => e.path));
+  const edges = edgesOf(def).filter((x) => visible.has(x.from) && (!x.to || visible.has(x.to)));
+  const touch = on ? touchOf(def) : new Map<string, Set<string>>();
+  const shown = new Set(on ? data.filter((d) => shownIds.has(d.id) && !(d.scope && (shutAbove(d.scope) || !open.has(d.scope)))).map((d) => d.id) : []);
+  const shut = new Set(on ? ents.filter((e) => e.node.kind === "loop" && !open.has(e.path)).map((e) => e.path) : []);
+  const compact = new Set(on ? ents.filter((e) => ![...(touch.get(e.path) ?? [])].some((id) => shown.has(id))).map((e) => e.path) : []);
+  const fold: Fold = { on, shut, compact, touch, shown, hidden: { nodes: all.length - ents.length, data: on ? data.length - shown.size : 0 } };
+  const ports: Record<string, Ports> = Object.fromEntries(ents.map((e) => [e.path, portsOf(e.node, reg)]));
+  const posN = (on ? f.nodes : layout.nodes) ?? {};
+  const posD = (id: string) => (on ? f.data?.[id] : layout.data?.[id]);
   // the compact (Control) view folds a produced value into its producer unless the author expanded it
   const folded = new Map<string, DRef>();
   if (mode === "control") for (const d of data) { const p = producer.get(d.id); if (p && (p.what === "output" || p.what === "result") && layout.data?.[d.id]?.folded !== false) folded.set(d.id, p); }
+  const gone = (d: DataEnt) => folded.has(d.id) || (on && !shown.has(d.id));
   const dh = (d: DataEnt) => DH + (values ? 14 : 0) + (layout.data?.[d.id]?.folded === false ? fieldsOf(reg, d.rec.type).length * 14 : 0) + (layout.data?.[d.id]?.pinned ?? []).length * 14;
   const inner = (e: { path: string; node: NNode }) => (e.node.kind !== "workflowAgent" ? 0 : 1 + (callExpanded(layout, e.path) ? callChildNodes(e.node, reg.source)?.length ?? 0 : 0));
   const rowsOf = Object.fromEntries(ents.map((e) => [e.path, inner(e)]));
-  const nh = (p: string) => HEAD + ROW * Math.max(ports[p].ins.length, ports[p].outs.length + ports[p].outcomes.length, 1) + 8 + ROW * [...folded.values()].filter((r) => r.node === p).length + ROW * (rowsOf[p] ?? 0);
+  const nh = (p: string) => HEAD + ROW * portRows(fold, ports, p) + 8 + ROW * (on ? focusRows(fold, p, nodeAt(def, p)?.kind === "loop") : [...folded.values()].filter((r) => r.node === p).length) + ROW * (rowsOf[p] ?? 0);
   const autoOp: Record<string, Box> = {}, autoDat: Record<string, { x: number; y: number }> = {};
-  const made = (path: string, whats: string[]) => data.filter((d) => !folded.has(d.id) && producer.get(d.id)?.node === path && whats.includes(producer.get(d.id)!.what));
+  const made = (path: string, whats: string[]) => data.filter((d) => !gone(d) && producer.get(d.id)?.node === path && whats.includes(producer.get(d.id)!.what));
   const stack = (ds: DataEnt[], x: number, y: number) => { for (const d of ds) { autoDat[d.id] = { x, y }; y += dh(d) + 10; } return y; };
   const lay = (scope: string, x0: number, y0: number): { w: number; h: number } => {
     const mine = ents.filter((e) => e.loop === scope);
@@ -689,8 +720,8 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
       let y = y0, w = NW;
       for (const e of mine.filter((m) => rank.get(m.path) === c)) {
         let b: Box;
-        if (e.node.kind === "loop") {
-          const own = made(e.path, ["slot current", "iteration"]).concat(data.filter((d) => d.scope === e.path && !producer.has(d.id)));
+        if (e.node.kind === "loop" && !shut.has(e.path)) {
+          const own = made(e.path, ["slot current", "iteration"]).concat(data.filter((d) => d.scope === e.path && !producer.has(d.id) && !gone(d)));
           own.forEach((d, i) => { autoDat[d.id] = { x: x + PADL + i * (DW + 14), y: y + PADT }; });
           const top = y + PADT + (own.length ? Math.max(...own.map(dh)) + 44 : 30);
           const inner = lay(e.path, x + PADL, top);
@@ -705,32 +736,37 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
     }
     return { w: Math.max(0, x - GAP - x0), h: bottom - y0 - 26 };
   };
-  const orphans = data.filter((d) => d.scope === "" && !producer.has(d.id));
+  const orphans = data.filter((d) => d.scope === "" && !producer.has(d.id) && !gone(d));
   stack(orphans, 20, 24);
   lay("", orphans.length ? 20 + DW + GAP : 20, 24);
   const op: Record<string, Box> = {}, dat: Record<string, Box> = {};
   for (const d of data) {
-    if (folded.has(d.id)) continue;
-    const l = layout.data?.[d.id], a = autoDat[d.id] ?? { x: 20, y: 24 };
+    if (gone(d)) continue;
+    const l = posD(d.id), a = autoDat[d.id] ?? { x: 20, y: 24 };
     dat[d.key] = { x: typeof l?.x === "number" ? l.x : a.x, y: typeof l?.y === "number" ? l.y : a.y, w: DW, h: dh(d) };
   }
-  for (const e of ents) if (e.node.kind !== "loop") op[e.path] = { ...autoOp[e.path], ...(layout.nodes?.[e.path] ?? {}) };
+  for (const e of ents) if (e.node.kind !== "loop" || shut.has(e.path)) op[e.path] = { ...autoOp[e.path], ...(posN[e.path] ?? {}) };
   // a Loop is drawn around its body: deepest first
-  for (const e of ents.filter((x) => x.node.kind === "loop").sort((a, b) => b.path.length - a.path.length)) {
+  for (const e of ents.filter((x) => x.node.kind === "loop" && !shut.has(x.path)).sort((a, b) => b.path.length - a.path.length)) {
     const kids = [...ents.filter((x) => x.loop === e.path).map((x) => op[x.path]), ...data.filter((d) => d.scope === e.path && dat[d.key]).map((d) => dat[d.key])].filter(Boolean);
     const a = autoOp[e.path] ?? { x: 20, y: 24, w: 320, h: 150 };
-    if (kids.length === 0) { op[e.path] = { ...a, ...(layout.nodes?.[e.path] ?? {}) }; continue; }
+    if (kids.length === 0) { op[e.path] = { ...a, ...(posN[e.path] ?? {}) }; continue; }
     const x1 = Math.min(...kids.map((k) => k.x)), y1 = Math.min(...kids.map((k) => k.y));
     const x2 = Math.max(...kids.map((k) => k.x + k.w)), y2 = Math.max(...kids.map((k) => k.y + k.h));
     op[e.path] = { x: x1 - PADL, y: y1 - PADT, w: x2 - x1 + PADL + PADR, h: Math.max(y2 - y1 + PADT + 16, nh(e.path) + 20) };
   }
-  const all = [...Object.values(op), ...Object.values(dat)];
-  return { ents, data, edges, ports, op, dat, producer, folded, width: Math.max(320, ...all.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...all.map((b) => b.y + b.h)) + 50 };
+  const boxes = [...Object.values(op), ...Object.values(dat)];
+  return { ents, data, edges, ports, op, dat, producer, folded, fold, width: Math.max(320, ...boxes.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...boxes.map((b) => b.y + b.h)) + 50 };
 }
+/** The port rows of a node: in Focus, a node without a data node shown has only its outcomes. */
+const portRows = (fold: Fold, ports: Record<string, Ports>, p: string) =>
+  fold.compact.has(p) ? Math.max(ports[p].outcomes.length, 1) : Math.max(ports[p].ins.length, ports[p].outs.length + ports[p].outcomes.length, 1);
+/** The Focus rows under the ports: a Loop's open / fold toggle, and the toggle of the node's data. */
+const focusRows = (fold: Fold, p: string, loop: boolean) => (loop ? 1 : 0) + (fold.touch.get(p)?.size ? 1 : 0);
 /** Where a port's handle is: inputs on the left edge, outputs and then outcomes on the right edge. */
 function portXY(g: Geo, path: string, dir: "in" | "out" | "outcome", name: string): { x: number; y: number } {
   const b = g.op[path], p = g.ports[path];
-  const i = dir === "in" ? p.ins.findIndex((x) => x.name === name) : dir === "out" ? p.outs.findIndex((x) => x.name === name) : p.outs.length + p.outcomes.indexOf(name);
+  const i = dir === "in" ? p.ins.findIndex((x) => x.name === name) : dir === "out" ? p.outs.findIndex((x) => x.name === name) : (g.fold.compact.has(path) ? 0 : p.outs.length) + p.outcomes.indexOf(name);
   return { x: dir === "in" ? b.x : b.x + b.w, y: b.y + HEAD + ROW * Math.max(i, 0) + 6 };
 }
 
@@ -996,10 +1032,24 @@ function CallInner({ n, path, w, y, expanded, source, onToggle }: { n: NNode; pa
     </g>
   );
 }
-function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onWire, onExpand, onMark, onOpen, onToggleCall }: {
+/** A disclosure row of the Focus view (a Loop's body, a node's data): a layout change only. */
+function FocusToggle({ y, w, open, label, title, test, node, count, onToggle }: { y: number; w: number; open: boolean; label: string; title: string; test: string; node: string; count: number; onToggle?: () => void }) {
+  return (
+    <g className="ncv-folded ncv-focus-toggle" transform={`translate(8,${y})`} role="button" tabIndex={onToggle ? 0 : -1} aria-expanded={open} aria-label={title}
+      onClick={(ev) => { ev.stopPropagation(); onToggle?.(); }} onKeyDown={onKey(() => onToggle?.())} onPointerDown={(ev) => ev.stopPropagation()} onDoubleClick={(ev) => ev.stopPropagation()}
+      data-testid={test} data-node={node} data-expanded={open ? "true" : "false"} data-count={count}>
+      <title>{title}</title>
+      <path d={`M0,0 h${w - 16} v${ROW - 2} h-${w - 16} z`} />
+      <text x={4} y={ROW - 5} className="meta">{cut(label, Math.floor((w - 24) / 6))}</text>
+    </g>
+  );
+}
+function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onWire, onExpand, onMark, onOpen, onToggleCall, onFoldLoop, onShowData }: {
   def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; pointer?: Pointer | null; readOnly: boolean;
   onSel: (k: string | null) => void; onMove: (key: string, dx: number, dy: number) => void; onWire: (from: WireFrom, to: WireTo | null) => void;
   onExpand: (id: string) => void; onMark: (path: string) => void; onOpen?: (path: string) => void; onToggleCall?: (path: string) => void;
+  /** Focus: open or fold a Loop's body, show or hide data nodes (layout only). */
+  onFoldLoop?: (path: string) => void; onShowData?: (ids: string[], show: boolean) => void;
 }) {
   const svg = useRef<SVGSVGElement | null>(null);
   // the gesture in progress is read by the window listeners: it lives in a ref, and `tick` redraws it
@@ -1043,7 +1093,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
     return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
   }, [acting]);
 
-  const { ents, data, edges, ports, producer, folded } = geo;
+  const { ents, data, edges, ports, producer, folded, fold } = geo;
   // a drag is drawn before it is stored: a Loop takes its body with it
   const shift = (key: string, b: Box): Box => {
     if (act?.type !== "move" || !moved.current) return b;
@@ -1057,7 +1107,8 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
   const keyOf = new Map(data.map((d) => [d.id, d.key]));
   const selData = sel?.startsWith("data:") ? leaf(sel.slice(5)) : null;
   const where = problems.map(whereOf);
-  const badNode = (p: string) => where.filter((w) => w.node === p).length;
+  // a folded Loop carries the diagnostics of the nodes it hides
+  const badNode = (p: string) => where.filter((w) => w.node === p || (fold.shut.has(p) && !!w.node?.startsWith(`${p}/`))).length;
   const badPort = (p: string, port: string) => where.some((w) => w.node === p && w.port === port);
   const badData = (key: string) => where.some((w) => w.data === key);
   const refs: DRef[] = [], hl = new Set<string>();
@@ -1123,9 +1174,15 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
         const here = pointer?.node === e.path ? pointer : null;
         // the subtitle shares its line with the run state: cut to the room the state leaves (the node's title has it whole)
         const badge = here ? `▶ ${cut(here.label, 18)}` : st ? `${STATE[st.state] ?? st.state}${st.outcome ? ` → ${st.outcome}` : ""}` : "";
-        const sub = kind === "workflowAgent" ? callLabel(n) : kind === "end" && !n.handler ? "Unconfigured End" : meta, room = kind === "workflowAgent" ? 34 : loop ? 70 : 30;
+        const cp = fold.compact.has(e.path), shut = fold.shut.has(e.path), body = loop && !shut;
+        const sub = kind === "workflowAgent" ? callLabel(n) : kind === "end" && !n.handler ? "Unconfigured End" : meta, room = kind === "workflowAgent" ? 34 : body ? 70 : 30;
         const subtitle = cut(sub, badge ? Math.max(4, Math.min(room, Math.floor((b.w - 26 - badge.length * BADGE_CH) / META_CH))) : room);
-        const rows = Math.max(p.ins.length, p.outs.length + p.outcomes.length, 1), lw = loop ? PADL - 12 : NW / 2 - 12, rw = loop ? PADR - 12 : NW / 2 - 12;
+        const rows = portRows(fold, ports, e.path), lw = body ? PADL - 12 : NW / 2 - 12, rw = body ? PADR - 12 : NW / 2 - 12;
+        const mineData = [...(fold.touch.get(e.path) ?? [])], seen = mineData.filter((id) => fold.shown.has(id)).length;
+        const fr = fold.on ? focusRows(fold, e.path, loop) : 0, tw = body ? PADL : b.w;
+        // an open Loop keeps its toggles at the bottom of its left margin, clear of its body and its entry arrow
+        const fy = body ? b.h - 6 - ROW * fr : HEAD + ROW * rows + 4;
+        const inLoop = loop ? entries({ nodes: n.nodes ?? {} }).length : 0;
         return (
           <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}${here ? " pointer" : ""}`} transform={`translate(${b.x},${b.y})`}
             tabIndex={0} role="button" aria-pressed={sel === e.path} aria-label={`Operation ${e.path} (${meta})${bad ? `, ${bad} diagnostics` : ""}${st ? `, ${STATE[st.state] ?? st.state}` : ""}${here ? `, ${here.label}` : ""}`}
@@ -1134,19 +1191,19 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
             data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-pointer={here?.phase} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
             <title>{`${e.path} — ${meta}`}</title>
             <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
-            <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, loop ? 40 : 18)}</text>
+            <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, body ? 40 : 18)}</text>
             <text x={10} y={31} className="meta" data-testid="ncv-node-meta" data-cut={subtitle !== sub ? "true" : undefined}>{subtitle}</text>
             {bad > 0 && <text x={b.w - 8} y={17} textAnchor="end" className="ncv-warn" data-testid="ncv-node-bad">⚠ {bad}</text>}
             {marks.includes(e.path) && <text x={b.w - (bad ? 34 : 8)} y={17} textAnchor="end" className="meta">☑ marked</text>}
             {here ? <text x={b.w - 8} y={31} textAnchor="end" className="meta ncv-pointer" data-testid="ncv-pointer" data-node={e.path} data-phase={here.phase}>{badge}</text>
               : st && <text x={b.w - 8} y={31} textAnchor="end" className={`meta ncv-state s-${st.state}`} data-testid="ncv-node-state">{badge}</text>}
-            {p.ins.map((x, i) => (
+            {!cp && p.ins.map((x, i) => (
               <text key={`i-${x.name}`} x={10} y={HEAD + ROW * i + 10} className={`meta dat-port${badPort(e.path, x.name) ? " bad" : ""}`} data-testid="dat-port" data-dir="in">
                 {cut(slotOf(x.name) != null ? `${slotOf(x.name)} (slot)` : x.name, Math.floor(lw / 6))}{badPort(e.path, x.name) ? " ⚠" : ""}
               </text>
             ))}
-            {p.outs.map((x, i) => <text key={`o-${x.name}`} x={b.w - 10} y={HEAD + ROW * i + 10} textAnchor="end" className="meta dat-port" data-testid="dat-port" data-dir="out">{cut(x.name, Math.floor(rw / 6))}</text>)}
-            {p.outcomes.map((x, i) => <text key={`n-${x}`} x={b.w - 10} y={HEAD + ROW * (p.outs.length + i) + 10} textAnchor="end" className="meta dat-port ncv-outcome" data-testid="dat-port" data-dir="outcome">{cut(x, Math.floor(rw / 6))}</text>)}
+            {!cp && p.outs.map((x, i) => <text key={`o-${x.name}`} x={b.w - 10} y={HEAD + ROW * i + 10} textAnchor="end" className="meta dat-port" data-testid="dat-port" data-dir="out">{cut(x.name, Math.floor(rw / 6))}</text>)}
+            {p.outcomes.map((x, i) => <text key={`n-${x}`} x={b.w - 10} y={HEAD + ROW * ((cp ? 0 : p.outs.length) + i) + 10} textAnchor="end" className="meta dat-port ncv-outcome" data-testid="dat-port" data-dir="outcome">{cut(x, Math.floor(rw / 6))}</text>)}
             {mine.map(([id], i) => (
               <g key={id} className="ncv-folded" transform={`translate(8,${HEAD + ROW * rows + 4 + ROW * i})`} role="button" tabIndex={0} aria-label={`Folded output ${id} of ${e.path}: expand it to its own data node`}
                 onClick={(ev) => { ev.stopPropagation(); onExpand(id); }} onKeyDown={onKey(() => onExpand(id))} onPointerDown={(ev) => ev.stopPropagation()} data-testid="ncv-folded" data-data={id}>
@@ -1155,7 +1212,14 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
                 <text x={4} y={ROW - 5} className="meta">▤ {cut(id, 20)} ⊞</text>
               </g>
             ))}
-            {kind === "workflowAgent" && <CallInner n={n} path={e.path} w={b.w} y={HEAD + ROW * (rows + mine.length) + 4} expanded={callExpanded(layout, e.path)} source={reg.source} onToggle={onToggleCall} />}
+            {fold.on && loop && <FocusToggle y={fy} w={tw} open={body} node={e.path} count={inLoop} test="ncv-focus-loop" onToggle={onFoldLoop && (() => onFoldLoop(e.path))}
+              label={body ? "⊟ fold" : `⊞ ${inLoop} node${inLoop === 1 ? "" : "s"} inside`}
+              title={body ? `Fold the Loop ${e.path} into one node (layout only)` : `Open the Loop ${e.path}: show its ${inLoop} node${inLoop === 1 ? "" : "s"} (layout only)`} />}
+            {fold.on && mineData.length > 0 && <FocusToggle y={fy + (loop ? ROW : 0)} w={tw} open={seen === mineData.length} node={e.path} count={mineData.length} test="ncv-focus-data"
+              onToggle={onShowData && (() => onShowData(mineData, seen < mineData.length))}
+              label={`▤ ${body ? "" : "data "}${seen}/${mineData.length} ${seen === mineData.length ? "⊟" : "⊞"}`}
+              title={seen === mineData.length ? `Hide the ${mineData.length} data node${mineData.length === 1 ? "" : "s"} of ${e.path} (layout only)` : `Show the data ${e.path} reads and writes: ${mineData.join(", ")} (layout only)`} />}
+            {kind === "workflowAgent" && <CallInner n={n} path={e.path} w={b.w} y={HEAD + ROW * (rows + mine.length + fr) + 4} expanded={callExpanded(layout, e.path)} source={reg.source} onToggle={onToggleCall} />}
           </g>
         );
       })}
@@ -1219,19 +1283,26 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
             onClick={click(`data:${d.key}`)} onKeyDown={onKey(() => onSel(`data:${d.key}`))} onPointerDown={press(`data:${d.key}`)} data-testid="dat-node" data-data={d.key} data-state={v?.state} data-dim={mode === "control" ? "true" : "false"}>
             <title>{`${d.key} — ${meta}${pr ? ` · produced by ${pr.node}.${pr.port}` : ""}`}</title>
             <rect width={b.w} height={b.h} rx={14} />
-            <text x={12} y={16} className="name">▤ {cut(d.id, 17)}</text>
+            <text x={12} y={16} className="name">▤ {cut(d.id, fold.on ? 15 : 17)}</text>
             <text x={12} y={30} className="meta">{cut(meta, 26)}</text>
             {overlay && <text x={12} y={DH + 6} className={`meta ncv-value s-${v?.state ?? "absent"}`} data-testid="ncv-value" data-state={v?.state ?? "absent"}>{v?.state === "committed" ? `= ${cut(show(v.value), 22)}` : STATE[v?.state ?? ""] ?? `· ${v?.state ?? "absent"}`}</text>}
             {open && parts.map((f, i) => <text key={f.id} x={18} y={y0 + 6 + i * 14} className="meta">{cut(`${f.id}${f.visibility && f.visibility !== "public" ? ` 🔒${f.visibility}` : ""}`, 22)}</text>)}
             {pinned.map((row, i) => <text key={row} x={18} y={y0 + 6 + (open ? parts.length * 14 : 0) + i * 14} className="meta" data-testid="dat-pinned">📌 {cut(row, 18)}</text>)}
+            {fold.on && <g className="ncv-folded ncv-focus-hide" transform={`translate(${b.w - 24},4)`} role="button" tabIndex={onShowData ? 0 : -1} aria-label={`Hide the data node ${d.id} (layout only)`}
+              onClick={(ev) => { ev.stopPropagation(); onShowData?.([d.id], false); }} onKeyDown={onKey(() => onShowData?.([d.id], false))} onPointerDown={(ev) => ev.stopPropagation()}
+              data-testid="ncv-focus-hide" data-data={d.key}>
+              <title>{`Hide ${d.id}: Focus folds it again (layout only)`}</title>
+              <path d={`M0,0 h16 v14 h-16 z`} />
+              <text x={8} y={11} textAnchor="middle" className="meta">−</text>
+            </g>}
           </g>
         );
       })}
       <g className="ncv-handles">
         {ents.flatMap((e) => {
-          const p = ports[e.path], lbl = `${e.path}.`;
+          const p = ports[e.path], lbl = `${e.path}.`, cp = fold.compact.has(e.path);
           return [
-            ...p.ins.map((x) => {
+            ...(cp ? [] : p.ins).map((x) => {
               const c = portXY(g, e.path, "in", x.name), st = stateOf(e.path, x.name), bound = boundTo(e.node, x.name);
               return (
                 <g key={`i-${e.path}-${x.name}`} className={`ncv-port in${badPort(e.path, x.name) ? " bad" : ""}${bound ? " bound" : ""}`} data-testid="ncv-port" data-node={e.path} data-port={x.name} data-dir="in" data-bound={bound ?? ""} data-bad={badPort(e.path, x.name) ? "true" : "false"}>
@@ -1241,7 +1312,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
                 </g>
               );
             }),
-            ...p.outs.map((x) => {
+            ...(cp ? [] : p.outs).map((x) => {
               const c = portXY(g, e.path, "out", x.name), id = e.node.out?.[x.name];
               return (
                 <g key={`o-${e.path}-${x.name}`} className="ncv-port out" data-testid="ncv-port" data-node={e.path} data-port={x.name} data-dir="out" data-bound={id ?? ""} onPointerDown={wire(id ? { data: id } : null, c.x, c.y)}>
@@ -2166,6 +2237,32 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     setSeek({ x, y, n: Date.now() });
   };
   const setFolded = (ids: string[], folded: boolean) => ed.setLayout({ ...layout, data: { ...(layout.data ?? {}), ...Object.fromEntries(ids.map((id) => [id, { ...(layout.data?.[id] ?? {}), folded }])) } });
+  // Focus (layout only): which Loops are open and which data nodes are shown
+  const focus = layout.focus ?? {}, focusing = mode === "focus";
+  const setFocus = (f: FocusLayout) => ed.setLayout({ ...layout, focus: { ...focus, ...f } });
+  const loopPaths = () => entries(ed.def).filter((e) => e.node.kind === "loop").map((e) => e.path);
+  const foldLoop = (path: string) => {
+    const opened = (focus.open ?? []).includes(path);
+    setFocus({ open: opened ? (focus.open ?? []).filter((p) => p !== path) : [...(focus.open ?? []), path] });
+    if (opened && sel && (sel.startsWith(`${path}/`) || (sel.startsWith("data:") && sel.slice(5).startsWith(`${path}/`)))) onSel(path);
+  };
+  const showData = (ids: string[], show: boolean) => {
+    const now = new Set(focus.shown ?? []);
+    for (const id of ids) if (show) now.add(id); else now.delete(id);
+    setFocus({ shown: [...now] });
+    if (!show && sel?.startsWith("data:") && ids.includes(leaf(sel.slice(5)))) onSel(null);
+  };
+  const focusAll = (open: boolean) => setFocus(open ? { open: loopPaths(), shown: dataList(ed.def).map((d) => d.id) } : { open: [], shown: [] });
+  // a selection Focus hides (a diagnostic, a placed node, a held breakpoint) opens the Loops around it and shows it
+  useEffect(() => {
+    if (!focusing || !sel || !geo || !def) return;
+    const isData = sel.startsWith("data:"), key = isData ? sel.slice(5) : sel;
+    const drawn = isData ? !!geo.dat[key] : !!geo.op[key];
+    if (drawn || (isData ? !dataList(def).some((d) => d.key === key) : !nodeAt(def, key))) return;
+    const open = [...new Set([...(focus.open ?? []), ...loopsAbove(key)])];
+    setFocus(isData ? { open, shown: [...new Set([...(focus.shown ?? []), leaf(key)])] } : { open });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, focusing, !!def]);
 
   // placement: by keyboard at the next free position (inside the selected Loop), by drag where it is dropped
   const loops = entries(ed.def).filter((e) => e.node.kind === "loop").map((e) => e.path);
@@ -2273,9 +2370,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const putOn = (e: Editor, r: Res, at?: { x: number; y: number }) => {
     if (!("error" in r) && r.sel) setPlaced(r.sel);
     if ("error" in r || !at || !r.sel) return e.run(r);
-    const lay = e.layout;
-    const l = r.sel.startsWith("data:") ? { ...lay, data: { ...(lay.data ?? {}), [leaf(r.sel)]: { ...(lay.data?.[leaf(r.sel)] ?? {}), x: Math.round(at.x - DW / 2), y: Math.round(at.y - DH / 2) } } }
-      : { ...lay, nodes: { ...(lay.nodes ?? {}), [r.sel]: { x: Math.round(at.x - NW / 2), y: Math.round(at.y - 20) } } };
+    const lay = e.layout, fl = lay.focus ?? {};
+    const dxy = { x: Math.round(at.x - DW / 2), y: Math.round(at.y - DH / 2) }, nxy = { x: Math.round(at.x - NW / 2), y: Math.round(at.y - 20) };
+    const l = modeOf(lay) === "focus" ? { ...lay, focus: r.sel.startsWith("data:") ? { ...fl, data: { ...(fl.data ?? {}), [leaf(r.sel)]: dxy } } : { ...fl, nodes: { ...(fl.nodes ?? {}), [r.sel]: nxy } } }
+      : r.sel.startsWith("data:") ? { ...lay, data: { ...(lay.data ?? {}), [leaf(r.sel)]: { ...(lay.data?.[leaf(r.sel)] ?? {}), ...dxy } } }
+      : { ...lay, nodes: { ...(lay.nodes ?? {}), [r.sel]: nxy } };
     return e.run({ def: r.def, layout: l, sel: r.sel, ...("note" in r && r.note ? { note: r.note } : {}) });
   };
   // a host that keeps its Agents as components creates (and freezes) the Agent first; the node is placed on the
@@ -2308,8 +2407,21 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   };
   const move = (key: string, dx: number, dy: number) => {
     if (!geo || (!dx && !dy)) return;
-    const nodes = { ...(layout.nodes ?? {}) }, data = { ...(layout.data ?? {}) };
     const at = (b: Box) => ({ x: b.x + dx, y: b.y + dy });
+    if (focusing) {
+      // the Focus view keeps positions of its own; a folded Loop takes its hidden body with it
+      const nodes = { ...(focus.nodes ?? {}) }, data = { ...(focus.data ?? {}) };
+      if (key.startsWith("data:")) { const k = key.slice(5); if (geo.dat[k]) data[leaf(k)] = at(geo.dat[k]); }
+      else {
+        const opened = geo.fold.shut.has(key) ? geometry(ed.def, reg, { ...layout, focus: { ...focus, open: [...new Set([...(focus.open ?? []), ...loopPaths().filter((p) => p === key || p.startsWith(`${key}/`))])] } }, mode) : geo;
+        for (const [p, b] of Object.entries(opened.op)) if (p.startsWith(`${key}/`)) nodes[p] = at(b);
+        if (geo.op[key]) nodes[key] = at(geo.op[key]);
+        for (const d of opened.data) if ((d.scope === key || d.scope.startsWith(`${key}/`)) && opened.dat[d.key]) data[d.id] = at(opened.dat[d.key]);
+      }
+      ed.commit(ed.def, { ...layout, focus: { ...focus, nodes, data } });
+      return;
+    }
+    const nodes = { ...(layout.nodes ?? {}) }, data = { ...(layout.data ?? {}) };
     if (key.startsWith("data:")) { const k = key.slice(5); if (geo.dat[k]) data[leaf(k)] = { ...(data[leaf(k)] ?? {}), ...at(geo.dat[k]) }; }
     else {
       // a Loop is drawn around its body: moving it moves every node and data node inside
@@ -2380,8 +2492,10 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     </label>;
   const secondary = <>
     <span role="group" aria-label="Data nodes" className="ncv-seg">
-      <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), true)} data-testid="ncv-fold-all" title="Fold every value (layout only): fields hidden; the Control view lists a produced value inside its producer">Fold all</button>
-      <button className="btn small" onClick={() => setFolded(dataList(ed.def).map((d) => d.id), false)} data-testid="ncv-expand-all" title="Expand every value (layout only): its own data node, with its fields">Expand all</button>
+      <button className="btn small" onClick={() => (focusing ? focusAll(false) : setFolded(dataList(ed.def).map((d) => d.id), true))} data-testid="ncv-fold-all"
+        title={focusing ? "Fold every Loop and hide every data node (layout only): only the main workflow stays" : "Fold every value (layout only): fields hidden; the Control view lists a produced value inside its producer"}>Fold all</button>
+      <button className="btn small" onClick={() => (focusing ? focusAll(true) : setFolded(dataList(ed.def).map((d) => d.id), false))} data-testid="ncv-expand-all"
+        title={focusing ? "Open every Loop and show every data node, in the Focus view's own compact positions (layout only)" : "Expand every value (layout only): its own data node, with its fields"}>Expand all</button>
     </span>
     {!hideEdit && <button className="btn small" disabled={ro || (!ed.marks.length && (!sel || sel.startsWith("data:") || sel.includes("/")))} onClick={doGroup} data-testid="ncv-group"
       title="Group the marked top-level nodes (or the selected one) into a new Loop">Group into Loop{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>}
@@ -2451,7 +2565,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </>}
           <span role="group" aria-label="View" className="ncv-seg">
             {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m} onClick={() => setView({ mode: m })} data-testid={`ncv-mode-${m}`}
-              title={m === "combined" ? "Control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
+              title={m === "focus" ? "The main workflow only: Loops, child workflows and data nodes stay folded until you open each one (layout only)" : m === "combined" ? "Full view: control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
           </span>
           <span role="group" aria-label="Zoom" className="ncv-seg">
             <button className="btn small" aria-label="Zoom out" onClick={() => setView({ zoom: clamp(zoom - 0.1) })} data-testid="ncv-zoom-out">−</button>
@@ -2487,10 +2601,26 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </div>
         )}
         {ed.notice && !replaying && <div className={`small ncv-notice${ed.notice.error ? " error-text" : ""}`} role={ed.notice.error ? "alert" : "status"} data-testid="ncv-notice" data-error={ed.notice.error ? "true" : "false"}>{ed.notice.text}</div>}
+        {focusing && geo && !childOpen && (() => {
+          const calls = geo.ents.filter((e) => e.node.kind === "workflowAgent" && !callExpanded(layout, e.path)).length;
+          const parts = [geo.fold.shut.size ? `${geo.fold.shut.size} Loop${geo.fold.shut.size === 1 ? "" : "s"} (${geo.fold.hidden.nodes} node${geo.fold.hidden.nodes === 1 ? "" : "s"})` : "",
+            calls ? `${calls} child workflow${calls === 1 ? "" : "s"}` : "", geo.fold.hidden.data ? `${geo.fold.hidden.data} data node${geo.fold.hidden.data === 1 ? "" : "s"}` : ""].filter(Boolean);
+          return (
+            <div className="small ncv-focus-bar" role="status" data-testid="ncv-focus-bar" data-loops={geo.fold.shut.size} data-nodes={geo.fold.hidden.nodes} data-data={geo.fold.hidden.data} data-calls={calls}>
+              <span><b>Focus</b> · {parts.length ? <>folded: {parts.join(", ")}. Click ⊞ on a node to open it.</> : "nothing is folded."}</span>
+              <span className="ncv-line">
+                {parts.length > 0 && <button className="btn small" onClick={() => focusAll(true)} data-testid="ncv-focus-expand-all" title="Open every Loop and show every data node (layout only)">Expand all</button>}
+                {(focus.open?.length || focus.shown?.length) ? <button className="btn small" onClick={() => focusAll(false)} data-testid="ncv-focus-fold-all" title="Fold every Loop and hide every data node (layout only)">Fold all</button> : null}
+                <button className="btn small" onClick={() => setView({ mode: "combined" })} data-testid="ncv-full-view" title="Show every node, Loop body and data node (the Combined view)">Full view</button>
+              </span>
+            </div>
+          );
+        })()}
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
         <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
           {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro}
-            onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)} />
+            onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)}
+            onFoldLoop={foldLoop} onShowData={showData} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
           {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}
         </div>
@@ -2574,7 +2704,8 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
 /** A read-only drawing of a definition (an opened child workflow): no palette, no wiring, no editing. */
 export function GraphPreview({ def, reg, layout, sel, onSel, onOpen }: { def: WDef; reg: NRegistry; layout: NLayout | null; sel: string | null; onSel: (k: string | null) => void; onOpen?: (path: string) => void }) {
   const calls = useCallInterfaces(def);
-  const l = useMemo(() => layout ?? {}, [layout]), mode = modeOf(l);
+  // a preview has no folding controls: Focus is drawn as the full view
+  const l = useMemo(() => layout ?? {}, [layout]), m = modeOf(l), mode = m === "focus" ? "combined" : m;
   const geo = useMemo(() => geometry(def, reg, l, mode), [def, reg, l, mode, calls]);
   const none = () => undefined;
   return (

@@ -1552,9 +1552,16 @@ profile (see **Runs** below). See
   as the next revision. **Discard changes** returns to the stored draft or revision, **Discard draft** deletes the
   draft. If the draft was changed elsewhere, your copy is kept and **Reload the stored draft** is offered.
   **Export** downloads the saved revision as a project file, which **Import…** on the workflow list reads back.
-- **Views.** **Combined** shows control arrows and data connectors, **Data** dims the control arrows, and
-  **Control** folds each produced value into its producer. **Fold all** / **Expand all**, the zoom buttons, **Zoom to
-  selection** and **Fit to graph** change the layout only: they never create a revision.
+- **Views.** **Combined** (the full view) shows control arrows and data connectors, **Data** dims the control arrows,
+  and **Control** folds each produced value into its producer. **Focus** shows only the main workflow. Each Loop is
+  drawn as one node (**⊞ N nodes inside** opens its body, **⊟ fold** folds it again), and a call node keeps its child
+  folded until you expand it. Data nodes are hidden, and so are the data ports of a node whose data are all hidden.
+  Each node has a **▤ data** row that shows or hides the data it reads and writes, and **−** on a shown data node
+  hides just that one. A bar above the graph counts what is folded and offers **Expand all**, **Fold all** and
+  **Full view** (back to Combined). Focus keeps node positions of its own, so moving a node there leaves the full
+  view as it was. Selecting a hidden node (a diagnostic, for example) opens what hides it. Editing works as in the
+  other views. Focus, **Fold all** / **Expand all** (in Focus they fold or open every Loop and data node), the zoom
+  buttons, **Zoom to selection** and **Fit to graph** change the layout only: they never create a revision.
 - **Replay run** (in the toolbar) draws a finished or running run on the revision it pinned, read-only. Choose the
   **Iteration** (and the **Loop**, when the graph has several). Each node shows whether it ran, was skipped or is
   pending, the route it took, and the exact value each port read in that iteration; a later value is never shown
@@ -1935,6 +1942,9 @@ which close with Escape.
     says *published*). It fits on one row; in a narrow window it wraps by whole groups (the buttons stay together),
     and a long name or message is shortened (hover it for the full text). **More** holds Fold all, Expand all,
     Group into Loop, Extract as Agent, Delete, replay and the graph legend. View and zoom are below the graph.
+    Choose the **Focus** view there to see only the main workflow of a large agent system, then open its Loops,
+    child workflows and data one at a time (see **Views** under Workflows; **Full view** shows everything again).
+    It is not the dock's **Focus** button, which gives the dock the whole designer.
   - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right. Its palette is
     searchable by node or definition. Stencils are grouped by purpose (Data, Actions, Control flow, Waits and
     Results). Each project definition shows its kind, revision (or
