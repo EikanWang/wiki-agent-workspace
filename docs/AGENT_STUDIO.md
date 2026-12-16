@@ -443,6 +443,19 @@ Launch also walks every revision the launched one reaches through its pins: a de
 principal (a project grant that hides it) is `422 binding_denied` at the caller's own site, naming nothing behind it,
 and nothing is reserved or dispatched.
 
+**Edit child** (`StudioDesigner.tsx`, the inspector of a selected `workflowAgent` node in design mode; not in a
+run): the child workflow the call names opens in its own nested Designer, which takes the caller's place. It is
+the same Designer as for a root workflow, so it loads its draft or newest revision and stores its layout with that
+definition, as it does when that workflow is opened directly, never in the caller's. The caller's
+Designer stays mounted and hidden, so its working copy, undo history, selection and viewport are unchanged on
+**Back**. Each child opened this way is kept mounted until the caller closes, so siblings keep their own state.
+The caller bar of the child shows the trail of callers, the call site and its pin (`as-child-pin`). A freeze of
+the child changes no caller. When the child has a revision newer than the pin, **Pin r*N* here** (inspector) or
+**Pin r*N* at *site*** (bar) rewrites that call's `workflow.revision` in the caller's working copy (`repinCall` in
+`NativeCanvas.tsx`, using the palette's `calls` stencil of the newest revision). It reconciles inputs, outputs,
+data and routes like an Agent repin, as one undoable change. A frozen caller is changed only by a later freeze,
+or by the binding route above.
+
 The UI panels are in `frontend/src/components/studio/StudioComposition.tsx` (`ConvertLeaf`, `ExtractNodes`,
 `SiteBinding`, `ProjectTransfer`) over `studio/compositionApi.ts`. The Designer mounts them through `ComposeSite`
 in the inspector: Convert for a selected Agent leaf of the working copy, the binding of a selected call or Agent

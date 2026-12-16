@@ -248,6 +248,12 @@
 .as-designer.dock-focus > .as-dock > .as-dock-resize { visibility: hidden; }
 .as-dock-resize:hover { background: var(--primary); }
 .as-d-body[hidden] { display: none; }
+/* Edit child: the child's Designer takes the caller's place; the caller is kept mounted, hidden, as it was */
+.as-designer.child-open > :not(.as-child-slot) { display: none; }
+.as-child-slot { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.as-child-slot[hidden] { display: none; }
+.as-child-bar { gap: 6px 10px; padding: 6px 10px; background: var(--bg-soft, var(--bg)); }
+.as-child-bar nav { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 @media (max-width: 1280px) {
   .as-resources .wf-bar .wf-viewer .dat-tag, .as-resources .wf-bar .agentsys-save:empty { display: none; }
   .as-resources .wf-bar .agentsys-name { max-width: 170px; }

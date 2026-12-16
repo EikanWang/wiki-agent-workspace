@@ -671,7 +671,8 @@ frontend/src/
                    library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
                    mounted, contextual inspector, resizable dock with Diagnostics, Runs & history, Interact,
-                   StudioDebugPanes for a selected run and contextual component editors),
+                   StudioDebugPanes for a selected run and contextual component editors; Edit child nests a
+                   child workflow's own Designer in place of the caller, which stays mounted, with a caller bar),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
                    TypeEditor, StudioData (the data inspector: DataEditor's ValueEditor on value versions, attachments,
                    projection preview, type impact, row exposure), StudioCatalog (Library.tsx's LibraryView through

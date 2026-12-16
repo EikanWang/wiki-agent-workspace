@@ -2102,6 +2102,16 @@ which close with Escape.
     first Agent selected, so you can add nodes to it. **Undo** puts the Agent node back exactly as it was (save to
     keep that), **Redo** the call again. A conversion that fails changes nothing. An Agent with several outcomes is
     not converted: nothing is mapped to success for you.
+  - **Edit a child workflow.** Select a call node (⧉): its inspector names the child and the revision the call
+    pins. **Edit child** opens that child workflow itself (its draft or newest revision, with its own graph and
+    layout) in place of the caller; it is a full Designer, so you edit, move nodes, save, validate and freeze there.
+    This also works when the caller is frozen. The bar above it shows the callers (each name returns to it), the
+    call and its pinned revision, and **← Back to *caller*** returns to the caller exactly as you left it: its
+    unsaved edits, selection and zoom are kept. Each child keeps its own layout, so moving nodes in one child does
+    not move them in a sibling or in the caller. Freezing the child does not change the caller: the call keeps its
+    revision and the inspector says **r*N* is newer**. **Pin r*N* here** (or **Pin r*N* at *call*** in the bar)
+    switches the call to it in the caller's draft, with its ports, data and routes reconciled. **Undo** reverts
+    the switch; freeze the caller to keep it. A run shows the revisions it ran and cannot be edited.
   - **Extract** nodes as a child workflow: mark them with Shift+click, then **Extract** in the inspector (save the
     draft first if the inspector asks). A selection that cuts a Fork / Join or Branch / Merge is refused, and the
     missing nodes are named; **Extract** stays disabled and the draft, the layout and the frozen revision are left

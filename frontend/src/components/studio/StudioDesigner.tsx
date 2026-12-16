@@ -10,7 +10,8 @@ import { readPersistentState, writePersistentState } from "../../persist";
 import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import { createPortal } from "react-dom";
 import type { NRegistry, Problem, RunRow } from "../DataEditor";
-import { agentPins, EditorBar, NativeCanvas, nodeAt, repinAgent, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
+import { refOf } from "../Composition";
+import { agentPins, EditorBar, NativeCanvas, nodeAt, repinAgent, repinCall, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -24,7 +25,14 @@ import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
 import AgentInspector, { type Applied } from "./StudioAgentInspector";
 
-export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
+export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
+  /** Set when this Designer edits a child workflow a caller's Designer opened (Edit child): the caller bar on top. */
+  caller?: Caller }
+/** A workflow above an edited child; `back` returns to it (closing every child Designer below it). */
+interface Crumb { name: string; back: () => void }
+/** What the caller bar of an edited child shows: the trail of callers, the call site, the revision the site pins
+    (null: the call names no revision) and, when the child has a newer one, its explicit adoption at the site. */
+interface Caller { trail: Crumb[]; site: string; pinned: number | null; newest: number | null; adopt: (() => void) | null; adoptHint: string; unsaved: boolean; msg: Msg }
 type DockTab = "diagnostics" | "runs" | "interact" | "component" | "debugger";
 /** What the author was looking at, per workflow, while the Designer was closed (a return, or a reload, restores it). */
 type Kept = { sel: string | null; dock: DockTab; height: number; open: boolean; focus: string | null };
@@ -69,7 +77,7 @@ export default function StudioDesigner(p: DesignerProps) {
   return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} agent={agent} /></CanvasApiContext.Provider>;
 }
 
-function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi, skill, agent }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]> }) {
+function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, caller, capi, skill, agent }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]> }) {
   const key = `${store}|${item.definition}`;
   const kept = memo.get(key) ?? readPersistentState<(Omit<Kept, "dock"> & { dock: DockTab | "library" | "messages" }) | null>(`studio.designer.${key}`, null);
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
@@ -96,6 +104,11 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [pinnedRev, setPinnedRev] = useState<{ number: number; note: string } | null>(null);
   const setOpened = (d: string | null) => { setOpenedDef(d); setPinnedRev(null); };
   const [naming, setNaming] = useState<string | null>(null);
+  // Edit child: the child workflow called at `site` is edited in its own Designer in place of this one (kept, hidden)
+  const [child, setChild] = useState<{ definition: string; site: string } | null>(null);
+  const [children, setChildren] = useState<string[]>([]);
+  const body = useRef<HTMLDivElement | null>(null);
+  const left = useRef<string | null>(null);
   const [modes, setModes] = useState<string[]>([]);
   const focus = useRef<string | null>(kept?.focus ?? null);
   const root = useRef<HTMLDivElement | null>(null);
@@ -211,7 +224,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     const onFocus = (e: FocusEvent) => {
       const t = e.target as HTMLElement;
       const id = t.getAttribute?.("data-testid");
-      if (!id) return;
+      // a child Designer inside this one (Edit child, the dock) keeps its own focus
+      if (!id || t.closest?.(".as-designer") !== el) return;
       const attrs = ["data-node", "data-data", "data-port", "data-stencil"].map((a) => (t.getAttribute(a) ? `[${a}="${CSS.escape(t.getAttribute(a)!)}"]` : "")).join("");
       focus.current = `[data-testid="${CSS.escape(id)}"]${attrs}`;
       const m = memo.get(key);
@@ -220,6 +234,13 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     el?.addEventListener("focusin", onFocus);
     return () => el?.removeEventListener("focusin", onFocus);
   }, [ready, key]);
+  // back from a child: the call it was opened from has the focus again (the selection and the viewport were kept)
+  useEffect(() => {
+    if (child || !left.current) return;
+    const at = left.current;
+    left.current = null;
+    (body.current?.querySelector(`[data-testid="dat-op"][data-node="${CSS.escape(at)}"]`) as HTMLElement | null)?.focus({ preventScroll: true });
+  }, [child]);
   // Follow live: each state the run's event log reports (status, held gate, waits) reads the run list and the canvas's
   // replay again, and the canvas points at the held node; unfollowed, the canvas keeps what it shows
   const live = useRef<{ run: string; token: string; pointer: Pointer | null } | null>(null);
@@ -325,14 +346,88 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       hint: i.kind === "workflow" ? "open this workflow" : "edit in the dock", open: () => { if (i.kind === "workflow") { if (!here) onOpen(i.definition); } else { setOpened(i.definition); openDock("component"); } } };
   });
   const flows = items.filter((i) => i.kind === "workflow");
+  // Edit child: the child's head and draft open in its own Designer, which takes this one's place; this one stays
+  // mounted, hidden, with its unsaved edits, selection and viewport. The call keeps the revision it pins until the
+  // author pins a newer one here (one undoable change of this draft).
+  const callOf = (site: string) => {
+    const ref = refOf(nodeAt(ed.def, site));
+    const it = ref ? items.find((i) => i.definition === ref.id && i.kind === "workflow") : undefined;
+    return { ref, item: it, newest: it?.revisions[it.revisions.length - 1]?.number ?? null };
+  };
+  const editChild = (site: string) => {
+    const c = callOf(site);
+    if (!c.item) { setMsg({ text: `Edit child — ${c.ref ? `${c.ref.id} is not a workflow of this project` : `${site} names no child workflow`}`, error: true }); return; }
+    const d = c.item.definition;
+    setChildren((l) => (l.includes(d) ? l : [...l, d]));
+    setChild({ definition: d, site });
+  };
+  const closeChild = () => setChild((c) => { if (c) left.current = c.site; return null; });
+  const adoptCall = (site: string) => void (async () => {
+    const c = callOf(site);
+    if (!c.ref || !c.item || c.newest == null) return;
+    const reg = await palette();
+    const call = reg.calls?.find((x) => x.id === c.ref!.id && x.revision === c.newest);
+    if (!call) throw new Error(`${c.item.name} r${c.newest} has no callable interface (exactly one End)`);
+    const e = edNow.current;
+    if (!e || e.readOnly) throw new Error(e?.readOnly ?? "the Designer is still loading");
+    const r = repinCall(e.def, site, call);
+    if ("error" in r) throw new Error(r.error);
+    e.commit(r.def);
+    setMsg({ text: `${site} pins ${c.item.name} r${c.newest} now (Undo restores r${c.ref.revision}; freeze to keep it)${r.notes.length ? ` — to check: ${r.notes.join("; ")}` : ""}` });
+  })().catch((x) => setMsg({ text: `Pin the newer child — ${errText(x)}`, error: true }));
+  const newerOf = (c: ReturnType<typeof callOf>) => !!c.ref && c.newest != null && c.newest > c.ref.revision;
+  const callerOf = (site: string): Caller => {
+    const c = callOf(site);
+    return {
+      trail: [...(caller?.trail ?? []).map((x) => ({ name: x.name, back: () => { closeChild(); x.back(); } })), { name: item.name, back: closeChild }],
+      site, pinned: c.ref?.revision ?? null, newest: c.newest, adopt: newerOf(c) && !ed.readOnly ? () => adoptCall(site) : null,
+      adoptHint: ed.readOnly ?? `Pin r${c.newest} at ${site} in ${item.name}'s draft (Undo restores r${c.ref?.revision}; freeze ${item.name} to keep it)`, unsaved, msg,
+    };
+  };
+  const callPanel = (path: string) => {
+    const c = callOf(path), newer = newerOf(c);
+    if (running || !c.ref) return null;
+    return (
+      <div className="agentsys-form" data-testid="as-d-call" data-node={path} data-workflow={c.ref.id} data-pinned={c.ref.revision} data-newest={c.newest ?? ""}>
+        <h4>Child workflow {c.item ? `${c.item.name} · r${c.ref.revision}` : c.ref.id} <span className="muted small">this node calls it, pinned to that revision</span></h4>
+        <div className="small" data-testid="as-d-call-pin" data-newer={newer ? "true" : "false"}>
+          {!c.item ? "This workflow is not in the project's catalog." : newer ? `r${c.newest} is newer: this call keeps r${c.ref.revision} until you pin r${c.newest} here.` : "This is the child's newest revision."}
+        </div>
+        <div className="as-row">
+          <button type="button" className="btn small primary" disabled={!c.item} onClick={() => editChild(path)} data-testid="as-d-call-edit"
+            title="Edit the child workflow itself (its draft, graph and layout) in place of this Designer; Back returns here as you left it">Edit child</button>
+          {newer && <button type="button" className="btn small" disabled={!!ed.readOnly} onClick={() => adoptCall(path)} data-testid="as-d-call-adopt"
+            title={ed.readOnly ?? `Pin r${c.newest} at ${path} (a change of this draft: Undo restores r${c.ref.revision}, freeze to keep it)`}>Pin r{c.newest} here</button>}
+        </div>
+      </div>
+    );
+  };
+  const back = caller?.trail[caller.trail.length - 1];
+  const newerHere = !!caller && caller.pinned != null && caller.newest != null && caller.newest > caller.pinned;
   const openItem = opened ? items.find((i) => i.definition === opened) ?? null : null;
   // composition (StudioComposition.tsx): a converted child opens in the dock with its entry Agent selected
   const compose = (path: string | null) => <ComposeSite store={store} project={project} ed={ed} view={st.view} path={path} ro={!!ed.readOnly || running} catalog={items}
     onConverted={(r) => { memo.set(`${store}|${r.child.definition}`, { sel: r.firstNode, dock: "diagnostics", height: 300, open: false, focus: null }); setMsg({ text: `${r.child.name} r${r.child.number} created: ${r.site} calls it (Undo restores the Agent)` }); setOpened(r.child.definition); openDock("component"); setHeight((h) => Math.max(h, 560)); changed(); }}
     onRevision={(_r, text) => { setMsg({ text }); void load(); onChanged(); }} onExtracted={(r) => { setMsg({ text: `extracted as ${r.callNode}` }); void load(); onChanged(); }} />;
   return (
-    <div ref={root} className={`wf-view as-workflow as-designer${dockMax && dockOpen ? " dock-focus" : ""}`} data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
-      data-selection={running ? "run" : "design"} data-unsaved={unsaved ? "true" : "false"}>
+    <div ref={root} className={`wf-view as-workflow as-designer${dockMax && dockOpen ? " dock-focus" : ""}${child ? " child-open" : ""}`} data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
+      data-selection={running ? "run" : "design"} data-unsaved={unsaved ? "true" : "false"} data-child={child?.definition ?? ""}>
+      {caller && back && (
+        <div className="agentsys-head as-topbar as-child-bar" role="navigation" aria-label="Child workflow" data-testid="as-child-bar" data-site={caller.site} data-pinned={caller.pinned ?? ""} data-newest={caller.newest ?? ""}>
+          <button className="btn small" onClick={back.back} data-testid="as-child-back" title={`Return to ${back.name}: its edits, selection and viewport are as you left them`}>← Back to {back.name}</button>
+          <nav className="small" aria-label="Callers" data-testid="as-child-trail">
+            {caller.trail.map((c, i) => <span key={i}><button className="link-btn" onClick={c.back} data-testid="as-child-crumb" data-level={i}>{c.name}</button><span className="muted"> › </span></span>)}
+            <code>{caller.site}</code><span className="muted"> › </span><b aria-current="page">{item.name}</b>
+          </nav>
+          <span className="small" data-testid="as-child-pin" data-newer={newerHere ? "true" : "false"}
+            title="A freeze here makes the child's next revision; the call keeps the revision it pins until a newer one is pinned at the call">
+            {caller.pinned == null ? "no revision pinned" : `${caller.site} pins r${caller.pinned}`}{newerHere ? ` · r${caller.newest} is newer` : caller.pinned === caller.newest ? " (the newest)" : ""}
+          </span>
+          {newerHere && <button className="btn small primary" disabled={!caller.adopt} onClick={() => caller.adopt?.()} title={caller.adoptHint} data-testid="as-child-adopt">Pin r{caller.newest} at {caller.site}</button>}
+          {caller.unsaved && <span className="small muted" data-testid="as-child-caller-unsaved">{back.name}: unsaved changes, kept</span>}
+          <span className="as-d-status" title={caller.msg?.text ?? ""}><Status msg={caller.msg} /></span>
+        </div>
+      )}
       {!running ? (
         <div className="agentsys-head as-topbar as-d-bar" role="toolbar" aria-label="Design" data-testid="as-design-bar">
           {/* groups that wrap whole (never one orphaned button); the status texts truncate, their full text in the title */}
@@ -398,7 +493,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         </div>
       )}
       <EditorBar ed={ed} />
-      <div className="as-d-body" hidden={dockMax && dockOpen}>
+      <div ref={body} className="as-d-body" hidden={dockMax && dockOpen}>
         {running && (
           <aside className="as-d-left" aria-label="Invocations" data-testid="as-d-left">
             {gate && <div className="as-stop small" data-testid="as-stop">
@@ -420,12 +515,13 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         )}
         <div className="as-d-canvas" data-testid="as-d-canvas">
           <NativeCanvas tools={(content) => tools && createPortal(<MoreTools>{content}</MoreTools>, tools)} ed={{ ...ed, diag: { ...ed.diag, errors } }} reg={st.reg} sel={running ? runSel : sel} onSel={running ? setRunSel : setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={pickRun}
-            shown={shown && !(dockMax && dockOpen)} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs}
+            shown={shown && !child && !(dockMax && dockOpen)} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
             dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
               onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
             opDetails={(path) => {
               const h = nodeAt(ed.def, path)?.handler;
+              if (nodeAt(ed.def, path)?.kind === "workflowAgent") return <>{callPanel(path)}{compose(path)}</>;
               if (typeof h !== "string" || !h.startsWith("agent.")) return compose(path);
               const pin = (to: string) => { try { const r = repin(st.reg, h.slice("agent.".length), to, { only: path }); if (r?.notes.length) setMsg({ text: `Pinned ${to.slice("agent.".length)} here — to check: ${r.notes.join("; ")}` }); } catch (e) { setMsg({ text: errText(e), error: true }); } };
               return <><AgentInspector key={`agent|${h}`} store={store} items={items} rev={h.slice("agent.".length)} ro={!!ed.readOnly || running} onApplied={applied} onLeave={(name) => setMsg({ text: `The unapplied edits of ${name} are kept: select its node again to Apply or Reset them.` })} />
@@ -492,6 +588,16 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               revision={pinnedRev?.number} note={pinnedRev?.note} />}</div>}
         </div>
       </div>
+      {children.map((d) => {
+        const it = items.find((i) => i.definition === d);
+        const here = child?.definition === d;
+        return it && (
+          <div key={d} className="as-child-slot" hidden={!here} data-testid="as-child-slot" data-definition={d}>
+            <StudioDesigner store={store} project={project} projectName={projectName} item={it} items={items} onChanged={onChanged} onOpen={onOpen} shown={shown && here}
+              caller={here && child ? callerOf(child.site) : undefined} />
+          </div>
+        );
+      })}
     </div>
   );
 }

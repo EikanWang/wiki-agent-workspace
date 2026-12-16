@@ -12,7 +12,7 @@ import { type BoundSite, CANVAS_WORDS, CanvasApiContext, type CanvasWords, type 
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
-import type { AgentSpec, DataRec, Fixture, Handler, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
+import type { AgentSpec, CallStencil, DataRec, Fixture, Handler, HandlerPort, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
 import "./NativeCanvas.css";
 
 // --------------------------------------------------------------------------- the model
@@ -244,6 +244,46 @@ export interface Repinned { def: WDef; layout: NLayout; nodes: string[]; renamed
     type match (an unread record is retyped, a read one replaced by a new one), a removed output's unread record is
     deleted, a new output gets a record in the node's scope and a removed outcome loses its route. A node whose id
     placing gave it from the Agent's old name takes the new name. What an author must look at is in `notes`. */
+/** The ports a repinned node takes: a handler's, or the interface of a child workflow's revision. */
+interface Face { inputs?: HandlerPort[]; outputs?: HandlerPort[]; outcomes?: string[] }
+/** Reconciles the node at `e` with its new ports (see repinAgent); what an author must look at goes into `notes`. */
+function fitPorts(def: WDef, e: Ent, h: Face, taken: Set<string>, notes: string[]) {
+  const readers = (d: WDef, id: string, but: string) => refsOf(d, id).filter((r) => !r.write && r.node !== but).map((r) => `${r.node}.${r.port}`);
+  const recOf = (d: WDef, id: string) => dataList(d).find((x) => x.id === id);
+  const n = e.node, at = e.path;
+  const ins = new Map((h.inputs ?? []).map((p) => [p.name, p]));
+  const inMap = isObj(n.in) ? n.in : (n.in = {});
+  for (const [port, id] of Object.entries(inMap)) {
+    const p = ins.get(port);
+    if (!p) { delete inMap[port]; notes.push(`${at}.${port} is no longer an input: its binding to ${id} was removed`); continue; }
+    const r = typeof id === "string" ? recOf(def, id) : undefined;
+    if (r && p.type && r.rec.type !== p.type) { delete inMap[port]; notes.push(`${at}.${port} is ${p.type} now (${id} is ${r.rec.type}): bind it again`); }
+  }
+  for (const p of h.inputs ?? []) if (p.required !== false && !has(inMap, p.name)) notes.push(`bind the input ${at}.${p.name} (${p.type})`);
+  const outs = new Map((h.outputs ?? []).map((p) => [p.name, p]));
+  const outMap = isObj(n.out) ? n.out : (n.out = {});
+  const scope = scopeAt(def, e.loop);
+  for (const [port, id] of Object.entries(outMap)) {
+    if (outs.has(port)) continue;
+    delete outMap[port];
+    const rd = readers(def, id, at), r = recOf(def, id);
+    if (rd.length) notes.push(`${at} no longer writes ${id} (${port}), which ${rd.join(", ")} still read${rd.length === 1 ? "s" : ""}: rewire ${rd.length === 1 ? "it" : "them"}`);
+    else if (r && !refsOf(def, id).some((x) => x.write)) delete scopeAt(def, r.scope).data[id];
+  }
+  for (const p of h.outputs ?? []) {
+    const id = outMap[p.name], r = typeof id === "string" ? recOf(def, id) : undefined;
+    if (r && (!p.type || r.rec.type === p.type)) continue;
+    if (r && !readers(def, id, at).length) { r.rec.type = p.type ?? r.rec.type; continue; }
+    const nid = uid(taken, p.name);
+    scope.data[nid] = { type: p.type ?? "" };
+    outMap[p.name] = nid;
+    if (r) notes.push(`${at}.${p.name} is ${p.type} now: it writes the new ${nid}; ${readers(def, id, at).join(", ")} still read${readers(def, id, at).length === 1 ? "s" : ""} ${id} (${r.rec.type})`);
+  }
+  const ocs = new Set(h.outcomes ?? []);
+  const next = isObj(n.next) ? n.next : (n.next = {});
+  for (const oc of Object.keys(next)) if (!ocs.has(oc)) { delete next[oc]; notes.push(`${at} has no outcome ${oc} now: its route was removed`); }
+  for (const oc of ocs) if (!has(next, oc) || routeOf(next[oc]).kind === "none") notes.push(`route the outcome ${at}.${oc}`);
+}
 export function repinAgent(def0: WDef, layout0: NLayout, reg: NRegistry, from: string, to: string, o: { names?: { from: string; to: string }; sel?: string | null; only?: string } = {}): Repinned | { error: string } {
   const { names, only } = o;
   let sel = o.sel;
@@ -252,45 +292,12 @@ export function repinAgent(def0: WDef, layout0: NLayout, reg: NRegistry, from: s
   let def = clone(def0), layout = layout0;
   const notes: string[] = [], nodes: string[] = [], renamed: Record<string, string> = {};
   const taken = dataIds(def);
-  const readers = (d: WDef, id: string, but: string) => refsOf(d, id).filter((r) => !r.write && r.node !== but).map((r) => `${r.node}.${r.port}`);
-  const recOf = (d: WDef, id: string) => dataList(d).find((x) => x.id === id);
   for (const e of entries(def).filter((x) => x.node.handler === from && (only === undefined || x.path === only))) {
-    const n = e.node, at = e.path;
-    nodes.push(at);
+    const n = e.node;
+    nodes.push(e.path);
     n.handler = to;
     if (h.role) { n.role = h.role.id; n.skill = h.role.skill; } else { delete n.role; delete n.skill; }
-    const ins = new Map((h.inputs ?? []).map((p) => [p.name, p]));
-    const inMap = isObj(n.in) ? n.in : (n.in = {});
-    for (const [port, id] of Object.entries(inMap)) {
-      const p = ins.get(port);
-      if (!p) { delete inMap[port]; notes.push(`${at}.${port} is no longer an input: its binding to ${id} was removed`); continue; }
-      const r = typeof id === "string" ? recOf(def, id) : undefined;
-      if (r && p.type && r.rec.type !== p.type) { delete inMap[port]; notes.push(`${at}.${port} is ${p.type} now (${id} is ${r.rec.type}): bind it again`); }
-    }
-    for (const p of h.inputs ?? []) if (p.required !== false && !has(inMap, p.name)) notes.push(`bind the input ${at}.${p.name} (${p.type})`);
-    const outs = new Map((h.outputs ?? []).map((p) => [p.name, p]));
-    const outMap = isObj(n.out) ? n.out : (n.out = {});
-    const scope = scopeAt(def, e.loop);
-    for (const [port, id] of Object.entries(outMap)) {
-      if (outs.has(port)) continue;
-      delete outMap[port];
-      const rd = readers(def, id, at), r = recOf(def, id);
-      if (rd.length) notes.push(`${at} no longer writes ${id} (${port}), which ${rd.join(", ")} still read${rd.length === 1 ? "s" : ""}: rewire ${rd.length === 1 ? "it" : "them"}`);
-      else if (r && !refsOf(def, id).some((x) => x.write)) delete scopeAt(def, r.scope).data[id];
-    }
-    for (const p of h.outputs ?? []) {
-      const id = outMap[p.name], r = typeof id === "string" ? recOf(def, id) : undefined;
-      if (r && (!p.type || r.rec.type === p.type)) continue;
-      if (r && !readers(def, id, at).length) { r.rec.type = p.type ?? r.rec.type; continue; }
-      const nid = uid(taken, p.name);
-      scope.data[nid] = { type: p.type ?? "" };
-      outMap[p.name] = nid;
-      if (r) notes.push(`${at}.${p.name} is ${p.type} now: it writes the new ${nid}; ${readers(def, id, at).join(", ")} still read${readers(def, id, at).length === 1 ? "s" : ""} ${id} (${r.rec.type})`);
-    }
-    const ocs = new Set(h.outcomes ?? []);
-    const next = isObj(n.next) ? n.next : (n.next = {});
-    for (const oc of Object.keys(next)) if (!ocs.has(oc)) { delete next[oc]; notes.push(`${at} has no outcome ${oc} now: its route was removed`); }
-    for (const oc of ocs) if (!has(next, oc) || routeOf(next[oc]).kind === "none") notes.push(`route the outcome ${at}.${oc}`);
+    fitPorts(def, e, h, taken, notes);
   }
   if (names && names.from !== names.to) {
     for (const at of [...nodes]) {
@@ -305,6 +312,17 @@ export function repinAgent(def0: WDef, layout0: NLayout, reg: NRegistry, from: s
     }
   }
   return { def, layout, nodes, renamed, notes, ...(sel ? { sel } : {}) };
+}
+/** The call at `path` pinned to the revision `call` of its child workflow (the palette's stencil of that revision):
+    its ports, data and routes are reconciled as repinAgent's are. */
+export function repinCall(def0: WDef, path: string, call: CallStencil): { def: WDef; notes: string[] } | { error: string } {
+  const def = clone(def0);
+  const e = entries(def).find((x) => x.path === path);
+  if (!e || e.node.kind !== "workflowAgent") return { error: `${path} is not a call of this graph` };
+  (e.node as NNode & { workflow?: { id: string; revision: number } }).workflow = { id: call.id, revision: call.revision };
+  const notes: string[] = [];
+  fitPorts(def, e, { inputs: call.inputs, outputs: call.outputs, outcomes: call.returns }, dataIds(def), notes);
+  return { def, notes };
 }
 
 // --------------------------------------------------------------------------- Agents placed in the workflow
