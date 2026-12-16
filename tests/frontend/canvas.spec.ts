@@ -281,6 +281,7 @@ test("CAN-01: the latency graph is built from a blank draft with the palette, wi
   await selectNode(view, "route");
   await view.getByTestId("ncv-mark").check();
   await expect(view.getByTestId("ncv-group")).toHaveText("Group into Loop (3)");
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-group").click();
   await expect(node).toHaveAttribute("data-node", "loop");
   await expect(node).toHaveAttribute("data-kind", "loop");
@@ -369,11 +370,13 @@ test("CAN-01: the latency graph is built from a blank draft with the palette, wi
   expect((await call("GET", `/workflows/runs/${run.body.id}`)).body.output.outputs.final).toBe(69);
 
   // export, delete, import again: the same definition
+  await view.getByTestId("wf-more").click();
   const [download] = await Promise.all([page.waitForEvent("download"), view.getByTestId("wf-export").click()]);
   expect(download.suggestedFilename()).toBe(`${id}-r1.project.json`);
   const text = fs.readFileSync((await download.path())!, "utf-8");
   const project = JSON.parse(text);
   expect(project["workflow.json"]).toEqual(s.definition);
+  await view.getByTestId("wf-more").click();
   await view.getByTestId("wf-delete").click();
   await page.getByTestId("confirm-ok").click();
   await expect(page.locator(`[data-testid="wf-item"][data-wf="${id}"]`)).toHaveCount(0);
@@ -553,11 +556,13 @@ test("CAN-08: consumers of a shared data node are added and removed; folding is 
   const folded = op(view, "tune/measure").locator('[data-testid="ncv-folded"]');
   await expect(folded).toHaveCount(2);
   await expect(dat(view, "tune/verified")).toHaveCount(0);
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-expand-all").click();
   await expect(view.getByTestId("ncv-folded")).toHaveCount(0);
   await expect(dat(view, "tune/verified")).toBeVisible();
   await expect(dat(view, "tune/saved")).toBeVisible();
   await expect.poll(async () => (await stored(call, LATENCY)).layout?.data?.verified?.folded).toBe(false);
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-fold-all").click();
   await expect(folded).toHaveCount(2);
   await expect(dat(view, "tune/verified")).toHaveCount(0);
@@ -615,6 +620,7 @@ test("CAN-08: consumers of a shared data node are added and removed; folding is 
   expect(s.definition.nodes.tune.publish.target_met).toEqual({ latency: "verified" });
 
   // a layout-only change keeps the revision
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-expand-all").click();
   await expect.poll(async () => (await stored(call, LATENCY)).layout?.data?.saved?.folded).toBe(false);
   s = await stored(call, LATENCY);
@@ -841,6 +847,7 @@ test("undo and redo, the delete confirmation with what it takes along, zoom to s
   await expect(view.getByTestId("ncv-undo")).toBeDisabled();
 
   // confirmed: the node, its output data and those bindings go
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-delete").click();
   await view.getByTestId("ncv-delete-confirm").click();
   await expect(op(view, "tune/measure")).toHaveCount(0);

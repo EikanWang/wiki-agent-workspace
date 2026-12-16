@@ -12,6 +12,7 @@ import type { WorkflowLeave } from "./Workflows";
 import type React from "react";
 import { ApiError, del, get, post } from "../api";
 import { chooseAction, confirmAction } from "./Confirm";
+import MoreMenu from "./MoreMenu";
 import { EditorBar, NativeCanvas, execOf, useCanvasEditor } from "./NativeCanvas";
 import type { DraftInfo, Source } from "./NativeCanvas";
 import { InvocationTree } from "./Composition";
@@ -808,8 +809,13 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
   return (
     <GuardContext.Provider value={guard}>
       <div className="agentsys-view wf-view dat-view" data-testid="wf-view" data-native="true" data-draft={ed.draft ? "true" : "false"} data-saved={saved ? saved.revision : ""}>
-        <div className="agentsys-head">
+        <div className="agentsys-head wf-bar" role="toolbar" aria-label="Workflow">
           <span className="agentsys-name wf-title" data-testid="wf-title">{def.title || def.id}</span>
+          <div className="agentsys-tabs" role="tablist" aria-label="Workflow views">
+            {(Object.keys(TABS) as Tab[]).map((t) => (
+              <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "active" : ""} onClick={() => { if (t !== tab) void guard.leave("tab", `Opening ${TABS[t]}`, () => setTab(t)); }} data-testid={`wf-tab-${t}`}>{TABS[t]}</button>
+            ))}
+          </div>
           <label className="muted small">revision{" "}
             <select value={saved?.revision ?? ""} onChange={(e) => { const r = Number(e.target.value); void guard.leave("revision", "Opening another revision", () => void load(r)); }} data-testid="wf-revision"
               disabled={!saved} title={saved ? "Open an earlier revision (runs pin the revision they started on)" : "This workflow was never published: it has no revision yet"}>
@@ -818,9 +824,8 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
               {revs.map((r) => <option key={r.revision} value={r.revision}>{r.revision} ({r.source})</option>)}
             </select>
           </label>
-          <span className="muted small" data-testid="wf-release" title={`manifest digest ${reg.digest}`}>schema {def.schemaVersion} · registry <code>{def.registry}</code></span>
           {viewers.length > 0 && (
-            <label className="muted small" title={`Simulated observer principals of ${reg.release}: ${viewers.map((v) => `${v} reads ${reg.principals[v].join(" + ")} fields`).join("; ")}. An agent only ever receives the inputs bound to its ports.`}>
+            <label className="muted small wf-viewer" title={`Simulated observer principals of ${reg.release}: ${viewers.map((v) => `${v} reads ${reg.principals[v].join(" + ")} fields`).join("; ")}. An agent only ever receives the inputs bound to its ports.`}>
               View as{" "}
               <select value={viewer} onChange={(e) => { const v = e.target.value; void guard.leave("viewer", `Viewing as ${v}`, () => setPick(v)); }} data-testid="dat-viewer">
                 {viewers.map((v) => <option key={v} value={v}>{v}</option>)}
@@ -828,14 +833,12 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
               <span className="dat-tag" title="This single-user host simulates the observer principals">simulated</span>
             </label>
           )}
-          <div className="agentsys-tabs" role="tablist" aria-label="Workflow views">
-            {(Object.keys(TABS) as Tab[]).map((t) => (
-              <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "active" : ""} onClick={() => { if (t !== tab) void guard.leave("tab", `Opening ${TABS[t]}`, () => setTab(t)); }} data-testid={`wf-tab-${t}`}>{TABS[t]}</button>
-            ))}
-          </div>
           <span className={`agentsys-save ${msg?.error ? "error" : ""} small`} data-testid="wf-msg" role="status" aria-live="polite" data-error={msg?.error ? "true" : "false"}>{msg?.text ?? ""}</span>
-          <button className="btn" disabled={!saved} onClick={() => void exportIt()} data-testid="wf-export" title={saved ? `Export revision ${saved.revision} as a project file` : "Nothing to export: publish the draft as a revision first"}>Export</button>
-          <button className="btn" onClick={() => void remove()} data-testid="wf-delete">Delete</button>
+          <MoreMenu float className="anchored" testId="wf-more" title="Registry, export and delete">
+            <span className="muted small" data-testid="wf-release" title={`manifest digest ${reg.digest}`}>schema {def.schemaVersion} · registry <code>{def.registry}</code></span>
+            <button className="btn small" disabled={!saved} onClick={() => void exportIt()} data-testid="wf-export" title={saved ? `Export revision ${saved.revision} as a project file` : "Nothing to export: publish the draft as a revision first"}>Export</button>
+            <button className="btn small danger" onClick={() => void remove()} data-testid="wf-delete">Delete</button>
+          </MoreMenu>
         </div>
         <EditorBar ed={ed} />
         {problems.length > 0 && <ul className="wf-problems" data-testid="wf-problems">{problems.map((p, i) => <li key={i} className="error-text"><code>{p.path}</code> {p.message}</li>)}</ul>}

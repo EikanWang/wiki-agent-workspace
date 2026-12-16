@@ -117,7 +117,11 @@ test("Agent Studio host canvas: the Designer has one bar in Studio's words — n
   await expect(waw.getByTestId("wf-draft-banner")).toContainText("unpublished draft");
   await expect(waw.getByTestId("wf-save")).toHaveText("Publish");
   await expect(waw.getByTestId("ncv-exec")).toContainText("Blocked: this draft was never published");
-  for (const t of ["ncv-undo", "ncv-redo", "ncv-group", "ncv-delete"]) await expect(waw.getByTestId(t)).toBeVisible();
+  for (const t of ["ncv-undo", "ncv-redo"]) await expect(waw.getByTestId(t)).toBeVisible();
+  // grouping and delete sit in the canvas's More menu of the Workflows view
+  await waw.getByTestId("ncv-more").click();
+  for (const t of ["ncv-group", "ncv-delete"]) await expect(waw.getByTestId(t)).toBeVisible();
+  await waw.getByTestId("ncv-more").click();
   await expect(waw.getByTestId("ncv-palette-search")).toHaveCount(0);
   await expect(waw.getByTestId("ncv-defs")).toHaveCount(0);
   await call("DELETE", `/workflows/${id}`);

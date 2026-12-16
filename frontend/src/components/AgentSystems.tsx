@@ -6,6 +6,7 @@ import FolderPicker from "./FolderPicker";
 import MarkdownView from "./MarkdownView";
 import ModelChoice from "./ModelChoice";
 import { Splitter, usePane } from "./Split";
+import { usePersistentState } from "../persist";
 
 export type LinkKind = "delegate" | "handoff" | "review";
 /** A node of a system: an agent, or a module (type "module") that runs another saved system (system_id) and works as
@@ -247,11 +248,29 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states, moduleText, onOp
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const [linking, setLinking] = useState<{ from: string; x: number; y: number } | null>(null);
   const linked = useRef(false); // the click that ends a link drag must not clear the new link's selection
-  const width = Math.max(640, ...sys.agents.map((a) => a.x + W + 40));
-  const height = Math.max(320, ...sys.agents.map((a) => a.y + H + 40));
+  const box = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = usePersistentState("studio.teams.fit", true);
+  const [room, setRoom] = useState<{ w: number; h: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => setRoom((r) => (r && r.w === el.clientWidth && r.h === el.clientHeight ? r : { w: el.clientWidth, h: el.clientHeight }));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const cw = Math.max(W, ...sys.agents.map((a) => a.x + W)) + 40;
+  const ch = Math.max(H, ...sys.agents.map((a) => a.y + H)) + 40;
+  // fit: the whole team in view (shrunk to at least 35 %, never enlarged); kept still while a box or link is dragged
+  const scaleRef = useRef(1);
+  if (!drag && !linking) scaleRef.current = fit && room ? Math.max(0.35, Math.min(1, room.w / cw, room.h / ch)) : 1;
+  const scale = scaleRef.current;
+  const width = fit && room ? Math.max(room.w, cw * scale) : Math.max(640, cw);
+  const height = fit && room ? Math.max(room.h, ch * scale) : Math.max(320, ch);
   const at = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect();
-    return [e.clientX - r.left, e.clientY - r.top] as const;
+    return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale] as const;
   };
   const byId = new Map(sys.agents.map((a) => [a.id, a]));
   const move = (e: React.PointerEvent) => {
@@ -265,8 +284,13 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states, moduleText, onOp
   };
   const up = () => { setDrag(null); setLinking(null); };
   return (
-    <div className="agentsys-graph-box" tabIndex={0} role="region" aria-label="Team graph">
-      <svg ref={ref} width={width} height={height} className={`agentsys-graph ${linking ? "linking" : ""}`} onPointerMove={move} onPointerUp={up}
+    <div className="agentsys-graph-wrap">
+    <div className="agentsys-graph-zoom ncv-seg" role="group" aria-label="Graph size">
+      <button type="button" className="btn small" aria-pressed={fit} onClick={() => setFit(true)} title="Show the whole team in the box" data-testid="agentsys-fit">Fit</button>
+      <button type="button" className="btn small" aria-pressed={!fit} onClick={() => setFit(false)} title="Actual size (scroll to see the rest)" data-testid="agentsys-actual">100%</button>
+    </div>
+    <div ref={box} className="agentsys-graph-box" tabIndex={0} role="region" aria-label="Team graph" data-fit={fit ? "true" : "false"} data-scale={scale.toFixed(2)}>
+      <svg ref={ref} width={width} height={height} viewBox={`0 0 ${width / scale} ${height / scale}`} className={`agentsys-graph ${linking ? "linking" : ""}`} onPointerMove={move} onPointerUp={up}
         onPointerLeave={up} onClick={(e) => { if (linked.current) linked.current = false; else if (e.target === ref.current) onSel?.(null); }} data-testid="agentsys-graph">
         <defs>
           {(["delegate", "handoff", "review"] as LinkKind[]).map((k) => (
@@ -345,6 +369,7 @@ function Graph({ sys, sel, onSel, onMove, onLink, kind, states, moduleText, onOp
         })}
       </svg>
     </div>
+    </div>
   );
 }
 
@@ -357,8 +382,10 @@ function slug(name: string, taken: string[]): string {
 
 /** An agent system: its design (agents, modules, links, skills, machines) and its runs. Opening a module shows the
  * system it runs, with breadcrumbs back to the systems it was opened from. */
-export default function AgentSystemView({ id, machines, onChanged, onDeleted, onOpenSystem, openRun, renamed, studioRun }: {
+export default function AgentSystemView({ id, machines, onChanged, onDeleted, onOpenSystem, openRun, renamed, studioRun, onTab }: {
   id: string; machines: MachineInfo[]; onChanged: () => void; onDeleted: () => void; onOpenSystem?: (id: string) => void;
+  /** the shown view (design or runs): Studio folds the team list while runs are shown */
+  onTab?: (tab: "design" | "runs") => void;
   /** a run to show (from "open the run" on a discussion's answer); `at` makes the same run open again */
   openRun?: { run: string; at: number } | null;
   /** the last system renamed from the side list: its new name replaces the old one here (title, breadcrumbs, modules) */
@@ -377,6 +404,8 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
   const [hint, setHint] = useState<string | null>(null);
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([]);
   const inspPane = usePane("agentsys.inspector", 360, 240, 900);
+  const [legend, setLegend] = usePersistentState("studio.teams.legend", false);
+  useEffect(() => { onTab?.(tab); }, [tab, onTab]);
   const navTo = useRef<string | null>(null); // the system being opened from a module or a breadcrumb (keeps the trail)
   const timer = useRef<number | null>(null);
   const latest = useRef<SystemDef | null>(null);
@@ -575,17 +604,18 @@ export default function AgentSystemView({ id, machines, onChanged, onDeleted, on
                   <option value="delegate">delegate</option><option value="handoff">handoff</option><option value="review">review</option>
                 </select>
               </label>
-              <span className="muted small">Drag an agent to move it; drag from its ● to another agent to link them.</span>
+              <span className="muted small agentsys-hint">Drag an agent to move it; drag from its ● to another agent to link them.</span>
               {hint && <span className="error-text small">{hint}</span>}
             </div>
             <Graph sys={sys} sel={sel} onSel={setSel} kind={kind} onLink={addLink} moduleText={moduleText} onOpen={openModule}
               onMove={(aid, x, y) => edit((s) => ({ ...s, agents: s.agents.map((a) => (a.id === aid ? { ...a, x, y } : a)) }))} />
-            <div className="agentsys-legend small">
+            <details className="agentsys-legend small" open={legend} onToggle={(e) => setLegend(e.currentTarget.open)} data-testid="agentsys-legend">
+              <summary>Legend</summary>
               {(Object.keys(KIND_TEXT) as LinkKind[]).map((k) => <span key={k}><span className={`agentsys-swatch ${k}`} /> A {KIND_TEXT[k]} B</span>)}
               <span>★ entry agent (gets the task) · ⏸ waits for your approval · ⇉ delegates before answering · ▣ module: another system working as one agent (double-click to open it)</span>
-            </div>
+            </details>
           </div>
-          <Splitter dir="x" side="after" pane={inspPane} label="inspector" testId="agentsys-inspector-splitter" />
+          <Splitter dir="x" side="after" pane={inspPane} label="inspector" testId="agentsys-inspector-splitter" keyboard />
           {!inspPane.folded && <div className="agentsys-inspector" style={{ width: inspPane.size }} data-testid="agentsys-inspector">
             {agent && isModule(agent) ? (
               <ModuleForm key={agent.id} a={agent} sys={sys} others={others} onChange={(p) => setAgent(agent.id, p)} onId={(v) => renameId(agent.id, v)}
@@ -1179,20 +1209,11 @@ function Runs({ sys, openRun, studioRun, savedForRun }: {
   return (
     <div className="agentsys-runs" data-testid="agentsys-runs">
       <div className="agentsys-start">
-        <textarea rows={2} disabled={starting} aria-label="Task for the team" value={task} onChange={(e) => setTask(e.target.value)} placeholder={`The task for ${sys.agents.find((a) => a.id === sys.entry)?.name ?? "the entry agent"}…`}
+        <button className="btn small" aria-expanded={!listPane.folded} onClick={() => listPane.setFolded(!listPane.folded)} data-testid="agentsys-history">{listPane.folded ? "Show" : "Hide"} history</button>
+        <textarea rows={1} disabled={starting} aria-label="Task for the team" value={task} onChange={(e) => setTask(e.target.value)} placeholder={`The task for ${sys.agents.find((a) => a.id === sys.entry)?.name ?? "the entry agent"}…`}
           onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && task.trim()) void start(); }} data-testid="agentsys-task" />
         <button className="btn primary" disabled={starting || !task.trim() || !sys.agents.length} onClick={() => void start()} data-testid="agentsys-run">{starting ? "Starting…" : "▶ Run"}</button>
       </div>
-      <nav className="agentsys-run-nav" aria-label="Run navigation">
-        <button className="btn small" aria-expanded={!listPane.folded} onClick={() => listPane.setFolded(!listPane.folded)} data-testid="agentsys-history">{listPane.folded ? "Show" : "Hide"} history</button>
-        {run && <>
-          <strong className="small">Run snapshot</strong>
-          {!!waitings.length && <button className="btn small" onClick={() => jump(".agentsys-waiting")}>Approvals ({waitings.length})</button>}
-          <button className="btn small" onClick={() => jump(".agentsys-graph-box")}>Graph</button>
-          {run.result != null && <button className="btn small" onClick={() => jump(".agentsys-result")}>Result</button>}
-          <button className="btn small" onClick={() => jump(".agentsys-steps")}>Steps</button>
-        </>}
-      </nav>
       {err && <div className="error-text" role="alert">{err}</div>}
       <div className="agentsys-runs-body">
         {!listPane.folded && <div className="agentsys-run-list" style={{ width: listPane.size }} data-testid="agentsys-run-list">
@@ -1205,15 +1226,22 @@ function Runs({ sys, openRun, studioRun, savedForRun }: {
           ))}
           {!rows.length && <div className="muted small">No run yet.</div>}
         </div>}
-        <Splitter dir="x" side="before" pane={listPane} label="run list" testId="agentsys-runlist-splitter" />
+        <Splitter dir="x" side="before" pane={listPane} label="run list" testId="agentsys-runlist-splitter" keyboard />
         {run && (
           <div key={run.id} ref={detail} className="agentsys-run" data-run={run.id} data-testid="agentsys-run-view">
             <div className="agentsys-run-head">
               <span className={`agentsys-status ${run.status}`} data-testid="agentsys-run-status">{run.status}</span>
               <span className="muted small">{run.turns} turn{run.turns === 1 ? "" : "s"}</span>
+              <nav className="agentsys-run-nav" aria-label="Run navigation">
+                <span className="small muted">Jump to</span>
+                {!!waitings.length && <button className="btn small" onClick={() => jump(".agentsys-waiting")}>Approvals ({waitings.length})</button>}
+                <button className="btn small" onClick={() => jump(".agentsys-graph-box")}>Graph</button>
+                {run.result != null && <button className="btn small" onClick={() => jump(".agentsys-result")}>Result</button>}
+                <button className="btn small" onClick={() => jump(".agentsys-steps")}>Steps</button>
+              </nav>
               <details className="small muted"><summary>Shared folder</summary><code>{run.folder}</code></details>
-              {RUNNING(run.status) && <button disabled={acting} className="btn danger" onClick={() => void act(() => post(`/agent-runs/${run.id}/cancel`))} data-testid="agentsys-stop">■ Stop</button>}
-              {!RUNNING(run.status) && <button disabled={acting} className="btn" onClick={() => void act(async () => { await del(`/agent-runs/${run.id}`); setOpen(null); studioRun.current = null; })}>Delete the run</button>}
+              {RUNNING(run.status) && <button disabled={acting} className="btn small danger" onClick={() => void act(() => post(`/agent-runs/${run.id}/cancel`))} data-testid="agentsys-stop">■ Stop</button>}
+              {!RUNNING(run.status) && <button disabled={acting} className="btn small" onClick={() => void act(async () => { await del(`/agent-runs/${run.id}`); setOpen(null); studioRun.current = null; })}>Delete the run</button>}
             </div>
             {waitings.map((w) => {
               const n = w.step ?? 0;

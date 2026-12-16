@@ -284,9 +284,11 @@ test("WIKI READER: create a team without a Studio store and reach distant nodes 
   await teams.getByLabel("Find agent").selectOption("checker");
   const checker = teams.locator('[data-testid="agentsys-node"][data-agent="checker"]');
   await expect(checker).toBeInViewport({ ratio: 0.99 });
+  // the graph fits its box: no part of the team is clipped and nothing needs scrolling
   const graph = teams.getByRole("region", { name: "Team graph" });
-  expect(await graph.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
-  await page.screenshot({ path: info.outputPath("teams-scrolled-1024.png") });
+  await expect(graph).toHaveAttribute("data-fit", "true");
+  expect(await graph.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+  await page.screenshot({ path: info.outputPath("teams-fit-1024.png") });
   await expect(teams.getByTestId("agentsys-agent-role")).toHaveValue("Evidence reviewer");
   await page.getByTestId("as-team-list").click();
   await expect(teams.getByTestId("agentsys-panel")).toHaveCount(0);
@@ -294,6 +296,9 @@ test("WIKI READER: create a team without a Studio store and reach distant nodes 
   await capture(page, info, "teams-graph");
   await reopenStudio(page, "teams");
   await expect(title).toHaveValue(team.name);
+  // the folded list is remembered; the header button shows it again
+  await expect(teams.getByTestId("agentsys-panel")).toHaveCount(0);
+  await page.getByTestId("as-team-list").click();
   await page.getByTestId("agentsys-item").filter({ hasText: name }).click();
   await expect(page.getByTestId("agentsys-name")).toHaveValue(name);
   await expect(page.getByTestId("agentsys-tab-runs")).toBeVisible();

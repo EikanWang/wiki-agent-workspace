@@ -34,8 +34,11 @@
 .as-view .as-nav:has([data-testid=as-picker]) select[data-testid=as-workspace] { width: 7em; }
 .as-resources { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .as-resources[hidden] { display: none; }
-.as-resources > :is(.as-workflow-list, .skp-list) { flex: none; width: clamp(240px, 21vw, 310px); border-right: 1px solid var(--border); }
+.as-list-pane { flex: none; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.as-list-pane[hidden] { display: none; }
+.as-list-pane > * { flex: 1; min-height: 0; }
 .as-workflow-list .wf-list { height: 100%; }
+.as-list-pane:has(+ .agentsys-empty) { border-right: 1px solid var(--border); }
 .as-resources .terminals-label { white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; }
 .as-resources .agentsys-new, .as-resources .agentsys-head { flex-wrap: wrap; gap: 6px; }
 .as-resources .agentsys-head { font-size: 13px; }
@@ -47,7 +50,6 @@
 .as-resources .skp-view { overflow: auto; }
 .as-resources .skp-panes { min-height: 300px; }
 .as-teams { display: flex; flex: 1; min-height: 0; }
-.as-teams .agentsys-panel { flex: 0 0 clamp(210px, 19vw, 295px); border-right: 1px solid var(--border); }
 .as-teams .agentsys-inspector { max-width: 44%; }
 .as-teams .agentsys-head { flex-wrap: wrap; gap: 8px; }
 .as-teams .agentsys-head select { max-width: 160px; }
@@ -55,12 +57,10 @@
 .as-teams .agentsys-graph-box { scrollbar-gutter: stable; }
 .as-teams .agentsys-save { overflow-wrap: anywhere; }
 .as-teams .agentsys-run-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.as-teams .agentsys-run-nav strong { margin-left: 8px; }
 .as-teams .agentsys-run-list { max-width: 31%; }
 .as-teams .agentsys-run-list .terminals-label { white-space: normal; overflow-wrap: anywhere; }
 .as-teams .agentsys-run { overflow-wrap: anywhere; }
 .as-teams .agentsys-run > * { flex-shrink: 0; min-width: 0; }
-.as-teams .agentsys-run .agentsys-graph-box { max-height: 240px; }
 .as-teams .agentsys-start textarea, .as-teams .agentsys-waiting details { min-width: 0; }
 .as-teams .agentsys-name { flex-basis: 230px; }
 @media (max-width: 1150px) {
@@ -85,7 +85,7 @@
 .as-list button.active, .as-list button:hover { background: var(--hover, rgba(127, 127, 127, 0.15)); }
 .as-view { display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .as-body { display: flex; flex: 1; min-height: 0; }
-.as-components { width: 196px; flex: none; overflow: auto; border-right: 1px solid var(--border, #8884); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.as-components { width: 196px; flex: none; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .as-body[hidden] { display: none; }
 .as-nav nav .btn[aria-pressed=true], .as-library-head .btn[aria-pressed=true] { border-color: var(--primary); color: var(--primary); background: var(--accent); }
 .as-library-head { flex-wrap: wrap; gap: 6px; }
@@ -182,3 +182,80 @@
 .as-policy-rule { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; border: 1px solid var(--border, #8884); border-radius: 4px; padding: 6px; }
 .as-policy-result { border-left: 2px solid var(--border, #8884); padding-left: 8px; }
 .as-policy-rule[data-denied="true"] .as-policy-result { border-left-color: var(--error, #c33); }
+/* Phase 3 layout: one compact header row per workspace, resizable lists, a team graph that fits its box */
+.as-view .as-nav { padding: 5px 10px; gap: 6px 10px; min-height: 38px; flex-wrap: wrap; }
+.as-view .as-nav .as-brand { white-space: nowrap; font-size: 14px; }
+.as-nav-hint { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-view .as-list-toggle { white-space: nowrap; }
+.as-view .splitter:focus-visible .splitter-fold { opacity: 1; }
+.as-view .splitter:focus-visible { background: var(--primary); outline-offset: 0; }
+.as-teams .agentsys-head { padding: 5px 10px; gap: 6px 10px; }
+.as-teams .agentsys-tabs button { padding: 3px 10px; font-size: 13px; }
+.as-teams .agentsys-toolbar { padding: 5px 10px; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+.as-teams .agentsys-toolbar > * { flex: none; }
+.as-teams .agentsys-toolbar .btn { padding: 3px 9px; font-size: 13px; }
+.as-teams .agentsys-toolbar .agentsys-hint { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-teams .agentsys-legend { display: block; padding: 4px 10px; border-top: 1px solid var(--border); }
+.as-teams .agentsys-legend summary { cursor: pointer; width: max-content; }
+.as-teams .agentsys-legend[open] { display: flex; flex-wrap: wrap; gap: 4px 16px; max-height: 30vh; overflow: auto; }
+.as-teams .agentsys-legend[open] summary { flex-basis: 100%; }
+.agentsys-graph-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.agentsys-graph-wrap > .agentsys-graph-box { flex: 1 1 0; min-height: 0; }
+.as-teams .agentsys-design .agentsys-graph-wrap { min-height: 220px; }
+.agentsys-graph-zoom { position: absolute; top: 6px; right: 18px; z-index: 2; padding: 2px; border-radius: 8px; background: var(--bg); box-shadow: 0 1px 4px #0002; gap: 2px; }
+.agentsys-graph-zoom .btn { padding: 1px 7px; font-size: 12px; }
+.agentsys-graph-zoom .btn[aria-pressed=true] { border-color: var(--primary); color: var(--primary); background: var(--accent); }
+.as-teams .agentsys-runs { padding: 6px 10px; gap: 6px; }
+.as-teams .agentsys-start { align-items: flex-start; gap: 6px; }
+.as-teams .agentsys-start > .btn { flex: none; }
+.as-teams .agentsys-start textarea { min-height: 32px; padding: 5px 8px; }
+.as-teams .agentsys-run { gap: 8px; padding-left: 10px; }
+.as-teams .agentsys-run-head { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 4px 0 6px; border-bottom: 1px solid var(--border); gap: 6px 10px; }
+.as-teams .agentsys-run-nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-right: auto; }
+.as-teams .agentsys-run :is(.agentsys-waiting, .agentsys-graph-box, .agentsys-result, .agentsys-steps) { scroll-margin-top: 52px; }
+.as-teams .agentsys-run .agentsys-graph-wrap { flex: none; height: clamp(170px, 32vh, 340px); }
+.as-teams .agentsys-run .agentsys-graph-box { max-height: none; min-height: 0; }
+.as-resources .agentsys-empty, .as-teams .agentsys-empty { flex: 1; }
+/* Workflows: the title, views, revision, status and Save share one bar; the registry, Export and Delete sit in More */
+.as-more.anchored { position: relative; flex: none; }
+.as-more.anchored > .as-more-panel { right: 0; top: calc(100% + 4px); width: max-content; max-width: min(420px, 80vw); flex-direction: column; align-items: flex-start; }
+.as-resources .wf-bar { gap: 6px 10px; padding: 5px 10px; flex-wrap: wrap; min-height: 38px; }
+.as-resources .wf-bar .agentsys-name { flex: 0 1 auto; min-width: 0; max-width: 260px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-resources .wf-bar .agentsys-tabs button { padding: 3px 10px; font-size: 13px; }
+.as-resources .wf-bar .agentsys-save { flex: 1 1 0; min-width: 60px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-resources .wf-bar select { max-width: 160px; }
+.as-resources .ncv-toolbar { padding: 5px 10px; gap: 4px 8px; }
+.as-resources .ncv-toolbar .ncv-exec { flex: 1 1 260px; min-width: 0; font-size: 12px; }
+.as-resources .ncv-toolbar .as-more-panel .agentsys-legend { padding: 0; flex-direction: column; }
+.as-resources .wf-bar .agentsys-save.error { white-space: normal; }
+/* Skill packages: the identity row and the side panel fold away, so the editor can take the room */
+.skp-panes.side-folded, .as-resources .skp-panes.side-folded:not(.two) { grid-template-columns: minmax(150px, 22%) minmax(0, 1fr); }
+.skp-panes.side-folded > .skp-editor { border-right: none; }
+.skp-ident[hidden], .skp-side[hidden] { display: none; }
+.skp-head-sep { width: 1px; align-self: stretch; background: var(--border); margin: 2px 2px; }
+.as-resources .skp-head { padding: 5px 10px; gap: 6px 8px; min-height: 38px; }
+.skp-fold > summary { cursor: pointer; list-style: none; }
+.skp-fold > summary::-webkit-details-marker { display: none; }
+.skp-block.skp-fold { display: block; }
+.skp-fold[open] > * + * { margin-top: 6px; }
+.skp-fold > summary h4 { display: inline-flex; margin: 0; }
+.skp-fold > summary h4::before { content: "▾ "; color: var(--muted); }
+.skp-fold:not([open]) > summary h4::before { content: "▸ "; }
+/* Projects dock: presets, focus (the dock takes the designer; the canvas is kept hidden) and a canvas that never vanishes */
+.as-dock-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.as-designer > .as-dock[data-open=true][data-focus=false] { max-height: max(160px, calc(100% - 200px)); }
+.as-designer.dock-focus > .as-dock { flex: 1; min-height: 0; }
+.as-designer.dock-focus > .as-dock > .as-dock-resize { visibility: hidden; }
+.as-dock-resize:hover { background: var(--primary); }
+.as-d-body[hidden] { display: none; }
+@media (max-width: 1280px) {
+  .as-resources .wf-bar .wf-viewer .dat-tag, .as-resources .wf-bar .agentsys-save:empty { display: none; }
+  .as-resources .wf-bar .agentsys-name { max-width: 170px; }
+}
+.as-resources .ncv-toolbar .as-more-panel { min-width: 260px; }
+.as-more.float > .as-more-panel { position: fixed; z-index: 40; width: max-content; flex-direction: column; align-items: flex-start; }
+.as-dock-tools .as-more.float > .as-more-panel { flex-direction: row; }
+@media (max-width: 1280px) {
+  .as-resources .ncv-palette:not(.with-defs) { width: 150px; }
+  .as-resources .wf-view .agentsys-inspector { width: 280px; }
+}

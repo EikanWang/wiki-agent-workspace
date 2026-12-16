@@ -14,6 +14,7 @@ import { EditorBar, NativeCanvas, nodeAt, whereOf, type WDef, type DraftInfo, ty
 import {
   asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
+import MoreMenu from "../MoreMenu";
 import StudioDebugPanes from "./StudioDebugPanes";
 import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
@@ -53,20 +54,8 @@ function explainStarter(def: WDef, problems: Problem[]) {
   });
 }
 
-function MoreTools({ children }: { children: React.ReactNode }) {
-  return (
-    <details className="as-more" onBlur={(e) => {
-      if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-    }} onKeyDown={(e) => {
-      if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); }
-    }}>
-      <summary className="btn small" data-testid="as-more">More</summary>
-      <div className="as-more-panel" onClick={(e) => {
-        if ((e.target as Element).closest("button")) e.currentTarget.closest("details")!.open = false;
-      }}>{children}</div>
-    </details>
-  );
-}
+const DOCK_MIN = 120;
+const MoreTools = ({ children }: { children: React.ReactNode }) => <MoreMenu>{children}</MoreMenu>;
 
 export default function StudioDesigner(p: DesignerProps) {
   // the canvas editor (useCanvasEditor) reads its source from the context: it is provided above the editor
@@ -97,6 +86,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
   const [dockOpen, setDockOpen] = useState(kept?.dock !== "library" && (kept?.open ?? false));
   const [height, setHeight] = useState(kept?.height ?? 240);
+  // focus: the dock takes the whole designer (the canvas is kept, hidden) until it is restored
+  const [dockMax, setDockMax] = useState(false);
   const [opened, setOpenedDef] = useState<string | null>(null);
   const [pinnedRev, setPinnedRev] = useState<{ number: number; note: string } | null>(null);
   const setOpened = (d: string | null) => { setOpenedDef(d); setPinnedRev(null); };
@@ -205,6 +196,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const rv = runView && runView.run === run ? runView : null;
   const errors = explainStarter(ed.def, ed.diag.errors), warnings = ed.diag.warnings;
   const openDock = (t: DockTab) => { setDock(t); setDockOpen(true); };
+  const toggleDock = () => { if (dockOpen) setDockMax(false); setDockOpen(!dockOpen); };
   // the store resolves the exact Skill revision the Agent revision of the frozen site pins (nothing newer)
   skill.current = (r: BoundSite) => void (async () => {
     const owner = r.workflow === item.definition ? st?.view.revisions.find((x) => x.number === r.revision)?.revision : undefined;
@@ -241,7 +233,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   });
   const failed = verdicts.filter((v) => v.verdict !== "pass").length;
   const verdict = !verdicts.length ? "no checks" : failed ? `${failed} of ${verdicts.length} checks failed` : `${verdicts.length} checks passed`;
-  const resize = (dy: number) => setHeight((h) => Math.max(120, Math.min(window.innerHeight * 0.8, h + dy)));
+  const resize = (dy: number) => { setDockMax(false); setHeight((h) => Math.max(DOCK_MIN, Math.min(window.innerHeight * 0.8, h + dy))); };
+  const preset = (share: number) => { setDockMax(false); setDockOpen(true); setHeight(Math.max(DOCK_MIN, Math.round((root.current?.clientHeight ?? window.innerHeight) * share))); };
   const drag = (e: React.PointerEvent) => {
     e.preventDefault();
     let y = e.clientY;
@@ -268,7 +261,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     onConverted={(r) => { memo.set(`${store}|${r.child.definition}`, { sel: r.firstNode, dock: "diagnostics", height: 300, open: false, focus: null }); setMsg({ text: `${r.child.name} r${r.child.number} created: ${r.site} calls it (Undo restores the Agent)` }); setOpened(r.child.definition); openDock("component"); setHeight((h) => Math.max(h, 560)); changed(); }}
     onRevision={(_r, text) => { setMsg({ text }); void load(); onChanged(); }} onExtracted={(r) => { setMsg({ text: `extracted as ${r.callNode}` }); void load(); onChanged(); }} />;
   return (
-    <div ref={root} className="wf-view as-workflow as-designer" data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
+    <div ref={root} className={`wf-view as-workflow as-designer${dockMax && dockOpen ? " dock-focus" : ""}`} data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
       data-selection={running ? "run" : "design"} data-unsaved={unsaved ? "true" : "false"}>
       {!running ? (
         <div className="agentsys-head as-topbar as-d-bar" role="toolbar" aria-label="Design" data-testid="as-design-bar">
@@ -330,7 +323,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         </div>
       )}
       <EditorBar ed={ed} />
-      <div className="as-d-body">
+      <div className="as-d-body" hidden={dockMax && dockOpen}>
         {running && (
           <aside className="as-d-left" aria-label="Invocations" data-testid="as-d-left">
             {gate && <div className="as-stop small" data-testid="as-stop">
@@ -352,7 +345,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         )}
         <div className="as-d-canvas" data-testid="as-d-canvas">
           <NativeCanvas tools={(content) => tools && createPortal(<MoreTools>{content}</MoreTools>, tools)} ed={{ ...ed, diag: { ...ed.diag, errors } }} reg={st.reg} sel={running ? runSel : sel} onSel={running ? setRunSel : setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={pickRun}
-            shown={shown} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs}
+            shown={shown && !(dockMax && dockOpen)} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
             dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
               onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
@@ -366,16 +359,28 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             overview={<div className="agentsys-form">{compose(null)}</div>} />
         </div>
       </div>
-      <div className="as-dock" data-testid="as-dock" data-open={dockOpen ? "true" : "false"} data-tab={dock} data-height={Math.round(height)} style={dockOpen ? { height } : undefined}>
+      <div className="as-dock" data-testid="as-dock" data-open={dockOpen ? "true" : "false"} data-focus={dockMax && dockOpen ? "true" : "false"} data-tab={dock} data-height={Math.round(height)} style={dockOpen && !dockMax ? { height } : undefined}>
         <div className="as-dock-resize" role="separator" aria-orientation="horizontal" aria-label="Resize the dock" aria-valuenow={Math.round(height)} tabIndex={0} data-testid="as-dock-resize"
-          onPointerDown={drag} onKeyDown={(e) => { if (e.key === "ArrowUp") { e.preventDefault(); resize(40); } else if (e.key === "ArrowDown") { e.preventDefault(); resize(-40); } }} />
+          onPointerDown={drag} onKeyDown={(e) => {
+            const dy = { ArrowUp: 40, ArrowDown: -40, PageUp: 160, PageDown: -160, End: 1e5, Home: -1e5 }[e.key];
+            if (dy) { e.preventDefault(); resize(dy); }
+          }} />
         <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Dock">
           <button role="tab" aria-selected={dockOpen && dock === "diagnostics"} className={dockOpen && dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics"><span data-testid="ncv-diagnostics" data-state={ed.diag.state} data-count={errors.length}>Diagnostics ({ed.diag.state === "pending" ? "…" : ed.diag.error ? "!" : errors.length})</span></button>
           <button role="tab" aria-selected={dockOpen && dock === "runs"} className={dockOpen && dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs &amp; history</button>
           <button role="tab" aria-selected={dockOpen && dock === "interact"} className={dockOpen && dock === "interact" ? "active" : ""} onClick={() => openDock("interact")} data-testid="as-tab-interact">Interact</button>
           {running && <button role="tab" aria-selected={dockOpen && dock === "debugger"} className={dockOpen && dock === "debugger" ? "active" : ""} onClick={() => openDock("debugger")} data-testid="as-tab-debugger">Debugger</button>}
           {openItem && <button role="tab" aria-selected={dockOpen && dock === "component"} className={dockOpen && dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
-          <button className="btn small" onClick={() => setDockOpen(!dockOpen)} aria-expanded={dockOpen} data-testid="as-dock-toggle">{dockOpen ? "▾ Hide" : "▴ Show"}</button>
+          <span className="as-dock-tools">
+            <MoreMenu float up label="Size" testId="as-dock-size" title="Dock height presets">
+              <button className="btn small" onClick={() => preset(0.25)} data-testid="as-dock-small">Small (¼)</button>
+              <button className="btn small" onClick={() => preset(0.5)} data-testid="as-dock-half">Half</button>
+              <button className="btn small" onClick={() => preset(0.75)} data-testid="as-dock-large">Large (¾)</button>
+            </MoreMenu>
+            <button className="btn small" aria-pressed={dockMax && dockOpen} onClick={() => { if (dockMax && dockOpen) setDockMax(false); else { setDockOpen(true); setDockMax(true); } }} data-testid="as-dock-focus"
+              title={dockMax && dockOpen ? "Restore the canvas above the dock" : "Focus: the dock takes the whole designer (the canvas is kept as it was)"}>{dockMax && dockOpen ? "⤡ Restore" : "⤢ Focus"}</button>
+            <button className="btn small" onClick={toggleDock} aria-expanded={dockOpen} data-testid="as-dock-toggle">{dockOpen ? "▾ Hide" : "▴ Show"}</button>
+          </span>
         </div>
         {/* Keep the conversation, target and answer fields alive even when the dock is collapsed. */}
         <div className="as-dock-body" hidden={!dockOpen || dock !== "interact"}>

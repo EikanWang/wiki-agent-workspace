@@ -10,6 +10,7 @@ import WorkflowView, { WorkflowsList, leaveWorkflow, type WorkflowLeave } from "
 import SkillPackageEditor, { SkillPackagesList, leaveSkillPackage } from "./SkillPackageEditor";
 import LibraryView from "./Library";
 import { readPersistentState, usePersistentState, writePersistentState } from "../persist";
+import { type Pane, Splitter, usePane } from "./Split";
 import { confirmAction } from "./Confirm";
 import {
   type Draft, type Item, KINDS, type Kind, type Project, requestId, setStudioToken, sget, spost, type StoreStatus, storePath, studioToken,
@@ -41,6 +42,19 @@ type Workspace = "projects" | "teams" | "workflows" | "packages" | "components";
 export type StudioLink = { team: string; run: string } | { pkg: string };
 type Location = { workspace: Workspace; id?: string | null };
 
+/** A resource list beside its editor: the width is remembered for the account, the fold only while Studio is open. */
+function useListPane(key: string): Pane {
+  const pane = usePane(key, 270, 200, 480);
+  const [folded, setFolded] = useState(false);
+  return { ...pane, folded, setFolded };
+}
+
+/** The header button that folds or shows the list beside the open team, workflow or package. */
+function ListToggle({ shown, what, onToggle, test }: { shown: boolean; what: string; onToggle: () => void; test: string }) {
+  return <button className="btn small as-list-toggle" aria-expanded={shown} title={`${shown ? "Fold" : "Show"} the ${what}`} onClick={onToggle}
+    data-testid={test}>{shown ? "Hide list" : "Show list"}</button>;
+}
+
 function initialLocation(link: StudioLink | null, project: string | null): Location {
   if (link) return "team" in link ? { workspace: "teams", id: link.team } : { workspace: "packages", id: link.pkg };
   const last = readPersistentState<Location | null>("studio.location", null);
@@ -65,7 +79,6 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const onChanged = useCallback(() => setVersion(v => v + 1), []);
   const leaveRef: WorkflowLeave = useRef(null);
   const inProject = workspace === "projects";
-  const [resourceList, setResourceList] = useState(true);
   const [team, setTeam] = useState(initial.workspace === "teams" ? initial.id ?? null : null);
   const teamRun = useRef<{ team: string; run: string } | null>(null);
   const [discussion, setDiscussion] = useState<{ run: string; at: number } | null>(null);
@@ -81,8 +94,23 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
       writePersistentState("studio.location", { workspace, id: workspace === "teams" ? team : null });
     }
   }, [workspace, team]);
-  const openTeam = (id: string | null) => { setDiscussion(null); setTeam(id); };
-  const [list, setList] = useState(true);
+  const openTeam = (id: string | null) => { setDiscussion(null); setTeam(id); if (!id) setTeamTab("design"); };
+  // The team list: its width and fold are remembered for the design view; showing runs folds it (a separate pane, so
+  // the design view keeps its own choice), and the user can open it again there.
+  const designList = usePane("studio.teams.list", 250, 190, 460);
+  const runsList = usePane("studio.teams.runs-list", 250, 190, 460, true);
+  const runsRef = useRef(runsList);
+  runsRef.current = runsList;
+  const [teamTab, setTeamTab] = useState<"design" | "runs">("design");
+  const onTeamTab = useCallback((tab: "design" | "runs") => {
+    setTeamTab(tab);
+    if (tab === "runs" && !runsRef.current.folded) runsRef.current.setFolded(true);
+  }, []);
+  const teamList = teamTab === "runs" ? runsList : designList;
+  const listShown = !team || !teamList.folded;
+  const flowList = useListPane("studio.workflows.list");
+  const pkgList = useListPane("studio.packages.list");
+  const resourceList = workspace === "packages" ? pkgList : flowList;
   const [renamed, setRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   const teams = workspace === "teams";
   const [naming, setNaming] = useState(false);
@@ -167,8 +195,8 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   return (
     <div className="agentsys-view as-view" data-testid="as-view" data-store={store ?? ""} data-project={project ?? ""}>
       <div className="as-panel" data-testid="as-panel">
-        <div className="agentsys-head as-nav">
-          <strong>Agent Studio</strong>
+        <div className="agentsys-head as-nav" data-testid="as-nav" data-workspace={workspace}>
+          <strong className="as-brand">Agent Studio</strong>
           <select aria-label="Studio workspace" data-testid="as-workspace" value={workspace}
             onChange={(e) => void switchWorkspace(e.target.value as Workspace)}>
             <option value="projects">Projects</option>
@@ -180,12 +208,13 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
             </optgroup>
           </select>
           {teams ? <>
-            {team && <button className="btn small" aria-expanded={list} onClick={() => setList(!list)} data-testid="as-team-list">{list ? "Hide" : "Show"} teams</button>}
-            <span className="small muted">Design teams, run tasks and review history.</span>
+            {team && <ListToggle shown={!teamList.folded} what="team list" onToggle={() => teamList.setFolded(!teamList.folded)} test="as-team-list" />}
+            <span className="small muted as-nav-hint" title="Design teams, run tasks and review history.">{team && teamTab === "runs"
+              ? "Run tasks, approve turns and review history." : "Design teams, run tasks and review history."}</span>
           </> : !inProject ? <>
-            {workspace !== "components" && <button className="btn small" aria-expanded={resourceList} data-testid="as-resource-list"
-              onClick={() => setResourceList(!resourceList)}>{resourceList ? "Hide" : "Show"} list</button>}
-            <span className="small muted">Shared across projects</span>
+            {workspace !== "components" && <ListToggle shown={!resourceList.folded} what={workspace === "packages" ? "package list" : "workflow list"}
+              onToggle={() => resourceList.setFolded(!resourceList.folded)} test="as-resource-list" />}
+            <span className="small muted as-nav-hint">Shared across projects</span>
           </> : <>
           <div className="as-row" data-testid="as-picker">
             <label className="small">Store{" "}
@@ -220,14 +249,17 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           onReset={(target) => { if (activeStore.current === target) storeChanged(target, `${target} was reset`); }} />}
         {inProject && <Status msg={msg} />}
       </div>
-      {teams && <section className="as-teams" aria-label="Teams" data-testid="as-teams">
-        {list && <AgentSystemsPanel active={team} version={version} onOpen={openTeam}
-          onRenamed={(id, name) => setRenamed({ id, name, at: Date.now() })} />}
+      {teams && <section className="as-teams" aria-label="Teams" data-testid="as-teams" data-list={listShown ? "shown" : "folded"} data-tab={team ? teamTab : ""}>
+        {listShown && <div className="as-list-pane" style={{ width: teamList.size }} data-testid="as-team-pane">
+          <AgentSystemsPanel active={team} version={version} onOpen={openTeam}
+            onRenamed={(id, name) => setRenamed({ id, name, at: Date.now() })} />
+        </div>}
+        {team && <Splitter dir="x" side="before" pane={teamList} label="team list" testId="as-team-splitter" keyboard />}
         {team ? <AgentSystemView studioRun={teamRun} openRun={discussion} id={team} machines={machines} onOpenSystem={openTeam} renamed={renamed}
-          onChanged={onChanged} onDeleted={() => { openTeam(null); setList(true); onChanged(); }} />
+          onTab={onTeamTab} onChanged={onChanged} onDeleted={() => { openTeam(null); onChanged(); }} />
           : <div className="agentsys-empty as-start"><strong>Teams</strong>Select a team to design, deploy or review runs, or create one from a template.</div>}
       </section>}
-      <SharedResources workspace={workspace} showList={resourceList} setList={setResourceList} select={setWorkspace}
+      <SharedResources workspace={workspace} flowList={flowList} pkgList={pkgList} select={setWorkspace}
         initial={initial} version={version} onChanged={onChanged} leaveRef={leaveRef} />
       <div className="as-keep" hidden={!inProject}>
       {store && project && projectName
@@ -253,9 +285,9 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
 
 /** The shared host uses raw workflow/package IDs, never project definitions or store credentials.
  * Keep the workflow working copy through round trips; package drafts have their own leave guard. */
-function SharedResources({ workspace, showList, setList, select, version, onChanged, initial, leaveRef }: SharedProps & {
+function SharedResources({ workspace, flowList, pkgList, select, version, onChanged, initial, leaveRef }: SharedProps & {
   initial: Location;
-  workspace: Workspace; showList: boolean; setList: (show: boolean) => void; select: (next: Workspace) => void;
+  workspace: Workspace; flowList: Pane; pkgList: Pane; select: (next: Workspace) => void;
 }) {
   const [flow, setFlow] = useState(initial.workspace === "workflows" ? initial.id ?? null : null);
   const [pkg, setPkg] = useState(initial.workspace === "packages" ? initial.id ?? null : null);
@@ -276,7 +308,7 @@ function SharedResources({ workspace, showList, setList, select, version, onChan
     window.addEventListener("waw:open-skill-package", open);
     return () => window.removeEventListener("waw:open-skill-package", open);
   }, [select]);
-  const closePackage = () => { setPkg(null); setList(true); };
+  const closePackage = () => { setPkg(null); pkgList.setFolded(false); };
   const libraryChanged = () => {
     // Adoption can advance a workflow head. Reopen clean editors against the new head;
     // dirty copies keep their own revision and the server's conflict checks.
@@ -288,20 +320,24 @@ function SharedResources({ workspace, showList, setList, select, version, onChan
       <LibraryView onOpenWorkflow={openFlow} onOpenCaller={(c) => openFlow(c.workflow)} onChanged={libraryChanged} />
     </section>}
     {packages && <section className="as-resources" aria-label="Shared Skill packages" data-testid="as-packages">
-      {showList && <SkillPackagesList active={pkg ? `skp:${pkg}` : null} version={version} onOpen={setPkg}
-        onDeleted={(id) => { if (id === pkg) closePackage(); onChanged(); }} />}
+      {(!pkg || !pkgList.folded) && <div className="as-list-pane" style={{ width: pkgList.size }} data-testid="as-package-pane">
+        <SkillPackagesList active={pkg ? `skp:${pkg}` : null} version={version} onOpen={setPkg}
+          onDeleted={(id) => { if (id === pkg) closePackage(); onChanged(); }} />
+      </div>}
+      {pkg && <Splitter dir="x" side="before" pane={pkgList} label="package list" testId="as-package-splitter" keyboard />}
       {pkg ? <SkillPackageEditor key={pkg} target={pkg} onOpen={setPkg} onChanged={onChanged} onClosed={closePackage}
         onReturn={(to) => { if (to.startsWith("wf:")) openFlow(to.slice(3)); }} />
         : <div className="agentsys-empty as-start"><strong>Skill packages</strong>Open a draft, create a package or import one from the list.</div>}
     </section>}
     <section className="as-resources" hidden={!workflows} aria-label="Shared workflows" data-testid="as-workflows">
       {/* The list also receives the composition editor's open-workflow events, even when folded. */}
-      {workflows && <div className="as-workflow-list" hidden={!showList}>
+      {workflows && <div className="as-workflow-list as-list-pane" style={{ width: flowList.size }} hidden={!!flow && flowList.folded} data-testid="as-workflow-pane">
         <WorkflowsList active={flow ? `wf:${flow}` : null} version={version} onOpen={openFlow} />
       </div>}
+      {workflows && flow && <Splitter dir="x" side="before" pane={flowList} label="workflow list" testId="as-workflow-splitter" keyboard />}
       {flow ? <div className="wfx-keep" data-testid="wf-keep" data-shown={workflows}>
         <WorkflowView key={`${flow}:${generation}`} id={flow} shown={workflows} leaveRef={leaveRef} onChanged={onChanged}
-          onDeleted={() => { setFlow(null); setList(true); onChanged(); }} /></div>
+          onDeleted={() => { setFlow(null); flowList.setFolded(false); onChanged(); }} /></div>
         : <div className="agentsys-empty as-start"><strong>Workflows</strong>Open a workflow or use the list to add, import or create one.</div>}
     </section>
   </>;
@@ -415,6 +451,7 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
     if (kind !== "workflow") onLibrary(true);
   };
   const lastFocus = useRef<HTMLElement | null>(null);
+  const comps = usePane("studio.project.components", 220, 170, 420);
   useEffect(() => {
     if (inLibrary && !catalog && lastFocus.current?.isConnected) lastFocus.current.focus({ preventScroll: true });
   }, [inLibrary, catalog]);
@@ -431,7 +468,8 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
         <span className="small muted">{catalog ? "Search revisions, inspect callers and manage archives" : "Create and edit reusable definitions"}</span>
       </div>
       <div className="as-body" hidden={catalog}>
-        <Components store={store} project={project} items={items} sel={editing?.definition ?? null} onSel={open} onChanged={reload} onMsg={onMsg} onImported={onImported} />
+        {!comps.folded && <Components width={comps.size} store={store} project={project} items={items} sel={editing?.definition ?? null} onSel={open} onChanged={reload} onMsg={onMsg} onImported={onImported} />}
+        <Splitter dir="x" side="before" pane={comps} label="component list" testId="as-components-splitter" keyboard />
         <div className="as-main" onFocusCapture={(e) => { lastFocus.current = e.target; }}>
           {editing ? <ComponentEditor key={editing.definition} store={store} project={project} item={editing} items={items} onChanged={reload} />
             : <div className="agentsys-empty as-start"><strong>{flowItem ? "Choose a component" : "Create your first definition"}</strong>
@@ -443,7 +481,7 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
   </>;
 }
 
-function Components({ store, project, items, sel, onSel, onChanged, onMsg, onImported }: { store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string, kind: Kind) => void; onChanged: () => void; onMsg: (m: Msg) => void; onImported: (project: string) => void }) {
+function Components({ width, store, project, items, sel, onSel, onChanged, onMsg, onImported }: { width: number; store: string; project: string; items: Item[] | null; sel: string | null; onSel: (id: string, kind: Kind) => void; onChanged: () => void; onMsg: (m: Msg) => void; onImported: (project: string) => void }) {
   const [kind, setKind] = useState<Kind>("workflow");
   const [name, setName] = useState("");
   const create = async () => {
@@ -455,7 +493,7 @@ function Components({ store, project, items, sel, onSel, onChanged, onMsg, onImp
     } catch (e) { onMsg({ text: errText(e), error: true }); }
   };
   return (
-    <div className="as-components" data-testid="as-components">
+    <div className="as-components" style={{ width }} data-testid="as-components">
       <strong className="small">New component</strong>
       <form className="as-new" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void create(); }}>
         <select value={kind} onChange={(e) => setKind(e.target.value as Kind)} aria-label="Component kind" data-testid="as-new-kind">

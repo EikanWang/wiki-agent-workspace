@@ -7,6 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type React from "react";
 import { api, ApiError } from "../api";
 import { renderMarkdown } from "../markdown";
+import { usePersistentState } from "../persist";
 
 // --------------------------------------------------------------------------- types
 interface Entry { path: string; sha256: string; bytes: number; executable: boolean }
@@ -794,6 +795,8 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
       </div>
     </>);
   }
+  const [details, setDetails] = usePersistentState("studio.packages.details", false);
+  const [side, setSide] = useState(true);
   if (!draft || !saved || !view) return shell(<div className="muted skp-pad">Loading the draft…</div>);
 
   const n = ops.length;
@@ -811,6 +814,7 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
     <div className="agentsys-head skp-head">
       <span className="skp-title" data-testid="skp-title">{view.tree.root}</span>
       <span className="chip">Skill package draft</span>
+      <span className={n ? "skp-dirty on" : "skp-dirty muted"} data-testid="skp-dirty" data-count={n}>unsaved changes: {plural(n, "operation")}</span>
       <span className="spacer" />
       <button type="button" className="btn small primary" onClick={() => void save()} disabled={!n || busy} data-testid="skp-save" title="Save the operations as the next saved version of this draft">Save</button>
       <button type="button" className="btn small" onClick={undo} disabled={!n || busy} data-testid="skp-undo" title="Take the last unsaved operation back (the Review tab lists them)">Undo</button>
@@ -819,13 +823,17 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
       {n > 0 && <span className="muted small" data-testid="skp-check-hint">save first</span>}
       <button type="button" className="btn small" onClick={() => void leave(() => void load(false))} disabled={busy} data-testid="skp-reopen" title="Open the saved version of this draft again">Reopen</button>
       {returnTo && <button type="button" className="btn small" onClick={() => void leave(() => onReturn(returnTo))} data-testid="skp-return" title="Back to the workflow this Skill is bound in">Return to workflow</button>}
+      <span className="skp-head-sep" aria-hidden="true" />
+      <button type="button" className="btn small" aria-expanded={details} aria-controls="skp-identity" onClick={() => setDetails(!details)} data-testid="skp-details"
+        title={details ? "Hide the origin, draft token and saved snapshot" : "Show the origin, draft token and saved snapshot"}>{details ? "Hide details" : "Details"}</button>
+      <button type="button" className="btn small" aria-expanded={side} aria-controls="skp-side" onClick={() => setSide(!side)} data-testid="skp-side-toggle"
+        title={side ? "Hide the preview, changes, diagnostics and review: the editor takes the width" : "Show the preview, changes, diagnostics and review beside the editor"}>{side ? "Hide side panel" : "Side panel"}</button>
       <button type="button" className="btn small" onClick={() => void leave(onClosed)} data-testid="skp-close">Close</button>
     </div>
-    <div className="skp-ident" data-testid="skp-identity">
+    <div className="skp-ident" id="skp-identity" data-testid="skp-identity" hidden={!details}>
       <span>origin <code data-testid="skp-origin" data-value={draft.origin.identity} title={`Origin identity: ${draft.origin.identity} (${draft.origin.label ?? draft.origin.kind}). It never changes for this draft.`}>{draft.origin.identity.startsWith("sha256:") ? "sha256:" : ""}{short(draft.origin.identity)}…</code></span>
       <span>draft token <code data-testid="skp-token" title="The generation of this draft: a save is accepted only with the current token">{saved.token}</code></span>
       <span>saved snapshot <code data-testid="skp-snapshot" data-value={saved.snapshot} title={`Saved snapshot: ${saved.snapshot}`}>{short(saved.snapshot)}…</code></span>
-      <span className={n ? "skp-dirty on" : "skp-dirty muted"} data-testid="skp-dirty" data-count={n}>unsaved changes: {plural(n, "operation")}</span>
     </div>
     {msg && <div className={`skp-msg ${msg.error ? "error" : ""}`} role={msg.error ? "alert" : "status"} data-testid="skp-msg">{msg.text}</div>}
     {conflict && (
@@ -847,7 +855,7 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
       </div>
     )}
 
-    <div className="skp-panes">
+    <div className={`skp-panes${side ? "" : " side-folded"}`}>
       <div className="skp-explorer" data-testid="skp-explorer">
         <div className="skp-pane-head">
           <span className="panel-title">Files</span>
@@ -933,7 +941,7 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
         ) : <div className="muted skp-pad">Select a file of the package.</div>}
       </div>
 
-      <div className="skp-side">
+      <div className="skp-side" id="skp-side" hidden={!side}>
         <div className="agentsys-tabs skp-tabs" role="tablist" aria-label="Views of the package">
           {TABS.map(([k, label]) => (
             <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} onClick={() => setTab(k)} data-testid={`skp-tab-${k}`}>
@@ -1210,6 +1218,7 @@ function BoundView({ target, onOpen, onReturn, onChanged, onClosed }: { target: 
     }
     setBusy(false);
   };
+  const [binding, setBinding] = usePersistentState("studio.packages.binding", true);
   const row = (key: string, label: string, value: React.ReactNode) => <tr key={key} data-testid={`skp-binding-${key}`}><th>{label}</th><td className="mono">{value}</td></tr>;
 
   return (
@@ -1233,8 +1242,8 @@ function BoundView({ target, onOpen, onReturn, onChanged, onClosed }: { target: 
       )}
       {data && b && (
         <div className="skp-bound">
-          <section className="skp-block skp-readonly" aria-label="Binding, read-only" data-testid="skp-binding">
-            <h4>Binding <span className="chip skp-ro">read-only</span></h4>
+          <details className="skp-block skp-readonly skp-fold" aria-label="Binding, read-only" data-testid="skp-binding" open={binding} onToggle={(e) => setBinding(e.currentTarget.open)}>
+            <summary><h4>Binding <span className="chip skp-ro">read-only</span>{!binding && <span className="muted small skp-fold-hint"> {b.workflow} · revision {b.revision} · {b.nodePath.join(" / ")}</span>}</h4></summary>
             <div className="muted small">What the workflow host resolved for this Agent node. It is not part of the package and cannot be changed here.</div>
             <h5 className="wfx-sub">Coordinates</h5>
             <table className="skp-kv" data-testid="skp-binding-coordinates"><tbody>
@@ -1259,7 +1268,7 @@ function BoundView({ target, onOpen, onReturn, onChanged, onClosed }: { target: 
             <table className="skp-kv"><tbody>
               <tr data-testid="skp-binding-access"><th>source access</th><td><span className={`chip skp-sev ${b.sourceAccess === "readable" ? "" : "warning"}`} data-testid="skp-source-access" data-state={b.sourceAccess}>{b.sourceAccess}</span></td></tr>
             </tbody></table>
-          </section>
+          </details>
           {data.diagnostics?.length > 0 && <div className="skp-block" data-testid="skp-bound-diagnostics">{data.diagnostics.map((d, i) => <DiagRow key={i} d={d} />)}</div>}
           {!pkg ? (
             <div className="skp-block skp-warn" role="status" data-testid="skp-no-source">

@@ -129,6 +129,7 @@ async function routeTo(view: Locator, node: string, outcome: string, kind: "node
 /** Mark nodes (Shift+click) and group them into a Loop with the given id. */
 async function group(view: Locator, nodes: string[], id: string) {
   for (const n of nodes) await op(view, n).locator("rect").first().click({ modifiers: ["Shift"] });
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-group").click();
   await expect(inspector(view)).toHaveAttribute("data-kind", "loop");
   await rename(view, "ncv-name", id);
@@ -481,11 +482,13 @@ test("CMP-01: candidate, round-cycle and optimize are built on the canvas, match
   await expect(page.getByTestId("cmp-child-view")).toHaveCount(0);
 
   // export, delete, import: the same graph, and the call is still expanded
+  await view.getByTestId("wf-more").click();
   const [download] = await Promise.all([page.waitForEvent("download"), view.getByTestId("wf-export").click()]);
   const text = fs.readFileSync((await download.path())!, "utf-8");
   const project = JSON.parse(text);
   expect(project["workflow.json"]).toEqual(built);
   expect(project["layout.json"].calls["tune/roundAgent"]).toEqual({ expanded: true });
+  await view.getByTestId("wf-more").click();
   await view.getByTestId("wf-delete").click();
   await page.getByTestId("confirm-ok").click();
   await expect(page.locator('[data-testid="wf-item"][data-wf="k-optimize"]')).toHaveCount(0);
@@ -710,6 +713,7 @@ test("Extract as Agent refuses half a fork with the missing boundary, and extrac
   await op(view, "fork").locator("rect").first().click({ modifiers: ["Shift"] });
   await op(view, "callA").locator("rect").first().click({ modifiers: ["Shift"] });
   await expect(op(view, "callA")).toHaveAttribute("data-marked", "true");
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-extract").click();
   let ex = view.getByTestId("cmp-extract");
   await expect(ex).toHaveAttribute("data-nodes", "fork,callA");
@@ -788,6 +792,7 @@ test("Extract as Agent moves two Agent leaves with their grants; the caller's ne
   await importFresh(call, { ...partK("candidate"), id: "cand-x" });
   const view = await openFromList(page, "cand-x");
   for (const n of ["analyze", "implement"]) await op(view, n).locator("rect").first().click({ modifiers: ["Shift"] });
+  await view.getByTestId("ncv-more").click();
   await view.getByTestId("ncv-extract").click();
   const ex = view.getByTestId("cmp-extract");
   await expect(ex).toHaveAttribute("data-nodes", "analyze,implement");

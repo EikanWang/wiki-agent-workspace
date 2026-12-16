@@ -5,6 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
+import { Splitter, usePane } from "./Split";
 import "./Library.css";
 
 interface Item {
@@ -505,6 +506,7 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
   const [sel, setSel] = useState<{ kind: string; id: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  const list = usePane("studio.library.list", 300, 200, 560);
   const load = useCallback(async () => {
     const p = new URLSearchParams({ as: viewer });
     if (q.trim()) p.set("q", q.trim());
@@ -544,8 +546,8 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
         </select></label>}
       </div>
       {err ? <div className="lib-error" role="alert" data-testid="lib-load-error">{err}</div> : null}
-      <div className="lib-body">
-        <nav className="lib-list" aria-label="Components" data-testid="lib-list">
+      <div className="lib-body" style={{ "--lib-list": `${list.size}px` } as React.CSSProperties}>
+        {!list.folded && <nav className="lib-list" aria-label="Components" data-testid="lib-list">
           {items && !items.length ? <p className="muted">Nothing matches.</p> : null}
           {Object.entries(groups).map(([k, list]) => (
             <div key={k} className="lib-group" data-testid="lib-group" data-kind={k}>
@@ -561,24 +563,34 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
               ))}
             </div>
           ))}
-        </nav>
+        </nav>}
+        <Splitter dir="x" side="before" pane={list} label="component list" testId="lib-splitter" keyboard />
         <div className="lib-detail" data-testid="lib-detail">
           {!current ? <p className="muted">Pick a component to inspect it.</p> : (
             <>
-              <h3>{current.title} <span className="muted">{KIND_TITLES[current.kind] ?? current.kind}</span></h3>
-              {current.description ? <p className="muted">{current.description}</p> : null}
+              <header className="lib-detail-head" data-testid="lib-detail-head">
+                <h3>{current.title}</h3>
+                <span className="lib-badge kind">{KIND_TITLES[current.kind] ?? current.kind}</span>
+                <span className={`lib-badge ${current.status}`}>{current.status}</span>
+                <code className="muted small lib-detail-id" title={current.id}>{current.id}</code>
+                {current.kind === "workflow" && <button className="btn small primary lib-detail-open" onClick={() => onOpenWorkflow(current.id)} data-testid="lib-open-workflow">Open workflow</button>}
+                {current.description ? <p className="muted">{current.description}</p> : null}
+              </header>
               {current.kind === "skill" ? <SkillDetail key={`${current.id}/${viewer}`} name={current.id} viewer={viewer} version={version} onChanged={changed} />
                 : current.kind === "model" && current.adapter ? <ModelDetail key={`${current.id}/${viewer}`} name={current.id} viewer={viewer} version={version} onChanged={changed} />
-                  : <Fields item={current} />}
+                  : <section className="lib-section" aria-label="Properties"><h4>Properties</h4><Fields item={current} /></section>}
               {current.kind === "workflow" ? (
                 <>
                   {current.origin ? (() => {
                     const o = current.origin as { workflow: string; revision: number; definition: string };
-                    return <p data-testid="lib-origin">Forked from <code>{o.workflow}</code> revision {o.revision} <span className="muted">(content <code title={o.definition}>{short(o.definition)}</code>)</span></p>;
+                    return <section className="lib-section" aria-label="Provenance"><h4>Provenance</h4>
+                      <p data-testid="lib-origin">Forked from <code>{o.workflow}</code> revision {o.revision} <span className="muted">(content <code title={o.definition}>{short(o.definition)}</code>)</span></p></section>;
                   })() : null}
-                  <div className="lib-row"><button className="btn small" onClick={() => onOpenWorkflow(current.id)} data-testid="lib-open-workflow">Open workflow</button></div>
-                  {conn.features.fork && current.revisions?.length ? <ForkWorkflow key={`fork/${current.id}`} id={current.id} viewer={viewer} onForked={(id) => { changed(); onOpenWorkflow(id); }} /> : null}
-                  {conn.features.visibility && <WorkflowAccess key={current.id} id={current.id} onChanged={changed} />}
+                  {(conn.features.fork && current.revisions?.length) || conn.features.visibility ? (
+                    <section className="lib-section" aria-label="Sharing"><h4>Fork and visibility</h4>
+                      {conn.features.fork && current.revisions?.length ? <ForkWorkflow key={`fork/${current.id}`} id={current.id} viewer={viewer} onForked={(id) => { changed(); onOpenWorkflow(id); }} /> : null}
+                      {conn.features.visibility && <WorkflowAccess key={current.id} id={current.id} onChanged={changed} />}
+                    </section>) : null}
                 </>
               ) : null}
             </>

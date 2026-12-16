@@ -122,10 +122,10 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   expect(leafRun).toMatchObject({ status: "completed", outputs: { status: "completed", outputs: { left: 2, taken: 3 } } });
 
   // the viewport and a saved draft with an unrelated edit (a literal nothing reads)
-  // the canvas may have fitted the graph when it opened: zoom in two steps from there
-  const zoomed = `${parseInt((await cv.getByTestId("ncv-zoom").textContent())!, 10) + 20}%`;
-  await cv.getByTestId("ncv-zoom-in").click();
-  await cv.getByTestId("ncv-zoom-in").click();
+  // the canvas may have fitted the graph when it opened: zoom in three steps from there, so the graph is not wholly in
+  // view (a graph wholly in view that grows out of it is fitted again, which is not what this test is about)
+  const zoomed = `${parseInt((await cv.getByTestId("ncv-zoom").textContent())!, 10) + 30}%`;
+  for (let i = 0; i < 3; i++) await cv.getByTestId("ncv-zoom-in").click();
   await expect(cv.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await literal(cv, "spare", "1");
   await bar.getByTestId("as-d-save").click();
