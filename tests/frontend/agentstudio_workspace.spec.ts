@@ -242,7 +242,7 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await components(view);
   await view.locator('[data-testid="as-item"][data-kind="skill"][data-name="Take skill"]').click();
   await expect(wf).toBeHidden();
-  await expect(view.getByTestId("as-editor").getByTestId("as-title")).toHaveText("Take skill");
+  await expect(view.getByTestId("as-editor").filter({ visible: true }).getByTestId("as-title")).toHaveText("Take skill");
   await showWorkflow(page, view, "Outer");
   await expect(wf).toBeVisible();
   await expect(op(wf, "A")).toBeFocused();

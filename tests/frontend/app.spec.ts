@@ -3510,12 +3510,18 @@ test("back / forward after following a link in an answer return to the document 
     await page.getByTestId("nav-back").click();
     await expect(page.getByTestId("markdown-body").locator("h1").first()).toHaveText(guideTitle ?? "");
     await expect(page.getByTestId("nav-back")).toBeDisabled();
+    // Alt+← works too, also pressed while the step before is still loading the document's discussions (it is
+    // shown first): the second step waits for the first instead of finding nothing to go back to
+    await page.route("**/documents/*/threads*", async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.continue().catch(() => undefined);
+    });
     await page.getByTestId("nav-forward").click();
     await expect(page.getByTestId("markdown-body").locator("h1")).toHaveText("Nav Target");
-    // Alt+← works too
     await page.getByTestId("markdown-body").click();
     await page.keyboard.press("Alt+ArrowLeft");
-    await expect(page.getByTestId("markdown-body").locator("h1").first()).toHaveText(guideTitle ?? "");
+    await expect(page.getByTestId("markdown-body").locator("h1").first()).toHaveText(guideTitle ?? "", { timeout: 10000 });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -7963,7 +7969,7 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
   await waitDone(main);
   const side = (await call("POST", `/documents/${cd.document_id}/threads`, { version_sha256: cd.sha256, question: "Why that size?", quote: "echo", side_of: main })).thread_id;
   await waitDone(side);
-  const lc = await call("POST", "/local/chats", { path: dir, title: "Build scripts here" });
+  const lc = await call("POST", "/local/chats", { path: dir, title: "Build tools here" }); // (no "cri": the search for "cri cache" below must not match it)
   const ld = await call("GET", `/documents/open?path=${encodeURIComponent(lc.path)}`);
   const local = (await call("POST", `/documents/${ld.document_id}/threads`, { whole_document: true, version_sha256: ld.sha256, question: "What builds here?" })).thread_id;
   await waitDone(local);

@@ -401,7 +401,10 @@ test("An unsafe import is refused with the server's code and makes no draft", as
     await page.getByTestId("skp-import-go").click();
     await expect(page.getByTestId("skp-import-error")).toContainText("import_not_found");
     await page.getByTestId("skp-import-path").fill("relative/skill");
+    // Both paths produce the same message. Wait for this request before observing the upload.
+    const relative = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/skill-packages/drafts"));
     await page.getByTestId("skp-import-go").click();
+    expect((await (await relative).json()).error.code).toBe("import_not_found");
     await expect(page.getByTestId("skp-import-error")).toContainText("import_not_found");
 
     // an upload that is not an archive: refused the same way

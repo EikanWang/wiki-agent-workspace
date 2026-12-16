@@ -512,7 +512,7 @@ export default function App() {
     setNavTick((n) => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const navGo = useCallback(async (dir: -1 | 1) => {
+  const navStep = useCallback(async (dir: -1 | 1) => {
     const from = dir < 0 ? navBack : navFwd;
     const to = dir < 0 ? navFwd : navBack;
     const e = from.current[from.current.length - 1];
@@ -536,6 +536,13 @@ export default function App() {
     setNavTick((n) => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openDocument, switchWorkspace]);
+  // one step at a time: a step moves its entry only once its document is open, so a quick second Back or Alt+←
+  // waits for that instead of finding the list as it was before the first
+  const navChain = useRef<Promise<void>>(Promise.resolve());
+  const navGo = useCallback((dir: -1 | 1) => {
+    navChain.current = navChain.current.then(() => navStep(dir)).catch(() => undefined);
+    return navChain.current;
+  }, [navStep]);
   // Ctrl/⌘+Shift+F: search the text in the folders' files
   const [searchFocus, setSearchFocus] = useState(0);
   useEffect(() => {
