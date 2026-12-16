@@ -529,6 +529,7 @@ test("layout: folded panels stay folded for the account (reload, browser storage
   await expect(page.getByTestId("toc").locator(".toc-item")).toHaveCount(3);
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("layout: a list folded in one tab stays folded after a reload when another open tab changed something else", async ({ page, context }) => {
   await login(page);
   const other = await context.newPage();
@@ -648,11 +649,10 @@ test("Terminal activity: its own list of terminals (home or a chosen folder), th
   for (let i = 0; i < 2; i++) {
     const item = page.getByTestId("terminals-item").last();
     // × shows on hover: hover again if the list was laid out anew under the mouse (it reloads when the panel opens)
-    await expect(async () => {
+    await expect(async () => { // (and again before the click: a reload between the two hides it)
       await item.hover();
-      await expect(item.getByTestId("terminals-close")).toBeVisible({ timeout: 1000 });
+      await item.getByTestId("terminals-close").click({ timeout: 1000 });
     }).toPass({ timeout: 15000 });
-    await item.getByTestId("terminals-close").click();
     await page.getByTestId("confirm-ok").click();
     await expect(page.getByTestId("terminals-item")).toHaveCount(n0 + 1 - i);
   }
@@ -722,6 +722,12 @@ test("Recent work lists documents newest first and restores document, position a
   // make sure the discussion panel is visible for this test
   await openGuide(page);
   if ((await page.getByTestId("panel-expand").count()) > 0) await page.getByTestId("panel-expand").click();
+  // a discussion of the guide, whatever the tests before left
+  await selectText(page, "device code");
+  await page.getByTestId("ask-current-selection").click();
+  await page.getByTestId("selection-question").fill("Recent work e2e: a discussion to restore");
+  await page.getByTestId("selection-send").click();
+  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("a discussion to restore", { timeout: 20000 });
   // open the first discussion so it becomes the "active" one, and scroll a bit
   await ensureThreadList(page);
   await page.getByTestId("thread-item").first().click();
@@ -735,6 +741,15 @@ test("Recent work lists documents newest first and restores document, position a
   await expect(first).toContainText("discussion");
   await page.locator('[data-testid="recent-dialog"] .modal-head .icon-btn').click();
   // open another document, then restore through Recent
+  const longMd = path.join(workspaceDir(), "docs", "long.md"); // (made by "links to sections …" when it ran before)
+  if (!fs.existsSync(longMd)) {
+    fs.writeFileSync(longMd, "# Long\n\nanother document\n");
+    await page.getByTestId("tree-refresh").click();
+  }
+  await expect(async () => { // the tree may still be reloading after the answer above: unfold docs until it shows
+    if (!(await page.getByTestId("tree-file-docs/long.md").isVisible())) await page.locator(".tree-row.dir", { hasText: "docs" }).locator(".chev").click();
+    await expect(page.getByTestId("tree-file-docs/long.md")).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 15000 });
   await page.getByTestId("tree-file-docs/long.md").click();
   await expect(page.getByTestId("markdown-body").locator("h1")).toHaveText("Long");
   await page.getByTestId("recent-button").click();
@@ -1498,6 +1513,7 @@ test("file tree ↻: the spinner stops when the server cannot be reached; the ea
   await expect(page.getByTestId("tree-error")).toHaveCount(0, { timeout: 10000 });
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("document tabs: open several, switch, close (× / middle-click), unsaved-edit guard, remembered across reloads", async ({ page }) => {
   const ws = workspaceDir();
   fs.mkdirSync(path.join(ws, "other"), { recursive: true });
@@ -1904,6 +1920,7 @@ test("named workspaces: create one (its own folders, tabs, terminals), switch ba
   }
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("discussions: ask about the whole document (Markdown and PDF), not only a selection", async ({ page }) => {
   await login(page);
   const ws = workspaceDir();
@@ -3026,6 +3043,7 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   await signOut(page);
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("GitHub PR tab: the Overview reads like GitHub's Conversation tab — timeline events, merge box, side column, Write / Preview, Load more", async ({ page }) => {
   await ensureGithubSignIn(page);
   await page.emulateMedia({ colorScheme: "light" });
@@ -4324,6 +4342,7 @@ test("PR Development: discuss a selection (marked in the margin), selected files
   await page.getByTestId("activity-files").click();
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("PR Development: Markdown like a wiki page, Bazel/YAML navigation, a session per file", async ({ page }) => {
   await login(page);
   await openE2eDevWorkspace(page);
@@ -5142,6 +5161,7 @@ test("Local files: open a folder on a machine (over ssh), browse, edit and save 
   await expect(root).toHaveCount(0);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("Local files: chat with the agent about a folder or a file, next to the editor", async ({ page }) => {
   await login(page);
   const dir = path.join(path.dirname(workspaceDir()), "localchat");
@@ -6188,6 +6208,7 @@ test("Agents: a folder on a machine — its sessions are read there over SSH, sh
   await expect(page.locator('[data-testid="mon-card"][data-key$="@e2e-remote"]')).toHaveCount(0, { timeout: 20000 });
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("Reviews: select several PRs (a row, a range, a repository) and start the agent review of all of them at once", async ({ page }) => {
   await ensureGithubSignIn(page);
   await page.goto("/");
@@ -6732,8 +6753,13 @@ test("Agents: a sound of your choice when a session starts needing you", async (
   });
   let alarm = false;
   await page.route("**/api/v1/monitor/status", async (route) => {
-    const r = await route.fetch();
-    const body = await r.json();
+    let r, body;
+    try {
+      r = await route.fetch();
+      body = await r.json();
+    } catch {
+      return; // a check the page dropped (it went on before the answer came)
+    }
     // only a session of its own (the test does not depend on what earlier ones left), needing you when `alarm`
     body.items = [{
       provider: "codex", id: "sound-e2e", machine: null, label: "sound e2e", title: null, directory: null, folder: null, folder_name: null, model: null,
@@ -7324,6 +7350,7 @@ test("Repo Insights: “(extends …)” opens the daily summary where the thing
   await expect(page.getByTestId("insights-first-seen")).toHaveCount(0);
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("AI Radar: fetch & digest of what is new, topics, items (star / not interested / explain), trends, reading list, reports, settings, chat", async ({ page }) => {
   await login(page);
   await page.getByTestId("activity-radar").click();
@@ -8147,6 +8174,7 @@ test("Agent systems: design a team from a template, add and link an agent, run i
   await expect(page.locator('[data-testid="agentsys-item"]', { hasText: `Team ${tag}` })).toHaveCount(0);
 });
 
+// e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
 test("Agent systems: a module runs another system as one agent; open it from the design and from the run", async ({ page }) => {
   await login(page);
   page.on("dialog", (d) => void d.accept());
