@@ -11,6 +11,15 @@ The workspace picker separates **Projects** from four shared workspaces. **Workf
 Opening a caller, bound Skill or draft stays in Studio. Use **Projects → Library** for the selected project's
 components. Switching workspaces keeps the project and shared workflow working copies in place.
 
+The Workflows canvas palette always has an **Agents** category: **＋ New Agent**, **Existing Agent** and **Agent
+from Library…**. An Agent placed this way is configured in the inspector (name, role, instructions, model, Skill,
+typed ports, outcomes) and stored in the workflow's own `agents` map. It's validated, pinned and run live by the
+workflow engine, and nothing has to be created or frozen first. See
+[WORKFLOWS.md](WORKFLOWS.md#agents-placed-in-a-workflow) and the
+[user guide](USER_GUIDE.md#agents-placed-in-a-workflow-the-agent-stencil). In a Project's Designer the category
+lists the Agent handlers of the graph's release. Placing a new Agent there is disabled, because a Project places its own
+Agent components from its Definitions list.
+
 **Teams** uses the existing team list, templates, editor, providers and storage. **Deploy & runs**
 starts a task with the saved team or opens a previous run, including a wiki discussion answer. You
 can follow, approve or stop the same run. Its graph and steps use the snapshot taken at launch, even after

@@ -1499,6 +1499,8 @@ profile (see **Runs** below). See
   - **Stencils** (left of the canvas) list a data node, every handler of the registry release and the control
     nodes (Loop, Decision, Branch, Merge, Fork, Join). Focus a stencil and press **Enter** to place it, or drag it onto
     the canvas. **Place into** chooses the Loop it goes into.
+  - **Agents** is always a category of the palette, even when the release has no Agent (see *Agents placed in
+    a workflow* below).
   - **Wire** by dragging from an output port or a data node to an input port, and from an outcome to the node it
     routes to. A connection between different types is refused with the reason. The inspector on the right has the
     same choices as menus, so everything can be done from the keyboard.
@@ -1656,6 +1658,46 @@ Skills, Agents, workflows, data types, examples, models, tools and stencils. See
     build. A scripted profile is checked offline. A live check needs `live_models = true`.
 - **Visible to** (on a workflow) restricts it to principals that read reviewer material. For everyone else it is
   absent everywhere, including a Skill's callers and their count. **View as** switches the simulated principal.
+
+#### Agents placed in a workflow (the Agent stencil)
+
+You can add an Agent to a schema-4 workflow and configure it in place. You don't need to create or freeze it
+somewhere else first. The **Agents** category of the palette has three ways in:
+
+- **＋ New Agent** places a new Agent node. It starts with the host's agent CLI as its model, the default Skill and one
+  text output `result`, written by the outcome `done`. Drag it onto the canvas, or press **Enter** to place it.
+- **Existing Agent** lists the Agents this workflow already places and the Agents of its release. Placing one
+  of this workflow's Agents again adds a second node of the same Agent. A change to its spec applies to both nodes.
+  **Make a separate Agent for …** in the inspector gives one node its own copy.
+- **Agent from Library…** lists the Agents that other published workflows place (and the Agents of this release).
+  **＋ place** copies the Agent's whole spec into this workflow as a new Agent of its own. An Agent whose port types
+  this release lacks can't be placed here, and the list says which type is missing.
+
+Selecting an Agent node opens its form in the inspector:
+
+- **Name**, **Role** (who the Agent is), and **Instructions** (what it does with its inputs). Each field is saved
+  when you press **Enter** or leave the field. The host adds the inputs, outputs and outcomes to the prompt itself.
+- **Model.** The **Profile** is either *Host agent CLI (live)*, whose **Provider** and **Model** are suggested from
+  the provider's model list, or *Scripted model (offline)*. Limits and capabilities are under **Output, limits and
+  capabilities**. A setting the adapter fixes, such as tool calls, is shown but can't be changed.
+- **Skill**: the reviewed package added to the prompt. The default is `workflow.agent@1`; the Skills of the
+  host's releases are offered too.
+- **Tools and permissions**: none. The Agent answers in a fresh, read-only session in an empty folder. It reads only
+  the values wired to its inputs and writes only its outputs. It can never widen what the workflow may read or
+  do. Use a Team or a release Agent when you need tools.
+- **Inputs** and **Outputs**: typed ports, using the types of the release. Each input can be required or optional.
+  Adding an output creates its data node on every node of this Agent.
+- **Outcomes**: the answers the Agent can give. Each one ticks the outputs it writes. Where each outcome continues
+  is set in the node's **Routes**, as for any node. Wire the inputs in the node's **Inputs**, as usual.
+
+Problems are checked as you edit, and each one is shown under its field (for example, empty instructions or a
+type the release lacks). You can't publish until they're fixed.
+
+A placed Agent only runs **live**, never on a fixture: a fixture run is refused (`AGENTS_LIVE_ONLY`), and so is
+a scripted profile or a host with live model calls off (the inspector says so). Each run pins the exact revision
+of the Agent. Its run record lists the Agent's role, Skill package digest, model profile and the model the
+provider reported. A later edit is a new workflow revision and never changes an earlier run. **Export** and
+**Import…** carry the Agents with the workflow.
 
 #### Composite Agents (a workflow called as an Agent)
 
