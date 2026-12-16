@@ -52,6 +52,10 @@ if [ ! -x .venv/bin/python ]; then "$PY" -m venv .venv; fi
 if command -v npm >/dev/null 2>&1; then
   echo "==> Frontend build (frontend/dist)"
   (cd frontend && npm ci --no-audit --no-fund --silent 2>/dev/null || npm install --no-audit --no-fund --silent) && (cd frontend && npm run build --silent)
+  # the browser test specs import @playwright/test from beside them: they use the frontend's packages
+  for d in tests/frontend tests/acceptance; do
+    if [ -d "$d" ] && [ ! -e "$d/node_modules" ] && [ ! -L "$d/node_modules" ]; then ln -s ../../frontend/node_modules "$d/node_modules"; fi
+  done
 else
   echo "Skipping frontend build (npm missing). The API runs, but the browser UI will be unavailable until frontend/dist exists." >&2
 fi

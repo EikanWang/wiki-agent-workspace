@@ -297,7 +297,7 @@ Fixed on the way:
   establishes the finding; unchecked consequences go in `coverage.gaps`. The next run reported it Observed.
 * A run failed once on the provider ("Authentication failed"), a transient outside the app.
 
-Run: `ln -s ../../frontend/node_modules tests/acceptance/node_modules` (once), then
+Run (after `scripts/setup.sh`, which links `tests/acceptance/node_modules` to the frontend's):
 `cd frontend; npm run build; npx playwright test -c playwright.in-app.config.ts`. Results, answers and screenshots go
 to `/tmp/opencode/in-app-run/`. It creates real opencode sessions (titles `Wiki: .waw-github/...`, `Dev: ...`) in the
 test's temporary wiki directories; delete them afterwards.
