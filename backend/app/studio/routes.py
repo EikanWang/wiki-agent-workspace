@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import access, debug, forks, observations, release, runs, service, store
+from . import access, debug, forks, observations, quickagent, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -287,6 +287,29 @@ def project_drafts(name: str, project: str, request: Request, ctx: AppContext = 
 def project_runs(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
     return {"runs": runs.list_runs(h, _actor(request, h), project)}
+
+
+@router.post("/stores/{name}/projects/{project}/agents", status_code=201)
+def new_agent(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+              ctx: AppContext = Depends(require_auth_mutating)):
+    """＋ New Agent: a project Agent frozen at revision 1 with the shared local Model and a generated Skill."""
+    h = _host(ctx, name)
+    return h.session.write(quickagent.create_agent, _actor(request, h), project, body)
+
+
+@router.get("/stores/{name}/agents/{def_id}")
+def agent_view(name: str, def_id: str, request: Request, revision: str | None = None,
+               ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(quickagent.agent_view, _actor(request, h), def_id, revision)
+
+
+@router.post("/stores/{name}/agents/{def_id}/apply", status_code=201)
+def apply_agent(name: str, def_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                ctx: AppContext = Depends(require_auth_mutating)):
+    """The inspector's Apply: the Agent's next revision from the changed fields (its generated Skill follows)."""
+    h = _host(ctx, name)
+    return h.session.write(quickagent.apply_agent, _actor(request, h), def_id, body)
 
 
 # --------------------------------------------------------------------------- drafts and revisions

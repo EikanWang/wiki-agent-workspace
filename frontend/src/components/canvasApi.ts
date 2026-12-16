@@ -31,6 +31,10 @@ export interface CanvasApi {
       with the library opens the workflow engine's own bound Skill (SkillPackageEditor's bound view); one without it
       offers no Open bound Skill. */
   openSkill?: (ref: BoundSite) => void;
+  /** ＋ New Agent of a host that keeps its Agents as its own components (an Agent Studio project): it creates and
+      freezes a new Agent, and answers the handler to place and the registry that has it. Absent: ＋ New Agent places
+      an Agent in the workflow's own `agents` map (a library source) or is off. */
+  newAgent?: () => Promise<{ handler: string; name: string; registry: NRegistry }>;
   /** How a host with its own design bar shows the canvas; absent: the Workflows view's own banner, tools and words. */
   host?: CanvasHost;
 }

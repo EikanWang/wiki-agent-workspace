@@ -22,6 +22,7 @@ import { ComposeSite } from "./StudioComposition";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
 import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
+import AgentInspector, { type Applied } from "./StudioAgentInspector";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean }
 type DockTab = "diagnostics" | "runs" | "interact" | "component" | "debugger";
@@ -60,12 +61,15 @@ const MoreTools = ({ children }: { children: React.ReactNode }) => <MoreMenu>{ch
 export default function StudioDesigner(p: DesignerProps) {
   // the canvas editor (useCanvasEditor) reads its source from the context: it is provided above the editor
   // Open bound Skill opens the Skill revision the placed Agent pins in this workspace's dock (not the engine's view)
+  // ＋ New Agent creates a project Agent (and its Skill) and refreshes this Designer's palette before it is placed
   const skill = useRef<CanvasApi["openSkill"]>(undefined);
-  const capi = useMemo(() => ({ ...studioCanvasApi(p.store, p.project), openSkill: (r: BoundSite) => skill.current?.(r) }), [p.store, p.project]);
-  return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} /></CanvasApiContext.Provider>;
+  const agent = useRef<CanvasApi["newAgent"]>(undefined);
+  const capi = useMemo(() => ({ ...studioCanvasApi(p.store, p.project), openSkill: (r: BoundSite) => skill.current?.(r),
+    newAgent: () => agent.current ? agent.current() : Promise.reject(new Error("the Designer is still loading")) }), [p.store, p.project]);
+  return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} agent={agent} /></CanvasApiContext.Provider>;
 }
 
-function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi, skill }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]> }) {
+function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, capi, skill, agent }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]> }) {
   const key = `${store}|${item.definition}`;
   const kept = memo.get(key) ?? readPersistentState<(Omit<Kept, "dock"> & { dock: DockTab | "library" | "messages" }) | null>(`studio.designer.${key}`, null);
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
@@ -132,6 +136,37 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const changed = useCallback(() => { refreshView(); onChanged(); }, [refreshView, onChanged]);
   const vals = useStudioValues(store, project, item.definition);
   const ed = useCanvasEditor(st?.src ?? null, { select: setSel, onMsg: setMsg, reload: (r) => void load(r), onChanged: changed, onDeleted: onChanged });
+  const edNow = useRef(ed);
+  edNow.current = ed;
+  const palette = async () => {
+    const reg = { ...(await capi.registry("studio@1")), source: capi.key };
+    setSt((current) => current && { ...current, reg });
+    return reg;
+  };
+  agent.current = async () => {
+    const a = await spost<Applied>(`${base}/projects/${cap(project)}/agents`, { requestId: requestId("agent-new") });
+    const registry = await palette();
+    onChanged();
+    return { handler: a.handler, name: a.name, registry };
+  };
+  // Apply in the Agent inspector: every node of this workflow that pins the edited revision pins the new one
+  const applied = async (a: Applied, from: string) => {
+    await palette();
+    onChanged();
+    const e = edNow.current;
+    if (!e || e.readOnly) return;
+    const def = structuredClone(e.def);
+    let n = 0;
+    const walk = (nodes: WDef["nodes"] | undefined) => {
+      for (const node of Object.values(nodes ?? {})) {
+        if (node && node.handler === `agent.${from}`) { node.handler = a.handler; n++; }
+        if (node?.nodes) walk(node.nodes);
+      }
+    };
+    walk(def.nodes);
+    if (n) e.commit(def);
+    setMsg({ text: `${a.name} r${a.number} frozen${n ? `: ${n === 1 ? "this node pins" : `${n} nodes pin`} it now (Undo restores the old pin)` : ""}` });
+  };
   // what the author looks at is kept for the return (the viewport is the layout's own)
   useEffect(() => {
     const m = { sel, dock, height, open: dockOpen, focus: focus.current };
@@ -353,7 +388,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               const h = nodeAt(ed.def, path)?.handler;
               if (typeof h !== "string" || !h.startsWith("agent.")) return compose(path);
               const pin = (to: string) => { const def = structuredClone(ed.def); nodeAt(def, path)!.handler = to; ed.commit(def); };
-              return <><BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
+              return <><AgentInspector key={`agent|${h}`} store={store} items={items} rev={h.slice("agent.".length)} ro={!!ed.readOnly || running} onApplied={applied} />
+                <BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
                 onOpen={(d) => { setOpened(d); openDock("component"); }} onPin={pin} />{compose(path)}</>;
             }}
             overview={<div className="agentsys-form">{compose(null)}</div>} />

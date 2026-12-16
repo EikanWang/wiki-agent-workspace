@@ -188,7 +188,7 @@ const isCount = (t: T) => t.kind === "scalar" && (t.base === "positiveInteger" |
 // --------------------------------------------------------------------------- edits (each returns a new definition)
 /** Place a stencil in a scope: "data", a control kind, or a handler of the release. A processing node gets one data
     record per output port, bound in `out`; a Loop's records go into the Loop's own `data`. */
-function place(def0: WDef, reg: NRegistry, stencil: string, loop: string, endTarget?: string): Res {
+function place(def0: WDef, reg: NRegistry, stencil: string, loop: string, endTarget?: string, want?: string): Res {
   const def = clone(def0);
   if (loop && nodeAt(def, loop)?.kind !== "loop") return { error: `${loop} is not a Loop of this graph` };
   const scope = scopeAt(def, loop);
@@ -219,7 +219,7 @@ function place(def0: WDef, reg: NRegistry, stencil: string, loop: string, endTar
   // Configure the blank root's End in place, keeping its ID, incoming routes and layout.
   const blankEnd = h?.kind === "end" && !loop && def.schemaVersion === 4
     ? endTarget ?? Object.keys(scope.nodes).find((k) => scope.nodes[k].kind === "end" && !scope.nodes[k].handler) : undefined;
-  const id = blankEnd ?? uid(nodeIds(def), call ? call.title.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "call" : h ? placedId(h.name) ?? h.name.slice(h.name.lastIndexOf(".") + 1) : stencil);
+  const id = blankEnd ?? uid(nodeIds(def), want ? want.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "agent" : call ? call.title.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^[^A-Za-z]+/, "") || "call" : h ? placedId(h.name) ?? h.name.slice(h.name.lastIndexOf(".") + 1) : stencil);
   scope.nodes[id] = n;
   // a schema-4 graph returns exactly the statuses of its one End handler
   if (h?.kind === "end" && !loop && def.schemaVersion === 4 && Array.isArray(h.statuses)) def.returns = [...h.statuses];
@@ -2045,6 +2045,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   // keep in view (a host option): a graph opened without a stored viewport, a graph that was wholly in view and grew
   // out of it (a placed node, a route that moves a node on), and a node placed outside the view are fitted (≤ 100%)
   const [placed, setPlaced] = useState<string | null>(null);
+  const [making, setMaking] = useState(false);
   const shown = useRef<{ stamp: number; w: number; h: number } | null>(null);
   useEffect(() => {
     const b = box.current;
@@ -2083,8 +2084,10 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const shownStencils = stencils.filter((s) => !claimed.has(s.id) && hit(s.id, s.label, s.hint));
   const shownDefs = (defs ?? []).filter((d) => hit(d.name, d.kind, d.revision, d.usage));
   // the Agents category: always shown, even when the release registers no Agent
-  const inlineOk = ed.def.schemaVersion === 4 && capi.library;
-  const inlineWhy = ed.def.schemaVersion !== 4 ? "An Agent placed in the workflow needs a schema 4 graph" : !capi.library ? "This host places its own Agent components (the Definitions list)" : "";
+  const own = !!capi.newAgent;
+  const inlineOk = (own || (ed.def.schemaVersion === 4 && capi.library)) && !making;
+  const inlineWhy = !own && ed.def.schemaVersion !== 4 ? "An Agent placed in the workflow needs a schema 4 graph" : making ? "Creating the new Agent…" : !capi.library && !own ? "This host places its own Agent components (the Definitions list)" : "";
+  const libraryWhy = !capi.library ? "This host's reusable Agents are its own components: place one from the Definitions list" : "";
   const uses = (name: string) => entries(ed.def).filter((e) => e.node.handler === name).length;
   const existing = reg.handlers.filter((h) => h.kind === "agent" && !claimed.has(h.name)).map((h) => {
     const mine = placedId(h.name) !== null;
@@ -2109,8 +2112,10 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     <div key={key} role="group" aria-label="Agents" className="as-stencils ncv-agents" data-testid="ncv-agents">
       <strong className="small ncv-pal-head">Agents</strong>
       <button className="btn small ncv-stencil" draggable={inlineOk} disabled={!inlineOk} data-testid="ncv-new-agent"
-        title={inlineOk ? `A new Agent: name, role, instructions, model, Skill, typed ports and outcomes, set in its inspector. Enter places it${scope ? ` inside ${scope}` : ""}; drag to place it by hand.` : inlineWhy}
-        onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${NEW_AGENT}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(NEW_AGENT, scope)}>＋ New Agent</button>
+        aria-busy={making} data-making={making ? "true" : "false"}
+        title={inlineOk ? own ? `A new Agent of this project: it is created and frozen as a reusable Agent (Definitions), placed${scope ? ` inside ${scope}` : ""} and opened in the inspector, where you set its name, instructions, typed ports, outcomes, Model and Skill. Drag to place it by hand.`
+          : `A new Agent: name, role, instructions, model, Skill, typed ports and outcomes, set in its inspector. Enter places it${scope ? ` inside ${scope}` : ""}; drag to place it by hand.` : inlineWhy}
+        onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${NEW_AGENT}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(NEW_AGENT, scope)}>{making ? "Creating Agent…" : "＋ New Agent"}</button>
       <div className="small muted" data-testid="ncv-existing-agents">Existing Agent{existing.length ? "" : `: none yet${needle ? " matches" : ""}`}</div>
       {existing.map((s) => stencilButton(s.id, s.label, s.hint))}
       {unused.length > 0 && <div className="ncv-unused-agents" data-testid="ncv-unused-agents">
@@ -2136,7 +2141,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </span>
         </div>)}
       <button className="btn small" disabled={!capi.library} aria-expanded={libAgents !== null} onClick={openLibrary} data-testid="ncv-library-agent"
-        title={capi.library ? "Copy an Agent from the Component library: one placed in another workflow, or one of this release" : inlineWhy}>Agent from Library…</button>
+        title={capi.library ? "Copy an Agent from the Component library: one placed in another workflow, or one of this release" : libraryWhy}>Agent from Library…</button>
       {libAgents !== null && (typeof libAgents === "string" ? <div className="small error-text" role="alert">{libAgents}</div>
         : <ul className="ncv-defs" data-testid="ncv-library-agents">
           {libAgents.filter((a) => (a.placed || a.release === release.release) && hit(a.title, a.id, a.description ?? "")).map((a) => {
@@ -2166,13 +2171,32 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     <button key={id} className="btn small ncv-stencil" draggable title={`${hint}. Enter places it at the next free position${scope ? ` inside ${scope}` : ""}; drag to place it by hand.`}
       onDragStart={(e) => { e.dataTransfer.setData("text/plain", `ncv:${id}`); e.dataTransfer.effectAllowed = "copy"; }} onClick={() => put(id, scope)} data-testid="ncv-stencil" data-stencil={id}>{label}</button>
   );
-  const put = (stencil: string, into: string, at?: { x: number; y: number }, make?: (into: string) => Res) => {
-    const r = make ? make(into) : stencil === NEW_AGENT ? placeAgent(ed.def, reg, newAgentSpec(reg, agentOpts.opts), "agent", into) : place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
+  const putOn = (e: Editor, r: Res, at?: { x: number; y: number }) => {
     if (!("error" in r) && r.sel) setPlaced(r.sel);
-    if ("error" in r || !at || !r.sel) return ed.run(r);
-    const l = r.sel.startsWith("data:") ? { ...layout, data: { ...(layout.data ?? {}), [leaf(r.sel)]: { ...(layout.data?.[leaf(r.sel)] ?? {}), x: Math.round(at.x - DW / 2), y: Math.round(at.y - DH / 2) } } }
-      : { ...layout, nodes: { ...(layout.nodes ?? {}), [r.sel]: { x: Math.round(at.x - NW / 2), y: Math.round(at.y - 20) } } };
-    return ed.run({ def: r.def, layout: l, sel: r.sel });
+    if ("error" in r || !at || !r.sel) return e.run(r);
+    const lay = e.layout;
+    const l = r.sel.startsWith("data:") ? { ...lay, data: { ...(lay.data ?? {}), [leaf(r.sel)]: { ...(lay.data?.[leaf(r.sel)] ?? {}), x: Math.round(at.x - DW / 2), y: Math.round(at.y - DH / 2) } } }
+      : { ...lay, nodes: { ...(lay.nodes ?? {}), [r.sel]: { x: Math.round(at.x - NW / 2), y: Math.round(at.y - 20) } } };
+    return e.run({ def: r.def, layout: l, sel: r.sel, ...("note" in r && r.note ? { note: r.note } : {}) });
+  };
+  // a host that keeps its Agents as components creates (and freezes) the Agent first; the node is placed on the
+  // working copy as it is then, unless another graph was opened meanwhile (the Agent stays in Definitions)
+  const makeAgent = (into: string, at?: { x: number; y: number }) => {
+    if (!capi.newAgent || making) return;
+    const stamp = ed.stamp;
+    setMaking(true);
+    capi.newAgent().then((a) => {
+      const cur = live.current;
+      if (cur.ed.stamp !== stamp || cur.replaying) { cur.ed.say({ text: `${a.name} was created: place it from Definitions (the workflow shown changed meanwhile).` }); return; }
+      const r = place(cur.ed.def, withAgents(a.registry, cur.ed.def), a.handler, into, undefined, a.name);
+      if (putOn(cur.ed, "error" in r ? r : { ...r, note: `Created the Agent ${a.name} (r1, in Definitions) and placed it as ${r.sel}${into ? ` inside ${into}` : ""}: configure it in the inspector. Undo removes the node; the Agent stays reusable.` }, at)) window.setTimeout(() => details.current?.focus(), 0);
+    }).catch((e) => live.current.ed.say({ text: `＋ New Agent failed — ${errText(e)}. Nothing was created or placed.`, error: true }))
+      .finally(() => setMaking(false));
+  };
+  const put = (stencil: string, into: string, at?: { x: number; y: number }, make?: (into: string) => Res) => {
+    if (!make && stencil === NEW_AGENT && capi.newAgent) return makeAgent(into, at);
+    const r = make ? make(into) : stencil === NEW_AGENT ? placeAgent(ed.def, reg, newAgentSpec(reg, agentOpts.opts), "agent", into) : place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
+    return putOn(ed, r, at);
   };
   const drop = (e: React.DragEvent) => {
     const stencil = e.dataTransfer.getData("text/plain");

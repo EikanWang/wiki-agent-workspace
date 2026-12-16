@@ -1699,7 +1699,9 @@ Skills, Agents, workflows, data types, examples, models, tools and stencils. See
 #### Agents placed in a workflow (the Agent stencil)
 
 You can add an Agent to a schema-4 workflow and configure it in place. You don't need to create or freeze it
-somewhere else first. The **Agents** category of the palette has three ways in:
+somewhere else first. (In an Agent Studio project, **＋ New Agent** makes a reusable Agent of the project instead:
+see the Designer under [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows).) The **Agents**
+category of the palette has three ways in:
 
 - **＋ New Agent** places a new Agent node. It starts with the host's agent CLI as its model, the default Skill and one
   output `result`, written by the outcome `done`. It uses a text type when available. Drag it onto the canvas, or press **Enter** to place it.
@@ -1959,6 +1961,28 @@ which close with Escape.
     node positions, selection, keyboard focus and draft.
   - Click a diagnostic to select the node it points at. An incomplete draft can be saved and reopened, but it cannot
     be frozen or run until its diagnostics are gone.
+  - **＋ New Agent** (palette → **Agents**) creates a reusable Agent of this project and places it in one step.
+    Click it, press **Enter** on it, or drag it onto the canvas or into a Loop (with a Loop selected it goes inside).
+    The new Agent is frozen at r1 and listed under Definitions as `Agent` (then `Agent 2`, …). It has one Text output
+    `result` written by the outcome `done`. It uses the project's **Local test model** (a deterministic local
+    provider; made with the first Agent and shared by the rest) and a Skill of its own, **Agent skill**, generated
+    from its ports. Each output answers `<Agent> <output>: <its text inputs>`, so a run shows which Agent wrote what.
+    The node is selected and its inspector opens at **Configure**:
+    - **Name**, **Instructions**, **Inputs** and **Outputs** (a name and a type each), **Outcomes** (which outputs
+      each one returns), **Model** and **Skill**. *Generated from the ports* keeps the Skill in step with the ports;
+      choose a Skill revision of the project to bind your own.
+    - **Apply** freezes the Agent's next revision, regenerates its generated Skill and pins this workflow's nodes of
+      the Agent to it. **Undo** restores the old pin; the revision stays in the project. **Reset** drops your edits.
+      If someone froze the Agent since you opened it, Apply is refused: select the node again to reload it.
+    - A node that pins an older revision shows it read-only: **Pin rN here** first, then edit.
+    - **Undo** after ＋ New Agent removes the node. The Agent stays in Definitions, ready to be placed again or
+      archived from the Library. If the request fails, nothing is created or placed and the error is shown.
+    - Example (a small WIKI READER, from a blank project): ＋ New Agent, name it **Reader**, add the inputs
+      `question` and `evidence` (Text), replace `result` with `answer` (Text) and tick it under `done`, **Apply**.
+      ＋ New Agent again, name it **Checker**, inputs `question` and `answer`, output `verdict` (Text) under `done`,
+      **Apply**. Add the run inputs `question` and `evidence`, bind them on Reader, bind Checker's `answer` to
+      Reader's output, pick the **Text End** for End and bind its `text` to Checker's `verdict`, and route Reader
+      `done` → Checker, Checker `done` → End. Validate, Freeze, Run.
   - Select a placed Agent to see the exact Skill, Model, Role, Policy and Tools it pins and its ports. **Open bound
     component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision. On a
     frozen revision, **Open bound Skill** opens in the dock the exact Skill revision this Agent pins, with its files,

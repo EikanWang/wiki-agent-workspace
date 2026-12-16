@@ -166,7 +166,8 @@ backend/app/
                    schema for the reused engine plus the Studio ledger migrations/001-008, STRICT, digest-pinned; status,
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
-                   release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
+                   quickagent.py (the Designer's ＋ New Agent and its inspector's Apply: a project Agent, its
+                   generated Skill and the shared local Model frozen in one request), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
                    `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver; a Wait descriptor's
                    `deadlineBy` names the Number input (or record field) whose absolute deadline native/runtime.register_wait keeps
                    across Rounds), host.py (one

@@ -789,7 +789,7 @@ function SourcePins({ c }: { c: EditorCtx }) {
 }
 
 // --------------------------------------------------------------------------- Agent
-function PortList({ c, side }: { c: EditorCtx; side: "inputs" | "outputs" }) {
+export function PortList({ c, side }: { c: EditorCtx; side: "inputs" | "outputs" }) {
   const iface = obj(c.body.interface);
   const ports = Object.entries(obj(iface[side])).map(([k, t]) => [k, typeof t === "string" ? t : String(obj(t).type ?? "")] as [string, string]);
   const [nw, setNw] = useState({ name: "", type: "" });
@@ -821,7 +821,7 @@ function PortList({ c, side }: { c: EditorCtx; side: "inputs" | "outputs" }) {
     </div>
   );
 }
-function Outcomes({ c }: { c: EditorCtx }) {
+export function Outcomes({ c }: { c: EditorCtx }) {
   const iface = obj(c.body.interface);
   const outs = Object.keys(obj(iface.outputs));
   const ocs = Object.entries(obj(iface.outcomes)).map(([o, ps]) => [o, strs(ps)] as [string, string[]]);

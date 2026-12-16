@@ -17,8 +17,17 @@ the read-only source tools and collections it opts into, typed ports, outcomes) 
 workflow engine, and nothing has to be created or frozen first. See
 [WORKFLOWS.md](WORKFLOWS.md#agents-placed-in-a-workflow) and the
 [user guide](USER_GUIDE.md#agents-placed-in-a-workflow-the-agent-stencil). In a Project's Designer the category
-lists the Agent handlers of the graph's release. Placing a new Agent there is disabled, because a Project places its own
-Agent components from its Definitions list.
+lists the Agent handlers of the graph's release, and **＋ New Agent** makes a reusable Agent component of the
+project in one step (`studio/quickagent.py`, `POST /stores/{store}/projects/{project}/agents`): revision 1 of a new
+Agent (`Agent`, `Agent 2`, …) with one Text output `result` written by `done`, the project's shared **Local test
+model** (the deterministic `provider.expr@1`, made once and reused) and a Skill of its own (`<name> skill`, package
+`agent-<id>`) generated from its ports. The node is placed with handler `agent.<revision>` (inside the selected Loop
+when one is) and its inspector opens. **Apply** there (`POST /stores/{store}/agents/{definition}/apply`, with the
+`baseRevision` it edits: a newer one is a `stale_revision` conflict) freezes the next revision from the name,
+instructions, ports, outcomes, Model and Skill; an Agent that binds its generated Skill gets it regenerated from the
+new ports. The workflow's nodes of the edited revision are re-pinned in the draft (one Undo). A failed request
+creates and places nothing. **Agent from Library…** stays off there: a Project's reusable Agents are its own
+components.
 
 **Teams** uses the existing team list, templates, editor, providers and storage. **Deploy & runs**
 starts a task with the saved team or opens a previous run, including a wiki discussion answer. You
