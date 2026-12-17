@@ -8069,6 +8069,28 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await expect(panel.locator(`[data-thread="${side}"]`)).toBeVisible();
     await expect(card(side)).toBeVisible();
     await page.keyboard.press("Escape");
+    // The sidebar actions work without opening the session, including Enter on a focused button.
+    const row = panel.locator(`[data-thread="${main}"]`);
+    const pin = row.getByTestId("conv-mini-pin");
+    await expect(row.locator(".conv-mini-actions")).toHaveCSS("opacity", "0");
+    await row.hover();
+    await pin.click();
+    await expect(panel.getByTestId("conv-mini").first()).toHaveAttribute("data-thread", main);
+    await expect(card(main).getByTestId("conv-pin")).toHaveAttribute("title", "Unpin");
+    await pg.hover();
+    await panel.getByTestId("conv-panel-search").focus();
+    await page.keyboard.press("Tab");
+    await expect(row).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(pin).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(card(main).getByTestId("conv-pin")).toHaveAttribute("title", "Pin to the top");
+    await row.hover();
+    await row.getByTestId("conv-mini-delete").click();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("1 side question");
+    await page.getByTestId("confirm-cancel").click();
+    await expect(card(main)).toBeVisible();
     // rename a session (a chat's conversation: the chat itself is renamed) and pin it: first in the list
     await card(local).hover();
     await card(local).getByTestId("conv-label").click();
@@ -8096,7 +8118,7 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     // rename from the sidebar: ✎ on hover (Enter saves, Escape leaves it), F2 from the keyboard
     const mini = panel.locator(`[data-testid="conv-mini"][data-thread="${local}"]`);
     await page.getByTestId("local-chat").hover();
-    await expect(mini.getByTestId("conv-mini-rename")).toBeHidden();
+    await expect(mini.locator(".conv-mini-actions")).toHaveCSS("opacity", "0");
     await mini.hover();
     await mini.getByTestId("conv-mini-rename").click();
     await expect(mini.getByTestId("conv-mini-label-input")).toHaveValue("Check the build scripts");
@@ -8123,8 +8145,10 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await page.getByTestId("conv-show-all").click();
     await page.getByTestId("conv-search").fill("");
     // archive: out of the list (still there under "archived"), unarchive brings it back
-    await card(side).hover();
-    await card(side).getByTestId("conv-archive").click();
+    const sideRow = panel.locator(`[data-thread="${side}"]`);
+    await sideRow.hover();
+    await sideRow.getByTestId("conv-mini-archive").click();
+    await expect(sideRow).toHaveCount(0);
     await expect(card(side)).toHaveCount(0);
     await page.getByTestId("conv-archived").check();
     await expect(pg.getByTestId("conv-item")).toHaveCount(1);
@@ -8142,6 +8166,12 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await expect(card(local)).toHaveCount(0);
     await expect(page.getByTestId("conversations-panel").locator(`[data-thread="${local}"]`)).toHaveCount(0);
     expect((await (await page.request.get("/api/v1/conversations?archived=true")).json()).items).toEqual([]);
+    await sideRow.hover();
+    await sideRow.getByTestId("conv-mini-delete").click();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("Why that size?");
+    await page.getByTestId("confirm-ok").click();
+    await expect(sideRow).toHaveCount(0);
+    await expect(card(side)).toHaveCount(0);
     await expect(card(main)).toBeVisible();
     expect(errs).toEqual([]);
   } finally {

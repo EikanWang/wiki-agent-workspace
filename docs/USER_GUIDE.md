@@ -1189,14 +1189,14 @@ Each card says at a glance what the session is for and where it is:
 
 Click a card (or ↑ ↓ Enter) to switch to it: it opens where it lives, and the list stays in the sidebar for the next
 switch. Filter by words, by part of the app (chips with counts), side questions on/off, or *working / needs you* only.
-Hover a card for its actions:
+Hover a card or a row in the **Agent sessions** sidebar to manage it without switching sessions. From the keyboard,
+**Tab** to a sidebar row, then through its actions. Press **Enter** or **Space** to use the focused button.
 
 - **✎ Rename** — e.g. "CRI cache with xe-has-kb", shown first. For a chat's own conversation (Chats, Local files,
   Machines, Repo Insights / AI Radar chats) this renames the chat itself, so the new name shows there too; any other
   session (a page discussion, a side question, a PR or development task) keeps the name in this list only.
-  The sidebar's short list has the same **✎** on each row when you hover it (or select a row and press **F2**):
-  type the name, **Enter** saves it, **Escape** leaves it unchanged. Pin, archive and delete are on the page only.
-- **📌 Pin** — to the top, under *Pinned*.
+  In the sidebar, **F2** on a focused row also starts renaming. **Enter** saves the name, **Escape** cancels.
+- **📌 Pin** — moves the session to the top of both lists. Use **⊗ Unpin** to return it to date order.
 - **🗄 Archive** — takes the session out of this list (and unpins it); nothing else changes, it is still where it
   lives. Tick **archived** in the toolbar to see the archived sessions; **↩** puts one back.
 - **🗑 Delete** — after a confirmation, deletes the discussion and all its messages for good, together with its side
