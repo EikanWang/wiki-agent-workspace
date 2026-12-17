@@ -117,6 +117,11 @@ To include text from a project Source, set `source` to a revision id from the ca
 to a relative file name. For example, a slot can use `{"remove":["default-host"],"add":[{"id":"build-host",
 "kind":"machine","name":"Build server","machine":"builder"}]}`. References alone trigger no reads or routing.
 
+The discussion and manager prompts group worker slots by resource names, kinds and capabilities. Long lists
+can shorten the descriptions of these groups. Workers receive their own assignments at dispatch, including
+up to four selected files (first 4,000 characters each). A retry reads the files again. The Board shows the
+launch snapshot under **Team**; the run's saved input contains the text supplied to that attempt.
+
 Migration `015_force_ideas.sql` adds saved conversations. A `plan` replaces unlaunched drafts after validation.
 Each launch records its mission id on the draft in the same transaction. On a version conflict read the thread
 again before making another change. A changed task force catalog requires a fresh plan.

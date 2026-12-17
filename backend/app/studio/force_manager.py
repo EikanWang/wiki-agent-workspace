@@ -384,7 +384,7 @@ def prompt(m: dict, phase: str) -> str:
         {"head": "INSTRUCTIONS", "text": clip(manager.get("instructions"), 8000), "prio": 1, "floor": 1000},
         {"head": "OBJECTIVE", "text": clip(m.get("objective"), OBJECTIVE_LIMIT), "prio": 0, "floor": 2000},
         {"head": ORG_HEAD, "items": organization(m), "prio": 4, "detail": 20, "excerpt": 40},
-        {"head": resources.MAP_HEAD, "text": resources.slot_map(m), "prio": 3, "floor": 500},
+        {"head": resources.MAP_HEAD, "items": resources.slot_map(m), "prio": 3, "detail": resources.MAP_DETAIL},
         {"head": "LIMITS (set by the user, you cannot change them)", "text": _limits(m)},
         {"head": "TASKS", "items": _board(m) if phase != "plan" or m.get("tasks") else [], "prio": 2},
         {"head": "RECENT EVENTS", "items": events if phase == "update" else [], "prio": 6, "detail": 40},

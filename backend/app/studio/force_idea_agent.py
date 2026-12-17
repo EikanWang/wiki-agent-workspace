@@ -250,7 +250,7 @@ def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: st
         {"head": "WHERE EACH WORKER WORKS (pool: slot numbers and their workspace, by the template of the slot)",
          "text": places},
         {"head": "WORKSPACE KINDS", "text": legend, "prio": 5, "floor": 0},
-        {"head": resources.MAP_HEAD, "text": resources.slot_map(m), "prio": 3, "floor": 500},
+        {"head": resources.MAP_HEAD, "items": resources.slot_map(m), "prio": 3, "detail": resources.MAP_DETAIL},
         {"head": "LIMITS (set by the user)", "text": _limits(force)},
         {"head": "THE CONVERSATION SO FAR (oldest first)", "items": _history(thread.get("messages") or []),
          "prio": 2, "detail": 150},
