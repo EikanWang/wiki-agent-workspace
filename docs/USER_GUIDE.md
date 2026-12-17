@@ -1621,7 +1621,8 @@ profile (see **Runs** below). See
 [WORKFLOWS.md](WORKFLOWS.md#native-workflows-schema-3--4-and-the-data-editor) for the format and the API.
 
 - **The canvas** shows the operations on top, in the order of their routes from the entry, and the **data nodes**
-  (▤) below. Each operation lists its ports, and a line joins a port to the data node it reads or writes. A
+  (▤) below. A solid arrow points to the next operation. Dashed data arrows point from an output to the data
+  node it writes, or from a data node to the input that reads it. A
   collection, such as the profile's counters, stays one folded value on one port. Pinning a row shows it on the
   canvas and changes only the layout, never the definition. Operations and data nodes can be reached with **Tab**
   and opened with **Enter** or **Space**. A kind of node the editor has no special view for is drawn with its kind,

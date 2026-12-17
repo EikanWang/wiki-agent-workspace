@@ -101,12 +101,14 @@
 .ncv-graph .ncv-folded:focus-visible path { stroke: var(--primary); stroke-width: 2.5; stroke-dasharray: none; }
 .ncv-graph .wf-edge.open path { stroke: var(--red); stroke-dasharray: 2 3; }
 .ncv-graph .wf-edge.exit path { stroke-dasharray: 10 3 2 3; }
-.ncv-graph .dat-flow path { stroke-dasharray: 5 4; }
+.ncv-graph .wf-edge.forward path { opacity: 1; }
+.ncv-graph .dat-flow path { stroke-dasharray: 5 4; stroke-width: 2; opacity: 1; }
 .ncv-graph .dat-flow.hl path, .ncv-graph .dat-flow[data-hl="true"] path { stroke-width: 3; opacity: 1; }
 .ncv-graph .ncv-feedback path { stroke: var(--warn); stroke-dasharray: 2 3; }
 .ncv-graph .ncv-feedback text { fill: var(--fg); paint-order: stroke; stroke: var(--card); stroke-width: 3px; }
 .ncv-graph .ncv-publish path { stroke: var(--primary); }
-.ncv-arrowhead-data { stroke: var(--green); stroke-width: 1.5; }
+.ncv-arrowhead { fill: var(--fg); fill: context-stroke; }
+.ncv-arrowhead-data { fill: var(--green); fill: context-stroke; }
 .ncv-port { cursor: crosshair; }
 .ncv-port circle, .ncv-port rect, .ncv-port path { fill: var(--bg); stroke: var(--fg); stroke-width: 1.5; }
 .ncv-port.in.bound circle { fill: var(--green); }

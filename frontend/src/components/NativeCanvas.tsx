@@ -4,7 +4,7 @@
    Coordinates, folding, pinned rows and the view (mode, pan, zoom) are layout only: they never change the definition.
 
    Nothing here knows a particular workflow: stencils come from the registry release, ports from its handlers. */
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
 import { ApiError, get, type ModelList, post } from "../api";
@@ -1306,9 +1306,12 @@ const boxOf = (a: { x0: number; y0: number; x: number; y: number }): Box => ({ x
 /** Upper bounds of a character's width (px) in a node's 11px subtitle and its run-state badge (✓, → are wide). */
 const META_CH = 5.6, BADGE_CH = 6.2;
 const STATE: Record<string, string> = { ran: "✓ ran", failed: "✗ failed", later: "◌ later", skipped: "⊘ skipped", pending: "◌ pending", unreached: "· not reached" };
+// Stop outside the port (radius 6 plus clearance). Keep the last segment straight so even a
+// steep curve meets the back of the arrowhead instead of cutting across its side.
 const curve = (x1: number, y1: number, s1: number, x2: number, y2: number, s2: number) => {
-  const k = Math.max(26, Math.min(90, Math.abs(x2 - x1) / 2));
-  return `M${x1},${y1} C${x1 + s1 * k},${y1} ${x2 + s2 * k},${y2} ${x2},${y2}`;
+  const tip = x2 + s2 * 9, base = tip + s2 * 16;
+  const k = Math.max(16, Math.min(90, Math.abs(base - x1) / 2));
+  return `M${x1},${y1} C${x1 + s1 * k},${y1} ${base + s2 * k},${y2} ${base},${y2} L${tip},${y2}`;
 };
 const slotOf = (port: string) => (port.startsWith("slots.") ? port.slice(6).split(".")[0] : null);
 /** The last rows of a call node: a toggle, and (expanded) the nodes of its pinned child; its ports stay on the boundary. */
@@ -1529,6 +1532,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     };
   }, [acting]);
 
+  const arrow = useId();
   const { ents, data, edges, ports, producer, folded, fold } = geo;
   // a drag is drawn before it is stored: a Loop takes its body with it
   const shift = (key: string, b: Box): Box => {
@@ -1621,7 +1625,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       label = `↺ ${slot} ← ${id}`;
     } else if (what === "publication") {
       const port = r.port.split(".")[2], e = portXY(g, r.node, "out", port), a = { x: b.x + b.w, y: b.y + DH / 2 };
-      d = curve(a.x, a.y, 1, e.x - 6, e.y, -1);
+      d = curve(a.x, a.y, 1, e.x, e.y, -1);
     } else if (r.write) {
       const s = what === "iteration" ? { x: nb.x, y: nb.y + 26 } : slot ? portXY(g, r.node, "in", `slots.${slot}`) : portXY(g, r.node, "out", r.port);
       const inward = b.x + b.w / 2 > s.x;
@@ -1670,8 +1674,8 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} data-isolated={only ? only.key : undefined} role="group"
       aria-label={only ? `Data flow of ${only.key.startsWith("data:") ? only.key.slice(5) : only.key} only: ${ents.length} operations and ${data.length} data nodes` : `Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={blank}>
       <defs>
-        <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
-        <marker id="ncv-arrow-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" className="ncv-arrowhead-data" fill="none" /></marker>
+        <marker id={arrow} markerUnits="userSpaceOnUse" refX="16" refY="7" markerWidth="16" markerHeight="14" orient="auto"><path d="M0,0 L16,7 L0,14 Z" className="ncv-arrowhead" /></marker>
+        <marker id={`${arrow}-data`} markerUnits="userSpaceOnUse" refX="14" refY="6" markerWidth="14" markerHeight="12" orient="auto"><path d="M0,0 L14,6 L0,12 L4,6 Z" className="ncv-arrowhead-data" /></marker>
       </defs>
       {ents.map((e) => {
         const n = e.node, b = op[e.path], kind = String(n.kind ?? "?"), p = ports[e.path], loop = kind === "loop";
@@ -1750,20 +1754,20 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
             lx = t.x + 30; ly = top - 5; text = `↺ ${text}: repeat ${leaf(x.to ?? "")}`;
           } else if (x.kind === "exit" && t) {
             const e = portXY(g, x.to ?? "", "outcome", x.reason ?? "");
-            d = curve(s.x, s.y, 1, e.x - 7, e.y, -1); lx = s.x + 8; ly = s.y - 4; text = `${text} ⇥ exit ${x.reason}`;
-          } else if (t) { d = curve(s.x, s.y, 1, t.x - 2, t.y + 14, -1); lx = s.x + 8; ly = s.y - 4; }
+            d = curve(s.x, s.y, 1, e.x, e.y, -1); lx = s.x + 8; ly = s.y - 4; text = `${text} ⇥ exit ${x.reason}`;
+          } else if (t) { d = curve(s.x, s.y, 1, t.x, t.y + 14, -1); lx = s.x + 8; ly = s.y - 4; }
           else { d = `M${s.x},${s.y} l20,0`; lx = s.x + 24; ly = s.y + 4; text = x.kind === "exit" ? `${text} ⇥ exit ${x.reason}` : `${text} → ?`; }
           const cls = x.kind === "repeat" ? "repeat" : x.kind === "exit" ? "exit" : x.kind === "open" ? "open" : "forward";
           return (
             <g key={`${x.from}>${x.outcome}`} className={`wf-edge ${cls}${w ? " bad" : ""}${dimEdge(x) ? " dim" : ""}`} data-testid="dat-route" data-from={x.from} data-to={x.to ?? ""} data-outcome={x.outcome} data-kind={x.kind}
               data-reason={x.reason} data-active={overlay ? String(!dimEdge(x)) : undefined}>
               <title>{`${x.from} — ${text}${x.to && x.kind !== "repeat" ? ` → ${x.to}` : ""}`}</title>
-              <path d={d} markerEnd={x.kind === "open" ? undefined : "url(#ncv-arrow)"} fill="none" />
+              <path d={d} markerEnd={x.kind === "open" ? undefined : `url(#${arrow})`} fill="none" />
               <text x={lx} y={ly} textAnchor={x.kind === "body" ? "end" : "start"}>{cut(text, 34)}</text>
             </g>
           );
         })}
-        {!overlay && !only && def.entry && op[def.entry] && <g className="wf-edge forward" data-testid="ncv-start"><path d={`M${op[def.entry].x - 30},${op[def.entry].y + 14} L${op[def.entry].x - 2},${op[def.entry].y + 14}`} markerEnd="url(#ncv-arrow)" fill="none" /><text x={op[def.entry].x - 30} y={op[def.entry].y + 8}>▶ start</text></g>}
+        {!overlay && !only && def.entry && op[def.entry] && <g className="wf-edge forward" data-testid="ncv-start"><path d={`M${op[def.entry].x - 30},${op[def.entry].y + 14} L${op[def.entry].x - 2},${op[def.entry].y + 14}`} markerEnd={`url(#${arrow})`} fill="none" /><text x={op[def.entry].x - 30} y={op[def.entry].y + 8}>▶ start</text></g>}
       </g>
       <g className={`ncv-dataflow${mode === "control" ? " dim" : ""}`} data-dim={mode === "control" ? "true" : "false"}>
         {flows.map((f) => {
@@ -1771,14 +1775,14 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
           return f.what === "feedback" ? (
             <g key={`${f.node}.${f.port}.${f.write ? "w" : "r"}`} className={`dat-flow ncv-feedback${on ? " hl" : ""}`} data-testid="ncv-feedback" data-node={f.node} data-slot={slotOf(f.port) ?? ""} data-dest={f.port.split(".")[3]} data-data={f.id}>
               <title>{`Feedback of ${f.node}: when the body repeats at ${f.port.split(".")[3]}, the slot ${slotOf(f.port)} takes ${f.id}`}</title>
-              <path d={f.d} fill="none" markerEnd="url(#ncv-arrow-data)" />
+              <path d={f.d} fill="none" markerEnd={`url(#${arrow}-data)`} />
               <text x={f.x + 5} y={f.y + 14}>{cut(f.label, 30)}</text>
             </g>
           ) : (
             <g key={`${f.node}.${f.port}.${f.write ? "w" : "r"}`} className={`dat-flow ${f.write ? "out" : "in"}${on ? " hl" : ""}${f.what === "publication" ? " ncv-publish" : ""}`} data-testid={f.what === "publication" ? "ncv-publish" : "dat-flow"}
               data-node={f.node} data-port={f.port} data-data={f.id} data-dir={f.write ? "out" : "in"} data-what={f.what} data-hl={on ? "true" : "false"}>
               <title>{f.write ? `${f.node}.${f.port} → ${f.id} (${f.what})` : `${f.id} → ${f.node}.${f.port} (${f.what})`}</title>
-              <path d={f.d} fill="none" markerEnd="url(#ncv-arrow-data)" />
+              <path d={f.d} fill="none" markerEnd={`url(#${arrow}-data)`} />
             </g>
           );
         })}

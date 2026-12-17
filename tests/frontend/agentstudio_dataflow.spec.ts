@@ -103,6 +103,34 @@ test("Canvas menu tidies Main flow in one undoable step; node and data menus con
   await expect(cv.getByTestId("dat-node")).toHaveCount(2);
 });
 
+test("Control and data arrows point toward the Agent and stop clear of its card and input", async ({ page }) => {
+  const { call } = await login(page);
+  const store = `arrows-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  await draft(call, store, project, "Arrows", { view: { mode: "combined", zoom: 1 } });
+  const cv = designerCanvas(await openFlow(page, view, store, "Arrows"));
+  const card = op(cv, "W").locator(":scope > rect").first();
+  const input = cv.locator('[data-testid="ncv-port"][data-node="W"][data-dir="in"] circle');
+  for (const [selector, target] of [
+    ['[data-testid="dat-route"][data-from="A"][data-to="W"] path', card],
+    ['[data-testid="dat-flow"][data-node="W"][data-dir="in"] path', input],
+  ] as const) {
+    const path = cv.locator(selector);
+    await expect(path).toBeVisible();
+    const tip = await path.evaluate((el: SVGPathElement) => {
+      const marker = document.getElementById(el.getAttribute("marker-end")!.slice(5, -1));
+      if (!(marker instanceof SVGMarkerElement) || marker.ownerSVGElement !== el.ownerSVGElement) throw new Error("Missing local arrowhead");
+      const length = el.getTotalLength();
+      const end = el.getPointAtLength(length), back = el.getPointAtLength(length - 10);
+      return { x: end.matrixTransform(el.getScreenCTM()!).x, dx: end.x - back.x };
+    });
+    expect(tip.dx).toBeCloseTo(10, 1);
+    const gap = (await target.boundingBox())!.x - tip.x;
+    expect(gap).toBeGreaterThan(1);
+    expect(gap).toBeLessThan(12);
+  }
+});
+
 test("View data flow only: a node's, an Agent's and a data card's flow by right-click or keyboard, empty and dismissed cases, and Back restores pan, zoom and selection without touching the layout", async ({ page }) => {
   const { call, errs } = await login(page);
   const store = `dfl-${Date.now().toString(36)}`;
