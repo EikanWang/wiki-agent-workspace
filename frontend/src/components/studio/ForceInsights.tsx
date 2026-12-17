@@ -140,7 +140,7 @@ export function ForceInsights({ base, openMission, active = true }: { base: stri
   };
 
   if (!data) {
-    return <div className="fi fi-empty" data-testid="as-fi-loading">
+    return <div className="force-insights fi-empty" data-testid="as-fi-loading">
       {loadError ? <>
         <strong>Insights could not be read</strong>
         <span className="muted" role="alert" data-testid="as-fi-load-error">{loadError}</span>
@@ -155,13 +155,13 @@ export function ForceInsights({ base, openMission, active = true }: { base: stri
   const missionLink = (id: string, label: string) => <button type="button" className="link-btn fi-link" onClick={() => openMission(id)} data-testid="as-fi-open-mission" data-mission={id}>{label}</button>;
 
   return (
-    <div className="fi" data-testid="as-fi" data-busy={saving || loading ? "true" : "false"}>
+    <div className="force-insights" data-testid="as-fi" data-busy={saving || loading ? "true" : "false"}>
       <header className="fi-head">
         <div>
           <h3>Mission history</h3>
           <p className="small muted" data-testid="as-fi-scope">
             {scope.missions === 0 ? "No missions yet. Insights appear after the first mission of this project."
-              : <>Based on {scope.analyzed === scope.missions ? `all ${plural(scope.missions, "mission")}` : `the latest ${scope.analyzed} of ${plural(scope.missions, "mission")}`}
+              : <>Based on {scope.analyzed === scope.missions ? plural(scope.missions, "mission") : `the latest ${scope.analyzed} of ${plural(scope.missions, "mission")}`}
                 {scope.since ? `, ${when(scope.since)} to ${when(scope.until)}` : ""}.
                 {scope.unreadable > 0 && ` ${plural(scope.unreadable, "mission")} could not be read and ${scope.unreadable === 1 ? "is" : "are"} left out.`}</>}
           </p>
@@ -306,7 +306,7 @@ export function ForceInsights({ base, openMission, active = true }: { base: stri
 
       {data.history.length > 0 && <section aria-labelledby="fi-hist-h" className="fi-section" data-testid="as-fi-history">
         <h4 id="fi-hist-h">Learn from a mission</h4>
-        <p className="small muted">The latest {plural(data.history.length, "mission")}. Open one to see its review feedback, errors and result, then write what later missions should know.</p>
+        <p className="small muted">Open a mission to see its review feedback, errors and result, then write what later missions should know.</p>
         <ul className="fi-history">{data.history.map((h) => {
           const shown = open === h.id;
           return <li key={h.id} className="fi-mission" data-testid="as-fi-mission" data-id={h.id}>

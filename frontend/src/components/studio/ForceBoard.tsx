@@ -49,7 +49,8 @@ export interface Layout {
   /** the number of cards in each column */
   rows: number[];
 }
-export const CARD_W = 208, CARD_H = 70, GAP_X = 56, GAP_Y = 20, PAD = 12;
+// Room for the status row, two complete lines of title, and the worker label.
+export const CARD_W = 208, CARD_H = 88, GAP_X = 56, GAP_Y = 20, PAD = 12;
 /** A layered layout of the task graph: a task's column is the longest chain of its dependencies (unknown ids and
     cycles are ignored), the rows of a column follow the mean row of their dependencies (fewer crossings). */
 export function layout(tasks: Pick<Spec, "id" | "dependsOn">[]): Layout {

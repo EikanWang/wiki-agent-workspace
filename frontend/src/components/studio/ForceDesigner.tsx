@@ -732,7 +732,7 @@ function OrgChart({ force, tName, sel, setSel, issues, addPool }: { force: Force
           <div className="tf-slots" aria-label={`Slots of ${p.name}`}>
             {slotIds(p).map((s, i) => {
               const o = p.overrides?.[String(i + 1)];
-              return <span key={s} className={`tf-slot${o ? " over" : ""}${i < p.min ? " kept" : ""}`} title={`${s}: ${o ? tName(o) : tName(p.template)}${i < p.min ? " (always staffed)" : ""}`} data-testid="tf-slot" data-slot={s}>{i + 1}{o ? `·${tName(o).slice(0, 12)}` : ""}</span>;
+              return <span key={s} className={`tf-slot${o ? " over" : ""}${i < p.min ? " kept" : ""}`} title={`${s}: ${o ? tName(o) : tName(p.template)}${i < p.min ? " (always staffed)" : ""}`} data-testid="tf-slot" data-slot={s}>{i + 1}{o ? ` · ${tName(o)}` : ""}</span>;
             })}
           </div>
           {(depths[p.id] ?? LIMITS.depth) < LIMITS.depth && <button type="button" className="btn small tf-node-add" onClick={() => addPool(p.id)} aria-label={`Add a pool under ${p.name}`} data-testid="tf-pool-add-under">+ under</button>}

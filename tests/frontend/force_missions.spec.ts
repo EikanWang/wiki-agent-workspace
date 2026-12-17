@@ -20,12 +20,15 @@ test("Task Forces: three independent engineers, QA, summary, and a lesson for th
   await expect(slot("engineers:1")).toHaveText("1");
   await expect(slot("engineers:2")).toHaveText("2");
   await expect(slot("engineers:3")).toHaveClass(/over/);
+  await expect(slot("engineers:3")).toContainText("Engineer (reviewed)");
   await view.getByTestId("tf-tab-launch").click();
   await view.getByTestId("tf-launch-objective").fill("Plan the settings change and verify the release.");
   await view.getByTestId("tf-launch-go").click();
   const board = view.getByTestId("fb-mission-view");
   await expect(board).toHaveAttribute("data-status", "completed", { timeout: 30000 });
   await expect(board.getByTestId("fb-node")).toHaveCount(4);
+  const title = board.getByTestId("fb-node").first().locator(".fb-node-title");
+  expect(await title.evaluate(el => el.clientHeight >= 2 * parseFloat(getComputedStyle(el).lineHeight) - 1)).toBe(true);
   await expect(board.getByTestId("fb-result")).toBeVisible();
   await board.getByTestId("fb-tab-team").click();
   await expect(board.getByTestId("fb-slot")).toHaveCount(4);
@@ -45,6 +48,7 @@ test("Task Forces: three independent engineers, QA, summary, and a lesson for th
   }
   expect(opened[2]).toBe(opened[0]);
   await view.getByTestId("as-force-tab-insights").click();
+  await expect(view.getByTestId("as-fi")).toHaveCSS("display", "flex");
   await view.getByTestId("as-fi-mission-toggle").click();
   await view.getByTestId("as-fi-write").click();
   const lesson = "Check the release settings before verification.";
