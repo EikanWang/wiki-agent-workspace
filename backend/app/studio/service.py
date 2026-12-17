@@ -1255,15 +1255,16 @@ def skill_file(db, actor: str, owner: str, path: str, draft: bool = False) -> di
 def catalog(db, actor: str, project: str, kind: str | None = None, q: str | None = None,
             include_archived: bool = False) -> list[dict[str, Any]]:
     require_cap(db, actor, project, "read")
-    from . import access
+    from . import access, categories
     out, hidden = [], access.hidden(db, actor, project)
+    filed = categories.of_project(db, project)
     for d in db.execute("SELECT * FROM definition WHERE project_id=? ORDER BY created_seq", (project,)).fetchall():
         if d["def_id"] in hidden or (kind and d["kind"] != kind) or (q and q.lower() not in d["name"].lower()) or (d["archived"] and not include_archived):
             continue
         revs = [{"revision": r["rev_id"], "number": r["number"], "digest": r["digest"]} for r in
                 db.execute("SELECT rev_id,number,digest FROM revision WHERE def_id=? ORDER BY number", (d["def_id"],))]
         out.append({"definition": d["def_id"], "kind": d["kind"], "name": d["name"], "archived": bool(d["archived"]),
-                    "revisions": revs})
+                    "category": filed.get(d["def_id"]), "revisions": revs})
     return out
 
 

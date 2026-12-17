@@ -12,7 +12,8 @@ export type Kind = (typeof KINDS)[number];
 export interface StoreStatus { name: string; exists: boolean; default: boolean; ready: boolean; schema?: number; store?: string; catalogSha256?: string; problem?: string }
 export interface Project { project: string; name: string; origin: string; capabilities: string[] }
 export interface RevRef { revision: string; number: number; digest: string; note?: string }
-export interface Item { definition: string; kind: Kind; name: string; archived: boolean; revisions: RevRef[] }
+/** `category`: the Library category the definition is filed under in its project (null or absent: none). */
+export interface Item { definition: string; kind: Kind; name: string; archived: boolean; category?: string | null; revisions: RevRef[] }
 export interface Diag { path: string; code: string; message: string; severity?: string; repair?: string; line?: number; node?: string; port?: string; edge?: { from?: string; outcome?: string; to?: string } }
 export interface Draft { draft: string; definition: string; project: string; kind: Kind; name: string; generation: number; baseRevision: string | null; body: Record<string, unknown>; layout: NLayout | null; private: boolean; owner: string; discarded: boolean }
 export interface DefView { definition: string; project: string; kind: Kind; name: string; archived: boolean; revisions: RevRef[]; revision: string | null; number: number | null; body: Record<string, unknown> | null; layout: NLayout | null; draft: Draft | null }

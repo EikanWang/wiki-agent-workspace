@@ -264,6 +264,23 @@ role, source, agentsmd (an AGENTS.md file). Each opens a draft; **Validate** sho
 generation is refused), **Freeze revision** makes an immutable numbered revision, **Dependents** lists who pins a
 revision and **Archive** hides a definition from pickers without breaking pins.
 
+### Categories
+
+A project's definitions of every kind can be filed under categories of that project (`categories.py`, table
+`definition_category`, migration `016_categories.sql`). In **Library → Components**, the **#** button beside a
+definition files it under a new or existing category, moves it to another one, or clears it. **By kind** / **By
+category** sets how the list is grouped; this choice is saved in the browser as `studio.definitions.group`. The
+category filter shows one category or the uncategorized definitions. `PUT /stores/{s}/definitions/{id}/category` takes
+`{category}` and returns `{definition, category}`. A `null` or blank value clears the category. Names are trimmed,
+inner whitespace is collapsed, and the limit is 64 characters on one line (`invalid_category`). A name that differs
+only in case from a category the actor can see in that project uses the existing spelling. Setting a category requires
+`edit` and a definition visible to the actor.
+
+The project catalog returns each item's `category` (`null` if none). A category is used only for organization. Setting
+or clearing it does not write a draft or revision. Pins, releases and runs do not read it. A project export adds
+`category` to each filed definition, and a whole-project import restores it. Documents without categories import as
+uncategorized. A store upgraded to 016 starts with no categories.
+
 Every kind has its own form (`frontend/src/components/studio/`); no body is written as JSON. The isolated checks
 below live in `backend/app/studio/editors.py` and record no run, dispatch or usage.
 

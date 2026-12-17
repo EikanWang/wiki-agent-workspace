@@ -34,7 +34,7 @@ from typing import Any
 from ..errors import ApiError
 from ..workflows import agents
 from ..workflows.native import grammar
-from . import access, release, service
+from . import access, categories, release, service
 from .release import digest_of
 from .service import bad, conflict, diag, errors_of, loads, rejected, strip_key
 
@@ -762,6 +762,7 @@ def export_revision(db, actor: str, rev_id: str) -> dict[str, Any]:
 
 def _document(db, actor: str, project: str, name: str, upto: dict[str, int] | None) -> dict[str, Any]:
     gone = access.hidden(db, actor, project)  # (their Skills' blobs are not collected either)
+    filed = categories.of_project(db, project)
     defs, blobs = [], {}
     for d in db.execute("SELECT * FROM definition WHERE project_id=? ORDER BY created_seq", (project,)).fetchall():
         if d["def_id"] in gone or (upto is not None and d["def_id"] not in upto):
@@ -777,6 +778,8 @@ def _document(db, actor: str, project: str, name: str, upto: dict[str, int] | No
                          "note": r["note"]})
         defs.append({"key": d["def_id"], "kind": d["kind"], "name": d["name"], "archived": bool(d["archived"]),
                      "revisions": revs})
+        if d["def_id"] in filed:  # (left out when unfiled: an export without categories reads as before)
+            defs[-1]["category"] = filed[d["def_id"]]
     return {"format": FORMAT, "name": name, "definitions": defs, "blobs": blobs}
 
 
@@ -915,6 +918,7 @@ def _import(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     for d in doc["definitions"]:
         if d.get("archived"):
             service.archive(db, actor, dmap[d["key"]], True)
+        categories.restore(db, actor, dmap[d["key"]], d.get("category"))
     return {"project": pid, "definitions": dmap, "revisions": rmap,
             "plan": {"name": body.get("name") or doc["name"],
                      "definitions": [{"name": d["name"], "kind": d["kind"], "revisions": len(d["revisions"])}

@@ -2037,6 +2037,11 @@ which close with Escape.
   Edit the draft, **Validate** (every problem points at its field), **Save draft**, then **Freeze revision**. A
   revision never changes; editing again opens a new draft from it. **Dependents** shows who pins the revision.
   **Archive** hides a component from pickers without breaking anything that pins it.
+- **Categories.** In **Library → Components**, select **#** beside any definition and type or choose a category.
+  Then select **File** (or **Move** if it already has one). **Clear** removes its category. Use **By kind** or
+  **By category** above the list to group definitions, and the category menu to show one category or only
+  **Uncategorized** definitions. Categories belong to the project and are kept when you export and import it.
+  Filing a definition does not change its drafts or revisions. Existing projects start uncategorized.
 - **Each kind has its own form.** You never write a component as JSON.
   - **Model**: pick the adapter, then its model identifier (a separate field), and fill in the settings it
     declares. A new Model shows all its fields at once, greyed out until you choose an adapter. Choosing one fills

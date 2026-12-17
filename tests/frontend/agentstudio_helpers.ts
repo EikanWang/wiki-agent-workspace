@@ -121,7 +121,7 @@ export async function skill(view: Locator, name: string, root: string, text: str
   await freeze(ed);
   return ed;
 }
-export type CatalogItem = { definition: string; kind: string; name: string; revisions: { revision: string; number: number }[] };
+export type CatalogItem = { definition: string; kind: string; name: string; category?: string | null; revisions: { revision: string; number: number }[] };
 export const catalog = async (call: Call, store: string, project: string) =>
   (await call("GET", `/studio/stores/${store}/projects/${project}/catalog`)).body.definitions as CatalogItem[];
 export const latest = (items: CatalogItem[], name: string) => {

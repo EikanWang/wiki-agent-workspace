@@ -19,7 +19,7 @@ def _dump(path):
     db = sqlite3.connect(path)
     have = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'copilot_*' AND name NOT GLOB 'planner_*' "
                                      "AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'force_*' AND name != 'schema_migration' "
-                                     "AND name NOT IN ('workflow_machine', 'machine_call')")]
+                                     "AND name NOT IN ('workflow_machine', 'machine_call', 'definition_category')")]
     out = {}
     for t in have:  # without what 010_machines adds (run_meta.machine: NULL for the runs before it)
         cols = [c[1] for c in db.execute(f'PRAGMA table_info("{t}")') if (t, c[1]) != ("run_meta", "machine")]
@@ -71,8 +71,8 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     # this build opens it only once it is initialized (the step an upgrade needs; nothing is lost without it)
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 15
-    assert store.initialize(path)["schema"] == 15  # idempotent
+    assert store.initialize(path)["schema"] == 16
+    assert store.initialize(path)["schema"] == 16  # idempotent
     assert _dump(path) == before
     db = sqlite3.connect(path)
     assert db.execute("SELECT count(*) FROM run_meta WHERE machine IS NOT NULL").fetchone()[0] == 0

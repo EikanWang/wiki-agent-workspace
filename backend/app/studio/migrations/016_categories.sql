@@ -1,0 +1,3 @@
+-- 016 categories: the category a project's definition is filed under in the project's Library (any kind; one category per definition, none when it has no row). Organisation only: no draft, revision, pin or run reads it, and setting or clearing it changes none of them.
+CREATE TABLE definition_category(def_id TEXT PRIMARY KEY REFERENCES definition, project_id TEXT NOT NULL REFERENCES project, category TEXT NOT NULL CHECK(length(category) BETWEEN 1 AND 64), set_by TEXT NOT NULL, set_seq INTEGER NOT NULL) STRICT;
+CREATE INDEX definition_category_project ON definition_category(project_id, category);

@@ -1,5 +1,5 @@
 /* Agent Studio (Run Time): one workspace (a store) at a time, its projects, the components of a project (workflows, Agents,
-   Skills, models, types, tools, policies, roles) and the runs of its workflows. A workflow opens in the Designer
+   Skills, models, types, tools, policies, roles; listed by kind or by category, studio/StudioDefinitions.tsx) and the runs of its workflows. A workflow opens in the Designer
    (studio/StudioDesigner.tsx: the shared native canvas with its runs and debugger in one workspace); every other
    component in its own editor (studio/StudioEditors.tsx: one form per kind, never a JSON body). Runs are driven by
    the server. Design Time is shown and disabled (a later milestone). */
@@ -21,6 +21,7 @@ import { StudioLibrary } from "./studio/StudioCatalog";
 import StudioDesigner, { type DesignerGuard } from "./studio/StudioDesigner";
 import ComponentEditor from "./studio/StudioEditors";
 import { ProjectPanel } from "./studio/StudioComposition";
+import { DefinitionList } from "./studio/StudioDefinitions";
 import StudioProjectAgent from "./studio/StudioProjectAgent";
 import { ForcePanel } from "./studio/ForcePanel";
 import { confirmLeaveForces, forceDirty } from "./studio/forceApi";
@@ -38,7 +39,6 @@ export function useStudioNav(): [StudioNav, (n: StudioNav) => void] {
   const set = useCallback((n: StudioNav) => { setNav(n); writePersistentState("studio.nav", n.store ? n : null); }, []);
   return [nav, set];
 }
-const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles", source: "Sources", agentsmd: "AGENTS.md files" };
 
 // The picker belongs to Studio, independent of the WAW sidebar and of the active editor.
 interface SharedProps { version: number; onChanged: () => void; leaveRef: WorkflowLeave }
@@ -818,22 +818,7 @@ function Components({ paneSize, store, project, items, sel, onSel, onChanged, on
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "type" ? "TypeName" : "name"} aria-label="Component name" data-testid="as-new-name" />
         <button className="btn small" disabled={!name.trim()} data-testid="as-new-go">Create</button>
       </form>
-      <strong className="small">Project definitions</strong>
-      {KINDS.map((k) => {
-        const list = (items ?? []).filter((i) => i.kind === k);
-        if (!list.length) return null;
-        return (
-          <div key={k} className="as-kind" data-kind={k}>
-            <div className="small muted">{KIND_LABEL[k]}</div>
-            <ul className="as-list">
-              {list.map((i) => (
-                <li key={i.definition}><button className={sel === i.definition ? "active" : ""} onClick={() => onSel(i.definition, k)} data-testid="as-item" data-kind={k} data-name={i.name}>
-                  {i.name} <span className="muted small">{i.revisions.length ? `r${i.revisions[i.revisions.length - 1].number}` : "draft"}</span></button></li>
-              ))}
-            </ul>
-          </div>
-        );
-      })}
+      <DefinitionList store={store} items={items ?? []} sel={sel} onSel={onSel} onChanged={onChanged} onMsg={onMsg} />
       <ProjectPanel store={store} project={project} onImported={onImported} />
     </div>
   );

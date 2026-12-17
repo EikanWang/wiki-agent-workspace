@@ -1025,7 +1025,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…015` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…016` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`, and `014_agentsmd` rebuilds it again for `agentsmd` (after `013_task_forces` adds the Task Force tables); the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1727,3 +1727,19 @@ a discussion removes its row only (the missions launched from it stay); a projec
 | `created` | REAL | Creation time (Unix seconds). |
 | `updated` | REAL | Last recorded change (Unix seconds). |
 | `body` | TEXT (JSON) | `messages` (`{role, text}`, role `user` or `assistant`) and `drafts` (`{id, objective, tasks, mission?}`). |
+
+### `definition_category`
+
+The category a definition of a project is filed under in the project's Library (since 016; see
+[AGENT_STUDIO.md](AGENT_STUDIO.md#categories)). Any kind; at most one per definition; a definition without a row has
+no category. Organisation only: no draft, revision, pin, release or run reads it, and setting, changing or clearing
+it (`PUT /api/v1/studio/stores/{name}/definitions/{def_id}/category`) writes none of them. Stores made before 016 start
+with every definition uncategorized.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `def_id` | TEXT PK FK → `definition` | The definition. |
+| `project_id` | TEXT FK → `project` | Its project (the scope of the category names; index `definition_category_project`). |
+| `category` | TEXT | Category name: one line of 1…64 characters, inner whitespace collapsed; a name that differs from one already used in the project only in case takes that spelling. |
+| `set_by` | TEXT | Principal that filed it last. |
+| `set_seq` | INTEGER | Clock value. |

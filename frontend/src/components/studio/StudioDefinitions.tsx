@@ -1,0 +1,109 @@
+/* The project's definitions in the Library's component list (AgentStudio.tsx `Components`): grouped by kind or by
+   category, narrowed to one category (or the uncategorized ones), and filed under a category, moved to another or
+   cleared in place (PUT …/definitions/{id}/category). A category is organisation only: it changes no draft or revision. */
+import { useState } from "react";
+import { type Item, KINDS, type Kind, sput, storePath } from "../agentStudioApi";
+import { usePersistentState } from "../../persist";
+import { cap, errText, type Msg } from "./common";
+
+export const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles", source: "Sources", agentsmd: "AGENTS.md files" };
+const KIND_NAME: Record<Kind, string> = { workflow: "workflow", agent: "Agent", skill: "Skill", model: "model", type: "type", tool: "tool", policy: "policy", role: "role", source: "source", agentsmd: "AGENTS.md" };
+type Group = "kind" | "category";
+/** "all", "none" (uncategorized) or `c:<category>` */
+type Filter = string;
+const catOf = (i: Item) => i.category || null;
+
+export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
+  store: string; items: Item[]; sel: string | null; onSel: (id: string, kind: Kind) => void; onChanged: () => void; onMsg: (m: Msg) => void;
+}) {
+  const [stored, setGroup] = usePersistentState<Group>("studio.definitions.group", "kind");
+  const group: Group = stored === "category" ? "category" : "kind";
+  const [filter, setFilter] = useState<Filter>("all");
+  const [filing, setFiling] = useState<string | null>(null);
+  const counts = new Map<string, number>();
+  for (const i of items) { const c = catOf(i); if (c) counts.set(c, (counts.get(c) ?? 0) + 1); }
+  const categories = [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const unfiled = items.filter((i) => !catOf(i)).length;
+  // a category that no longer has a definition (all moved or cleared) shows everything again
+  const shown: Filter = filter === "none" ? (unfiled ? "none" : "all") : filter.startsWith("c:") && !counts.has(filter.slice(2)) ? "all" : filter;
+  const visible = items.filter((i) => shown === "all" || (shown === "none" ? !catOf(i) : catOf(i) === shown.slice(2)));
+  const rank = (k: Kind) => KINDS.indexOf(k);
+  const groups: { key: string; label: string; list: Item[] }[] = group === "kind"
+    ? KINDS.map((k) => ({ key: `k:${k}`, label: KIND_LABEL[k], list: visible.filter((i) => i.kind === k) }))
+    : [...categories.map((c) => ({ key: `c:${c}`, label: c, list: visible.filter((i) => catOf(i) === c) })),
+      { key: "none", label: "Uncategorized", list: visible.filter((i) => !catOf(i)) }]
+      .map((g) => ({ ...g, list: [...g.list].sort((a, b) => rank(a.kind) - rank(b.kind)) }));
+  return <>
+    <div className="as-def-head">
+      <strong className="small">Project definitions</strong>
+      {items.length > 0 && <div className="as-def-tools">
+        <select aria-label="Group definitions" value={group} onChange={(e) => setGroup(e.target.value as Group)} data-testid="as-def-group">
+          <option value="kind">By kind</option>
+          <option value="category">By category</option>
+        </select>
+        <select aria-label="Show category" value={shown} onChange={(e) => setFilter(e.target.value)} data-testid="as-def-filter">
+          <option value="all">All categories</option>
+          {categories.map((c) => <option key={c} value={`c:${c}`}>{c} ({counts.get(c)})</option>)}
+          {categories.length > 0 && unfiled > 0 && <option value="none">Uncategorized ({unfiled})</option>}
+        </select>
+      </div>}
+    </div>
+    {groups.map((g) => g.list.length > 0 && (
+      <div key={g.key} className="as-kind" data-kind={g.key.startsWith("k:") ? g.key.slice(2) : undefined}
+        data-category={group === "category" ? (g.key === "none" ? "" : g.label) : undefined} data-testid="as-def-group-list">
+        <div className="small muted">{g.label}</div>
+        <ul className="as-list">
+          {g.list.map((i) => <li key={i.definition}>
+            <div className="as-item-row">
+              <button className={sel === i.definition ? "active" : ""} onClick={() => onSel(i.definition, i.kind)} data-testid="as-item" data-kind={i.kind}
+                data-name={i.name} data-category={catOf(i) ?? ""}>
+                {i.name} <span className="muted small">{i.revisions.length ? `r${i.revisions[i.revisions.length - 1].number}` : "draft"}</span>
+                {group === "kind" ? catOf(i) && <span className="as-cat-tag small" title="Category">{catOf(i)}</span>
+                  : <span className="muted small"> · {KIND_NAME[i.kind]}</span>}
+              </button>
+              <button className="as-cat-edit small" aria-expanded={filing === i.definition} aria-label={`Category of ${i.name}`}
+                title={catOf(i) ? `Category: ${catOf(i)}. Change or clear it` : "File under a category"} data-testid="as-item-category"
+                onClick={() => setFiling(filing === i.definition ? null : i.definition)}>#</button>
+            </div>
+            {filing === i.definition && <CategoryForm store={store} item={i} categories={categories}
+              onDone={(saved) => { setFiling(null); if (saved !== undefined) { onChanged(); onMsg({ text: saved ? `${i.name} filed under ${saved}` : `${i.name} has no category now` }); } }}
+              onError={(text) => onMsg({ text, error: true })} />}
+          </li>)}
+        </ul>
+      </div>
+    ))}
+    {items.length > 0 && !visible.length && <span className="small muted">No definitions in this category.</span>}
+  </>;
+}
+
+/** File one definition under a category: a new name, or one of the project's (offered as you type). */
+function CategoryForm({ store, item, categories, onDone, onError }: {
+  store: string; item: Item; categories: string[]; onError: (text: string) => void;
+  /** the category saved (null: cleared), or undefined when closed without a change */
+  onDone: (saved?: string | null) => void;
+}) {
+  const [text, setText] = useState(item.category ?? "");
+  const [busy, setBusy] = useState(false);
+  const list = `as-cat-${item.definition}`;
+  const save = async (category: string | null) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await sput<{ category: string | null }>(`${storePath(store)}/definitions/${cap(item.definition)}/category`, { category });
+      onDone(r.category);
+    } catch (e) { onError(errText(e)); setBusy(false); }
+  };
+  const trimmed = text.trim();
+  return <form className="as-cat-form" data-testid="as-category-form" aria-label={`Category of ${item.name}`}
+    onSubmit={(e) => { e.preventDefault(); if (trimmed && trimmed !== item.category) void save(trimmed); else onDone(); }}
+    onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onDone(); } }}>
+    <input autoFocus value={text} maxLength={64} list={list} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder="Category"
+      aria-label="Category name" data-testid="as-category-input" />
+    <datalist id={list}>{categories.map((c) => <option key={c} value={c} />)}</datalist>
+    <div className="as-row">
+      <button className="btn small primary" disabled={busy || !trimmed} data-testid="as-category-save">{item.category ? "Move" : "File"}</button>
+      {item.category && <button type="button" className="btn small" disabled={busy} onClick={() => void save(null)} data-testid="as-category-clear">Clear</button>}
+      <button type="button" className="btn small" disabled={busy} onClick={() => onDone()}>Cancel</button>
+    </div>
+  </form>;
+}

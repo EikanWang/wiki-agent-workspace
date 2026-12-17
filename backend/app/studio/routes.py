@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import access, debug, discussion, forks, machine, observations, planner, quickagent, release, runs, service, store
+from . import access, categories, debug, discussion, forks, machine, observations, planner, quickagent, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -657,6 +657,14 @@ def archive(name: str, def_id: str, request: Request, body: dict[str, Any] = Bod
             ctx: AppContext = Depends(require_auth_mutating)):
     h = _host(ctx, name)
     return h.session.write(service.archive, _actor(request, h), def_id, bool(body.get("archived", True)))
+
+
+@router.put("/stores/{name}/definitions/{def_id}/category")
+def put_category(name: str, def_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                 ctx: AppContext = Depends(require_auth_mutating)):
+    """File the definition under a category of its project ({category}; null or blank clears it)."""
+    h = _host(ctx, name)
+    return h.session.write(categories.set_category, _actor(request, h), def_id, body.get("category"))
 
 
 @router.post("/stores/{name}/inputs", status_code=201)

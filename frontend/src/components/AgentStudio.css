@@ -366,3 +366,17 @@
 .as-launch-dialog .as-launch-lock { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .as-launch-dialog .as-launch-lock:disabled { opacity: 0.7; }
 .as-launch-dialog .as-launch-prefill { margin: 0 0 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.as-def-head { display: flex; flex-direction: column; gap: 4px; }
+.as-def-tools { display: flex; flex-wrap: wrap; gap: 4px; }
+.as-def-tools select { flex: 1 1 110px; min-width: 0; }
+.as-item-row { display: flex; align-items: stretch; gap: 2px; }
+.as-item-row > button:first-child { flex: 1; min-width: 0; }
+.as-components .as-list .as-cat-edit { flex: none; width: auto; padding: 2px 7px; color: var(--muted); }
+.as-components .as-list .as-cat-edit[aria-expanded=true] { color: var(--primary); }
+.as-cat-tag { display: inline-block; margin-left: 4px; padding: 0 5px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-weight: normal; }
+.as-cat-form { display: flex; flex-direction: column; gap: 4px; padding: 4px 6px 8px; }
+.as-cat-form input { width: 100%; }
+/* the form sits inside the list: its buttons are buttons, not list rows */
+.as-components .as-list .as-cat-form .btn { width: auto; text-align: center; padding: 3px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); }
+.as-components .as-list .as-cat-form .btn:hover:not(:disabled) { border-color: var(--primary); }
+.as-components .as-list .as-cat-form .btn.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; }

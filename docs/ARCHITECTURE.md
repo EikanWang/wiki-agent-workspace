@@ -235,6 +235,8 @@ backend/app/
                    impact and its adoption refused at the port, one collection row exposed through a projection
                    task), catalogview.py (the component library over the store: callers, archive, hidden callers
                    left out; a run's pins resolved exactly or missing_pin, no fallback; the launch check),
+                   categories.py (the category each definition is filed under in its project's Library,
+                   definition_category; organisation only, no draft or revision written),
                    modelspec.py (a provider's declared model capabilities and a Model's pinned fields: model
                    identifier, modalities, structured output, tool support, limits, connection),
                    editors.py (isolated component checks: Model prompt test, Tool preview / execute
@@ -708,6 +710,8 @@ frontend/src/
                    open a child workflow's own Designer in a tab of the root Designer; every tab stays mounted,
                    with a caller bar),
                    StudioProjectAgent (New Project / Agent, with AgentCliChoice for the planning CLI),
+                   StudioDefinitions (the Library's project definitions by kind or category, a category
+                   filter and filing a definition under a category),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
                    TypeEditor, StudioData (the data inspector: DataEditor's ValueEditor on value versions, attachments,
                    projection preview, type impact, row exposure), StudioCatalog (Library.tsx's LibraryView through
