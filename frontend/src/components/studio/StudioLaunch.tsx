@@ -14,7 +14,7 @@ import FolderPicker from "../FolderPicker";
 import { readPersistentState, writePersistentState } from "../../persist";
 import { type DefView, requestId, type Rule, type RunView, sget, spost, storePath, studioToken } from "../agentStudioApi";
 import { cap, errText, j, type Msg, runName } from "./common";
-import { LaunchMachinePick, launchMachine, useAssignment } from "./StudioMachine";
+import { LaunchMachinePick, launchMachine, useAssignmentState } from "./StudioMachine";
 import type { ValueVersion } from "./StudioData";
 import { setHostLive, useLive } from "./useLive";
 
@@ -94,17 +94,19 @@ function resolve(t: T | string | undefined, types: Record<string, T>): T | null 
   for (let i = 0; i < 10 && r?.ref; i++) r = hasOwn(types, r.ref) ? types[r.ref] : undefined;
   return r ?? null;
 }
-/** Whether any part of a type is not public (its values are not copied into an editable field). */
-function restricted(t: T | string | undefined, types: Record<string, T>, depth = 0): boolean {
+/** Whether a value of a type may be shown and copied: every part of the type is known and public (a type not read
+    yet, or a reference that does not resolve, is not). */
+function publicOnly(t: T | string | undefined, types: Record<string, T>, depth = 0): boolean {
+  if (depth > 12) return false;
   let r: T | undefined = typeof t === "string" ? { ref: t } : t;
-  for (let i = 0; i < 10 && r; i++) {
-    if (r.visibility && r.visibility !== "public") return true;
+  for (let i = 0; r; i++) {
+    if (i >= 10 || (r.visibility && r.visibility !== "public")) return false;
     if (!r.ref) break;
     r = hasOwn(types, r.ref) ? types[r.ref] : undefined;
   }
-  if (!r || depth > 12) return false;
-  return (r.fields ?? []).some((f) => (!!f.visibility && f.visibility !== "public") || restricted(f.type, types, depth + 1))
-    || (!!r.item && restricted(r.item, types, depth + 1)) || (!!r.value && restricted(r.value, types, depth + 1));
+  if (!r) return false;
+  return (r.fields ?? []).every((f) => (!f.visibility || f.visibility === "public") && publicOnly(f.type, types, depth + 1))
+    && (!r.item || publicOnly(r.item, types, depth + 1)) && (!r.value || publicOnly(r.value, types, depth + 1));
 }
 function kindOf(p: Port, types: Record<string, T>): FieldKind {
   const r = resolve(p.type, types);
@@ -261,7 +263,8 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
   const newest = view.revisions.length ? view.revisions[view.revisions.length - 1].number : null;
   const [number, setNumber] = useState<number | null>(newest);
   const [rev, setRev] = useState<{ revision: string; body: Record<string, unknown> } | null>(null);
-  const [core, setCore] = useState<Record<string, T>>({});
+  // the store's core types; until they are read (or if they cannot be), no version's value is shown
+  const [core, setCore] = useState<Record<string, T> | null>(null);
   const types = useMemo(() => ({ ...core, ...regTypes }), [core, regTypes]);
   const [source, setSource] = useState<string>(from ?? (saved ? "last" : "blank"));
   // a run of the history being read (its inputs prefill the form), or the reason it could not be read
@@ -284,10 +287,17 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
   const [msg, setMsg] = useState<Msg>(null);
   const [browse, setBrowse] = useState<{ port: string; index?: number; start?: string; added?: boolean } | null>(null);
   const browseFrom = useRef<HTMLElement | null>(null);
-  const assignment = useAssignment(store, view.definition);
-  const assigned = assignment && assignment !== "unavailable" ? assignment : null;
+  // the machine assignment: undefined until read; a failed read is not taken for this server (the run would follow
+  // the assignment the server has), so it must be read again or a target chosen for this launch
+  const machine = useAssignmentState(store, view.definition);
+  const assignment = machine.assignment;
+  const assigned = assignment ?? null;
   const host = useLive(base);
   const [savingLive, setSavingLive] = useState(false);
+  // per input, the editor of its new value: a version switch starts a new one (its errors are those of the new one)
+  const [editor, setEditor] = useState<Record<string, number>>({});
+  const editorNow = useRef(editor);
+  editorNow.current = editor;
   const dialog = useRef<HTMLDialogElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const pickerBox = useRef<HTMLDivElement>(null);
@@ -325,6 +335,8 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
   // older versions kept typed values in the browser: they are dropped
   useEffect(() => { writePersistentState(legacyKey(store, view.definition), null); }, [store, view.definition]);
   useEffect(() => { sget<{ types: Record<string, T> }>(`${base}/types`).then((r) => setCore(r.types)).catch(() => undefined); }, [base]);
+  // "this server" picked while the assignment was not known is what following no assignment does
+  useEffect(() => { if (assignment === null && onMachine === "-") setOnMachine(""); }, [assignment]);
   const pick = view.revisions.find((r) => r.number === number);
   useEffect(() => {
     setRev(null);
@@ -394,7 +406,11 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
     const c = usesVersion
       ? { error: version ? (version.type !== p.type ? `v${version.number} is a ${version.type}, this input takes ${p.type}.` : null) : "This value version is not in the project any more.", hint: null }
       : check(p, kind, v, r, types, !!bad[p.name]?.size);
-    return { p, kind, r, versions, version, usesVersion, v, hidden: restricted(p.type, types), ...c };
+    // a version's value is shown (and copied into a new value) only when it is of this input's type, and the type is
+    // read and public in every part
+    const shown = !!version && core !== null && version.type === p.type && publicOnly(p.type, types);
+    const veil = !version ? "—" : core === null ? "🔒 not shown until the types are read" : version.type !== p.type ? "🔒 a value of another type: not shown here" : "🔒 restricted value: not shown here";
+    return { p, kind, r, versions, version, usesVersion, v, shown, veil, ...c };
   });
   const invalid = fields.filter((f) => f.error);
   const stale = mode === "debug" && current ? rules.filter((r) => !sites.includes(r.site)) : [];
@@ -404,7 +420,8 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
   const ready = current && !prefill;
   // a launch waits for the inputs, the machine assignment (where Browse… and the run go), the live setting and the
   // folder picker; one launch at a time
-  const canLaunch = ready && !busy && !browse && assignment !== undefined && !savingLive;
+  const targetKnown = assignment !== undefined || (machine.error !== null && onMachine !== "");
+  const canLaunch = ready && !busy && !browse && targetKnown && !savingLive;
 
   // the first input to fill in has the focus once the inputs are known (otherwise the launch button)
   useEffect(() => {
@@ -432,13 +449,13 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
   }, [!!browse]);
 
   const reports = useRef(new Map<string, (path: string, b: boolean) => void>());
-  const reportFor = useCallback((port: string) => {
-    const k = `${gen}|${port}`;
+  const reportFor = useCallback((port: string, ed: number) => {
+    const k = `${gen}|${port}|${ed}`;
     let f = reports.current.get(k);
     if (!f) {
       const g = gen;
       f = (path: string, b: boolean) => {
-        if (g !== genNow.current) return;  // an editor of an earlier start
+        if (g !== genNow.current || ed !== (editorNow.current[port] ?? 0)) return;  // an editor of an earlier start
         setBad((x) => {
           const s = new Set(x[port] ?? []);
           if (b === s.has(path)) return x;
@@ -455,12 +472,12 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
     const n = { ...x }; delete n[port]; return n;
   });
   const pickVersion = (port: string, vid: string) => {
-    // a new value starts from the version shown, so it can be edited instead of typed again (not a restricted one)
-    if (!vid) {
-      const was = values.find((x) => x.inputVersion === frozen[port]);
-      const f = fields.find((x) => x.p.name === port);
-      if (was && f && !f.hidden && was.type === f.p.type && absent(f.kind, vals[port])) setVal(port, shownValue(f.kind, was.value));
-    }
+    // a new value starts from the version that was chosen, so it can be edited instead of typed again; from an empty
+    // field when that value is not shown. A value typed before a version was chosen is not brought back.
+    const f = fields.find((x) => x.p.name === port);
+    setVal(port, !vid && f?.usesVersion && f.shown && f.version ? shownValue(f.kind, f.version.value) : undefined);
+    setBad((x) => { if (!x[port]) return x; const n = { ...x }; delete n[port]; return n; });
+    setEditor((x) => ({ ...x, [port]: (x[port] ?? 0) + 1 }));
     setFrozen((x) => { const n = { ...x }; if (vid) n[port] = vid; else delete n[port]; return n; });
   };
   const addRule = () => {
@@ -526,7 +543,7 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
     setBrowse(b);
   };
   const target = onMachine === "-" ? "local" : onMachine || assigned?.machine || "local";
-  const canBrowse = assignment !== undefined && !locked;
+  const canBrowse = targetKnown && !locked;
   const verb = mode === "debug" ? "Start debugging" : "Run";
   const title = `${mode === "debug" ? "Debug" : "Run"} ${workflow}`;
   const required = ports.filter((p) => p.required).length;
@@ -597,7 +614,7 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
                     {f.usesVersion ? (
                       <pre className="as-pre as-launch-frozen" data-testid="as-launch-frozen" tabIndex={0} data-focus="" aria-label={`${f.p.name}: the value of ${f.version ? `v${f.version.number}` : "the version"}`}
                         aria-invalid={err ? true : undefined} aria-describedby={described}>
-                        {!f.version ? "—" : f.hidden ? "🔒 restricted value: not shown here" : typeof f.version.value === "string" ? f.version.value : j(f.version.value)}</pre>
+                        {!f.shown || !f.version ? f.veil : typeof f.version.value === "string" ? f.version.value : j(f.version.value)}</pre>
                     ) : f.kind === "document" ? (
                       <span data-focus-wrap=""><DocumentSource media={f.r?.mediaType ?? ""} text={String(f.v ?? "")} label={`${f.p.name}: ${f.p.type} source`} onChange={(v) => setVal(f.p.name, v)} test="as-run-input" port={f.p.name} /></span>
                     ) : f.kind === "prompt" ? (
@@ -624,8 +641,8 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
                         data-testid="as-run-input" data-port={f.p.name} data-enter="" className="as-launch-number" />
                     ) : f.kind === "structured" ? (
                       <div className="as-launch-structured" data-focus-wrap="" aria-describedby={described}>
-                        <ValueEditor t={{ ref: f.p.type }} value={f.v} onChange={(v) => setVal(f.p.name, v)} path={`launch.${f.p.name}`} pp="" name={f.p.name} required={f.p.required}
-                          ctx={{ types, hidden: new Map(), viewer: "", onError: reportFor(f.p.name) }} />
+                        <ValueEditor key={editor[f.p.name] ?? 0} t={{ ref: f.p.type }} value={f.v} onChange={(v) => setVal(f.p.name, v)} path={`launch.${f.p.name}`} pp="" name={f.p.name} required={f.p.required}
+                          ctx={{ types, hidden: new Map(), viewer: "", onError: reportFor(f.p.name, editor[f.p.name] ?? 0) }} />
                       </div>
                     ) : f.kind === "json" ? (
                       <textarea {...common} className="as-json" rows={3} value={String(f.v ?? "")} onChange={(e) => setVal(f.p.name, e.target.value)} data-testid="as-run-input" data-port={f.p.name} placeholder="a JSON value, or text" spellCheck={false} />
@@ -641,13 +658,14 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
             <fieldset className="as-launch-section" data-testid="as-launch-where">
               <legend>Where it runs</legend>
               <div className="small" data-testid="as-launch-assignment">
-                {assignment === undefined ? "Reading the machine assignment…" : assignment === "unavailable" ? "Machine assignment is not available here: runs run on this server."
-                  : assigned ? <>Assigned to <b>{assigned.machine}</b>{assigned.envScript ? <> · env <code>{assigned.envScript}</code></> : null}{assigned.workDir ? <> · folder <code>{assigned.workDir}</code></> : null}</> : "No machine assigned: runs run on this server."}
-                {assignment !== undefined && assignment !== "unavailable" && <>{" "}<button type="button" className="link-btn" onClick={onAssign} data-testid="as-launch-assign">{assigned ? "Change the assignment…" : "Assign a machine…"}</button></>}
+                {machine.error !== null ? <span className="error-text" role="alert" data-testid="as-launch-assignment-error">The machine assignment could not be read ({machine.error}): where the run goes is not known. Retry, or choose where it runs for this launch.{" "}
+                  <button type="button" className="btn small" onClick={machine.retry} data-testid="as-launch-assignment-retry">Retry</button></span>
+                  : assignment === undefined ? "Reading the machine assignment…" : machine.unsupported ? "Machine assignment is not available here: runs run on this server." : assigned ? <>Assigned to <b>{assigned.machine}</b>{assigned.envScript ? <> · env <code>{assigned.envScript}</code></> : null}{assigned.workDir ? <> · folder <code>{assigned.workDir}</code></> : null}</> : "No machine assigned: runs run on this server."}
+                {assignment !== undefined && !machine.unsupported && <>{" "}<button type="button" className="link-btn" onClick={onAssign} data-testid="as-launch-assign">{assigned ? "Change the assignment…" : "Assign a machine…"}</button></>}
               </div>
               <div className="as-row">
-                <LaunchMachinePick value={onMachine} onChange={setOnMachine} assigned={assigned} />
-                <span className="small muted">{onMachine ? "For this launch only; the assignment stays." : "Follows the assignment."}</span>
+                <LaunchMachinePick value={onMachine} onChange={setOnMachine} assigned={assigned} unknown={machine.error !== null} />
+                <span className="small muted">{onMachine ? "For this launch only; the assignment stays." : machine.error !== null ? "Nothing is launched until a target is chosen." : "Follows the assignment."}</span>
               </div>
               {host && <div className="as-row small">
                 <label><input type="checkbox" checked={host.live} disabled={savingLive || !!studioToken()} onChange={(e) => void changeLive(e.target.checked)} data-testid="as-launch-live" /> Call live models</label>

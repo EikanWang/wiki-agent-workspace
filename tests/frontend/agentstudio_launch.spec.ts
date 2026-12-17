@@ -26,10 +26,11 @@ const GRAPH = {
 };
 
 /** Draft and freeze the workflow Sum in a new Blank project: { project, revision }. */
-async function makeFlow(page: Page, call: Call, store: string) {
+async function makeFlow(page: Page, call: Call, store: string, graph: unknown = GRAPH, before?: (project: string) => Promise<void>) {
   const { project } = await blankProject(page, store);
   const api = `/studio/stores/${store}`;
-  const d = await call("POST", `${api}/drafts`, { project, kind: "workflow", name: "Sum", body: GRAPH, requestId: `d-${store}` });
+  await before?.(project);
+  const d = await call("POST", `${api}/drafts`, { project, kind: "workflow", name: "Sum", body: graph, requestId: `d-${store}` });
   expect(d.status).toBe(201);
   const cur = (await call("GET", `${api}/drafts/${d.body.draft}`)).body;
   const f = await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `f-${store}` });
@@ -524,5 +525,130 @@ test("Agent Studio launch: the shortcuts leave other parts of the page alone and
   await expect(dlg).toHaveCount(0);
   await expect(wf.getByTestId("as-run")).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   expect(posts.runs).toHaveLength(1);
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio launch: an assignment that cannot be read is not taken for this server; nothing launches or browses until a target is known", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `launchm-${Date.now().toString(36)}`;
+  const wf = await openFlow(page, call, store);
+  const posts = await record(page, store);
+  const dlg = page.getByTestId("as-launch-dialog");
+  let fail = true;
+  await page.route(`**/studio/stores/${store}/definitions/*/machine`, (route) => fail && route.request().method() === "GET"
+    ? route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "store locked" } } }) : route.fallback());
+  await wf.getByTestId("as-d-run").click();
+  await expect(dlg).toHaveAttribute("data-ready", "true");
+  await fill(dlg);
+  const alert = dlg.getByTestId("as-launch-assignment-error");
+  await expect(alert).toContainText("could not be read (unavailable: store locked)");
+  await expect(dlg.getByTestId("as-launch-assignment")).not.toContainText("runs run on this server");
+  await expect(dlg.getByTestId("as-launch-assign")).toHaveCount(0);
+  await expect(dlg.getByTestId("as-launch-go")).toBeDisabled();
+  await expect(field(dlg, "repo").getByTestId("as-launch-browse")).toBeDisabled();
+  await input(dlg, "a").press("Control+Enter");
+  await input(dlg, "a").press("Enter");
+  // a retry that fails again keeps it unknown
+  await dlg.getByTestId("as-launch-assignment-retry").click();
+  await expect(alert).toBeVisible();
+  await expect(dlg.getByTestId("as-launch-go")).toBeDisabled();
+  expect(posts.runs).toHaveLength(0);
+  // an explicit target: this server is sent as no machine, not left to the assignment
+  await expect(dlg.getByTestId("as-run-machine")).toHaveValue("");
+  await dlg.getByTestId("as-run-machine").selectOption("-");
+  await expect(field(dlg, "repo").getByTestId("as-launch-browse")).toBeEnabled();
+  await expect(dlg.getByTestId("as-launch-go")).toBeEnabled();
+  await dlg.getByTestId("as-run-machine").selectOption("");
+  await expect(dlg.getByTestId("as-launch-go")).toBeDisabled();
+  await dlg.getByTestId("as-run-machine").selectOption("-");
+  await dlg.getByTestId("as-launch-go").click();
+  await expect(dlg).toHaveCount(0);
+  await expect.poll(() => posts.runs.length).toBe(1);
+  expect(posts.runs[0]).toHaveProperty("machine", null);
+
+  // read again (the server answers now): the dialog follows the assignment as before
+  fail = false;
+  await wf.getByTestId("as-r-design").click();
+  await wf.getByTestId("as-d-run").click();
+  await expect(dlg.getByTestId("as-launch-assignment")).toContainText("No machine assigned");
+  await expect(dlg.getByTestId("as-run-machine")).toHaveValue("");
+  await expect(dlg.getByTestId("as-launch-go")).toBeEnabled();
+  await dlg.getByTestId("as-launch-go").click();
+  await expect(dlg).toHaveCount(0);
+  await expect.poll(() => posts.runs.length).toBe(2);
+  expect(posts.runs[1]).not.toHaveProperty("machine");
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio launch: a version's value is shown and copied only when its type is read, matches and is public; a new value starts from the chosen version", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `launchp-${Date.now().toString(36)}`;
+  const api = `/studio/stores/${store}`;
+  const graph = structuredClone(GRAPH) as any;
+  graph.data.sealed = { type: "Sealed", input: "sealed", required: false };
+  const { project } = await makeFlow(page, call, store, graph, async (project) => {
+    const body = { type: { kind: "record", fields: [{ id: "code", type: { kind: "scalar", base: "string" }, required: true, nullable: false, visibility: "reviewer" }] } };
+    const d = await call("POST", `${api}/drafts`, { project, kind: "type", name: "Sealed", body, layout: {}, requestId: `t-${store}` });
+    expect(d.status, JSON.stringify(d.body)).toBe(201);
+    const cur = (await call("GET", `${api}/drafts/${d.body.draft}`)).body;
+    const f = await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `tf-${store}` });
+    expect(f.status, JSON.stringify(f.body)).toBe(201);
+  });
+  const version = async (port: string, type: string, value: unknown) => {
+    const r = await call("POST", `${api}/inputs`, { project, port, type, value, requestId: `v-${port}-${type}-${Date.now()}` });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+  };
+  await version("b", "Integer", 41);
+  await version("a", "Text", "OTHERTYPE");  // a version of the port a, of another type than its Integer
+  await version("sealed", "Sealed", { code: "TOPSECRET" });
+  await version("receipt", "AttemptReceipt", { op: "build", role: "maker", attempt: 2, records: [] });
+  const wf = await openSum(page, store);
+  const dlg = page.getByTestId("as-launch-dialog");
+  const ver = (port: string) => dlg.locator(`[data-testid="as-run-version"][data-port="${port}"]`);
+  const frozen = (port: string) => field(dlg, port).getByTestId("as-launch-frozen");
+
+  // while the store's types are read, no version's value is shown or copied
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route(`**/studio/stores/${store}/types`, async (route) => { await held; return route.continue(); });
+  await wf.getByTestId("as-d-run").click();
+  await expect(dlg).toHaveAttribute("data-ready", "true");
+  await ver("b").selectOption({ label: "v1" });
+  await expect(frozen("b")).toHaveText("🔒 not shown until the types are read");
+  await ver("b").selectOption("");
+  await expect(input(dlg, "b")).toHaveValue("");
+  release();
+
+  // a matching public version is shown, and a new value starts from it, not from what was typed before
+  await expect(field(dlg, "b")).toHaveAttribute("data-kind", "integer");
+  await input(dlg, "b").fill("5");
+  await ver("b").selectOption({ label: "v1" });
+  await expect(frozen("b")).toHaveText("41");
+  await ver("b").selectOption("");
+  await expect(input(dlg, "b")).toHaveValue("41");
+
+  // a version of another type, or of a type with restricted fields: still selectable, never shown nor copied
+  await input(dlg, "a").fill("3");
+  await ver("a").selectOption({ label: "v1" });
+  await expect(frozen("a")).toHaveText("🔒 a value of another type: not shown here");
+  await ver("a").selectOption("");
+  await expect(input(dlg, "a")).toHaveValue("");
+  await ver("sealed").selectOption({ label: "v1" });
+  await expect(frozen("sealed")).toHaveText("🔒 restricted value: not shown here");
+  await ver("sealed").selectOption("");
+  await expect(field(dlg, "sealed").getByTestId("dat-edit-launch_sealed_set")).toBeVisible();
+  expect(await dlg.innerText()).not.toMatch(/TOPSECRET|OTHERTYPE/);
+  await ver("sealed").selectOption({ label: "v1" });
+
+  // a structured value with errors, then a version and back: the new value is the version's, without the old errors
+  const receipt = field(dlg, "receipt");
+  await receipt.getByTestId("dat-edit-launch_receipt_set").click();
+  await dlg.getByTestId("as-launch-go").click();
+  await expect(receipt).toHaveAttribute("data-invalid", "true");
+  await ver("receipt").selectOption({ label: "v1" });
+  await expect(receipt).toHaveAttribute("data-invalid", "false");
+  await ver("receipt").selectOption("");
+  await expect(receipt).toHaveAttribute("data-invalid", "false");
+  expect(await receipt.locator("input").evaluateAll((xs) => xs.map((x) => (x as HTMLInputElement).value))).toEqual(expect.arrayContaining(["build", "maker"]));
   expect(errs).toEqual([]);
 });

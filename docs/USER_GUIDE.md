@@ -2318,14 +2318,19 @@ which close with Escape.
     of folders has one row per folder, with **+ Add folder**, **Browse and add…**, ↑ and ✕. Numbers, true/false and
     choices have their own controls, a document its source editor, and a structured value the typed value editor.
     If the input already has value versions, pick one (**v1**, **v2** …) instead of **a new value…**. Choosing
-    **a new value…** after a version starts from that version's value (not for a type with restricted fields, whose
-    value is not shown either). A list that is not given is left out (an optional one) or marked (a required one);
+    **a new value…** after a version starts from that version's value, not from what you typed before choosing it.
+    A version's value is shown, and copied, only when it has the input's type and that type is read and public in
+    every part. Otherwise, the dialog shows 🔒 and the new value starts empty: for a version of another type, for a
+    type with restricted fields, or while the types are still being read. Such a version can still be chosen. A list that is not given is left out (an optional one) or marked (a required one);
     **Use an empty list** gives an empty list, which is a value and is sent; **Leave out** clears an optional list.
     A folder of only spaces counts as no folder, and folders are sent without surrounding spaces; other list items
     are sent as typed.
   - **Where it runs**: the workflow's machine assignment, which the dialog shows but never changes (**Change the
     assignment…** opens it in **Runs & history**). **runs on** picks another machine or this server for this launch
-    only. **Call live models** is the host-wide **Live model calls** setting. **Budget** limits the activations: a
+    only. If the assignment cannot be read, the dialog says so with **Retry**: it doesn't assume this server, and
+    nothing launches and **Browse…** stays off until the read succeeds or you pick a target under **runs on** (**this
+    server** included). A server without machine assignments runs everything on itself, as before.
+    **Call live models** is the host-wide **Live model calls** setting. **Budget** limits the activations: a
     whole number from 1 to 512, or empty for the default.
   - In debug mode, **Breakpoints and assertions**: pick breakpoint or assertion, the node (the one selected on the
     canvas is suggested), an optional Round (a whole number from 1) and, for an assertion, its expression, then

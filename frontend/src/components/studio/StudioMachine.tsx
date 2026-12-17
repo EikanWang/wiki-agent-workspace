@@ -1,7 +1,7 @@
 /* The machine a workflow runs on (one of the Machines view's, over SSH): its assignment (machine, env script, work
    folder, command limit), the launch override, and a run's machine trace (every command and agent turn it ran there). */
-import { useEffect, useRef, useState } from "react";
-import { get, type MachineInfo } from "../../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, get, type MachineInfo } from "../../api";
 import { type MachineCall, type RunMachine, sdel, sget, sput, storePath } from "../agentStudioApi";
 import { cap, errText, type Msg, Status } from "./common";
 
@@ -21,19 +21,41 @@ export function useMachines(): string[] {
 export const MACHINE_CHANGED = "studio-machine-changed";
 const machinePath = (store: string, definition: string) => `${storePath(store)}/definitions/${cap(definition)}/machine`;
 
+/** A workflow's assignment as it was read: `assignment` is undefined until it is known (while loading, and after a
+    failed read, whose reason is `error`); `retry` reads it again. A server without machine assignments (no such
+    route: an older one) runs every workflow on itself: null, `unsupported`. */
+export interface AssignmentState { assignment: Assignment | null | undefined; error: string | null; unsupported: boolean; retry: () => void }
+type Read = Omit<AssignmentState, "retry">;
+export function useAssignmentState(store: string, definition: string): AssignmentState {
+  const [st, setSt] = useState<Read>({ assignment: undefined, error: null, unsupported: false });
+  const load = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    const path = machinePath(store, definition);
+    let live = true, n = 0;
+    load.current = () => {
+      const k = ++n;
+      // a reload after a change keeps what is shown until the answer; a retry after a failure reads it afresh
+      setSt((x) => (x.error !== null ? { assignment: undefined, error: null, unsupported: false } : x));
+      sget<{ assignment: Assignment | null }>(path).then((r) => { if (live && k === n) setSt({ assignment: r.assignment, error: null, unsupported: false }); })
+        .catch((e) => {
+          if (!live || k !== n) return;
+          const none = e instanceof ApiError && (e.status === 404 || e.status === 405);
+          setSt(none ? { assignment: null, error: null, unsupported: true } : { assignment: undefined, error: errText(e), unsupported: false });
+        });
+    };
+    load.current();
+    const on = (e: Event) => { if ((e as CustomEvent<string>).detail === path) load.current(); };
+    window.addEventListener(MACHINE_CHANGED, on);
+    return () => { live = false; window.removeEventListener(MACHINE_CHANGED, on); };
+  }, [store, definition]);
+  const retry = useCallback(() => load.current(), []);
+  return { ...st, retry };
+}
 /** A workflow's assignment as the Designer shows it: undefined while loading, null for this server, "unavailable" when
     the store cannot say (an older server or store): the Designer then simply shows no machine. */
 export function useAssignment(store: string, definition: string): Assignment | null | undefined | "unavailable" {
-  const [a, setA] = useState<Assignment | null | undefined | "unavailable">(undefined);
-  useEffect(() => {
-    const path = machinePath(store, definition);
-    const load = () => { sget<{ assignment: Assignment | null }>(path).then((r) => setA(r.assignment)).catch(() => setA("unavailable")); };
-    load();
-    const on = (e: Event) => { if ((e as CustomEvent<string>).detail === path) load(); };
-    window.addEventListener(MACHINE_CHANGED, on);
-    return () => window.removeEventListener(MACHINE_CHANGED, on);
-  }, [store, definition]);
-  return a;
+  const { assignment, error, unsupported } = useAssignmentState(store, definition);
+  return error !== null || unsupported ? "unavailable" : assignment;
 }
 
 /** The Designer's run bar entry: the machine later runs of the workflow run on; it opens the assignment. */
@@ -101,13 +123,15 @@ export function MachineAssignment({ store, definition, onChange, focus = 0 }: { 
   );
 }
 
-export function LaunchMachinePick({ value, onChange, assigned }: { value: LaunchMachine; onChange: (v: LaunchMachine) => void; assigned: Assignment | null }) {
+/** The launch's machine pick. With the assignment `unknown` (it could not be read) nothing is followed: the first
+    choice is to pick a target, and this server is offered as one. */
+export function LaunchMachinePick({ value, onChange, assigned, unknown = false }: { value: LaunchMachine; onChange: (v: LaunchMachine) => void; assigned: Assignment | null; unknown?: boolean }) {
   const machines = useMachines();
   return (
     <label className="small">runs on{" "}
-      <select value={value} onChange={(e) => onChange(e.target.value)} data-testid="as-run-machine">
-        <option value="">{assigned ? `${assigned.machine} (assigned)` : "this server"}</option>
-        {assigned && <option value="-">this server</option>}
+      <select value={value} onChange={(e) => onChange(e.target.value)} data-testid="as-run-machine" aria-invalid={unknown && !value ? true : undefined}>
+        <option value="">{unknown ? "choose where it runs…" : assigned ? `${assigned.machine} (assigned)` : "this server"}</option>
+        {(assigned || unknown) && <option value="-">this server</option>}
         {machines.filter((m) => m !== assigned?.machine).map((m) => <option key={m} value={m}>{m}</option>)}
       </select>
     </label>
