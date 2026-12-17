@@ -429,6 +429,18 @@ def agent_options(ctx: AppContext = Depends(require_auth)):
             "sources": sorted(source_collections(ctx)), "maxToolCalls": int(engine(ctx).policy.get("maxToolCalls", 0))}
 
 
+class AgentsMdPreviewIn(BaseModel):
+    spec: dict[str, Any] = Field(default_factory=dict)
+    shared: list[Any] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/workflows/agents/agents-md/preview")
+def agents_md_preview(body: AgentsMdPreviewIn, ctx: AppContext = Depends(require_auth)):
+    """The AGENTS.md files a placed Agent spec is given with the workflow's shared files, in order, and the system
+    message part they make, exactly as its calls get it."""
+    return inline.preview(body.spec, body.shared)
+
+
 @router.get("/workflows/registry/manifest")
 def get_manifest(release: str | None = None, ctx: AppContext = Depends(require_auth)):
     """The release manifest (handlers, roles and Skill versions, port schemas, outcomes, default bindings) and its digest."""

@@ -124,7 +124,11 @@ def warnings(cli: str | None, isolate: bool, *, mode: str | None = "cli", remote
         return [_diag("agentsMd.isolate", "not_isolated", f"{cli} also loads the AGENTS.md files it finds by itself "
                       "(isolation is off)", "warning")]
     lim = instructions.limits(cli, mode, remote)
-    return [_diag("agentsMd.isolate", "isolation_limited", lim, "warning")] if lim else []
+    out = [_diag("agentsMd.isolate", "isolation_limited", lim, "warning")] if lim else []
+    if not remote:  # where a run goes is chosen at launch
+        out.append(_diag("agentsMd.isolate", "isolation_remote", "a run launched on a machine: the agent CLI there "
+                         "also loads the AGENTS.md files it finds on the machine (they cannot be turned off)", "info"))
+    return out
 
 
 
@@ -165,6 +169,9 @@ def preview(db: Any, actor: str, project: str, body: dict[str, Any]) -> dict[str
     mb = json.loads(m["body"]) if m is not None else {}
     from .impls import hostcli
     cli = (mb.get("settings") or {}).get("provider") if mb.get("provider") == hostcli.REF else None
+    lm = body.get("liveModel")  # a live Model chosen in the inspector, not applied yet: its CLI is the one asked
+    if isinstance(lm, dict) and isinstance(lm.get("provider"), str) and lm["provider"]:
+        cli = lm["provider"]
     chosen = isinstance(choice, dict)
     return {"chosen": chosen, "inherit": bool(chosen and choice.get("inherit")), "isolate": chosen and isolates({"agentsMd": choice}),
             "files": files, "bytes": sum(f["bytes"] for f in files), "stale": stale, "cli": cli,
@@ -190,9 +197,15 @@ def read_host_file(path: str) -> dict[str, Any]:
     p = instructions.check_files([path])
     if not p:
         raise ApiError(400, "INVALID_AGENTS_MD", "give an instruction file's absolute path (a Markdown file)")
-    data = Path(p[0]).read_bytes()
+    try:
+        with Path(p[0]).open("rb") as fh:
+            data = fh.read(instructions.MAX_FILE + 1)  # never more than the limit and one byte
+    except OSError as exc:
+        raise ApiError(400, "agents_md_unreadable", f"{p[0]} could not be read: {exc.strerror or exc}",
+                       {"diagnostics": [_diag("path", "agents_md_unreadable", f"{p[0]} could not be read")]}) from None
     if len(data) > instructions.MAX_FILE:
-        raise ApiError(400, "agents_md_too_large", f"{p[0]} has {len(data)} bytes: an AGENTS.md file has at most "
-                       f"{instructions.MAX_FILE // 1024} KB")
+        raise ApiError(400, "agents_md_too_large", f"{p[0]} has more than {instructions.MAX_FILE // 1024} KB: an "
+                       f"AGENTS.md file has at most {instructions.MAX_FILE // 1024} KB",
+                       {"diagnostics": [_diag("path", "agents_md_too_large", "the file is too large")]})
     text = data.decode("utf-8", "replace")
     return {"text": text, "origin": {"path": p[0], "sha256": sha256(text)}}

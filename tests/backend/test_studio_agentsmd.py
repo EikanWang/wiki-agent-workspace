@@ -141,10 +141,13 @@ def test_the_preview_shows_the_effective_files_and_what_the_cli_still_loads(st, 
     assert st.r(agentsmd.project_files, st.actor, st.project)[0]["revision"] == team["revision"]
     assert agentsmd.warnings("antigravity", True)[0]["code"] == "isolation_limited"
     assert agentsmd.warnings("opencode", True, mode="server")[0]["code"] == "isolation_limited"
-    assert agentsmd.warnings("opencode", True) == []
+    assert [d["code"] for d in agentsmd.warnings("opencode", True)] == ["isolation_remote"]  # a launch may be remote
     assert agentsmd.warnings("opencode", True, remote=True)[0]["code"] == "isolation_limited"
     assert agentsmd.warnings("opencode", False)[0]["code"] == "not_isolated"
     assert agentsmd.warnings(None, True) == []
+    # a live Model chosen but not applied yet: its CLI decides
+    pv = st.r(agentsmd.preview, st.actor, st.project, {"agentsMd": {"files": []}, "liveModel": {"provider": "codex"}})
+    assert pv["cli"] == "codex"
     monkeypatch.setattr(instructions, "MAX_TOTAL", 15)
     pv = st.r(agentsmd.preview, st.actor, st.project, {"agentsMd": {"inherit": True, "files": [own["revision"]]}})
     assert pv["diagnostics"][0]["code"] == "agents_md_too_large"
@@ -205,3 +208,48 @@ async def test_routes_and_a_live_call_turn_off_the_clis_own_discovery(api, setti
     # the Checker chose nothing: no AGENTS.md text and no isolation, as before
     assert "Cite the file you answer from." not in checker["prompt"]
     assert "OPENCODE_DISABLE_PROJECT_CONFIG" not in checker["env"]
+
+
+def test_every_refresh_of_the_inherited_pins_is_validated_as_it_is_published(st, monkeypatch):
+    team = md(st, "Team", "Team rules.", "project")
+    a = apply(st, new(st), agentsMd={"inherit": True, "files": []})
+    assert a["body"]["agentsMd"]["inherited"] == [team["revision"]]
+    md(st, "Zeta", "z" * 40, "project")  # a new project-wide file makes the refreshed list too large
+    monkeypatch.setattr(instructions, "MAX_TOTAL", 30)
+    with pytest.raises(ApiError) as e:  # Apply: the files of now are checked, not the revision's old pins
+        apply(st, a, instructions="Again.")
+    assert e.value.details["diagnostics"][0]["code"] == "agents_md_too_large"
+    with store.connection(st.path) as db:  # any other path that publishes with a refresh is refused the same way
+        d = service.definition(db, a["definition"])
+        with pytest.raises(ApiError) as e:
+            service.publish_revision(db, st.actor, d, dict(a["body"], instructions="Other."), {})
+        assert e.value.details["diagnostics"][0]["code"] == "agents_md_too_large"
+        # an import keeps the pins it carries
+        kept = service.publish_revision(db, st.actor, d, dict(a["body"], instructions="Other."), {}, refresh=False)
+        assert json.loads(release._rev(db, kept["revision"])["body"])["agentsMd"]["inherited"] == [team["revision"]]
+    monkeypatch.setattr(instructions, "MAX_TOTAL", 256 * 1024)
+    # a project-wide file that is no longer project-wide drops out of the next revision instead of failing it
+    st.edit(team["revision"], lambda b: b.update(scope="agent"))
+    b = apply(st, dict(a, revision=kept["revision"]), instructions="Again.")
+    assert b["body"]["agentsMd"]["inherited"] == [st.r(service.project_agentsmd, st.project)[0][1]]
+
+
+def test_a_host_file_is_read_bounded_and_a_read_error_is_a_diagnostic(tmp_path, monkeypatch):
+    import os
+
+    big = tmp_path / "AGENTS.md"
+    big.write_text("x" * 100)
+    monkeypatch.setattr(instructions, "MAX_FILE", 10)
+    with pytest.raises(ApiError) as e:
+        agentsmd.read_host_file(str(big))
+    assert e.value.code == "agents_md_too_large" and e.value.details["diagnostics"][0]["path"] == "path"
+    monkeypatch.setattr(instructions, "MAX_FILE", 1000)
+    assert agentsmd.read_host_file(str(big))["text"] == "x" * 100
+    if os.geteuid() != 0:
+        big.chmod(0)
+        try:
+            with pytest.raises(ApiError) as e:
+                agentsmd.read_host_file(str(big))
+            assert e.value.status == 400 and e.value.code == "agents_md_unreadable"
+        finally:
+            big.chmod(0o644)

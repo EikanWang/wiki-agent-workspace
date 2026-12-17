@@ -99,10 +99,46 @@ def agents_md_of(spec: Any, shared: list[Any] = ()) -> list[tuple[str, str]]:
     if not isinstance(am, dict):
         return []
     own = am.get("files") if isinstance(am.get("files"), list) else []
+    mine = {f["ref"] for f in own if isinstance(f, dict) and isinstance(f.get("ref"), str) and f["ref"]}
+    # a shared library revision the Agent also lists itself is given once, where the Agent lists it
+    common = [f for f in shared if not (isinstance(f, dict) and f.get("ref") in mine)] if am.get("inherit") else []
     out = []
-    for i, f in enumerate([*(shared if am.get("inherit") else []), *own]):
+    for i, f in enumerate([*common, *own]):
         if isinstance(f, dict) and isinstance(f.get("text"), str):
             out.append((str(f.get("title") or f.get("ref") or f"AGENTS.md {i + 1}"), f["text"]))
+    return out
+
+
+def preview(spec: Any, shared: list[Any] = ()) -> dict[str, Any]:
+    """What an Agent spec is given, exactly as its calls are (runtime.build_request's files_section): the files in
+    order (label, bytes, sha256), the system message part they make and their problems."""
+    from ... import instructions
+
+    files = agents_md_of(spec, list(shared))
+    am = spec.get("agentsMd") if isinstance(spec, dict) else None
+    probs = [*file_problems(list(shared), "shared"), *given_problems(spec, shared, "agentsMd"),
+             *(file_problems(am.get("files", []), "agentsMd.files") if isinstance(am, dict) else [])]
+    return {"files": [{"label": lb, "bytes": len(t.encode()), "sha256": hashlib.sha256(t.encode()).hexdigest()}
+                      for lb, t in files],
+            "bytes": sum(len(t.encode()) for _, t in files), "isolate": isolates(spec),
+            "prompt": instructions.files_section(files) if files else "", "problems": probs,
+            "limits": {"files": instructions.MAX_FILES, "file": instructions.MAX_FILE, "total": instructions.MAX_TOTAL}}
+
+
+def given_problems(spec: Any, shared: list[Any], where: str) -> list[dict[str, Any]]:
+    """The limits of every file an Agent is given together: its own and the shared ones it inherits."""
+    from ... import instructions
+
+    given = agents_md_of(spec, list(shared))
+    total = sum(len(t.encode()) for _, t in given)
+    out = []
+    if total > instructions.MAX_TOTAL:
+        out.append({"path": where, "code": "agents_md_too_large", "message": f"the AGENTS.md files of an Agent have at "
+                    f"most {instructions.MAX_TOTAL // 1024} KB together"})
+    if len(given) > instructions.MAX_FILES:
+        out.append({"path": where, "code": "too_many_agents_md", "repair": "inherit fewer, or list fewer",
+                    "message": f"an Agent is given at most {instructions.MAX_FILES} AGENTS.md files, the workflow's "
+                               f"shared ones it inherits included ({len(given)} given)"})
     return out
 
 
@@ -216,12 +252,7 @@ def problems(agents: Any, base: NativeRegistry, releases: dict[str, Any], shared
             e(ap, "bad_id", "an Agent id starts with a letter, then letters, digits or _ (at most 64)")
             continue
         out += [dict(x, agent=aid) for x in spec_problems(spec, ap, base, releases)]
-        from ... import instructions
-
-        total = sum(len(t.encode()) for _, t in agents_md_of(spec, list(shared)))
-        if total > instructions.MAX_TOTAL:
-            e(f"{ap}.agentsMd", "agents_md_too_large", f"the AGENTS.md files of an Agent have at most "
-              f"{instructions.MAX_TOTAL // 1024} KB together", agent=aid)
+        out += [dict(x, agent=aid) for x in given_problems(spec, shared, f"{ap}.agentsMd")]
     return out
 
 

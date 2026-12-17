@@ -340,16 +340,20 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   pins every file: its own at `agentsMd.files[i]` and the inherited ones, written into the body as
   `agentsMd.inherited` and pinned at `agentsMd.inherited[i]` (a file it also picks itself is given once, where it
   picks it). A later change to a project-wide file reaches the Agent only at its next revision (Apply or Freeze);
-  until then its preview says `stale_agents_md`. Together the files have at most 256 KB and 30 files. The files
+  until then its preview says `stale_agents_md`, and the inspector offers **Refresh the inherited pins** (Apply
+  of the same fields) even with nothing else edited. Every publish that refreshes the inherited pins checks the
+  refreshed files (an over-limit list is refused); an import keeps the pins it carries. Together the files have at most 256 KB and 30 files. The files
   are given, in order, in the system message of every model call of the Agent (after its instructions, before the
   Skill: "Project instructions (AGENTS.md)"), and the call's request records `agentsMd {files: [{name, sha256}],
   isolate}`. With `isolate` the agent CLI of a `provider.host-cli@1` Model runs with its own AGENTS.md discovery
   turned off (opencode: a standalone run without project or global AGENTS.md / CLAUDE.md; codex: its
   project files). **Preview effective instructions** (`POST /stores/{s}/projects/{p}/agents-md/preview` with
-  `{agentsMd}` or `{revision}`, optional `model`, `machine`) lists the files in order with their sizes, the prompt
+  `{agentsMd}` or `{revision}`, optional `model`, `liveModel {provider}` (a live Model chosen, not applied yet),
+  `machine`) lists the files in order with their sizes, the prompt
   part they make and warnings: `isolation_limited` where the CLI still loads files by itself (codex's
   `$CODEX_HOME/AGENTS.md`, Antigravity, the OpenCode server, a remote machine) and `not_isolated` when isolation is
-  off. `GET /stores/{s}/projects/{p}/agents-md` lists the project-wide files of now. An Agent without `agentsMd`
+  off; without `machine` an `isolation_remote` note says a run launched on a machine also loads that machine's
+  files. A frozen revision (also a read-only, older one) previews its own pins. `GET /stores/{s}/projects/{p}/agents-md` lists the project-wide files of now. An Agent without `agentsMd`
   is given no file and is not isolated, exactly as before (its release and requests are unchanged). Export / import
   carries the AGENTS.md revisions and keeps each Agent's pins, inherited ones included.
 - **Skill**: WAW's `SkillPackageEditor`, embedded with `apiBase` on the store's package drafts

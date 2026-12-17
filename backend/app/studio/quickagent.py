@@ -61,6 +61,8 @@ def _free_name(db, project: str, kind: str, base: str) -> str:
 
 
 def _publish(db, actor: str, d, content: dict[str, Any], note: str = "") -> dict[str, Any]:
+    # the inherited AGENTS.md files of now, validated as they are published (not those of the revision applied over)
+    content = service.with_inherited(db, d["project_id"], d["kind"], content)
     diags = service.validate_component(db, d["project_id"], d["kind"], content, actor, d["def_id"])
     errs = service.errors_of(diags)
     if errs:

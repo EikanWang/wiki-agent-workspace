@@ -946,15 +946,23 @@ publish.
 
 An Agent spec may add `agentsMd: {inherit?, files: [{ref?, title?, text}], isolate?}`, and the schema-4 graph a
 top-level `agentsMd: [{ref?, title?, text}]` of shared files. The Agent is given, in order, the shared files (when
-it `inherit`s them) and then its own, in the system message of each model call ("Project instructions
+it `inherit`s them; a shared library revision the Agent also lists itself is given once, where the Agent lists
+it) and then its own, in the system message of each model call ("Project instructions
 (AGENTS.md)"). With `isolate` (default true) its agent CLI runs with its own AGENTS.md discovery turned off, as an
 Agent Studio Agent's (codex still reads `$CODEX_HOME/AGENTS.md`; Antigravity, the OpenCode server and remote
 machines can't turn it off, and the run's job notice says so). A file is either written in place or copied from a
 library revision: `ref` names it (`name@revision`) and its `text` is the copy, so the workflow's own revision pins
 it and a later library revision changes nothing until the author adds it. The library keeps them in
-`index.json` (`agentsMd`): `GET /library/agents-md` lists every file and revision, `POST /library/agents-md
-{name, text, description?, origin?}` adds the next revision, and `POST /library/agents-md/import {path}` reads a
-Markdown file of this server. Diagnostics: `bad_agents_md`, `empty_agents_md`, `agents_md_too_large` (64 KB a
+`index.json` (`agentsMd`) and the Library lists them as components of kind `agentsmd`: `GET /library/agents-md`
+lists every file and revision, `GET /library/agents-md/{name}` one file with each revision's text, digest, origin
+and the workflow revisions that give it (`callers`: head ones, `historical`: older ones), `POST /library/agents-md
+{name, text, description?, origin?, create?, base?}` adds a revision (`create`: revision 1 of a new file, a name
+taken is refused with `NAME_TAKEN`; `base`: the revision revised, a newer one is refused with `STALE_REVISION`;
+the same text and description as the latest revision returns it with `created: false`), and `POST
+/library/agents-md/import {path}` reads a Markdown file of this server (at most 64 KB are read; an unreadable file
+is `agents_md_unreadable`). `POST /workflows/agents/agents-md/preview {spec, shared}` returns what a placed Agent
+spec is given: the files in order (label, bytes, sha256), the exact system-message part its calls get and its
+problems. The limits count every file an Agent is given, the shared ones it inherits included. Diagnostics: `bad_agents_md`, `empty_agents_md`, `agents_md_too_large` (64 KB a
 file, 256 KB an Agent), `too_many_agents_md`, `duplicate_agents_md`, `bad_ref`, `bad_title`, `unknown_field`. The
 files are part of the composed release (`config.inline.agentsMdSha256`, the role's `agentsMd` in the manifest), so
 another text is another digest. An Agent without `agentsMd`, in a graph without one, composes exactly as before.

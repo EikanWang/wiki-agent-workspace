@@ -2,7 +2,19 @@
  * per Agent) and frozen like any component; an Agent chooses its files in order, inherits the project-wide ones,
  * previews what it is given, and its next revision pins them. Each test adds its own store. */
 import { expect, test } from "@playwright/test";
-import { blankProject, catalog, components, create, freeze, latest, login } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, freeze, latest, login, selectNode } from "./agentstudio_helpers";
+
+/** A frozen revision of an AGENTS.md component made through the API (the next one when `definition` is given). */
+async function mdRevision(call: Call, store: string, project: string, name: string, text: string, definition?: string) {
+  const api = `/studio/stores/${store}`;
+  const body = { text, scope: "project" };
+  const d = (await call("POST", `${api}/drafts`, definition ? { project, definition, body, requestId: `md-${text.length}-${Date.now()}` }
+    : { project, kind: "agentsmd", name, body, layout: {}, requestId: `md-${name}-${Date.now()}` })).body;
+  const cur = (await call("GET", `${api}/drafts/${d.draft}`)).body;
+  const f = await call("POST", `${api}/drafts/${d.draft}/freeze`, { generation: cur.generation, requestId: `mdf-${Date.now()}` });
+  expect(f.status, JSON.stringify(f.body)).toBe(201);
+  return { definition: d.definition as string, revision: f.body.revision as string };
+}
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -60,5 +72,48 @@ test("Agent Studio AGENTS.md: write project-wide and per-Agent files, choose the
   const pv = (await call("POST", `/studio/stores/${store}/projects/${project}/agents-md/preview`, { revision: rev })).body;
   expect(pv.files.map((f: { name: string }) => f.name)).toEqual(["Team rules", "Reader rules"]);
   expect(pv.stale).toBe(false);
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio Designer AGENTS.md: a stale pin is refreshed without other edits, and an older revision still previews its own pins", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `amd2-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const team = await mdRevision(call, store, project, "Team", "Team v1.");
+  const wf = await create(view, "workflow", "Uses rules");
+  await wf.getByTestId("ncv-agents").getByTestId("ncv-new-agent").click();
+  await selectNode(wf, "Agent");
+  let edit = wf.getByTestId("as-d-agent-edit");
+  const choice = edit.getByTestId("as-agentsmd-choice");
+  await choice.getByTestId("as-agentsmd-on").check();
+  await expect(choice).toHaveAttribute("data-pinned", "false");
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(wf.getByTestId("as-msg").first()).toContainText("Agent r2 frozen");
+  await expect(edit.getByTestId("as-agentsmd-choice")).toHaveAttribute("data-pinned", "true");
+
+  // a new revision of the project-wide file: the frozen Agent's preview says its pin is old, and offers the refresh
+  await mdRevision(call, store, project, "Team", "Team v2.", team.definition);
+  await edit.getByTestId("as-agentsmd-preview").click();
+  let out = edit.getByTestId("as-agentsmd-preview-out");
+  await expect(out).toHaveAttribute("data-stale", "true");
+  await expect(out.getByTestId("as-agentsmd-prompt")).toContainText("Team v1.");
+  await expect(edit.getByTestId("as-d-agent-apply")).toBeDisabled();  // nothing else was edited
+  await out.getByTestId("as-agentsmd-refresh").click();
+  await expect(wf.getByTestId("as-msg").first()).toContainText("Agent r3 frozen");
+  edit = wf.getByTestId("as-d-agent-edit");
+  await edit.getByTestId("as-agentsmd-preview").click();
+  out = edit.getByTestId("as-agentsmd-preview-out");
+  await expect(out).toHaveAttribute("data-stale", "false");
+  await expect(out.getByTestId("as-agentsmd-prompt")).toContainText("Team v2.");
+
+  // Undo pins r2 again: its inspector is read-only, yet its preview shows the files r2 pins (and no refresh)
+  await wf.getByTestId("as-d-undo").click();
+  await expect(edit).toHaveAttribute("data-revision", /.+/);
+  await expect(edit.getByTestId("as-agentsmd-on")).toBeDisabled();
+  await edit.getByTestId("as-agentsmd-preview").click();
+  out = edit.getByTestId("as-agentsmd-preview-out");
+  await expect(out).toHaveAttribute("data-stale", "true");
+  await expect(out.getByTestId("as-agentsmd-prompt")).toContainText("Team v1.");
+  await expect(out.getByTestId("as-agentsmd-refresh")).toHaveCount(0);
   expect(errs).toEqual([]);
 });

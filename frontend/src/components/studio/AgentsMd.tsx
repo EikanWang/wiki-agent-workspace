@@ -1,7 +1,7 @@
 /* AGENTS.md files in Agent Studio (backend/app/studio/agentsmd.py): the editor of an AGENTS.md component (its Markdown,
    scope and where it was imported from) and an Agent's choice of them (the project-wide files it inherits, its own in
    order, whether the agent CLI's own AGENTS.md discovery is turned off) with a preview of what the Agent is given. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type Diag, type Item, spost } from "../agentStudioApi";
 import { cap, errText, FieldDiags, type Msg, revisions, Status } from "./common";
 import type { EditorCtx } from "./StudioEditors";
@@ -85,10 +85,13 @@ export function AgentsMdForm({ c }: { c: EditorCtx }) {
 
 // --------------------------------------------------------------------------- an Agent's choice
 /** An Agent's AGENTS.md files: off (as before: none given, the CLI's own discovery not turned off) or the project-wide
-    files when it inherits them, then its own in order. `preview` posts to the project's preview route. */
-export function AgentsMdChoice({ base, project, items, value, onChange, model, revision, diags, disabled }: {
+    files when it inherits them, then its own in order. `preview` posts to the project's preview route: of the frozen
+    `revision` (its pinned files) when one is given, else of the choice being edited. `live`: a live Model chosen but
+    not applied yet (its agent CLI decides the warnings). `disabled` locks the choice, never the preview. `onRefresh`:
+    the inspector's Apply of the same fields, offered when the preview says the inherited pins are out of date. */
+export function AgentsMdChoice({ base, project, items, value, onChange, model, live, revision, diags, disabled, onRefresh }: {
   base: string; project: string; items: Item[]; value: unknown; onChange: (v: AgentsMdChoiceValue | null) => void;
-  model?: unknown; revision?: string | null; diags?: Diag[]; disabled?: boolean;
+  model?: unknown; live?: { provider: string } | null; revision?: string | null; diags?: Diag[]; disabled?: boolean; onRefresh?: () => void;
 }) {
   const v = value && typeof value === "object" && !Array.isArray(value) ? value as AgentsMdChoiceValue : null;
   const files = Array.isArray(v?.files) ? v!.files.filter((x): x is string => typeof x === "string") : [];
@@ -99,17 +102,25 @@ export function AgentsMdChoice({ base, project, items, value, onChange, model, r
   const [msg, setMsg] = useState<Msg>(null);
   const set = (p: Partial<AgentsMdChoiceValue>) => { const n: AgentsMdChoiceValue = { inherit: !!v?.inherit, files, isolate: v?.isolate !== false, ...p }; onChange(n); };
   const move = (i: number, d: number) => { const f = [...files]; const [x] = f.splice(i, 1); f.splice(i + d, 0, x); set({ files: f }); };
-  const key = JSON.stringify([v ? { inherit: v.inherit, files, isolate: v.isolate } : null, model ?? null, revision ?? null]);
-  useEffect(() => { setPv(null); }, [key]);
+  const key = JSON.stringify([v ? { inherit: v.inherit, files, isolate: v.isolate } : null, model ?? null, live?.provider ?? null, revision ?? null]);
+  // the preview shown is always of the choice shown: a change drops it, and an answer to an older choice is ignored
+  const current = useRef(key);
+  current.current = key;
+  useEffect(() => { setPv(null); setMsg(null); }, [key]);
   const preview = async () => {
+    const asked = key;
     setMsg(null);
+    const req: Record<string, unknown> = revision ? { revision } : { agentsMd: v ? { inherit: !!v.inherit, files, isolate: v.isolate !== false } : null };
+    if (typeof model === "string" && model) req.model = model;
+    if (live?.provider) req.liveModel = { provider: live.provider };
     try {
-      setPv(await spost<AgentsMdPreview>(`${base}/projects/${cap(project)}/agents-md/preview`,
-        revision ? { revision, ...(model ? { model } : {}) } : { agentsMd: v ? { inherit: !!v.inherit, files, isolate: v.isolate !== false } : null, ...(typeof model === "string" ? { model } : {}) }));
-    } catch (e) { setMsg({ text: errText(e), error: true }); }
+      const r = await spost<AgentsMdPreview>(`${base}/projects/${cap(project)}/agents-md/preview`, req);
+      if (current.current === asked) setPv(r);
+    } catch (e) { if (current.current === asked) setMsg({ text: errText(e), error: true }); }
   };
   return (
-    <fieldset className="wf-fieldset" data-testid="as-agentsmd-choice" data-on={v ? "true" : "false"} disabled={disabled}>
+    <div className="wf-fieldset" data-testid="as-agentsmd-choice" data-on={v ? "true" : "false"} data-pinned={revision ? "true" : "false"}>
+      <fieldset className="as-plain" disabled={disabled} style={{ border: 0, padding: 0, margin: 0 }}>
       <legend>AGENTS.md files</legend>
       <label className="small as-input"><input type="checkbox" checked={!!v} onChange={(e) => onChange(e.target.checked ? { inherit: true, files: [], isolate: true } : null)} data-testid="as-agentsmd-on" aria-label="Choose this Agent's AGENTS.md files" />
         Choose the AGENTS.md files this Agent is given</label>
@@ -138,8 +149,11 @@ export function AgentsMdChoice({ base, project, items, value, onChange, model, r
         {diags && <FieldDiags list={diags} path="agentsMd" />}
         {diags && <FieldDiags list={diags} path="agentsMd.files" />}
       </>}
+      </fieldset>
       <div className="as-row small">
-        <button type="button" className="btn small" onClick={() => void preview()} data-testid="as-agentsmd-preview">Preview effective instructions</button>
+        <button type="button" className="btn small" onClick={() => void preview()} data-testid="as-agentsmd-preview"
+          title={revision ? "The files this frozen revision pins" : "The files the choice being edited would pin now"}>Preview effective instructions</button>
+        <span className="muted" data-testid="as-agentsmd-preview-of">{revision ? "of the frozen revision (its pins)" : "of the unapplied choice"}</span>
         <Status msg={msg} />
       </div>
       {pv && <div className="small" data-testid="as-agentsmd-preview-out" data-stale={pv.stale ? "true" : "false"} data-isolate={pv.isolate ? "true" : "false"}>
@@ -147,8 +161,10 @@ export function AgentsMdChoice({ base, project, items, value, onChange, model, r
           : <div>Not chosen: the Agent is given no AGENTS.md file.</div>}
         <ol>{pv.files.map((f) => <li key={f.revision} data-testid="as-agentsmd-preview-file" data-inherited={f.inherited ? "true" : "false"}>{f.name} · r{f.number}{f.inherited ? " (project-wide, inherited)" : ""} · {kb(f.bytes)}</li>)}</ol>
         {pv.diagnostics.length > 0 && <ul className="as-diags" data-testid="as-agentsmd-warnings">{pv.diagnostics.map((d, i) => <li key={i} className={d.severity === "error" ? "error-text" : "muted"} data-code={d.code}>{d.message}</li>)}</ul>}
+        {pv.stale && onRefresh && <button type="button" className="btn small" onClick={onRefresh} data-testid="as-agentsmd-refresh"
+          title="Freeze the next revision of this Agent with the same fields: it pins the project-wide files of now">Refresh the inherited pins (Apply again)</button>}
         {pv.prompt && <details><summary>The system message part they make</summary><pre className="as-pre" data-testid="as-agentsmd-prompt">{pv.prompt}</pre></details>}
       </div>}
-    </fieldset>
+    </div>
   );
 }

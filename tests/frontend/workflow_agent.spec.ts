@@ -2,6 +2,9 @@
    the workflow itself (+ New Agent, Existing Agent, Agent from Library), validated by the backend, published, run live
    through the isolated fake opencode CLI and pinned in the run's history. Each test makes its own workflows. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { openStudio } from "./agentstudio_helpers";
 
 const TOKEN = "test-access-token-0123456789abcdef";
@@ -472,8 +475,68 @@ test("AGENTS.md files of a placed Agent: a library revision and a written file, 
   }).toEqual([["Shared first."], { inherit: true, files: [{ ref: lib.ref, title: `${name} r1`, text: "Report microseconds." }, { title: "AGENTS.md 2", text: "Round up." }] }]);
   await valid(view);
   await box.getByTestId("ncv-agent-agentsmd-preview").locator("summary").click();
-  const text = await box.getByTestId("ncv-agent-agentsmd-preview-text").textContent();
+  // the backend's text, exactly as the Agent's calls get it: the header, each file's label, in order
+  const pre = box.getByTestId("ncv-agent-agentsmd-preview-text");
+  await expect(pre).toContainText("Project instructions (AGENTS.md)");
+  await expect(pre).toContainText(`----- ${name} r1 -----`);
+  const text = await pre.textContent();
   expect(text!.indexOf("Shared first.")).toBeLessThan(text!.indexOf("Report microseconds."));
   expect(text!.indexOf("Report microseconds.")).toBeLessThan(text!.indexOf("Round up."));
+  await expect(box.getByTestId("ncv-agent-agentsmd-preview-file")).toHaveCount(3);
+  // the same library revision in both lists is given once, where the Agent lists it
+  await box.getByTestId("ncv-agentsmd-shared-list-pick").selectOption(lib.ref);
+  await box.getByTestId("ncv-agentsmd-shared-list-add").click();
+  await expect(box.getByTestId("ncv-agent-agentsmd-preview-file")).toHaveCount(3);
+  await expect(box.getByTestId("ncv-agent-agentsmd-preview-file").first()).toContainText("AGENTS.md 1");
+  expect(errs).toEqual([]);
+});
+
+test("AGENTS.md files in the Library: create, revise and see who gives them; an import is named, never revising another file by accident", async ({ page }) => {
+  const id = "agent-stencil-agentsmd-lib";
+  const { call, errs } = await login(page);
+  const name = `lib-${Date.now().toString(36)}`;
+  await draft(call, placed(id));
+  // the canvas reads the library first (its list is then shared by every picker)
+  let view = await openFromList(page, id);
+  await selectNode(view, "first");
+  await view.getByTestId("ncv-agent-agentsmd-on").check();
+  await expect(view.getByTestId("ncv-agent-agentsmd-own-pick")).toBeVisible();
+
+  await openStudio(page, "components");
+  const lib = page.getByTestId("lib");
+  await lib.getByTestId("lib-agentsmd-create").click();
+  const form = lib.getByTestId("lib-agentsmd-new-file");
+  await form.getByTestId("lib-agentsmd-name").fill(name);
+  await form.getByTestId("lib-agentsmd-description").fill("house rules");
+  await form.getByTestId("lib-agentsmd-text").fill("Rule one.");
+  await form.getByTestId("lib-agentsmd-save").click();
+  const detail = lib.getByTestId("lib-agentsmd");
+  await expect(detail).toHaveAttribute("data-name", name);
+  await detail.getByTestId("lib-agentsmd-revise").click();
+  await detail.getByTestId("lib-agentsmd-text").fill("Rule one.\nRule two.");
+  await detail.getByTestId("lib-agentsmd-save").click();
+  await expect(detail.locator(`[data-testid="lib-revision"][data-ref="${name}@2"]`)).toBeVisible();
+  await expect(lib.getByTestId("lib-message")).toContainText(`Added ${name}@2`);
+
+  // back on the canvas, the picker offers the new revision without a reload
+  view = await openFromList(page, id);
+  await selectNode(view, "first");
+  const box = view.getByTestId("ncv-agent-agentsmd");
+  await expect(box.getByTestId("ncv-agent-agentsmd-own-pick").locator(`option[value="${name}@2"]`)).toHaveCount(1);
+  // a host file in a folder named like that file is not added to it unless asked
+  const dir = path.join(os.tmpdir(), `waw-e2e-${Date.now()}`, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "AGENTS.md"), "Another project's rules.\n");
+  await box.getByTestId("ncv-agent-agentsmd-own-path").fill(path.join(dir, "AGENTS.md"));
+  await box.getByTestId("ncv-agent-agentsmd-own-import").click();
+  await expect(box.getByTestId("ncv-agent-agentsmd-own-import-name")).toHaveValue(name);
+  await expect(box.getByTestId("ncv-agent-agentsmd-own-import-taken")).toBeVisible();
+  await expect(box.getByTestId("ncv-agent-agentsmd-own-import-save")).toBeDisabled();
+  await box.getByTestId("ncv-agent-agentsmd-own-import-name").fill(`${name}-other`);
+  await box.getByTestId("ncv-agent-agentsmd-own-import-save").click();
+  await expect(box.getByTestId("ncv-agent-agentsmd-own-msg")).toHaveText(`imported as ${name}-other@1`);
+  await expect(box.getByTestId("ncv-agent-agentsmd-own-file")).toHaveCount(1);
+  const files = (await call("GET", "/library/agents-md")).body.files as { name: string; revisions: unknown[] }[];
+  expect(files.find((f) => f.name === name)!.revisions).toHaveLength(2);
   expect(errs).toEqual([]);
 });

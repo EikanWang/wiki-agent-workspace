@@ -179,8 +179,9 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
           </select>
         </label>
       </fieldset>
-      <AgentsMdChoice base={base} project={view.project} items={items} value={body.agentsMd} model={body.model} disabled={off}
-        revision={dirty ? null : view.revision} onChange={(v) => { const b = { ...body }; if (v) b.agentsMd = v; else delete b.agentsMd; setBody(b); }} />
+      <AgentsMdChoice base={base} project={view.project} items={items} value={body.agentsMd} model={body.model} live={live} disabled={off}
+        revision={dirty ? null : view.revision} onChange={(v) => { const b = { ...body }; if (v) b.agentsMd = v; else delete b.agentsMd; setBody(b); }}
+        onRefresh={off || dirty || !name.trim() ? undefined : () => void apply()} />
       {diags.length > 0 && <ul className="as-diags small" data-testid="as-d-agent-problems">{diags.map((d, i) => <li key={i} className="error-text" data-code={d.code ?? ""}><code>{d.path || "·"}</code> {d.message}</li>)}</ul>}
       <div className="as-row">
         <button type="button" className="btn small primary" disabled={!dirty || off || !name.trim()} onClick={() => void apply()} data-testid="as-d-agent-apply" title="Freeze the Agent's next revision and pin this workflow's nodes of it (Undo restores the old pin)">{busy ? "Applying…" : "Apply"}</button>

@@ -1838,11 +1838,16 @@ Selecting an Agent node opens its form in the inspector:
 - **AGENTS.md files**: tick **Choose the AGENTS.md files this Agent is given**, then add files in order (↑ ↓ to
   move them). Each is a library AGENTS.md revision (its text is copied into the workflow, so this revision keeps
   it), one you **Write** in place, or a Markdown file of this server you **Import** (it becomes a library
-  revision). Files you put under **The workflow's shared files** are given first to every Agent that ticks
+  revision: you confirm its name, and a name another library file has is only revised if you tick so). Files you
+  put under **The workflow's shared files** are given first to every Agent that ticks
   **Inherit the workflow's shared files first**. **Turn off the agent CLI's own AGENTS.md discovery** (on by
   default) keeps the CLI from loading the AGENTS.md files it finds itself; Codex still reads
   `$CODEX_HOME/AGENTS.md`, and Antigravity, OpenCode in server mode and remote machines can't turn it off.
-  **Preview** shows the text the Agent gets.
+  **Preview** shows the exact text the Agent's calls get; a library revision in both lists is given once, and an
+  Agent gets at most 30 files (shared ones included). In the **Library**, **＋ AGENTS.md file** creates a library
+  file (write it, or read a Markdown file of this server); open one to see each revision's Markdown, digest,
+  origin and the workflows that give it, and add a **New revision**. Workflows keep the text they copied until you
+  add the new revision to them.
 
 Problems are checked as you edit, and each one is shown under its field (for example, empty instructions or a
 type the release lacks). You can't publish until they're fixed.
@@ -2262,7 +2267,8 @@ which close with Escape.
       `$CODEX_HOME/AGENTS.md`; Antigravity, OpenCode in server mode and agents on a machine keep loading their own.
       Apply (or Freeze) pins the exact revisions, the inherited ones too. If a project-wide file changes later, the
       Agent keeps the revision it pinned until you Apply it again, and the preview of the old revision says it is
-      out of date. An Agent that doesn't tick the box is given no file and runs as before.
+      out of date and offers **Refresh the inherited pins**, even when nothing else was edited. An older, read-only
+      revision still previews the files it pins. An Agent that doesn't tick the box is given no file and runs as before.
     - **Validate** shows "checking…" while the diagnostics are being computed, then their actual result, unless
       another message has replaced it meanwhile.
     - A node that pins an older revision shows it read-only: **Pin rN here** first, then edit.

@@ -319,3 +319,55 @@ async def test_a_placed_agent_is_given_its_agents_md_files_in_order_with_discove
     assert [n for n, _ in role.agents_md] == ["latency-rules r1", "Own"] and role.isolate
     plain = inline.compose(reg, {"halver": agent()}, rels).handlers["agent:halver"].role
     assert plain.agents_md == () and plain.isolate is False
+
+
+async def test_agents_md_limits_count_the_effective_list_and_the_preview_is_what_the_calls_get(running_app, monkeypatch):
+    from backend.app import instructions
+    from backend.app.workflows.native import runtime
+
+    h = await running_app()
+    api = h.api
+    shared = [{"ref": "team@1", "title": "team r1", "text": "Team.  \n"}, {"title": "Notes", "text": "Notes."}]
+    spec = agent(agentsMd={"inherit": True, "files": [{"ref": "team@1", "title": "team r1", "text": "Team.  \n"},
+                                                       {"title": "Own", "text": "Own."}]})
+    # a library revision listed in both lists is given once, where the Agent lists it
+    assert [n for n, _ in inline.agents_md_of(spec, shared)] == ["Notes", "team r1", "Own"]
+    pv = (await api.post(f"{W}/agents/agents-md/preview", json={"spec": spec, "shared": shared})).json()
+    assert [f["label"] for f in pv["files"]] == ["Notes", "team r1", "Own"] and pv["problems"] == []
+    rels = routes.engine(h.ctx).releases
+    role = inline.compose(rels[LAB], {"halver": spec}, rels, shared).handlers["agent:halver"].role
+    assert pv["prompt"] == instructions.files_section(list(role.agents_md))
+    req = runtime.build_request(inline.compose(rels[LAB], {"halver": spec}, rels, shared).handlers["agent:halver"],
+                                {}, "skill text", {"package": "p", "digest": "d"}, [])
+    assert pv["prompt"] + "\n\n# Skill" in req["messages"][0]["content"]
+    # the limit counts the shared files an Agent inherits with its own
+    monkeypatch.setattr(instructions, "MAX_FILES", 2)
+    d = graph(halver=spec)
+    d["agentsMd"] = shared
+    errs = {(e["path"], e["code"]) for e in (await _validate(api, d))["errors"]}
+    assert ("agents.halver.agentsMd", "too_many_agents_md") in errs, errs
+    pv = (await api.post(f"{W}/agents/agents-md/preview", json={"spec": spec, "shared": shared})).json()
+    assert [p["code"] for p in pv["problems"]] == ["too_many_agents_md"]
+
+
+async def test_library_agents_md_files_are_named_revised_explicitly_and_listed_with_their_users(running_app):
+    h = await running_app()
+    api = h.api
+    one = (await api.post(f"{L}/agents-md", json={"name": "docs", "text": "Docs v1.", "create": True})).json()
+    assert one["ref"] == "docs@1" and one["created"]
+    # an import (or any create) never revises another file of the same name
+    taken = await api.post(f"{L}/agents-md", json={"name": "docs", "text": "Other project's AGENTS.md", "create": True})
+    assert taken.status_code == 409 and taken.json()["error"]["code"] == "NAME_TAKEN"
+    stale = await api.post(f"{L}/agents-md", json={"name": "docs", "text": "Docs v2.", "base": 0})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "STALE_REVISION"
+    two = (await api.post(f"{L}/agents-md", json={"name": "docs", "text": "Docs v2.", "base": 1})).json()
+    assert two["ref"] == "docs@2" and two["created"]
+    same = (await api.post(f"{L}/agents-md", json={"name": "docs", "text": "Docs v2.", "base": 2})).json()
+    assert same["ref"] == "docs@2" and same["created"] is False
+    d = graph(halver=agent(agentsMd={"files": [{"ref": "docs@1", "title": "docs r1", "text": "Docs v1."}]}))
+    assert (await api.post(f"{W}/import", json={"bundle": d})).status_code == 201
+    items = (await api.get(f"{L}?kind=agentsmd")).json()["items"]
+    assert [(i["id"], i["revisions"], i["status"], i["callers"]) for i in items] == [("docs", ["docs@1", "docs@2"], "revision", 1)]
+    got = (await api.get(f"{L}/agents-md/docs")).json()["revisions"]
+    assert [u["where"] for u in got[0]["callers"]] == ["agent halver"] and got[1]["callers"] == []
+    assert (await api.get(f"{L}/agents-md/nope")).status_code == 404

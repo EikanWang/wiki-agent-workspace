@@ -8,6 +8,7 @@ import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { Splitter, usePane } from "./Split";
 import "./Library.css";
 import { isMachineId, TechDetails } from "./studio/TechDetails";
+import { addAgentsMd, agentsMdChanged, importHostFile, type LibAgentsMdRev, nameFromPath } from "./agentsMdLibrary";
 
 interface Item {
   kind: string; id: string; title: string; description?: string; status: string; types: string[]; release?: string;
@@ -467,6 +468,88 @@ function WorkflowAccess({ id, onChanged }: { id: string; onChanged: () => void }
   );
 }
 
+/** Write an AGENTS.md revision: revision 1 of a new file (`name` null: the author names it; a name taken is refused)
+    or the next revision of `name` after `base`. The text may be read from a Markdown file of this server. */
+function AgentsMdWriter({ name, base, start, onSaved, onCancel }: { name: string | null; base?: number; start?: LibAgentsMdRev; onSaved: (r: LibAgentsMdRev) => void; onCancel: () => void }) {
+  const [newName, setNewName] = useState("");
+  const [text, setText] = useState(start?.text ?? "");
+  const [description, setDescription] = useState(start?.description ?? "");
+  const [origin, setOrigin] = useState<{ path: string; sha256: string } | undefined>(undefined);
+  const [path, setPath] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const read = async () => {
+    setErr(null);
+    try { const r = await importHostFile(path.trim()); setText(r.text); setOrigin(r.origin); if (name === null && !newName) setNewName(nameFromPath(r.origin.path)); } catch (e) { setErr(errText(e)); }
+  };
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try {
+      onSaved(await addAgentsMd({ name: name ?? newName.trim(), text, description, ...(origin ? { origin } : {}), ...(name === null ? { create: true } : { base }) }));
+    } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <form className="lib-model-form" onSubmit={(e) => { e.preventDefault(); void save(); }} data-testid="lib-agentsmd-form">
+      {name === null ? <label className="lib-setting">Name <input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={63} spellCheck={false} placeholder="team-rules" data-testid="lib-agentsmd-name" /></label>
+        : <p className="muted">Revision {(base ?? 0) + 1} of <code>{name}</code>. A revision is immutable once it is made; workflows keep the text they copied until their author adds the new one.</p>}
+      <label className="lib-setting">Description <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} data-testid="lib-agentsmd-description" /></label>
+      <label className="lib-setting">Markdown <textarea rows={10} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} data-testid="lib-agentsmd-text" /></label>
+      <div className="lib-row">
+        <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="/path/to/AGENTS.md on this host" size={32} aria-label="AGENTS.md path on this host" data-testid="lib-agentsmd-path" />
+        <button type="button" className="btn small" disabled={!path.trim()} onClick={() => void read()} data-testid="lib-agentsmd-read">Read file</button>
+        {origin && <span className="muted" data-testid="lib-agentsmd-origin">from <code>{origin.path}</code></span>}
+      </div>
+      <div className="lib-row">
+        <button className="btn small primary" type="submit" disabled={busy || !text.trim() || (name === null && !newName.trim())} data-testid="lib-agentsmd-save">{name === null ? "Create file" : "Add revision"}</button>
+        <button className="btn small" type="button" onClick={onCancel}>Cancel</button>
+        {err ? <span className="lib-error" role="alert" data-testid="lib-agentsmd-error">{err}</span> : null}
+      </div>
+    </form>
+  );
+}
+
+/** A library AGENTS.md file: each revision's Markdown, digest and origin, the workflows that give it, and a new revision. */
+function AgentsMdDetail({ name, viewer, version, onChanged }: { name: string; viewer: string; version: number; onChanged: () => void }) {
+  const { get } = useLib();
+  const [revs, setRevs] = useState<LibAgentsMdRev[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [writing, setWriting] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { setRevs((await get<{ revisions: LibAgentsMdRev[] }>(`/library/agents-md/${encodeURIComponent(name)}?as=${viewer}`)).revisions); setErr(null); } catch (e) { setErr(errText(e)); }
+  }, [name, viewer, get]);
+  useEffect(() => { void load(); }, [load, version]);
+  if (!revs) return err ? <div className="lib-error" role="alert">{err}</div> : <div className="muted">Loading…</div>;
+  const last = revs[revs.length - 1];
+  const uses = (list: LibAgentsMdRev["callers"], empty: string) => (list?.length
+    ? <ul className="lib-callers">{list.map((u, i) => <li key={i} data-testid="lib-agentsmd-user" data-workflow={u.workflow}><code>{u.workflow}</code> revision {u.revision} · {u.where}</li>)}</ul>
+    : <span className="muted">{empty}</span>);
+  return (
+    <div data-testid="lib-agentsmd" data-name={name}>
+      {msg ? <div className="lib-note" role="status" data-testid="lib-message">{msg}</div> : null}
+      {[...revs].reverse().map((r) => (
+        <section key={r.ref} className="lib-rev" data-testid="lib-revision" data-ref={r.ref}>
+          <h4>{r.ref} {r === last ? <span className="lib-badge revision">latest</span> : null}</h4>
+          <table className="lib-kv"><tbody>
+            {r.description ? <tr><th>Description</th><td>{r.description}</td></tr> : null}
+            <tr><th>Digest</th><td><code title={r.sha256}>{short(r.sha256)}</code> · {new TextEncoder().encode(r.text).length} bytes</td></tr>
+            {r.origin ? <tr><th>Imported from</th><td><code>{r.origin.path}</code></td></tr> : null}
+            <tr><th>Given by</th><td>{uses(r.callers, "No head revision you may see gives it.")}</td></tr>
+            <tr><th>Historical</th><td>{uses(r.historical, "No older revision gives it.")}</td></tr>
+          </tbody></table>
+          <details><summary className="small">Markdown</summary><pre className="small" data-testid="lib-agentsmd-show">{r.text}</pre></details>
+        </section>
+      ))}
+      <section className="lib-rev" data-testid="lib-agentsmd-new">
+        <h4>New revision</h4>
+        {writing ? <AgentsMdWriter name={name} base={last.revision} start={last} onCancel={() => setWriting(false)}
+          onSaved={(r) => { setWriting(false); setMsg(r.created === false ? `Nothing new: the same text as ${r.ref}.` : `Added ${r.ref}. Workflows keep the text they copied until you add it to them.`); void load(); onChanged(); }} />
+          : <button className="btn small" onClick={() => { setWriting(true); setMsg(null); }} data-testid="lib-agentsmd-revise">New revision from {last.ref}…</button>}
+      </section>
+    </div>
+  );
+}
+
 /** Fork a saved workflow into a draft under a new definition id (its origin is kept). */
 function ForkWorkflow({ id, viewer, onForked }: { id: string; viewer: string; onForked: (id: string) => void }) {
   const { post } = useLib();
@@ -522,6 +605,8 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
   }, [viewer, q, kind, status, archived, get]);
   useEffect(() => { const t = window.setTimeout(() => void load(), 150); return () => window.clearTimeout(t); }, [load, version]);
   const changed = () => { setVersion((v) => v + 1); onChanged(); };
+  const hostLib = !apiBase;  // this host's own library: its AGENTS.md files are written here
+  const [newMd, setNewMd] = useState(false);
   const current = items?.find((i) => sel && i.kind === sel.kind && i.id === sel.id) ?? null;
   const groups = useMemo(() => {
     const by: Record<string, Item[]> = {};
@@ -543,6 +628,8 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
           {["draft", "revision", "historical", "unused", "archived"].map((s) => <option key={s} value={s}>{s}</option>)}
         </select></label>
         <label><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} data-testid="lib-archived" /> archived</label>
+        {hostLib && <button className="btn small" onClick={() => { setNewMd(true); setSel(null); }} data-testid="lib-agentsmd-create"
+          title="Revision 1 of a new AGENTS.md file a workflow's Agents can be given">＋ AGENTS.md file</button>}
         {conn.features.viewer && <label title="A simulated observer principal: what it may not see is absent">View as <select value={viewer} onChange={(e) => { setViewer(e.target.value); setSel(null); }} data-testid="lib-viewer">
           {VIEWERS.map((v) => <option key={v} value={v}>{v}</option>)}
         </select></label>}
@@ -555,7 +642,7 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
             <div key={k} className="lib-group" data-testid="lib-group" data-kind={k}>
               <h4>{KIND_TITLES[k] ?? k} <span className="muted">{list.length}</span></h4>
               {list.map((it) => (
-                <button key={it.id} className={current === it ? "lib-item active" : "lib-item"} onClick={() => setSel({ kind: it.kind, id: it.id })}
+                <button key={it.id} className={current === it ? "lib-item active" : "lib-item"} onClick={() => { setSel({ kind: it.kind, id: it.id }); setNewMd(false); }}
                   data-testid="lib-item" data-kind={it.kind} data-id={it.id} aria-current={current === it}>
                   <span className="lib-item-title">{it.title}</span>
                   <span className={`lib-badge ${it.status}`}>{it.status}</span>
@@ -568,7 +655,9 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
         </nav>}
         <Splitter dir="x" side="before" pane={list} label="component list" testId="lib-splitter" keyboard />
         <div className="lib-detail" data-testid="lib-detail">
-          {!current ? <p className="muted">Pick a component to inspect it.</p> : (
+          {newMd && !current ? <section className="lib-rev" data-testid="lib-agentsmd-new-file"><h4>New AGENTS.md file</h4>
+            <AgentsMdWriter name={null} onCancel={() => setNewMd(false)} onSaved={(r) => { setNewMd(false); changed(); setSel({ kind: "agentsmd", id: r.name }); }} /></section>
+          : !current ? <p className="muted">Pick a component to inspect it.</p> : (
             <>
               <header className="lib-detail-head" data-testid="lib-detail-head">
                 <h3>{current.title}</h3>
@@ -580,6 +669,7 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
                 {current.description ? <p className="muted">{current.description}</p> : null}
               </header>
               {current.kind === "skill" ? <SkillDetail key={`${current.id}/${viewer}`} name={current.id} viewer={viewer} version={version} onChanged={changed} />
+                : current.kind === "agentsmd" && hostLib ? <AgentsMdDetail key={`${current.id}/${viewer}`} name={current.id} viewer={viewer} version={version} onChanged={() => { agentsMdChanged(); changed(); }} />
                 : current.kind === "model" && current.adapter ? <ModelDetail key={`${current.id}/${viewer}`} name={current.id} viewer={viewer} version={version} onChanged={changed} />
                   : <section className="lib-section" aria-label="Properties"><h4>Properties</h4><Fields item={current} /></section>}
               {current.kind === "workflow" ? (

@@ -881,6 +881,7 @@ function AgentForm({ c }: { c: EditorCtx }) {
         <div className="small muted">Sources (pinned-scope Sources its source tools also see)</div><SourcePins c={c} />
       </fieldset>
       <AgentsMdChoice base={c.base} project={c.project} items={c.items} value={c.body.agentsMd} model={c.body.model} diags={c.diags}
+        revision={c.view.revision && JSON.stringify(c.body) === JSON.stringify(c.view.body ?? {}) ? c.view.revision : null}
         onChange={(v) => { const b = { ...c.body }; if (v) b.agentsMd = v; else delete b.agentsMd; c.set(b); }} />
       <label className="small as-block">instructions
         <textarea rows={4} value={typeof c.body.instructions === "string" ? c.body.instructions : ""} onChange={(e) => c.set({ ...c.body, instructions: e.target.value })} data-testid="as-agent-instructions" />

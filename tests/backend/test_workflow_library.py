@@ -73,6 +73,7 @@ async def test_find_searches_and_filters_every_component_kind(running_app):
     api = h.api
     await two_callers(api)
     await api.post(f"{W}/templates/latency-canvas")
+    await api.post(f"{L}/agents-md", json={"name": "house", "text": "House rules.", "create": True})
     got = (await api.get(L)).json()
     assert got["viewer"] == "author" and set(got["kinds"]) == set(library.KINDS)
     by = {}

@@ -55,7 +55,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()  # its workflow routes are guarded by `scope` (below)
 NATIVE_SCHEMAS = (3, 4)
 HOST_MODEL = "host model adapter"  # a schema-2 role: its model is whatever the adapter of the run resolves
-KINDS = ("skill", "agent", "workflow", "type", "example", "model", "tool", "stencil")
+KINDS = ("skill", "agent", "workflow", "type", "example", "model", "tool", "stencil", "agentsmd")
 # the simulated observer principals of this single-user host and what each may see
 PRINCIPALS: dict[str, tuple[str, ...]] = {"author": ("public",), "reviewer": ("public", "reviewer")}
 STENCILS = (
@@ -272,10 +272,13 @@ class SkillLibrary:
                 return {**rel.model_profile(ref), "source": "release", "createdAt": None}
         return None
 
-    def add_agents_md(self, name: str, text: str, description: str = "",
-                      origin: dict[str, Any] | None = None) -> dict[str, Any]:
+    def add_agents_md(self, name: str, text: str, description: str = "", origin: dict[str, Any] | None = None,
+                      create: bool = False, base: int | None = None) -> dict[str, Any]:
         """The next revision of the AGENTS.md file `name` (Markdown, immutable once added): a Workflows Agent copies
-        its text, with its `name@revision`, into the definition that gives it (inline.py)."""
+        its text, with its `name@revision`, into the definition that gives it (inline.py). `create`: revision 1 of a
+        new file (a name taken is refused, never revised by accident); `base`: the revision the author revised (a
+        newer one is refused). The same text and description as the latest revision is that revision (`created`
+        false)."""
         from .native import inline
 
         probs = inline.file_problems([{"text": text}], "text")
@@ -283,14 +286,24 @@ class SkillLibrary:
             raise ApiError(400, "BAD_AGENTS_MD", probs[0]["message"], {"problems": probs})
         with self._lock:
             idx = self.index()
+            had = idx["agentsMd"].get(name) or {}
+            last = max(map(int, had), default=0)
+            if create and had:
+                raise conflict("NAME_TAKEN", f"an AGENTS.md file named {name} exists (revision {last}): choose "
+                               f"another name, or add a revision of it", revision=last)
+            if base is not None and base != last:
+                raise conflict("STALE_REVISION", f"{name} is at revision {last} now, not {base}: reload it before "
+                               f"revising it", revision=last)
+            if had and had[str(last)]["text"] == text and had[str(last)].get("description", "") == description:
+                return dict(copy.deepcopy(had[str(last)]), created=False)
             revs = idx["agentsMd"].setdefault(name, {})
-            rev = max(map(int, revs), default=0) + 1
+            rev = last + 1
             entry = {"ref": f"{name}@{rev}", "name": name, "revision": rev, "text": text,
                      "sha256": hashlib.sha256(text.encode()).hexdigest(), "description": description,
                      "createdAt": _now(), **({"origin": origin} if origin else {})}
             revs[str(rev)] = entry
             self._write(idx)
-        return copy.deepcopy(entry)
+        return dict(copy.deepcopy(entry), created=True)
 
     def agents_md(self) -> dict[str, list[dict[str, Any]]]:
         """Every AGENTS.md file of the library, by name, its revisions in order."""
@@ -626,6 +639,23 @@ def _definitions(ctx: AppContext, viewer: str) -> list[tuple[dict[str, Any], boo
         return [(json.loads(r.definition_json), r.revision == heads[r.wf_id]) for r in rows if visible(ctx, r.wf_id, viewer)]
 
 
+def agents_md_users(ctx: AppContext, viewer: str) -> dict[str, list[dict[str, Any]]]:
+    """The workflow revisions the viewer may see that give a library AGENTS.md revision, by its ref: where (the
+    shared files, or an Agent) and whether it is the head."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for d, head in _definitions(ctx, viewer):
+        at = [("shared", f) for f in inline.shared_of(d)]
+        for aid, spec in inline.agents_of(d).items():
+            am = spec.get("agentsMd") if isinstance(spec, dict) else None
+            if isinstance(am, dict) and isinstance(am.get("files"), list):
+                at += [(f"agent {aid}", f) for f in am["files"]]
+        for where, f in at:
+            if isinstance(f, dict) and isinstance(f.get("ref"), str):
+                out.setdefault(f["ref"], []).append({"workflow": d["id"], "revision": d["revision"], "head": head,
+                                                     "where": where})
+    return out
+
+
 def callers(ctx: AppContext, eng: Any, viewer: str) -> list[dict[str, Any]]:
     out = []
     for d, head in _definitions(ctx, viewer):
@@ -725,6 +755,15 @@ def components(ctx: AppContext, eng: Any, viewer: str) -> list[dict[str, Any]]:
                     "revisions": [e["ref"] for e in sorted(revs.values(), key=lambda e: e["revision"])],
                     "roles": sorted({f"{p['release']}/{p['role']}" for e in revs.values() for p in e["permits"]}),
                     "status": "revision" if any(e["permits"] for e in revs.values()) else "unused", "types": []})
+    users = agents_md_users(ctx, viewer)
+    for name, revs in store(ctx).agents_md().items():
+        last = revs[-1]
+        used = [u for r in revs for u in users.get(r["ref"], [])]
+        out.append({"kind": "agentsmd", "id": name, "title": name, "description": last.get("description") or
+                    f"{len(last['text'].encode())} bytes of Markdown", "revisions": [r["ref"] for r in revs],
+                    "callers": len({u["workflow"] for u in used if u["head"]}),
+                    "status": "revision" if any(u["head"] for u in used) else "historical" if used else "unused",
+                    "types": []})
     if host_roles:
         out.append({"kind": "model", "id": HOST_MODEL, "title": HOST_MODEL, "scripted": False,
                     "description": "resolved by the host adapter of the run", "roles": sorted(host_roles),
@@ -1285,6 +1324,8 @@ class AgentsMdIn(BaseModel):
     text: str = Field(..., max_length=70000)
     description: str = Field("", max_length=500)
     origin: dict[str, Any] | None = None
+    create: bool = False
+    base: int | None = Field(None, ge=0)
 
 
 class AgentsMdImportIn(BaseModel):
@@ -1300,7 +1341,20 @@ def list_agents_md(ctx: AppContext = Depends(require_auth)):
 @router.post("/library/agents-md", status_code=201)
 def add_agents_md(body: AgentsMdIn, ctx: AppContext = Depends(require_auth_mutating)):
     """A new revision of a library AGENTS.md file. Workflows that give it keep the text they copied."""
-    return store(ctx).add_agents_md(body.name, body.text, body.description, body.origin)
+    return store(ctx).add_agents_md(body.name, body.text, body.description, body.origin, body.create, body.base)
+
+
+@router.get("/library/agents-md/{name}")
+def get_agents_md(name: str, as_: str | None = Query(None, alias="as"), ctx: AppContext = Depends(require_auth)):
+    """One library AGENTS.md file: every revision with its text, digest and origin, and the workflow revisions the
+    viewer may see that give it (head ones as `callers`, older ones as `historical`)."""
+    revs = store(ctx).agents_md().get(name)
+    if revs is None:
+        raise not_found(f"no AGENTS.md file {name!r} in the library", "NO_AGENTS_MD")
+    users = agents_md_users(ctx, viewer_of(as_))
+    return {"name": name, "revisions": [dict(r, callers=[u for u in users.get(r["ref"], []) if u["head"]],
+                                             historical=[u for u in users.get(r["ref"], []) if not u["head"]])
+                                        for r in revs]}
 
 
 @router.post("/library/agents-md/import")

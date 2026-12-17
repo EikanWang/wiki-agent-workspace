@@ -709,6 +709,17 @@ def with_inherited(db, project: str, kind: str, body: dict[str, Any]) -> dict[st
     return {**body, "agentsMd": am}
 
 
+def agentsmd_problems(db, project: str, body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The problems of an Agent body's AGENTS.md choice as it would be frozen: its shape, a pin that is missing (a
+    picked or inherited revision gone or not of this project) and the limits of every file it is given together."""
+    if body.get("agentsMd") is None:
+        return []
+    from . import agentsmd
+    ps, probs = pins(db, project, "agent", body)
+    return (agentsmd.choice_problems(body["agentsMd"]) + [p for p in probs if p["path"].startswith("agentsMd")]
+            + agentsmd.total_problems(agentsmd.files_of(db, ps)))
+
+
 def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
     """The exact revisions a component body pins (site, revision) and the problems of its references. A type is
     referenced by name and pinned at the project's latest revision of that name when the component is saved."""
@@ -1087,10 +1098,8 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
         from . import access
         out += access.agent_problems(db, project, body, def_id)
         out += _source_pin_problems(body)
-        if body.get("agentsMd") is not None:
-            from . import agentsmd
-            out += agentsmd.choice_problems(body["agentsMd"])
-            out += agentsmd.total_problems(agentsmd.files_of(db, ps))
+        out += [p for p in agentsmd_problems(db, project, body) if not p["path"].startswith("agentsMd.files[")
+                and not p["path"].startswith("agentsMd.inherited[")]
         if not out:
             _, reg, _, probs = realise(db, project, kind, body)
             out += probs
@@ -1182,7 +1191,12 @@ def publish_revision(db, actor: str, d, content: dict[str, Any], layout: dict[st
                      refresh: bool = True) -> dict[str, Any]:
     """`refresh`: an Agent that inherits the project's AGENTS.md files pins those of now (an import keeps its own)."""
     if refresh:
-        content = with_inherited(db, d["project_id"], d["kind"], content)
+        fresh = with_inherited(db, d["project_id"], d["kind"], content)
+        if fresh != content:  # the refreshed pins are checked as they are published, whoever froze them
+            errs = errors_of(agentsmd_problems(db, d["project_id"], fresh))
+            if errs:
+                raise rejected(f"the AGENTS.md files {d['name']} would be given have errors", "invalid", errs)
+            content = fresh
     ps, _ = pins(db, d["project_id"], d["kind"], content)
     dg = digest_of({"kind": d["kind"], "body": content, "pins": ps})
     found = db.execute("SELECT rev_id, number FROM revision WHERE def_id=? AND digest=?", (d["def_id"], dg)).fetchone()
