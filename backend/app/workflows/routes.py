@@ -186,12 +186,35 @@ def _latest(s, wf_id: str) -> WfDefinition | None:
     return s.scalar(select(WfDefinition).where(WfDefinition.wf_id == wf_id).order_by(WfDefinition.revision.desc()).limit(1))
 
 
+def check_definition(ctx: AppContext, d: dict[str, Any], last: WfDefinition | None,
+                     as_: str | None = None) -> tuple[dict[str, Any], Any]:
+    """The checks a save makes, without storing: `d` (its revision assigned) prepared (schema 1 resolved to schema 2)
+    and its problems, including a release change that would alter a type this graph's ports carry incompatibly."""
+    d, p = prepare(d, engine(ctx).releases, delegation.resolver(ctx, as_))
+    if p.errors or last is None or not is_native(d):
+        return d, p
+    prev, rels = json.loads(last.definition_json), engine(ctx).releases
+    a, b = rels.get(prev.get("registry")), rels.get(d.get("registry"))
+    if (is_native(prev) and a is not None and b is not None and a is not b
+            and getattr(a, "family", None) == getattr(b, "family", None)):
+        bad = native.release_type_problems(a, b, d)
+        if bad:
+            p.errors.extend(bad)
+    return d, p
+
+
+def next_revision(last: WfDefinition | None, d: dict[str, Any]) -> int:
+    return (last.revision + 1) if last else int(d.get("revision") or 1) if isinstance(d.get("revision"), int) else 1
+
+
 def save_definition(ctx: AppContext, d: Any, layout: dict[str, Any] | None, source: str,
-                    base_revision: int | None = None, as_: str | None = None) -> dict[str, Any]:
+                    base_revision: int | None = None, as_: str | None = None,
+                    draft_guard: Any = None) -> dict[str, Any]:
     """Validate and store `d`: a new revision when its content differs from the latest one (the revision is assigned).
     A schema-1 definition is resolved once against the compatibility manifest and stored (and exported) as schema 2.
     `base_revision` is the revision the writer edited (0: none yet): when the workflow has moved on, the write is stale
-    and refused. A saved revision replaces the workflow's unpublished draft."""
+    and refused. A saved revision replaces the workflow's unpublished draft. `draft_guard(draft row | None, latest
+    revision row | None)` runs in the same transaction first: it raises to refuse the save (nothing is written)."""
     if not isinstance(d, dict):
         raise _problems_error([{"path": "", "message": "a definition is a JSON object"}])
     if d.get("id") in RESERVED:
@@ -202,26 +225,19 @@ def save_definition(ctx: AppContext, d: Any, layout: dict[str, Any] | None, sour
         if base_revision is not None and base_revision != head:
             raise conflict("STALE_REVISION", f"{d.get('id')} is at revision {head}; this change was made on revision "
                                              f"{base_revision}. Reload, then apply it again.", head=head, base=base_revision)
-        rev = (last.revision + 1) if last else int(d.get("revision") or 1) if isinstance(d.get("revision"), int) else 1
-        d = dict(d, revision=rev)
-        d, p = prepare(d, engine(ctx).releases, delegation.resolver(ctx, as_))  # schema 1 is resolved once here; what is stored is schema 2
+        draft = s.get(WfDraft, str(d.get("id") or ""))
+        if draft_guard is not None:
+            draft_guard(draft, last)
+        d = dict(d, revision=next_revision(last, d))
+        d, p = check_definition(ctx, d, last, as_)  # schema 1 is resolved once here; what is stored is schema 2
         if p.errors:
             raise _problems_error(p.errors)
-        if last is not None and is_native(d):
-            prev, rels = json.loads(last.definition_json), engine(ctx).releases
-            a, b = rels.get(prev.get("registry")), rels.get(d.get("registry"))
-            if (is_native(prev) and a is not None and b is not None and a is not b
-                    and getattr(a, "family", None) == getattr(b, "family", None)):
-                bad = native.release_type_problems(a, b, d)
-                if bad:  # adopting the release would change a type this graph's ports carry incompatibly
-                    raise _problems_error(bad)
         created = True
         if last is not None and _canon(json.loads(last.definition_json)) == _canon(d):
             d, created = json.loads(last.definition_json), False
         else:
             s.add(WfDefinition(id=new_id(), wf_id=d["id"], revision=d["revision"], title=d.get("title"),
                                definition_json=json.dumps(d), source=source))
-        draft = s.get(WfDraft, d["id"])
         if layout is None and draft is not None and draft.layout_json:
             layout = json.loads(draft.layout_json)  # publishing a draft keeps where its nodes were placed
         if layout is not None:
