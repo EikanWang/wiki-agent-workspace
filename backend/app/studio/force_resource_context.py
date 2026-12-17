@@ -47,6 +47,18 @@ def _short(r: dict) -> str:
     return f"[{kind}] {fm._cut(' '.join(str(r.get('name') or r.get('id') or '').split()), NAME)}{what}"
 
 
+def pool_aliases(m: dict) -> dict[str, str]:
+    """Use short labels shared with the organization chart when repeating ids would crowd out resource names."""
+    pools = fm._force(m).get("pools") or []
+    if sum(len(p["id"]) for p in pools) <= 900:
+        return {}
+    snap = fm._snapshot(m)
+    if not (snap.get("roleResources") or any(t.get("resources") for t in _templates(snap).values())
+            or any(p.get("slotResources") for p in pools)):
+        return {}
+    return {p["id"]: f"#{i}" for i, p in enumerate(pools, 1)}
+
+
 def slot_map(m: dict) -> list[tuple[str, str, str]]:
     """The planning map as prompt entries (`fm._compose` items): one line per pool with a resource, its slots
     (consecutive equal slots grouped) by resource set, kept whole; then each distinct set (shared across pools) once,
@@ -56,6 +68,7 @@ def slot_map(m: dict) -> list[tuple[str, str, str]]:
     snap = fm._snapshot(m)
     templates = _templates(snap)
     sets: dict[str, int] = {}
+    aliases = pool_aliases(m)
     pools = []
     for p in fm._force(m).get("pools") or []:
         groups: list[list[Any]] = []
@@ -69,7 +82,8 @@ def slot_map(m: dict) -> list[tuple[str, str, str]]:
             for g in groups:
                 if g[2]:
                     sets.setdefault(g[2], len(sets) + 1)
-            pools.append((f"- `{p['id']}`: " + ", ".join(
+            label = aliases.get(p["id"], f"`{p['id']}`")
+            pools.append((f"- {label}: " + ", ".join(
                 f"{a}" + (f"-{b}" if b > a else "") + (f" set {sets[got]}" if got else " none")
                 for a, b, got in groups), "", ""))
     keys = [(f"- set {k}:", got) for got, k in sets.items()]

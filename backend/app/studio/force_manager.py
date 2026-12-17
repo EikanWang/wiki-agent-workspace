@@ -274,8 +274,12 @@ def organization(m: dict) -> list[tuple[str, str, str]]:
         keys = [_pool_key(m, p, depth, ov, names) for p, depth, ov in rows]
         if sum(map(len, keys)) <= ORG_KEYS:
             break
+    from .force_resource_context import pool_aliases
+    aliases = pool_aliases(m)
     out = [(f"- Manager (you): {_who(m, manager, names)}", "", "")]
     for key, (p, _, overrides) in zip(keys, rows):
+        if aliases:
+            key += f" [resources {aliases[p['id']]}]"
         # Focus of the templates in use only: the default (unless every slot is overridden), then each override.
         labelled = [("focus", p.get("template"))] if _default_used(p, overrides) else []
         labelled += [(f"`{p['id']}:{n}` focus" if names is None else f"slot {n} focus", o) for n, o in overrides]

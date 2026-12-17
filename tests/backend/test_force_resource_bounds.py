@@ -75,6 +75,23 @@ def test_slot_map_groups_identical_sets_and_fits_its_limit():
     _check_map("RESOURCES OF EACH WORKER\n" + text)
 
 
+def test_distinct_resources_with_maximum_number_and_length_of_pool_ids():
+    cat = catalog()
+    pools = [{"id": f"p{n:02}" + "x" * 61, "name": f"Pool {n}", "template": "engineer", "min": 0,
+              "max": 1, "concurrency": 1, "slotResources": {"1": {"add": [
+                  resource(n, kind="hardware", name=f"Device-{n:02}")]}}} for n in range(1, 65)]
+    f = force(pools=pools)
+    cat["forces"] = [f]
+    m = fia._snapshot(cat, f)
+    assert sum(fm._full(item) + 1 for item in rc.slot_map(m)) - 1 <= rc.MAP_LIMIT
+    for prompt in (fia.build_prompt(thread(), cat, f, "plan", "Prepare"), fm.prompt(m, "plan")):
+        assert len(prompt) <= fm.PROMPT_LIMIT
+        for n, pool in enumerate(pools, 1):
+            assert any(pool["id"] in line and f"[resources #{n}]" in line for line in prompt.splitlines())
+            assert f"- #{n}: 1 set {n}\n" in prompt
+            assert f"- set {n}: [hardware] Device-{n:02}" in prompt
+
+
 @pytest.mark.parametrize("which", ["ideas", "manager"])
 def test_every_slot_of_every_pool_survives_a_full_prompt(which):
     cat, f = _many_pools()
