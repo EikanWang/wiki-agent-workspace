@@ -34,7 +34,7 @@ async function mockMachines(page: Page, store: string, opts: { routes?: boolean 
     const req = route.request();
     if (req.method() !== "POST") return route.continue();
     const body = req.postDataJSON();
-    state.launches.push(body);
+    state.launches.push({ ...body });
     delete body.machine;  // the run itself runs here: this server knows no such machine
     return route.continue({ postData: JSON.stringify(body) });
   });
@@ -43,22 +43,22 @@ async function mockMachines(page: Page, store: string, opts: { routes?: boolean 
 }
 
 async function sumFlow(page: Page, call: Call, store: string): Promise<Locator> {
-  const { view, project } = await blankProject(page, store);
+  const { project } = await blankProject(page, store);
   const api = `/studio/stores/${store}`;
   const d = await call("POST", `${api}/drafts`, { project, kind: "workflow", name: "Sum", body: GRAPH, requestId: `d-${store}` });
   expect(d.status).toBe(201);
   const cur = (await call("GET", `${api}/drafts/${d.body.draft}`)).body;
   expect((await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `f-${store}` })).status).toBe(201);
-  return openSum(page, store, view);
+  return openSum(page, store);
 }
 
-async function openSum(page: Page, store: string, view?: Locator): Promise<Locator> {
+async function openSum(page: Page, store: string): Promise<Locator> {
   await page.reload();
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
   if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
   await page.getByTestId("as-store").selectOption(store);
   await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
-  const v = view ?? page.getByTestId("view-document");
+  const v = page.getByTestId("as-view");
   await components(v);
   await v.locator('[data-testid="as-item"][data-kind="workflow"][data-name="Sum"]').click();
   const wf = v.getByTestId("as-workflow");
@@ -113,6 +113,8 @@ test("Agent Studio machine: the Designer's chip opens the assignment, which pers
 
   // run here again: the chip follows
   await wf.getByTestId("as-machine-clear").click();
+  await expect(wf.getByTestId("as-machine-current")).toHaveCount(0);
+  wf = await openSum(page, store);
   await expect(wf.getByTestId("as-d-machine")).toHaveText("Machine…");
   expect(state.assignment).toBeNull();
 });
