@@ -68,6 +68,27 @@ def spawn(app: Any, coro) -> asyncio.Task:
     return t
 
 
+async def uncancellable(coro) -> Any:
+    """Await `coro` to its end even when the caller is cancelled meanwhile (the cancellation is raised afterwards):
+    for writes whose outcome must be recorded, such as an apply that an adapter thread may already be committing."""
+    task = asyncio.ensure_future(coro)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.done() and task.cancelled():
+                raise
+            cancelled = True
+        except BaseException:  # noqa: BLE001 - the task's own error, re-raised by result() below
+            break
+    if cancelled:
+        if not task.cancelled():
+            task.exception()  # retrieved: the outcome is recorded by the task itself
+        raise asyncio.CancelledError
+    return task.result()
+
+
 # ====================================================================== snapshots
 def _tkey(token: str | None) -> str:
     return hashlib.sha256((token or "").encode()).hexdigest() if token else ""
@@ -182,19 +203,31 @@ def reserve_for(cases: list[dict[str, Any]], mode: str) -> dict[str, Any]:
     hold = [c for c in cases if c["holdout"]]
     if not hold:
         return {}
-    return {"runs": len(hold), "turns": sum(1 for c in hold if any(k["kind"] == "judge" for k in c["criteria"])),
+    return {"runs": len(hold), "turns": sum(map(judged, hold)),
             "seconds": min(len(hold) * CASE_TIMEOUT, SESSION_SECONDS * 0.25), "tokens": int(MAX_TOKENS * 0.2)}
 
 
-def runs_needed(n_train: int, n_hold: int, mode: str) -> int:
-    """Case runs the smallest useful session needs: baseline (+ one iteration + final check) or candidate check."""
+def judged(c: dict[str, Any]) -> bool:
+    """Whether scoring the case takes an agent turn (one judge turn per run, for all its judged criteria)."""
+    return any(k["kind"] == "judge" for k in c["criteria"])
+
+
+def needs(train: list[dict[str, Any]], hold: list[dict[str, Any]], mode: str,
+          cached: Any = ()) -> tuple[int, int]:
+    """(case runs, agent turns) the smallest useful session needs, judge turns included: an evaluation is one
+    check; a candidate check runs the candidate on every case and the baseline on those without a valid cached
+    baseline result (`cached`: their ids); Discuss runs the baseline and asks once; an improvement runs the
+    baseline, one iteration (a proposal and its training runs) and the final check."""
+    n, j = len(train) + len(hold), sum(map(judged, train + hold))
+    jt, jh = sum(map(judged, train)), sum(map(judged, hold))
     if mode == "evaluate":
-        return n_train + n_hold
+        return n, j
     if mode == "candidate":
-        return 2 * (n_train + n_hold)
+        missing = [c for c in train + hold if c["id"] not in cached] if cached else train + hold
+        return n + len(missing), j + sum(map(judged, missing))
     if mode == "discuss":
-        return n_train + n_hold
-    return 2 * (n_train + n_hold)
+        return n, j + 1
+    return n + len(train) + len(hold), j + 1 + jt + jh
 
 
 # ====================================================================== case runs
@@ -269,7 +302,8 @@ async def run_case(app, target: dict[str, Any], token, case: dict[str, Any], def
     else:
         res = await _execute(app, target["ref"], token, definition, case, exec_kind, timeout)
     if budget is not None:
-        budget.tokens += int(ev._num((res.get("usage") or {}).get("tokens")) or 0)
+        tok = ev._num((res.get("usage") or {}).get("tokens"))
+        budget.tokens += int(min(max(tok, 0), MAX_TOKENS * 10)) if tok is not None else 0
     executed = (res.get("execution") or {}).get("status") is not None
     verdicts = []
     judged: dict[str, dict[str, Any]] = {}
@@ -633,7 +667,7 @@ async def _iterate(run: _Run) -> str:
                                            "summary": "Every training case already passes: nothing to fix."})
             return "done"
         return await _to_final(run, "")
-    if run.mode != "discuss" and not run.budget.fits(len(training), 1):
+    if run.mode != "discuss" and not run.budget.fits(len(training), 1 + sum(map(judged, training))):
         return await _to_final(run, "the session's budget outside the final check's reserve is used up")
     await asyncio.to_thread(st.update_session, ctx, run.sid, iteration=n, phase="analysing")
     msg = await asyncio.to_thread(st.add_message, ctx, tid, "agent", "session", "pending", session_id=run.sid)
@@ -696,12 +730,18 @@ async def _iterate(run: _Run) -> str:
     reg, fixed = ev.compare({k: v for k, v in run.data["baselineVerdicts"].items() if k in cand}, cand)
     t = _tally(res)
     ref_pass = sum(1 for r in ref_res.values() if r["verdict"] == "pass")
-    improved = t["pass"] > ref_pass and not reg
+    # the best moves only on a measurable fix against the current best (fail → pass), with nothing that passed
+    # before (on the baseline or the best) breaking: an error or unknown that now passes proves nothing, and a
+    # higher raw pass count can hide a trade of one case for another
+    ref_v = {k: v["verdict"] for k, v in ref_res.items()}
+    reg_ref, fixed_ref = ev.compare({k: ref_v.get(k) for k in cand}, cand)
+    improved = bool(fixed_ref) and not reg and not reg_ref
     await asyncio.to_thread(st.update_candidate, ctx, c["id"], "evaluated", score=ev.score(res), regressions=reg,
                             fixed=fixed)
     it["status"] = "done"
     it["note"] = (f"training {t['pass']}/{t['total']} pass (reference {ref_pass})"
-                  + (f"; regressions: {', '.join(reg)}" if reg else "") + ("; kept as the best" if improved else ""))
+                  + (f"; regressions: {', '.join(reg)}" if reg else "")
+                  + (f"; breaks {', '.join(reg_ref)} of the best so far" if reg_ref and not reg else "") + ("; kept as the best" if improved else ""))
     tried.append(f"{got['summary'] or 'a change'} → {t['pass']}/{t['total']} training cases pass"
                  + (f", broke {len(reg)} that passed before" if reg else ""))
     if improved:
@@ -837,7 +877,9 @@ def _last_ok(ctx, sid: str | None) -> bool:
         d = st.get_session(ctx, sid)
     except ApiError:
         return False
-    return d["status"] == "completed" and ((d["data"].get("outcome") or {}).get("verdict") != "error")
+    if d["status"] != "completed" or (d["data"].get("outcome") or {}).get("verdict") == "error":
+        return False
+    return st.session_errors(ctx, sid) == 0  # a run that hit execution errors is tried again
 
 
 async def schedule_tick(app) -> list[str]:
@@ -847,15 +889,20 @@ async def schedule_tick(app) -> list[str]:
     ctx = _ctx(app)
     started = []
     for t in await asyncio.to_thread(st.scheduled_targets, ctx):
-        sch = t.get("schedule")
-        if not sch or not sch.get("enabled") or (sch.get("nextAt") or 0) > time.time():
+        seen = t.get("schedule")
+        if not seen or not seen.get("enabled") or (seen.get("nextAt") or 0) > time.time():
             continue
-        sch = dict(sch, lastAt=time.time(), nextAt=time.time() + sch["everyHours"] * 3600)
+        sch = dict(seen, lastAt=time.time(), nextAt=time.time() + seen["everyHours"] * 3600)
+        # claimed (compare-and-set): a schedule edited or removed since it was read is left as the user made it
+        if await asyncio.to_thread(st.swap_schedule, ctx, t["id"], seen, sch) != "set":
+            continue
+        claimed = dict(sch)
         skip = None
         try:
             snap = await snapshot(app, t["ref"], None, "run", fresh=True)
             cs = await asyncio.to_thread(st.cases, ctx, t["id"])
-            key = {"digest": current_digest(snap), "version": current_version(snap), "cases": st.cases_digest(cs)}
+            key = {"digest": current_digest(snap), "version": current_version(snap), "cases": st.cases_digest(cs),
+                   "mode": sch["mode"]}
             if not snap.get("exists", True):
                 skip = "the target no longer exists"
             elif await asyncio.to_thread(st.active_session, ctx, t["id"]) is not None:
@@ -877,7 +924,8 @@ async def schedule_tick(app) -> list[str]:
         if skip:
             sch["lastSkip"] = skip
             await asyncio.to_thread(st.add_history, ctx, t["id"], "schedule", summary=f"Scheduled run skipped: {skip}")
-        await asyncio.to_thread(st.update_target, ctx, t["id"], schedule=sch)
+        await asyncio.to_thread(st.swap_schedule, ctx, t["id"], claimed, sch,
+                                ("lastAt", "lastSessionId", "lastKey", "lastSkip"))
         st.publish(ctx, t["id"], "target")
     return started
 

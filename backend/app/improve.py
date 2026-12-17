@@ -61,24 +61,31 @@ async def _receipted(request: Request, scope: str, body: dict[str, Any], fn, sta
     returns) the first answer instead of acting again; a request that fails releases its claim (it can be retried)."""
     ctx = _c(request)
     rid = body.get("requestId") if isinstance(body, dict) else None
+    if rid is None:
+        return JSONResponse(status_code=status, content=await fn())
+
+    async def attempt():
+        kind, code, hit = await asyncio.to_thread(st.receipt_claim, ctx, scope, rid, body)
+        if kind != "new":
+            return kind, code, hit
+        try:
+            out = await fn()
+        except BaseException:
+            await asyncio.to_thread(st.receipt_release, ctx, scope, rid)
+            raise
+        await asyncio.to_thread(st.receipt_put, ctx, scope, rid, body, status, out)
+        return "done", status, out
     waited = 0.0
     while True:
-        kind, code, hit = await asyncio.to_thread(st.receipt_claim, ctx, scope, rid, body)
+        # the claim and the work it guards are one protected unit: a client that goes away while the claim commits
+        # (or while the request runs) never strands a pending receipt, the answer (or the release) is recorded
+        kind, code, hit = await runner.uncancellable(attempt())
         if kind == "done":
             return JSONResponse(status_code=code, content=hit)
-        if kind == "new":
-            break
         if waited >= RECEIPT_WAIT:
             raise conflict("request_in_progress", "a request with this requestId is still running: try again shortly")
         await asyncio.sleep(0.05)
         waited += 0.05
-    try:
-        out = await fn()
-    except BaseException:
-        st.receipt_release(ctx, scope, rid)
-        raise
-    await asyncio.to_thread(st.receipt_put, ctx, scope, rid, body, status, out)
-    return JSONResponse(status_code=status, content=out)
 
 
 def _flag(body: dict[str, Any], key: str, default: bool = False) -> bool:
@@ -387,10 +394,19 @@ async def create_session(app, t: dict[str, Any], token, body: dict[str, Any], *,
     by = {c["id"]: c for c in cases}
     picked = [by[i] for i in train + hold]
     budget_mode = "candidate" if candidate else mode
-    need = runner.runs_needed(len(train), len(hold), budget_mode)
-    if need > runner.MAX_CASE_RUNS:
-        raise ev.bad(f"this session needs at least {need} case runs, more than the limit of {runner.MAX_CASE_RUNS}: "
+    cached: Any = ()
+    if candidate is not None:  # the candidate check reuses the valid baseline results of this version
+        cached = set(await asyncio.to_thread(st.baseline_results, ctx, t["id"], runner.current_digest(snap) or "",
+                                             {i: by[i]["generation"] for i in train + hold},
+                                             runner.current_version(snap)))
+    runs, turns = runner.needs([by[i] for i in train], [by[i] for i in hold], budget_mode, cached)
+    if runs > runner.MAX_CASE_RUNS:
+        raise ev.bad(f"this session needs at least {runs} case runs, more than the limit of {runner.MAX_CASE_RUNS}: "
                      "select fewer cases", "too_many_cases", "caseIds")
+    if turns > runner.MAX_AGENT_TURNS:
+        raise ev.bad(f"this session needs at least {turns} agent turns (judged criteria take one per run), more than "
+                     f"the limit of {runner.MAX_AGENT_TURNS}: select fewer cases with judged criteria",
+                     "too_many_cases", "caseIds")
     ex = snap.get("execution") or {}
     data: dict[str, Any] = {"base": snap.get("current"), "caseIds": train, "holdoutIds": hold, "goal": goal.strip(),
                             "progress": {"done": 0, "total": len(train) + len(hold)}, "stage": "baseline",
@@ -531,21 +547,27 @@ async def _with_verification(request: Request, tid: str, cands: list[dict[str, A
     return [c | {"verification": verification(c, cases, cur)} for c in cands]
 
 
-async def _fresh_state(request: Request, cands: list[dict[str, Any]], snap: dict[str, Any]) -> list[dict[str, Any]]:
-    """Candidates of another base than the target's current version are stale (marked so once seen)."""
+async def _fresh_state(request: Request, cands: list[dict[str, Any]], snap: dict[str, Any],
+                       ref: dict[str, str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Candidates of another base than the target's current version are stale (marked so once seen). Marking is
+    permanent, so it is decided on a fresh snapshot only: a cached one may predate the version a candidate was made
+    on (which then looks like another base)."""
+    if any(c["state"] not in FINAL_STATES and not runner.is_current(snap, c["base"]) for c in cands):
+        snap = await runner.snapshot(_app(request), ref, _token(request), "read", fresh=True)
     out = []
     for c in cands:
         if c["state"] not in FINAL_STATES and not runner.is_current(snap, c["base"]):
             c = (await asyncio.to_thread(st.update_candidate, _c(request), c["id"], "stale")) | (
                 {"definition": c["definition"]} if "definition" in c else {})
         out.append(c)
-    return out
+    return out, snap
 
 
 @router.get("/targets/{tid}/candidates")
 async def list_candidates(tid: str, request: Request, ctx: AppContext = Depends(require_auth)):
-    _, snap = await _target(request, tid, "read")
-    cands = await _fresh_state(request, await asyncio.to_thread(st.candidates, _c(request), tid), snap)
+    t, snap = await _target(request, tid, "read")
+    cands, snap = await _fresh_state(request, await asyncio.to_thread(st.candidates, _c(request), tid), snap,
+                                     t["ref"])
     cands = await _with_verification(request, tid, cands, snap)
     keys = ("id", "sessionId", "iteration", "state", "base", "digest", "summary", "score", "final", "regressions",
             "fixed", "unsure", "verification", "applied", "created")
@@ -555,7 +577,8 @@ async def list_candidates(tid: str, request: Request, ctx: AppContext = Depends(
 async def _candidate_target(request: Request, cid: str, access: str):
     c = await asyncio.to_thread(st.get_candidate, _c(request), cid)
     t, snap = await _target(request, c["targetId"], access)
-    c = (await _fresh_state(request, [c], snap))[0]
+    cs, snap = await _fresh_state(request, [c], snap, t["ref"])
+    c = cs[0]
     return (await _with_verification(request, t["id"], [c], snap))[0], t, snap
 
 
@@ -600,34 +623,61 @@ async def apply_candidate(cid: str, request: Request, body: dict[str, Any] = Bod
         if not ver["verified"] and not accept:
             raise conflict("not_verified", "the candidate is not verified: " + "; ".join(ver["reasons"]),
                            regressions=c["regressions"], reasons=ver["reasons"])
-        if cur.get("draftPending") and not overwrite:
-            raise conflict("draft_pending", "the target has unsaved draft changes that applying would replace")
+        confirmed = body.get("draftToken")
+        if confirmed is not None and (not isinstance(confirmed, str) or not 0 < len(confirmed) <= 500):
+            raise ev.bad("draftToken: the draftToken of the draft you agreed to replace", location="draftToken")
+        # what the adapter may replace: nothing (a draft saved after this check is then refused by the adapter, in
+        # its write transaction), the exact draft the user confirmed (its token), or, when the adapter gives no
+        # token for the pending draft, that draft on the user's literal overwriteDraft: true
+        replace: bool | str = False
+        if cur.get("draftPending"):
+            actual = cur.get("draftToken")
+            if not overwrite:
+                raise conflict("draft_pending", "the target has unsaved draft changes that applying would replace",
+                               current=cur)
+            if isinstance(actual, str) and actual:
+                if confirmed != actual:
+                    raise conflict("draft_pending", "the draft changed after you allowed replacing it: review it, "
+                                   "then allow replacing it again" if confirmed else
+                                   "confirm the draft you replace: send its draftToken", current=cur)
+                replace = actual
+            else:
+                replace = True
         note = body.get("note") or f"Validate & Improve: {c['summary'] or c['id']}"
         if not isinstance(note, str) or len(note) > 500:
             raise ev.bad("note: at most 500 characters", location="note")
         app, token, cc = _app(request), _token(request), _c(request)
-        # reserved first: while it is applied, no discard, stale marking, session or second apply can change it
-        if not await asyncio.to_thread(st.reserve_candidate, cc, cid, c["state"]):
-            raise conflict("not_applicable", "the candidate changed meanwhile (discarded, stale or being applied)")
-        try:
-            diags = await asyncio.to_thread(runner.targets().validate, app, t["ref"], token, c["definition"])
-            errs = [d for d in diags or [] if isinstance(d, dict) and d.get("severity") == "error"]
-            if errs:
-                raise conflict("invalid_candidate", "the candidate is not valid on the current version",
-                               diagnostics=errs)
-            applied = await asyncio.to_thread(runner.targets().apply, app, t["ref"], token, c["definition"],
-                                              c["base"], overwrite, note)
-        except BaseException:
-            st.settle_candidate(cc, cid, None)
-            raise
-        info = {"at": st.now(), "version": (applied or {}).get("version"), "label": (applied or {}).get("label"),
-                "digest": (applied or {}).get("digest"), "verified": ver["verified"],
-                "acceptedRisk": not ver["verified"]}
-        out = await asyncio.to_thread(st.settle_candidate, cc, cid, info)
-        await asyncio.to_thread(st.stale_others, cc, t["id"], c["base"].get("digest") or "", cid)
-        await asyncio.to_thread(st.add_history, cc, t["id"], "applied", candidateId=cid, sessionId=c["sessionId"],
-                                version=info["version"], summary=f"Applied: {c['summary'] or cid} → {info['label']}")
-        runner.forget(t["ref"])
+
+        async def write() -> tuple[dict[str, Any], Any]:
+            # reserved first: while it is applied, no discard, stale marking, session or second apply can change it.
+            # Inside the protected write: a cancellation while the reservation commits still settles it below
+            if not await asyncio.to_thread(st.reserve_candidate, cc, cid, c["state"]):
+                raise conflict("not_applicable", "the candidate changed meanwhile (discarded, stale or being applied)")
+            try:
+                diags = await asyncio.to_thread(runner.targets().validate, app, t["ref"], token, c["definition"])
+                errs = [d for d in diags or [] if isinstance(d, dict) and d.get("severity") == "error"]
+                if errs:
+                    raise conflict("invalid_candidate", "the candidate is not valid on the current version",
+                                   diagnostics=errs)
+                applied = await asyncio.to_thread(runner.targets().apply, app, t["ref"], token, c["definition"],
+                                                  c["base"], replace, note)
+            except BaseException:
+                await asyncio.to_thread(st.settle_candidate, cc, cid, None)
+                raise
+            info = {"at": st.now(), "version": (applied or {}).get("version"), "label": (applied or {}).get("label"),
+                    "digest": (applied or {}).get("digest"), "verified": ver["verified"],
+                    "acceptedRisk": not ver["verified"]}
+            out = await asyncio.to_thread(st.settle_candidate, cc, cid, info)
+            await asyncio.to_thread(st.stale_others, cc, t["id"], c["base"].get("digest") or "", cid)
+            await asyncio.to_thread(st.add_history, cc, t["id"], "applied", candidateId=cid, sessionId=c["sessionId"],
+                                    version=info["version"],
+                                    summary=f"Applied: {c['summary'] or cid} → {info['label']}")
+            runner.forget(t["ref"])
+            st.publish(cc, t["id"], "candidate")
+            return out, applied
+        # the write and its record finish even if the request is cancelled: the reservation is only released with
+        # the outcome (applied, or back to its state when the apply failed), never while the adapter still writes
+        out, applied = await runner.uncancellable(write())
         snap2 = await runner.snapshot(app, t["ref"], token, "read", fresh=True)
         st.publish(cc, t["id"], "candidate")
         return {"candidate": out | {"definition": c["definition"]}, "applied": applied,

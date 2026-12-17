@@ -24,6 +24,8 @@ class FakeTarget:
         self.definition = {"factor": 1, "steps": ["a"]}
         self.version = 1
         self.draft = False
+        self.draft_token: str | None = "dr-1"  # the pending draft's token (None: the adapter gives none)
+        self.overwrites: list = []
         self.available = True
         self.denied: set[str] = set()
         self.applied: list = []
@@ -32,8 +34,11 @@ class FakeTarget:
         self.exists = True
 
     def current(self):
-        return {"version": str(self.version), "digest": ev.digest(self.definition), "label": f"v{self.version}",
-                "draftPending": self.draft}
+        cur = {"version": str(self.version), "digest": ev.digest(self.definition), "label": f"v{self.version}",
+               "draftPending": self.draft}
+        if self.draft and self.draft_token:
+            cur["draftToken"] = self.draft_token
+        return cur
 
     def snapshot(self, app, ref, token, access):
         if access in self.denied or token == "bad":
@@ -58,8 +63,8 @@ class FakeTarget:
                 "exit": "done", "errors": []}
 
     def apply(self, app, ref, token, definition, base, overwrite_draft, note):
-        if base["digest"] != ev.digest(self.definition):
-            raise ApiError(409, "stale_target", "moved", {"current": self.current()})
+        self.overwrites.append(overwrite_draft)
+        improve_targets.check_base(self.current(), base, overwrite_draft)
         self.definition = copy.deepcopy(definition)
         self.version += 1
         self.draft = False
@@ -323,10 +328,24 @@ async def test_autopilot_improves_checks_holdouts_and_applies(api, fake):
     t.draft = True
     r = await api.post(f"{B}/candidates/{c['id']}/apply", json={})
     assert r.json()["error"]["code"] == "draft_pending"
-    r = await api.post(f"{B}/candidates/{c['id']}/apply", json={"overwriteDraft": True, "requestId": "ap"})
+    assert r.json()["error"]["details"]["current"]["draftToken"] == "dr-1"
+    # consent names the draft: without its token, or with another one, nothing is replaced
+    r = await api.post(f"{B}/candidates/{c['id']}/apply", json={"overwriteDraft": True})
+    assert r.json()["error"]["code"] == "draft_pending" and r.json()["error"]["details"]["current"]["draftPending"]
+    r = await api.post(f"{B}/candidates/{c['id']}/apply", json={"overwriteDraft": True, "draftToken": "dr-0"})
+    assert r.json()["error"]["code"] == "draft_pending" and "changed" in r.json()["error"]["message"]
+    r = await api.post(f"{B}/candidates/{c['id']}/apply", json={"overwriteDraft": False, "draftToken": "dr-1"})
+    assert r.json()["error"]["code"] == "draft_pending"
+    for bad in (5, "", True):
+        r = await api.post(f"{B}/candidates/{c['id']}/apply", json={"overwriteDraft": True, "draftToken": bad})
+        assert r.status_code == 400
+    assert t.applied == [] and t.overwrites == []
+    ok = {"overwriteDraft": True, "draftToken": "dr-1", "requestId": "ap"}
+    r = await api.post(f"{B}/candidates/{c['id']}/apply", json=ok)
     assert r.status_code == 200, r.text
     assert t.definition["factor"] == 2 and r.json()["applied"]["label"] == "v2"
-    r = await api.post(f"{B}/candidates/{c['id']}/apply", json={"overwriteDraft": True, "requestId": "ap"})
+    assert t.overwrites == ["dr-1"]  # the adapter gets the exact confirmed token, never a bare True
+    r = await api.post(f"{B}/candidates/{c['id']}/apply", json=ok)
     assert r.status_code == 200 and len(t.applied) == 1
     hist = (await api.get(f"{B}/targets/{tid}/history")).json()["entries"]
     assert hist[0]["kind"] == "applied"
@@ -939,3 +958,376 @@ def test_prompts_keep_instructions_whole():
     j = improve_agent.judge_prompt(cases[0] | {"input": {"t": "q" * 200_000}}, [{"id": "c1", "text": "JUDGE-ME"}],
                                    {"execution": {}, "output": "o" * 200_000})
     assert len(j) <= improve_agent.PROMPT_LIMIT and "JUDGE-ME" in j and j.endswith('"<one sentence why>"}]}')
+
+
+# ====================================================================== scoring re-review
+async def test_cached_snapshot_never_marks_a_new_candidate_stale(api, fake, monkeypatch):
+    t, a = fake
+    monkeypatch.setattr(improve_sessions, "SNAP_TTL", 60.0)
+    tid = (await open_target(api))["id"]
+    await add(api, tid, case("four", 1, 4))
+    assert (await api.get(f"{B}/targets/{tid}")).status_code == 200  # caches a read snapshot of version A
+    t.definition, t.version = {"factor": 1, "steps": ["b"]}, 2  # version B saved meanwhile
+    a.replies.append({"reply": "a", "definition": {"factor": 4, "steps": ["b"]}})
+    r = await api.post(f"{B}/targets/{tid}/sessions", json={"mode": "discuss"})
+    s = await wait(api, r.json()["id"])
+    cid = s["iterations"][0]["candidateId"]
+    c = (await api.get(f"{B}/candidates/{cid}")).json()
+    assert c["state"] == "proposed", c
+    assert (await api.get(f"{B}/targets/{tid}/candidates")).json()["candidates"][0]["state"] == "proposed"
+    t.definition, t.version = {"factor": 1, "steps": ["c"]}, 3  # a real change still makes it stale
+    improve_sessions._SNAPS.clear()
+    assert (await api.get(f"{B}/candidates/{cid}")).json()["state"] == "stale"
+
+
+async def test_cancelled_apply_still_records_its_outcome(api, fake, monkeypatch):
+    import threading
+
+    t, a = fake
+    tid, cid = await _recommended(api, t, a)
+    gate, entered = threading.Event(), threading.Event()
+    real = t.apply
+
+    def slow_apply(*args):
+        entered.set()
+        gate.wait(5)
+        return real(*args)
+    monkeypatch.setattr(improve_targets, "apply", slow_apply)
+    body = {"requestId": "ap-1"}
+    task = asyncio.ensure_future(api.post(f"{B}/candidates/{cid}/apply", json=body))
+    for _ in range(250):
+        if entered.is_set():
+            break
+        await asyncio.sleep(0.02)
+    task.cancel()  # the client goes away while the adapter writes
+    await asyncio.sleep(0.1)
+    assert (await api.get(f"{B}/candidates/{cid}")).json()["state"] == "applying"  # still reserved
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task  # the cancellation is raised once the outcome is recorded
+    for _ in range(250):
+        c = (await api.get(f"{B}/candidates/{cid}")).json()
+        if c["state"] != "applying":
+            break
+        await asyncio.sleep(0.02)
+    assert c["state"] == "applied" and c["applied"]["version"] == "2" and len(t.applied) == 1
+    hist = (await api.get(f"{B}/targets/{tid}/history")).json()["entries"]
+    assert any(h["kind"] == "applied" for h in hist)
+    r = await api.post(f"{B}/candidates/{cid}/apply", json=body)  # the retry gets the recorded answer
+    assert r.status_code == 200 and r.json()["candidate"]["state"] == "applied" and len(t.applied) == 1
+
+
+async def test_uncancellable_reraises_after_finishing():
+    done = []
+
+    async def work():
+        await asyncio.sleep(0.05)
+        done.append(1)
+        return 5
+
+    async def caller():
+        return await improve_sessions.uncancellable(work())
+    task = asyncio.ensure_future(caller())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.1)
+    assert done == [1]
+    assert await improve_sessions.uncancellable(work()) == 5
+
+    async def bad():
+        raise ValueError("x")
+    with pytest.raises(ValueError):
+        await improve_sessions.uncancellable(bad())
+
+
+async def test_schedule_tick_respects_concurrent_edits(api, fake, monkeypatch):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    await add(api, tid, case("one", 1, 1))
+    await api.put(f"{B}/targets/{tid}/schedule", json={"everyHours": 6, "mode": "evaluate"})
+    app = api.c._transport.app
+    from backend.app import improve_store as st
+
+    ctx = app.state.ctx
+    real = t.snapshot
+    action = {"do": None}
+
+    def snapshot(app_, ref, token, access):
+        if access == "run" and action.get("do"):
+            action.pop("do")(ctx)
+        return real(app_, ref, token, access)
+    monkeypatch.setattr(improve_targets, "snapshot", snapshot)
+
+    def due():
+        st.update_target(ctx, tid, schedule={**st.get_target(ctx, tid)["schedule"], "nextAt": 0})
+    # removed during the tick: it stays removed
+    due()
+    action["do"] = lambda c: st.update_target(c, tid, schedule=None)
+    started = await improve_sessions.schedule_tick(app)
+    assert st.get_target(ctx, tid)["schedule"] is None
+    for sid in started:
+        await wait(api, sid)
+    # edited during the tick: the user's settings stay, the run is still recorded
+    await api.put(f"{B}/targets/{tid}/schedule", json={"everyHours": 6, "mode": "evaluate"})
+    due()
+    action["do"] = lambda c: st.update_target(c, tid, schedule={**st.get_target(c, tid)["schedule"],
+                                                                "everyHours": 48, "nextAt": 123.0})
+    started = await improve_sessions.schedule_tick(app)
+    sch = st.get_target(ctx, tid)["schedule"]
+    assert sch["everyHours"] == 48 and sch["nextAt"] == 123.0
+    assert started and sch["lastSessionId"] == started[0]
+    await wait(api, started[0])
+
+
+async def test_schedule_retries_after_execution_errors(api, fake, monkeypatch):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    await add(api, tid, case("one", 1, 1))
+    await api.put(f"{B}/targets/{tid}/schedule", json={"everyHours": 6, "mode": "evaluate"})
+    app = api.c._transport.app
+    from backend.app import improve_store as st
+
+    ctx = app.state.ctx
+
+    async def broken(*args):
+        raise ApiError(503, "runner_down", "the runner is down")
+    monkeypatch.setattr(improve_targets, "execute", broken)
+
+    def due():
+        st.update_target(ctx, tid, schedule={**st.get_target(ctx, tid)["schedule"], "nextAt": 0})
+    due()
+    first = (await improve_sessions.schedule_tick(app))[0]
+    s = await wait(api, first)
+    assert s["status"] == "completed" and s["baseline"]["training"]["error"] == 1
+    due()
+    again = await improve_sessions.schedule_tick(app)  # same version and cases, but it errored: run again
+    assert len(again) == 1 and again[0] != first
+    await wait(api, again[0])
+
+
+async def test_best_moves_only_on_measurable_fixes(api, fake, monkeypatch):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    await add(api, tid, case("four", 1, 4))
+    await add(api, tid, case("boom", 9, 18))
+    real = t.execute
+
+    async def execute(app, ref, token, definition, case_input):
+        if case_input["inputs"]["x"] == 9 and definition["factor"] == 1:
+            raise ApiError(400, "bad_input", "baseline cannot run this")
+        return await real(app, ref, token, definition, case_input)
+    monkeypatch.setattr(improve_targets, "execute", execute)
+    a.replies.append({"reply": "a", "definition": {"factor": 2, "steps": ["a"]}})  # error → pass only
+    r = await api.post(f"{B}/targets/{tid}/sessions", json={"mode": "autopilot", "maxIterations": 1})
+    s = await wait(api, r.json()["id"])
+    assert s["bestCandidateId"] is None and s["outcome"]["verdict"] == "no-improvement"
+
+
+async def test_best_is_not_replaced_by_a_trade(api, fake):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    await add(api, tid, case("two", 1, 2))
+    await add(api, tid, case("three", 1, 3))
+    await add(api, tid, case("six", 2, 6))
+    a.replies += [{"reply": "a", "definition": {"factor": 2, "steps": ["a"]}},   # fixes "two"
+                  {"reply": "a", "definition": {"factor": 3, "steps": ["a"]}}]   # fixes two others, breaks "two"
+    r = await api.post(f"{B}/targets/{tid}/sessions", json={"mode": "autopilot", "maxIterations": 2})
+    s = await wait(api, r.json()["id"])
+    assert len(s["iterations"]) == 2
+    assert s["bestCandidateId"] == s["iterations"][0]["candidateId"]
+    assert "of the best so far" in s["iterations"][1]["note"]
+
+
+async def test_judge_turns_count_for_admission(api, fake):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    judged = {"kind": "judge", "text": "the answer is polite"}
+    for i in range(20):
+        await add(api, tid, case(f"j{i}", 1, 1) | {"criteria": [judged]})
+    r = await api.post(f"{B}/targets/{tid}/sessions", json={"mode": "autopilot"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "too_many_cases"
+    assert "41 agent turns" in r.json()["error"]["message"]
+    r = await api.post(f"{B}/targets/{tid}/evaluate", json={})
+    assert r.status_code == 202  # 20 judge turns fit an evaluation
+    await wait(api, r.json()["id"])
+    tr = [{"criteria": [judged]}] * 19
+    assert improve_sessions.needs(tr, [], "autopilot") == (38, 39)
+    assert improve_sessions.needs(tr, [{"criteria": [judged]}], "autopilot") == (40, 41)
+    assert improve_sessions.needs(tr, [], "candidate") == (38, 38)
+
+
+def test_numbers_compare_exactly():
+    big = 2 ** 63
+    assert not ev.same(big + 1, big) and ev.same(big, big) and ev.same(1, 1.0)
+    assert ev.same(10 ** 400, 10 ** 400) and not ev.same(10 ** 400, 10 ** 400 + 1)
+    assert not ev.same(True, 1) and not ev.same(0, False) and ev.same(False, False)
+    assert ev._num(float("nan")) is None and ev._num(True) is None and ev._num(10 ** 400) == 10 ** 400
+    res = {"execution": {"status": "completed"}, "output": {"n": 10 ** 400, "m": big + 1}, "exit": 1}
+
+    def v(path, op, exp):
+        return ev.score_criterion(ev.criterion({"kind": "output", "path": path, "op": op, "expected": exp}, "c", 1),
+                                  res)["verdict"]
+    assert v("n", "gte", 1e308) == "pass" and v("n", "lte", 1e308) == "fail"
+    assert v("m", "gte", big + 1) == "pass" and v("m", "lte", big) == "fail" and v("m", "equals", big) == "fail"
+    assert ev.score_criterion(ev.criterion({"kind": "exit", "expected": "1"}, "c", 1), res)["verdict"] == "fail"
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ApiError):
+            ev.criterion({"kind": "output", "path": "n", "op": "gte", "expected": bad}, "c", 1)
+        with pytest.raises(ApiError):
+            ev.criterion({"kind": "max-usage", "metric": "tokens", "limit": bad}, "c", 1)
+
+
+async def test_concurrent_receipts_are_not_flaky(api, fake, monkeypatch):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    await add(api, tid, case("four", 1, 4))
+    t.delay = 0.05
+    for round_ in range(5):
+        body = {"includeHoldouts": True, "requestId": f"ev-{round_}"}
+        rs = await asyncio.gather(*(api.post(f"{B}/targets/{tid}/evaluate", json=body) for _ in range(8)))
+        assert {r.status_code for r in rs} == {202}, [r.text for r in rs]
+        assert len({r.json()["id"] for r in rs}) == 1
+        await wait(api, rs[0].json()["id"])
+        body = {"text": f"question {round_}", "requestId": f"msg-{round_}"}
+        rs = await asyncio.gather(*(api.post(f"{B}/targets/{tid}/messages", json=body) for _ in range(8)))
+        assert {r.status_code for r in rs} == {202}, [r.text for r in rs]
+        assert len({r.json()["reply"]["id"] for r in rs}) == 1
+        await wait_reply(api, tid)
+    sessions = (await api.get(f"{B}/targets/{tid}/sessions")).json()["sessions"]
+    assert len(sessions) == 5
+    msgs = (await api.get(f"{B}/targets/{tid}/messages")).json()["messages"]
+    assert len([m for m in msgs if m["role"] != "system"]) == 10
+    # a first attempt that fails releases its claim: a concurrent repeat runs it again instead of failing
+    calls = {"n": 0}
+    real = improve_agent.availability
+
+    def flaky(ctx):
+        calls["n"] += 1
+        return {"available": False, "reason": "busy", "providers": []} if calls["n"] == 1 else real(ctx)
+    monkeypatch.setattr(improve_agent, "availability", flaky)
+    body = {"text": "flaky", "requestId": "msg-flaky"}
+    rs = await asyncio.gather(*(api.post(f"{B}/targets/{tid}/messages", json=body) for _ in range(3)))
+    codes = sorted(r.status_code for r in rs)
+    assert 202 in codes and set(codes) <= {202, 409}, [r.text for r in rs]
+    assert len({r.json()["reply"]["id"] for r in rs if r.status_code == 202}) == 1
+
+
+async def test_draft_token_on_apply(api, fake, monkeypatch):
+    t, a = fake
+    tid, cid = await _recommended(api, t, a)
+    # no draft: overwriteDraft is not passed on (a draft saved meanwhile is refused by the adapter's write)
+    real = t.apply
+
+    def draft_appears(*args):
+        t.draft = True
+        return real(*args)
+    monkeypatch.setattr(improve_targets, "apply", draft_appears)
+    r = await api.post(f"{B}/candidates/{cid}/apply", json={"overwriteDraft": True, "draftToken": "dr-1"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "draft_pending"
+    assert r.json()["error"]["details"]["current"]["draftToken"] == "dr-1" and t.overwrites == [False]
+    assert (await api.get(f"{B}/candidates/{cid}")).json()["state"] == "recommended"
+    monkeypatch.setattr(improve_targets, "apply", real)
+    # the draft is saved again after the user confirmed it: another token, refused by the adapter in its write
+    t.draft_token = "dr-2"
+    snap = improve_targets.snapshot
+
+    def moving(app, ref, token, access):
+        out = snap(app, ref, token, access)
+        if access == "apply":
+            t.draft_token = "dr-3"
+        return out
+    monkeypatch.setattr(improve_targets, "snapshot", moving)
+    r = await api.post(f"{B}/candidates/{cid}/apply", json={"overwriteDraft": True, "draftToken": "dr-2"})
+    assert r.json()["error"]["code"] == "draft_pending" and t.overwrites[-1] == "dr-2" and t.applied == []
+    monkeypatch.setattr(improve_targets, "snapshot", snap)
+    # an adapter that gives no token for its draft: the literal overwriteDraft true is the consent
+    t.draft_token = None
+    r = await api.post(f"{B}/candidates/{cid}/apply", json={"overwriteDraft": True})
+    assert r.status_code == 200, r.text
+    assert t.overwrites[-1] is True and len(t.applied) == 1
+
+
+# ====================================================================== persistence re-review
+async def _cancel_inside(api, monkeypatch, name, request):
+    """Start `request`, cancel it while improve_store.`name` is committing in its thread, then let it commit."""
+    import threading
+
+    from backend.app import improve_store as st
+
+    gate, entered = threading.Event(), threading.Event()
+    real = getattr(st, name)
+
+    def slow(*args, **kw):
+        entered.set()
+        gate.wait(5)
+        return real(*args, **kw)
+    monkeypatch.setattr(st, name, slow)
+    task = asyncio.ensure_future(request())
+    for _ in range(250):
+        if entered.is_set():
+            break
+        await asyncio.sleep(0.02)
+    assert entered.is_set()
+    task.cancel()
+    await asyncio.sleep(0.05)
+    monkeypatch.setattr(st, name, real)
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_apply_cancelled_while_reserving_is_settled(api, fake, monkeypatch):
+    t, a = fake
+    tid, cid = await _recommended(api, t, a)
+    await _cancel_inside(api, monkeypatch, "reserve_candidate",
+                         lambda: api.post(f"{B}/candidates/{cid}/apply", json={}))  # no requestId
+    for _ in range(250):
+        c = (await api.get(f"{B}/candidates/{cid}")).json()
+        if c["state"] != "applying":
+            break
+        await asyncio.sleep(0.02)
+    assert c["state"] == "applied" and len(t.applied) == 1  # never stranded in "applying"
+
+
+async def test_receipt_claim_cancelled_while_committing_is_not_stranded(api, fake, monkeypatch):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    body = case("four", 1, 4) | {"requestId": "claim-1"}
+    await _cancel_inside(api, monkeypatch, "receipt_claim",
+                         lambda: api.post(f"{B}/targets/{tid}/cases", json=body))
+    started = asyncio.get_running_loop().time()
+    r = await api.post(f"{B}/targets/{tid}/cases", json=body)  # no 30 s wait, no request_in_progress
+    assert r.status_code == 201, r.text
+    assert asyncio.get_running_loop().time() - started < 5
+    cases = (await api.get(f"{B}/targets/{tid}/cases")).json()["cases"]
+    assert [c["id"] for c in cases] == [r.json()["id"]]
+
+
+async def test_candidate_check_counts_only_missing_baseline_judgments(api, fake):
+    t, a = fake
+    tid = (await open_target(api))["id"]
+    judged = {"kind": "judge", "text": "the answer is polite"}
+    first = await add(api, tid, case("four", 1, 4) | {"criteria": case("four", 1, 4)["criteria"] + [judged]})
+    for i in range(20):
+        await add(api, tid, case(f"j{i}", 1, 1) | {"criteria": [judged]})
+    a.replies.append({"reply": "a", "definition": {"factor": 4, "steps": ["a"]}})
+    r = await api.post(f"{B}/targets/{tid}/sessions", json={"mode": "discuss"})  # caches the 21 baseline results
+    assert r.status_code == 202, r.text
+    s = await wait(api, r.json()["id"])
+    cid = s["iterations"][0]["candidateId"]
+    r = await api.post(f"{B}/candidates/{cid}/evaluate", json={})  # 21 runs, 21 judge turns: admitted
+    assert r.status_code == 202, r.text
+    s = await wait(api, r.json()["id"])
+    assert s["status"] == "completed", s
+    # a case edited since: its baseline is missing again and is counted (22 turns still fit)
+    await api.put(f"{B}/cases/{first['id']}", json={"generation": first["generation"], "title": "four again"})
+    r = await api.post(f"{B}/candidates/{cid}/evaluate", json={})
+    assert r.status_code in (202, 409), r.text
+    if r.status_code == 202:
+        await wait(api, r.json()["id"])
+    tr = [{"id": f"c{i}", "criteria": [judged]} for i in range(21)]
+    assert improve_sessions.needs(tr, [], "candidate") == (42, 42)
+    assert improve_sessions.needs(tr, [], "candidate", {f"c{i}" for i in range(21)}) == (21, 21)
+    assert improve_sessions.needs(tr, [], "candidate", {f"c{i}" for i in range(19)}) == (23, 23)

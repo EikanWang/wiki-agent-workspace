@@ -116,6 +116,32 @@ def update_target(ctx: Any, tid: str, **fields: Any) -> dict[str, Any]:
         return target_dict(row)
 
 
+def swap_schedule(ctx: Any, tid: str, expected: dict[str, Any], new: dict[str, Any],
+                  keep: tuple[str, ...] = ()) -> str:
+    """Compare-and-set a target's schedule in one write: "set" when it still is `expected`; otherwise, when it was
+    edited meanwhile, only the `keep` fields of `new` (bookkeeping such as the last run) are merged into the edited
+    schedule ("merged"); "gone" when it was removed (nothing is written)."""
+    with ctx.db.write() as s:
+        row = s.get(ViTarget, tid)
+        cur = loads(row.schedule_json) if row is not None else None
+        if cur is None:
+            return "gone"
+        if cur == expected:
+            row.schedule_json = dumps(new)
+            return "set"
+        if not keep:
+            return "edited"
+        row.schedule_json = dumps(cur | {k: new[k] for k in keep if k in new})
+        return "merged"
+
+
+def session_errors(ctx: Any, sid: str) -> int:
+    """How many case results of a session are errors (the case could not be run or scored)."""
+    with ctx.db.read() as s:
+        return s.scalar(select(func.count()).select_from(ViResult).where(ViResult.session_id == sid,
+                                                                         ViResult.verdict == "error")) or 0
+
+
 def touch(ctx: Any, tid: str) -> None:
     with ctx.db.write() as s:
         row = s.get(ViTarget, tid)

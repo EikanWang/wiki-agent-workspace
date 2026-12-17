@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
@@ -119,7 +120,7 @@ def criterion(raw: Any, at: str, n: int) -> dict[str, Any]:
             if "expected" not in raw:
                 raise bad(f"{at}.expected is required for {op}", location=f"{at}.expected")
             exp = raw["expected"]
-            if op in ("gte", "lte") and (not isinstance(exp, (int, float)) or isinstance(exp, bool)):
+            if op in ("gte", "lte") and not _finite(exp):
                 raise bad(f"{at}.expected must be a number for {op}", location=f"{at}.expected")
             if op == "matches":
                 try:
@@ -135,7 +136,7 @@ def criterion(raw: Any, at: str, n: int) -> dict[str, Any]:
         if raw.get("metric") not in METRICS:
             raise bad(f"{at}.metric: one of {', '.join(METRICS)}", location=f"{at}.metric")
         lim = raw.get("limit")
-        if not isinstance(lim, (int, float)) or isinstance(lim, bool) or lim < 0:
+        if not _finite(lim) or lim < 0:
             raise bad(f"{at}.limit must be a non-negative number", location=f"{at}.limit")
         out |= {"metric": raw["metric"], "limit": lim}
     else:
@@ -190,11 +191,19 @@ def lookup(value: Any, path: str) -> Any:
     return cur
 
 
-def _num(v: Any) -> float | None:
-    """A JSON number (never a boolean, never a string that looks like one)."""
+def _finite(v: Any) -> bool:
+    """A JSON number that is not a boolean, NaN or an infinity (an int of any size is finite)."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    return isinstance(v, int) or math.isfinite(v)
+
+
+def _num(v: Any) -> int | float | None:
+    """A JSON number as it is (an int stays an int: Python compares ints and floats exactly, without float rounding
+    or overflow), never a boolean, a string that looks like one, or NaN."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
         return None
-    return float(v)
+    return v
 
 
 def same(a: Any, b: Any) -> bool:
@@ -202,7 +211,7 @@ def same(a: Any, b: Any) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return float(a) == float(b)
+        return a == b  # exact: 2**63 + 1 is not 2**63, 1 is 1.0
     if isinstance(a, dict) and isinstance(b, dict):
         return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
     if isinstance(a, list) and isinstance(b, list):
@@ -226,7 +235,7 @@ def score_criterion(c: dict[str, Any], res: dict[str, Any]) -> dict[str, Any]:
         return out | {"verdict": "pass" if ok else "fail", "detail": f"expected {c['expected']}, got {got}"}
     if k == "exit":
         got = res.get("exit")
-        ok = got == c["expected"]
+        ok = same(got, c["expected"])
         return out | {"verdict": "pass" if ok else "fail", "detail": f"expected {c['expected']}, got {got}"}
     if k == "no-errors":
         errs = list(res.get("errors") or [])
@@ -239,7 +248,7 @@ def score_criterion(c: dict[str, Any], res: dict[str, Any]) -> dict[str, Any]:
     if k == "max-usage":
         got = (res.get("usage") or {}).get(c["metric"])
         n = _num(got)
-        if n is None:
+        if n is None or _num(c["limit"]) is None:
             return out | {"verdict": "unknown", "detail": f"{c['metric']} was not reported"}
         return out | {"verdict": "pass" if n <= c["limit"] else "fail",
                       "detail": f"{c['metric']} {got} (limit {c['limit']})"}
@@ -264,7 +273,7 @@ def score_criterion(c: dict[str, Any], res: dict[str, Any]) -> dict[str, Any]:
             ok = re.search(str(exp), got if isinstance(got, str) else json.dumps(got, default=str)) is not None
         else:
             a, b = _num(got), _num(exp)
-            if a is None:
+            if a is None or b is None:
                 return out | {"verdict": "fail", "detail": f"{c['path']} = {_short(got)} is not a number"}
             ok = a >= b if op == "gte" else a <= b
         return out | {"verdict": "pass" if ok else "fail", "detail": f"{c['path']} = {_short(got)} ({op} {_short(exp)})"}
