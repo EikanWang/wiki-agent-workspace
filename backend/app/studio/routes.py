@@ -181,6 +181,34 @@ def reset_store(name: str, body: dict[str, Any] = Body(default_factory=dict),
     return _status(ctx, name)
 
 
+@router.post("/stores/{name}/remove")
+def remove_store(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                 ctx: AppContext = Depends(require_auth_mutating)):
+    if name == ctx.settings.studio_store:
+        raise service.conflict("The default workspace cannot be removed.", "default_store")
+    if body.get("confirm") != name or not body.get("store"):
+        raise ApiError(400, "confirm_required", "Confirm the workspace name and identity.")
+    h = _host(ctx, name)
+
+    def remove(path: Path):
+        with h.session.lock:
+            with store.connection(path) as db, store.atomic(db):
+                store.check_fixed(db, expected_store=body["store"])
+                actor = service.principal_for_token(db, request.headers.get(TOKEN_HEADER))
+                service.require_cap(db, actor, "local", "admin")
+                # Count every project, including ones the current principal cannot list.
+                if db.execute("SELECT 1 FROM project_meta WHERE origin!='system'").fetchone():
+                    raise service.conflict("Remove all projects first.", "store_not_empty")
+            hostmod.forget(path)
+            store.remove(path)
+        return {"removed": name}
+
+    try:
+        return _creating(remove, _path(ctx, name))
+    except store.Invalid as exc:
+        raise ApiError(409, "store_changed", "Workspace changed. Refresh before removing it.") from exc
+
+
 # --------------------------------------------------------------------------- catalog, projects, principals
 @router.get("/stores/{name}/whoami")
 def whoami(name: str, request: Request, ctx: AppContext = Depends(require_auth)):
@@ -214,6 +242,15 @@ def create_project(name: str, request: Request, body: dict[str, Any] = Body(defa
     h = _host(ctx, name)
     return h.session.write(service.create_project, _actor(request, h), body.get("name"), body.get("requestId"),
                            body.get("withRoot", False))
+
+
+@router.post("/stores/{name}/projects/{project}/remove")
+def remove_project(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                   ctx: AppContext = Depends(require_auth_mutating)):
+    if body.get("confirm") != project:
+        raise ApiError(400, "confirm_required", "Confirm the selected project.")
+    h = _host(ctx, name)
+    return h.session.write(service.remove_project, _actor(request, h), project)
 
 
 @router.post("/stores/{name}/projects/{project}/grants")

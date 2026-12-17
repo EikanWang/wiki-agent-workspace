@@ -1907,6 +1907,12 @@ which close with Escape.
   and run of the selected workspace after you confirm, and starts it empty; other workspaces are not touched.
   **Settings → Advanced** shows the technical details: the store name, its database file
   (`agent-studio/<store>.sqlite3` in the state directory), the schema, and why a workspace cannot open.
+- **Remove a project or workspace.** Select the project and choose **Settings → Remove project…**. Project
+  administrators can confirm once runs and Copilot have finished. This removes access for everyone and discards
+  unsaved edits. The project cannot be reopened; its stored records remain until the workspace is reset or removed.
+  After removing the last project, the owner can choose **Remove workspace…** in the same panel. Confirm to
+  permanently delete that workspace and its records and return to the default workspace. The default workspace
+  can be reset but cannot be removed.
 - **Projects.** Choose **New project** (in the header, or on the welcome screen), enter a name and select **Create** (workspace admins). The Designer opens a saved root workflow
   draft with the same name, no inputs and one unconfigured **End**. **Add input** creates a run input in the Data
   editor. **Add Node** focuses the searchable palette. Choosing an End stencil configures the existing End.
@@ -1984,7 +1990,7 @@ which close with Escape.
     Undo, Redo, Save draft, Validate, Freeze, Run and Debug. It is the only bar: the canvas adds no draft banner,
     Publish button or second Undo / Redo here, and speaks of *frozen* revisions (Workflows keeps its own bar and
     says *published*). It fits on one row; in a narrow window it wraps by whole groups (the buttons stay together),
-    and a long name or message is shortened (hover it for the full text). **More** holds Fold all, Expand all,
+    and a long name or message is shortened (hover it for the full text). **More** opens beside its button with Fold all, Expand all,
     Group into Loop, Extract as Agent, Delete, replay and the graph legend. View and zoom are below the graph.
     Choose the **Main flow** view there to see only the main workflow of a large agent system, then open its
     Loops, child workflows and data one at a time (see **Views** under Workflows; **Full view** shows everything
@@ -2150,6 +2156,11 @@ which close with Escape.
     merged value; removing the last merged port brings `completion` back. A Loop holds the rest of the graph: put
     Decisions, Branches and Merges inside its body, followed by the End.
   - **Data inspector.** Select a data node:
+    - Choose **HTML**, **Markdown** (.md), **XML** or **JSON** under **Type**. For a run input, click **+ set**
+      to start a value, or paste the source directly in the run dock. For a literal, edit the source and click
+      **Apply to the draft**. Markup stays visible as text. JSON and XML show syntax hints when you leave the
+      editor. The document keeps its source text and media type; use a record or map for individually typed fields.
+      In the Type editor, choose **document** to select a format, including plain text or a custom media type.
     - A run input lists its frozen **value versions**. Edit one in the typed form (add a row, a map entry, change a
       document) or **Attach** a file (it is shown by its reference, never by its bytes), then **Freeze value**: a new
       version based on the one shown. No type or workflow revision changes.

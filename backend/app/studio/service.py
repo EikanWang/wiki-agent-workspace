@@ -380,6 +380,25 @@ def list_projects(db, actor: str) -> list[dict[str, Any]]:
     return [{"project": r[0], "name": r[1], "origin": r[2], "capabilities": sorted(caps(db, actor, r[0]))} for r in rows]
 
 
+def remove_project(db, actor: str, project: str) -> dict[str, str]:
+    """Retire the directory entry and all access together. Frozen history stays in the store ledger."""
+    from .runs import TERMINAL
+
+    require_cap(db, actor, project, "admin")
+    if not db.execute("SELECT 1 FROM project_meta WHERE project_id=? AND origin!='system'", (project,)).fetchone():
+        raise missing("project not found")
+    states = db.execute("SELECT r.status FROM run_meta m LEFT JOIN wf_runs r ON r.id=m.run_id WHERE m.project_id=?",
+                        (project,))
+    if any(row[0] not in TERMINAL for row in states):
+        raise conflict("Finish or stop the project's runs before removing it.", "project_busy")
+    if db.execute("SELECT 1 FROM copilot_thread JOIN copilot_message USING(thread_id) "
+                  "WHERE project_id=? AND status='pending'", (project,)).fetchone():
+        raise conflict("Wait for Copilot to finish before removing this project.", "project_busy")
+    db.execute("UPDATE project_grant SET revoked=1 WHERE project_id=?", (project,))
+    db.execute("DELETE FROM project_meta WHERE project_id=?", (project,))
+    return {"removed": project}
+
+
 def set_grant(db, actor: str, project: str, principal: str, capability: str, granted: bool) -> dict[str, Any]:
     require_cap(db, actor, project, "admin")
     if principal == "local-host":
@@ -639,15 +658,6 @@ def latest_type(db, project: str, name: str) -> str | None:
     return row[0] if row else None
 
 
-def _port_types(spec: Any) -> list[str]:
-    out = []
-    for t in (spec or {}).values() if isinstance(spec, dict) else ():
-        name = t if isinstance(t, str) else (t or {}).get("type") if isinstance(t, dict) else None
-        if isinstance(name, str):
-            out.append(name)
-    return out
-
-
 def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
     """The exact revisions a component body pins (site, revision) and the problems of its references. A type is
     referenced by name and pinned at the project's latest revision of that name when the component is saved."""
@@ -682,7 +692,7 @@ def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[
                     out.append((f"nodes.{path}.workflow", row[0]))
     elif kind == "agent":
         iface = body.get("interface") or {}
-        names |= set(_port_types(iface.get("inputs"))) | set(_port_types(iface.get("outputs")))
+        names |= release.interface_types(iface)
         need("model", body.get("model"), "model")
         need("skill", body.get("skill"), "skill")
         for i, t in enumerate(body.get("tools") or []):

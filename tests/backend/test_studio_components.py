@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 
 from backend.app.errors import ApiError
-from backend.app.studio import host as hostmod, runs, service, store
+from backend.app.studio import host as hostmod, release, runs, service, store
 from studio_support import Studio, s1_graph
 
 SOURCE = "---\r\nname: sample\r\ndescription: Test edits.\r\n---\r\nCafé 🟢 draft.\r\n".encode()
@@ -31,6 +31,21 @@ def point(fields):
 
 def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
+
+
+def test_document_presets_keep_existing_project_types_and_release_ids(st, monkeypatch):
+    with monkeypatch.context() as old:
+        old.setattr(release, "DOCUMENT_FORMATS", {})
+        custom = st.component("type", "JSON", point(["x"]))
+        body = {"data": {"payload": {"type": "JSON", "input": "payload"}}}
+        pins, _ = st.r(service.pins, st.project, "workflow", body)
+        previous = st.r(release.collect, "workflow", body, pins).release
+    assert st.r(service.pins, st.project, "workflow", body)[0] == [("type:JSON", custom["revision"])]
+    assert st.r(release.collect, "workflow", body, pins).release == previous
+    assert st.input("payload", "JSON", {"x": 3})
+    assert st.input("page", "HTML", {"mediaType": "text/html", "text": "<p>Hello</p>"})
+    body["data"]["page"] = {"type": "HTML", "input": "page"}
+    assert st.r(release.collect, "workflow", body, pins).core_types["HTML"]["mediaType"] == "text/html"
 
 
 def test_a01_stale_writer_immutable_records_cross_project_and_identical_digest(st):

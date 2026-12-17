@@ -1,5 +1,30 @@
 import { expect, type Page, test } from "@playwright/test";
-import { login, openStudio } from "./agentstudio_helpers";
+import { blankProject, login, openStudio } from "./agentstudio_helpers";
+
+test("Settings removes the selected project before its workspace and returns to the default", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { call, errs } = await login(page);
+  const store = `remove-${Date.now().toString(36)}`;
+  const { panel, view, project } = await blankProject(page, store, "Scratch");
+  await panel.getByTestId("as-settings").click();
+  const remove = panel.getByTestId("as-remove-store");
+  await expect(remove).toBeDisabled();
+  await panel.getByTestId("as-remove-project").click();
+  await page.getByTestId("confirm-cancel").click();
+  await expect(view).toHaveAttribute("data-project", project);
+  await panel.getByTestId("as-remove-project").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(view).toHaveAttribute("data-project", "");
+  await expect(remove).toBeEnabled();
+  await remove.click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(view).toHaveAttribute("data-store", "default");
+  await expect(panel.getByTestId("as-store").locator(`option[value="${store}"]`)).toHaveCount(0);
+  expect((await call("GET", `/studio/stores/${store}`)).body.exists).toBe(false);
+  await panel.getByTestId("as-settings").click();
+  await expect(remove).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
 
 /** Give this browser context a default workspace of its own without touching the server's shared default: the
  * store list shows only the stores whose names start with `name` (all writes use the real routes). */

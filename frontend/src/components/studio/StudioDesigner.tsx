@@ -69,7 +69,7 @@ function explainStarter(def: WDef, problems: Problem[]) {
 }
 
 const DOCK_MIN = 120;
-const MoreTools = ({ children }: { children: React.ReactNode }) => <MoreMenu>{children}</MoreMenu>;
+const MoreTools = ({ children }: { children: React.ReactNode }) => <MoreMenu float>{children}</MoreMenu>;
 
 export default function StudioDesigner(p: DesignerProps) {
   // the canvas editor (useCanvasEditor) reads its source from the context: it is provided above the editor

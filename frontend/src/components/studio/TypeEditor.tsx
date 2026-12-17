@@ -6,6 +6,7 @@ import { type EdCtx, type T, TypeTree, ValueEditor } from "../DataEditor";
 import { type Diag, spost } from "../agentStudioApi";
 import { cap, Diags, errText, FieldDiags, j, type Msg, Status, TypeSelect } from "./common";
 import type { EditorCtx } from "./StudioEditors";
+import { documentFormats } from "../DocumentSource";
 
 const KINDS = ["scalar", "enum", "record", "collection", "list", "map", "document", "artifact"] as const;
 const BASES = ["integer", "finiteNumber", "string", "boolean"];
@@ -33,7 +34,14 @@ function TypeNode({ t, onChange, path, c, depth = 0 }: { t: T | undefined; onCha
         <input value={t!.unit ?? ""} onChange={(e) => { const n = { ...t }; if (e.target.value) n.unit = e.target.value; else delete n.unit; onChange(n); }} placeholder="unit" size={6} data-testid="as-type-unit" data-path={path} aria-label={`Unit at ${path}`} />
       </>}
       {k === "enum" && <input value={(t!.values ?? []).join(", ")} onChange={(e) => onChange({ ...t, values: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} placeholder="a, b, c" data-testid="as-type-values" data-path={path} aria-label={`Values at ${path}`} />}
-      {k === "document" && <input value={t!.mediaType ?? ""} onChange={(e) => onChange({ ...t, mediaType: e.target.value })} placeholder="text/markdown" data-testid="as-type-media" data-path={path} aria-label={`Media type at ${path}`} />}
+      {k === "document" && <>
+        <select aria-label={`Document format at ${path}`} value={documentFormats.has(t!.mediaType ?? "") ? t!.mediaType : ""}
+          onChange={(e) => onChange({ ...t, mediaType: e.target.value })}>
+          {Array.from(documentFormats, ([media, name]) => <option key={media} value={media}>{name}</option>)}
+          <option value="">Custom format</option>
+        </select>
+        {!documentFormats.has(t!.mediaType ?? "") && <input value={t!.mediaType ?? ""} onChange={(e) => onChange({ ...t, mediaType: e.target.value })} placeholder="Media type" data-testid="as-type-media" data-path={path} aria-label={`Media type at ${path}`} />}
+      </>}
       {k === "collection" && <label className="small">key field <input value={t!.key ?? ""} onChange={(e) => onChange({ ...t, key: e.target.value })} size={8} data-testid="as-type-key" data-path={path} aria-label={`Key at ${path}`} /></label>}
       <FieldDiags list={c.diags} path={path} />
       {k === "record" && <Fields fields={(t!.fields ?? []) as unknown as Field[]} onChange={(f) => onChange({ ...t, fields: f as never })} path={path} c={c} depth={depth} />}

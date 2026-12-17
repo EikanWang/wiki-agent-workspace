@@ -177,9 +177,21 @@ def _pins(db: Any, rev_id: str) -> list[tuple[str, str]]:
     return [(r[0], r[1]) for r in db.execute("SELECT site, dep_rev FROM dependency WHERE rev_id=? ORDER BY site", (rev_id,))]
 
 
-def core_types(db: Any) -> dict[str, Any]:
-    return {r[0]: json.loads(r[1])["type"] for r in
-            db.execute("SELECT ref, descriptor FROM capability WHERE kind='type' ORDER BY ref")}
+DOCUMENT_FORMATS = {"HTML": "text/html", "XML": "application/xml", "JSON": "application/json"}
+
+
+def core_types(db: Any, used: set[str] | None = None) -> dict[str, Any]:
+    types = {r[0]: json.loads(r[1])["type"] for r in
+             db.execute("SELECT ref, descriptor FROM capability WHERE kind='type' ORDER BY ref")}
+    # Offer document presets even in already initialized stores. Never reuse a name that an older
+    # project owns: core names are store-wide and take precedence when pinning project types.
+    if used is not None and used.isdisjoint(DOCUMENT_FORMATS):
+        return types
+    owned = {r[0] for r in db.execute("SELECT DISTINCT name FROM definition WHERE kind='type'")}
+    for name, media in DOCUMENT_FORMATS.items():
+        if name not in owned and (used is None or name in used):
+            types.setdefault(name, {"kind": "document", "mediaType": media})
+    return types
 
 
 def descriptors(db: Any) -> dict[str, dict[str, Any]]:
@@ -216,10 +228,21 @@ def data_types(body: dict[str, Any]) -> set[str]:
     return out
 
 
+def interface_types(iface: dict[str, Any]) -> set[str]:
+    names = set()
+    for direction in ("inputs", "outputs"):
+        spec = iface.get(direction)
+        for t in spec.values() if isinstance(spec, dict) else ():
+            name = t.get("type") if isinstance(t, dict) else t
+            if isinstance(name, str):
+                names.add(name)
+    return names
+
+
 def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]], key: str = "draft") -> Closure:
     """The closure of one component body (a draft or a revision) with the pins it holds."""
     cl = Closure()
-    cl.core_types = core_types(db)
+    used: set[str] = set()
     caps = descriptors(db)
     seen: set[str] = set()
 
@@ -229,6 +252,7 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
             cl.problems.append({"path": site, "code": "unknown_pin", "message": f"{rid} is not a type revision"})
             return
         t = json.loads(row["body"])["type"]
+        used.update(type_refs(t))
         have = cl.types.get(name)
         if have is not None and have[0] != rid:
             cl.problems.append({"path": site, "code": "type_pin_conflict",
@@ -252,6 +276,7 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
             return
         seen.add(rid)
         if k == "workflow":
+            used.update(data_types(b))
             cl.workflows[rid] = {"body": b, "def_id": def_id, "number": number}
             for path, n in handler_refs(b):
                 h = n.get("handler")
@@ -259,6 +284,7 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
                     if h in caps and caps[h]["kind"] in ("task", "end", "wait"):
                         cl.caps[h] = caps[h]
         elif k == "agent":
+            used.update(interface_types(b.get("interface") or {}))
             cl.agents[rid] = {"body": b, "def_id": def_id, "number": number, "name": name}
         for site, dep in ps:
             if site.startswith("type:"):
@@ -291,6 +317,9 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
                 visit(row["kind"], dep, db_body, _pins(db, dep), row["number"], row["def_id"], row["name"])
 
     visit(kind, key, body, pins)
+    # The core type digest identifies a release. Unrelated workflows must keep their pre-preset
+    # release IDs so that historical runs still reopen. The palette offers every available type.
+    cl.core_types = core_types(db, None if key == "palette" else used)
     return cl
 
 

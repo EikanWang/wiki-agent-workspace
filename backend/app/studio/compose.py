@@ -817,7 +817,7 @@ def _types_of(body: dict[str, Any], kind: str) -> set[str]:
         return release.data_types(body)
     if kind == "agent":
         iface = body.get("interface") or {}
-        return set(service._port_types(iface.get("inputs"))) | set(service._port_types(iface.get("outputs")))
+        return release.interface_types(iface)
     if kind == "type":
         return release.type_refs(body.get("type"))
     return set()

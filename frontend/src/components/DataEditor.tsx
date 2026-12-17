@@ -16,6 +16,7 @@ import MoreMenu from "./MoreMenu";
 import { EditorBar, NativeCanvas, execOf, useCanvasEditor, withAgents } from "./NativeCanvas";
 import type { DraftInfo, Source } from "./NativeCanvas";
 import { InvocationTree } from "./Composition";
+import { documentFormats, DocumentSource } from "./DocumentSource";
 
 // --------------------------------------------------------------------------- types
 export interface T {
@@ -658,10 +659,10 @@ export function ValueEditor(props: EdProps): React.ReactElement {
       const wrong = doc.mediaType !== r.mediaType;
       return (
         <div className="dat-doc">
-          <span className="muted small">media type <code data-testid={`${tid}_media`}>{String(doc.mediaType ?? "(none)")}</code> (fixed by the type) · shown as text, never rendered as HTML</span>
+          <span className="muted small">{documentFormats.get(r.mediaType ?? "") ?? "Document"} source · <code data-testid={`${tid}_media`}>{String(doc.mediaType ?? "(none)")}</code></span>
           {wrong && <span><Invalid tid={tid}>the type requires {String(r.mediaType)}</Invalid> <button className="btn small" onClick={() => onChange({ ...doc, mediaType: r.mediaType })} data-testid={`${tid}_media_fix`}>Use {String(r.mediaType)}</button></span>}
           {typeof doc.text === "string" || !hasOwn(doc, "text")
-            ? <textarea rows={4} value={typeof doc.text === "string" ? doc.text : ""} aria-label={`${name}: text`} onChange={(e) => onChange({ ...doc, text: e.target.value })} data-testid={tid} />
+            ? <DocumentSource media={r.mediaType ?? ""} text={typeof doc.text === "string" ? doc.text : ""} label={`${name}: text`} onChange={(text) => onChange({ ...doc, text })} test={tid} />
             : <span data-testid={tid}><code className="small">{JSON.stringify(doc.text)}</code> <Invalid tid={`${tid}_text`}>the text is {kindOf(doc.text)}</Invalid> <button className="btn small" onClick={() => onChange({ ...doc, text: "" })}>Replace with an empty text</button></span>}
         </div>
       );

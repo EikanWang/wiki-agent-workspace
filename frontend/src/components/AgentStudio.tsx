@@ -137,6 +137,8 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const store = nav.store && (!stores || stores.stores.some((s) => s.name === nav.store)) ? nav.store : stores?.default ?? nav.store ?? null;
   // Reset invalidates the whole store, even if Settings was dismissed while the request was in flight.
   const activeStore = useRef(store);
+  const activeProject = useRef(project);
+  activeProject.current = project;
   useEffect(() => { activeStore.current = store; return () => { activeStore.current = null; }; }, [store]);
   const st = stores?.stores.find((s) => s.name === store);
   const label = store ? workspaceLabel(store) : "";
@@ -227,7 +229,27 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const listFailed = projectsError?.store === store ? projectsError.text : undefined;
   // a failed read with something already shown (an older list) is reported beside it, and gone once a read succeeds
   const loadNote: Msg = loadError && st ? { text: loadError, error: true } : listFailed && projects ? { text: listFailed, error: true } : null;
-  const projectName = projects?.find((p) => p.project === project)?.name;
+  const selected = projects?.find((p) => p.project === project);
+  const projectName = selected?.name;
+  const removed = (target: string, p?: Project) => {
+    if (!p) {
+      setStores((prev) => prev && { ...prev, stores: prev.stores.filter((s) => s.name !== target) });
+      if (activeStore.current === target && stores) {
+        // An explicit principal token belongs to the removed workspace.
+        setStudioToken("");
+        storeChanged(stores.default, `Workspace ${workspaceLabel(target)} removed`);
+      } else refresh();
+      return;
+    }
+    refresh();
+    if (activeStore.current !== target) return;
+    setProjectsOf((prev) => prev?.store === target ? { store: target, list: prev.list.filter((x) => x.project !== p.project) } : prev);
+    if (activeProject.current !== p.project) return;
+    setWorkflow(null);
+    setLibrary(false);
+    onNav({ store: target, project: null, item: null });
+    setMsg({ text: `Project ${p.name} removed` });
+  };
   const switchSection = async (next: Section) => {
     if (section === "packages" && !(await leaveSkillPackage())) return;
     setSettings(false);
@@ -289,6 +311,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           <button type="button" className="btn small" onClick={() => setNaming(false)}>Close</button>
         </form>}
         {settings && <StudioSettings key={store} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
+          selected={selected} empty={projects?.length === 0 && !listFailed} onRemoved={removed}
           onReset={(target, status) => {
             known(status);
             if (activeStore.current === target) storeChanged(target, `${workspaceLabel(target)} was reset`);
@@ -405,7 +428,8 @@ function SharedResources({ section, flowList, pkgList, select, version, onChange
   </>;
 }
 
-function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown, onListChanged }: {
+function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown, onListChanged, selected, empty, onRemoved }: {
+  selected?: Project; empty: boolean; onRemoved: (store: string, project?: Project) => void;
   st?: StoreStatus; names: string[]; creating: boolean; onClose: () => void; onChange: (store: string, message: string, status?: StoreStatus) => void;
   onReset: (store: string, status: StoreStatus) => void; onKnown: (status: StoreStatus) => void; onListChanged: () => void;
 }) {
@@ -444,6 +468,25 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
     } catch (e) { setMsg({ text: errText(e), error: true }); }
     finally { setBusy(false); }
   };
+  const remove = async (project?: Project) => {
+    if (!st?.ready || busy || creating) return;
+    const what = project ? `project “${project.name}”` : `workspace “${label}”`;
+    if (!(await confirmAction({ title: `Remove ${what}?`, confirmLabel: project ? "Remove project" : "Remove workspace",
+      message: project ? `Everyone will lose access to this project, its components and runs in ${label}. Unsaved edits will be lost. Its records stay in the workspace until reset or removal. This cannot be undone.`
+        : `Permanently delete this workspace and all retained records of removed projects. This cannot be undone.` }))) return;
+    if (!mounted.current) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const base = storePath(st.name);
+      if (project) await spost(`${base}/projects/${cap(project.project)}/remove`, { confirm: project.project });
+      else await spost(`${base}/remove`, { confirm: st.name, store: st.store });
+      onRemoved(st.name, project);
+    } catch (e) {
+      onListChanged();
+      setMsg({ text: e instanceof ApiError ? e.message : errText(e), error: true });
+    } finally { setBusy(false); }
+  };
   /** A new workspace only: a name already taken (listed, or made since the list was read, even by another tab at the
       same moment) is refused by the server and never opened or upgraded under the name of a new one. */
   const create = async () => {
@@ -475,6 +518,14 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
         <div className="small muted" data-testid="as-workspace-state" data-ready={st.ready ? "true" : "false"}>
           {st.ready ? "Ready" : st.exists ? "Needs an update before it can open" : "Not set up yet"}</div>
         {!st.ready && <button className="btn primary" disabled={busy || creating} onClick={() => void save(st.name)} data-testid="as-init">{st.exists ? `Update ${label}` : `Set up ${label}`}</button>}
+        {st.ready && selected?.capabilities.includes("admin") && <div className="as-row">
+          <span className="small">Project · {selected.name}</span>
+          <button className="btn small danger" disabled={busy || creating} onClick={() => void remove(selected)} data-testid="as-remove-project">Remove project…</button>
+        </div>}
+        {st.ready && !st.default && principal === "local-owner" && <div className="as-row">
+          {!empty && <span className="small muted">Select and remove each project first.</span>}
+          <button className="btn small danger" disabled={!empty || busy || creating} onClick={() => void remove()} data-testid="as-remove-store">Remove workspace…</button>
+        </div>}
       </>}
       <form className="as-block" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <label className="small">New workspace <input value={name} onChange={(e) => setName(e.target.value)} placeholder="name, e.g. team-notes" aria-label="New workspace name" data-testid="as-new-store" /></label>
