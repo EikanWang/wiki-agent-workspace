@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { type EdCtx, type Fixture, type NRegistry, type T, ValueEditor } from "../DataEditor";
 import { type Editor, nodeAt, type WDef } from "../NativeCanvas";
 import { asBody, type Diag, type Item, requestId, sget, spost, storePath } from "../agentStudioApi";
-import { cap, diagsOf, errText, j, type Msg, Status } from "./common";
+import { cap, diagsOf, errText, isMachineId, j, type Msg, Status, TechDetails } from "./common";
 
 export interface ValueVersion { inputVersion: string; port: string; number: number; type: string; typeRevision: { revision: string; number: number } | null; value: unknown; digest: string; origin: string; baseVersion: string | null }
 
@@ -121,7 +121,8 @@ function Artifact({ store, project, field, value }: { store: string; project: st
   if (!ref) return null;
   return (
     <div className="small" data-testid="as-data-artifact" data-field={field} data-ref={ref} data-known={meta && "sha256" in meta ? "true" : "false"}>
-      {field}: <code>{ref}</code>{meta && "sha256" in meta ? <> · {meta.mediaType} · {meta.size} bytes · sha256 <code title={meta.sha256}>{meta.sha256.slice(0, 12)}</code> (the bytes are not shown)</> : meta ? <span className="error-text"> · {meta.error}</span> : " …"}
+      {field}: {isMachineId(ref) ? "a stored file" : <code>{ref}</code>}{meta && "sha256" in meta ? <> · {meta.mediaType} · {meta.size} bytes (the bytes are not shown)</> : meta ? <span className="error-text"> · {meta.error}</span> : " …"}
+      <TechDetails rows={[["Artifact", ref], ["sha256", meta && "sha256" in meta ? meta.sha256 : ""]]} />
     </div>
   );
 }

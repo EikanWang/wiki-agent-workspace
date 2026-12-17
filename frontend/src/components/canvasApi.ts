@@ -39,6 +39,13 @@ export interface CanvasApi {
   newAgent?: () => Promise<{ handler: string; name: string; registry: NRegistry }>;
   /** How a host with its own design bar shows the canvas; absent: the Workflows view's own banner, tools and words. */
   host?: CanvasHost;
+  /** Readable names of what a host identifies by machine ids (an Agent Studio workflow `wo_…`, a handler
+      `agent.rv_…`); absent or undefined: the canvas shows the id itself, which is then the name. */
+  names?: CanvasNames;
+}
+export interface CanvasNames {
+  workflow?: (id: string) => string | undefined;
+  handler?: (name: string) => string | undefined;
 }
 export interface CanvasHost {
   /** The host's bar saves, freezes and discards: no draft banner (only a read-only or stale notice) and no

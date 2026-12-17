@@ -7,6 +7,7 @@ import { api, ApiError } from "../api";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { Splitter, usePane } from "./Split";
 import "./Library.css";
+import { isMachineId, TechDetails } from "./studio/TechDetails";
 
 interface Item {
   kind: string; id: string; title: string; description?: string; status: string; types: string[]; release?: string;
@@ -248,9 +249,10 @@ function SkillDetail({ name, viewer, version, onChanged }: { name: string; viewe
       {msg ? <div className="lib-note" role="status" data-testid="lib-message">{msg}</div> : null}
       {revs.map((r) => (
         <section key={r.ref} className="lib-rev" data-testid="lib-revision" data-ref={r.ref} data-status={r.status}>
-          <h4>{r.ref} <span className={`lib-badge ${r.status}`}>{r.status}</span> <span className="muted">{r.source === "published" ? "published on this host" : "shipped with its release"}</span></h4>
+          <h4>{isMachineId(r.ref) ? `Revision ${r.revision}` : r.ref} <span className={`lib-badge ${r.status}`}>{r.status}</span> <span className="muted">{r.source === "published" ? "published on this host" : "shipped with its release"}</span></h4>
           <table className="lib-kv"><tbody>
-            <tr><th>Package</th><td>{r.package ?? "—"} · <code title={r.digest ?? ""}>{short(r.digest)}</code> · {r.files ? r.files.map((f) => f.path).join(", ") : "one text"}</td></tr>
+            <tr><th>Package</th><td>{r.package && !isMachineId(r.package) && `${r.package} · `}{r.files ? r.files.map((f) => f.path).join(", ") : "one text"}
+              <TechDetails rows={[["Revision ID", r.ref], ["Package", r.package], ["Digest", r.digest]]} /></td></tr>
             <tr><th>Permitted by</th><td>{r.permits.map((p) => `${p.release} (${p.handler} as ${p.role})`).join("; ")}</td></tr>
             {r.origin ? <tr><th>Made from</th><td>{r.origin.skillRef} as bound in {r.origin.workflow} revision {r.origin.revision}</td></tr> : null}
             <tr><th>Callers</th><td><Callers list={r.callers} empty="No head revision you may see binds it." /></td></tr>
@@ -435,9 +437,9 @@ function Fields({ item }: { item: Item }) {
   const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : typeof v === "object" ? Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}: ${Array.isArray(x) ? x.join(" | ") : String(x)}`).join(", ") || "—" : String(v));
   return (
     <table className="lib-kv" data-testid="lib-fields"><tbody>
-      <tr><th>Identity</th><td><code>{item.id}</code> · {item.status}</td></tr>
+      {!isMachineId(item.id) && <tr><th>Identity</th><td><code>{item.id}</code> · {item.status}</td></tr>}
       {item.types.length ? <tr><th>Types</th><td>{item.types.join(", ")}</td></tr> : null}
-      {rows.map(([k, v]) => <tr key={k}><th>{k}</th><td>{show(v)}</td></tr>)}
+      {rows.map(([k, v]) => <tr key={k}><th>{k}</th><td>{isMachineId(show(v)) ? <TechDetails rows={[[k, v]]} /> : show(v)}</td></tr>)}
     </tbody></table>
   );
 }
@@ -572,7 +574,8 @@ export default function LibraryView({ onOpenWorkflow, onChanged, apiBase = "", h
                 <h3>{current.title}</h3>
                 <span className="lib-badge kind">{KIND_TITLES[current.kind] ?? current.kind}</span>
                 <span className={`lib-badge ${current.status}`}>{current.status}</span>
-                <code className="muted small lib-detail-id" title={current.id}>{current.id}</code>
+                {isMachineId(current.id) ? <TechDetails key={current.id} rows={[["Component ID", current.id]]} />
+                  : <code className="muted small lib-detail-id">{current.id}</code>}
                 {current.kind === "workflow" && <button className="btn small primary lib-detail-open" onClick={() => onOpenWorkflow(current.id)} data-testid="lib-open-workflow">Open workflow</button>}
                 {current.description ? <p className="muted">{current.description}</p> : null}
               </header>

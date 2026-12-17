@@ -50,7 +50,7 @@ async function openRun(wf: Locator, rid: string): Promise<Locator> {
   await expect(run).toHaveAttribute("data-run", rid);
   await expect(run).toHaveAttribute("data-status", "completed");
   const pins = run.getByTestId("as-run-pins");
-  await pins.locator("summary").click();
+  await pins.locator(":scope > summary").click();
   return pins;
 }
 const pin = (pins: Locator, kind: string) => pins.locator(`[data-testid="as-run-pin"][data-kind="${kind}"]`);

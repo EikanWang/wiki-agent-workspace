@@ -38,7 +38,7 @@ test("New project opens an editable blank root and saves incomplete work across 
   await expect(wf.getByTestId("ncv-palette-search")).toBeFocused();
   await wf.getByTestId("ncv-palette-search").fill("Value End");
   await stencil(wf, "core.value-end@1").click();
-  await expect(op(wf, "End")).toContainText("core.value-end@1");
+  await expect(op(wf, "End")).toContainText("Value End");
   await expect(wf.getByTestId("dat-op")).toHaveCount(1);
   expect(errs).toEqual([]);
 });

@@ -2,11 +2,20 @@
    revision choices of a project and type-directed value inputs (absent, null, false and zero stay distinct). */
 import { ApiError } from "../../api";
 import type { Diag, Item, Kind } from "../agentStudioApi";
+import type { CanvasNames } from "../canvasApi";
+import { isMachineId } from "./TechDetails";
+
+export { isMachineId, RawJson, TechDetails, type TechRow } from "./TechDetails";
 
 export type Msg = { text: string; error?: boolean } | null;
 export const cap = encodeURIComponent;
 export const j = (v: unknown) => JSON.stringify(v, null, 2);
 export const short = (id: string) => id.slice(0, 11);
+/** A run's readable name in its list (newest first): "Run 3" is the third run launched; its id stays in Technical details. */
+export const runName = (runs: { id: string }[], id: string | null | undefined): string => {
+  const i = id ? runs.findIndex((r) => r.id === id) : -1;
+  return i >= 0 ? `Run ${runs.length - i}` : "This run";
+};
 export const diagsOf = (e: unknown): Diag[] => (e instanceof ApiError && Array.isArray(e.details?.diagnostics) ? (e.details.diagnostics as Diag[]) : []);
 export const errText = (e: unknown): string => {
   if (!(e instanceof ApiError)) return e instanceof Error ? e.message : String(e);
@@ -43,7 +52,19 @@ export function revisions(items: Item[], kind: Kind): RevChoice[] {
 }
 export function revLabel(items: Item[], rev: unknown): string {
   for (const i of items) for (const r of i.revisions) if (r.revision === rev) return `${i.name} · r${r.number}`;
-  return typeof rev === "string" ? rev : "—";
+  return typeof rev === "string" ? (isMachineId(rev) ? "a revision not in this project" : rev) : "—";
+}
+/** The canvas's names for a project's machine ids: a workflow by its definition id, a handler, role or Skill
+    (`agent.rv_…`, `skill.rv_…`, `model.rv_…`) by the revision it names (`Reviewer · r2`). */
+export function canvasNames(items: () => Item[]): CanvasNames {
+  const rev = (r: string) => {
+    for (const i of items()) for (const x of i.revisions) if (x.revision === r) return `${i.name} · r${x.number}`;
+    return undefined;
+  };
+  return {
+    workflow: (id) => items().find((i) => i.definition === id)?.name,
+    handler: (name) => rev(name.replace(/^(?:agent|skill|model)[.:]/, "")),
+  };
 }
 export const defOfRev = (items: Item[], rev: unknown): string | null => items.find((i) => i.revisions.some((r) => r.revision === rev))?.definition ?? null;
 
@@ -53,7 +74,7 @@ export function RevSelect({ items, kind, value, onChange, test, none = "none" }:
   return (
     <select value={typeof value === "string" ? value : ""} onChange={(e) => onChange(e.target.value || null)} data-testid={test} aria-label={test}>
       <option value="">{none}</option>
-      {!known && typeof value === "string" && <option value={value}>{value} (not in this project)</option>}
+      {!known && typeof value === "string" && <option value={value} title={value}>{isMachineId(value) ? "a revision" : value} (not in this project)</option>}
       {list.map((r) => <option key={r.revision} value={r.revision}>{r.label}</option>)}
     </select>
   );

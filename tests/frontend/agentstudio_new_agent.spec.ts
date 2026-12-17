@@ -47,6 +47,18 @@ test("Agent Studio Designer: ＋ New Agent creates a project Agent, places it an
   await expect(port(wf, "Agent", "result", "out")).toBeVisible();
   let items = await catalog(call, store, project);
   const r1 = latest(items, "Agent");
+  await expect(op(wf, "Agent")).not.toHaveAccessibleName(/\.rv_/);
+  await expect(op(wf, "Agent")).not.toContainText(".rv_");
+  // A newly placed Agent reads as a name. Its exact handler is still available by keyboard.
+  const inspector = wf.getByTestId("ncv-node-inspector");
+  const binding = inspector.getByTestId("ncv-node-tech");
+  const toggle = binding.locator(":scope > summary");
+  await expect(toggle).toBeVisible();
+  expect(await inspector.innerText()).not.toMatch(/(?:agent|skill)\.rv_/);
+  await toggle.press("Enter");
+  await expect(inspector).toContainText(`agent.${r1}`, { useInnerText: true });
+  await toggle.press("Enter");
+  await expect(inspector).not.toContainText(r1, { useInnerText: true });
   expect(items.filter((i) => i.kind === "model").map((i) => i.name)).toEqual(["Local test model"]);
   expect(items.some((i) => i.kind === "skill" && i.name === "Agent skill")).toBe(true);
   await wf.getByTestId("as-d-save").click();

@@ -19,7 +19,7 @@ import MoreMenu from "../MoreMenu";
 import { usePane } from "../Split";
 import StudioDebugPanes from "./StudioDebugPanes";
 import ComponentEditor from "./StudioEditors";
-import { cap, errText, type Msg, short, Status } from "./common";
+import { canvasNames, cap, errText, type Msg, revLabel, runName, short, Status, TechDetails, type TechRow } from "./common";
 import { ComposeSite } from "./StudioComposition";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
 import StudioData, { useStudioValues } from "./StudioData";
@@ -77,7 +77,9 @@ export default function StudioDesigner(p: DesignerProps) {
   // ＋ New Agent creates a project Agent (and its Skill) and refreshes this Designer's palette before it is placed
   const skill = useRef<CanvasApi["openSkill"]>(undefined);
   const agent = useRef<CanvasApi["newAgent"]>(undefined);
-  const capi = useMemo(() => ({ ...studioCanvasApi(p.store, p.project), openSkill: (r: BoundSite) => skill.current?.(r),
+  const items = useRef(p.items);
+  items.current = p.items;
+  const capi = useMemo(() => ({ ...studioCanvasApi(p.store, p.project), names: canvasNames(() => items.current), openSkill: (r: BoundSite) => skill.current?.(r),
     newAgent: () => agent.current ? agent.current() : Promise.reject(new Error("the Designer is still loading")) }), [p.store, p.project]);
   return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} agent={agent} /></CanvasApiContext.Provider>;
 }
@@ -106,7 +108,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   // focus: the dock takes the whole designer (the canvas is kept, hidden) until it is restored
   const [dockMax, setDockMax] = useState(false);
   const [opened, setOpenedDef] = useState<string | null>(null);
-  const [pinnedRev, setPinnedRev] = useState<{ number: number; note: string } | null>(null);
+  const [pinnedRev, setPinnedRev] = useState<{ number: number; note: React.ReactNode } | null>(null);
   const setOpened = (d: string | null) => { setOpenedDef(d); setPinnedRev(null); };
   const [naming, setNaming] = useState<string | null>(null);
   // Edit child: the child workflow called at `site` is edited in its own Designer in place of this one (kept, hidden)
@@ -374,7 +376,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     const n = s?.revisions.find((x) => x.revision === b.skill)?.number;
     if (!s || n == null) throw new Error("the bound Skill is not visible in this project");
     setOpenedDef(s.definition);
-    setPinnedRev({ number: n, note: `${s.name} r${n}: the Skill the Agent at ${site} pins in revision ${r.revision} (package ${b.digest.slice(0, 12)})` });
+    setPinnedRev({ number: n, note: <>{`${s.name} r${n}: the Skill the Agent at ${site} pins in revision ${r.revision}`}<TechDetails rows={[["Skill revision", b.skill], ["Package digest", b.digest]]} /></> });
     openDock("component");
   })().catch((e) => setMsg({ text: `Open bound Skill — ${errText(e)}`, error: true }));
   const pickRun = (r: string | null) => {
@@ -432,7 +434,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   };
   const editChild = (site: string) => {
     const c = callOf(site);
-    if (!c.item) { setMsg({ text: `Edit child — ${c.ref ? `${c.ref.id} is not a workflow of this project` : `${site} names no child workflow`}`, error: true }); return; }
+    if (!c.item) { setMsg({ text: `Edit child — ${c.ref ? `the workflow called by ${site} is not in this project` : `${site} names no child workflow`}`, error: true }); return; }
     const d = c.item.definition;
     setChildren((l) => (l.includes(d) ? l : [...l, d]));
     setChild({ definition: d, site });
@@ -474,7 +476,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     if (running || !c.ref) return null;
     return (
       <div className="agentsys-form" data-testid="as-d-call" data-node={path} data-workflow={c.ref.id} data-pinned={c.ref.revision} data-newest={c.newest ?? ""}>
-        <h4>Child workflow {c.item ? `${c.item.name} · r${c.ref.revision}` : c.ref.id} <span className="muted small">this node calls it, pinned to that revision</span></h4>
+        <h4>Child workflow {c.item ? `${c.item.name} · r${c.ref.revision}` : `r${c.ref.revision} (not in this project)`} <span className="muted small">this node calls it, pinned to that revision</span></h4>
         <div className="small" data-testid="as-d-call-pin" data-newer={newer ? "true" : "false"}>
           {!c.item ? "This workflow is not in the project's catalog." : newer ? `r${c.newest} is newer: this call keeps r${c.ref.revision} until you pin r${c.newest} here.` : "This is the child's newest revision."}
         </div>
@@ -484,6 +486,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           {newer && <button type="button" className="btn small" disabled={!!ed.readOnly} onClick={() => adoptCall(path)} data-testid="as-d-call-adopt"
             title={ed.readOnly ?? `Pin r${c.newest} at ${path} (a change of this draft: Undo restores r${c.ref.revision}, freeze to keep it)`}>Pin r{c.newest} here</button>}
         </div>
+        <TechDetails rows={[["Child workflow id", `${c.ref.id}@${c.ref.revision}`]]} test="as-d-call-tech" />
       </div>
     );
   };
@@ -537,7 +540,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             <button className="btn small" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || ed.diag.errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
             <button className="btn small primary" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
             <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("debug"); openDock("runs"); }} data-testid="as-d-debug">Debug</button>
-            {run && <button className="btn small" onClick={() => setReplay(true)} data-testid="as-d-to-run">Run {short(run)}</button>}
+            {run && <button className="btn small" onClick={() => setReplay(true)} data-testid="as-d-to-run" data-run={run}>Back to {runName(rows, run)}</button>}
           </span>
           <span className="as-d-group">
             {/* on a workflow with nothing designed yet it is the suggested start */}
@@ -557,7 +560,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="agentsys-head as-topbar" role="toolbar" aria-label="Run" data-testid="as-run-bar" data-run={run ?? ""} data-status={rv?.status ?? ""}>
           <button className="btn small" onClick={backToDesign} data-testid="as-r-design">← Back to design</button>
           <span className="agentsys-name" data-testid="as-title">{item.name}</span>
-          <span className="small">run <code data-testid="as-r-id">{short(run!)}</code></span>
+          <span className="small"><b>{runName(rows, run)}</b></span>
+          <details className="small as-tech as-tech-inline"><summary>Technical details</summary><dl className="as-tech-rows"><div className="as-tech-row"><dt>Run id</dt><dd><code data-testid="as-r-id">{short(run!)}</code> <code>{run}</code></dd></div></dl></details>
           <span className="small" data-testid="as-r-revision">revision {rows.find((r) => r.id === run)?.revision ?? "?"} (pinned)</span>
           <span className="small" role="status" data-testid="as-r-state">{rv?.gate ? `held at ${rv.gate.site}` : rv?.status ?? "…"}</span>
           <span className="small" data-testid="as-r-verdict" data-failed={failed}>{verdict}</span>
@@ -602,7 +606,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               const h = nodeAt(ed.def, path)?.handler;
               if (nodeAt(ed.def, path)?.kind === "workflowAgent") return <>{callPanel(path)}{compose(path)}</>;
               if (typeof h !== "string" || !h.startsWith("agent.")) return compose(path);
-              const pin = (to: string) => { try { const r = repin(st.reg, h.slice("agent.".length), to, { only: path }); if (r?.notes.length) setMsg({ text: `Pinned ${to.slice("agent.".length)} here — to check: ${r.notes.join("; ")}` }); } catch (e) { setMsg({ text: errText(e), error: true }); } };
+              const pin = (to: string) => { try { const r = repin(st.reg, h.slice("agent.".length), to, { only: path }); if (r?.notes.length) setMsg({ text: `Pinned ${revLabel(items, to.slice("agent.".length))} here — to check: ${r.notes.join("; ")}` }); } catch (e) { setMsg({ text: errText(e), error: true }); } };
               return <><AgentInspector key={`agent|${h}`} store={store} items={items} rev={h.slice("agent.".length)} ro={!!ed.readOnly || running} onApplied={applied} onLeave={(name) => setMsg({ text: `The unapplied edits of ${name} are kept: select its node again to Apply or Reset them.` })} />
                 <BoundAgent key={`${path}|${h}`} store={store} items={items} handler={h} ro={!!ed.readOnly || running}
                 onOpen={(d) => { setOpened(d); openDock("component"); }} onPin={pin} />{compose(path)}</>;
@@ -732,13 +736,13 @@ function BoundAgent({ store, items, handler, ro, onOpen, onPin }: { store: strin
   const label = (r: unknown) => {
     if (typeof r !== "string" || !r) return "—";
     const i = items.find((x) => x.revisions.some((y) => y.revision === r));
-    return i ? `${i.name} · r${i.revisions.find((y) => y.revision === r)!.number}` : short(r);
+    return i ? `${i.name} · r${i.revisions.find((y) => y.revision === r)!.number}` : "a revision not in this project";
   };
   const iface = (body?.interface ?? {}) as { inputs?: Record<string, string>; outputs?: Record<string, string>; outcomes?: Record<string, string[]> };
   const ports = (side: "inputs" | "outputs") => Object.entries(iface[side] ?? {}).map(([k, t]) => `${k}: ${t}`).join(", ") || "—";
   return (
     <div className="agentsys-form" data-testid="as-d-bound" data-revision={rev} data-definition={owner?.definition ?? ""}>
-      <h4>Agent {owner ? `${owner.name} · r${number}` : short(rev)} <span className="muted small">the reusable definition; this node is one site of it</span></h4>
+      <h4>Agent {owner ? `${owner.name} · r${number}` : "(a revision not in this project)"} <span className="muted small">the reusable definition; this node is one site of it</span></h4>
       {err ? <div className="small error-text">{err}</div> : !body ? <div className="small muted">…</div> : (
         <table className="small as-table"><tbody>
           {SITES.map((s) => <tr key={s} data-testid="as-d-bound-pin" data-site={s} data-revision={typeof body[s] === "string" ? (body[s] as string) : ""}><th>{s}</th><td>{label(body[s])}</td></tr>)}
@@ -753,6 +757,8 @@ function BoundAgent({ store, items, handler, ro, onOpen, onPin }: { store: strin
         {newest && newest.revision !== rev && <button type="button" className="btn small primary" disabled={ro} onClick={() => onPin(`agent.${newest.revision}`)} data-testid="as-d-bound-repin"
           title="Pin this site to the Agent's newest revision (a change of the draft: freeze to keep it)">Pin r{newest.number} here</button>}
       </div>
+      <TechDetails test="as-d-bound-tech" rows={[["Handler", handler], ["Agent revision", rev],
+        ...(body ? [...SITES.map((x): TechRow => [x, body[x]]), ["tools", Array.isArray(body.tools) && body.tools.length ? body.tools.join(", ") : ""] as TechRow] : [])]} />
     </div>
   );
 }
