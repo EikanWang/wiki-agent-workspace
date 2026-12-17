@@ -6,7 +6,7 @@
    or the focus. The focused version's producer chain is read at the same cut. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sget, spost, storePath } from "../agentStudioApi";
-import { cap, errText, short, textOf } from "./common";
+import { cap, errText, TechDetails, textOf } from "./common";
 
 interface CutEvent { cursor: number; run: string; callPath: string | null; kind: string; round: number | null; node: string | null; attempt: number | null; outcome: string | null; route: Record<string, unknown> | null }
 interface CutVersion { version: string; run: string; callPath: string | null; data: string; round: number | null; type: unknown; node: string | null; value: unknown; cursor: number }
@@ -86,7 +86,7 @@ export default function StudioDebugPanes({ store, run, stamp, done, onPinned }: 
           ))}</ul>
           {focused && <div className="small">
             <button className="link-btn" onClick={() => void producer(focused.version)} data-testid="as-dbg-producer">producer of {focused.data}</button>
-            {trace && <ol className="small" data-testid="as-dbg-trace">{trace.map((l, i) => <li key={i} data-testid="as-dbg-link" data-how={l.how ?? ""} data-data={l.data ?? ""}>{l.data ?? short(l.version ?? "")}{l.node ? ` at ${l.node}` : ""} · {l.how}</li>)}</ol>}
+            {trace && <ol className="small" data-testid="as-dbg-trace">{trace.map((l, i) => <li key={i} data-testid="as-dbg-link" data-how={l.how ?? ""} data-data={l.data ?? ""}>{l.data ?? "a recorded value"}{l.node ? ` at ${l.node}` : ""} · {l.how}{l.version && <TechDetails rows={[["Value version", l.version]]} />}</li>)}</ol>}
           </div>}
         </section>
         <section data-testid="as-dbg-computation" aria-label="Computation">

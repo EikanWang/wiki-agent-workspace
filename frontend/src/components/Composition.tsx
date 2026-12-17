@@ -13,6 +13,7 @@ import { ApiError, get, post } from "../api";
 import type { DataRec, NativeDef, NLayout, NNode, NRegistry, Route } from "./DataEditor";
 import { GraphPreview, type Editor } from "./NativeCanvas";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
+import { isMachineId, TechDetails } from "./studio/TechDetails";
 import "./Composition.css";
 
 // --------------------------------------------------------------------------- child definitions and their interface
@@ -30,7 +31,7 @@ export const refOf = (n: NNode | undefined | null): WfRef | null => {
   return isObj(w) && typeof w.id === "string" && Number.isInteger(w.revision) ? { id: w.id, revision: w.revision } : null;
 };
 export const refText = (r: WfRef | null | undefined) => (r ? `${r.id}@${r.revision}` : "?");
-export const callLabel = (n: NNode) => `Workflow Agent · ${refText(refOf(n))}`;
+export const callLabel = (n: NNode, api?: CanvasApi) => `Workflow Agent · ${refName(refOf(n), api)}`;
 const errText = (e: unknown) => (e instanceof ApiError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e));
 const cap = (s: string) => encodeURIComponent(s);
 
@@ -91,6 +92,39 @@ export function loadChild(r: WfRef, api: CanvasApi = workflowsCanvasApi): Promis
   }
   return p;
 }
+/** A child workflow as people read it: its name in the host (else its title) and revision. A host without names
+    whose ids are readable (the Workflows view) keeps `id@revision`; a machine id (`wo_…`) never shows in the text
+    (RefDetails holds it). */
+export function refName(r: WfRef | null | undefined, api: CanvasApi = workflowsCanvasApi): string {
+  if (!r) return "?";
+  if (!api.names && !isMachineId(r.id)) return refText(r);
+  const name = api.names?.workflow?.(r.id) ?? defs.get(keyOf(api.key, r))?.title;
+  if (name && !isMachineId(name)) return `${name} · r${r.revision}`;
+  return isMachineId(r.id) ? `a child workflow, revision ${r.revision}` : refText(r);
+}
+/** A workflow id as people read it (no revision): its name, else the id when it is readable. */
+export function wfName(id: string, api: CanvasApi = workflowsCanvasApi): string {
+  if (!api.names && !isMachineId(id)) return id;
+  const name = api.names?.workflow?.(id);
+  return name && !isMachineId(name) ? name : isMachineId(id) ? "the child workflow" : id;
+}
+/** The exact ids behind workflow names, closed by default; nothing when every name already is its id. */
+export function RefDetails({ refs, test }: { refs: (WfRef | null | undefined)[]; test?: string }) {
+  const api = useContext(CanvasApiContext);
+  const seen = new Set<string>();
+  const rows = refs.filter((r): r is WfRef => !!r && refName(r, api) !== refText(r))
+    .filter((r) => !seen.has(refText(r)) && !!seen.add(refText(r)))
+    .map((r): [string, string] => [refName(r, api), refText(r)]);
+  return rows.length ? <TechDetails rows={rows} test={test} /> : null;
+}
+/** A registry name (`agent.rv_…`, `skill.rv_…`) as people read it; undefined when only its id is known. */
+export function handlerName(h: string | null | undefined, api: CanvasApi = workflowsCanvasApi): string | undefined {
+  if (!h) return undefined;
+  const name = api.names?.handler?.(h);
+  return name && !isMachineId(name) ? name : isMachineId(h) ? undefined : h;
+}
+const treeRefs = (t: Tree): WfRef[] => [t.ref, ...t.calls.flatMap(treeRefs)];
+
 function loadRegistry(release: string, api: CanvasApi = workflowsCanvasApi): Promise<NRegistry> {
   const k = `${api.key}|${release}`;
   let p = registries.get(k);
@@ -181,9 +215,10 @@ function HierarchyList({ t, depth, onOpen }: { t: Tree; depth: number; onOpen?: 
   return <ul className="cmp-tree root">{row(t, depth, [])}</ul>;
 }
 function HierLine({ x, trail, onOpen }: { x: Tree; trail: { site: string; ref: WfRef }[]; onOpen?: (path: { site: string; ref: WfRef }[]) => void }) {
+  const api = useContext(CanvasApiContext);
   return (
     <span className="cmp-hier-line">
-      {x.site && <code className="muted">{x.site} → </code>}<span>⧉ <code>{refText(x.ref)}</code></span>
+      {x.site && <code className="muted">{x.site} → </code>}<span>⧉ {refName(x.ref, api)}</span>
       {x.cycle && <span className="error-text"> (a call cycle or more than 8 levels)</span>}
       {x.error && <span className="error-text"> — {x.error}</span>}
       {onOpen && trail.length > 0 && <button className="link-btn" onClick={(e) => { e.preventDefault(); onOpen(trail); }} data-testid="cmp-hier-open">open</button>}
@@ -203,9 +238,9 @@ export function CallInspector({ ed, path, ro, onCommitted }: { ed: Editor; path:
   const face = ref ? faces.get(keyOf(api.key, ref)) : undefined;
   return (
     <div className="cmp-call" data-testid="cmp-call" data-workflow={ref?.id ?? ""} data-revision={ref?.revision ?? ""}>
-      <div className="small">Calls the child workflow <code data-testid="cmp-call-ref">{refText(ref)}</code>, pinned to that exact revision. The call has no handler and loads no Skill: the leaves of the child do.</div>
+      <div className="small">Calls the child workflow <b data-testid="cmp-call-ref">{refName(ref, api)}</b>, pinned to that exact revision. The call has no handler and loads no Skill: the leaves of the child do.</div>
       {!ref && <div className="small error-text">This call names no child workflow (<code>workflow: {"{id, revision}"}</code>).</div>}
-      {face === null && <div className="small error-text" data-testid="cmp-call-unavailable">{refText(ref)} could not be read here, or it has no callable interface (exactly one End).</div>}
+      {face === null && <div className="small error-text" data-testid="cmp-call-unavailable">{refName(ref, api)} could not be read here, or it has no callable interface (exactly one End).</div>}
       {face && (
         <table className="lib-kv cmp-face" data-testid="cmp-call-interface">
           <tbody>
@@ -219,6 +254,7 @@ export function CallInspector({ ed, path, ro, onCommitted }: { ed: Editor; path:
         <summary className="small">Hierarchy{tree ? ` — ${depthOf(tree)} level${depthOf(tree) > 1 ? "s" : ""} below ${path}` : ""}</summary>
         {tree ? <HierarchyList t={tree} depth={2} onOpen={(trail) => setOpen([{ site: path }, ...trail])} /> : <div className="small muted">Loading…</div>}
       </details>
+      <RefDetails refs={tree ? treeRefs(tree) : [ref]} test="cmp-call-tech" />
       <span className="ncv-line">
         <button className="btn" disabled={!ref} onClick={() => setOpen([{ site: path }])} data-testid="cmp-open-child" title="Show the pinned child revision, read-only (or double-click the call, or press Enter on it)">Open child</button>
         <button className={`btn${expanded ? " toggle on" : ""}`} disabled={!ref} aria-pressed={expanded} onClick={() => toggleCall(ed, path)} data-testid="cmp-call-expand"
@@ -326,27 +362,30 @@ export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; 
     const nodePath = [...sites.flatMap((s) => s.split("/")), ...leafPath.split("/")];
     openSkillPackage(boundSkillId({ host: "local", workflow: ed.id, revision: ed.saved.revision, nodePath, returnTo: `wf:${ed.id}` }));
   };
-  const label = cur ? refText(cur.ref) : sites[sites.length - 1] ?? "";
+  const rn = (r: WfRef | null | undefined) => refName(r, api), root = wfName(ed.id, api);
+  const label = cur ? rn(cur.ref) : sites[sites.length - 1] ?? "";
   return (
     <div className="cmp-child" role="region" aria-label={`Child workflow ${label}, read-only`} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") back(sites[0]); }}
       data-testid="cmp-child-view" data-workflow={cur?.ref.id ?? ""} data-revision={cur?.ref.revision ?? ""} data-level={sites.length}>
       <div className="cmp-child-head">
         <nav className="cmp-crumbs" aria-label="Call path" data-testid="cmp-breadcrumb">
-          <button className="link-btn" onClick={() => up(0)} data-testid="cmp-crumb-root" title={`Back to ${ed.id}`}>{ed.id}</button>
+          <button className="link-btn" onClick={() => up(0)} data-testid="cmp-crumb-root" title={`Back to ${root}`}>{root}</button>
           {sites.map((s, i) => (
             <span key={i}>
               <span className="muted"> › </span>
-              <button className="link-btn" onClick={() => up(i)} data-testid="cmp-crumb-site" data-level={i} data-site={s} title={`The call ${s} in ${i ? refText(levels[i - 1]?.ref) : ed.id}`}>{s}</button>
+              <button className="link-btn" onClick={() => up(i)} data-testid="cmp-crumb-site" data-level={i} data-site={s} title={`The call ${s} in ${i ? rn(levels[i - 1]?.ref) : root}`}>{s}</button>
               <span className="muted"> › </span>
               {i === sites.length - 1
-                ? <b aria-current="page" data-testid="cmp-crumb-current">{levels[i] ? refText(levels[i].ref) : "…"}</b>
-                : <button className="link-btn" onClick={() => up(i + 1)} data-testid="cmp-crumb-workflow" data-level={i + 1}>{levels[i] ? refText(levels[i].ref) : "…"}</button>}
+                ? <b aria-current="page" data-testid="cmp-crumb-current">{levels[i] ? rn(levels[i].ref) : "…"}</b>
+                : <button className="link-btn" onClick={() => up(i + 1)} data-testid="cmp-crumb-workflow" data-level={i + 1}>{levels[i] ? rn(levels[i].ref) : "…"}</button>}
             </span>
           ))}
         </nav>
         <button className="icon-btn" aria-label="Close the child view" onClick={() => back(sites[0])} autoFocus data-testid="cmp-child-close">×</button>
       </div>
-      {cur && <div className="small muted">Revision {cur.ref.revision} of <code>{cur.ref.id}</code>, read-only: the caller pins it, so a later revision of {cur.ref.id} changes nothing here until a call is switched to it.</div>}
+      {cur && <div className="small muted">Revision {cur.ref.revision} of {wfName(cur.ref.id, api)}, read-only: the caller pins it, so a later revision of {wfName(cur.ref.id, api)} changes nothing here until a call is switched to it.</div>}
+      {(isMachineId(ed.id) || levels.some((l) => isMachineId(l.ref.id))) && <TechDetails test="cmp-child-tech"
+        rows={[[`${root} (caller)`, ed.id], ...levels.map((l): [string, string] => [`${l.site} → ${rn(l.ref)}`, refText(l.ref)])]} />}
       {st?.error && <div className="error-text small" role="alert" data-testid="cmp-child-error">{st.error}</div>}
       {!st && <div className="small muted">Loading…</div>}
       {msg && <div className={`small${msg.error ? " error-text" : ""}`} role={msg.error ? "alert" : "status"} data-testid="cmp-child-msg">{msg.text}</div>}
@@ -355,35 +394,39 @@ export function ChildView({ ed, viewer, ro, onSel, onCommitted }: { ed: Editor; 
         <GraphPreview def={def} reg={st.reg} layout={cur.child.layout} sel={sel} onSel={(k) => setPick({ at, node: k && !k.startsWith("data:") ? k : null })} onOpen={openCall} />
         {node && sel && (
           <div className="small cmp-child-node" data-testid="cmp-child-node" data-node={sel} data-kind={node.kind}>
-            <b>{sel}</b> · {node.kind === "workflowAgent" ? callLabel(node) : node.kind}{node.handler ? ` · ${node.handler}` : ""}{node.role ? ` · role ${node.role}` : ""}{node.skill ? ` · Skill ${node.skill}` : ""}
+            <b>{sel}</b> · {node.kind === "workflowAgent" ? callLabel(node, api) : node.kind}{node.handler ? ` · ${handlerName(node.handler, api) ?? "its handler"}` : ""}
+            {node.role && node.role !== node.handler ? ` · role ${handlerName(node.role, api) ?? "its own"}` : ""}{node.skill ? ` · Skill ${handlerName(node.skill, api) ?? "pinned"}` : ""}
             {Object.keys(node.next ?? {}).length > 0 && <> · routes {Object.entries(node.next ?? {}).map(([o, r]) => `${o} → ${routeText(r)}`).join(", ")}</>}
-            {node.kind === "workflowAgent" && <> <button className="btn small" onClick={() => openCall(sel)} data-testid="cmp-child-open">Open {refText(refOf(node))}</button></>}
+            {node.kind === "workflowAgent" && <> <button className="btn small" onClick={() => openCall(sel)} data-testid="cmp-child-open">Open {rn(refOf(node))}</button></>}
             {node.kind === "agent" && <> <button className="btn small" disabled={!ed.saved || ed.edited} onClick={() => skill(sel)} data-testid="cmp-child-skill"
-              title={!ed.saved || ed.edited ? "Publish the caller first: the bound Skill is resolved on its saved revision" : `The Skill ${node.skill} bound at ${[...sites, sel].join(" → ")}`}>Open bound Skill</button>
-              <span className="muted" data-testid="cmp-child-skill-path">{[`${ed.id}/${sites[0]}`, ...levels.slice(0, -1).map((l, i) => `${l.ref.id}/${sites[i + 1]}`), `${cur.ref.id}/${sel}`].join(" → ")}</span></>}
+              title={!ed.saved || ed.edited ? "Publish the caller first: the bound Skill is resolved on its saved revision" : `The Skill ${handlerName(node.skill, api) ?? ""} bound at ${[...sites, sel].join(" → ")}`.replace("Skill  ", "Skill ")}>Open bound Skill</button>
+              <span className="muted" data-testid="cmp-child-skill-path">{[`${root}/${sites[0]}`, ...levels.slice(0, -1).map((l, i) => `${wfName(l.ref.id, api)}/${sites[i + 1]}`), `${wfName(cur.ref.id, api)}/${sel}`].join(" → ")}</span></>}
+            <TechDetails test="cmp-child-node-tech" rows={[["Handler", node.handler], ["Role", node.role], ["Skill", node.skill], ["Child workflow", node.kind === "workflowAgent" ? refText(refOf(node)) : ""],
+              ["Skill path", node.kind === "agent" ? [`${ed.id}/${sites[0]}`, ...levels.slice(0, -1).map((l, i) => `${l.ref.id}/${sites[i + 1]}`), `${cur.ref.id}/${sel}`].join(" → ") : ""]]
+              .filter(([, v]) => isMachineId(v)) as [string, string][]} />
           </div>
         )}
         {calls.length > 0 && (
-          <div className="small" data-testid="cmp-child-calls">Calls in {refText(cur.ref)}:{" "}
-            {calls.map((c) => <button key={c.path} className="btn small" disabled={!c.ref} onClick={() => openCall(c.path)} data-testid="cmp-child-call" data-node={c.path}>⧉ {c.path} → {refText(c.ref)}</button>)}
+          <div className="small" data-testid="cmp-child-calls">Calls in {rn(cur.ref)}:{" "}
+            {calls.map((c) => <button key={c.path} className="btn small" disabled={!c.ref} onClick={() => openCall(c.path)} data-testid="cmp-child-call" data-node={c.path}>⧉ {c.path} → {rn(c.ref)}</button>)}
           </div>
         )}
         {api.library && <div className="wf-fieldset small cmp-child-actions" data-testid="cmp-child-actions">
           <span className="ncv-line">
-            <button className="btn small" onClick={() => openWorkflow(cur.ref.id)} data-testid="cmp-child-edit" title={`Open ${cur.ref.id} itself: its head and draft are edited there, and a new revision is adopted by switching a call to it`}>Edit {cur.ref.id} as draft</button>
+            <button className="btn small" onClick={() => openWorkflow(cur.ref.id)} data-testid="cmp-child-edit" title={`Open ${wfName(cur.ref.id, api)} itself: its head and draft are edited there, and a new revision is adopted by switching a call to it`}>Edit {wfName(cur.ref.id, api)} as draft</button>
             <input value={forkId} onChange={(e) => setForkId(e.target.value)} placeholder="new workflow id" aria-label="Fork id" spellCheck={false} data-testid="cmp-child-fork-id" />
-            <button className="btn small" disabled={!forkId.trim()} onClick={() => void fork()} data-testid="cmp-child-fork" title={`Copy ${refText(cur.ref)} into a new workflow (a draft until its revision 1 is published)`}>Fork</button>
+            <button className="btn small" disabled={!forkId.trim()} onClick={() => void fork()} data-testid="cmp-child-fork" title={`Copy ${rn(cur.ref)} into a new workflow (a draft until its revision 1 is published)`}>Fork</button>
           </span>
-          <div><b>Callers of {cur.ref.id}</b> — pick a site to adopt another revision there:</div>
+          <div><b>Callers of {wfName(cur.ref.id, api)}</b> — pick a site to adopt another revision there:</div>
           {callers && callers.key === ck ? <CallersList list={callers.list} test="cmp-child-callers" onOpen={(c) => setAdopt({ workflow: c.workflow, site: c.site })} /> : <div className="muted">Loading…</div>}
           {adopt && <AdoptPanel caller={adopt.workflow} site={adopt.site} child={cur.ref} onClose={() => setAdopt(null)}
             onDone={async (rev, text) => { setAdopt(null); if (adopt.workflow === ed.id && rev != null) await onCommitted(rev, text); else setMsg({ text }); }} />}
         </div>}
       </>}
       <span className="ncv-line">
-        {api.library && sites.length === 1 && <button className="btn" disabled={ro} onClick={() => setChange((c) => !c)} data-testid="cmp-child-change" title={`Switch ${sites[0]} of ${ed.id} to another revision`}>Change revision of {sites[0]}…</button>}
-        {sites.length > 1 && <span className="small muted">To change a call of {label}, open {cur?.ref.id ?? "it"} itself: this view only reads the revision {ed.id} pins.</span>}
-        <button className="btn" onClick={() => up(sites.length - 1)} data-testid="cmp-child-up">{sites.length > 1 ? `Back to ${levels[sites.length - 2] ? refText(levels[sites.length - 2].ref) : sites[sites.length - 2]}` : `Back to ${ed.id}`}</button>
+        {api.library && sites.length === 1 && <button className="btn" disabled={ro} onClick={() => setChange((c) => !c)} data-testid="cmp-child-change" title={`Switch ${sites[0]} of ${root} to another revision`}>Change revision of {sites[0]}…</button>}
+        {sites.length > 1 && <span className="small muted">To change a call of {label}, open {cur ? wfName(cur.ref.id, api) : "it"} itself: this view only reads the revision {root} pins.</span>}
+        <button className="btn" onClick={() => up(sites.length - 1)} data-testid="cmp-child-up">{sites.length > 1 ? `Back to ${levels[sites.length - 2] ? rn(levels[sites.length - 2].ref) : sites[sites.length - 2]}` : `Back to ${root}`}</button>
       </span>
       {change && sites.length === 1 && levels[0] && <SwitchPanel ed={ed} path={sites[0]} ro={ro} initial={levels[0].ref} onCommitted={onCommitted} onClose={() => setChange(false)} />}
     </div>
@@ -1027,7 +1070,7 @@ export function InvocationTree({ run, selected, version, viewer, onSelect }: { r
         ? <span className="small muted" data-testid="cmp-inv-node" data-restricted="true" data-depth={d}>⧉ a child invocation you may not see</span>
         : <button className={`cmp-inv${x.run === at ? " active" : ""}`} aria-pressed={x.run === at} onClick={() => onSelect(x.run === t.root ? null : x.run, x)}
           data-testid="cmp-inv-node" data-run={x.run} data-depth={x.depth ?? d} data-workflow={x.workflow?.id ?? ""} data-status={x.status ?? ""} data-path={x.path ?? ""}>
-          <span>⧉ <b>{refText(x.workflow)}</b></span>{" "}
+          <span>⧉ <b>{refName(x.workflow, api)}</b></span>{" "}
           <span className={`wf-status s-${x.status}`}>{x.status}</span>{x.exitReason ? <span className="small"> ({x.exitReason})</span> : null}
           {x.path && <span className="small muted"> · {x.path}</span>}
           {x.return && <span className="small" data-testid="cmp-inv-return"> · returned {x.return.status}{x.return.duplicates ? ` · ${x.return.duplicates} duplicate${x.return.duplicates > 1 ? "s" : ""} ignored` : " · no duplicate"}</span>}
@@ -1094,7 +1137,7 @@ function InvDetails({ x, viewer, version }: { x: Inv; viewer: string; version: n
   return (
     <table className="lib-kv cmp-inv-details" data-testid="cmp-inv-details" data-run={x.run ?? ""} data-path={x.path ?? ""} data-iteration={x.iteration ?? ""} data-parent-iteration={x.parentIteration ?? ""}>
       <tbody>
-        <tr><th>invocation</th><td>{refText(x.workflow)} · <span className={`wf-status s-${x.status}`}>{x.status}</span>{x.exitReason ? ` (${x.exitReason})` : ""}</td></tr>
+        <tr><th>invocation</th><td>{refName(x.workflow, api)} · <span className={`wf-status s-${x.status}`}>{x.status}</span>{x.exitReason ? ` (${x.exitReason})` : ""}</td></tr>
         <tr><th>call path</th><td data-testid="cmp-inv-path">{x.path ?? "the root run"}</td></tr>
         <tr><th>iteration</th><td data-testid="cmp-inv-iteration">{x.parentIteration != null ? `parent iteration ${x.parentIteration}` : "—"}{x.iteration != null ? ` · iteration ${x.iteration}` : ""}</td></tr>
         <tr><th>active node</th><td data-testid="cmp-inv-active">{x.activeNode ?? "none (not running)"}</td></tr>

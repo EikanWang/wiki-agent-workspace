@@ -75,6 +75,23 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   await expect(wf).toHaveAttribute("data-saved", "1");
   const cv = wf.getByTestId("as-d-canvas").first();
 
+  // The pinned, read-only preview is a separate surface from Edit child.
+  await selectNode(cv, "A");
+  await cv.getByTestId("cmp-open-child").click();
+  const preview = wf.getByTestId("cmp-child-view");
+  await expect(preview).toHaveAttribute("data-workflow", childA);
+  await expect(preview.getByTestId("cmp-breadcrumb")).toContainText(/Main.*Child A/);
+  await expect(preview.getByTestId("cmp-graph")).toHaveAttribute("data-readonly", "true");
+  await op(preview, "Add").click();
+  await expect(preview.getByTestId("cmp-child-node")).toHaveAttribute("data-node", "Add");
+  expect(await preview.innerText()).not.toMatch(/wo_[a-f0-9]+/);
+  const technical = preview.getByTestId("cmp-child-tech");
+  await technical.locator("summary").click();
+  await expect(technical).toContainText(`${childA}@1`, { useInnerText: true });
+  await expect(technical).toContainText(main, { useInnerText: true });
+  await preview.getByTestId("cmp-crumb-root").click();
+  await expect(preview).toBeHidden();
+
   // the caller's state to keep: an unsaved edit (a new data node), a zoomed viewport and the selected call A
   await stencil(cv, "data").click();
   await expect(cv.getByTestId("ncv-data-inspector")).toHaveAttribute("data-data", "data");
@@ -86,6 +103,10 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   const panel = cv.getByTestId("as-d-call");
   await expect(panel).toHaveAttribute("data-pinned", "1");
   await expect(panel).toHaveAttribute("data-newest", "1");
+  await expect(panel).toContainText("Child A", { useInnerText: true });
+  await expect(op(cv, "A")).not.toHaveAccessibleName(/wo_[a-f0-9]+/);
+  await expect(op(cv, "A")).not.toContainText(/wo_[a-f0-9]+/);
+  await expect(cv.getByTestId("ncv-node-inspector")).not.toContainText(childA, { useInnerText: true });
   await expect(panel.getByTestId("as-d-call-pin")).toHaveAttribute("data-newer", "false");
 
   // Edit child A: its own editable Designer takes the caller's place

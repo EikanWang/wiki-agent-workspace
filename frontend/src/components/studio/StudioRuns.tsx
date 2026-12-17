@@ -6,7 +6,7 @@ import type { RunRow } from "../DataEditor";
 import {
   type Boundary, type DefView, type Event, type ForkPreview, requestId, type Rule, type RunView, sget, spost, storePath, studioToken, type Verdict, type Wait,
 } from "../agentStudioApi";
-import { type Base, baseOf, cap, errText, j, type Msg, short, Status, ValueInput } from "./common";
+import { type Base, baseOf, cap, errText, j, type Msg, runName, short, Status, TechDetails, ValueInput } from "./common";
 import { RunPins } from "./StudioCatalog";
 import { setHostLive, useLive } from "./useLive";
 import type { ValueVersion } from "./StudioData";
@@ -109,7 +109,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
         <label className="small">Run history{" "}
           <select value={run ?? ""} onChange={(e) => setRun(e.target.value || null)} data-testid="as-run-pick">
             <option value="">{runs.length ? "Choose a run…" : "No runs yet"}</option>
-            {runs.map((r) => <option key={r.id} value={r.id}>{short(r.id)} · revision {r.revision} · {r.status}</option>)}
+            {runs.map((r) => <option key={r.id} value={r.id}>{runName(runs, r.id)} · revision {r.revision} · {r.status}</option>)}
           </select>
         </label>
         {run && <>
@@ -161,9 +161,9 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
           )}
           <button className="btn primary small" disabled={busy || savingLive || !rev || rev.revision !== pick?.revision} onClick={() => void launch()} data-testid="as-launch-go">Launch</button>
         </>}
-        <Status msg={msg ?? (launched ? { text: `run ${short(launched.run)} launched (${runs.find((x) => x.id === launched.run)?.status ?? launched.status})` } : null)} />
+        <Status msg={msg ?? (launched ? { text: `${runs.some((x) => x.id === launched.run) ? runName(runs, launched.run) : "The run"} launched (${runs.find((x) => x.id === launched.run)?.status ?? launched.status})` } : null)} />
       </fieldset>
-      {run && <RunDetail key={run} store={store} run={run} onFork={(r) => setRun(r)} onView={onView} follow={follow} replay={replay} />}
+      {run && <RunDetail key={run} store={store} run={run} name={runName(runs, run)} onFork={(r) => setRun(r)} onView={onView} follow={follow} replay={replay} />}
     </div>
   );
 }
@@ -202,7 +202,7 @@ export function useRunEvents(store: string, run: string, onStatus: () => void, f
   return { events, live };
 }
 
-export function RunDetail({ store, run, onFork, onView, follow = true, replay }: { store: string; run: string; onFork: (run: string) => void; onView?: (v: RunView | null) => void; follow?: boolean; replay?: boolean }) {
+export function RunDetail({ store, run, name, onFork, onView, follow = true, replay }: { store: string; run: string; name?: string; onFork: (run: string) => void; onView?: (v: RunView | null) => void; follow?: boolean; replay?: boolean }) {
   const path = `${storePath(store)}/runs/${cap(run)}`;
   const [v, setV] = useState<RunView | null>(null);
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
@@ -237,11 +237,12 @@ export function RunDetail({ store, run, onFork, onView, follow = true, replay }:
   return (
     <div className="as-run" tabIndex={-1} data-testid="as-run" data-run={run} data-status={v.status} data-live={live ? "true" : "false"}>
       <div className="as-row">
-        <b>run {short(run)}</b> <span data-testid="as-run-status">{v.status}</span>{v.exitReason ? <span className="muted"> ({v.exitReason})</span> : null}
+        <b>{name ?? "This run"}</b> <span data-testid="as-run-status">{v.status}</span>{v.exitReason ? <span className="muted"> ({v.exitReason})</span> : null}
         <span className="muted small">mode {v.mode} · origin {v.origin} · budget {v.budget.used}/{v.budget.limit}{v.round ? ` · ${v.loop} Round ${v.round}` : ""}</span>
         {!TERMINAL.has(v.status) && <button className="btn small" onClick={() => void act("cancelled", () => spost(`${path}/cancel`, { requestId: requestId("cancel") }))} data-testid="as-run-cancel">Cancel</button>}
         <Status msg={msg} />
       </div>
+      <TechDetails rows={[["Run id", run], ["Short id", short(run)]]} test="as-run-tech" />
       {v.outputs && <pre className="as-pre" data-testid="as-run-outputs">{j(v.outputs)}</pre>}
       <RunPins store={store} run={run} version={v.status} />
       {v.gate && !replay && (
@@ -263,7 +264,7 @@ export function RunDetail({ store, run, onFork, onView, follow = true, replay }:
           </form>}
         </fieldset>
       ))}
-      {verdicts.length > 0 && <table className="as-table" data-testid="as-verdicts"><tbody>{verdicts.map((x, i) => <tr key={i} data-verdict={x.verdict}><td>{x.rule}</td><td>{x.site}</td><td>{x.verdict}</td><td><code>{JSON.stringify(x.operands)}</code></td></tr>)}</tbody></table>}
+      {verdicts.length > 0 && <table className="as-table" data-testid="as-verdicts"><tbody>{verdicts.map((x, i) => <tr key={i} data-verdict={x.verdict}><td>{x.rule}</td><td>{x.site}</td><td>{x.verdict}</td><td><TechDetails summary="Operands"><code>{JSON.stringify(x.operands)}</code></TechDetails></td></tr>)}</tbody></table>}
       {bounds.length > 0 && (
         <fieldset className="wf-fieldset" data-testid="as-rounds">
           <legend>Rounds (restart boundaries)</legend>

@@ -23,7 +23,7 @@ test("The Studio inspector configures the selected End and keeps real port probl
   await selectNode(wf, "End");
   await expect.poll(() => inspector.evaluate(el => el.scrollTop)).toBe(0);
   await inspector.getByLabel("Configure End").selectOption("core.value-end@1");
-  await expect(op(wf, "End")).toContainText("core.value-end@1");
+  await expect(op(wf, "End")).toContainText("Value End");
   await expect(wf.locator('[data-testid="as-d-diagnostic"][data-node="End"][data-port]')).toContainText(/value/i);
   await expect(wf.getByTestId("as-d-freeze")).toBeDisabled();
   expect(errs).toEqual([]);

@@ -1866,7 +1866,7 @@ which close with Escape.
 - **Component library.** Inspect shared revisions and callers. **Open caller**, **Open bound Skill**, **Open draft**
   and **Open workflow** stay in Studio. For components in the selected project, choose **Projects → Library**.
   The list is resizable and foldable from its divider. A selected component shows a header with its name, kind,
-  status and id (with **Open workflow** for a workflow), then titled sections: Properties, Provenance, and
+  and status (with **Open workflow** for a workflow), then titled sections: Properties, Provenance, and
   Fork and visibility. The project's **Library → Catalog** uses the same layout, and its component list is
   resizable too.
 - **Projects** is the local designer and debugger for typed workflows. Project agents answer through deterministic
@@ -1898,6 +1898,10 @@ which close with Escape.
   are available even with the main sidebar hidden.
 - **Coming back.** After a reload, Agent Studio opens the same workspace, project and component again, and a workflow
   keeps its selection and viewport.
+- **Inspecting IDs.** Studio shows names and revision numbers for components and numbers each run in its history.
+  Expand **Technical details** to see or copy IDs and hashes, including the handler, role and Skill IDs for
+  a selected Agent. Select the heading again to hide them. You can also focus
+  the heading with Tab and press Enter to open or close it.
 - **Library → Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role, source), name it and **Create**.
   Projects without workflows open here. You can build reusable components before creating a workflow. Creating or
   opening a workflow takes you to **Designer**. **Library → Catalog** searches the project by kind and status,
@@ -2143,11 +2147,12 @@ which close with Escape.
     them). **Open caller** opens the caller in Components. **Archive** hides a revision from the default list (tick
     **Archived** to see it); runs and Agents that pin it keep working. A caller hidden from you is not shown or
     counted.
-  - **Run pins.** A selected run lists the exact revision and digest of each component it pinned. If a pinned
+  - **Run pins.** Expand the pins of a selected run, then **Technical details** for a component to inspect its
+    exact revision and digest. If a pinned
     component's bytes are gone, the pin says **missing pin**: nothing newer is used instead, and launching that
     revision is refused until the same bytes are back.
 - **Running from the Designer.** Open **Runs & history** and choose a run from **Run history**. Jump to
-  **Current run**, **Event log** or **New run** without losing launch inputs. Selecting a run swaps the design bar for the **run bar**: run id, pinned revision,
+  **Current run**, **Event log** or **New run** without losing launch inputs. Selecting a run swaps the design bar for the **run bar**: pinned revision,
   state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas
   without the edit tools (Undo, Redo, Group into Loop, Extract, Delete), and a left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
   and the held step allows them (Out is off at the top-level workflow). **Back to design** restores the draft selection.
@@ -2196,8 +2201,10 @@ which close with Escape.
     first Agent selected, so you can add nodes to it. **Undo** puts the Agent node back exactly as it was (save to
     keep that), **Redo** the call again. A conversion that fails changes nothing. An Agent with several outcomes is
     not converted: nothing is mapped to success for you.
-  - **Edit a child workflow.** Select a call node (⧉): its inspector names the child and the revision the call
-    pins. **Edit child** opens that child workflow itself (its draft or newest revision, with its own graph and
+  - **Inspect a child workflow.** Select a call node (⧉) and choose **Open child** to see the pinned revision
+    read-only. The breadcrumb shows the workflow names and the call between them. Select a caller's name to
+    return to it. Later revisions of the child leave this view unchanged until you switch the call.
+  - **Edit a child workflow.** **Edit child** opens that child workflow itself (its draft or newest revision, with its own graph and
     layout) in place of the caller; it is a full Designer, so you edit, move nodes, save, validate and freeze there.
     This also works when the caller is frozen. The bar above it shows the callers (each name returns to it), the
     call and its pinned revision, and **← Back to *caller*** returns to the caller exactly as you left it: its

@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import LibraryView, { type Caller, type LibraryFeatures } from "../Library";
 import { sget, storePath, studioHeaders } from "../agentStudioApi";
-import { cap, Diags, errText, short } from "./common";
+import { cap, Diags, errText, short, TechDetails } from "./common";
 import type { Diag } from "../agentStudioApi";
 
 /** Studio has no simulated viewer (the principal is the token's), no package drafts here (the Skill editor holds
@@ -40,7 +40,7 @@ export function RunPins({ store, run, version }: { store: string; run: string; v
       <table className="as-table"><tbody>
         {p.pins.map((x) => (
           <tr key={x.revision} data-testid="as-run-pin" data-kind={x.kind} data-revision={x.revision} data-resolution={x.resolution} data-archived={x.archived ? "true" : "false"}>
-            <td>{x.kind}</td><td>{x.name} · r{x.number}</td><td><code title={x.digest}>{short(x.digest.replace(/^sha256:/, ""))}</code></td>
+            <td>{x.kind}</td><td>{x.name} · r{x.number}</td><td><TechDetails rows={[["Revision id", x.revision], ["Digest", x.digest], ["Short digest", short(x.digest.replace(/^sha256:/, ""))]]} /></td>
             <td>{x.resolution === "exact" ? "exact" : "missing pin"}{x.archived ? " · archived" : ""}</td>
           </tr>
         ))}

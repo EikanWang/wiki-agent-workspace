@@ -8,10 +8,11 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type React from "react";
 import { ApiError, get, type ModelList, post } from "../api";
 import MoreMenu from "./MoreMenu";
-import { type BoundSite, CANVAS_WORDS, CanvasApiContext, type CanvasWords, type ExposeAdded as Added, wordsOf } from "./canvasApi";
+import { type BoundSite, CANVAS_WORDS, type CanvasApi, CanvasApiContext, type CanvasWords, type ExposeAdded as Added, wordsOf } from "./canvasApi";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
-import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, ImplementationChoice, openCalls, refOf, refText, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
+import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, handlerName, ImplementationChoice, openCalls, refName, refOf, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
+import { isMachineId, TechDetails } from "./studio/TechDetails";
 import type { AgentSpec, CallStencil, DataRec, Fixture, FocusLayout, Handler, HandlerPort, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
 import { type Pane, Splitter } from "./Split";
 import "./NativeCanvas.css";
@@ -1026,7 +1027,15 @@ const curve = (x1: number, y1: number, s1: number, x2: number, y2: number, s2: n
 };
 const slotOf = (port: string) => (port.startsWith("slots.") ? port.slice(6).split(".")[0] : null);
 /** The last rows of a call node: a toggle, and (expanded) the nodes of its pinned child; its ports stay on the boundary. */
+/** A handler or role as people read it: its registry title, the host's name for it, else the name when it is readable
+    (a machine id such as `agent.rv_…` stays in Technical details). */
+function nameOf(reg: NRegistry | undefined, api: CanvasApi, name: string | null | undefined): string | undefined {
+  if (!name) return undefined;
+  const t = reg?.handlers.find((x) => x.name === name)?.title;
+  return t && !isMachineId(t) ? t : handlerName(name, api);
+}
 function CallInner({ n, path, w, y, expanded, source, onToggle }: { n: NNode; path: string; w: number; y: number; expanded: boolean; source?: string; onToggle?: (path: string) => void }) {
+  const capi = useContext(CanvasApiContext);
   const kids = expanded ? callChildNodes(n, source) : undefined;
   return (
     <g transform={`translate(8,${y})`} data-testid="ncv-call-inner" data-node={path} data-expanded={expanded ? "true" : "false"}>
@@ -1039,7 +1048,7 @@ function CallInner({ n, path, w, y, expanded, source, onToggle }: { n: NNode; pa
       {expanded && !kids && <text x={4} y={ROW * 2 - 5} className="meta">loading…</text>}
       {(kids ?? []).map((k, i) => (
         <text key={k.path} x={4 + 8 * (k.path.split("/").length - 1)} y={ROW * (i + 2) - 5} className="meta" data-testid="ncv-call-child" data-node={k.path} data-kind={k.node.kind}>
-          {ICON[k.node.kind] ?? "◻"} {cut(`${k.path.slice(k.path.lastIndexOf("/") + 1)} · ${k.node.kind === "workflowAgent" ? refText(refOf(k.node)) : k.node.handler ?? k.node.kind}`, Math.floor((w - 24) / 6))}
+          {ICON[k.node.kind] ?? "◻"} {cut(`${k.path.slice(k.path.lastIndexOf("/") + 1)} · ${k.node.kind === "workflowAgent" ? refName(refOf(k.node), capi) : nameOf(undefined, capi, k.node.handler) ?? k.node.kind}`, Math.floor((w - 24) / 6))}
         </text>
       ))}
     </g>
@@ -1089,6 +1098,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
   /** Focus: open or fold a Loop's body, show or hide data nodes (layout only). */
   onFoldLoop?: (path: string) => void; onShowData?: (ids: string[], show: boolean) => void;
 }) {
+  const capi = useContext(CanvasApiContext);
   const svg = useRef<SVGSVGElement | null>(null);
   // the gesture in progress is read by the window listeners: it lives in a ref, and `tick` redraws it
   const cur = useRef<Act | null>(null);
@@ -1207,13 +1217,13 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
       </defs>
       {ents.map((e) => {
         const n = e.node, b = op[e.path], kind = String(n.kind ?? "?"), p = ports[e.path], loop = kind === "loop";
-        const meta = [kind === "workflowAgent" ? callLabel(n) : kind, n.handler, n.role, loop ? `at most ${n.maxIterations ?? "?"} iterations` : "", n.op ? OPS[n.op] ?? n.op : "", e.loop ? `in ${e.loop}` : ""].filter(Boolean).join(" · ");
+        const meta = [kind === "workflowAgent" ? callLabel(n, capi) : kind, nameOf(reg, capi, n.handler), n.role !== n.handler ? nameOf(reg, capi, n.role) : "", loop ? `at most ${n.maxIterations ?? "?"} iterations` : "", n.op ? OPS[n.op] ?? n.op : "", e.loop ? `in ${e.loop}` : ""].filter(Boolean).join(" · ");
         const bad = badNode(e.path), st = overlay?.nodes[e.path], mine = [...folded.entries()].filter(([, r]) => r.node === e.path);
         const here = pointer?.node === e.path ? pointer : null;
         // the subtitle shares its line with the run state: cut to the room the state leaves (the node's title has it whole)
         const badge = here ? `▶ ${cut(here.label, 18)}` : st ? `${STATE[st.state] ?? st.state}${st.outcome ? ` → ${st.outcome}` : ""}` : "";
         const cp = fold.compact.has(e.path), shut = fold.shut.has(e.path), body = loop && !shut;
-        const sub = kind === "workflowAgent" ? callLabel(n) : kind === "end" && !n.handler ? "Unconfigured End" : meta, room = kind === "workflowAgent" ? 34 : body ? 70 : 30;
+        const sub = kind === "workflowAgent" ? callLabel(n, capi) : kind === "end" && !n.handler ? "Unconfigured End" : meta, room = kind === "workflowAgent" ? 34 : body ? 70 : 30;
         const subtitle = cut(sub, badge ? Math.max(4, Math.min(room, Math.floor((b.w - 26 - badge.length * BADGE_CH) / META_CH))) : room);
         const rows = portRows(fold, ports, e.path), lw = body ? PADL - 12 : NW / 2 - 12, rw = body ? PADR - 12 : NW / 2 - 12;
         const mineData = [...(fold.touch.get(e.path) ?? [])], seen = mineData.filter((id) => fold.shown.has(id)).length;
@@ -1734,18 +1744,21 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
       {configureEnd ? <Pick label="Configure End" test="as-configure-end" value="" disabled={ro} none="Choose a result…"
         options={reg.handlers.filter((x) => x.kind === "end").map((x) => ({ value: x.name, label: x.title || x.name }))}
         onChange={(v) => { if (v) ed.run(place(def, reg, v, "", path)); }} />
-        : <h4>{ICON[kind] ?? "◻"} {path} <span className="muted small">{kind === "workflowAgent" ? callLabel(n) : CONTROL[kind] ?? kind}{n.handler ? ` · ${n.handler}` : ""}</span></h4>}
+        : <h4>{ICON[kind] ?? "◻"} {path} <span className="muted small">{kind === "workflowAgent" ? callLabel(n, capi) : CONTROL[kind] ?? kind}{n.handler && nameOf(reg, capi, n.handler) ? ` · ${nameOf(reg, capi, n.handler)}` : ""}</span></h4>}
       {where.filter((q) => !q.w.port).map((q, i) => <div key={i} className="error-text small" role="alert" data-testid="ncv-node-problem">⚠ {q.x.message}{q.x.repair ? ` — ${q.x.repair}` : ""}</div>)}
       <NameField value={id} label="Node id (label)" test="ncv-name" disabled={ro} hint="Renaming is an executable change: the id is renamed in the entry, every route, feedback mapping and paired node, and saved as a new revision."
         onRename={(to) => { const r = renameNode(def, ed.layout, path, to); if (ed.run(r) && "path" in r) ed.select(r.path); }} />
       {kind === "workflowAgent" ? <CallInspector ed={ed} path={path} ro={ro} onCommitted={onCommitted} />
         : placed !== null ? <AgentForm key={`${ed.stamp}:agent:${placed}`} ed={ed} reg={reg} id={placed} path={path} ro={ro} problems={problems} />
         : h ? <div className="small">{h.title} <span className="muted">({h.kind} handler of {reg.release}{h.doc ? `: ${h.doc}` : ""})</span></div>
-        : n.handler ? <div className="small error-text">The release {reg.release} registers no handler <code>{n.handler}</code>.</div>
+        : n.handler ? <div className="small error-text">The release {reg.release} registers no handler {isMachineId(n.handler) ? (nameOf(reg, capi, n.handler) ?? "of this name (see Technical details)") : <code>{n.handler}</code>}.</div>
         : configureEnd ? null
         : kind === "end" ? <div className="small muted">Unconfigured End. Choose an End stencil in the palette to set its handler.</div>
           : <div className="small muted">Control node: no handler, role or Skill — the host runs this {CONTROL[kind] ?? kind} itself.</div>}
-      {kind === "agent" && <div className="small">role <code>{n.role ?? "—"}</code> · Skill <code>{n.skill ?? "—"}</code></div>}
+      {kind === "agent" && (isMachineId(n.role) || isMachineId(n.skill)
+        ? <div className="small">Skill {nameOf(reg, capi, n.skill) ?? (n.skill ? "pinned by this Agent" : "—")}</div>
+        : <div className="small">role <code>{n.role ?? "—"}</code> · Skill <code>{n.skill ?? "—"}</code></div>)}
+      <TechDetails test="ncv-node-tech" rows={[["Handler", n.handler], ["Role", n.role], ["Skill", n.skill]].filter(([, v]) => isMachineId(v)) as [string, string][]} />
       {kind === "agent" && openSkill && (resolved
         ? <button className="btn" onClick={() => openSkill({ workflow: ed.id, revision: ed.saved!.revision, nodePath: path.split("/") })} data-testid="ncv-open-skill">Open bound Skill</button>
         : <div className="small muted" data-testid="ncv-skill-unresolved">unsaved graph: no resolved binding — save a revision to open the bound Skill</div>)}
@@ -2330,7 +2343,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const scope = scopePick === "auto" ? selScope : loops.includes(scopePick) ? scopePick : "";
   const isEnd = (stencil: string) => stencil === "end" || reg.handlers.find((h) => h.name === stencil)?.kind === "end";
   const stencils = [{ id: "data", label: "▤ Data", hint: "A data node: a run input, a literal or a produced value" },
-    ...reg.handlers.filter((h) => h.kind !== "agent").map((h) => ({ id: h.name, label: `${ICON[h.kind] ?? "◻"} ${h.title || h.name}`, hint: `${h.kind} handler ${h.name}${h.kind === "end" ? " (an End: it closes the workflow)" : ""}` })),
+    ...reg.handlers.filter((h) => h.kind !== "agent").map((h) => ({ id: h.name, label: `${ICON[h.kind] ?? "◻"} ${h.title || h.name}`, hint: `${h.kind} handler ${isMachineId(h.name) ? h.title || "" : h.name}${h.kind === "end" ? " (an End: it closes the workflow)" : ""}` })),
     ...(reg.calls ?? []).filter((c) => c.id !== ed.id).map((c) => ({ id: `call:${c.id}@${c.revision}`, label: `${ICON.workflowAgent} ${c.title} r${c.revision}`, hint: `A call of the workflow ${c.title} revision ${c.revision} (returns ${c.returns.join(", ")})` })),
     ...Object.entries(CONTROL).filter(([k]) => k !== "end").map(([k, label]) => ({ id: k, label: `${ICON[k] ?? "◻"} ${label}`, hint: `Control node: ${label} (no handler, role or Skill)` }))];
   const claimed = new Set((defs ?? []).flatMap((d) => (d.stencil ? [d.stencil] : [])));
@@ -2347,7 +2360,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   // (a Studio palette also carries the older Agent revisions this graph pins: only the latest ones are offered here)
   const existing = reg.handlers.filter((h) => h.kind === "agent" && !claimed.has(h.name) && (!reg.latest || reg.latest.includes(h.name))).map((h) => {
     const mine = placedId(h.name) !== null;
-    return { id: h.name, label: `${ICON.agent} ${h.title || h.name}`, hint: mine ? `The Agent ${h.title} placed in this workflow (used by ${uses(h.name)} node(s)): another node of it shares its spec` : `The Agent ${h.name} of the release ${release.release}`, mine };
+    return { id: h.name, label: `${ICON.agent} ${h.title || h.name}`, hint: mine ? `The Agent ${h.title} placed in this workflow (used by ${uses(h.name)} node(s)): another node of it shares its spec` : `The Agent ${isMachineId(h.name) ? h.title || "" : h.name} of the release ${release.release}`, mine };
   }).filter((s) => hit(s.id, s.label, s.hint, "agent"));
   // the workflow's own Agents that no node places (a malformed one included): each may be removed explicitly
   const unused = Object.entries(agentsOf(ed.def)).filter(([aid]) => !agentUses(ed.def, aid).length).map(([aid, s]) => ({
@@ -2547,7 +2560,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const replayPick = !(defs && replaying) && <label className="small ncv-seg">Replay run
       <select value={replaying ? run ?? "" : ""} onChange={(e) => { if (e.target.value) { setRun(e.target.value); setReplayOn(true); } else setReplayOn(false); setPending(null); }} data-testid="ncv-replay">
         <option value="">off (edit)</option>
-        {runs.map((r) => <option key={r.id} value={r.id}>{short(r.id)} · revision {r.revision} · {r.status}</option>)}
+        {runs.map((r, i) => <option key={r.id} value={r.id}>Run {runs.length - i} · revision {r.revision} · {r.status}</option>)}
       </select>
     </label>;
   const secondary = <>

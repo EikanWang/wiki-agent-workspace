@@ -15,8 +15,10 @@ import {
   type Capability, type DefView, type Diag, type Draft, type Item, requestId, sdel, sget, spost, sput, storePath,
 } from "../agentStudioApi";
 import {
-  type Base, baseOf, cap, diagsOf, Diags, errText, FieldDiags, j, type Msg, Pairs, revisions, RevSelect, Status, TypeSelect, ValueInput,
+  type Base, baseOf, cap, diagsOf, Diags, errText, FieldDiags, isMachineId, j, type Msg, Pairs, RawJson, revisions, RevSelect, Status, TechDetails, TypeSelect, ValueInput,
 } from "./common";
+
+interface Dependents { dependents?: { revision: string; definition: string; number: number; name: string; kind: string; site: string }[] }
 import { SkillEditor } from "./SkillEditor";
 import { TypeEditor } from "./TypeEditor";
 
@@ -55,7 +57,7 @@ export function useTypes(store: string, items: Item[]): { types: Record<string, 
 // --------------------------------------------------------------------------- the shell
 /** `revision` (optional): open that frozen revision (its number) instead of the latest, e.g. the exact Skill a placed
     Agent pins; `note` says why it was opened. */
-export default function ComponentEditor({ store, project, item, items, onChanged, revision, note }: { store: string; project: string; item: Item; items: Item[]; onChanged: () => void; revision?: number; note?: string }) {
+export default function ComponentEditor({ store, project, item, items, onChanged, revision, note }: { store: string; project: string; item: Item; items: Item[]; onChanged: () => void; revision?: number; note?: React.ReactNode }) {
   const base = storePath(store);
   const [view, setView] = useState<DefView | null>(null);
   const [body, setBodyState] = useState<Body>({});
@@ -154,8 +156,12 @@ export default function ComponentEditor({ store, project, item, items, onChanged
       {item.kind === "agent" && <AgentForm c={ctx} />}
       {item.kind === "type" && <TypeEditor c={ctx} />}
       {item.kind === "skill" && <SkillEditor store={store} project={project} item={item} view={view} pinned={!!pinned} onAdopted={async (text) => { await load(); onChanged(); setMsg({ text }); }} />}
-      {deps != null && <pre className="as-pre" data-testid="as-dependents-out">{j(deps)}</pre>}
-      <div className="small muted">Revisions: {view.revisions.map((r) => `r${r.number} ${r.digest.slice(0, 12)}`).join(" · ") || "none"}</div>
+      {deps != null && <div className="small" data-testid="as-dependents-list">{(deps as Dependents).dependents?.length
+        ? <ul>{(deps as Dependents).dependents!.map((d, i) => <li key={i}>{d.name} · r{d.number} ({d.kind}) uses it at <code>{d.site}</code></li>)}</ul>
+        : "Nothing you can see uses this revision."}
+        <RawJson value={deps} test="as-dependents-out" /></div>}
+      <div className="small muted">Revisions: {view.revisions.map((r) => `r${r.number}`).join(" · ") || "none"}</div>
+      <TechDetails rows={view.revisions.flatMap((r): [string, string][] => [[`r${r.number} id`, r.revision], [`r${r.number} digest`, r.digest]])} test="as-revisions-tech" />
     </div>
   );
 }
@@ -494,7 +500,8 @@ function ToolForm({ c }: { c: EditorCtx }) {
         <button type="button" className="btn small primary" disabled={!pv} onClick={() => void execute()} data-testid="as-tool-execute">{contract?.effect === "write" ? "Test: write to the isolated sink" : "Test: read"}</button>
         <Status msg={msg} test="as-tool-msg" />
         {res && <div className="as-block" data-testid="as-tool-run" data-status={res.status} data-sink={res.sink.length}>
-          <div className="small" data-testid="as-tool-run-status">{res.status}{res.reason ? `: ${res.reason}` : ""}{res.code ? ` (${res.code})` : ""} · test run <code>{res.run}</code></div>
+          <div className="small" data-testid="as-tool-run-status">{res.status}{res.reason ? `: ${res.reason}` : ""}{res.code ? ` (${res.code})` : ""} · test run</div>
+          <TechDetails rows={[["Test run id", res.run]]} />
           {res.result !== null && <pre className="as-pre" data-testid="as-tool-run-result">{j(res.result)}</pre>}
           <div className="small" data-testid="as-tool-run-sink">isolated sink: {res.sink.length ? res.sink.map((s) => <code key={s.effect} data-testid="as-tool-sink-row">{s.key} {JSON.stringify(s.body)}</code>) : "no write"}</div>
           <Diags list={res.resultDiagnostics} test="as-tool-result-diags" />
@@ -651,7 +658,8 @@ function PolicyForm({ c }: { c: EditorCtx }) {
   const setRules = (next: Rule[] | null) => c.set(without(c.body, "rules", next ?? undefined));
   const budget = vocab?.limits.find((l) => l.name === "budget");
   const plain = (pv?.rules ?? []).filter((r) => r.kind !== "rule");
-  const label = (r: PolicyRequest) => `${vocab?.tools.find((t) => t.tool === r.tool)?.label ?? r.tool}${r.role ? ` as ${vocab?.roles.find((x) => x.revision === r.role)?.label ?? r.role}` : ""}${r.args && Object.keys(r.args).length ? ` ${JSON.stringify(r.args)}` : ""}`;
+  const named = (v: string) => (isMachineId(v) ? "a revision not in this project" : v);
+  const label = (r: PolicyRequest) => `${vocab?.tools.find((t) => t.tool === r.tool)?.label ?? named(r.tool)}${r.role ? ` as ${vocab?.roles.find((x) => x.revision === r.role)?.label ?? named(r.role)}` : ""}${r.args && Object.keys(r.args).length ? ` ${JSON.stringify(r.args)}` : ""}`;
   const asked = (rev: string) => reqs.some((r) => r.tool === rev && !r.role && !r.args);
   return (
     <div className="as-form" data-testid="as-policy-form">
@@ -712,7 +720,7 @@ function ToolPins({ c, field = "tools" }: { c: EditorCtx; field?: string }) {
     <div className="as-block" data-testid="as-tools">
       {tools.map((t) => <label key={t.revision} className="small as-input"><input type="checkbox" checked={pinned.includes(t.revision)} data-testid="as-tool-pin" data-label={t.label}
         onChange={() => c.set({ ...c.body, [field]: pinned.includes(t.revision) ? pinned.filter((x) => x !== t.revision) : [...pinned, t.revision] })} />{t.label}</label>)}
-      {pinned.filter((r) => !tools.some((t) => t.revision === r)).map((r) => <span key={r} className="small error-text">{r} (not in this project)</span>)}
+      {pinned.filter((r) => !tools.some((t) => t.revision === r)).map((r) => <span key={r} className="small error-text">{isMachineId(r) ? "A pinned Tool revision" : r} is not in this project <TechDetails rows={[["Revision", r]]} /></span>)}
       {!tools.length && <span className="small muted">No Tool revision in this project yet.</span>}
       <FieldDiags list={c.diags} path={field} />
     </div>
@@ -781,7 +789,7 @@ function SourcePins({ c }: { c: EditorCtx }) {
     <div className="as-block" data-testid="as-sources">
       {all.map((s) => <label key={s.revision} className="small as-input"><input type="checkbox" checked={pinned.includes(s.revision)} data-testid="as-source-pin" data-label={s.label}
         onChange={() => set(pinned.includes(s.revision) ? pinned.filter((x) => x !== s.revision) : [...pinned, s.revision])} />{s.label}</label>)}
-      {pinned.filter((r) => !all.some((s) => s.revision === r)).map((r) => <span key={r} className="small error-text">{r} (not in this project)</span>)}
+      {pinned.filter((r) => !all.some((s) => s.revision === r)).map((r) => <span key={r} className="small error-text">{isMachineId(r) ? "A pinned revision" : r} is not in this project <TechDetails rows={[["Revision", r]]} /></span>)}
       {!all.length && <span className="small muted">No Source revision in this project yet.</span>}
       <FieldDiags list={c.diags} path="sources" />
     </div>
@@ -857,11 +865,12 @@ function AgentForm({ c }: { c: EditorCtx }) {
         <div className="small muted">Outcomes</div><Outcomes c={c} />
       </fieldset>
       <fieldset className="wf-fieldset" data-testid="as-agent-bindings"><legend>Bindings (exact revisions)</legend>
-        <div className="small" data-testid="as-agent-handler">handler {handler ? <code>{handler}</code> : <span className="muted">agent.&lt;revision&gt; once frozen</span>}</div>
+        <div className="small">{handler ? `Placed on workflows as ${c.view.name} · r${c.view.number ?? "?"}` : <span className="muted">Placeable on workflows once frozen</span>}</div>
+        {handler && <TechDetails rows={[["Handler", <span key="h" data-testid="as-agent-handler">{handler}</span>]]} />}
         <ModelPicker compact source={{
           models: { provider: "studio", models: revisions(c.items, "model").map((r) => ({ id: r.revision, label: r.label })), variants: [], can_select_model: true, default_model: null, default_variant: null, note: null },
           model: typeof c.body.model === "string" ? c.body.model : "", save: (m) => pin("model")(m || null), test: "as-agent-model", label: "as-agent-model", defaultLabel: "none",
-          missing: `${String(c.body.model)} (not in this project)` }} />
+          missing: `${isMachineId(c.body.model) ? "a model revision" : String(c.body.model)} (not in this project)` }} />
         <FieldDiags list={c.diags} path="model" />
         <label className="small as-input">Skill <RevSelect items={c.items} kind="skill" value={c.body.skill} onChange={pin("skill")} test="as-agent-skill" /></label><FieldDiags list={c.diags} path="skill" />
         <label className="small as-input">Role <RevSelect items={c.items} kind="role" value={c.body.role} onChange={pin("role")} test="as-agent-role" /></label><FieldDiags list={c.diags} path="role" />

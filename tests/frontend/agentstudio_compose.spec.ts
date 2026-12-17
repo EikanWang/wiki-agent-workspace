@@ -187,6 +187,14 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   const cbody = (await call("GET", `/studio/stores/${store}/revisions/${res.child.revision}`)).body.body;
   expect(cbody).toMatchObject({ entry: "A", nodes: { A: { kind: "agent", handler: `agent.${agent}`, in: { remaining: "remaining", width: "width" } } } });
 
+  // The read-only preview has its own graph, route description and return navigation.
+  await cv.getByTestId("cmp-open-child").click();
+  const preview = cv.getByTestId("cmp-child-view");
+  await op(preview, "A").press("Enter");
+  await expect(preview.getByTestId("cmp-child-node")).toContainText("done", { useInnerText: true });
+  expect(await preview.innerText()).not.toMatch(/wo_[a-f0-9]+|(?:agent|skill)\.rv_/);
+  await preview.getByTestId("cmp-crumb-root").click();
+
   // Undo: the exact prior node, its wires, the selection and the viewport; the unsaved edit is still there
   await bar.getByTestId("as-d-undo").click();
   await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");

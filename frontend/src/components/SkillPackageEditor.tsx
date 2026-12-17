@@ -5,6 +5,7 @@
    touch (CRLF line endings, binary files, executable flags) stays as it was. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
+import { TechDetails } from "./studio/TechDetails";
 import { api, ApiError } from "../api";
 import { renderMarkdown } from "../markdown";
 import { usePersistentState } from "../persist";
@@ -391,7 +392,8 @@ function BinaryInfo({ f }: { f: FileView }) {
     <div className="skp-binary" data-testid="skp-binary">
       <div><strong>binary – preserved byte for byte</strong></div>
       <div className="muted small">It is not shown as text and cannot be edited here; it can be replaced by an upload, moved, removed, and its executable flag can be changed.</div>
-      <div className="small">size <span className="mono" data-testid="skp-binary-size">{f.bytes}</span> bytes · sha256 <span className="mono" data-testid="skp-binary-sha">{f.sha256}</span></div>
+      <div className="small">size <span className="mono" data-testid="skp-binary-size">{f.bytes}</span> bytes
+        <TechDetails rows={[["SHA-256", <span data-testid="skp-binary-sha">{f.sha256}</span>]]} /></div>
       <pre className="skp-hex" data-testid="skp-binary-hex" aria-label={`First ${hex.length} bytes of ${f.path}`}>{rows.join("\n") || "(empty)"}</pre>
     </div>
   );
@@ -598,7 +600,7 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
       live.current.sel = path;
       setSel(path);
       await sync([], path, true);
-      setMsg({ text: d.unchanged ? "Nothing to save: the operations leave the saved version as it is." : `Saved as snapshot ${short(d.snapshot)}.` });
+      setMsg({ text: d.unchanged ? "Nothing to save: the operations leave the saved version as it is." : "Saved as snapshot. Open Details for its ID." });
       onChanged();
       return true;
     } catch (e) {
@@ -911,7 +913,8 @@ function Editor({ id, onOpen, onReturn, onChanged, onClosed }: EditorProps) {
         {sel && entry ? (<>
           <div className="skp-pane-head">
             <span className="mono skp-file-name" data-testid="skp-file-path">{sel}</span>
-            <span className="muted small" data-testid="skp-file-info">{entry.bytes} bytes · sha256 {short(entry.sha256, 12)}</span>
+            <span className="muted small" data-testid="skp-file-info">{entry.bytes} bytes</span>
+            <TechDetails key={entry.sha256} rows={[["SHA-256", entry.sha256]]} />
             <span className="spacer" />
             <label className="skp-flag"><input type="checkbox" checked={entry.executable} disabled={busy} onChange={() => addOp({ op: "mode", path: sel, executable: !entry.executable })} data-testid="skp-exec" /> executable</label>
             <button type="button" className="btn small" onClick={() => setForm({ kind: "rename", value: sel })} disabled={busy} data-testid="skp-rename" title="Rename or move this file">Move…</button>

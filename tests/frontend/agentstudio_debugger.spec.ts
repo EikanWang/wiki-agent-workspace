@@ -265,7 +265,7 @@ test("Agent Studio debugger: with Follow live the canvas holds its pointer at th
   await expect(op(wf, "End").getByTestId("ncv-node-state")).toHaveText("✓ ran → completed");
   await expect(op(wf, "End").getByTestId("ncv-node-meta")).toHaveAttribute("data-cut", "true");
   await expect(op(wf, "End").getByTestId("ncv-node-meta")).toContainText("…");
-  await expect(op(wf, "End").locator(":scope > title")).toContainText("end · core.value-end@1");
+  await expect(op(wf, "End").locator(":scope > title")).toContainText("end · Value End");
   const launched = wf.getByTestId("as-launch").getByTestId("as-msg");
   await expect(launched).toContainText("completed");
   await expect(launched).not.toContainText("running");
