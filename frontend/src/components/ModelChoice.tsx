@@ -19,7 +19,7 @@ function agentSystems(fresh = false): Promise<SystemItem[]> {
 }
 
 const cache = new Map<string, Promise<ModelList>>();
-function models(provider: string): Promise<ModelList> {
+export function providerModels(provider: string): Promise<ModelList> {
   let p = cache.get(provider);
   if (!p) {
     p = get<ModelList>(`/providers/${provider}/models`);
@@ -87,7 +87,7 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   const provs = source ? source.providers.map((p) => p.name) : providers ?? avail?.names;
   const baseProvider = source ? null : session?.provider ?? provider ?? avail?.dflt ?? provs?.[0] ?? null;
   const prov = value?.provider ?? baseProvider;
-  const fetchModels = source ? source.models : models;
+  const fetchModels = source ? source.models : providerModels;
   const [list, setList] = useState<ModelList | null>(null);
   const [custom, setCustom] = useState(false);
   useEffect(() => {

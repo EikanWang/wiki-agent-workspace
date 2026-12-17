@@ -17,7 +17,8 @@ test('Copilot: build a document reader from informal requirements and refine it 
   await wf.getByTestId('as-d-copilot').click();
   const cp = wf.getByTestId('as-cp');
   await cp.getByTestId('as-cp-provider').selectOption('opencode');
-  await cp.getByTestId('as-cp-model').fill(process.env.READER_DESIGN_MODEL!);
+  await cp.getByTestId('as-cp-model').selectOption('__custom__');
+  await cp.getByTestId('as-cp-model-id').fill(process.env.READER_DESIGN_MODEL!);
   await cp.getByTestId('as-cp-start').click();
   const replies = cp.locator('[data-testid="as-cp-msg"][data-role="copilot"]');
   async function ask(words: string, mode: 'discuss'|'propose') {

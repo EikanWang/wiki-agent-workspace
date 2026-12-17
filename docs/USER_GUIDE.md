@@ -2042,8 +2042,9 @@ which close with Escape.
     **Edit child** included). You need no workflow, nodes or Studio terms: write what you want in your own words, for
     example *"I want to ask questions about our wiki. Show me where the answer came from. If the documents disagree,
     tell me. Have somebody double-check the facts and the wording before I see it."*
-    - **Opt in first.** Choose the agent CLI that answers (one this host enables) and optionally a model, then
-      **Start Copilot**. Nothing is chosen for you and no setting is changed. If the host does not allow live model
+    - **Opt in first.** Choose the agent CLI that answers, then pick one of its models, keep **Default**, or choose
+      **Other…** to enter a model ID. Switching agents resets the model to **Default**. Choose **Start Copilot**
+      to use that selection for this conversation. If the host does not allow live model
       calls, the tab says so and the Copilot is unavailable. By starting, you agree that each message goes to that CLI
       with this workflow, the selected or marked steps, the conversation so far and the project's Agents (names, instructions,
       ports). What the CLI may do on its own is shown under the choice: Codex runs in its read-only sandbox and
