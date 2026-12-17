@@ -297,9 +297,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .studio import routes as studio_routes
 
         await studio_routes.start(ctx)  # Agent Studio stores: interrupted launches complete, runs resume
+        from . import improve_sessions
+
+        await improve_sessions.start(app)  # Validate & Improve: interrupted sessions fail; the schedule
         try:
             yield
         finally:
+            await improve_sessions.stop(app)
             await studio_routes.stop(ctx)
             await workflow_routes.stop(ctx)
             await search.stop(ctx)
@@ -451,6 +455,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import todos
 
     api.include_router(todos.router)
+    from . import improve
+
+    api.include_router(improve.router)
     app.include_router(api)
     app.include_router(dev_proxy.router)  # /dev-editor/<id>/… (the editor, through the app's login)
 

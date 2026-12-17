@@ -992,6 +992,136 @@ Every value a native (schema 3 / 4) run binds or produces, as an immutable versi
 | `notes_json` | TEXT | The role's notes. |
 | `updated_at` | DATETIME | Last written. |
 
+## `vi_targets` — Validate & Improve targets
+
+One Studio project workflow, Studio task force or standalone versioned workflow that has been opened in Validate &
+Improve (`backend/app/improve*.py`). The target itself lives where it always does; this row only holds what Validate
+& Improve keeps about it. No access token is ever stored.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | VARCHAR(32), PK | Target id (`vt_…`). |
+| `ref_key` | TEXT, unique | The reference as one key (`kind:store:project:id` or `workflow:id`). |
+| `ref_json` | TEXT (JSON) | The reference: `{kind: studio-workflow, store, project, defId}`, `{kind: task-force, store, project, forceId}` or `{kind: workflow, wfId}`. |
+| `kind` | VARCHAR(20) | `studio-workflow`, `task-force` or `workflow`. |
+| `store` | TEXT, nullable | The Agent Studio store (Studio targets). |
+| `project` | TEXT, nullable | The Agent Studio project (Studio targets). |
+| `title` | TEXT | The target's title when last seen. |
+| `agent_json` | TEXT (JSON) | The agent CLI chosen for this target: `{provider, model, variant}` (empty = the first enabled one). |
+| `schedule_json` | TEXT (JSON), nullable | The local owner's schedule: `enabled`, `everyHours`, `mode` (`evaluate`, `discuss`, `autopilot`), `maxIterations`, `nextAt`, `lastAt`, `lastSessionId`, `lastKey` (version digest and cases hash of the last scheduled run, to skip when nothing changed), `lastSkip`. Null = no schedule. |
+| `created` | FLOAT | Opened (unix seconds). |
+| `updated` | FLOAT | Last change (unix seconds). |
+
+## `vi_messages` — the durable discussion of a target
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | VARCHAR(32), PK | Message id (`vm_…`). |
+| `target_id` | VARCHAR(32), FK `vi_targets`, indexed | The target. |
+| `seq` | INTEGER | Order within the target (unique with `target_id`). |
+| `role` | VARCHAR(8) | `user`, `agent` or `system` (session notes). |
+| `mode` | VARCHAR(12) | `discuss`, `find-gaps` or `session` (written by a session). |
+| `status` | VARCHAR(8) | `pending` (the agent is answering), `done` or `failed`. |
+| `text` | TEXT | The message (markdown). |
+| `error` | TEXT, nullable | Why an agent reply failed. |
+| `data_json` | TEXT (JSON) | `gaps`, `suggestedCases`, `agent` (the CLI that answered) and `ask` (the question, for a retry). Never holdout material. |
+| `session_id` | VARCHAR(32), nullable | The session that wrote it. |
+| `created` | FLOAT | Written (unix seconds). |
+
+## `vi_cases` — cases of a target
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | VARCHAR(32), PK | Case id (`vc_…`). |
+| `target_id` | VARCHAR(32), FK `vi_targets`, indexed | The target. |
+| `generation` | INTEGER | Raised by every edit; an edit must name the generation it was made on, and results are kept per generation. |
+| `title` | TEXT | Title. |
+| `input_json` | TEXT (JSON) | The run input (Studio workflow `{inputs}`, workflow `{mode: fixture\|native, fixture, inputs}`, task force `{objective, tasks}`). |
+| `criteria_json` | TEXT (JSON) | Criteria: `status`, `exit`, `output` (path, op, expected), `no-errors`, `judge` (text), `max-usage` (metric, limit). |
+| `holdout` | BOOLEAN | A holdout is never shown to the agent and is run only in a baseline and a final check. |
+| `enabled` | BOOLEAN | Disabled cases are not run. |
+| `notes` | TEXT | Your notes. |
+| `source_json` | TEXT (JSON) | Where it came from: `{kind: user}`, `{kind: agent, messageId}` or `{kind: run, runId, observed}`. |
+| `deleted` | BOOLEAN | Removed (kept so that old results still name it). |
+| `created` | FLOAT | Added (unix seconds). |
+| `updated` | FLOAT | Last change (unix seconds). |
+
+## `vi_sessions` — evaluation and improvement sessions
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | VARCHAR(32), PK | Session id (`vs_…`). |
+| `target_id` | VARCHAR(32), FK `vi_targets`, indexed | The target (one active session per target). |
+| `mode` | VARCHAR(12) | `evaluate`, `discuss`, `assisted` or `autopilot`. |
+| `trigger` | VARCHAR(10) | `user` or `schedule`. |
+| `status` | VARCHAR(16) | `queued`, `running`, `awaiting_user`, `completed`, `stopped`, `failed` or `stale` (the target changed meanwhile). |
+| `phase` | VARCHAR(12), nullable | While running: `baseline`, `analysing`, `executing` or `final`. |
+| `max_iterations` | INTEGER | At most this many improvement iterations (1–5). |
+| `iteration` | INTEGER | Iterations begun. |
+| `best_candidate_id` | VARCHAR(32), nullable | The best candidate so far (chosen on training cases only). |
+| `data_json` | TEXT (JSON) | `base` (the version it started on), `caseIds`, `holdoutIds`, `goal`, `stage`, `progress`, `baseline` and `final` (result ids), `baselineVerdicts`, `training` (tally), `iterations`, `ref`, `tried`, `guidance`, `usage` (case runs, agent turns, tokens and limits) and `outcome`. |
+| `error` | TEXT, nullable | Why it failed or stopped. |
+| `created` | FLOAT | Started (unix seconds). |
+| `updated` | FLOAT | Last change (unix seconds). |
+| `finished` | FLOAT, nullable | Ended (unix seconds). |
+
+## `vi_candidates` — isolated candidate definitions
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | VARCHAR(32), PK | Candidate id (`vk_…`). |
+| `target_id` | VARCHAR(32), FK `vi_targets`, indexed | The target. |
+| `session_id` | VARCHAR(32), nullable | The session that proposed it. |
+| `iteration` | INTEGER | Its iteration. |
+| `state` | VARCHAR(12) | `proposed`, `invalid`, `evaluated`, `recommended`, `regressed`, `stale`, `applied` or `discarded`; `applying` while an apply is in progress (nothing else changes it then; a restart puts it back). |
+| `base_json` | TEXT (JSON) | The target version it was made on (`version`, `digest`, `label`, `draftPending`). |
+| `base_digest` | VARCHAR(128) | That version's digest (applying needs the target to be still on it). |
+| `digest` | VARCHAR(64) | SHA-256 of the candidate definition. |
+| `definition_json` | TEXT (JSON) | The candidate definition (written to the target only by an explicit apply). |
+| `data_json` | TEXT (JSON) | `summary`, `rationale`, `gaps`, `diff`, `diagnostics`, `score`, `final`, `regressions`, `fixed`, `applied`. |
+| `created` | FLOAT | Proposed (unix seconds). |
+
+## `vi_results` — case results
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | VARCHAR(32), PK | Result id (`vr_…`). |
+| `target_id` | VARCHAR(32), FK `vi_targets`, indexed | The target. |
+| `case_id` | VARCHAR(32), indexed | The case. |
+| `case_generation` | INTEGER | The case's generation when run. |
+| `session_id` | VARCHAR(32), nullable | The session that ran it. |
+| `subject` | VARCHAR(10) | `baseline` (the target's version) or `candidate`. |
+| `candidate_id` | VARCHAR(32), nullable | The candidate run. |
+| `holdout` | BOOLEAN | The case was a holdout. |
+| `digest` | VARCHAR(128) | Digest of what was run (the version's digest, or the candidate's). |
+| `verdict` | VARCHAR(8) | `pass`, `fail`, `error` (not run) or `unknown`. |
+| `data_json` | TEXT (JSON) | `version`, `execution` (kind, runId, status, seconds, error), `criteria` verdicts, `synthetic`, `exit`, `usage`, `errors` and `output` (truncated past 20,000 characters). |
+| `created` | FLOAT | Run (unix seconds). |
+
+## `vi_history` — the history of a target
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | VARCHAR(32), PK | Entry id. |
+| `target_id` | VARCHAR(32), FK `vi_targets`, indexed | The target. |
+| `at` | FLOAT | When (unix seconds). |
+| `kind` | VARCHAR(10) | `session`, `applied`, `case` or `schedule`. |
+| `data_json` | TEXT (JSON) | `summary` and, as they apply, `sessionId`, `candidateId`, `caseId`, `version`. |
+
+## `vi_receipts` — request receipts
+
+A mutation sent again with the same `requestId` gets the first answer back (kept 30 days). The first request claims
+its receipt in one write before it does anything (`status` 0), so a concurrent repeat waits for that answer instead
+of acting twice; a claim whose request failed is removed, so the request can be tried again.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `key` | VARCHAR(64), PK | SHA-256 of the scope and the `requestId`. |
+| `body_digest` | VARCHAR(64) | SHA-256 of the request body (another body with the same id is `409 request_conflict`). |
+| `status` | INTEGER | HTTP status of the first answer; 0 while the first request is still running. |
+| `response_json` | TEXT (JSON) | The first answer. |
+| `created` | FLOAT | When (unix seconds). |
+
 ## `alembic_version`
 
 Alembic bookkeeping: the single current migration revision (`0001_initial`, `0002_active_thread`, …).

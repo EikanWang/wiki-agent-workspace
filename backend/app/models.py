@@ -989,3 +989,134 @@ class WfMemory(Base):
     role: Mapped[str] = mapped_column(String(64), primary_key=True)
     notes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ViTarget(Base):
+    """Validate & Improve: one workflow, task force or standalone workflow being validated and improved."""
+
+    __tablename__ = "vi_targets"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    ref_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    ref_json: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    store: Mapped[str | None] = mapped_column(Text, nullable=True)
+    project: Mapped[str | None] = mapped_column(Text, nullable=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    agent_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    schedule_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+    updated: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ViMessage(Base):
+    """Validate & Improve: one message of a target's durable discussion."""
+
+    __tablename__ = "vi_messages"
+    __table_args__ = (UniqueConstraint("target_id", "seq", name="uq_vi_messages_seq"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("vi_targets.id", ondelete="CASCADE"), nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(String(8), nullable=False)
+    mode: Mapped[str] = mapped_column(String(12), nullable=False)
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    session_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ViCase(Base):
+    """Validate & Improve: a case (input and criteria) of a target; holdouts are never shown to the agent."""
+
+    __tablename__ = "vi_cases"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("vi_targets.id", ondelete="CASCADE"), nullable=False, index=True)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    input_json: Mapped[str] = mapped_column(Text, nullable=False)
+    criteria_json: Mapped[str] = mapped_column(Text, nullable=False)
+    holdout: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    source_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+    updated: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ViSession(Base):
+    """Validate & Improve: one evaluation or improvement session (Discuss / Assisted / Autopilot) of a target."""
+
+    __tablename__ = "vi_sessions"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("vi_targets.id", ondelete="CASCADE"), nullable=False, index=True)
+    mode: Mapped[str] = mapped_column(String(12), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(10), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    phase: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    max_iterations: Mapped[int] = mapped_column(Integer, nullable=False)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    best_candidate_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+    updated: Mapped[float] = mapped_column(Float, nullable=False)
+    finished: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class ViCandidate(Base):
+    """Validate & Improve: an isolated candidate definition (never written to the target until applied)."""
+
+    __tablename__ = "vi_candidates"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("vi_targets.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    state: Mapped[str] = mapped_column(String(12), nullable=False)
+    base_json: Mapped[str] = mapped_column(Text, nullable=False)
+    base_digest: Mapped[str] = mapped_column(String(128), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False)
+    data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ViResult(Base):
+    """Validate & Improve: the result of one case run on the baseline or a candidate."""
+
+    __tablename__ = "vi_results"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("vi_targets.id", ondelete="CASCADE"), nullable=False, index=True)
+    case_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    case_generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    session_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    subject: Mapped[str] = mapped_column(String(10), nullable=False)
+    candidate_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    holdout: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    digest: Mapped[str] = mapped_column(String(128), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(8), nullable=False)
+    data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ViHistory(Base):
+    """Validate & Improve: the history of a target (sessions, applies, case changes, schedule runs and skips)."""
+
+    __tablename__ = "vi_history"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("vi_targets.id", ondelete="CASCADE"), nullable=False, index=True)
+    at: Mapped[float] = mapped_column(Float, nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+
+
+class ViReceipt(Base):
+    """Validate & Improve: request receipts (a repeated requestId returns the first answer)."""
+
+    __tablename__ = "vi_receipts"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    body_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created: Mapped[float] = mapped_column(Float, nullable=False)

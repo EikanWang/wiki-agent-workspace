@@ -1474,7 +1474,9 @@ shown in the panel before starting: the agent works from the saved design. Save 
 2. **Write the acceptance criteria.** Add an example, adopt a suggestion or import an earlier run or mission by ID.
    Review the input and expected outcome: a past run may itself have been wrong. Check the output as well as the
    completion status. Keep an independent example as a **holdout** before you begin. For example, reserve a second
-   request for an export and a migration guide. Keep its details out of your discussion with the agent.
+   request for an export and a migration guide. Keep its details out of your discussion with the agent. Holdouts
+   are excluded from the prompts that propose fixes. An agent-judged criterion sends evidence to a separate
+   judging turn, including for a holdout. Use deterministic criteria to avoid that extra call.
 3. **Evaluate** the current version to establish a baseline. Inspect the result of each criterion. An error means
    the system could not run or score the case; an unknown verdict means there was insufficient evidence. Neither
    counts as a pass. Check what the panel says it can execute. Fixture data is synthetic. A Task Force plan check
@@ -1483,7 +1485,12 @@ shown in the panel before starting: the agent works from the saved design. Save 
    Autopilot generates revisions and checks the results automatically up to the selected round limit. A round
    may involve several agent calls and case runs. Start with a small case library and a low limit.
 5. **Compare and apply.** Inspect the proposed changes, cases fixed, regressions and final holdout results. Apply
-   explicitly to update the saved design. If someone changed the design meanwhile, start again from the new version.
+   explicitly to update the saved design. A change counts as verified only when its final check ran every enabled
+   case, holdouts included, on the current version, with no regressions and no error or unknown verdicts. A change
+   that was only run on the training cases is not verified. The same applies if you edited, removed or moved a case
+   after the check. The panel lists the reasons, and applying an unverified change needs your explicit confirmation.
+   If someone changed the design meanwhile, start again from the new version. Editing a case while a session runs
+   marks that session stale.
    Keep examples of past failures enabled and rerun them when the design changes. A passing suite covers only the
    cases and criteria you chose.
 
