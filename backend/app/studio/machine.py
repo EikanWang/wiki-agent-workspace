@@ -292,4 +292,3 @@ def record_turn(host: Any, run: str, op: str, node: str, snap: dict[str, Any], c
         "started_at,ended_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (cid, run, op, node, f"agent turn ({provider})", snap["name"], f"{provider} turn", cwd, rc, text[-TAIL:], "",
          error, started, time.time(), service.tick(db))))
-
