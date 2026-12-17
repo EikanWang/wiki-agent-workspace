@@ -42,9 +42,10 @@ async function optIn(cp: Locator) {
   await expect(cp.getByTestId("as-cp-behaviour")).toContainText("its own configured permissions");
   await expect(cp).not.toContainText("read-only");
   await cp.getByTestId("as-cp-model").selectOption("fake/beta");
+  await cp.getByTestId("as-cp-variant").selectOption("high");
   await cp.getByTestId("as-cp-start").click();
   await expect(cp).toHaveAttribute("data-state", "ready");
-  await expect(cp.getByTestId("as-cp-who")).toContainText("opencode · fake/beta");
+  await expect(cp.getByTestId("as-cp-who")).toContainText("opencode · fake/beta · Reasoning: high");
 }
 const last = (cp: Locator) => cp.locator('[data-testid="as-cp-msg"][data-role="copilot"]').last();
 async function answered(cp: Locator) {

@@ -126,6 +126,20 @@ async def test_the_copilot_is_an_explicit_choice_the_host_settings_decide(api, s
     assert _turns() == []  # nothing was called
 
 
+async def test_copilot_sends_the_saved_reasoning_level_on_every_turn(api, settings):
+    h, _, root = await _blank(api, settings)
+    thread = await h.ok('post', '/copilot/threads', {'workflow': root, **LIVE, 'variant': 'high', 'requestId': h.key('t')})
+    for prompt in ('How should we start?', 'What next?'):
+        flag = _state() / 'opencode_last_variant'
+        flag.unlink(missing_ok=True)
+        _queue({'reply': 'Start with an input.', 'questions': [], 'ready': True})
+        _, answer = await _say(h, thread['thread'], prompt)
+        assert answer['status'] == 'done', answer
+        assert flag.read_text() == 'high'
+    saved = await h.ok('get', f'/workflows/{root}/copilot')
+    assert saved['threads'][0]['variant'] == 'high'
+
+
 async def test_a_blank_project_is_designed_from_plain_words_applied_frozen_and_run(api, settings):
     h, p, root = await _blank(api, settings)
     t = await _thread(h, root)

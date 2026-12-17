@@ -71,8 +71,8 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     # this build opens it only once it is initialized (the step an upgrade needs; nothing is lost without it)
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 10
-    assert store.initialize(path)["schema"] == 10  # idempotent
+    assert store.initialize(path)["schema"] == 11
+    assert store.initialize(path)["schema"] == 11  # idempotent
     assert _dump(path) == before
     db = sqlite3.connect(path)
     assert db.execute("SELECT count(*) FROM run_meta WHERE machine IS NOT NULL").fetchone()[0] == 0

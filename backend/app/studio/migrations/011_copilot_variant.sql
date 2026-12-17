@@ -1,0 +1,1 @@
+ALTER TABLE copilot_thread ADD COLUMN variant TEXT NOT NULL DEFAULT '';

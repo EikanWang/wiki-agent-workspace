@@ -5,7 +5,7 @@
    frozen at once (an Undo of the graph does not remove them) and the graph goes into this Designer's working copy as
    one undoable change. The workflow itself is not saved, frozen or run. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, type ModelList } from "../../api";
+import { ApiError, type ModelList, variantsFor } from "../../api";
 import { providerModels } from "../ModelChoice";
 import { type Diag, requestId, sget, spost, storePath } from "../agentStudioApi";
 import { cap, errText } from "./common";
@@ -22,7 +22,9 @@ interface Proposal {
 interface Message { message: string; seq: number; role: "author" | "copilot"; mode: "discuss" | "propose"; text: string; target: string | null; targets?: string[]; status: "pending" | "done" | "failed"; error: string | null;
   meta: { questions?: string[]; ready?: boolean; assumptions?: string[]; unrealised?: boolean; diagnostics?: Diag[] } | null;
   proposal: (Proposal & { base?: Record<string, unknown> }) | null; proposalStatus: "open" | "applied" | "discarded" | null }
-interface Thread { thread: string; title: string; provider: string; model: string; messages: Message[] }
+interface Thread { thread: string; title: string; provider: string; model: string; variant: string; messages: Message[] }
+type Summary = Omit<Thread, "messages"> & { messages: number };
+const answeringWith = (t: Thread | Summary) => [t.provider, t.model, t.variant && `Reasoning: ${t.variant}`].filter(Boolean).join(" · ");
 export interface CopilotApplied { body: Record<string, unknown>; agents: ProposalAgent[]; replayed?: boolean }
 
 /** JSON with sorted keys: two bodies are the same working copy when these are equal. */
@@ -57,12 +59,18 @@ const ASKS: { id: string; label: string; mode: "discuss" | "propose"; title: str
 export default function StudioCopilot({ store, definition, name, current, selection, onApply, shown }: Props) {
   const base = storePath(store);
   const [avail, setAvail] = useState<Availability | null>(null);
-  const [threads, setThreads] = useState<{ thread: string; title: string; provider: string; model: string; messages: number }[] | null>(null);
+  const [threads, setThreads] = useState<Summary[] | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
   const [custom, setCustom] = useState(false);
   const [catalog, setCatalog] = useState<ModelList | null>(null);
+  const [variant, setVariant] = useState("");
+  const levels = catalog ? variantsFor(catalog, model.trim()) : [];
+  const pickModel = (id: string) => {
+    setModel(id);
+    if (!catalog || !variantsFor(catalog, id.trim()).includes(variant)) setVariant("");
+  };
   const [listFailed, setListFailed] = useState(false);
   useEffect(() => {
     if (!provider) return;
@@ -106,9 +114,9 @@ export default function StudioCopilot({ store, definition, name, current, select
   const start = async () => {
     setError(null); setBusy(true);
     try {
-      const t = await spost<Thread>(`${base}/copilot/threads`, { workflow: definition, provider, model: model.trim(), requestId: requestId("copilot-thread") });
+      const t = await spost<Thread>(`${base}/copilot/threads`, { workflow: definition, provider, model: model.trim(), variant, requestId: requestId("copilot-thread") });
       setThread(t);
-      setThreads((l) => [{ thread: t.thread, title: t.title, provider: t.provider, model: t.model, messages: 0 }, ...(l ?? [])]);
+      setThreads((l) => [{ ...t, messages: 0 }, ...(l ?? [])]);
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
   const send = async (mode: "discuss" | "propose", words = text, clear = words === text) => {
@@ -171,7 +179,7 @@ export default function StudioCopilot({ store, definition, name, current, select
         <form className="as-row as-cp-choose" onSubmit={(e) => { e.preventDefault(); if (provider) void start(); }}>
           <label className="small">Answered by{" "}
             <select value={provider} disabled={busy} onChange={(e) => {
-              setProvider(e.target.value); setModel(""); setCustom(false); setCatalog(null); setListFailed(false);
+              setProvider(e.target.value); setModel(""); setVariant(""); setCustom(false); setCatalog(null); setListFailed(false);
             }} data-testid="as-cp-provider" aria-label="Agent CLI that answers">
               <option value="">Choose an agent CLI…</option>
               {avail.providers.map((p) => <option key={p} value={p}>{p}</option>)}
@@ -181,14 +189,20 @@ export default function StudioCopilot({ store, definition, name, current, select
             <select value={custom ? "__custom__" : model} disabled={busy || (!catalog && !listFailed) || catalog?.can_select_model === false}
               onChange={(e) => {
                 const other = e.target.value === "__custom__";
-                setCustom(other); setModel(other ? "" : e.target.value);
+                setCustom(other); pickModel(other ? "" : e.target.value);
               }} data-testid="as-cp-model" aria-label="Model">
               <option value="">{!catalog && !listFailed ? "Loading models…" : "Default"}{catalog?.default_model ? ` (${catalog.default_model})` : ""}</option>
               {catalog?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
               <option value="__custom__">Other…</option>
             </select>
           </label>}
-          {custom && <input value={model} disabled={busy} onChange={e => setModel(e.target.value)} placeholder="Model ID" size={24} data-testid="as-cp-model-id" aria-label="Model ID" />}
+          {custom && <input value={model} disabled={busy} onChange={e => pickModel(e.target.value)} placeholder="Model ID" size={24} data-testid="as-cp-model-id" aria-label="Model ID" />}
+          {levels.length > 0 && <label className="small">Reasoning{" "}
+            <select value={variant} disabled={busy} onChange={e => setVariant(e.target.value)} data-testid="as-cp-variant" aria-label="Reasoning level">
+              <option value="">Default{catalog?.default_variant ? ` (${catalog.default_variant})` : ""}</option>
+              {levels.map(level => <option key={level} value={level}>{level}</option>)}
+            </select>
+          </label>}
           {listFailed && <span className="small muted" role="status">Couldn’t load models. Use Default or enter an ID under Other…</span>}
           <button className="btn small primary" disabled={!provider || busy} data-testid="as-cp-start"
             title="Start a conversation: each message is sent to this agent CLI on this host">Start Copilot</button>
@@ -198,14 +212,14 @@ export default function StudioCopilot({ store, definition, name, current, select
         host, together with this workflow, the selected or marked steps, the conversation so far and the project&apos;s Agents (names, instructions, ports). The
         conversation is kept in this store, so you can come back to it.</p>}
       {avail.available && provider && <p className="small muted" data-testid="as-cp-behaviour">{String(avail.behaviour[provider] ?? "")}</p>}
-      {!!threads?.length && <p className="small muted">Earlier conversations: {threads.map((t) => <button key={t.thread} className="link-btn" onClick={() => void loadThread(t.thread)} data-testid="as-cp-thread">{t.provider}{t.model ? ` · ${t.model}` : ""} ({t.messages})</button>)}</p>}
+      {!!threads?.length && <p className="small muted">Earlier conversations: {threads.map((t) => <button key={t.thread} className="link-btn" onClick={() => void loadThread(t.thread)} data-testid="as-cp-thread">{answeringWith(t)} ({t.messages})</button>)}</p>}
       {error && <div className="small error-text" role="alert" data-testid="as-cp-error">{error}</div>}
     </div>
   );
   return (
     <div className="as-cp" data-testid="as-cp" data-state={waiting ? "answering" : "ready"} data-thread={thread.thread}>
       <div className="as-row">
-        <h4>Copilot <span className="muted small" data-testid="as-cp-who">{thread.provider}{thread.model ? ` · ${thread.model}` : ""}</span></h4>
+        <h4>Copilot <span className="muted small" data-testid="as-cp-who">{answeringWith(thread)}</span></h4>
         <button className="btn small" onClick={() => setThread(null)} data-testid="as-cp-new" title="Start another conversation (this one is kept)">New conversation</button>
       </div>
       {!thread.messages.length && head}
