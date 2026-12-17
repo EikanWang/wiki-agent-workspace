@@ -50,20 +50,18 @@ export function useMachines(enabled: boolean) {
     const lock = (refreshAfter: number, failed = false) =>
       setCopies(previous => new Map(previous).set(name, { refreshAfter, failed }));
     lock(Infinity);
+    let refreshed = false;
     try {
       await write();
-    } catch (e) {
-      setCopies(previous => { const next = new Map(previous); next.delete(name); return next; });
-      throw e;
+    } finally {
+      // The write may have committed even if its response was lost. Earlier list requests can be stale.
+      const refreshAfter = requested.current;
+      lock(refreshAfter);
+      await reload();
+      refreshed = displayed.current > refreshAfter;
+      if (!refreshed) lock(refreshAfter, true);
     }
-    // A request already in flight when the write completed may still contain the old environment.
-    const refreshAfter = requested.current;
-    lock(refreshAfter);
-    await reload();
-    if (displayed.current <= refreshAfter) {
-      lock(refreshAfter, true);
-      throw new Error("Settings copied. Refresh the machine list before editing.");
-    }
+    if (!refreshed) throw new Error("Refresh the machine list before editing.");
   }, [reload]);
   useEffect(() => {
     if (!enabled) return;
@@ -332,7 +330,7 @@ function EnvSection(props: EnvProps) {
         <div className="small" data-testid="machine-env-summary">
           {summary.length ? summary.join(" · ") : <span className="muted">Nothing: the machine uses only its own environment.</span>}
           {machine.source === "config" && <div className="muted small">Set in the config file (forward_env, env_vars, forward_proxy, ca_bundle).</div>}
-          {copy?.failed ? <div role="alert">Settings copied. Refresh failed. <button className="btn small" onClick={() => void onChanged()}>Refresh machines</button></div>
+          {copy?.failed ? <div role="alert">Refresh failed. Check the latest settings before editing. <button className="btn small" onClick={() => void onChanged()}>Refresh machines</button></div>
             : <AgentCopy {...props} />}
         </div>
       )}

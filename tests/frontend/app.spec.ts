@@ -6439,10 +6439,16 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
     await page.locator(`[data-testid="machines-item"][data-name="box-${tag}"]`).click();
     await expect(page.getByTestId("machine-env-edit")).toBeDisabled();
   };
-  const refreshing = page.waitForRequest(listUrl);
+  // The server saves the change, but the browser loses the acknowledgement.
+  await page.route(copyUrl, async route => {
+    const response = await route.fetch();
+    expect(response.ok()).toBeTruthy();
+    await route.abort("connectionreset");
+  });
+  const lostReply = page.waitForEvent("requestfailed", r => r.url().endsWith("/agent-copy"));
   try {
     await page.getByRole("button", { name: `Apply to box-${tag}` }).click();
-    await refreshing;
+    await lostReply;
     await expect(page.getByTestId("machine-env-edit")).toBeDisabled();
     await expect(env).not.toContainText(`Applied to box-${tag}`);
     await revisitTarget();
