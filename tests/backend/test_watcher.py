@@ -35,6 +35,19 @@ def test_watcher_polls_after_native_instance_exhaustion(monkeypatch):
         next(batches)
 
 
+def test_watcher_propagates_native_errors_after_ready(monkeypatch):
+    def watch(root, **options):
+        assert not options.get('force_polling')
+        yield set()
+        raise OSError(24, 'native failed')
+
+    monkeypatch.setattr(watchfiles, 'watch', watch)
+    batches = W._watch_batches('/wiki', None)
+    assert next(batches) == set()
+    with pytest.raises(OSError, match='native failed'):
+        next(batches)
+
+
 class Docs:
     workspace_id = "ws-test"
 
