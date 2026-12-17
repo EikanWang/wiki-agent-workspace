@@ -942,6 +942,23 @@ The spec has these fields:
 Every problem has a path under `agents.<id>.` and is reported by `POST /workflows/validate`, on the draft and on
 publish.
 
+### AGENTS.md files of a placed Agent
+
+An Agent spec may add `agentsMd: {inherit?, files: [{ref?, title?, text}], isolate?}`, and the schema-4 graph a
+top-level `agentsMd: [{ref?, title?, text}]` of shared files. The Agent is given, in order, the shared files (when
+it `inherit`s them) and then its own, in the system message of each model call ("Project instructions
+(AGENTS.md)"). With `isolate` (default true) its agent CLI runs with its own AGENTS.md discovery turned off, as an
+Agent Studio Agent's (codex still reads `$CODEX_HOME/AGENTS.md`; Antigravity, the OpenCode server and remote
+machines can't turn it off, and the run's job notice says so). A file is either written in place or copied from a
+library revision: `ref` names it (`name@revision`) and its `text` is the copy, so the workflow's own revision pins
+it and a later library revision changes nothing until the author adds it. The library keeps them in
+`index.json` (`agentsMd`): `GET /library/agents-md` lists every file and revision, `POST /library/agents-md
+{name, text, description?, origin?}` adds the next revision, and `POST /library/agents-md/import {path}` reads a
+Markdown file of this server. Diagnostics: `bad_agents_md`, `empty_agents_md`, `agents_md_too_large` (64 KB a
+file, 256 KB an Agent), `too_many_agents_md`, `duplicate_agents_md`, `bad_ref`, `bad_title`, `unknown_field`. The
+files are part of the composed release (`config.inline.agentsMdSha256`, the role's `agentsMd` in the manifest), so
+another text is another digest. An Agent without `agentsMd`, in a graph without one, composes exactly as before.
+
 `native/inline.py` composes the base release with the Agents of a definition (`compose`). The result is a release
 of the **same name** with a digest of its own. Its metadata records `derivedFrom`, `baseDigest`, `inlineAgents`
 and `agentsSha256`. Each Agent becomes an `agent` handler with a role (`agent.<id>`), its Skill package and a model

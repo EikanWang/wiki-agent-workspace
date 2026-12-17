@@ -64,8 +64,8 @@ SCHEMA_VERSIONS = (3, 4)
 ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 RETURNS = ("completed", "partial")
 TOP_KEYS = {3: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes"},
-            4: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes", "returns", "agents"}}
-OPTIONAL_TOP = {"agents"}  # schema 4: the Agents placed in the workflow (inline.py)
+            4: {"schemaVersion", "id", "revision", "registry", "entry", "data", "nodes", "returns", "agents", "agentsMd"}}
+OPTIONAL_TOP = {"agents", "agentsMd"}  # schema 4: the Agents placed in the workflow and their shared AGENTS.md (inline.py)
 DATA_KEYS = {"type", "input", "literal", "required"}
 NODE_KEYS = {
     "task": {"kind", "handler", "in", "out", "next"},
@@ -187,11 +187,14 @@ def validate(d: Any, regs: dict[str, Any], resolve: Any = None, stack: tuple[str
         return p
     if reg is None:
         return p
+    if sv == 4 and "agentsMd" in d:  # the workflow's shared AGENTS.md files
+        for x in inline.file_problems(d["agentsMd"], "agentsMd"):
+            p.e(x.pop("path"), x.pop("code"), x.pop("message"), repair=x.pop("repair", None))
     if sv == 4 and "agents" in d:  # Agents placed in this workflow: checked, then composed with the release
-        for x in inline.problems(d["agents"], reg, regs):
+        for x in inline.problems(d["agents"], reg, regs, inline.shared_of(d)):
             x = dict(x)
             p.e(x.pop("path"), x.pop("code"), x.pop("message"), repair=x.pop("repair", None), **x)
-        reg = inline.compose(reg, inline.agents_of(d), regs)
+        reg = inline.compose(reg, inline.agents_of(d), regs, inline.shared_of(d))
     v = _V(d, data, nodes, reg, p, sv)
     v.resolve, v.stack = resolve, stack
     v.max_depth = int(getattr(resolve, "max_depth", MAX_DEPTH) or MAX_DEPTH)

@@ -39,12 +39,15 @@ export interface NativeDef {
   data: Record<string, DataRec>; nodes: Record<string, NNode>;
   /** Agents placed directly in this (schema 4) workflow: an Agent node names one as `agent:<id>` (backend native/inline.py) */
   agents?: Record<string, AgentSpec>;
+  /** the workflow's shared AGENTS.md files, given to each Agent that inherits them (backend native/inline.py) */
+  agentsMd?: { ref?: string; title?: string; text: string }[];
 }
 /** One Agent placed in a workflow: who it is, what it is told, the model profile and Skill it binds, its typed ports
     and the outcomes it answers with (each lists the output ports it writes). `tools` stays empty: a leaf has none. */
 export interface AgentSpec {
   title: string; role?: string; instructions: string; model: { adapter: string; settings?: Record<string, unknown>; from?: string };
   skill?: string; tools?: string[]; access?: { sources?: string[] }; inputs?: Record<string, { type: string; required?: boolean }>; outputs: Record<string, { type: string }>; outcomes: Record<string, string[]>;
+  agentsMd?: { inherit?: boolean; files?: { ref?: string; title?: string; text: string }[]; isolate?: boolean };
 }
 interface NodeEntry { path: string; id: string; node: NNode; loop?: string }
 interface Flow { node: string; port: string; data: string; dir: "in" | "out" }

@@ -73,7 +73,7 @@ STENCILS = (
 
 
 _EMPTY: dict[str, Any] = {"skills": {}, "models": {}, "releases": {}, "archived": {}, "hidden": {}, "origins": {},
-                          "publications": {}, "revoked": {}}
+                          "publications": {}, "revoked": {}, "agentsMd": {}}
 # the privileges host policy revokes per workflow and principal, each on its own (modules/03-Skills.md §4.3): reading
 # the source of the Skills its Agent leaves bind, running it (directly, or as a child), reading its runs' raw traces
 PRIVILEGES = ("source", "execution", "audit")
@@ -271,6 +271,30 @@ class SkillLibrary:
                     h.role is not None and h.role.model == ref for h in rel.handlers.values()):
                 return {**rel.model_profile(ref), "source": "release", "createdAt": None}
         return None
+
+    def add_agents_md(self, name: str, text: str, description: str = "",
+                      origin: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The next revision of the AGENTS.md file `name` (Markdown, immutable once added): a Workflows Agent copies
+        its text, with its `name@revision`, into the definition that gives it (inline.py)."""
+        from .native import inline
+
+        probs = inline.file_problems([{"text": text}], "text")
+        if probs:
+            raise ApiError(400, "BAD_AGENTS_MD", probs[0]["message"], {"problems": probs})
+        with self._lock:
+            idx = self.index()
+            revs = idx["agentsMd"].setdefault(name, {})
+            rev = max(map(int, revs), default=0) + 1
+            entry = {"ref": f"{name}@{rev}", "name": name, "revision": rev, "text": text,
+                     "sha256": hashlib.sha256(text.encode()).hexdigest(), "description": description,
+                     "createdAt": _now(), **({"origin": origin} if origin else {})}
+            revs[str(rev)] = entry
+            self._write(idx)
+        return copy.deepcopy(entry)
+
+    def agents_md(self) -> dict[str, list[dict[str, Any]]]:
+        """Every AGENTS.md file of the library, by name, its revisions in order."""
+        return {n: sorted(r.values(), key=lambda e: e["revision"]) for n, r in sorted(self.index()["agentsMd"].items())}
 
     def add_model(self, eng: Any, name: str, adapter: str, settings: dict[str, Any]) -> dict[str, Any]:
         """The next revision of the model profile `name`: one registered adapter with every option pinned. Its
@@ -1254,6 +1278,37 @@ class ModelIn(BaseModel):
     name: str = Field(..., pattern=MODEL_NAME)
     adapter: str = Field("scripted", max_length=64)
     settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentsMdIn(BaseModel):
+    name: str = Field(..., pattern=MODEL_NAME)
+    text: str = Field(..., max_length=70000)
+    description: str = Field("", max_length=500)
+    origin: dict[str, Any] | None = None
+
+
+class AgentsMdImportIn(BaseModel):
+    path: str = Field(..., max_length=4096)
+
+
+@router.get("/library/agents-md")
+def list_agents_md(ctx: AppContext = Depends(require_auth)):
+    """The library's AGENTS.md files: every revision of each, with its text and digest."""
+    return {"files": [{"name": n, "revisions": revs} for n, revs in store(ctx).agents_md().items()]}
+
+
+@router.post("/library/agents-md", status_code=201)
+def add_agents_md(body: AgentsMdIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """A new revision of a library AGENTS.md file. Workflows that give it keep the text they copied."""
+    return store(ctx).add_agents_md(body.name, body.text, body.description, body.origin)
+
+
+@router.post("/library/agents-md/import")
+def import_agents_md(body: AgentsMdImportIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Read an AGENTS.md (Markdown) file on this host: its text and origin, to add as a revision."""
+    from ..studio.agentsmd import read_host_file
+
+    return read_host_file(body.path)
 
 
 @router.get("/library/models/{name}")

@@ -233,8 +233,8 @@ The same is available as `GET|POST /api/v1/studio/stores/{store}/packs` and
 
 ## Authoring
 
-In a project, **Create** a component of one of nine kinds: workflow, agent, skill, type, model, tool, policy,
-role, source. Each opens a draft; **Validate** shows typed diagnostics at their location, **Save draft** keeps it (a stale
+In a project, **Create** a component of one of ten kinds: workflow, agent, skill, type, model, tool, policy,
+role, source, agentsmd (an AGENTS.md file). Each opens a draft; **Validate** shows typed diagnostics at their location, **Save draft** keeps it (a stale
 generation is refused), **Freeze revision** makes an immutable numbered revision, **Dependents** lists who pins a
 revision and **Archive** hides a definition from pickers without breaking pins.
 
@@ -328,6 +328,30 @@ below live in `backend/app/studio/editors.py` and record no run, dispatch or usa
   Role. A tool call the policy's `allow` does not grant fails the run with
   `access_denied` (recorded). The Role pin is recorded only; it grants nothing at run time. Optional `sources`
   pins Source revisions that every source tool of the Agent also sees.
+  An Agent may also choose its **AGENTS.md files** (`agentsMd: {inherit, files, isolate}`, optional; see below).
+- **AGENTS.md** (kind `agentsmd`, `studio/agentsmd.py`, form `AgentsMd.tsx`): one Markdown instruction file,
+  `{text, description?, scope, origin?}`. `text` is required (`empty_agents_md`) and at most 64 KB
+  (`agents_md_too_large`); `description` at most 500 characters; `scope` is `agent` (an Agent picks it) or
+  `project` (every Agent that inherits project files gets the latest unarchived revision). **Import from host**
+  (`POST /stores/{s}/agents-md/import {path}`: an absolute path of a Markdown file this server can read) or
+  **Upload…** copies a file's text and records `origin {path, sha256}`; the file is not followed afterwards.
+  An Agent's choice `agentsMd` has `inherit` (the project-wide files first, in name order), `files` (its own
+  AGENTS.md revisions, in order, each once: `duplicate_agents_md`) and `isolate` (default true). Freezing the Agent
+  pins every file: its own at `agentsMd.files[i]` and the inherited ones, written into the body as
+  `agentsMd.inherited` and pinned at `agentsMd.inherited[i]` (a file it also picks itself is given once, where it
+  picks it). A later change to a project-wide file reaches the Agent only at its next revision (Apply or Freeze);
+  until then its preview says `stale_agents_md`. Together the files have at most 256 KB and 30 files. The files
+  are given, in order, in the system message of every model call of the Agent (after its instructions, before the
+  Skill: "Project instructions (AGENTS.md)"), and the call's request records `agentsMd {files: [{name, sha256}],
+  isolate}`. With `isolate` the agent CLI of a `provider.host-cli@1` Model runs with its own AGENTS.md discovery
+  turned off (opencode: a standalone run without project or global AGENTS.md / CLAUDE.md; codex: its
+  project files). **Preview effective instructions** (`POST /stores/{s}/projects/{p}/agents-md/preview` with
+  `{agentsMd}` or `{revision}`, optional `model`, `machine`) lists the files in order with their sizes, the prompt
+  part they make and warnings: `isolation_limited` where the CLI still loads files by itself (codex's
+  `$CODEX_HOME/AGENTS.md`, Antigravity, the OpenCode server, a remote machine) and `not_isolated` when isolation is
+  off. `GET /stores/{s}/projects/{p}/agents-md` lists the project-wide files of now. An Agent without `agentsMd`
+  is given no file and is not isolated, exactly as before (its release and requests are unchanged). Export / import
+  carries the AGENTS.md revisions and keeps each Agent's pins, inherited ones included.
 - **Skill**: WAW's `SkillPackageEditor`, embedded with `apiBase` on the store's package drafts
   (`/studio/stores/{store}/projects/{project}/skill-packages/drafts…`). A package draft is made from a Studio Skill
   draft (its origin is the draft's base revision), new, or imported (folder or archive, refused before any draft is

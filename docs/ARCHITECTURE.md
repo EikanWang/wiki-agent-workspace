@@ -97,7 +97,9 @@ backend/app/
                    AGENTS.md, Antigravity, OpenCode server mode, SSH hosts), sent as a job notice. A chat's / wiki
                    page's choice: kv agents_md:<document id> {files}, GET/PUT /agents-md (ThreadService.
                    instruction_folders: not for PR Development nor agents on a machine), turns get it through
-                   ThreadService._instructions_ctx; GET /agents-md-candidates?folder=… for the designer
+                   ThreadService._instructions_ctx; GET /agents-md-candidates?folder=… for the designer. files_section()
+                   renders chosen AGENTS.md texts for a workflow Agent's system message (studio/agentsmd.py,
+                   workflows/native/inline.py: a placed Agent's `agentsMd` and the graph's shared files)
   locks.py         LockService (one per root): read-only locks on files/folders; /locks
   previews.py      preview-before-apply in an isolated workspace copy; SHA-checked, lock-checked apply
   diffs.py         DiffService: file/folder diffs vs refs (untracked included), line/range comments → threads,
@@ -190,7 +192,11 @@ backend/app/
                    secret references resolved only at use, IsolatedSink, Artifacts; test faults act only on a provider
                    that is a test double, `impls.is_double`), sources.py (Source components: the folders, local or
                    `<machine>:/path` over ssh, that the core source tools list / read / search live, and which
-                   Sources a call sees), ledger.py (`World.ledger`: the typed read view of the
+                   Sources a call sees), agentsmd.py (AGENTS.md components: an Agent's ordered choice of them,
+                   the project-wide ones it inherits pinned at freeze as agentsMd.inherited, the preview and the
+                   isolation warnings; release.py hands their texts to NativeRole.agents_md, runtime.build_request
+                   puts them in the system message and HostAgentModel turns the CLI's own discovery off through
+                   `_isolate`), ledger.py (`World.ledger`: the typed read view of the
                    core ledger — launcher, launch inputs, input versions, Wait admissions, an artifact's operation —
                    so a pack never queries core tables), access.py
                    (current-permission checks: host grants and viewers, private Skill markers and their owner,

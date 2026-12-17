@@ -763,7 +763,7 @@ function CallerBar({ caller, name, leave }: { caller: Caller; name: string; leav
 }
 
 /** What a definition of each kind may be used for in a workflow (an Agent or a workflow is placed as a node). */
-const USAGE: Record<string, string> = { skill: "bound by an Agent", model: "bound by an Agent", role: "bound by an Agent", policy: "bound by an Agent", tool: "granted to an Agent", type: "port and data type" };
+const USAGE: Record<string, string> = { skill: "bound by an Agent", model: "bound by an Agent", role: "bound by an Agent", policy: "bound by an Agent", tool: "granted to an Agent", type: "port and data type", agentsmd: "given to an Agent" };
 const SITES = ["skill", "model", "role", "policy"] as const;
 /** The inspector of a placed Agent: the definition apart from the site — the pinned Agent revision, the exact
     versions it resolves (Skill, Model, Role, Policy, Tools) and its named ports — with Open bound component (its

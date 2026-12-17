@@ -44,7 +44,7 @@ interface DraftSummary { id: string; name: string; snapshot: string; savedAt: st
 interface DraftCheck { snapshot: string; check: { snapshot: string; ok: boolean } | null }
 interface Published { skill: string; revision: number; digest: string; created: boolean; release: { release: string; created: boolean } | null; message?: string; replayed?: boolean }
 
-const KIND_TITLES: Record<string, string> = { skill: "Skills", agent: "Agents", workflow: "Workflows", type: "Data types", example: "Examples", model: "Models", tool: "Tools", stencil: "Stencils" };
+const KIND_TITLES: Record<string, string> = { skill: "Skills", agent: "Agents", workflow: "Workflows", type: "Data types", example: "Examples", model: "Models", tool: "Tools", stencil: "Stencils", agentsmd: "AGENTS.md files" };
 const VIEWERS = ["author", "reviewer"];
 const short = (s: string | null | undefined) => (s ? s.replace(/^sha256:/, "").slice(0, 12) : "—");
 const errText = (e: unknown) => { const a = e as ApiError; return a?.code ? `${a.code}: ${a.message}` : String((e as Error)?.message ?? e); };

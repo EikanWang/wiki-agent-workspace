@@ -135,6 +135,10 @@ class NativeRole:
     skill: str  # the one Skill reference the leaf binds (a reviewed package)
     model: str  # the model binding (fixture: scripted@1)
     grants: tuple[str, ...] = ()
+    # the AGENTS.md files the Agent is given, in order ((label, text) each; label: "name r<revision>"), and whether
+    # the agent CLI's own AGENTS.md discovery is turned off for its calls
+    agents_md: tuple[tuple[str, str], ...] = ()
+    isolate: bool = False
 
 
 @dataclass
@@ -244,6 +248,9 @@ class NativeRegistry:
                 e["role"] = {"id": h.role.id, "title": h.role.title, "model": h.role.model, "grants": list(h.role.grants),
                              "skill": h.role.skill, "package": {"root": pkg.name, "digest": pkg.digest},
                              "instructionsSha256": hashlib.sha256(h.role.instructions.encode()).hexdigest()}
+                if h.role.agents_md or h.role.isolate:
+                    e["role"]["agentsMd"] = {"files": [{"name": n, "sha256": hashlib.sha256(t.encode()).hexdigest()}
+                                                       for n, t in h.role.agents_md], "isolate": h.role.isolate}
             hs[h.name] = e
         return {"release": self.release, "format": NATIVE_FORMAT, "mode": self.mode, "model": copy.deepcopy(self.model),
                 "types": copy.deepcopy(self.types), "handlers": hs,

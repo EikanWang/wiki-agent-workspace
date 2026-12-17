@@ -444,3 +444,36 @@ test("The new input and output type pickers are separate and start on a type the
   expect([spec.inputs, spec.outputs]).toEqual([{ latency: { type: "LatencyUs" } }, { result: { type: "Case" }, ok: { type: "Boolean" } }]);
   expect(errs).toEqual([]);
 });
+
+test("AGENTS.md files of a placed Agent: a library revision and a written file, in order, with the shared files inherited first", async ({ page }) => {
+  const id = "agent-stencil-agentsmd";
+  const { call, errs } = await login(page);
+  const name = `rules-${Date.now().toString(36)}`;
+  const lib = (await call("POST", "/library/agents-md", { name, text: "Report microseconds." })).body;
+  expect(lib.ref).toBe(`${name}@1`);
+  await draft(call, placed(id));
+  const view = await openFromList(page, id);
+  await selectNode(view, "first");
+  const box = view.getByTestId("ncv-agent-agentsmd");
+  await expect(box).toHaveAttribute("data-on", "false");
+  await box.getByTestId("ncv-agent-agentsmd-on").check();
+  await expect(box).toHaveAttribute("data-on", "true");
+  await box.getByTestId("ncv-agent-agentsmd-own-pick").selectOption(lib.ref);
+  await box.getByTestId("ncv-agent-agentsmd-own-add").click();
+  await box.getByTestId("ncv-agent-agentsmd-own-write").click();
+  await box.getByTestId("ncv-agent-agentsmd-own-text").fill("Round up.");
+  await box.getByTestId("ncv-agentsmd-shared").locator("summary").click();
+  await box.getByTestId("ncv-agentsmd-shared-list-write").click();
+  await box.getByTestId("ncv-agentsmd-shared-list-text").fill("Shared first.");
+  await view.getByTestId("wf-save-draft").click();
+  await expect.poll(async () => {
+    const d = (await call("GET", `/workflows/${id}`)).body.draft?.definition;
+    return [d?.agentsMd?.map((f: { text: string }) => f.text), d?.agents?.halver?.agentsMd];
+  }).toEqual([["Shared first."], { inherit: true, files: [{ ref: lib.ref, title: `${name} r1`, text: "Report microseconds." }, { title: "AGENTS.md 2", text: "Round up." }] }]);
+  await valid(view);
+  await box.getByTestId("ncv-agent-agentsmd-preview").locator("summary").click();
+  const text = await box.getByTestId("ncv-agent-agentsmd-preview-text").textContent();
+  expect(text!.indexOf("Shared first.")).toBeLessThan(text!.indexOf("Report microseconds."));
+  expect(text!.indexOf("Report microseconds.")).toBeLessThan(text!.indexOf("Round up."));
+  expect(errs).toEqual([]);
+});

@@ -276,3 +276,46 @@ async def test_a_placed_agent_is_reusable_from_the_library_and_resolves_as_a_sit
     # the site lists its Skill, and a library adoption of a placed Agent is refused (it is edited in place)
     r = await api.post(f"{L}/workflows/placed-agent/adoptions/preview", json={"sites": [["first"]], "skill": "fixture.measure_agent@1"})
     assert r.status_code == 400 and r.json()["error"]["code"] == "PLACED_AGENT", r.text
+
+
+async def test_a_placed_agent_is_given_its_agents_md_files_in_order_with_discovery_turned_off(running_app, settings,
+                                                                                             tmp_path):
+    settings.workflows = {"live_models": True}
+    h = await running_app()
+    api = h.api
+    f = tmp_path / "AGENTS.md"
+    f.write_text("Shared: report microseconds.\n")
+    imp = (await api.post(f"{L}/agents-md/import", json={"path": str(f)})).json()
+    assert imp["text"].startswith("Shared:") and imp["origin"]["path"] == str(f)
+    lib = (await api.post(f"{L}/agents-md", json={"name": "latency-rules", "text": imp["text"], "origin": imp["origin"]}))
+    assert lib.status_code == 201 and lib.json()["ref"] == "latency-rules@1"
+    assert (await api.post(f"{L}/agents-md", json={"name": "latency-rules", "text": "v2"})).json()["revision"] == 2
+    assert (await api.post(f"{L}/agents-md", json={"name": "empty", "text": " "})).status_code == 400
+    files = (await api.get(f"{L}/agents-md")).json()["files"]
+    assert [(x["name"], [r["revision"] for r in x["revisions"]]) for x in files] == [("latency-rules", [1, 2])]
+    d = graph(halver=agent(agentsMd={"inherit": True, "files": [{"title": "Own", "text": "Own: round up."}]}))
+    d["agentsMd"] = [{"ref": "latency-rules@1", "title": "latency-rules r1", "text": imp["text"]}]
+    assert (await _validate(api, d))["valid"]
+    bad = copy.deepcopy(d)
+    bad["agentsMd"] = [{"text": ""}, {"ref": "x", "text": "a", "colour": 1}]
+    bad["agents"]["halver"]["agentsMd"]["isolate"] = "yes"
+    got = {(e["path"], e["code"]) for e in (await _validate(api, bad))["errors"]}
+    assert {("agentsMd.0.text", "empty_agents_md"), ("agentsMd.1.ref", "bad_ref"), ("agentsMd.1.colour", "unknown_field"),
+            ("agents.halver.agentsMd.isolate", "bad_agents_md")} <= got, got
+    assert (await api.post(f"{W}/import", json={"bundle": d})).status_code == 201
+    _queue(_reply(50), _reply(25))
+    run = (await api.post(f"{W}/placed-agent/runs?wait=true", json={"mode": "live", "inputs": {"startUs": 100}})).json()
+    assert run["status"] == "completed", run
+    t = _turns()[0]
+    assert t["prompt"].index("Shared: report microseconds.") < t["prompt"].index("Own: round up.")
+    assert t["standalone"] and t["env"].get("OPENCODE_DISABLE_PROJECT_CONFIG") == "1"
+    # the files are part of the composition: another text is another digest; without agentsMd nothing changes
+    rels = routes.engine(h.ctx).releases
+    reg = rels[LAB]
+    a = inline.compose(reg, d["agents"], rels, d["agentsMd"])
+    b = inline.compose(reg, d["agents"], rels, [{"text": "other"}])
+    assert a.digest != b.digest
+    role = a.handlers["agent:halver"].role
+    assert [n for n, _ in role.agents_md] == ["latency-rules r1", "Own"] and role.isolate
+    plain = inline.compose(reg, {"halver": agent()}, rels).handlers["agent:halver"].role
+    assert plain.agents_md == () and plain.isolate is False

@@ -3,7 +3,9 @@
     "agents": {"<agentId>": {"title", "role", "instructions", "model": {"adapter", "settings", "from"?}, "skill"?,
                              "tools": [tool…], "access"?: {"sources": [collection…]},
                              "inputs": {port: {type, required?}}, "outputs": {port: {type}},
-                             "outcomes": {outcome: [output ports]}}}
+                             "outcomes": {outcome: [output ports]},
+                             "agentsMd"?: {"inherit"?, "files": [{"ref"?, "title"?, "text"}], "isolate"?}}}
+    "agentsMd": [{"ref"?, "title"?, "text"}]   (optional: the workflow's shared AGENTS.md files)
 
 A node places one with `kind: "agent"`, `handler: "agent:<agentId>"`, `role: "agent.<agentId>"` and the Skill the
 Agent binds. Nothing is minted or frozen first: the definition's own revision is the Agent's revision. A run composes
@@ -20,7 +22,13 @@ WORKFLOWS.md), on the source collections it names
 under `access.sources` only. A collection must be one the host configures (`[workflows.sources]`, checked before a
 live run and again at every call), and the host policy may revoke a tool or the whole role. Its outputs issue no grant, its ports use the release's types, its Skill is a reviewed package one of the
 host's releases registers by an immutable reference (default: the shipped `workflow.agent@1`), and its model is a
-profile of a registered adapter with every option checked (`profile_settings`, fixed options cannot be widened)."""
+profile of a registered adapter with every option checked (`profile_settings`, fixed options cannot be widened).
+
+AGENTS.md files: an Agent with `agentsMd` is given, in order, the workflow's shared files (top-level `agentsMd`, when
+it `inherit`s them) and then its own, each the text of a library AGENTS.md revision (`ref`, copied into the
+definition, so the definition's revision pins it) or one written in place. Its model calls then turn off the agent
+CLI's own AGENTS.md discovery where the CLI allows it (`isolate`, default true). Without `agentsMd` an Agent is given
+none and is not isolated, as before."""
 
 from __future__ import annotations
 
@@ -40,7 +48,10 @@ DEFAULT_SKILL = "workflow.agent@1"
 HANDLER_PREFIX = "agent:"
 ROLE_PREFIX = "agent."
 MODEL_PREFIX = "agent."
-AGENT_KEYS = {"title", "role", "instructions", "model", "skill", "tools", "access", "inputs", "outputs", "outcomes"}
+AGENT_KEYS = {"title", "role", "instructions", "model", "skill", "tools", "access", "inputs", "outputs", "outcomes",
+              "agentsMd"}
+AGENTS_MD_KEYS = {"inherit", "files", "isolate"}
+AGENTS_MD_FILE_KEYS = {"ref", "title", "text"}
 # The tools an Agent placed in a workflow may opt into: the host's read-only source tools, run by the host through a
 # gateway on the collections in `access.sources`. Nothing else is offered: a tool that writes, runs a command, reaches
 # the network or another agent would need an approval the native leaf boundary cannot ask for.
@@ -73,6 +84,68 @@ def role_of(agent_id: str) -> str:
 
 def model_ref(agent_id: str) -> str:
     return f"{MODEL_PREFIX}{agent_id}@inline"
+
+
+def shared_of(d: Any) -> list[Any]:
+    """The workflow's shared AGENTS.md files (top-level `agentsMd`)."""
+    a = d.get("agentsMd") if isinstance(d, dict) else None
+    return a if isinstance(a, list) else []
+
+
+def agents_md_of(spec: Any, shared: list[Any] = ()) -> list[tuple[str, str]]:
+    """The AGENTS.md files an Agent spec is given, in order ((label, text) each): the shared ones when it inherits
+    them, then its own."""
+    am = spec.get("agentsMd") if isinstance(spec, dict) else None
+    if not isinstance(am, dict):
+        return []
+    own = am.get("files") if isinstance(am.get("files"), list) else []
+    out = []
+    for i, f in enumerate([*(shared if am.get("inherit") else []), *own]):
+        if isinstance(f, dict) and isinstance(f.get("text"), str):
+            out.append((str(f.get("title") or f.get("ref") or f"AGENTS.md {i + 1}"), f["text"]))
+    return out
+
+
+def isolates(spec: Any) -> bool:
+    am = spec.get("agentsMd") if isinstance(spec, dict) else None
+    return isinstance(am, dict) and am.get("isolate", True) is not False
+
+
+def file_problems(files: Any, path: str) -> list[dict[str, Any]]:
+    """The problems of a list of AGENTS.md files ({ref?, title?, text} each)."""
+    from ... import instructions
+
+    out: list[dict[str, Any]] = []
+
+    def e(p: str, code: str, message: str, repair: str | None = None) -> None:
+        out.append({"path": p, "code": code, "message": message, **({"repair": repair} if repair else {})})
+
+    if not isinstance(files, list):
+        e(path, "bad_agents_md", "the AGENTS.md files are a list of {ref?, title?, text}")
+        return out
+    if len(files) > instructions.MAX_FILES:
+        e(path, "too_many_agents_md", f"at most {instructions.MAX_FILES} AGENTS.md files")
+    refs = [f.get("ref") for f in files if isinstance(f, dict) and f.get("ref")]
+    if len(set(map(str, refs))) != len(refs):
+        e(path, "duplicate_agents_md", "each AGENTS.md revision is listed once", "remove the second one")
+    for i, f in enumerate(files):
+        fp = f"{path}.{i}"
+        if not isinstance(f, dict):
+            e(fp, "bad_agents_md", "an AGENTS.md file is {ref?, title?, text}")
+            continue
+        for k in f:
+            if k not in AGENTS_MD_FILE_KEYS:
+                e(f"{fp}.{k}", "unknown_field", f"unknown field {k!r} (the format is closed)", f"remove {k!r}")
+        t = f.get("text")
+        if not isinstance(t, str) or not t.strip():
+            e(f"{fp}.text", "empty_agents_md", "an AGENTS.md file has text (Markdown)")
+        elif len(t.encode()) > instructions.MAX_FILE:
+            e(f"{fp}.text", "agents_md_too_large", f"an AGENTS.md file has at most {instructions.MAX_FILE // 1024} KB")
+        if "ref" in f and not (isinstance(f["ref"], str) and REF_RE.fullmatch(f["ref"])):
+            e(f"{fp}.ref", "bad_ref", "ref names the library AGENTS.md revision it was copied from (name@revision)")
+        if "title" in f and not (isinstance(f["title"], str) and 0 < len(f["title"]) <= 80):
+            e(f"{fp}.title", "bad_title", "the title is 1 to 80 characters")
+    return out
 
 
 def agents_of(d: Any) -> dict[str, Any]:
@@ -122,9 +195,10 @@ def skills(releases: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------- validation
-def problems(agents: Any, base: NativeRegistry, releases: dict[str, Any]) -> list[dict[str, Any]]:
+def problems(agents: Any, base: NativeRegistry, releases: dict[str, Any], shared: list[Any] = ()) -> list[dict[str, Any]]:
     """Every problem of a definition's `agents` map against the release it composes with (empty: valid). Each has a
-    path under `agents.`, a code, a message and, where one exists, a repair."""
+    path under `agents.`, a code, a message and, where one exists, a repair. `shared`: the workflow's shared AGENTS.md
+    files (an Agent that inherits them is given them too)."""
     out: list[dict[str, Any]] = []
 
     def e(path: str, code: str, message: str, repair: str | None = None, agent: str | None = None) -> None:
@@ -142,6 +216,12 @@ def problems(agents: Any, base: NativeRegistry, releases: dict[str, Any]) -> lis
             e(ap, "bad_id", "an Agent id starts with a letter, then letters, digits or _ (at most 64)")
             continue
         out += [dict(x, agent=aid) for x in spec_problems(spec, ap, base, releases)]
+        from ... import instructions
+
+        total = sum(len(t.encode()) for _, t in agents_md_of(spec, list(shared)))
+        if total > instructions.MAX_TOTAL:
+            e(f"{ap}.agentsMd", "agents_md_too_large", f"the AGENTS.md files of an Agent have at most "
+              f"{instructions.MAX_TOTAL // 1024} KB together", agent=aid)
     return out
 
 
@@ -234,6 +314,19 @@ def spec_problems(spec: Any, ap: str, base: NativeRegistry, releases: dict[str, 
     if cols and isinstance(tools, list) and not good:
         e(f"{ap}.access.sources", "unused_access", "source collections are read only through a source tool",
           "add sources.search or sources.read, or remove access.sources")
+    # the AGENTS.md files it is given
+    am = spec.get("agentsMd")
+    if "agentsMd" in spec:
+        if not isinstance(am, dict):
+            e(f"{ap}.agentsMd", "bad_agents_md", "agentsMd is {inherit?, files, isolate?}")
+        else:
+            for k in am:
+                if k not in AGENTS_MD_KEYS:
+                    e(f"{ap}.agentsMd.{k}", "unknown_field", f"unknown field {k!r} (the format is closed)", f"remove {k!r}")
+            for k in ("inherit", "isolate"):
+                if k in am and not isinstance(am[k], bool):
+                    e(f"{ap}.agentsMd.{k}", "bad_agents_md", f"{k} is true or false")
+            out += file_problems(am.get("files", []), f"{ap}.agentsMd.files")
     # ports
     for side in ("inputs", "outputs"):
         ports = spec.get(side, {})
@@ -298,23 +391,29 @@ def _run(ctx: Any, values: dict[str, Any], data: dict[str, Any]) -> NativeResult
     return NativeResult(oc, {p: copy.deepcopy(data[p]) for p in ports}, note=f"{ctx.handler.title}: {oc}")
 
 
-def handler(agent_id: str, spec: dict[str, Any], pkg_ref: str) -> NativeHandler:
+def handler(agent_id: str, spec: dict[str, Any], pkg_ref: str, shared: list[Any] = ()) -> NativeHandler:
     title = spec["title"].strip()
     role_text = (spec.get("role") or "").strip()
     instr = (f"You are {role_text}.\n\n" if role_text else "") + spec["instructions"]
+    files = tuple(agents_md_of(spec, list(shared)))
+    given = {"agentsMdSha256": sha(files)} if isinstance(spec.get("agentsMd"), dict) else {}
     return NativeHandler(
         handler_of(agent_id), "agent", title, role_text or "An Agent placed in this workflow",
         inputs={p: Port(v["type"], bool(v.get("required", True))) for p, v in (spec.get("inputs") or {}).items()},
         outputs={p: Port(v["type"]) for p, v in spec["outputs"].items()},
         outcomes={k: tuple(v) for k, v in spec["outcomes"].items()}, run=_run, check=_check,
-        config={"inline": {"agent": agent_id, "specSha256": sha(spec), **access_of(spec)}},
-        role=NativeRole(role_of(agent_id), title, instr, pkg_ref, model_ref(agent_id)))
+        config={"inline": {"agent": agent_id, "specSha256": sha(spec), **given, **access_of(spec)}},
+        role=NativeRole(role_of(agent_id), title, instr, pkg_ref, model_ref(agent_id), agents_md=files,
+                        isolate=isolates(spec)))
 
 
 # --------------------------------------------------------------------------- the composition
-def compose(base: NativeRegistry, agents: dict[str, Any], releases: dict[str, Any]) -> NativeRegistry:
+def compose(base: NativeRegistry, agents: dict[str, Any], releases: dict[str, Any],
+            shared: list[Any] = ()) -> NativeRegistry:
     """`base` with the valid Agents of `agents` added (an invalid one is left out: validation names its problems).
-    Deterministic: the same base, Agents and packages give the same release (cached) and the same digest."""
+    Deterministic: the same base, Agents, shared AGENTS.md files and packages give the same release (cached) and the
+    same digest."""
+    shared = list(shared) if not file_problems(list(shared), "agentsMd") else []
     if not agents:
         return base
     # An Agent may bind a Skill from another release. Its availability and package root are not
@@ -322,11 +421,11 @@ def compose(base: NativeRegistry, agents: dict[str, Any], releases: dict[str, An
     refs = sorted({ref for spec in agents.values() if isinstance(spec, dict)
                    and isinstance(ref := spec.get("skill", DEFAULT_SKILL), str)})
     packages = {ref: skill_package(ref, base, releases) for ref in refs}
-    key = (base, base.digest, sha(agents), tuple(map(id, packages.values())))
+    key = (base, base.digest, sha(agents), sha(shared), tuple(map(id, packages.values())))
     hit = _cache.get(key)
     if hit is not None:
         return hit
-    bad = {x.get("agent") for x in problems(agents, base, releases)}
+    bad = {x.get("agent") for x in problems(agents, base, releases, shared)}
     reg = NativeRegistry(base.release, base.types, mode=base.mode, model=copy.deepcopy(base.model),
                          principals=dict(base.principals), family=base.family)
     reg.base = base.base
@@ -348,12 +447,12 @@ def compose(base: NativeRegistry, agents: dict[str, Any], releases: dict[str, An
             "adapter": m["adapter"], "settings": profile_settings(m["adapter"], m.get("settings"))[0],
             **({"from": m["from"]} if m.get("from") else {})}
         try:
-            reg.add(handler(aid, spec, ref))
+            reg.add(handler(aid, spec, ref, shared))
         except (AssertionError, KeyError, PackageError):
             continue
         added.append(aid)
     reg.metadata = {**base.metadata, "derivedFrom": base.release, "baseDigest": base.digest,
-                    "inlineAgents": added, "agentsSha256": sha(agents)}
+                    "inlineAgents": added, "agentsSha256": sha(agents), **({"agentsMdSha256": sha(shared)} if shared else {})}
     if len(_cache) > 256:
         _cache.clear()
     _cache[key] = reg
@@ -365,7 +464,7 @@ def release_for(releases: dict[str, Any], d: Any) -> Any:
     places when it is a native one."""
     reg = releases.get(d.get("registry") or "") if isinstance(d, dict) else None
     if reg is not None and getattr(reg, "native", False) and agents_of(d):
-        return compose(reg, agents_of(d), releases)
+        return compose(reg, agents_of(d), releases, shared_of(d))
     return reg
 
 

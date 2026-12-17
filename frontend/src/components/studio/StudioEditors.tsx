@@ -19,6 +19,7 @@ import {
 } from "./common";
 
 interface Dependents { dependents?: { revision: string; definition: string; number: number; name: string; kind: string; site: string }[] }
+import { AgentsMdChoice, AgentsMdForm } from "./AgentsMd";
 import { SkillEditor } from "./SkillEditor";
 import { TypeEditor } from "./TypeEditor";
 
@@ -154,6 +155,7 @@ export default function ComponentEditor({ store, project, item, items, onChanged
       {item.kind === "role" && <RoleForm c={ctx} />}
       {item.kind === "source" && <SourceForm c={ctx} />}
       {item.kind === "agent" && <AgentForm c={ctx} />}
+      {item.kind === "agentsmd" && <AgentsMdForm c={ctx} />}
       {item.kind === "type" && <TypeEditor c={ctx} />}
       {item.kind === "skill" && <SkillEditor store={store} project={project} item={item} view={view} pinned={!!pinned} onAdopted={async (text) => { await load(); onChanged(); setMsg({ text }); }} />}
       {deps != null && <div className="small" data-testid="as-dependents-list">{(deps as Dependents).dependents?.length
@@ -878,6 +880,8 @@ function AgentForm({ c }: { c: EditorCtx }) {
         <div className="small muted">Tools</div><ToolPins c={c} />
         <div className="small muted">Sources (pinned-scope Sources its source tools also see)</div><SourcePins c={c} />
       </fieldset>
+      <AgentsMdChoice base={c.base} project={c.project} items={c.items} value={c.body.agentsMd} model={c.body.model} diags={c.diags}
+        onChange={(v) => { const b = { ...c.body }; if (v) b.agentsMd = v; else delete b.agentsMd; c.set(b); }} />
       <label className="small as-block">instructions
         <textarea rows={4} value={typeof c.body.instructions === "string" ? c.body.instructions : ""} onChange={(e) => c.set({ ...c.body, instructions: e.target.value })} data-testid="as-agent-instructions" />
       </label>

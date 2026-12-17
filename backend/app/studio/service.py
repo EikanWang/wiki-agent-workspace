@@ -34,7 +34,7 @@ from . import sources as folders
 from .release import canonical, digest_of
 from .store import ROOT, atomic, connection, packages_root
 
-KINDS = ("workflow", "agent", "skill", "type", "model", "tool", "policy", "role", "source")
+KINDS = ("workflow", "agent", "skill", "type", "model", "tool", "policy", "role", "source", "agentsmd")
 CAPS = ("read", "edit", "run", "debug", "approve", "answer", "admin")
 REVIEWER_CAPS = ("read", "approve", "answer", "review")
 VIEW_CAPS = ("review",)  # read restricted values (`access.viewer`); granted separately from CAPS
@@ -558,7 +558,8 @@ def empty_body(kind: str) -> dict[str, Any]:
             "tool": {"capability": None, "scope": "read"},
             "policy": {"allow": ["read"], "budget": DEFAULT_BUDGET},
             "role": {"title": "", "tools": []},
-            "source": folders.empty()}[kind]
+            "source": folders.empty(),
+            "agentsmd": {"text": "", "scope": "agent"}}[kind]
 
 
 def _normalise(db, kind: str, content: Any, base: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -674,6 +675,40 @@ def latest_type(db, project: str, name: str) -> str | None:
     return row[0] if row else None
 
 
+def project_agentsmd(db, project: str) -> list[tuple[str, str]]:
+    """The project-wide AGENTS.md files an Agent that inherits them is given, in name order: (definition, latest
+    revision) of every AGENTS.md that is not archived and whose latest revision has scope "project"."""
+    out = []
+    for d in db.execute("SELECT def_id FROM definition WHERE project_id=? AND kind='agentsmd' AND archived=0 "
+                        "ORDER BY name, def_id", (project,)).fetchall():
+        r = db.execute("SELECT rev_id, body FROM revision WHERE def_id=? ORDER BY number DESC LIMIT 1",
+                       (d[0],)).fetchone()
+        if r is not None and (loads(r[1]) or {}).get("scope") == "project":
+            out.append((d[0], r[0]))
+    return out
+
+
+def inherited_agentsmd(db, project: str, body: dict[str, Any]) -> list[str]:
+    """The project-wide AGENTS.md revisions an Agent body that inherits them is given now (those it also picks itself
+    are given once, where it picks them)."""
+    am = body.get("agentsMd") if isinstance(body.get("agentsMd"), dict) else {}
+    files = am["files"] if isinstance(am.get("files"), list) else []
+    own = {r["def_id"] for t in files if (r := _project_rev(db, project, t, "agentsmd")) is not None}
+    return [r for d, r in project_agentsmd(db, project) if d not in own]
+
+
+def with_inherited(db, project: str, kind: str, body: dict[str, Any]) -> dict[str, Any]:
+    """An Agent body as it is frozen: `agentsMd.inherited` lists the project-wide AGENTS.md revisions of now when it
+    inherits them (pinned at freeze, as a type is), and is absent otherwise. Other bodies are returned as they are."""
+    am = body.get("agentsMd") if kind == "agent" else None
+    if not isinstance(am, dict):
+        return body
+    am = {k: v for k, v in am.items() if k != "inherited"}
+    if am.get("inherit"):
+        am["inherited"] = inherited_agentsmd(db, project, body)
+    return {**body, "agentsMd": am}
+
+
 def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
     """The exact revisions a component body pins (site, revision) and the problems of its references. A type is
     referenced by name and pinned at the project's latest revision of that name when the component is saved."""
@@ -719,6 +754,15 @@ def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[
             need("role", body.get("role"), "role")
         for i, t in enumerate(body["sources"] if isinstance(body.get("sources"), list) else []):
             need(f"sources[{i}]", t, "source")
+        am = body.get("agentsMd")
+        if isinstance(am, dict):
+            files = am["files"] if isinstance(am.get("files"), list) else []
+            for i, t in enumerate(files):
+                need(f"agentsMd.files[{i}]", t, "agentsmd")
+            if am.get("inherit"):
+                got = am.get("inherited")
+                for i, t in enumerate(got if isinstance(got, list) else inherited_agentsmd(db, project, body)):
+                    need(f"agentsMd.inherited[{i}]", t, "agentsmd")
     elif kind == "tool":
         for i, t in enumerate(body["sources"] if isinstance(body.get("sources"), list) else []):
             need(f"sources[{i}]", t, "source")
@@ -1043,6 +1087,10 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
         from . import access
         out += access.agent_problems(db, project, body, def_id)
         out += _source_pin_problems(body)
+        if body.get("agentsMd") is not None:
+            from . import agentsmd
+            out += agentsmd.choice_problems(body["agentsMd"])
+            out += agentsmd.total_problems(agentsmd.files_of(db, ps))
         if not out:
             _, reg, _, probs = realise(db, project, kind, body)
             out += probs
@@ -1080,6 +1128,9 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
             out.append(diag("tools", "invalid_role", "tools is a list of tool revisions"))
     elif kind == "source":
         out += folders.problems(body)
+    elif kind == "agentsmd":
+        from . import agentsmd
+        out += agentsmd.body_problems(body)
     return out
 
 
@@ -1114,6 +1165,10 @@ def freeze(db, actor: str, draft_id: str, body: dict[str, Any]) -> dict[str, Any
             raise conflict(f"draft generation is {row['generation']}", "stale_generation", generation=row["generation"])
         d = definition(db, row["def_id"])
         content = loads(row["body"])
+        fresh = with_inherited(db, row["project_id"], d["kind"], content)
+        if fresh != content:  # (the draft then equals the revision it froze)
+            content = fresh
+            db.execute("UPDATE draft SET body=? WHERE draft_id=?", (canonical(content), draft_id))
         diags = validate_component(db, row["project_id"], d["kind"], content, actor, row["def_id"])
         if errors_of(diags):
             raise rejected("the draft has errors", "invalid", diags)
@@ -1123,7 +1178,11 @@ def freeze(db, actor: str, draft_id: str, body: dict[str, Any]) -> dict[str, Any
     return receipt(db, actor, "freeze:" + draft_id, body.get("requestId"), strip_key(body), make)
 
 
-def publish_revision(db, actor: str, d, content: dict[str, Any], layout: dict[str, Any], note: str = "") -> dict[str, Any]:
+def publish_revision(db, actor: str, d, content: dict[str, Any], layout: dict[str, Any], note: str = "",
+                     refresh: bool = True) -> dict[str, Any]:
+    """`refresh`: an Agent that inherits the project's AGENTS.md files pins those of now (an import keeps its own)."""
+    if refresh:
+        content = with_inherited(db, d["project_id"], d["kind"], content)
     ps, _ = pins(db, d["project_id"], d["kind"], content)
     dg = digest_of({"kind": d["kind"], "body": content, "pins": ps})
     found = db.execute("SELECT rev_id, number FROM revision WHERE def_id=? AND digest=?", (d["def_id"], dg)).fetchone()

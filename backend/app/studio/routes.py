@@ -388,6 +388,46 @@ def agent_view(name: str, def_id: str, request: Request, revision: str | None = 
     return h.session.read(quickagent.agent_view, _actor(request, h), def_id, revision)
 
 
+def _cli_mode(ctx: AppContext, cli: str | None) -> str:
+    from ..agents.opencode import OpenCodeServerAdapter
+
+    a = (getattr(ctx.providers, "adapters", None) or {}).get(cli or "")
+    return "server" if isinstance(a, OpenCodeServerAdapter) else "cli"
+
+
+@router.post("/stores/{name}/projects/{project}/agents-md/preview")
+def agents_md_preview(name: str, project: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                      ctx: AppContext = Depends(require_auth)):
+    """The effective AGENTS.md files of an Agent (`revision`: a frozen one; else the `agentsMd` choice being edited)
+    in order, the prompt part they make, and what the Model's agent CLI still loads by itself."""
+    from . import agentsmd
+
+    h = _host(ctx, name)
+    out = h.session.read(agentsmd.preview, _actor(request, h), project, body)
+    if out["chosen"]:
+        out["diagnostics"] += agentsmd.warnings(out["cli"], out["isolate"], mode=_cli_mode(ctx, out["cli"]),
+                                                remote=bool(body.get("machine")))
+    return out
+
+
+@router.get("/stores/{name}/projects/{project}/agents-md")
+def agents_md_project(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    """The project-wide AGENTS.md files (scope project) an Agent that inherits them is given now, in order."""
+    from . import agentsmd
+
+    h = _host(ctx, name)
+    return {"files": h.session.read(agentsmd.project_files, _actor(request, h), project)}
+
+
+@router.post("/stores/{name}/agents-md/import")
+def agents_md_import(name: str, path: str = Body(embed=True, max_length=4096), ctx: AppContext = Depends(require_auth)):
+    """The text of a Markdown file on this host (an AGENTS.md / CLAUDE.md …), to write into an AGENTS.md component."""
+    from . import agentsmd
+
+    _host(ctx, name)
+    return agentsmd.read_host_file(path)
+
+
 @router.post("/stores/{name}/agents/{def_id}/apply", status_code=201)
 def apply_agent(name: str, def_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                 ctx: AppContext = Depends(require_auth_mutating)):

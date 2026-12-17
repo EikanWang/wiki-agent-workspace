@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import { type Item, requestId, sget, spost, storePath } from "../agentStudioApi";
 import { cap, errText, type Msg, revisions, Status } from "./common";
+import { AgentsMdChoice } from "./AgentsMd";
 import { type EditorCtx, Outcomes, PortList, useTypes } from "./StudioEditors";
 import { useModelList } from "../NativeCanvas";
 import { useLive } from "./useLive";
@@ -13,7 +14,7 @@ import { useLive } from "./useLive";
 type Body = Record<string, unknown>;
 type LiveChoice = { provider: string; model: string };
 interface AgentView {
-  definition: string; name: string; revision: string; number: number; body: Body; latest: { revision: string; number: number }; generatedSkill: boolean;
+  definition: string; project: string; name: string; revision: string; number: number; body: Body; latest: { revision: string; number: number }; generatedSkill: boolean;
   liveModel: LiveChoice | null; draft: string | null;
 }
 const LIVE = "__live";
@@ -25,7 +26,13 @@ interface Kept { name: string; body: Body; skill: string; live: LiveChoice | nul
 const pending = new Map<string, Kept>();
 /** Forget kept edits (tests and a store reset). */
 export const forgetAgentEdits = () => pending.clear();
-const pick = (b: Body) => ({ instructions: b.instructions ?? "", interface: b.interface ?? {}, model: b.model ?? null, skill: b.skill ?? null });
+// the choice as the author sees it (the inherited pins are recomputed when the next revision is frozen)
+const choiceOf = (v: unknown) => {
+  if (!v || typeof v !== "object") return null;
+  const { inherited: _, ...rest } = v as Record<string, unknown>;
+  return rest;
+};
+const pick = (b: Body) => ({ instructions: b.instructions ?? "", interface: b.interface ?? {}, model: b.model ?? null, skill: b.skill ?? null, agentsMd: choiceOf(b.agentsMd) });
 
 export default function AgentInspector({ store, items, rev, ro, onApplied, onLeave }: {
   store: string; items: Item[]; rev: string; ro: boolean;
@@ -101,6 +108,7 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
       a = await spost<Applied>(`${base}/agents/${cap(view.definition)}/apply`, {
         requestId: requestId("agent-apply"), baseRevision: view.revision, ...(name.trim() !== view.name ? { name: name.trim() } : {}),
         instructions: body.instructions ?? "", interface: body.interface ?? {}, model: body.model ?? null, skill: skill || null,
+        agentsMd: choiceOf(body.agentsMd),
         ...(live ? { liveModel: { provider: live.provider, model: live.model.trim() } } : {}),
       });
     } catch (e) {
@@ -171,6 +179,8 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
           </select>
         </label>
       </fieldset>
+      <AgentsMdChoice base={base} project={view.project} items={items} value={body.agentsMd} model={body.model} disabled={off}
+        revision={dirty ? null : view.revision} onChange={(v) => { const b = { ...body }; if (v) b.agentsMd = v; else delete b.agentsMd; setBody(b); }} />
       {diags.length > 0 && <ul className="as-diags small" data-testid="as-d-agent-problems">{diags.map((d, i) => <li key={i} className="error-text" data-code={d.code ?? ""}><code>{d.path || "·"}</code> {d.message}</li>)}</ul>}
       <div className="as-row">
         <button type="button" className="btn small primary" disabled={!dirty || off || !name.trim()} onClick={() => void apply()} data-testid="as-d-agent-apply" title="Freeze the Agent's next revision and pin this workflow's nodes of it (Undo restores the old pin)">{busy ? "Applying…" : "Apply"}</button>

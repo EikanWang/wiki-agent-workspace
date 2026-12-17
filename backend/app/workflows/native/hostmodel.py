@@ -69,7 +69,7 @@ class HostAgentModel:
         self.ctx, self.sandbox = ctx, sandbox
 
     async def _turn(self, sid: str, prompt: str, cwd: Path | None, timeout: float,
-                    remote: dict[str, Any] | None = None) -> tuple[str, str]:
+                    remote: dict[str, Any] | None = None, isolate: bool = False) -> tuple[str, str]:
         from ...models import Job, JobEvent
 
         if self.ctx.jobs is None:
@@ -85,10 +85,12 @@ class HostAgentModel:
             if not done.done():
                 done.set_result(res)
 
+        context = ({"_remote": remote, "_skill_list": []} if remote else
+                   {"_cwd": str(cwd), "_read_only": True, "_skill_list": []})
+        if isolate:  # the Agent was given its AGENTS.md files: the CLI's own discovery is off where it can be
+            context["_isolate"] = "instructions"
         jid = self.ctx.jobs.enqueue_turn(session_id=sid, thread_id=None, prompt=prompt, agent_message_id=None,
-                                         kind="agentsys", context=({"_remote": remote, "_skill_list": []} if remote else
-                                                                   {"_cwd": str(cwd), "_read_only": True, "_skill_list": []}),
-                                         on_complete=on_complete)
+                                         kind="agentsys", context=context, on_complete=on_complete)
         try:
             status, msg, text = await asyncio.wait_for(done, timeout)
         except TimeoutError:
@@ -157,7 +159,8 @@ class HostAgentModel:
             limit = int(st.get("maxOutputChars") or 20000)
             rounds = 0
             while True:
-                jid, text = await self._turn(sess.id, prompt, cwd, float(st.get("timeoutSeconds") or 300), remote)
+                jid, text = await self._turn(sess.id, prompt, cwd, float(st.get("timeoutSeconds") or 300), remote,
+                                             bool((request.get("agentsMd") or {}).get("isolate")))
                 if "observed" not in obs:
                     seen = self._observed(jid)
                     obs |= {"observed": {**seen, "session": sess.id, "job": jid}, "reproducible": False,

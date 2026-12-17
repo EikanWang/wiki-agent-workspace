@@ -38,7 +38,7 @@ export function useStudioNav(): [StudioNav, (n: StudioNav) => void] {
   const set = useCallback((n: StudioNav) => { setNav(n); writePersistentState("studio.nav", n.store ? n : null); }, []);
   return [nav, set];
 }
-const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles", source: "Sources" };
+const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents", skill: "Skills", model: "Models", type: "Types", tool: "Tools", policy: "Policies", role: "Roles", source: "Sources", agentsmd: "AGENTS.md files" };
 
 // The picker belongs to Studio, independent of the WAW sidebar and of the active editor.
 interface SharedProps { version: number; onChanged: () => void; leaveRef: WorkflowLeave }
@@ -753,7 +753,7 @@ function Components({ paneSize, store, project, items, sel, onSel, onChanged, on
       <strong className="small">New component</strong>
       <form className="as-new" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void create(); }}>
         <select value={kind} onChange={(e) => setKind(e.target.value as Kind)} aria-label="Component kind" data-testid="as-new-kind">
-          {KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+          {KINDS.map((k) => <option key={k} value={k}>{k === "agentsmd" ? "AGENTS.md" : k}</option>)}
         </select>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "type" ? "TypeName" : "name"} aria-label="Component name" data-testid="as-new-name" />
         <button className="btn small" disabled={!name.trim()} data-testid="as-new-go">Create</button>

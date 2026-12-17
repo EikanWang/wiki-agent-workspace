@@ -36,7 +36,7 @@ MODEL_BODY = {"provider": "provider.expr@1", "settings": {}}
 DEFAULT_IFACE = {"inputs": {}, "outputs": {"result": "Text"}, "outcomes": {"done": ["result"]}}
 DEFAULT_INSTRUCTIONS = "Describe what this Agent does with its inputs."
 GENERATED = "generated"
-FIELDS = ("instructions", "interface", "model", "skill", "role", "policy")
+FIELDS = ("instructions", "interface", "model", "skill", "role", "policy", "agentsMd")
 MODEL_NOTE = "quickagent:model"  # the revision notes of what this module freezes
 LIVE_NOTE = "quickagent:live-model"
 
@@ -342,6 +342,8 @@ def _check_fields(db, project: str, name: str, content: dict[str, Any], body: di
     for k in ("model", "skill"):
         if content.get(k) is not None and not isinstance(content[k], str):
             errs.append(service.diag(k, f"invalid_{k}", f"{k} is a revision id"))
+    from . import agentsmd
+    errs += service.errors_of(agentsmd.choice_problems(content.get("agentsMd")))
     if errs:
         raise rejected(f"the agent {name} has errors", "invalid", errs)
 
@@ -380,6 +382,8 @@ def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, 
                 content[k] = body[k]
         if content.get("role") is None:
             content.pop("role", None)
+        if content.get("agentsMd") is None:
+            content.pop("agentsMd", None)
         _check_fields(db, project, d["name"], content, body)
         made: list[dict[str, Any]] = []
         if body.get("liveModel") is not None:
@@ -426,7 +430,8 @@ def agent_view(db, actor: str, def_id: str, rev_id: str | None = None) -> dict[s
     mb = loads(m["body"]) if m is not None else {}
     from .impls import hostcli
     dr = open_draft(db, def_id)
-    return {"definition": def_id, "name": d["name"], "revision": row["rev_id"], "number": row["number"], "body": body,
+    return {"definition": def_id, "project": d["project_id"], "name": d["name"], "revision": row["rev_id"],
+            "number": row["number"], "body": body,
             "latest": {"revision": latest["rev_id"], "number": latest["number"]},
             "generatedSkill": is_generated(db, d["project_id"], def_id, body.get("skill")),
             "liveModel": dict(mb.get("settings") or {}) if mb.get("provider") == hostcli.REF else None,

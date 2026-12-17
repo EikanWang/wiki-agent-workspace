@@ -906,7 +906,7 @@ def _import(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                                                                                  "project and export again"))
                             for e in errs])
         pub = service.publish_revision(db, actor, service.definition(db, dmap[dkey]), content, r.get("layout") or {},
-                                       r.get("note") or "")
+                                       r.get("note") or "", refresh=False)
         if pub["number"] != r["number"]:
             raise rejected(f"{where} repeats an earlier revision", "import_invalid",
                            [diag(f"{where}.body", "duplicate_revision", "two revisions have the same content",

@@ -1028,7 +1028,7 @@ ledgers side by side:
 - **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…013` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
-  its `kind` also accepts `source`; the runner turns foreign-key enforcement off around a rebuild and checks
+  its `kind` also accepts `source`, and `013_agentsmd` rebuilds it again for `agentsmd`; the runner turns foreign-key enforcement off around a rebuild and checks
   `PRAGMA foreign_key_check` before it commits. `tests/backend/test_studio_schema_doc.py` fails if one is not described here.
 
 Conventions: ids are short prefixed random strings (`p…` project, `rv_…` revision, `run-…` run). `*_seq` columns
@@ -1157,7 +1157,7 @@ One named component of a project.
 |---|---|---|
 | `def_id` | TEXT PK | Definition id. |
 | `project_id` | TEXT FK → `project` | Project. |
-| `kind` | TEXT | `workflow`, `agent`, `skill`, `type`, `model`, `tool`, `policy`, `role` or `source` (a folder the source tools read; since 008). |
+| `kind` | TEXT | `workflow`, `agent`, `skill`, `type`, `model`, `tool`, `policy`, `role`, `source` (a folder the source tools read; since 008) or `agentsmd` (an AGENTS.md instruction file; since 013). |
 | `name` | TEXT | Name, UNIQUE per project and kind. |
 | `archived` | INTEGER 0/1 | Archived definitions are hidden from pickers; existing pins keep working. |
 | `created_by` | TEXT | Creating principal. |

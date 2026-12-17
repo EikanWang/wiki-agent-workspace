@@ -1835,6 +1835,14 @@ Selecting an Agent node opens its form in the inspector:
   Adding an output creates its data node on every node of this Agent.
 - **Outcomes**: the answers the Agent can give. Each one ticks the outputs it writes. Where each outcome continues
   is set in the node's **Routes**, as for any node. Wire the inputs in the node's **Inputs**, as usual.
+- **AGENTS.md files**: tick **Choose the AGENTS.md files this Agent is given**, then add files in order (↑ ↓ to
+  move them). Each is a library AGENTS.md revision (its text is copied into the workflow, so this revision keeps
+  it), one you **Write** in place, or a Markdown file of this server you **Import** (it becomes a library
+  revision). Files you put under **The workflow's shared files** are given first to every Agent that ticks
+  **Inherit the workflow's shared files first**. **Turn off the agent CLI's own AGENTS.md discovery** (on by
+  default) keeps the CLI from loading the AGENTS.md files it finds itself; Codex still reads
+  `$CODEX_HOME/AGENTS.md`, and Antigravity, OpenCode in server mode and remote machines can't turn it off.
+  **Preview** shows the text the Agent gets.
 
 Problems are checked as you edit, and each one is shown under its field (for example, empty instructions or a
 type the release lacks). You can't publish until they're fixed.
@@ -2243,6 +2251,18 @@ which close with Escape.
       The inspector shows this for the chosen provider. An answer that isn't one JSON object with a text `outcome`
       and an object `data` is refused, and the model is asked again with the reason. The refused reply stays in
       the run's trace.
+    - **AGENTS.md files.** Tick **Choose the AGENTS.md files this Agent is given** to give the Agent instruction
+      files of its own. In the Library, create an **AGENTS.md** component: write the Markdown, or **Import from
+      host** (an absolute path on this server) or **Upload…** a file, then Freeze. Its **Scope** is *per Agent* (an
+      Agent adds it) or *project-wide* (every Agent that ticks **Inherit the project-wide files first** gets it).
+      Add files in the order you want and move them with ↑ ↓; the project-wide ones come first. **Turn off the agent
+      CLI's own AGENTS.md discovery** (on by default) stops the CLI from also loading the AGENTS.md / CLAUDE.md
+      files it finds by itself. **Preview effective instructions** shows the files the Agent gets, their size and
+      the text added to its prompt, and warns where the CLI can't be stopped: Codex still reads
+      `$CODEX_HOME/AGENTS.md`; Antigravity, OpenCode in server mode and agents on a machine keep loading their own.
+      Apply (or Freeze) pins the exact revisions, the inherited ones too. If a project-wide file changes later, the
+      Agent keeps the revision it pinned until you Apply it again, and the preview of the old revision says it is
+      out of date. An Agent that doesn't tick the box is given no file and runs as before.
     - **Validate** shows "checking…" while the diagnostics are being computed, then their actual result, unless
       another message has replaced it meanwhile.
     - A node that pins an older revision shows it read-only: **Pin rN here** first, then edit.

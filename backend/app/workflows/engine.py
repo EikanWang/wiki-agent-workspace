@@ -310,7 +310,7 @@ class Engine:
             # the Agents placed in the workflow, composed with its release (deterministic: the same digest each time)
             from .native import inline
 
-            r = inline.compose(r, inline.agents_of(d), self.releases)
+            r = inline.compose(r, inline.agents_of(d), self.releases, inline.shared_of(d))
         return r
 
     # ------------------------------------------------------------------ adapters

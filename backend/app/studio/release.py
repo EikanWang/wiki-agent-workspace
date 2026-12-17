@@ -25,7 +25,7 @@ from ..workflows.native import grammar
 from ..workflows.native.registry import NativeHandler, NativeRegistry, NativeResult, NativeRole, Port
 from ..workflows.native.types import BUILTIN, BASES, check as check_value, resolve as resolve_type
 from ..workflows.registry import EventSpec
-from . import impls, modelspec
+from . import agentsmd, impls, modelspec
 
 FAMILY = "studio"
 ADAPTER = "studio-local"  # the model adapter of every Studio profile: the store's local deterministic providers
@@ -149,12 +149,16 @@ class Closure:
         self.tools: dict[str, dict[str, Any]] = {}  # tool rev_id → {"body", "name"}
         self.policies: dict[str, dict[str, Any]] = {}
         self.sources: dict[str, dict[str, Any]] = {}  # Source rev_id → {"body", "name", "number"} (pinned ones)
+        self.agentsmd: dict[str, dict[str, Any]] = {}  # AGENTS.md rev_id → {"body", "name", "number"}
         self.core_types: dict[str, Any] = {}
         self.problems: list[dict[str, Any]] = []
 
     def identity(self) -> dict[str, Any]:
         extra = {k: {r: digest_of(v["body"]) for r, v in getattr(self, k).items()}
-                 for k in ("tools", "policies", "sources") if getattr(self, k)}
+                 for k in ("tools", "policies", "sources", "agentsmd") if getattr(self, k)}
+        order = {r: v["agentsMd"] for r, v in self.agents.items() if v.get("agentsMd")}
+        if order:  # (absent when no Agent is given AGENTS.md files: the release names of before stay the same)
+            extra["agentsMdOrder"] = order
         return {**extra, "workflows": {k: digest_of(v["body"]) for k, v in self.workflows.items()},
                 "agents": {k: digest_of(v["body"]) for k, v in self.agents.items()},
                 "skills": {k: tree_identity(v["body"])["digest"] for k, v in self.skills.items()},
@@ -298,6 +302,8 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
         elif k == "agent":
             used.update(interface_types(b.get("interface") or {}))
             cl.agents[rid] = {"body": b, "def_id": def_id, "number": number, "name": name}
+            if agentsmd.order(ps):
+                cl.agents[rid]["agentsMd"] = agentsmd.order(ps)
         for site, dep in ps:
             if site.startswith("type:"):
                 type_pin(site[5:], dep, site)
@@ -325,6 +331,8 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
                 source_pin(dep)
             elif row["kind"] == "policy":
                 cl.policies[dep] = {"body": db_body}
+            elif row["kind"] == "agentsmd":
+                cl.agentsmd[dep] = {"body": db_body, "name": row["name"], "number": row["number"]}
             elif row["kind"] in ("workflow", "agent"):
                 visit(row["kind"], dep, db_body, _pins(db, dep), row["number"], row["def_id"], row["name"])
 
@@ -467,7 +475,9 @@ def _agent_check(types: dict[str, Any], outputs: dict[str, Port], outcomes: dict
     return check
 
 
-def agent_handler(rev_id: str, name: str, body: dict[str, Any], types: dict[str, Any]) -> NativeHandler:
+def agent_handler(rev_id: str, name: str, body: dict[str, Any], types: dict[str, Any],
+                  agents_md: tuple[tuple[str, str], ...] = ()) -> NativeHandler:
+    """`agents_md`: the AGENTS.md files the Agent is given, in order ((label, text) each)."""
     iface = body.get("interface") or {}
     outputs = _ports(iface.get("outputs"))
     outcomes = {k: tuple(v) for k, v in (iface.get("outcomes") or {}).items()}
@@ -478,7 +488,8 @@ def agent_handler(rev_id: str, name: str, body: dict[str, Any], types: dict[str,
     h = NativeHandler(agent_handler_name(rev_id), "agent", name, body.get("description") or "",
                       inputs=_ports(iface.get("inputs")), outputs=outputs, outcomes=outcomes, run=run,
                       role=NativeRole(agent_handler_name(rev_id), name, body.get("instructions") or "",
-                                      skill_ref(body["skill"]), model_ref(body["model"])))
+                                      skill_ref(body["skill"]), model_ref(body["model"]), agents_md=agents_md,
+                                      isolate=agentsmd.isolates(body)))
     h.check = _agent_check(types, outputs, outcomes)
     # the wrapper reads the accepted outcome from the context (`NativeContext.reply_outcome`)
     return h
@@ -628,7 +639,9 @@ def build(cl: Closure, packages: Path, read: Any, history: bool = False) -> Nati
             reg.add(site_handler(cl.caps[ref], name, ports))
     for rid, a in sorted(cl.agents.items()):
         if a["body"].get("skill") in cl.skills and a["body"].get("skill") not in gone and a["body"].get("model") in cl.models:
-            reg.add(agent_handler(rid, a.get("name") or rid, a["body"], types))
+            files = tuple((f"{m['name']} r{m['number']}", str(m["body"].get("text") or ""))
+                          for r in a.get("agentsMd") or () if (m := cl.agentsmd.get(r)) is not None)
+            reg.add(agent_handler(rid, a.get("name") or rid, a["body"], types, files))
     return reg
 
 

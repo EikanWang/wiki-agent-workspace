@@ -16,6 +16,7 @@ import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, Chil
 import { isMachineId, TechDetails } from "./studio/TechDetails";
 import type { AgentSpec, CallStencil, DataRec, Fixture, FocusLayout, Handler, HandlerPort, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
 import { type Pane, Splitter } from "./Split";
+import { WorkflowAgentsMd } from "./WorkflowAgentsMd";
 import "./NativeCanvas.css";
 
 // --------------------------------------------------------------------------- the model
@@ -2048,6 +2049,9 @@ function AgentForm({ ed, reg, id, path, ro, problems }: { ed: Editor; reg: NRegi
         options={skills.map((k) => ({ value: k.ref, label: `${k.ref}${k.default ? " (the default)" : k.release ? ` (of ${k.release})` : ""}` }))}
         onChange={(v) => edit((s, d) => { s.skill = v; for (const u of nodesOf(d)) u.node.skill = v; })} />
       {at(".skill")}
+      {capi.library && <WorkflowAgentsMd value={spec.agentsMd} shared={ed.def.agentsMd} ro={ro} problems={<>{at(".agentsMd")}{problems.filter((p) => p.path === "agentsMd" || p.path.startsWith("agentsMd.")).map((p, i) => <span key={i} className="error-text small" role="alert" data-testid="ncv-agentsmd-problem" data-path={p.path}>⚠ {p.message}</span>)}</>}
+        onChange={(v) => edit((s) => { if (v) s.agentsMd = v; else delete s.agentsMd; })}
+        onShared={(f) => edit((_s, d) => { if (f.length) d.agentsMd = f; else delete d.agentsMd; })} />}
       <fieldset className="wf-fieldset" data-testid="ncv-agent-permissions" data-tools={chosen.join(" ")} data-sources={reads.join(" ")}>
         <legend>Tools and permissions</legend>
         <div className="small" data-testid="ncv-agent-access-summary">{chosen.length === 0
