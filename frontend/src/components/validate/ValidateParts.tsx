@@ -51,7 +51,7 @@ const VERDICT_HINT: Record<Verdict, string> = {
 export function VerdictBadge({ v, test }: { v: Verdict | "pass" | "fail" | "unknown"; test?: string }) {
   return <span className={`vi-badge vi-v-${v}`} title={VERDICT_HINT[v]} data-testid={test} data-verdict={v}>{VERDICT_LABEL[v]}</span>;
 }
-export const HoldoutBadge = () => <span className="vi-badge vi-holdout" title="Never shown to the agent; only scored in baselines and final checks" data-testid="vi-holdout">Holdout</span>;
+export const HoldoutBadge = () => <span className="vi-badge vi-holdout" title="Never shown to the discussing or fixing agent; only scored in baselines and final checks (a separate judge turn scoring its judged criteria sees it alone)" data-testid="vi-holdout">Holdout</span>;
 export const FixtureBadge = () => <span className="vi-badge vi-fixture" title="A fixture run: the data is synthetic" data-testid="vi-fixture">FIXTURE</span>;
 export function StateBadge({ s }: { s: CandidateState }) {
   return <span className={`vi-badge vi-s-${s}`} data-testid="vi-candidate-state" data-state={s}>{STATE_LABEL[s]}</span>;
@@ -94,11 +94,20 @@ export function ScoreView({ score, title, caseTitle, test }: { score: Score | nu
 /** A value of a diff or a criterion as short text. */
 export const show = (v: unknown): string => (v === undefined ? "—" : typeof v === "string" ? v : JSON.stringify(v));
 
+const isJson = (t: string): boolean => { try { JSON.parse(t); return true; } catch { return false; } };
+/** An expected value as typed: JSON when it reads as JSON (3, true, null, "3", [1]), otherwise the text itself. */
+export const parseValue = (t: string): unknown => { try { return JSON.parse(t); } catch { return t; } };
+/** The text that parses back to `v`: a string that would read as another JSON value is shown quoted. */
+export const valueText = (v: unknown): string => v === undefined ? "" : typeof v === "string" ? (isJson(v) ? JSON.stringify(v) : v) : JSON.stringify(v);
+/** Where two sessions or tabs show a session: evaluations on Evaluate, the others on Improve. */
+export const sessionTab = (sessions: SessionSummary[] | null, sid: string): "evaluate" | "improve" =>
+  sessions?.find((x) => x.id === sid)?.mode === "evaluate" ? "evaluate" : "improve";
+
 export const criterionText = (c: Criterion): string => {
   switch (c.kind) {
     case "status": return `status is ${show(c.expected)}`;
     case "exit": return `exit is ${show(c.expected)}`;
-    case "output": return `${c.path ?? "?"} ${c.op ?? "equals"}${c.op === "exists" ? "" : ` ${show(c.expected)}`}`;
+    case "output": return `${c.path ?? "?"} ${c.op ?? "equals"}${c.op === "exists" ? "" : ` ${c.op === "matches" || c.expected === undefined ? show(c.expected) : JSON.stringify(c.expected)}`}`;
     case "no-errors": return "no errors";
     case "judge": return `judged: ${c.text ?? ""}`;
     case "max-usage": return `${c.metric ?? "calls"} ≤ ${c.limit ?? "?"}`;

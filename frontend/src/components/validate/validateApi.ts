@@ -40,7 +40,11 @@ export const MAX_ITERATIONS = 5;
 
 export type Verdict = "pass" | "fail" | "error" | "unknown";
 export type ExecKind = "studio-run" | "workflow-fixture" | "workflow-native" | "force-plan" | "none";
-export interface Version { version: string | null; digest: string | null; label: string; draftPending?: boolean }
+export interface Version {
+  version: string | null; digest: string | null; label: string; draftPending?: boolean;
+  /** the pending draft as it is now: an apply that replaces it names it, so a draft changed since is not replaced */
+  draftToken?: string | null;
+}
 export interface AgentSettings { provider: string; model: string; variant: string }
 export interface Schedule {
   enabled: boolean; everyHours: number; mode: "evaluate" | "discuss" | "autopilot"; maxIterations: number;
@@ -100,12 +104,19 @@ export interface Session {
   bestCandidateId: string | null; outcome: Outcome | null; error: string | null; created: number; updated: number; finished: number | null;
   /** an evaluation of one stored candidate (its results are on the candidate: score, final, fixed, regressions) */
   candidateId?: string | null; goal?: string;
+  /** the final check this session recorded (training and holdouts), as it was then: a candidate's own `final` is
+      replaced by its latest evaluation */
+  final?: Score | null;
 }
-export type CandidateState = "proposed" | "invalid" | "evaluated" | "recommended" | "regressed" | "applied" | "stale" | "discarded";
+export type CandidateState = "proposed" | "invalid" | "evaluated" | "recommended" | "regressed" | "applying" | "applied" | "stale" | "discarded";
 /** A candidate as the list returns it (GET …/candidates leaves out the rationale, gaps, diff and diagnostics). */
 export interface CandidateSummary {
   id: string; sessionId: string | null; iteration: number; state: CandidateState; base: Version; digest: string;
   summary: string; score: Score | null; final: Score | null; regressions: string[]; fixed: string[];
+  /** cases that gave an error or an unknown verdict in its final check (not comparable) */
+  unsure?: string[];
+  /** whether it may be applied as verified now (a complete final check on the current version and cases) */
+  verification?: { verified: boolean; reasons: string[] };
   applied: null | { at: number; version: string | null; label: string | null; acceptedRisk?: boolean }; created: number;
 }
 export interface Candidate extends CandidateSummary {
@@ -127,7 +138,8 @@ export function client(studio: boolean) {
     open: (ref: TargetRef, rid: string) => call<Target>("POST", "/targets", { ref, requestId: rid }),
     target: (id: string) => call<Target>("GET", t(id)),
     setAgent: (id: string, a: AgentSettings, rid: string) => call<Target>("PUT", `${t(id)}/agent`, { ...a, requestId: rid }),
-    messages: (id: string, after?: number) => call<{ messages: Message[]; pending: boolean }>("GET", `${t(id)}/messages${after !== undefined ? `?after=${after}` : ""}`),
+    /** the latest messages (at most 500), or those before seq `before` (paging back); `more`: older ones exist */
+    messages: (id: string, before?: number) => call<{ messages: Message[]; more: boolean; pending: boolean }>("GET", `${t(id)}/messages${before !== undefined ? `?before=${before}` : ""}`),
     send: (id: string, text: string, mode: "discuss" | "find-gaps", rid: string) => call<{ user: Message; reply: Message }>("POST", `${t(id)}/messages`, { text, mode, requestId: rid }),
     retry: (message: string, rid: string) => call<Message>("POST", `/messages/${cap(message)}/retry`, { requestId: rid }),
     cases: (id: string) => call<{ cases: Case[] }>("GET", `${t(id)}/cases`).then((r) => r.cases),
@@ -146,7 +158,7 @@ export function client(studio: boolean) {
     candidates: (id: string) => call<{ candidates: CandidateSummary[] }>("GET", `${t(id)}/candidates`).then((r) => r.candidates),
     candidate: (k: string) => call<Candidate>("GET", `/candidates/${cap(k)}`),
     evaluateCandidate: (k: string, rid: string) => call<Session>("POST", `/candidates/${cap(k)}/evaluate`, { requestId: rid }),
-    apply: (k: string, body: { expectedDigest: string | null; overwriteDraft: boolean; acceptRisk?: boolean; note?: string }, rid: string) =>
+    apply: (k: string, body: { expectedDigest: string | null; overwriteDraft: boolean; draftToken?: string | null; acceptRisk?: boolean; note?: string }, rid: string) =>
       call<Applied>("POST", `/candidates/${cap(k)}/apply`, { ...body, requestId: rid }),
     discard: (k: string, rid: string) => call<Candidate>("POST", `/candidates/${cap(k)}/discard`, { requestId: rid }),
     history: (id: string) => call<{ entries: HistoryEntry[] }>("GET", `${t(id)}/history?limit=50`).then((r) => r.entries),
@@ -177,5 +189,5 @@ export const STATUS_LABEL: Record<SessionStatus, string> = {
 export const MODE_LABEL: Record<SessionMode, string> = { evaluate: "Evaluate", discuss: "Discuss", assisted: "Assisted", autopilot: "Autopilot" };
 export const STATE_LABEL: Record<CandidateState, string> = {
   proposed: "Proposed (not run)", invalid: "Invalid", evaluated: "Evaluated", recommended: "Recommended", regressed: "Regressed",
-  applied: "Applied", stale: "Out of date", discarded: "Discarded",
+  applying: "Being applied", applied: "Applied", stale: "Out of date", discarded: "Discarded",
 };

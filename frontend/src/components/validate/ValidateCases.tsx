@@ -1,14 +1,15 @@
 /* Validate & Improve → Cases: real inputs with the criteria a good result meets. A case is written here, adopted from
    the agent's suggestions (Discuss) or imported from a real past run or mission (its recorded outcome is kept as what
-   was observed: it may itself have been wrong). A holdout is never shown to the agent; it only checks, in baselines
-   and final checks, that a fix generalises. An edit names the generation it was made on: a case changed meanwhile is
+   was observed: it may itself have been wrong). A holdout is never shown to the discussing or fixing agent; it only
+   checks, in baselines and final checks, that a fix generalises (its judged criteria are scored by a separate judge
+   turn that sees that one case and nothing of the improvement). An edit names the generation it was made on: a case changed meanwhile is
    refused and read again. */
 import { useEffect, useState } from "react";
 import { get } from "../../api";
 import { confirmAction } from "../Confirm";
 import { errText } from "../studio/common";
 import type { Case, CaseDraft, CaseResult, Criterion, CriterionKind, OutputOp, ValidateTarget } from "./validateApi";
-import { FixtureBadge, HoldoutBadge, ResultRow, VerdictBadge, codeOf, criterionText, show, useVi } from "./ValidateParts";
+import { FixtureBadge, HoldoutBadge, ResultRow, VerdictBadge, codeOf, criterionText, parseValue, show, useVi, valueText } from "./ValidateParts";
 
 type Kind = ValidateTarget["kind"];
 const CRITERIA: { id: CriterionKind; label: string }[] = [
@@ -66,7 +67,7 @@ export function ValidateCases({ kind, workflow }: { kind: Kind; workflow: string
     </div>
     {importing && <FromRun kind={kind} onDone={() => setImporting(false)} />}
     {editing === "new" && <CaseEditor kind={kind} workflow={workflow} onDone={() => setEditing(null)} />}
-    {cases.length === 0 && editing !== "new" && <div className="agentsys-empty small muted" data-testid={`${test}-cases-empty`}>No cases yet. A case is a real input and the criteria a good result meets. Keep an independent one as a holdout before you begin: the fixing agent never sees it.</div>}
+    {cases.length === 0 && editing !== "new" && <div className="agentsys-empty small muted" data-testid={`${test}-cases-empty`}>No cases yet. A case is a real input and the criteria a good result meets. Keep an independent one as a holdout before you begin: the discussing and fixing agent never sees it (only a judge turn scoring its judged criteria does, one case at a time).</div>}
     <ul className="vi-case-list">{cases.map((x) => <li key={x.id} className="vi-case" data-testid={`${test}-case`} data-case={x.id} data-holdout={x.holdout ? "true" : "false"} data-enabled={x.enabled ? "true" : "false"}>
       <div className="as-row">
         {x.last ? <VerdictBadge v={x.last.verdict} test={`${test}-case-verdict`} /> : <span className="vi-badge" title="Not run on the current version yet">Not run</span>}
@@ -77,7 +78,7 @@ export function ValidateCases({ kind, workflow }: { kind: Kind; workflow: string
         {x.source.kind !== "user" && <span className="small muted">{x.source.kind === "run" ? `from ${x.source.runId ?? "a run"}` : "suggested by the agent"}</span>}
         <span className="spacer" />
         <label className="small" title="Only enabled cases are run"><input type="checkbox" checked={x.enabled} disabled={!editable} onChange={() => toggle(x, "enabled")} data-testid={`${test}-case-enabled`} /> on</label>
-        <label className="small" title="A holdout is never shown to the agent"><input type="checkbox" checked={x.holdout} disabled={!editable} onChange={() => toggle(x, "holdout")} data-testid={`${test}-case-holdout`} /> holdout</label>
+        <label className="small" title="Never shown to the discussing or fixing agent; a judge turn scoring its judged criteria sees it alone"><input type="checkbox" checked={x.holdout} disabled={!editable} onChange={() => toggle(x, "holdout")} data-testid={`${test}-case-holdout`} /> holdout</label>
         <button className="btn small" disabled={!!readOnly} onClick={() => setEditing(editing === x.id ? null : x.id)} aria-expanded={editing === x.id} data-testid={`${test}-case-edit`}>Edit</button>
         <button className="btn small" aria-expanded={trend?.id === x.id} onClick={() => setTrend(trend?.id === x.id ? null : { id: x.id, results: null })} data-testid={`${test}-case-trend`}>Results</button>
         <button className="btn small danger" disabled={!editable} onClick={() => void remove(x)} data-testid={`${test}-case-remove`}>Remove</button>
@@ -167,6 +168,7 @@ function CaseEditor({ kind, workflow, existing, onDone }: { kind: Kind; workflow
     : inputs === null ? "The inputs are not a JSON object."
     : tasks === null ? "The tasks are not a JSON list."
     : kind === "task-force" && !String(inp.objective ?? "").trim() ? "Describe the objective."
+    : kind === "task-force" && String(inp.objective ?? "").length > 16000 ? "The objective is at most 16,000 characters."
     : !d.criteria.length ? "Add at least one criterion." : null;
   const body = (): CaseDraft => {
     // keys of the input this form does not edit (kept by the server) are sent back as they were
@@ -207,7 +209,7 @@ function CaseEditor({ kind, workflow, existing, onDone }: { kind: Kind; workflow
     <label className="small">Title <input value={d.title} autoFocus onChange={(e) => setD({ ...d, title: e.target.value })} data-testid={`${test}-case-title`} size={40} /></label>
     <fieldset className="vi-fieldset"><legend className="small">Input</legend>
       {kind === "task-force" ? <>
-        <label className="small">Objective <textarea rows={3} value={String(inp.objective ?? "")} onChange={(e) => setInput({ objective: e.target.value })} data-testid={`${test}-case-objective`} /></label>
+        <label className="small">Objective <textarea rows={3} maxLength={16000} value={String(inp.objective ?? "")} onChange={(e) => setInput({ objective: e.target.value })} data-testid={`${test}-case-objective`} /></label>
         <label className="small">Tasks (optional JSON list) <textarea rows={3} value={tasksText} onChange={(e) => setTasksText(e.target.value)} spellCheck={false} data-testid={`${test}-case-tasks`} /></label>
         <span className="small muted">Checked on the manager's plan for this objective. Workers are never launched.</span>
       </> : kind === "workflow" ? <>
@@ -239,8 +241,11 @@ function CaseEditor({ kind, workflow, existing, onDone }: { kind: Kind; workflow
           <input value={k.path ?? ""} onChange={(e) => setCrit(i, { path: e.target.value })} placeholder="result.summary" aria-label="Output path" data-testid={`${test}-criterion-path`} size={18} />
           <select value={k.op ?? "equals"} onChange={(e) => setCrit(i, { op: e.target.value as OutputOp })} aria-label="Comparison" data-testid={`${test}-criterion-op`}>
             {OPS.map((o) => <option key={o} value={o}>{o}</option>)}</select>
-          {k.op !== "exists" && <input value={show(k.expected ?? "")} aria-label="Expected value" data-testid={`${test}-criterion-expected`} size={16}
-            onChange={(e) => setCrit(i, { expected: k.op === "gte" || k.op === "lte" ? (e.target.value.trim() !== "" && Number.isFinite(Number(e.target.value)) ? Number(e.target.value) : e.target.value) : e.target.value })} />}
+          {k.op !== "exists" && <input value={k.op === "matches" ? show(k.expected ?? "") : valueText(k.expected)} aria-label="Expected value" data-testid={`${test}-criterion-expected`} size={16}
+            data-type={k.expected === null ? "null" : Array.isArray(k.expected) ? "array" : typeof k.expected}
+            placeholder={k.op === "matches" ? "regular expression" : "3, true, null, \"text\" or text"}
+            title={k.op === "matches" ? "A regular expression" : "Read as JSON: 3 is a number, true/false a boolean, null is null, \"3\" (quoted) the text 3; anything else is text"}
+            onChange={(e) => setCrit(i, { expected: k.op === "matches" ? e.target.value : parseValue(e.target.value) })} />}
         </>}
         {k.kind === "judge" && <textarea rows={2} value={k.text ?? ""} onChange={(e) => setCrit(i, { text: e.target.value })} placeholder="The answer cites at least two sources and admits uncertainty."
           aria-label="What the agent judges" data-testid={`${test}-criterion-text`} className="vi-grow" />}
@@ -255,7 +260,7 @@ function CaseEditor({ kind, workflow, existing, onDone }: { kind: Kind; workflow
       <button type="button" className="btn small" disabled={d.criteria.length >= MAX_CRITERIA} data-testid={`${test}-criterion-add`}
         onClick={() => setD((x) => ({ ...x, criteria: [...x.criteria, defaults(nextId(x.criteria), "output")] }))}>Add criterion</button>
     </fieldset>
-    <label className="small"><input type="checkbox" checked={d.holdout} onChange={(e) => setD({ ...d, holdout: e.target.checked })} data-testid={`${test}-case-holdout-edit`} /> Holdout: never shown to the agent; only scored in baselines and final checks</label>
+    <label className="small"><input type="checkbox" checked={d.holdout} onChange={(e) => setD({ ...d, holdout: e.target.checked })} data-testid={`${test}-case-holdout-edit`} /> Holdout: never shown to the discussing or fixing agent; only scored in baselines and final checks (a judged criterion is scored by a separate judge turn that sees that one case alone)</label>
     <label className="small"><input type="checkbox" checked={d.enabled} onChange={(e) => setD({ ...d, enabled: e.target.checked })} data-testid={`${test}-case-enabled-edit`} /> Enabled</label>
     <label className="small">Notes <textarea rows={2} value={d.notes} onChange={(e) => setD({ ...d, notes: e.target.value })} data-testid={`${test}-case-notes`} /></label>
     {problem && <div className="small muted" data-testid={`${test}-case-problem`}>{problem}</div>}

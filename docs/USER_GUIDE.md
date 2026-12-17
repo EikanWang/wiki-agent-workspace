@@ -1496,7 +1496,9 @@ shown in the panel before starting: the agent works from the saved design. Save 
 
 **What runs during a check:** Studio workflows run against a temporary store copy. A configured live agent can
 still make billable calls. Task Forces run the manager's planning step only; supplying tasks yourself checks the
-given plan and skips the manager. Versioned workflows use synthetic environments, even with your own inputs.
+given plan and skips the manager. For a manager assigned to a machine, supply the tasks yourself. Importing a
+mission that started with a hand-written plan captures its latest task graph, including edits since launch.
+Versioned workflows use synthetic environments, even with your own inputs.
 Live runs that could publish changes are unavailable here. Check the execution notice for unsupported designs.
 The temporary runs disappear after scoring; their validation results remain in the panel.
 

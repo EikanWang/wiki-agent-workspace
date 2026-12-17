@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import re
 import time
 from typing import Any
 
@@ -63,14 +64,15 @@ def _parts(stored: dict[str, Any], force_id: str) -> dict[str, Any] | None:
 
 
 def current_of(db, ref: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None, int, dict[str, Any]]:
-    """`current.digest` is the digest of the definition `snapshot` returns (the engine digests that same body); the
-    version is the catalog generation and the force's version, which changes with any of that content."""
+    """`current.digest` is the digest of the definition `snapshot` returns (the engine digests that same body);
+    `current.version` is the force's catalog version, which moves only when that content does (a save of another
+    force, or of a template this force does not use, keeps both)."""
     generation, stored = force_catalog._stored(db, ref["project"])
     parts = _parts(stored, ref["forceId"])
     if parts is None:
         return ({"version": None, "digest": None, "label": "deleted", "draftPending": False}, None, generation, stored)
     v = parts["force"].get("version", 0)
-    return ({"version": f"g{generation}:v{v}", "digest": it.digest(parts), "label": f"version {v}",
+    return ({"version": f"v{v}", "digest": it.digest(parts), "label": f"version {v}",
              "draftPending": False}, parts, generation, stored)
 
 
@@ -92,19 +94,29 @@ def _manager_machine(db, parts: dict[str, Any], role_resources: dict[str, Any]) 
 
 def _execution(db, actor: str, ref: dict[str, Any], parts: dict[str, Any] | None,
                stored: dict[str, Any]) -> dict[str, Any]:
-    out = {"available": False, "kind": "force-plan", "reason": None, "notes": [PLAN_NOTE, st.COPY_NOTE]}
+    """Cases are executable with the edit and run permissions. When the manager's workflow runs on a machine (its
+    runs have external effects there), only cases that give their own tasks run (no manager call); a case that asks
+    the manager to plan is refused (`planByManager: false`, with a note)."""
+    out = {"available": False, "kind": "force-plan", "reason": None, "notes": [PLAN_NOTE, st.COPY_NOTE],
+           "planByManager": False, "managerMachine": None}
     have = service.caps(db, actor, ref["project"])
     on = _manager_machine(db, parts, stored.get("roleResources") or {}) if parts is not None else None
     if parts is None:
         out["reason"] = "the task force was deleted"
     elif not {"edit", "run"} <= have:
         out["reason"] = "you need the edit and run permissions of this project to run its cases"
-    elif on:
-        out["reason"] = (f"the manager's workflow runs on the machine {on}; its runs have external effects there, "
-                         "so the plan is not asked for")
     else:
         out["available"] = True
+        out["planByManager"] = not on
+        out["managerMachine"] = on
+        if on:
+            out["notes"].append(MACHINE_NOTE.format(on))
     return out
+
+
+MACHINE_NOTE = ("The manager's workflow runs on the machine {}, where its runs have external effects: only cases that "
+                "give their own tasks run (they are checked against the force, with no manager call). A case that "
+                "asks the manager to plan is refused.")
 
 
 # ====================================================================== snapshot / validate / apply
@@ -210,7 +222,7 @@ def apply(ctx: Any, ref: dict[str, Any], token: str | None, definition: Any, bas
         cur, parts, generation, stored = current_of(db, ref)
         if parts is None:
             raise ApiError(404, "target_missing", "the task force was deleted")
-        it.check_base(cur, base, overwrite_draft, compare_version=False)  # the digest covers what the version does
+        it.check_base(cur, base, overwrite_draft)  # the generation read here is the one saved: no other is compared
         try:
             body = _merged(ref, stored, definition)
             force_catalog.save(db, actor, ref["project"], dict(body, generation=generation))
@@ -248,13 +260,53 @@ def import_run(ctx: Any, ref: dict[str, Any], token: str | None, run_id: str) ->
     title = "Mission: " + ((objective.strip().splitlines() or [run_id])[0])[:80]
     case: dict[str, Any] = {"objective": objective}
     notes = ""
-    if hand_made(m):  # the user's own plan: the case checks that plan against the force again
+    launch = launched_with(m)
+    if launch["handMade"]:  # the user's plan: the case checks the mission's latest task graph against the force
         case["tasks"] = [{k: v for k, v in {"id": t.get("id"), "title": t.get("title"), "pool": t.get("pool"),
                                             "worker": t.get("worker"), "dependsOn": t.get("dependsOn") or [],
                                             "criteria": t.get("criteria") or ""}.items() if v is not None}
                          for t in m["tasks"]]
-        notes = "Imported from a mission launched with a hand-made plan: the case checks that plan (no manager call)."
+        changes = plan_changes(m, launch["tasks"])
+        observed["plan"] = {"source": "latest", "launchedTasks": launch["tasks"], "tasks": len(m["tasks"]),
+                            "changes": changes}
+        notes = (f"Imported from a mission launched with a hand-made plan. The case's tasks are the mission's latest "
+                 f"task graph at import ({len(m['tasks'])} task(s)), not necessarily the plan it was launched with"
+                 + (f": {'; '.join(changes)}." if changes else "; it had not changed since launch.")
+                 + " The case checks this plan against the force, with no manager call.")
     return it.case_draft(title, case, run_id, observed, notes)
+
+
+LAUNCH = re.compile(r"Mission launched with a hand-made plan of (\d+) task")
+
+
+def launched_with(m: dict[str, Any]) -> dict[str, Any]:
+    """How the mission was launched: `handMade` (the user gave its tasks) and how many (None: no longer known). The
+    launch event says it while the mission keeps it; else the manager never planned it (`hand_made`)."""
+    first = ((m.get("events") or [{}])[0].get("message") or "")
+    if first.startswith("Mission launched"):
+        got = LAUNCH.match(first)
+        return {"handMade": got is not None, "tasks": int(got.group(1)) if got else None}
+    return {"handMade": hand_made(m), "tasks": None}
+
+
+def plan_changes(m: dict[str, Any], launched: int | None) -> list[str]:
+    """What changed in the task graph since launch, as far as the mission shows it."""
+    tasks = m.get("tasks") or []
+    out = []
+    if launched is not None and len(tasks) > launched:
+        added = [t.get("id") for t in tasks[launched:]]
+        out.append(f"{len(added)} task(s) added after launch ({', '.join(map(str, added[:10]))})")
+    elif launched is None:
+        out.append("the number of tasks it was launched with is no longer recorded")
+    assigned = [t.get("id") for t in tasks if t.get("worker")]
+    if assigned:
+        out.append(f"pinned to a worker: {', '.join(map(str, assigned[:10]))}")
+    revised = [t.get("id") for t in tasks if t.get("revision")]
+    if revised:
+        out.append(f"retried, revised or cancelled: {', '.join(map(str, revised[:10]))}")
+    if any(a.get("phase") in ("update", "plan") for a in m.get("manager") or []):
+        out.append("the manager also changed the plan")
+    return out
 
 
 def hand_made(m: dict[str, Any]) -> bool:
@@ -340,10 +392,19 @@ async def execute(ctx: Any, ref: dict[str, Any], token: str | None, definition: 
     def check(db):
         require(db, actor, ref["project"], "run")
         _, parts, _, stored = current_of(db, ref)
+        try:  # the candidate's manager decides where a plan would run (an unfit candidate is refused below)
+            parts = _parts(_merged(ref, stored, definition), ref["forceId"]) if parts is not None else None
+        except ApiError:
+            pass
         return _execution(db, actor, ref, parts, stored)
     ex = await asyncio.to_thread(h.session.read, check)
     if not ex["available"]:
         return it.case_result(kind, error=ex["reason"], seconds=time.monotonic() - t0)
+    if not ex["planByManager"] and not case_input.get("tasks"):  # no manager run where it would have effects
+        return it.case_result(kind, seconds=time.monotonic() - t0, exit="effects_not_isolated",
+                              error=f"the manager's workflow runs on the machine {ex['managerMachine']}: this "
+                                    "case asks the manager to plan, which would have external effects there. "
+                                    "Give the case its own tasks to check them against the force.")
     s = await st.open_scratch(h)
     try:
         sh = s.host

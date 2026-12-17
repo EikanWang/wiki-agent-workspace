@@ -4,14 +4,14 @@
 import { useEffect, useState } from "react";
 import { errText } from "../studio/common";
 import { type HistoryEntry, MAX_ITERATIONS, type Schedule, when } from "./validateApi";
-import { useVi } from "./ValidateParts";
+import { sessionTab, useVi } from "./ValidateParts";
 
 const KIND_LABEL: Record<HistoryEntry["kind"], string> = { session: "Session", applied: "Applied", case: "Case", schedule: "Schedule", stale: "Out of date" };
 
 export function ValidateHistory({ active }: { active: boolean }) {
   const { c, target, ticks, go, test, sessions } = useVi();
   // an evaluation (of the current version or of a candidate) is shown on Evaluate, a fix session on Improve
-  const openSession = (sid: string) => go(sessions?.find((x) => x.id === sid)?.mode === "evaluate" ? "evaluate" : "improve", { session: sid });
+  const openSession = (sid: string) => go(sessionTab(sessions, sid), { session: sid });
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {

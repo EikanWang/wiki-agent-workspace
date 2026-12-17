@@ -281,7 +281,11 @@
 .as-child-bar nav { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 @media (max-width: 1280px) {
   .as-resources .wf-bar .wf-viewer .dat-tag, .as-resources .wf-bar .agentsys-save:empty { display: none; }
-  .as-resources .wf-bar .agentsys-name { max-width: 170px; }
+  .as-resources .wf-bar .agentsys-name { max-width: 120px; }
+  /* four views (Validate too), the revision, the viewer and More still fit on one line at 1024 px */
+  .as-resources .wf-bar { gap: 6px; padding: 5px 8px; }
+  .as-resources .wf-bar .agentsys-tabs button { padding: 3px 6px; }
+  .as-resources .wf-bar select { max-width: 110px; }
 }
 .as-resources .ncv-toolbar .as-more-panel { min-width: 260px; }
 .as-more.float > .as-more-panel { position: fixed; z-index: 40; width: max-content; flex-direction: column; align-items: flex-start; }

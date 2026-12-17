@@ -260,13 +260,12 @@ async def test_force_identity_covers_role_resources_not_unrelated_saves(running_
     roles = sorted(snap["definition"]["roleResources"])
     assert roles
     base = f"{S}/stores/{ref['store']}/projects/{ref['project']}/task-forces"
-    # an unrelated catalog save moves the generation only: the identity is the same, apply still fits
+    # an unrelated catalog save moves the generation only: the version and digest are the same
     r = await api.post(base, json={"requestId": service.new_id(), "templates": catalog["templates"],
                                    "forces": catalog["forces"], "generation": catalog["generation"]})
     assert r.status_code in (200, 201), r.text
     catalog = r.json()
-    moved = (await snap_(app, ref))["current"]
-    assert moved["digest"] == cur["digest"] and moved["version"] != cur["version"]
+    assert (await snap_(app, ref))["current"] == cur
     # the Roles' default resources are part of what a launch pins: changing them changes the identity
     res = {roles[0]: [{"id": "guide", "kind": "docs", "name": "Guide", "description": "Read the guide."}]}
     r = await api.post(base, json={"requestId": service.new_id(), "templates": catalog["templates"],
@@ -379,3 +378,136 @@ async def test_scratch_removed_when_cancelled_during_setup(running_app, scratch_
             break
         await asyncio.sleep(0.05)
     assert leftovers(scratch_root) == []
+
+
+# ====================================================================== task force: freshness, modified missions, machines
+async def test_force_candidate_applies_through_the_engine_after_an_unrelated_save(running_app, monkeypatch):
+    from backend.app import improve_agent, improve_sessions
+    from test_improve import FakeAgent, wait
+
+    handle = await running_app()
+    app, api = handle.app, handle.api
+    ref, catalog = await force_target(handle)
+    snap = await snap_(app, ref)
+    agent = FakeAgent()
+    monkeypatch.setattr(improve_agent, "ask", agent.ask)
+    monkeypatch.setattr(improve_agent, "availability", agent.availability)
+    monkeypatch.setattr(improve_sessions, "SNAP_TTL", 0.0)
+    improve_sessions._SNAPS.clear()
+    cand = copy.deepcopy(snap["definition"])
+    first = cand["force"]["pools"][0]
+    slot = f"{first['id']}:{first['max'] + 1}"  # a worker the force has no slot for: the baseline cannot plan it
+    first["max"] += 1
+    cand["force"]["name"] += " (improved)"
+    agent.replies.append({"reply": "one more slot", "definition": cand, "summary": "add a worker slot"})
+    B = "/api/v1/improve"
+    r = await api.post(f"{B}/targets", json={"ref": ref})
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+    pool = snap["definition"]["force"]["pools"][0]["id"]
+    r = await api.post(f"{B}/targets/{tid}/cases", json={
+        "title": "hand plan", "input": {"objective": "Probe it.", "tasks": [
+            {"id": "probe", "title": "Probe", "pool": pool, "worker": slot, "criteria": "a report"}]},
+        "criteria": [{"kind": "status", "expected": "completed"}]})
+    assert r.status_code == 201, r.text
+    r = await api.post(f"{B}/targets/{tid}/sessions", json={"mode": "autopilot", "maxIterations": 1})
+    assert r.status_code == 202, r.text
+    s = await wait(api, r.json()["id"], timeout=60)
+    cands = (await api.get(f"{B}/targets/{tid}/candidates")).json()["candidates"]
+    assert cands, json.dumps(s)[:2000]
+    cid = cands[0]["id"]
+    before = (await api.get(f"{B}/candidates/{cid}")).json()
+    assert before["base"] == snap["current"] and before["score"]["training"]["pass"] == 1, before
+    assert s["baseline"]["training"]["pass"] == 0  # the baseline could not plan the pinned worker
+    # another force is added to the catalog: this force's version and digest stay, so the candidate stays fresh
+    other = dict(copy.deepcopy(catalog["forces"][0]), id="other-force", name="Another force")
+    base = f"{S}/stores/{ref['store']}/projects/{ref['project']}/task-forces"
+    r = await api.post(base, json={"requestId": service.new_id(), "templates": catalog["templates"],
+                                   "forces": catalog["forces"] + [other], "generation": catalog["generation"]})
+    assert r.status_code in (200, 201), r.text
+    assert r.json()["generation"] != catalog["generation"]
+    assert (await snap_(app, ref))["current"] == snap["current"]
+    after = (await api.get(f"{B}/candidates/{cid}")).json()
+    assert after["state"] != "stale"
+    assert not any("another version" in x for x in after["verification"]["reasons"])
+    assert after["verification"] == before["verification"]
+    r = await api.post(f"{B}/candidates/{cid}/apply", json={"acceptRisk": True, "requestId": "ap"})
+    assert r.status_code == 200, r.text
+    applied = r.json()["applied"]
+    now = await snap_(app, ref)
+    assert applied == now["current"] and now["definition"]["force"]["name"] == cand["force"]["name"]
+    assert now["definition"]["force"]["pools"][0]["max"] == first["max"]
+    assert now["current"]["version"] != snap["current"]["version"]
+    r = await api.get(base)
+    assert any(f["id"] == "other-force" for f in r.json()["forces"])  # the unrelated save is kept
+
+
+async def test_force_import_of_a_modified_hand_made_mission_is_its_latest_graph(running_app):
+    handle = await running_app()
+    app, api = handle.app, handle.api
+    ref, catalog = await force_target(handle)
+    snap = await snap_(app, ref, "run")
+    pool = snap["definition"]["force"]["pools"][0]["id"]
+    tasks = [{"id": "probe", "title": "Probe", "pool": pool, "criteria": "a report"},
+             {"id": "fix", "title": "Fix it", "pool": pool, "dependsOn": ["probe"]}]
+    base = f"{S}/stores/{ref['store']}/projects/{ref['project']}/task-forces/missions"
+    r = await api.post(base, json={"requestId": "hand", "generation": catalog["generation"],
+                                   "forceId": ref["forceId"], "objective": "Repair the service.", "tasks": tasks})
+    assert r.status_code == 201, r.text
+    mid = r.json()["id"]
+    r = await api.post(f"{base}/{mid}", json={"requestId": "add", "action": "add", "tasks": [
+        {"id": "verify", "title": "Verify", "pool": pool, "worker": f"{pool}:1", "dependsOn": ["probe"]}]})
+    assert r.status_code == 200, r.text
+    r = await api.post(f"{base}/{mid}", json={"requestId": "drop", "action": "cancelTask", "task": "fix"})
+    assert r.status_code == 200, r.text
+    await api.post(f"{base}/{mid}", json={"requestId": "stop", "action": "cancel"})
+    case = await asyncio.to_thread(it.import_run, app, ref, None, mid)
+    got = {t["id"]: t for t in case["input"]["tasks"]}
+    assert list(got) == ["probe", "fix", "verify"]  # the latest graph, with the task added after launch
+    assert got["verify"]["worker"] == f"{pool}:1" and got["verify"]["dependsOn"] == ["probe"]
+    assert "latest task graph" in case["notes"] and "not necessarily the plan it was launched with" in case["notes"]
+    assert "1 task(s) added after launch (verify)" in case["notes"] and "fix" in case["notes"]
+    plan = case["source"]["observed"]["plan"]
+    assert plan["source"] == "latest" and plan["launchedTasks"] == 2 and plan["tasks"] == 3
+    res = await it.execute(app, ref, None, snap["definition"], case["input"])
+    assert res["execution"]["error"] is None, res
+    assert res["output"]["handMade"] and [t["id"] for t in res["output"]["tasks"]] == ["probe", "fix", "verify"]
+    # an unchanged hand-made mission says so
+    r = await api.post(base, json={"requestId": "hand2", "generation": catalog["generation"],
+                                   "forceId": ref["forceId"], "objective": "Again.", "tasks": tasks[:1]})
+    mid2 = r.json()["id"]
+    await api.post(f"{base}/{mid2}", json={"requestId": "stop2", "action": "cancel"})
+    case2 = await asyncio.to_thread(it.import_run, app, ref, None, mid2)
+    assert case2["source"]["observed"]["plan"]["launchedTasks"] == 1 and "added after launch" not in case2["notes"]
+
+
+async def test_force_with_manager_on_a_machine_runs_only_hand_made_cases(running_app):
+    handle = await running_app()
+    app = handle.app
+    ref, _ = await force_target(handle)
+    snap = await snap_(app, ref, "run")
+    d = snap["definition"]
+    manager = next(t for t in d["templates"] if t["id"] == d["force"]["manager"])
+    host = owner_host(handle, ref)
+
+    def assign(db):
+        def_id = db.execute("SELECT def_id FROM revision WHERE rev_id=?", (manager["workflow"],)).fetchone()[0]
+        db.execute("INSERT INTO workflow_machine(def_id,machine,timeout_seconds,set_by,set_seq) VALUES(?,?,?,?,?)",
+                   (def_id, "box", 600, service.OWNER, 1))
+    host.session.write(assign)
+    snap = await snap_(app, ref, "run")
+    ex = snap["execution"]
+    assert ex["available"] and ex["planByManager"] is False and ex["managerMachine"] == "box"
+    assert any("box" in n and "own tasks" in n for n in ex["notes"])
+    before = ids(host)
+    pool = d["force"]["pools"][0]["id"]
+    hand = await it.execute(app, ref, None, d, {"objective": "Do X", "tasks": [
+        {"id": "a", "title": "A", "pool": pool, "criteria": "done"}]})
+    assert hand["execution"]["error"] is None and hand["execution"]["status"] == "completed", hand
+    assert hand["output"]["handMade"] and hand["usage"]["calls"] == 0 and hand["exit"] == "planned"
+    auto = await it.execute(app, ref, None, d, {"objective": "Plan X."})
+    assert auto["exit"] == "effects_not_isolated" and "box" in auto["execution"]["error"]
+    assert auto["usage"]["calls"] == 0 and auto["output"] is None
+    bad = await it.execute(app, ref, None, d, {"objective": "Do X", "tasks": [{"id": "a"}]})
+    assert bad["execution"]["error"]
+    assert ids(host) == before  # no run, no mission

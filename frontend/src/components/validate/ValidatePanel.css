@@ -18,6 +18,7 @@
 .vi-v-pass, .vi-s-recommended, .vi-s-applied { border-color: #2f9e44; color: #2f9e44; }
 .vi-v-fail, .vi-s-regressed, .vi-s-invalid, .vi-sev-high { border-color: #d9480f; color: #d9480f; }
 .vi-v-error { border-color: #c92a2a; color: #c92a2a; border-style: dashed; }
+.vi-s-applying { border-color: #1971c2; color: #1971c2; }
 .vi-v-unknown, .vi-s-stale, .vi-s-discarded { color: var(--muted, #888); border-style: dotted; }
 .vi-sev-medium { border-color: #e67700; color: #e67700; }
 .vi-holdout { border-color: #7048e8; color: #7048e8; }

@@ -36,10 +36,11 @@ const APPLY_EFFECT: Record<ValidateTarget["kind"], string> = {
   workflow: "a new saved revision of this workflow",
 };
 /** the best candidate to offer above the tabs: recommended first, then the newest one still open */
-const OPEN_STATES = ["recommended", "evaluated", "regressed", "proposed"];
+const TARGET_REFRESH_MS = 20_000;
+const OPEN_STATES = ["applying", "recommended", "evaluated", "regressed", "proposed"];
 const bestOf = (list: CandidateSummary[], preferred: string | null | undefined) => {
   const open = list.filter((k) => OPEN_STATES.includes(k.state));
-  return open.find((k) => k.id === preferred && k.state === "recommended") ?? open.find((k) => k.state === "recommended")
+  return open.find((k) => k.state === "applying") ?? open.find((k) => k.id === preferred && k.state === "recommended") ?? open.find((k) => k.state === "recommended")
     ?? open.find((k) => k.id === preferred) ?? [...open].sort((a, b) => b.created - a.created)[0] ?? null;
 };
 
@@ -90,6 +91,8 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
   const flushTimer = useRef<number | null>(null);
   const reload = useCallback((...what: What[]) => {
     what.forEach((w) => due.current.add(w));
+    // a candidate's verification depends on the cases: a case change reads the candidates again
+    if (what.includes("case")) due.current.add("candidate");
     if (flushTimer.current !== null) return;
     flushTimer.current = window.setTimeout(() => {
       flushTimer.current = null;
@@ -116,12 +119,30 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
   const wasShown = useRef(shown);
   useEffect(() => { if (shown && !wasShown.current) reload(...WHAT); wasShown.current = shown; }, [shown, reload]);
 
+  // the design itself can change without an event of this panel (an edit in another window or tab): while shown, its
+  // version and draft are read again now and then, and when the window comes back into focus
+  useEffect(() => {
+    if (!tid || !shown) return;
+    const again = () => { if (document.visibilityState === "visible") reload("target"); };
+    const timer = window.setInterval(again, TARGET_REFRESH_MS);
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", again);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", again); document.removeEventListener("visibilitychange", again); };
+  }, [tid, shown, reload]);
+  const lastCurrent = useRef<string | null>(null);
   useEffect(() => {
     if (!tid || ticks.target === 0) return;
     let on = true;
-    c.target(tid).then((t) => { if (on) setTarget(t); }).catch((e) => { if (on) setMsg({ text: errText(e), error: true }); });
+    c.target(tid).then((t) => {
+      if (!on) return;
+      setTarget(t);
+      // another version or draft: the candidates' stale state and verification change with it
+      const now = JSON.stringify([t.current.digest, t.current.version, t.current.draftPending ?? false, t.current.draftToken ?? null]);
+      if (lastCurrent.current !== null && lastCurrent.current !== now) reload("candidate");
+      lastCurrent.current = now;
+    }).catch((e) => { if (on) setMsg({ text: errText(e), error: true }); });
     return () => { on = false; };
-  }, [tid, ticks.target, c]);
+  }, [tid, ticks.target, c, reload]);
   useEffect(() => {
     if (!tid) return;
     let on = true;
@@ -145,7 +166,8 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
       const before = lastSessions.current;
       lastSessions.current = l;
       setSessions(l);
-      if (before && l.some((x) => !ACTIVE_SESSION.has(x.status) && before.some((y) => y.id === x.id && ACTIVE_SESSION.has(y.status)))) reload("case", "candidate", "target", "history");
+      // a session that ended since the last read (also one that started and ended between two reads)
+      if (before && l.some((x) => !ACTIVE_SESSION.has(x.status) && !before.some((y) => y.id === x.id && !ACTIVE_SESSION.has(y.status)))) reload("case", "candidate", "target", "history");
     }).catch((e) => { if (on) { setSessions((x) => x ?? []); setMsg({ text: errText(e), error: true }); } });
     return () => { on = false; };
   }, [tid, ticks.session, c, reload]);
@@ -224,15 +246,16 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
   const go = useCallback((v: View, f?: Omit<NonNullable<Ctx["focus"]>, "at">) => { setView(v); setFocus(f ? { ...f, at: Date.now() } : null); }, [setView]);
 
   const apply = useCallback(async (k: CandidateSummary) => {
-    if (!target || !tid) return;
+    if (!target || !tid || k.state === "applying") return;
     const stale = k.base.digest !== target.current.digest;
     const unverified = k.state === "proposed" || k.state === "regressed";
+    const reasons = k.verification && !k.verification.verified ? k.verification.reasons : [];
     const ok = await confirmAction({
       title: "Apply this candidate?", confirmLabel: "Apply", danger: false,
       message: `“${k.summary || "This candidate"}” becomes ${APPLY_EFFECT[subject.kind]}. It was made from ${k.base.label}; the current version is ${target.current.label}.`
         + `${stale ? " The current version has changed since: the server will refuse it." : ""}`
-        + `${k.regressions.length ? ` ${k.regressions.length} case${k.regressions.length === 1 ? "" : "s"} that passed before fail on it.` : ""}`
-        + `${unverified && !k.regressions.length ? " It was never run on the cases." : ""}`,
+        + `${k.regressions.length ? ` ${k.regressions.length} case${k.regressions.length === 1 ? " that passed before no longer passes" : "s that passed before no longer pass"} on it (fail, error or unknown).` : ""}`
+        + `${reasons.length ? ` It is not verified: ${reasons.join("; ")}.` : unverified && !k.regressions.length ? " It was never run on the cases." : ""}`,
     });
     if (!ok) return;
     let mark: unknown = null;
@@ -240,9 +263,14 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
       try { mark = await beforeApply(); } catch (e) { setMsg({ text: `Apply cancelled — ${errText(e)}`, error: true }); return; }
       if (mark === false) return;
     }
+    // the draft as it is now (the host may just have stored its edits as the draft)
+    let knownDraft: string | null = target.current.draftToken ?? null;
+    try { const t = await c.target(tid); if (live.current) setTarget(t); knownDraft = t.current.draftToken ?? null; } catch { /* the apply reports it */ }
     let overwriteDraft = false, acceptRisk = false;
+    // the draft the user agreed to replace: the server refuses to replace another one (a draft changed meanwhile)
+    let draftToken: string | null = null;
     for (;;) {
-      const body = { expectedDigest: k.base.digest, overwriteDraft, ...(acceptRisk ? { acceptRisk: true } : {}) };
+      const body = { expectedDigest: k.base.digest, overwriteDraft, ...(overwriteDraft ? { draftToken } : {}), ...(acceptRisk ? { acceptRisk: true } : {}) };
       const req = ids(`apply:${k.id}`, body);
       setBusy("Apply");
       setMsg(null);
@@ -259,15 +287,30 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
         if (!live.current) return;
         setBusy(null);
         const code = codeOf(e);
-        if (code === "draft_pending" && !overwriteDraft) {
-          if (!(await confirmAction({ title: "Replace your unsaved draft?", confirmLabel: "Apply and replace the draft",
-            message: `${target.title} has a draft that is not saved as a revision yet. Applying replaces it with the candidate; your draft edits are lost.` }))) return;
+        if (code === "draft_pending" || code === "draft_changed") {
+          const cur = e instanceof ApiError ? (e.details?.current as { draftToken?: string | null } | undefined) : undefined;
+          const token = cur?.draftToken ?? (overwriteDraft ? null : knownDraft);
+          // a second refusal after the confirmation: the draft changed since (or no token tells which one it is)
+          const again = overwriteDraft;
+          reload("target");
+          if (again && (!token || token === draftToken)) { setMsg({ text: `Apply refused — ${errText(e)}`, error: true }); return; }
+          if (!(await confirmAction({ title: again ? "The draft changed: replace it?" : "Replace your unsaved draft?", confirmLabel: "Apply and replace the draft",
+            message: again ? `The draft of ${target.title} was changed after you agreed to replace it. Applying now replaces this newer draft; its edits are lost.`
+              : `${target.title} has a draft that is not saved as a revision yet. Applying replaces it with the candidate; your draft edits are lost.` }))) return;
           overwriteDraft = true;
+          draftToken = token;
           continue;
         }
         if (code === "not_verified" && !acceptRisk) {
+          // the server's reasons, as of now (the cases or the version may have changed since the list was read)
+          const det = e instanceof ApiError ? e.details ?? {} : {};
+          const why = Array.isArray(det.reasons) ? (det.reasons as unknown[]).map(String) : [];
+          const regs = Array.isArray(det.regressions) ? (det.regressions as unknown[]).map(String) : k.regressions;
+          reload("candidate");
           if (!(await confirmAction({ title: "Apply an unverified candidate?", confirmLabel: "Apply anyway",
-            message: k.regressions.length ? "This candidate makes cases that passed before fail." : "This candidate was never run on the cases: nothing shows that it works." }))) return;
+            message: `Nothing shows that this candidate works on the current cases${why.length ? `: ${why.join("; ")}` : ""}.`
+              + `${regs.length ? ` Cases that passed before and no longer pass on it (fail, error or unknown): ${regs.map(caseTitle).join(", ")}.` : ""}`
+              + " Evaluate it first to verify it, or apply it at your own risk." }))) return;
           acceptRisk = true;
           continue;
         }
@@ -276,7 +319,8 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
           reload("target", "candidate");
           const choice = await chooseAction({ title: "The design changed", message: `${target.title} changed since this candidate was made (now ${current?.label ?? "a newer version"}). It cannot be applied. Evaluate the current version and improve from there.`,
             actions: [{ key: "evaluate", label: "Evaluate the current version" }] });
-          if (choice === "evaluate") {
+          // a judged criterion is scored by the chosen agent: its pending choice is saved first
+          if (choice === "evaluate" && await agentReady()) {
             const s = await act("Evaluate", (rid) => c.evaluate(tid, {}, rid), ["session"], { evaluate: tid });
             if (s) go("evaluate", { session: s.id });
           }
@@ -286,7 +330,7 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
         return;
       } finally { if (live.current) setBusy(null); }
     }
-  }, [target, tid, subject.kind, c, ids, reload, beforeApply, onApplied, act, go]);
+  }, [target, tid, subject.kind, c, ids, reload, beforeApply, onApplied, act, go, agentReady, caseTitle]);
 
   const tabKey = (e: React.KeyboardEvent, i: number) => {
     const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -332,12 +376,12 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
         {best ? <>
           <StateBadge s={best.state} />
           <span className="vi-candidate-text"><b>{best.summary || "Candidate"}</b> · from {best.base.label}
-            {best.fixed.length > 0 && ` · fixes ${best.fixed.length}`}{best.regressions.length > 0 && <span className="error-text"> · {best.regressions.length} regression{best.regressions.length === 1 ? "" : "s"}</span>}
+            {best.fixed.length > 0 && ` · fixes ${best.fixed.length}`}{best.regressions.length > 0 && <span className="error-text" title="Cases that passed before and no longer pass (fail, error or unknown)"> · {best.regressions.length} regression{best.regressions.length === 1 ? "" : "s"}</span>}
             {best.base.digest !== target.current.digest && <span className="error-text"> · the design changed since</span>}</span>
           <span className="spacer" />
           <button className="btn small" onClick={() => go("improve", { candidate: best.id })} data-testid={`${test}-candidate-review`}>Review</button>
-          <button className="btn small primary" disabled={!!readOnly || !!busy} onClick={() => void apply(best)} data-testid={`${test}-apply`}
-            title="Make this candidate the saved design">Apply…</button>
+          <button className="btn small primary" disabled={!!readOnly || !!busy || best.state === "applying"} onClick={() => void apply(best)} data-testid={`${test}-apply`}
+            title={best.state === "applying" ? "It is being applied now" : "Make this candidate the saved design"}>Apply…</button>
         </> : <span className="muted">No candidate yet. Fixes go to a separate candidate copy; this {targetKindLabel(subject).toLowerCase()} changes only when you apply one.</span>}
       </div>
       {msg && <div className={`small ${msg.error ? "error-text" : "muted"}`} role={msg.error ? "alert" : "status"} data-testid={`${test}-msg`} data-error={msg.error ? "true" : "false"}>

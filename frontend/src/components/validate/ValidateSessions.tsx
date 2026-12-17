@@ -93,7 +93,8 @@ function SessionView({ s, error }: { s: Session | null; error: string | null }) 
       </div>
     </form>}
     <ScoreView score={s.baseline} title="Baseline (current version)" caseTitle={caseTitle} test={`${test}-baseline`} />
-    {s.candidateId && <CandidateResults id={s.candidateId} title="On the candidate (training cases and holdouts)" done={!live} />}
+    {s.final && <ScoreView score={s.final} title={s.candidateId ? "This evaluation of the candidate (training cases and holdouts)" : "Final check of the best candidate, as recorded by this session (with holdouts)"} caseTitle={caseTitle} test={`${test}-session-final`} />}
+    {s.candidateId && <CandidateResults id={s.candidateId} title="The candidate now (its latest evaluation)" done={!live} />}
     {s.iterations.map((it) => <div key={it.n} className="vi-iteration" data-testid={`${test}-iteration`} data-n={it.n} data-status={it.status}>
       <div className="as-row small">
         <b>Round {it.n}</b><span className="muted">{it.status}</span>
@@ -104,12 +105,13 @@ function SessionView({ s, error }: { s: Session | null; error: string | null }) 
       <Gaps gaps={it.gaps} caseTitle={caseTitle} />
       <ScoreView score={it.score} title="On the candidate" caseTitle={caseTitle} />
     </div>)}
-    {!s.candidateId && s.bestCandidateId && !live && <CandidateResults id={s.bestCandidateId} title="Final check of the best candidate (with holdouts)" done />}
+    {!s.candidateId && s.bestCandidateId && !live && <CandidateResults id={s.bestCandidateId} title="The best candidate now (its latest evaluation)" done />}
   </div>;
 }
 
-/** What an evaluation found on a candidate (kept on the candidate itself: the session view holds only the baseline):
-    its score with the holdouts, the cases it fixes and the ones it breaks, and the way to its diff. */
+/** The candidate as it is now (its latest evaluation, which may be newer than the session shown): its score with the
+    holdouts, the cases it fixes and the ones it breaks, whether it is verified, and the way to its diff. The
+    session's own record is its `final` score above. */
 function CandidateResults({ id, title, done }: { id: string; title: string; done: boolean }) {
   const { candidates, caseTitle, go, test } = useVi();
   const k = candidates.find((x) => x.id === id);
@@ -122,15 +124,16 @@ function CandidateResults({ id, title, done }: { id: string; title: string; done
     </div>
     {!done ? <div className="small muted">Running the cases on the candidate…</div> : <>
       {k.fixed.length > 0 && <div className="small" data-testid={`${test}-candidate-result-fixed`}><b>Fixed:</b> {k.fixed.map(caseTitle).join(", ")}</div>}
-      {k.regressions.length > 0 && <div className="small error-text" data-testid={`${test}-candidate-result-regressions`}><b>Regressions</b> (passed before, fail now): {k.regressions.map(caseTitle).join(", ")}</div>}
-      {!k.fixed.length && !k.regressions.length && k.final && <div className="small muted">No case changed its verdict against the baseline.</div>}
+      {k.regressions.length > 0 && <div className="small error-text" data-testid={`${test}-candidate-result-regressions`}><b>Regressions</b> (passed before, no longer pass: fail, error or unknown): {k.regressions.map(caseTitle).join(", ")}</div>}
+      {!k.fixed.length && !k.regressions.length && k.final && <div className="small muted">No case was fixed and none that passed stopped passing{(k.unsure ?? []).length ? "; some could not be compared" : ""}. Other verdicts may still differ from the baseline: compare the scores.</div>}
+      <Verification k={k} />
       <ScoreView score={k.final} title={title} caseTitle={caseTitle} test={`${test}-candidate-result-final`} />
     </>}
   </div>;
 }
 
 export function ValidateEvaluate({ active }: { active: boolean }) {
-  const { c, target, cases, act, busy, readOnly, test, focus, sessions: list } = useVi();
+  const { c, target, cases, act, busy, readOnly, test, focus, sessions: list, agentReady } = useVi();
   const evals = (list ?? []).filter((x) => x.mode === "evaluate");
   const [chosen, setChosen] = useState<string | null>(null);
   const [holdouts, setHoldouts] = useState(false);
@@ -140,13 +143,14 @@ export function ValidateEvaluate({ active }: { active: boolean }) {
   const enabled = cases.filter((x) => x.enabled && (holdouts || !x.holdout)).length;
   const blocked = readOnly ?? (!target.execution.available ? `Cases cannot be run here${target.execution.reason ? `: ${target.execution.reason}` : "."}` : !enabled ? "Add or enable a case first." : null);
   const run = async () => {
+    if (!(await agentReady())) return;
     const r = await act("Evaluate", (rid) => c.evaluate(target.id, { includeHoldouts: holdouts }, rid), ["session"], { evaluate: target.id, holdouts });
     if (r) setChosen(r.id);
   };
   return <div className="vi-evaluate">
     <div className="as-row">
       <button className="btn small primary" disabled={!!blocked || !!busy} title={blocked ?? `Run ${enabled} case${enabled === 1 ? "" : "s"} on ${target.current.label}`} onClick={() => void run()} data-testid={`${test}-evaluate`}>Run all cases</button>
-      <label className="small" title="Holdouts are scored but never shown to the agent"><input type="checkbox" checked={holdouts} onChange={(e) => setHoldouts(e.target.checked)} data-testid={`${test}-evaluate-holdouts`} /> include holdouts</label>
+      <label className="small" title="Holdouts are scored but never shown to the discussing or fixing agent; a judged criterion is scored by a separate judge turn that sees that one case alone"><input type="checkbox" checked={holdouts} onChange={(e) => setHoldouts(e.target.checked)} data-testid={`${test}-evaluate-holdouts`} /> include holdouts</label>
       <span className="small muted">on {target.current.label}</span>
       <SessionPicker list={evals} value={id} onChange={setChosen} test={`${test}-evaluate-session`} />
     </div>
@@ -196,7 +200,7 @@ export function ValidateImprove({ active }: { active: boolean }) {
       <SessionPicker list={improving} value={id} onChange={setChosen} test={`${test}-improve-session`} />
     </div>
     {blocked && <div className="small muted" data-testid={`${test}-improve-blocked`}>{blocked}</div>}
-    {!improving.length && <div className="agentsys-empty small muted" data-testid={`${test}-iterations-empty`}>No session yet. Each round changes a candidate copy, runs the cases again and reports regressions: a case that passed before and fails now. Nothing is applied without you.</div>}
+    {!improving.length && <div className="agentsys-empty small muted" data-testid={`${test}-iterations-empty`}>No session yet. Each round changes a candidate copy, runs the cases again and reports regressions: a case that passed before and no longer passes (it fails, gives an error or an unknown verdict). Nothing is applied without you.</div>}
     <SessionView s={s} error={error} />
     <Candidates list={candidates} open={candidate} onOpen={setCandidate} />
   </div>;
@@ -212,7 +216,7 @@ function Candidates({ list, open, onOpen }: { list: CandidateSummary[]; open: st
       <button className="vi-candidate-head small" aria-expanded={open === k.id} onClick={() => onOpen(open === k.id ? null : k.id)} data-testid={`${test}-candidate-open`}>
         <StateBadge s={k.state} /> <b>{k.summary || "Candidate"}</b>
         <span className="muted"> · round {k.iteration} · from {k.base.label}{k.fixed.length ? ` · fixes ${k.fixed.length}` : ""}</span>
-        {k.regressions.length > 0 && <span className="error-text"> · {k.regressions.length} regression{k.regressions.length === 1 ? "" : "s"}</span>}
+        {k.regressions.length > 0 && <span className="error-text" title="Cases that passed before and no longer pass (fail, error or unknown)"> · {k.regressions.length} regression{k.regressions.length === 1 ? "" : "s"}</span>}
       </button>
       {open === k.id && <CandidateView id={k.id} summary={k} />}
     </div>)}
@@ -221,7 +225,7 @@ function Candidates({ list, open, onOpen }: { list: CandidateSummary[]; open: st
 
 const CAN_EVALUATE = new Set(["proposed", "evaluated", "recommended", "regressed"]);
 function CandidateView({ id, summary }: { id: string; summary: CandidateSummary }) {
-  const { c, target, act, busy, readOnly, apply, caseTitle, ticks, test, go } = useVi();
+  const { c, target, act, busy, readOnly, apply, caseTitle, ticks, test, go, agentReady } = useVi();
   const [k, setK] = useState<Candidate | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -232,7 +236,10 @@ function CandidateView({ id, summary }: { id: string; summary: CandidateSummary 
   const x: Candidate = k ?? { ...summary, targetId: target.id, rationale: "", gaps: [], diff: [], diagnostics: [] };
   const stale = x.base.digest !== target.current.digest;
   const open = !["applied", "stale", "discarded", "invalid"].includes(x.state);
+  // while it is applied, nothing else may change it: no evaluation, second apply or discard
+  const applying = x.state === "applying";
   const evaluate = async () => {
+    if (!(await agentReady())) return;
     const r = await act("Evaluate candidate", (rid) => c.evaluateCandidate(x.id, rid), ["session", "candidate"], { candidate: x.id });
     if (r) go("evaluate", { session: r.id });
   };
@@ -243,12 +250,13 @@ function CandidateView({ id, summary }: { id: string; summary: CandidateSummary 
   return <div className="vi-candidate-view" data-testid={`${test}-candidate-view`} data-candidate={x.id} data-state={x.state}>
     {error && <div className="small error-text">{error}</div>}
     {stale && open && <div className="small error-text">The design changed since this candidate was made ({x.base.label} → {target.current.label}): it cannot be applied.</div>}
+    {applying && <div className="small" role="status" data-testid={`${test}-candidate-applying`}>This candidate is being applied now.</div>}
     {x.applied && <div className="small">Applied {when(x.applied.at)} as {x.applied.label}.</div>}
     {x.rationale && <MarkdownView text={x.rationale} />}
     <Gaps gaps={x.gaps} caseTitle={caseTitle} />
     {(x.fixed.length > 0 || x.regressions.length > 0) && <div className="small">
       {x.fixed.length > 0 && <div data-testid={`${test}-candidate-fixed`}><b>Fixed:</b> {x.fixed.map(caseTitle).join(", ")}</div>}
-      {x.regressions.length > 0 && <div className="error-text" data-testid={`${test}-candidate-regressions`}><b>Regressions</b> (passed before, fail now): {x.regressions.map(caseTitle).join(", ")}</div>}
+      {x.regressions.length > 0 && <div className="error-text" data-testid={`${test}-candidate-regressions`}><b>Regressions</b> (passed before, no longer pass: fail, error or unknown): {x.regressions.map(caseTitle).join(", ")}</div>}
     </div>}
     {x.diff.length > 0 && <table className="wf-table vi-diff small" data-testid={`${test}-candidate-diff`}>
       <thead><tr><th>Change</th><th>Where</th><th>Before</th><th>After</th></tr></thead>
@@ -257,13 +265,25 @@ function CandidateView({ id, summary }: { id: string; summary: CandidateSummary 
     {x.diagnostics.length > 0 && <ul className="as-diags small">{x.diagnostics.map((d, i) => <li key={i} className={d.severity === "error" ? "error-text" : "muted"}><code>{d.location || "·"}</code> {d.message}</li>)}</ul>}
     <ScoreView score={x.score} title="Training cases on the candidate" caseTitle={caseTitle} />
     <ScoreView score={x.final} title="Final check (with holdouts)" caseTitle={caseTitle} test={`${test}-candidate-final`} />
+    {open && <Verification k={x} />}
     {k?.definition && <details className="small"><summary>Full candidate definition</summary><pre className="as-pre vi-json">{JSON.stringify(k.definition, null, 2)}</pre></details>}
     <div className="as-row">
-      <button className="btn small" disabled={!!readOnly || !!busy || !CAN_EVALUATE.has(x.state) || !target.execution.available} onClick={() => void evaluate()} data-testid={`${test}-candidate-evaluate`}
+      <button className="btn small" disabled={!!readOnly || !!busy || applying || !CAN_EVALUATE.has(x.state) || !target.execution.available} onClick={() => void evaluate()} data-testid={`${test}-candidate-evaluate`}
         title="Run it on the training cases, the holdouts and the regression check">{x.state === "proposed" ? "Evaluate" : "Evaluate again"}</button>
-      <button className="btn small primary" disabled={!!readOnly || !!busy || !open} onClick={() => void apply(x)} data-testid={`${test}-candidate-apply`}>Apply…</button>
-      <button className="btn small" disabled={!!readOnly || !!busy || !open} onClick={() => void discard()} data-testid={`${test}-candidate-discard`}>Discard</button>
+      <button className="btn small primary" disabled={!!readOnly || !!busy || !open || applying} onClick={() => void apply(x)} data-testid={`${test}-candidate-apply`}>Apply…</button>
+      <button className="btn small" disabled={!!readOnly || !!busy || !open || applying} onClick={() => void discard()} data-testid={`${test}-candidate-discard`}>Discard</button>
       {x.score && <span className="small muted">training {tally(x.score.training)}{x.final ? ` · holdouts ${tally(x.final.holdout)}` : ""}</span>}
     </div>
+  </div>;
+}
+
+/** Whether the server would apply the candidate as verified now, and if not, why (read again on every case change). */
+function Verification({ k }: { k: CandidateSummary }) {
+  const { caseTitle, test } = useVi();
+  const v = k.verification;
+  if (!v) return null;
+  return <div className={`small ${v.verified ? "" : "error-text"}`} data-testid={`${test}-candidate-verification`} data-verified={v.verified ? "yes" : "no"}>
+    {v.verified ? <b>Verified on the current version and cases.</b> : <><b>Not verified:</b> {v.reasons.join("; ")}.</>}
+    {(k.unsure ?? []).length > 0 && <div className="muted">Not comparable (error or unknown verdict): {(k.unsure ?? []).map(caseTitle).join(", ")}</div>}
   </div>;
 }
