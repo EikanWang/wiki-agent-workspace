@@ -177,7 +177,7 @@
 .as-dock[data-open=false] > .as-dock-tabs { flex-direction: column; flex-wrap: nowrap; padding: 4px 2px; border-bottom: none; overflow: auto; }
 .as-dock[data-open=false] > .as-dock-tabs > [role=tab] { writing-mode: vertical-rl; padding: 8px 3px; }
 .as-dock[data-open=false] .as-dock-tools { order: -1; margin: 0 0 4px; }
-@media (width > 900px) {
+@media not all and (max-width: 900px) {
   .as-designer .ncv-palette:has(+ .splitter.folded) { display: none; }
 }
 .as-dock-tabs button { max-width: 100%; overflow-wrap: anywhere; }
