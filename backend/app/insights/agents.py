@@ -213,11 +213,9 @@ async def turn(ctx: Any, eff: dict[str, Any], prompt: str, title: str) -> str:
         if spec["kind"] != "system":
             raise ApiError(400, "AGENT_SYSTEM_NOT_HERE", "Studio workflows answer wiki discussions and Wiki chats only")
         p.team_spec = json.loads(json.dumps(spec))
-        dflt = ctx.providers.default_provider()
-        eff["system_name"] = spec["name"]
-        eff["team_agents"] = [{"id": a.get("id"), "name": a.get("name"), "provider": a.get("provider") or dflt,
-                               "model": a.get("model"), "variant": a.get("variant")}
-                              for _, a in agent_actions.team_agents(spec)]
+        receipt = agent_dispatch.team_receipt(spec)  # (the frozen snapshot: what the run's turns use)
+        eff["system_name"] = receipt["system_name"]
+        eff["team_agents"] = [{k: a[k] for k in ("id", "name", "provider", "model", "variant")} for a in receipt["team_agents"]]
         if not await agent_actions.available(ctx, final["provider"]):  # (the session is only the run's record)
             for name in ctx.providers.adapters:
                 if await agent_actions.available(ctx, name):

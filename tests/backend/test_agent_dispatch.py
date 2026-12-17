@@ -268,9 +268,9 @@ async def test_team_overrides_clear_and_inherit_and_ignore_the_global_defaults(r
         tree = agent_dispatch.team_spec(h.ctx, {"system_id": team, **cfg}, **kw)["tree"]
         return {a["id"]: (a.get("provider"), a.get("model"), a.get("variant")) for _, a in agent_systems.walk(tree)}
 
-    # (a member naming no agent CLI gets the default one, frozen in the checked snapshot)
-    own = {"lead": ("codex", "gpt-5", "high"), "coder": ("opencode", "prov/coder", "low"), "plain": ("opencode", None, None)}
-    # the configuration's own (single-agent) fields and the app's defaults never reach the members
+    # (a member naming no agent CLI and no model gets the default agent, model and level, frozen in the snapshot)
+    own = {"lead": ("codex", "gpt-5", "high"), "coder": ("opencode", "prov/coder", "low"), "plain": ("opencode", "prov/global", "max")}
+    # the configuration's own (single-agent) fields never reach the members (the app's defaults only those naming none)
     assert agents({"provider": "opencode", "model": "prov/global", "variant": "max"}) == own
     assert agents({"team_provider": "", "team": {"provider": ""}}) == own
     # an empty model / variant clears it for every member; a field left out is inherited
@@ -621,3 +621,65 @@ async def test_team_jobs_keep_the_team_they_ran_with_after_it_is_edited(running_
         assert last["type"] == "failed" and last["payload"]["code"] == code
     assert not ran
     assert agent_dispatch.with_team_spec({"a": 1}, {"kind": "studio", "system_id": "studio:w"}) == {"a": 1}
+
+
+async def test_nested_provider_only_members_freeze_the_actual_defaults_everywhere(running_app, fake_env):
+    from backend.app import agent_dispatch, agent_systems
+    from backend.app.models import Job
+
+    h = await running_app()
+    api, ctx, jobs = h.api, h.ctx, h.ctx.jobs
+    inner = await design(api, [{"id": "w", "name": "Worker", "provider": "opencode"},  # provider only
+                               {"id": "own", "name": "Own", "provider": "opencode", "model": "prov/own"}])
+    outer = (await api.post("/api/v1/agent-systems", json={"template": "blank"})).json()["id"]
+    r = await api.put(f"/api/v1/agent-systems/{outer}", json={
+        "name": "Outer", "entry": "lead", "edges": [{"source": "lead", "target": "m", "kind": "delegate"}],
+        "agents": [{"id": "lead", "name": "Lead", "provider": "opencode"},
+                   {"id": "m", "name": "M", "role": "the inner team", "type": "module", "system_id": inner}]})
+    assert r.status_code == 200, r.text
+    ctx.providers.defaults = {"provider": "opencode", "model": "prov/dflt", "variant": "high"}
+
+    def agents(spec):
+        return {(p, a["id"]): (a.get("provider"), a.get("model"), a.get("variant")) for p, a in agent_systems.walk(spec["tree"])}
+
+    spec = agent_dispatch.team_spec(ctx, {"system_id": outer})
+    frozen = {("", "lead"): ("opencode", "prov/dflt", "high"), ("m", "w"): ("opencode", "prov/dflt", "high"),
+              ("m", "own"): ("opencode", "prov/own", None)}  # (a member's own model: never the default)
+    assert agents(spec) == frozen
+    # explicit clears and run overrides win over the defaults, at every level
+    assert agents(agent_dispatch.team_spec(ctx, {"system_id": outer, "team_model": ""})) == {
+        ("", "lead"): ("opencode", None, None), ("m", "w"): ("opencode", None, None), ("m", "own"): ("opencode", None, None)}
+    assert set(agents(agent_dispatch.team_spec(ctx, {"system_id": outer, "team_model": "prov/x"})).values()) == {("opencode", "prov/x", None)}
+    # the defaults change after the check: the run, its turns and the job's receipt use the frozen values
+    cfg = {"feature": "review", "system_id": outer}
+    spec = agent_dispatch.team_spec(ctx, cfg)
+    ctx.providers.defaults = {"provider": "opencode", "model": "prov/later", "variant": "low"}
+    sid = await new_session(api)
+    jid = jobs.enqueue_turn(session_id=sid, thread_id=None, prompt="p", agent_message_id=None, kind="review",
+                            context=agent_dispatch.with_team_spec({"_agent_effective": cfg}, spec))
+    ev = await api.wait_job(jid)
+    assert ev[-1]["type"] == "completed", ev[-1]
+    receipt = (await api.get(f"/api/v1/jobs/{jid}")).json()["agent_config"]["team_run"]
+    assert {(a["path"], a["id"]): (a["provider"], a["model"], a["variant"]) for a in receipt["team_agents"]} == frozen
+    run = agent_systems.load_run(ctx, next(e["payload"]["run_id"] for e in ev if e["type"] == "agent_system"))
+    with ctx.db.read() as s:
+        used = [json.loads(s.get(Job, st["job_id"]).context_json)["agent_config"] for st in run["steps"] if st.get("job_id")]
+    assert used and all((u["model"], u.get("variant")) == ("prov/dflt", "high") for u in used if u.get("model") != "prov/own")
+    assert not any("later" in json.dumps(u) for u in used)
+
+
+async def test_a_run_stopped_before_it_starts_is_settled(running_app):
+    from backend.app import agent_systems
+
+    h = await running_app()
+    team = await design(h.api, [{"id": "lead", "name": "Lead"}])
+    run = agent_systems.start_run(h.ctx, team, "task")
+    rid = run["id"]
+    agent_systems._TASKS[rid].cancel()  # (before the run's task ever ran: its own cleanup never runs)
+    for _ in range(50):
+        await asyncio.sleep(0.02)
+        if rid not in agent_systems._TASKS:
+            break
+    assert rid not in agent_systems._TASKS and rid not in agent_systems._LIVE
+    done = await wait_run(h.api, rid, timeout=5)
+    assert done["status"] == "cancelled" and done["finished"]

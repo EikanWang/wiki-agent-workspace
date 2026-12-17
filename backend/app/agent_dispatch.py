@@ -219,6 +219,12 @@ def team_spec(ctx: Any, config: dict[str, Any], *, read_only: bool = False) -> d
                 a[k] = ov[k]  # (a model named without a provider is for the run's default provider)
         if not a.get("provider") and dflt:
             a["provider"] = dflt  # (frozen: a default changed before the run does not reach the checked snapshot)
+        if (a.get("provider") and not (a.get("model") or a.get("variant")) and not a.get("cleared")
+                and ctx.providers is not None):
+            # (frozen too: the app's default model and reasoning level of that provider, as the turns run them and the
+            # receipts show them; a model or level cleared for this run keeps the provider's own default for both)
+            dm, dv = ctx.providers.default_model(a["provider"])
+            a["model"], a["variant"] = dm or None, dv or None
         if read_only:
             a["read_only"] = True
     spec = {"kind": "system", "system_id": sid, "name": tree["name"], "tree": tree, "overrides": ov,

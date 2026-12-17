@@ -852,10 +852,9 @@ class Orchestrator:
         if not provider:
             return None
         model, variant = clean_model(a.get("model"), a.get("variant"))
-        cleared = set(a.get("cleared") or [])  # (cleared for this run, agent_dispatch.team_spec: the provider's own default)
-        if not (model or variant) and providers is not None:
-            dm, dv = providers.default_model(provider)
-            model, variant = (None if "model" in cleared else dm), (None if "variant" in cleared else dv)
+        # (cleared for this run, agent_dispatch.team_spec: the provider's own default, never the app's)
+        if not (model or variant) and not a.get("cleared") and providers is not None:
+            model, variant = providers.default_model(provider)
         return {"provider": provider, **({"model": model} if model else {}), **({"variant": variant} if variant else {}),
                 "source": "team"}
 
@@ -1167,8 +1166,38 @@ def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discus
            "attachments": list(attachments or []), "resumed_from": resume if folder.name != rid else None, "workdir": workdir}
     _LIVE[rid] = run
     _save_run(ctx, run)
-    _TASKS[rid] = asyncio.get_running_loop().create_task(Orchestrator(ctx, run).execute())
+    task = _TASKS[rid] = asyncio.get_running_loop().create_task(Orchestrator(ctx, run).execute())
+    task.add_done_callback(lambda t: _finalize_unstarted(ctx, run, t))
     return run
+
+
+def _finalize_unstarted(ctx: Any, run: dict[str, Any], task: asyncio.Task) -> None:
+    """A run whose task ended without its own cleanup (stopped before `execute` began): settled as cancelled."""
+    rid = run["id"]
+    if _TASKS.get(rid) is task:
+        _TASKS.pop(rid, None)
+    if run.get("status") != "running" and _LIVE.get(rid) is not run:
+        return
+    if run.get("status") == "running":
+        run.update(status="cancelled", error=run.get("error") or "you stopped the run")
+        for st in run["steps"]:
+            if st["status"] in ("queued", "running", "waiting"):
+                st.update(status="cancelled", ended=_now())
+        for fut in (_GATES.pop(rid, None) or {}).values():
+            if not fut.done():
+                fut.cancel()
+        run.update(finished=run.get("finished") or _now(), waiting=None, waitings=[])
+        try:
+            _save_run(ctx, run)
+        except Exception:  # pragma: no cover - the database is gone (shutdown)
+            log.exception("could not save the stopped run %s", rid)
+        for fn in list(_LISTENERS.get(rid, [])):
+            try:
+                fn()
+            except Exception:  # pragma: no cover - a listener never stops the run
+                log.exception("agent system run listener failed")
+    if _LIVE.get(rid) is run:
+        _LIVE.pop(rid, None)
 
 
 # ---------------------------------------------------------------------------------------------- answering a discussion

@@ -180,10 +180,10 @@ async def test_team_overrides_only_from_the_teams_layer_up(running_app):
 
     # the app's default agent and an existing session's own model never reach the team's agents as overrides
     await put(api, "global", {"provider": "codex", "model": "gpt-5-mini", "variant": "low", "system_id": s["id"]})
-    # (a member naming no agent CLI runs the app's default one: the run's snapshot freezes that provider, never the
-    # default model or level, so a default changed before the run starts does not reach it)
+    # (a member naming no agent CLI and no model runs the app's default agent with its default model and level: the
+    # run's snapshot freezes them, so a default changed before the run starts does not reach it)
     assert h.ctx.providers.default_provider() == "codex"
-    own = {"lead": ("codex", "gpt-5", "high"), "coder": ("opencode", "prov/coder", None), "plain": ("codex", None, None)}
+    own = {"lead": ("codex", "gpt-5", "high"), "coder": ("opencode", "prov/coder", None), "plain": ("codex", "gpt-5-mini", "low")}
     eff = agent_prefs.resolve(h.ctx, "review", session_id=sid)
     assert eff["system_id"] == s["id"] and eff["provider"] == "opencode" and eff["model"] == "prov/old"  # regular fields kept
     assert not any(k.startswith("team_") for k in eff) and agents(eff) == own
