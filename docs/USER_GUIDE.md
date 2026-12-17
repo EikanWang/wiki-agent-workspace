@@ -1556,11 +1556,11 @@ profile (see **Runs** below). See
   ports and routes. Drag a node to reposition it (an open Loop by its title bar). It stays visible as you move it into
   empty canvas space to the right or below the graph.
 - **Selecting.** Click a node or a data node to select it (an open Loop by its title bar): it is tinted and drawn
-  with a solid blue outline and halo, in light and dark themes, above any other colour the node has (a warning, a
-  run state). Marked nodes (Shift+ or Ctrl+click, or a rectangle dragged on empty canvas) get a dashed outline and
-  *☑ marked*. A click on empty canvas (between the nodes, inside an open Loop's empty space, or past the edge of
-  the diagram) selects nothing and unmarks every node, so the inspector shows the workflow again. With Shift or Ctrl
-  held, such a click changes nothing.
+  with a solid blue outline and halo, in light and dark themes and at every zoom, above any other colour the node
+  has (a warning, a run state). Marked nodes (Shift+ or Ctrl+click, or a rectangle dragged on empty canvas) get a
+  dashed outline and *☑ marked*. A click on empty canvas (between the nodes, inside an open Loop's empty space, or
+  past the edge of the diagram; not a port) selects nothing and unmarks every node, so the inspector shows the
+  workflow again. With Shift or Ctrl held, such a click changes nothing.
 - **Building the graph.** The Design tab is also the editor of a native workflow.
   - **Stencils** (left of the canvas) list a data node, every handler of the registry release and the control
     nodes (Loop, Decision, Branch, Merge, Fork, Join). Focus a stencil and press **Enter** to place it, or drag it onto

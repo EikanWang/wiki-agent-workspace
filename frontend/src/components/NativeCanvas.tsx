@@ -800,7 +800,8 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
   }
   const boxes = [...Object.values(op), ...Object.values(dat)];
   // Saved positions can extend above or left of zero. Move the viewport, not the layout.
-  const left = Math.min(0, ...boxes.map(b => b.x - 20)), top = Math.min(0, ...boxes.map(b => b.y - 24));
+  // the margin keeps the outline of a selected and marked card in view at the smallest zoom (RING_GAP.room)
+  const left = Math.min(0, ...boxes.map(b => b.x - RING_GAP.room)), top = Math.min(0, ...boxes.map(b => b.y - RING_GAP.room));
   return { ents, data, edges, ports, op, dat, producer, folded, fold, left, top,
     width: Math.max(320, ...boxes.map(b => b.x + b.w)) + 60 - left,
     height: Math.max(200, ...boxes.map(b => b.y + b.h)) + 50 - top };
@@ -872,6 +873,9 @@ function isolatedGeometry(def: WDef, reg: NRegistry, layout: NLayout, key: strin
     width: Math.max(320, ...boxes.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...boxes.map((b) => b.y + b.h)) + 50 };
   return { geo, iso: { key, found: !!(focusData || focusEnt), ins, outs, producers, consumers, flow } };
 }
+/** Screen pixels from a card to the centre of its selection outline and of a mark's outline around a selection, and
+    the diagram units the outermost outline (7px and half its 2px line) needs at the smallest zoom: 8 / 0.3 ≈ 27. */
+const RING_GAP = { selected: 3.5, around: 7, room: 28 };
 function diagramPoint(e: { clientX: number; clientY: number }, svg: SVGSVGElement | null, zoom: number) {
   const r = svg?.getBoundingClientRect(), origin = svg?.viewBox.baseVal;
   return { x: (e.clientX - (r?.left ?? 0)) / zoom + (origin?.x ?? 0),
@@ -1566,9 +1570,10 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   );
   // a click on empty canvas (the sheet, the space around it, an open Loop's body) selects nothing and unmarks every node;
   // with Shift or Ctrl (adding to the marks) it keeps both
-  const blank = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+  const blank = (e: { target: EventTarget | null; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
     if (moved.current) { moved.current = false; return; }
-    if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+    // a port is not canvas, whether or not it starts a wire
+    if (e.shiftKey || e.ctrlKey || e.metaKey || (e.target as Element | null)?.closest?.(".ncv-port")) return;
     onSel(null);
     if (marks.length) onMarks?.([], false);
   };
@@ -1643,12 +1648,13 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       onMenu(key, r.left + 12, r.top + 12);
     },
   };
-  // the selection and the marks are outlined above every node, edge and run state (below the ports), so no node style hides them
+  // the selection and the marks are outlined above every node, edge and run state (below the ports), so no node style
+  // hides them; their strokes do not scale and their distance from the card is in screen pixels (RING_GAP), at any zoom
   const kindAt = new Map(ents.map((e) => [e.path, String(e.node.kind ?? "")]));
-  const ring = (key: string, what: "selected" | "marked", gap: number) => {
+  const ring = (key: string, what: "selected" | "marked", px: number) => {
     const data = key.startsWith("data:"), b = data ? dat[key.slice(5)] : op[key], k = kindAt.get(key);
     if (!b) return null;
-    const r = (data ? 14 : k === "loop" ? 12 : k === "decision" || k === "branch" ? 2 : 8) + gap;
+    const gap = px / zoom, r = (data ? 14 : k === "loop" ? 12 : k === "decision" || k === "branch" ? 2 : 8) + gap;
     const box = { x: b.x - gap, y: b.y - gap, width: b.w + 2 * gap, height: b.h + 2 * gap, rx: r };
     return (
       <g key={`${what}|${key}`} className={`ncv-ring ${what}`} data-testid="ncv-ring" data-key={key} data-ring={what}>
@@ -1805,8 +1811,8 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
         );
       })}
       <g className="ncv-rings" aria-hidden="true">
-        {marks.map((m) => ring(m, "marked", m === sel ? 10 : 5))}
-        {sel && ring(sel, "selected", 5)}
+        {sel && ring(sel, "selected", RING_GAP.selected)}
+        {marks.map((m) => ring(m, "marked", m === sel ? RING_GAP.around : RING_GAP.selected))}
       </g>
       <g className="ncv-handles">
         {ents.flatMap((e) => {
