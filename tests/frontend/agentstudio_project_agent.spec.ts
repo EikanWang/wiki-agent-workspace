@@ -159,7 +159,7 @@ test("lost start and turn responses retry the original requests, then identical 
     await page.route(pattern, async route => {
       ids.push(route.request().postDataJSON().requestId);
       const response = await route.fetch();
-      if (ids.length === 1) await route.fulfill({ status: 502, json: { error: { code: "lost", message: "Lost reply" } } });
+      if (ids.length === 1 || ids.length === 3) await route.fulfill({ status: 502, json: { error: { code: "lost", message: "Lost reply" } } });
       else await route.fulfill({ response });
     });
   }
@@ -169,7 +169,7 @@ test("lost start and turn responses retry the original requests, then identical 
   await pa.getByTestId("as-pa-start").click();
   await expect(pa).toHaveAttribute("data-state", "ready");
   expect(starts).toEqual([starts[0], starts[0]]);
-  await request.post("/e2e/agent-replies", { data: [QUESTIONS, block({ reply: "Second turn." })] });
+  await request.post("/e2e/agent-replies", { data: [QUESTIONS, block({ reply: "Second turn." }), block({ reply: "Third turn." })] });
   await pa.getByTestId("as-pa-text").fill(NEEDS);
   await pa.getByTestId("as-pa-discuss").click();
   await expect(pa.getByTestId("as-pa-error")).toContainText("Lost reply");
@@ -178,11 +178,18 @@ test("lost start and turn responses retry the original requests, then identical 
   expect(turns).toEqual([turns[0], turns[0]]);
   await pa.getByTestId("as-pa-text").fill(NEEDS);
   await pa.getByTestId("as-pa-discuss").click();
+  await expect(pa.getByTestId("as-pa-error")).toContainText("Lost reply");
+  await pa.getByTestId("as-pa-new").click();
+  await pa.getByTestId("as-pa-thread").click();
   await expect(await answered(pa, 2)).toContainText("Second turn.");
   expect(turns[2]).not.toBe(turns[0]);
+  await pa.getByTestId("as-pa-text").fill(NEEDS);
+  await pa.getByTestId("as-pa-discuss").click();
+  await expect(await answered(pa, 3)).toContainText("Third turn.");
+  expect(turns[3]).not.toBe(turns[2]);
   const history = await call("GET", "/studio/stores/projagentretry/planner");
   expect(history.body.threads).toHaveLength(1);
-  expect(history.body.threads[0].messages).toBe(4);
+  expect(history.body.threads[0].messages).toBe(6);
 });
 
 for (const leave of ["close", "switch"]) test(`a delayed create cannot navigate after planner ${leave}`, async ({ page, request }) => {

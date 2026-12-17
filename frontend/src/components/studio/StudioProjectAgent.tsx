@@ -28,8 +28,9 @@ type Answer = { choices: string[]; custom: string };
 const errorsOf = (l: Diag[] | undefined) => (l ?? []).filter((d) => (d.severity ?? "error") === "error");
 
 /** A failed POST may already have committed. Retry the same payload against its original receipt. */
-function useRetryPost<T>(tag: string) {
+function useRetryPost<T>(tag: string, threadId?: string) {
   const attempt = useRef<{ key: string; id: string } | null>(null);
+  useEffect(() => { attempt.current = null; }, [threadId]);
   return async (path: string, body: object) => {
     const key = JSON.stringify([path, body]);
     const id = attempt.current?.key === key ? attempt.current.id : requestId(tag);
@@ -49,10 +50,10 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
   onClose: () => void;
 }) {
   const base = storePath(store);
-  const startThread = useRetryPost<Thread>("planner-thread");
-  const postTurn = useRetryPost<{ answer: string }>("planner-msg");
   const [status, setStatus] = useState<Status | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
+  const startThread = useRetryPost<Thread>("planner-thread", thread?.thread);
+  const postTurn = useRetryPost<{ answer: string }>("planner-msg", thread?.thread);
   const [cli, setCli] = useState<CliChoice>({ provider: "", model: "", variant: "" });
   const [text, setText] = useState("");
   // the author's choices and own answers to the questions of the agent's last answer (`to`), sent with any message
@@ -204,7 +205,7 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
       {status.available && cli.provider && <p className="small muted">{String(status.behaviour[cli.provider] ?? "")}</p>}
       {!!status.threads.length && <div className="small muted" data-testid="as-pa-threads">Earlier conversations:
         <ul>{status.threads.map((t) => <li key={t.thread} data-testid="as-pa-thread-row" data-thread={t.thread}>
-          <button className="link-btn" onClick={() => open(t.thread)} data-testid="as-pa-thread" data-project={t.project ?? ""}>{t.title}</button>
+          <button className="link-btn" disabled={busy} onClick={() => open(t.thread)} data-testid="as-pa-thread" data-project={t.project ?? ""}>{t.title}</button>
           {" "}<span data-testid="as-pa-thread-info">({answeringWith(t)}, {t.messages} messages{t.project ? ", project created" : ""})</span>
         </li>)}</ul>
       </div>}

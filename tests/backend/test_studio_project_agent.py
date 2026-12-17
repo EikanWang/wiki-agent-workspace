@@ -293,4 +293,11 @@ async def test_refinement_keeps_the_complete_latest_open_design_and_repairs_bad_
     assert json.loads(design) == first["plan"]["design"]
     assert "workflows.1.workflow.returns: returns must be a list" in retry
     assert "workflows.0.workflow.nodes.Repeat.data: data must be an object" in last
+    for ref in ({"id": [], "revision": 1}, {"id": "child", "revision": 2**65}):
+        broken = plan()
+        broken["workflows"][0]["workflow"]["nodes"]["Child"] = {"kind": "workflowAgent", "workflow": ref}
+        _queue(broken, original)
+        _, fixed = await _say(h, t, "Revise the first workflow", mode="propose")
+        assert fixed["status"] == "done" and fixed["plan"]["valid"]
+        assert "workflow requires a string id" in _turns()[-1]["prompt"]
     assert await _projects(h) == []

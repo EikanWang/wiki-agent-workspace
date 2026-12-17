@@ -826,8 +826,12 @@ def _design_problems(design: Any) -> list[dict[str, Any]]:
                     if not isinstance(arms, list) or any(not isinstance(a, dict) or not isinstance(a.get("node"), str)
                                                         for a in arms):
                         out.append(service.diag(f"{where}.arms", "invalid_design", "fork arms must list node targets"))
-                elif node["kind"] == "workflowAgent" and not isinstance(node.get("workflow"), dict):
-                    out.append(service.diag(f"{where}.workflow", "invalid_design", "workflow must be an object"))
+                elif node["kind"] == "workflowAgent":
+                    ref = node.get("workflow")
+                    if (not isinstance(ref, dict) or not isinstance(ref.get("id"), str) or not ref["id"].strip()
+                            or type(ref.get("revision")) is not int or not 0 < ref["revision"] < 2**63):
+                        out.append(service.diag(f"{where}.workflow", "invalid_design",
+                                                "workflow requires a string id and a positive integer revision"))
         scope(wf, "design.workflow")
     return out
 
