@@ -448,22 +448,27 @@ async def test_simultaneous_manual_reviews_of_a_pr_start_once(running_app, works
     api = h.api
     real = batch_review.start_review
     started = []
+    preparing, release = asyncio.Event(), asyncio.Event()
 
     async def slow(ctx, item):  # a slow GitHub: the review is registered only after this
         started.append(item["number"])
-        await asyncio.sleep(0.3)
+        preparing.set()
+        await release.wait()
         return await real(ctx, item)
 
     monkeypatch.setattr(batch_review, "start_review", slow)
     url = "/api/v1/github/pr/pytorch/pytorch/7/agent-review"
     first = asyncio.create_task(api.post(url, json={"workspace_id": ws}))
-    await asyncio.sleep(0.05)
-    assert batch_review.status()["running"] == {"pytorch/pytorch#7": "preparing"}  # reserved while it starts
-    second = await api.post(url, json={"workspace_id": ws})
-    assert second.status_code == 409, second.text
-    b = await api.post("/api/v1/github/batch-review", json={"prs": [{"repo": "pytorch/pytorch", "number": 7}], "workspace_id": ws})
-    assert b.json()["queued"] == [] and b.json()["skipped"], b.text
-    r = await first
+    try:
+        await asyncio.wait_for(preparing.wait(), timeout=10)
+        assert batch_review.status()["running"] == {"pytorch/pytorch#7": "preparing"}
+        second = await api.post(url, json={"workspace_id": ws})
+        assert second.status_code == 409, second.text
+        b = await api.post("/api/v1/github/batch-review", json={"prs": [{"repo": "pytorch/pytorch", "number": 7}], "workspace_id": ws})
+        assert b.json()["queued"] == [] and b.json()["skipped"], b.text
+    finally:
+        release.set()
+        r = await first
     assert r.status_code == 202, r.text
     assert started == [7] and batch_review.status()["running"] == {}  # released once registered
     assert (await api.post(url, json={"workspace_id": ws})).status_code == 409  # now the registered review guards it

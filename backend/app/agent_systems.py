@@ -852,9 +852,12 @@ class Orchestrator:
         if not provider:
             return None
         model, variant = clean_model(a.get("model"), a.get("variant"))
-        # (cleared for this run, agent_dispatch.team_spec: the provider's own default, never the app's)
-        if not (model or variant) and not a.get("cleared") and providers is not None:
-            model, variant = providers.default_model(provider)
+        # (a snapshot of agent_dispatch.team_spec has its defaults resolved already, empty ones included: a default
+        # chosen after it was checked never reaches its turns)
+        if not (model or variant) and not a.get("defaults_resolved") and providers is not None:
+            from .agent_dispatch import inherited_default
+
+            model, variant = inherited_default(providers, provider, a.get("cleared"))
         return {"provider": provider, **({"model": model} if model else {}), **({"variant": variant} if variant else {}),
                 "source": "team"}
 

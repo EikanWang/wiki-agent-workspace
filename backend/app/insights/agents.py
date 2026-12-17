@@ -215,7 +215,7 @@ async def turn(ctx: Any, eff: dict[str, Any], prompt: str, title: str) -> str:
         p.team_spec = json.loads(json.dumps(spec))
         receipt = agent_dispatch.team_receipt(spec)  # (the frozen snapshot: what the run's turns use)
         eff["system_name"] = receipt["system_name"]
-        eff["team_agents"] = [{k: a[k] for k in ("id", "name", "provider", "model", "variant")} for a in receipt["team_agents"]]
+        eff["team_agents"] = [{k: a[k] for k in ("id", "name", "provider", "model", "variant", "path")} for a in receipt["team_agents"]]
         if not await agent_actions.available(ctx, final["provider"]):  # (the session is only the run's record)
             for name in ctx.providers.adapters:
                 if await agent_actions.available(ctx, name):

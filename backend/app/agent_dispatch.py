@@ -190,7 +190,8 @@ def team_spec(ctx: Any, config: dict[str, Any], *, read_only: bool = False) -> d
     agent of the snapshot (modules included) and never saved: `config["team"]` = {provider?, model?, variant?} (or
     `team_provider` / `team_model` / `team_variant`); a model or variant without a provider is only given to the agents
     whose provider is the run's default one or that name none. `read_only`: every agent of the run is read only.
-    Raises ApiError (404 AGENT_SYSTEM_NOT_FOUND, 400 INVALID_MODULE / EMPTY_SYSTEM / UNKNOWN_PROVIDER, 503)."""
+    Raises ApiError (404 AGENT_SYSTEM_NOT_FOUND, 400 INVALID_MODULE / EMPTY_SYSTEM / UNKNOWN_PROVIDER, 503 (also
+    PROVIDER_UNAVAILABLE: a member naming no agent when the app has no default one))."""
     from . import agent_systems
 
     sid = str((config or {}).get("system_id") or "").strip()
@@ -219,12 +220,16 @@ def team_spec(ctx: Any, config: dict[str, Any], *, read_only: bool = False) -> d
                 a[k] = ov[k]  # (a model named without a provider is for the run's default provider)
         if not a.get("provider") and dflt:
             a["provider"] = dflt  # (frozen: a default changed before the run does not reach the checked snapshot)
-        if (a.get("provider") and not (a.get("model") or a.get("variant")) and not a.get("cleared")
-                and ctx.providers is not None):
+        if not a.get("provider"):
+            # (fail closed: a member left without an agent would run whichever default is chosen after the check)
+            raise ApiError(503, "PROVIDER_UNAVAILABLE", f"{a.get('name') or a.get('id')}: no default agent provider "
+                           "configured for the team's agents that name none")
+        if a.get("provider") and not (a.get("model") or a.get("variant")) and ctx.providers is not None:
             # (frozen too: the app's default model and reasoning level of that provider, as the turns run them and the
-            # receipts show them; a model or level cleared for this run keeps the provider's own default for both)
-            dm, dv = ctx.providers.default_model(a["provider"])
-            a["model"], a["variant"] = dm or None, dv or None
+            # receipts show them; a cleared model takes the level with it (the provider's own default for both), a
+            # cleared level keeps the inherited model)
+            a["model"], a["variant"] = inherited_default(ctx.providers, a["provider"], a.get("cleared"))
+        a["defaults_resolved"] = True  # (also when it stays empty: no default chosen later reaches the run)
         if read_only:
             a["read_only"] = True
     spec = {"kind": "system", "system_id": sid, "name": tree["name"], "tree": tree, "overrides": ov,
@@ -235,6 +240,15 @@ def team_spec(ctx: Any, config: dict[str, Any], *, read_only: bool = False) -> d
     while len(_ISSUED) > _ISSUED_MAX:
         _ISSUED.popitem(last=False)
     return spec
+
+
+def inherited_default(providers: Any, provider: str, cleared: Any) -> tuple[str | None, str | None]:
+    """The app's default (model, level) a member naming neither inherits, after this run's clears."""
+    cleared = set(cleared or [])
+    if "model" in cleared:
+        return None, None
+    dm, dv = providers.default_model(provider)
+    return dm or None, (None if "variant" in cleared else (dv or None))
 
 
 def new_token() -> str:

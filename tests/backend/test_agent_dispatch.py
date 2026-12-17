@@ -275,7 +275,9 @@ async def test_team_overrides_clear_and_inherit_and_ignore_the_global_defaults(r
     assert agents({"team_provider": "", "team": {"provider": ""}}) == own
     # an empty model / variant clears it for every member; a field left out is inherited
     assert agents({"team_model": ""}) == {"lead": ("codex", None, "high"), "coder": ("opencode", None, "low"), "plain": ("opencode", None, None)}
-    assert agents({"team_variant": None}) == {"lead": ("codex", "gpt-5", None), "coder": ("opencode", "prov/coder", None), "plain": ("opencode", None, None)}
+    # (only the level cleared: a member naming neither keeps inheriting the default model)
+    assert agents({"team_variant": None}) == {"lead": ("codex", "gpt-5", None), "coder": ("opencode", "prov/coder", None),
+                                              "plain": ("opencode", "prov/global", None)}
     # a model without a provider: only for the members of the default agent CLI (or naming none)
     assert agents({"team_model": "prov/m"}) == {**own, "coder": ("opencode", "prov/m", "low"), "plain": ("opencode", "prov/m", None)}
     # a provider: every member; models of another provider are dropped unless one is given
@@ -396,7 +398,8 @@ async def test_stopping_a_team_job_waits_for_its_turns_before_the_callback(runni
         with h.ctx.db.read() as s:
             if s.query(Job).filter(Job.kind == "agentsys", Job.status == "running").count():
                 break
-    await asyncio.sleep(0.3)
+    else:
+        raise AssertionError("team did not start its first turn")
     await jobs.cancel(jid)
     ev = await asyncio.wait_for(api.wait_job(jid), 20)
     assert ev[-1]["type"] == "cancelled", ev[-1]
@@ -497,7 +500,8 @@ async def test_cleared_team_models_run_the_providers_own_default_not_the_apps(ru
     assert not any("cleared" in a for a in agent_systems.system(ctx, team)["agents"])  # (never in the design)
 
 
-async def test_a_cli_cancelled_while_its_process_is_created_is_stopped(tmp_path):
+async def test_a_cli_cancelled_while_its_process_is_created_is_stopped(tmp_path, monkeypatch):
+    import signal
     import sys
 
     from backend.app.agents.base import SubprocessTurn
@@ -507,7 +511,7 @@ async def test_a_cli_cancelled_while_its_process_is_created_is_stopped(tmp_path)
         async def events(self):  # pragma: no cover - not read here
             yield None
 
-    t = Turn([sys.executable, "-c", f"import time; time.sleep(3); open({str(marker)!r}, 'w').write('x')"], cwd=tmp_path)
+    t = Turn([sys.executable, "-c", f"import time; time.sleep(30); open({str(marker)!r}, 'w').write('x')"], cwd=tmp_path)
     real = asyncio.create_subprocess_exec
 
     async def slow_create(*a, **kw):
@@ -517,14 +521,10 @@ async def test_a_cli_cancelled_while_its_process_is_created_is_stopped(tmp_path)
 
     import backend.app.agents.base as base
 
-    orig = base.asyncio.create_subprocess_exec
-    base.asyncio.create_subprocess_exec = slow_create
-    try:
-        await t.start()
-    finally:
-        base.asyncio.create_subprocess_exec = orig
-    assert t.proc.returncode is not None and t.cancelled
-    await asyncio.sleep(3.5)
+    monkeypatch.setattr(base.asyncio, "create_subprocess_exec", slow_create)
+    await t.start()
+    # (stopped by its signal, long before its 30 s sleep ends: it never wrote the file)
+    assert t.cancelled and t.proc.returncode in (-signal.SIGTERM, -signal.SIGKILL)
     assert not marker.exists()
 
 
@@ -649,6 +649,9 @@ async def test_nested_provider_only_members_freeze_the_actual_defaults_everywher
     # explicit clears and run overrides win over the defaults, at every level
     assert agents(agent_dispatch.team_spec(ctx, {"system_id": outer, "team_model": ""})) == {
         ("", "lead"): ("opencode", None, None), ("m", "w"): ("opencode", None, None), ("m", "own"): ("opencode", None, None)}
+    # only the level cleared: the provider-only members keep the inherited default model (nested too)
+    assert agents(agent_dispatch.team_spec(ctx, {"system_id": outer, "team_variant": ""})) == {
+        ("", "lead"): ("opencode", "prov/dflt", None), ("m", "w"): ("opencode", "prov/dflt", None), ("m", "own"): ("opencode", "prov/own", None)}
     assert set(agents(agent_dispatch.team_spec(ctx, {"system_id": outer, "team_model": "prov/x"})).values()) == {("opencode", "prov/x", None)}
     # the defaults change after the check: the run, its turns and the job's receipt use the frozen values
     cfg = {"feature": "review", "system_id": outer}
@@ -683,3 +686,101 @@ async def test_a_run_stopped_before_it_starts_is_settled(running_app):
     assert rid not in agent_systems._TASKS and rid not in agent_systems._LIVE
     done = await wait_run(h.api, rid, timeout=5)
     assert done["status"] == "cancelled" and done["finished"]
+
+
+async def test_a_snapshot_resolved_without_defaults_stays_without_them(running_app, fake_env):
+    from backend.app import agent_dispatch, agent_systems
+    from backend.app.models import Job
+
+    h = await running_app()
+    api, ctx, jobs = h.api, h.ctx, h.ctx.jobs
+    team = await design(api, [{"id": "lead", "name": "Lead", "provider": "opencode"}])
+    ctx.providers.defaults = {}  # (no app default model when the team is checked)
+    cfg = {"feature": "review", "system_id": team}
+    spec = agent_dispatch.team_spec(ctx, cfg)
+    (lead,) = [a for _, a in agent_systems.walk(spec["tree"])]
+    assert (lead["provider"], lead["model"], lead["variant"], lead["defaults_resolved"]) == ("opencode", None, None, True)
+    # a default chosen afterwards reaches neither the turns nor the receipt
+    ctx.providers.defaults = {"provider": "opencode", "model": "prov/late", "variant": "max"}
+    orch = agent_systems.Orchestrator.__new__(agent_systems.Orchestrator)
+    orch.ctx = ctx
+    assert orch.wanted_model(lead) == {"provider": "opencode", "source": "team"}
+    sid = await new_session(api)
+    jid = jobs.enqueue_turn(session_id=sid, thread_id=None, prompt="p", agent_message_id=None, kind="review",
+                            context=agent_dispatch.with_team_spec({"_agent_effective": cfg}, spec))
+    ev = await api.wait_job(jid)
+    assert ev[-1]["type"] == "completed", ev[-1]
+    receipt = (await api.get(f"/api/v1/jobs/{jid}")).json()["agent_config"]["team_run"]
+    assert [(a["model"], a["variant"]) for a in receipt["team_agents"]] == [(None, None)]
+    run = agent_systems.load_run(ctx, next(e["payload"]["run_id"] for e in ev if e["type"] == "agent_system"))
+    with ctx.db.read() as s:
+        used = [json.loads(s.get(Job, st["job_id"]).context_json)["agent_config"] for st in run["steps"] if st.get("job_id")]
+    assert used and not any("late" in json.dumps(u) or "max" in json.dumps(u) for u in used)
+    assert not any("late" in str(t.get("model")) for t in turns(fake_env))
+    # a snapshot not made by team_spec (a plain run of the design) still takes the app's default, after its clears
+    plain = {"id": "x", "provider": "opencode"}
+    assert orch.wanted_model(plain) == {"provider": "opencode", "model": "prov/late", "variant": "max", "source": "team"}
+    assert orch.wanted_model({**plain, "cleared": ["variant"]}) == {"provider": "opencode", "model": "prov/late", "source": "team"}
+    assert orch.wanted_model({**plain, "cleared": ["model"]}) == {"provider": "opencode", "source": "team"}
+
+
+async def test_a_team_member_without_any_default_agent_is_refused_when_checked(running_app, monkeypatch):
+    from backend.app import agent_dispatch, agent_systems
+    from backend.app.errors import ApiError
+
+    h = await running_app()
+    ctx = h.ctx
+    team = await design(h.api, [{"id": "lead", "name": "Lead"},  # (names no agent: the run's default one)
+                                {"id": "own", "name": "Own", "provider": "opencode"}],
+                        [{"source": "lead", "target": "own", "kind": "delegate"}])
+    # agent CLIs enabled but no default one (none detected when the server started, none chosen in the app)
+    monkeypatch.setattr(ctx.providers, "defaults", {})
+    monkeypatch.setattr(ctx.providers.settings, "default_provider", None)
+    assert ctx.providers.default_provider() is None and "opencode" in ctx.providers.adapters
+    try:
+        agent_dispatch.team_spec(ctx, {"system_id": team})
+    except ApiError as exc:
+        assert (exc.status, exc.code) == (503, "PROVIDER_UNAVAILABLE") and "Lead" in exc.message
+    else:
+        raise AssertionError("a member without an agent was marked resolved")
+    # a per-run agent for the whole team, or every member naming its own, still runs
+    spec = agent_dispatch.team_spec(ctx, {"system_id": team, "team_provider": "opencode"})
+    assert {a["id"]: a["provider"] for _, a in agent_systems.walk(spec["tree"])} == {"lead": "opencode", "own": "opencode"}
+    # a default chosen afterwards makes the check pass, frozen into the snapshot
+    monkeypatch.setattr(ctx.providers, "defaults", {"provider": "opencode", "model": "prov/later"})
+    spec = agent_dispatch.team_spec(ctx, {"system_id": team})
+    assert {a["id"]: (a["provider"], a["model"]) for _, a in agent_systems.walk(spec["tree"])} == {
+        "lead": ("opencode", "prov/later"), "own": ("opencode", "prov/later")}
+
+
+async def test_insights_receipts_keep_the_module_path_of_each_agent(running_app, fake_env):
+    from backend.app.insights import agents as insights_agents
+    from backend.app.insights import llm
+    from backend.app.insights import settings as st
+    from backend.app.models import Job
+    from test_insights_agents import _in_job, _reply
+
+    h = await running_app()
+    h.ctx.extra.pop("insights_llm", None)
+    api = h.api
+    inner = await design(api, [{"id": "w", "name": "Worker", "provider": "opencode"}])
+    outer = (await api.post("/api/v1/agent-systems", json={"template": "blank"})).json()["id"]
+    r = await api.put(f"/api/v1/agent-systems/{outer}", json={
+        "name": "Outer", "entry": "lead", "edges": [{"source": "lead", "target": "m", "kind": "delegate"}],
+        "agents": [{"id": "lead", "name": "Lead", "provider": "opencode"},
+                   {"id": "m", "name": "M", "role": "the inner team", "type": "module", "system_id": inner}]})
+    assert r.status_code == 200, r.text
+    h.ctx.providers.defaults = {"provider": "opencode", "model": "prov/dflt", "variant": "high"}
+    st.save(h.ctx, {"llm": {"report": {"mode": "agent", "system_id": outer}}})
+    _reply(fake_env, "by the team")
+    j: dict = {}
+    assert await _in_job(j, llm.complete(h.ctx, "report", "write it")) == "by the team"
+    got = insights_agents.receipts(j)["report"]
+    assert {(a["path"], a["id"]): (a["provider"], a["model"], a["variant"]) for a in got["team_agents"]} == {
+        ("", "lead"): ("opencode", "prov/dflt", "high"), ("m", "w"): ("opencode", "prov/dflt", "high")}
+    assert got["system_name"] == "Outer"
+    # the same agents as the job's own team receipt
+    with h.ctx.db.read() as s:
+        job = s.query(Job).filter_by(kind="insights").order_by(Job.created_at.desc()).first()
+        team_run = json.loads(job.context_json)["agent_config"]["team_run"]
+    assert [{k: a[k] for k in ("id", "name", "provider", "model", "variant", "path")} for a in team_run["team_agents"]] == got["team_agents"]
