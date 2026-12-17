@@ -2704,6 +2704,10 @@ Open the attempt to find the exact path. Review and integrate changes yourself b
 The folder sets the agent's starting directory; provider permissions still govern what it can do. A workflow
 assigned to a remote Machine uses its own per-run folder there and requires scratch mode. The manager uses scratch.
 
+Workers receive the acceptance criteria and results of their direct dependencies so they can check reported
+values against expectations. Managers also see those criteria during updates and summaries. Long briefs can
+shorten the criteria, so put important thresholds first.
+
 **Follow the mission.** The **Board** shows the task dependencies, workers, attempts and results. Open the
 associated Studio run to inspect steps and answer workflow waits. Each accepted result releases tasks that need
 it. Enable review before launch to inspect submissions, accept them or request changes. The board keeps each

@@ -305,6 +305,13 @@ def _limits(m: dict) -> str:
             f"- fail fast: {'yes, the first failure stops new work' if f.get('failFast') else 'no'}")
 
 
+def _task_detail(task: dict) -> str:
+    """Keep the expected result alongside the task title so reviewers can interpret the actual output."""
+    title = clip(' '.join(str(task.get('title') or '').split()), 300)
+    criteria = str(task.get('criteria') or '').strip()
+    return title + (f"\n  Acceptance criteria: {clip(criteria, CRITERIA_LIMIT)}" if criteria else "")
+
+
 def _board(m: dict) -> list[tuple[str, str, str]]:
     """One (key, detail, body) entry per task: its id and state; its pool, worker, attempts, dependencies and
     title; then its error, feedback and output."""
@@ -316,7 +323,7 @@ def _board(m: dict) -> list[tuple[str, str, str]]:
                   + (f" worker `{t['worker']}`" if t.get("worker") else "")
                   + f", {len(attempts)} attempt(s)"
                   + (f", depends on {', '.join(t['dependsOn'])}" if t.get("dependsOn") else "")
-                  + f": {clip(' '.join(str(t.get('title') or '').split()), 300)}")
+                  + f": {_task_detail(t)}")
         body = []
         last = attempts[-1] if attempts else {}
         if t.get("status") in ("failed", "cancelled") and last.get("error"):
@@ -413,7 +420,7 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
         if d:
             r = _result(d)
             deps.append((f"- `{d['id']}` [{d.get('status')}]",
-                         clip(' '.join(str(d.get('title') or '').split()), 300), r["output"] if r else "(no output)"))
+                         _task_detail(d), r["output"] if r else "(no output)"))
     history = [a for a in task.get("attempts") or [] if a.get("id") != attempt.get("id")]
     lines = []
     for n, a in enumerate(history[-3:], max(len(history) - 2, 1)):

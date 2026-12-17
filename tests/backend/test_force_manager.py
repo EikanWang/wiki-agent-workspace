@@ -130,6 +130,10 @@ def test_work_prompt_is_independent():
     assert "Tech Writer" in p and "Write clearly." in p and "worker `writers:1`" in p
     assert "report to pool `analysts`" in p and "Do draft" in p and "draft done" in p
     assert "DEP-RESULT" in p and "OTHER-RESULT" not in p and "Lead the team" not in p
+    assert "Acceptance criteria: gather done" in p and "other done" not in p
+    for phase in ("update", "summary"):
+        board = fm.prompt(m, phase)
+        assert "Acceptance criteria: gather done" in board and "Acceptance criteria: other done" in board
     assert "OLD-ERROR" in p and "Shorter please" in p and "Git worktree" in p and "prefer tables" in p
     lead = fm.work_prompt(m, m["tasks"][0], dep)
     assert "report to the manager (Lead Editor)" in lead and "Pools reporting to you: `writers`" in lead
