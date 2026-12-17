@@ -1148,7 +1148,8 @@ Bastions have only ✎.
   Only `opencode` with **This server** as source can also create a new 0600
   `<work folder>/opencode/opencode.json` with supported model settings, provider lists, regions and `{env:NAME}`
   references. Custom adapters, model definitions and unsupported options are omitted, along with dependent
-  default models and provider lists. Preview flags these omissions; configure custom models separately on the
+  default models and provider lists. Preview checks layered provider settings and skips an entire provider
+  list if any entry is unsupported. It flags these omissions; configure custom models separately on the
   target. Forwarding referenced names is a separate choice. Preview works offline; creation requires SSH.
   Once the file is created or found to exist, the panel shows that result in place of the copy button and keeps
   forwarding available. No SSH settings, installs, remote shell environment, login files or keys are cloned.

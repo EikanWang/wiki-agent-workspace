@@ -170,7 +170,17 @@ def _clean(v: Any, secret: bool = False) -> Any:
     return None if secret else v
 
 
-def sanitized_opencode_config(files: list[Path] | None = None, *, partial: set[str] | None = None) -> tuple[dict[str, Any], list[str]]:
+def _merge_provider_settings(base: dict, overlay: dict) -> dict:
+    result = base.copy()
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            value = _merge_provider_settings(result[key], value)
+        result[key] = value
+    return result
+
+
+def sanitized_opencode_config(files: list[Path] | None = None, *, partial: set[str] | None = None,
+                              omitted: list[str] | None = None) -> tuple[dict[str, Any], list[str]]:
     """(the settings a machine gets, the {env:NAME} variables they refer to)."""
     merged: dict[str, Any] = {}
     for f in files if files is not None else opencode_config_files():
@@ -182,10 +192,19 @@ def sanitized_opencode_config(files: list[Path] | None = None, *, partial: set[s
             for k in KEEP_KEYS:
                 if k in d:
                     if isinstance(d[k], dict) and isinstance(merged.get(k), dict):
-                        merged[k] = {**merged[k], **d[k]}
+                        # Copy previews need the entire layered provider definition to check dependencies.
+                        if partial is not None and k == 'provider':
+                            merged[k] = _merge_provider_settings(merged[k], d[k])
+                        else:
+                            merged[k] = {**merged[k], **d[k]}
                     else:
                         merged[k] = d[k]
     clean = _clean(merged) or {}
+    if omitted is not None:
+        for key in ('model', 'small_model', 'enabled_providers', 'disabled_providers'):
+            if key in merged and (key not in clean or clean[key] != merged[key]):
+                clean.pop(key, None)
+                omitted.append(key)
     # Record dependency information before empty/secret-only definitions disappear. Never
     # pass the unsanitized definitions back to callers.
     if partial is not None and isinstance(merged.get('provider'), dict):

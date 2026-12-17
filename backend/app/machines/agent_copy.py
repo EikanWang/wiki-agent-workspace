@@ -15,7 +15,8 @@ def opencode_config(notes: list[str]):
     files = [p for p in bootstrap.opencode_config_files(include_override=False)
              if not p.is_symlink() and not p.parent.is_symlink()]
     partial: set[str] = set()
-    cfg, _ = bootstrap.sanitized_opencode_config(files, partial=partial)
+    omitted = []
+    cfg, _ = bootstrap.sanitized_opencode_config(files, partial=partial, omitted=omitted)
     # Provider extensions can store credentials under arbitrary names. Only carry region and
     # literal environment references, not free-form strings, headers, URLs or plugin options.
     providers = cfg.pop('provider', None)
@@ -34,7 +35,6 @@ def opencode_config(notes: list[str]):
                 cfg.setdefault('provider', {})[name] = {'options': safe}
     if cfg.get('$schema') != 'https://opencode.ai/config.json':
         cfg.pop('$schema', None)
-    omitted = []
     for key in ('model', 'small_model', 'enabled_providers', 'disabled_providers'):
         if key not in cfg:
             continue

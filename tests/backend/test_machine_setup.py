@@ -272,6 +272,20 @@ def test_agent_copy_skips_invalid_actions(tmp_path):
     assert any('Skipped ca' in note and 'does not exist' in note for note in preview['notes'])
 
 
+def test_agent_copy_checks_layered_providers_and_whole_lists(clean):
+    folder = clean / '.config/opencode'
+    folder.mkdir(parents=True)
+    (folder / 'config.json').write_text(json.dumps({
+        'model': 'custom/special', 'enabled_providers': ['other', '{file:provider.txt}'],
+        'provider': {'custom': {'npm': 'custom-adapter', 'options': {'region': 'us-west-2'}}}}))
+    (folder / 'opencode.jsonc').write_text(json.dumps({
+        'provider': {'custom': {'options': {'apiKey': '{env:EXAMPLE_KEY}'}}}}))
+    notes = []
+    cfg = agent_copy.opencode_config(notes)
+    assert cfg == {'provider': {'custom': {'options': {'region': 'us-west-2', 'apiKey': '{env:EXAMPLE_KEY}'}}}}
+    assert 'enabled_providers' in notes[-1] and 'model' in notes[-1]
+
+
 def test_agent_copy_partial_provider_and_script_refs(clean):
     config = clean / '.config/opencode/opencode.json'
     config.parent.mkdir(parents=True)
