@@ -680,15 +680,16 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   const runAsk = useRef(0);
   const cancelRun = useCallback(() => { runAsk.current++; }, []);
   const openTemplateWorkflow = async (revision: string) => {
-    cancelRun();
+    const n = ++navigation.current, ask = ++runAsk.current;
     const owner = items?.find((i) => i.kind === "workflow" && i.revisions.some((r) => r.revision === revision));
     if (!owner) {
       reload();
       onMsg({ text: "Refreshing project workflows. Try again or check the workflow in the project Library.", error: true });
       return;
     }
-    const choice = flowItem && guard.current ? await guard.current(owner.definition) : "replace";
-    if (choice === "cancel") return;
+    const current = () => navigation.current === n && runAsk.current === ask;
+    const choice = flowItem && guard.current ? await guard.current(owner.definition, current) : "replace";
+    if (choice === "cancel" || !current()) return;
     setDesignRequest({ definition: owner.definition });
     select(choice === "shown" && flowItem ? flowItem.definition : owner.definition);
   };
@@ -720,7 +721,7 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   };
   // a workflow opened from the library goes through the Designer's guard, as its own Open… does: a workflow open in
   // one of its tabs is shown there, another one replaces it after a confirmation when unsaved changes would be lost
-  const guard = useRef<((definition: string) => Promise<OpenChoice>) | undefined>(undefined);
+  const guard = useRef<((definition: string, current?: () => boolean) => Promise<OpenChoice>) | undefined>(undefined);
   const open = (id: string, kind = "workflow") => {
     const g = guard.current;
     if (kind !== "workflow" || !g || !flowItem) { select(id, kind); return; }

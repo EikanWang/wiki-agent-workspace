@@ -40,7 +40,7 @@ export interface DesignerProps { store: string; project: string; projectName: st
       to a function that shows the tab of that workflow when one is open ("shown"), or, after a confirmation when
       this Designer or a child tab has unsaved changes, lets the host replace it ("replace"; "cancel" if declined).
       `onOpen` itself replaces the Designer without asking. */
-  guard?: React.MutableRefObject<((definition: string) => Promise<OpenChoice>) | undefined>;
+  guard?: React.MutableRefObject<((definition: string, current?: () => boolean) => Promise<OpenChoice>) | undefined>;
   /** Set when this Designer is a child tab of a root Designer (Edit child, Open child): the caller bar on top. */
   tab?: TabProps }
 export type OpenChoice = "shown" | "replace" | "cancel";
@@ -336,7 +336,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       message: (names, n) => `Opening ${to} closes ${item.name}${tabsNow.current.length ? " and its child tabs" : ""}. ${names} ${n > 1 ? "have" : "has"} unsaved changes: they are discarded (the stored drafts and revisions stay).` });
     return ok ? "replace" : "cancel";
   };
-  if (host && guard) guard.current = (d) => new Promise((res) => leave(() => void openAny.current(d).then(res)));
+  if (host && guard) guard.current = (d, current) => new Promise((res) => leave(() => {
+    if (current && !current()) { res("cancel"); return; }
+    void openAny.current(d).then(res);
+  }));
   // a confirmation when some of the tabs `ids` (ROOT: this Designer) have unsaved changes (none: nothing to ask)
   const discard = async (ids: string[], o: { title: string; confirmLabel: string; message: (names: string, n: number) => string }) => {
     const dirty = [...(ids.includes(ROOT) && reports.current.get(ROOT)?.loses ? [item.name] : []),

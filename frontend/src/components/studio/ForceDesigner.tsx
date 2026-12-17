@@ -478,6 +478,7 @@ function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setF
   const roles = draft.roleResources ?? {};
   const shared = { machines, sources: catalog.sources, issues, disabled, taken: () => taken(draft) };
   const t = draft.templates.find((x) => x.id === sel) ?? null;
+  const unusedRoles = Object.keys(roles).filter((rev) => roles[rev].length > 0 && !draft.templates.some((x) => x.role === rev));
   const [dup, setDup] = useState<{ roles: string[]; workflows: string[]; addTo: string } | null>(null);
   useEffect(() => setDup(null), [sel]);
   const add = () => {
@@ -522,12 +523,29 @@ function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setF
             <li key={x.id}>
               <button type="button" className={x.id === sel ? "active" : ""} aria-current={x.id === sel} onClick={() => setSel(x.id)} data-testid="tf-template-item" data-id={x.id}>
                 <span>{x.name || "(unnamed)"}</span>
-                {issuesAt(issues, `templates.${x.id}`).length > 0 && <span className="tf-dot" aria-label="has problems" title="Has problems" />}
+                {(issuesAt(issues, `templates.${x.id}`).length > 0 || (!!x.role && issuesAt(issues, `roleResources.${x.role}`).length > 0)) && <span className="tf-dot" aria-label="has problems" title="Has problems" />}
                 <span className="small muted">{catalog.roles.find((r) => r.revision === x.role)?.name ?? "no role"} · {x.workspace}</span>
               </button>
             </li>
           ))}
         </ul>
+        {unusedRoles.length > 0 && (
+          <section className="tf-unused-roles" aria-label="Role resources no template uses" data-testid="tf-unused-roles">
+            <p className="small muted">Role resources kept for role revisions no worker template uses. They are saved too: fix or remove them.</p>
+            {unusedRoles.map((rev) => (
+              <details key={rev} data-testid="tf-unused-role" data-revision={rev}>
+                <summary>
+                  {catalog.roles.find((r) => r.revision === rev)?.name ?? "a role revision not in this project"} ({roles[rev].length})
+                  {issuesAt(issues, `roleResources.${rev}`).length > 0 && <span className="tf-dot" aria-label="has problems" title="Has problems" />}
+                </summary>
+                <ResourceEditor {...shared} scope="role" title="Role resources" path={`roleResources.${rev}`} effectivePath={`roleResources.${rev}`}
+                  own={roles[rev]} effective={roles[rev]} setOwn={list => updateRoles({ ...roles, [rev]: list })} />
+                <button type="button" className="btn small danger" disabled={disabled} data-testid="tf-unused-role-remove"
+                  onClick={() => { const { [rev]: _gone, ...rest } = roles; updateRoles(rest); }}>Remove these role resources</button>
+              </details>
+            ))}
+          </section>
+        )}
       </nav>
       {!t ? <p className="muted tf-empty">Choose a worker template, or make a new one: a Studio role (who they are), a frozen workflow (how they work) and instructions.</p> : (
         <section className="tf-form" aria-label={`Worker template ${t.name}`} data-testid="tf-template-form">
@@ -880,7 +898,11 @@ function PoolForm({ draft, sources, force, pool, index, templates, issues, updPo
         const t = templates.find(x => x.id === (pool.overrides?.[n] ?? pool.template));
         if (!t) return null;
         const o = pool.slotResources?.[n];
-        const update = (patch: ResourceOverride) => set({ slotResources: { ...pool.slotResources, [n]: { ...o, ...patch } } });
+        const update = (patch: ResourceOverride) => updPool(pool.id, (p) => {
+          const next = { ...p.slotResources?.[n], ...patch };
+          const { [n]: _old, ...rest } = p.slotResources ?? {};
+          return { ...p, slotResources: next.add?.length || next.remove?.length ? { ...rest, [n]: next } : rest };
+        });
         const effective = effectiveResources(roles, t, pool, n);
         return <details key={`${pool.id}:${n}`} data-testid="tf-slot-res" data-slot={n}>
           <summary>Slot {n} · {t.name} · Resources ({effective.length})</summary>
@@ -912,7 +934,9 @@ export function unsaved(fid: string, draft: Draft, saved: Draft): boolean {
   const used = (f: Force) => [f.manager, ...f.pools.flatMap((p) => [p.template, ...Object.values(p.overrides ?? {})])];
   const pick = (l: Template[], ids: string[]) => ids.map((id) => l.find((t) => t.id === id) ?? null);
   const ids = [...new Set([...used(s), ...used(d)])];
-  if (draft.templates.some(t => ids.includes(t.id) && canonical(draft.roleResources?.[t.role] ?? []) !== canonical(saved.roleResources?.[t.role] ?? []))) return true;
+  const dr = normalizeRoleResources(draft.roleResources), sr = normalizeRoleResources(saved.roleResources);
+  const revs = new Set([...draft.templates, ...saved.templates].filter((t) => ids.includes(t.id)).map((t) => t.role));
+  if ([...revs].some((rev) => canonical(dr[rev] ?? []) !== canonical(sr[rev] ?? []))) return true;
   return keyOf({ templates: pick(draft.templates, ids).filter((t): t is Template => !!t), forces: [d] })
     !== keyOf({ templates: pick(saved.templates, ids).filter((t): t is Template => !!t), forces: [s] });
 }

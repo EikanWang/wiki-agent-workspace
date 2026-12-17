@@ -2667,7 +2667,8 @@ revision and save the team. Existing missions keep their original revisions.
 
 **Give each role its own resources.** In **Task Forces → Designer → Worker templates**, select a template.
 Set the default resources for its frozen role revision. All templates in this project using that revision
-inherit those defaults, even if they run different workflows. Add or exclude resources on a template, then
+inherit those defaults, even if they run different workflows. When the last template using a role changes,
+its saved defaults remain editable below the worker template list. Add or exclude resources on a template, then
 open **Task forces**, select a worker pool and adjust individual slots. Save the design before launching.
 
 For example, give the Software engineer role a setup wiki and a hardware specification. Add a review checklist
@@ -2683,6 +2684,9 @@ expand **Resources at launch** under each worker to check the assignments, inclu
 - **Include a file** from a frozen project Source for a wiki or knowledge base. Specify a relative path within
   the Source, such as `guide/setup.md`. The Source's file filters still apply. The Source revision fixes the
   folder settings; the file itself is read when the attempt starts. Changing the file can affect a later retry.
+  Each worker can have up to 16 resources, including up to four files. Each file contributes its first 4,000
+  characters. An unavailable required file or machine fails the attempt. The discussion agent and manager
+  can use worker resource names to plan assignments. Only the assigned worker gets the attached text directly.
 
 Only attach material you intend to share with the workflow and its provider. Run inputs are saved, and workers
 may include information in reports that reach the manager and dependent tasks. Keep credentials and private

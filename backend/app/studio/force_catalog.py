@@ -280,18 +280,21 @@ def _check_sources(refs: list[tuple[str, str, str]], bodies: dict[str, dict[str,
 
 
 def _worker_refs(lib: dict[str, Any], by_id: dict[str, dict[str, Any]], force: dict[str, Any],
-                 at: str) -> list[tuple[str, str, str]]:
-    """The per-worker resource bounds of every worker of `force` (its manager and each pool slot) checked, and the
-    file bindings of their overrides (template and slot) with where they are."""
+                 at: str, *, launching: bool = False) -> list[tuple[str, str, str]]:
+    """Check each worker's bounds. Save validates newly defined bindings by layer; launch validates
+    only files actually assigned to the manager and worker slots after exclusions."""
     refs = []
-    fr.check(lib, by_id[force["manager"]], f"{at}.manager")
+    manager = fr.check(lib, by_id[force["manager"]], f"{at}.manager")
+    if launching:
+        refs.extend((s, path, f"{at}.manager") for s, path in fr.source_refs(manager))
     for i, p in enumerate(force["pools"]):
         for n in range(1, p["max"] + 1):
             t = by_id[p.get("overrides", {}).get(str(n), p["template"])]
             where = f"{at}.pools.{i}.slotResources.{n}"
-            fr.check(lib, t, where, p, n)
-            refs += [(s, path, where) for s, path in fr.source_refs((p.get("slotResources") or {})
-                                                                    .get(str(n), {}).get("add") or [])]
+            items = fr.check(lib, t, where, p, n)
+            if not launching:
+                items = p.get("slotResources", {}).get(str(n), {}).get("add", [])
+            refs.extend((s, path, where) for s, path in fr.source_refs(items))
     return refs
 
 
@@ -405,10 +408,8 @@ def snapshot(db, actor: str, project: str, force_id: Any, generation: Any) -> di
         templates.append(t)
     role_res = {t["role"]: stored["roleResources"][t["role"]] for t in templates if t["role"] in stored["roleResources"]}
     lib, used = {"roleResources": role_res}, {t["id"]: t for t in templates}
-    refs = _worker_refs(lib, used, force, "force")
-    refs += [(s, p, f"roleResources.{rev}") for rev, items in role_res.items() for s, p in fr.source_refs(items)]
-    refs += [(s, p, f"templates.{t['id']}.resources") for t in templates
-             for s, p in fr.source_refs(t.get("resources", {}).get("add") or [])]
-    _check_sources(refs, _sources(db, actor, project)[1])
+    refs = _worker_refs(lib, used, force, "force", launching=True)
+    if refs:
+        _check_sources(refs, _sources(db, actor, project)[1])
     return copy.deepcopy({"force": force, "templates": templates, "roleResources": role_res,
                           "roleNames": {t["role"]: titles[t["role"]] for t in templates}})

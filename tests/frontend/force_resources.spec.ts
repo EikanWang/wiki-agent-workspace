@@ -83,6 +83,9 @@ test("Team view shows resources at launch, including a role shared by different 
 });
 
 test("edit role defaults, template additions and slot exclusions and keep them across reload", async ({ page }) => {
+  await page.route("**/api/v1/machines", route => route.fulfill({ json: { machines: [
+    { name: "lab", kind: "machine" }, { name: "gateway", kind: "bastion" }, { name: "local", kind: "machine" },
+  ] } }));
   const { view, base, call, team, errs } = await setup(page);
   await view.getByTestId("as-tab-forces").click();
   await view.getByTestId("tf-tab-library").click();
@@ -107,6 +110,7 @@ test("edit role defaults, template additions and slot exclusions and keep them a
   await own.getByTestId("tf-res-restore").click();
   const openSlot = async () => {
     await view.getByTestId("tf-tab-forces").click();
+    await view.getByTestId("tf-force-item").first().click();
     await view.locator('[data-testid=tf-pool-node][data-id="engineers"] .tf-node-main').click();
     await view.locator('[data-testid=tf-slot-res][data-slot="2"] > summary').click();
   };
@@ -116,18 +120,76 @@ test("edit role defaults, template additions and slot exclusions and keep them a
   await slot.getByTestId("tf-res-add").click();
   await slot.getByTestId("tf-res-kind").selectOption("machine");
   await slot.getByTestId("tf-res-name").fill("Lab machine");
+  const machine = slot.getByTestId("tf-res-machine");
+  await expect(machine).toHaveValue("");
+  await expect(machine.locator("option")).toHaveCount(2);
+  await machine.selectOption("lab");
   await view.getByTestId("tf-save").click();
   await expect(view.getByTestId("tf-msg")).toHaveText("Saved.");
   const saved = (await call("GET", base)).body;
   const roleId = team.templates.find((t: { id: string }) => t.id === "engineer").role;
   expect(saved.roleResources[roleId][0]).toMatchObject({ kind: "hardware", name: "Compute profile" });
   expect(saved.forces[0].version).toBeGreaterThan(team.forces[0].version);
+  expect(saved.forces[0].pools.find((p: { id: string }) => p.id === "engineers").slotResources["2"].add[0].machine).toBe("lab");
   await page.reload();
   await openStudio(page, "projects");
   await view.getByTestId("as-tab-forces").click();
   await openSlot();
   await expect(slot.getByTestId("tf-res-name")).toHaveValue("Lab machine");
+  await slot.getByTestId("tf-res-details").click();
+  await expect(machine).toHaveValue("lab");
   await expect(slot.getByTestId("tf-res-effective")).toHaveAttribute("data-count", "2");
   await expect(slot.getByTestId("tf-res-restore")).toBeVisible();
+  await view.getByTestId("tf-tab-library").click();
+  await template("engineer").click();
+  await role.getByTestId("tf-res-name").fill("Compute profile ");
+  await expect(view.getByTestId("tf-save")).toBeDisabled();
+  await view.getByTestId("tf-tab-launch").click();
+  await expect(view.getByTestId("tf-launch-stale")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+test("repair a Source binding after changing the only template using its role", async ({ page }) => {
+  const dir = mkdtempSync(join(tmpdir(), "tf-manual-"));
+  try {
+    const { view, errs, source, team, call, base } = await setup(page, dir);
+    await view.getByTestId("as-tab-forces").click();
+    await view.getByTestId("tf-tab-library").click();
+    await view.locator('[data-testid=tf-template-item][data-id="qa"]').click();
+    const role = view.getByTestId("tf-template-role");
+    const original = await role.inputValue();
+    const defaults = view.locator('[data-testid=tf-res][data-scope=role]');
+    await defaults.getByTestId("tf-res-add").click();
+    await defaults.getByTestId("tf-res-kind").selectOption("knowledge");
+    await defaults.getByTestId("tf-res-name").fill("Release checklist");
+    await defaults.getByTestId("tf-res-source").selectOption(source);
+    await role.selectOption(team.templates.find((t: { id: string }) => t.id === "engineer").role);
+    const unused = view.getByTestId("tf-unused-role");
+    await expect(unused).toHaveAttribute("data-revision", original);
+    await unused.locator("summary").click();
+    await expect(unused.getByTestId("tf-error")).toBeVisible();
+    await unused.getByTestId("tf-res-path").fill("checklist.md");
+    await view.getByTestId("tf-save").click();
+    await expect(view.getByTestId("tf-msg")).toHaveText("Saved.");
+    expect((await call("GET", base)).body.roleResources[original][0]).toMatchObject({ source, path: "checklist.md" });
+    expect(errs).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("removing the last resource from a slot lets the pool shrink", async ({ page }) => {
+  const { view, errs } = await setup(page);
+  await view.getByTestId("as-tab-forces").click();
+  await view.getByTestId("tf-tab-forces").click();
+  await view.getByTestId("tf-force-item").first().click();
+  await view.locator('[data-testid=tf-pool-node][data-id="qa"] .tf-node-main').click();
+  const max = view.getByTestId("tf-pool-max");
+  await max.fill("2");
+  const slot = view.locator('[data-testid=tf-slot-res][data-slot="2"]');
+  await slot.locator("summary").click();
+  await slot.getByTestId("tf-res-add").click();
+  await slot.getByTestId("tf-res-delete").click();
+  await max.fill("1");
+  await expect(view.getByTestId("tf-override-prune")).toHaveCount(0);
+  await expect(view.getByTestId("tf-dirty")).toHaveCount(0);
   expect(errs).toEqual([]);
 });

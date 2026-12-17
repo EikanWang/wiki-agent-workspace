@@ -6,7 +6,7 @@ import pytest
 
 from backend.app.errors import ApiError
 from backend.app.studio import (force_catalog as fc, force_idea_agent, force_manager,
-                                force_resource_context as rc, force_runner, machine, sources)
+                                force_resource_context as rc, force_runner, machine, service, sources)
 import test_force_catalog
 import test_force_runner
 from test_force_catalog import basic, force, save
@@ -38,6 +38,26 @@ def test_role_defaults_version_launch_and_legacy_save(st):
     assert store(st, roles)["forces"][0]["version"] == 2
     assert snap["roleResources"][rev][0]["description"] == "24 GB"
     assert store(st, {})["roleResources"] == {}
+
+
+@pytest.mark.parametrize("recipient", ["none", "manager", "slot"])
+def test_only_assigned_sources_are_required_at_launch(st, tmp_path, recipient):
+    source = st.component("source", "Guide", {**sources.empty(), "location": str(tmp_path)})
+    guide = item("guide", "docs", source=source["revision"], path="setup.md")
+    templates = basic(st)
+    if recipient != "manager":
+        templates[0]["resources"] = {"remove": ["guide"]}
+    team = force()
+    team["pools"][0]["slotResources"] = {str(n): {"remove": ["guide"]} for n in (1, 2)
+                                        if n == 1 or recipient != "slot"}
+    cat = store(st, {st.role["revision"]: [guide]}, templates, team)
+    st.w(service.archive, st.actor, source["definition"])
+    if recipient == "none":
+        assert st.r(fc.snapshot, st.actor, st.project, "f1", cat["generation"])["force"]["id"] == "f1"
+    else:
+        with pytest.raises(ApiError) as error:
+            st.r(fc.snapshot, st.actor, st.project, "f1", cat["generation"])
+        assert error.value.code == "source_unavailable"
 
 
 def test_slot_planning_shows_capabilities_and_dispatch_reads_only_own_files(st, tmp_path):
