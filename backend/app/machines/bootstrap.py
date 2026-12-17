@@ -118,12 +118,12 @@ def opencode_config_source() -> Path | None:
     return files[-1] if files else None
 
 
-def opencode_config_files() -> list[Path]:
+def opencode_config_files(*, include_override: bool = True) -> list[Path]:
     """This server's global opencode config files, lowest precedence first."""
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     out = [p for p in (xdg / "opencode" / n for n in ("config.json", "opencode.json", "opencode.jsonc")) if p.is_file()]
     env = os.environ.get("OPENCODE_CONFIG")
-    if env and Path(env).expanduser().is_file():
+    if include_override and env and Path(env).expanduser().is_file():
         out.append(Path(env).expanduser())
     return out
 

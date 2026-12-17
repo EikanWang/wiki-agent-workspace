@@ -162,7 +162,57 @@ function CapsView({ caps }: { caps: MachineCaps }) {
 
 const NO_ENV: MachineEnv = { forward_env: false, env_vars: [], forward_proxy: false, ca_bundle: null };
 
-function EnvSection({ machine, onChanged }: { machine: MachineInfo; onChanged: () => Promise<void> | void }) {
+type CopyPreview = { choices: Record<string, string>; notes: string[]; revision: string };
+type EnvProps = { machine: MachineInfo; machines: MachineInfo[]; onChanged: () => Promise<void> | void };
+
+function OpenCodeCopy({ machine, machines, onChanged }: EnvProps) {
+  const [source, setSource] = useState("local");
+  const [preview, setPreview] = useState<CopyPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const url = `/machines/${machine.name}/opencode-copy`;
+  const from = source === "local" ? "this server" : source;
+  const run = async (action?: string) => {
+    setBusy(true);
+    setMessage("");
+    try {
+      if (action && preview) {
+        if (!await confirmAction({ title: `Copy from ${from} to ${machine.name}?`, message: preview.choices[action] +
+          (action === "config" ? ". Existing files are protected." : ". All commands on this machine may receive sensitive values from this server."), confirmLabel: "Apply to " + machine.name })) return;
+        await post(url, { source, action, revision: preview.revision });
+        setMessage(`Applied to ${machine.name}: ${preview.choices[action]}`);
+        await onChanged();
+      }
+      setPreview(await post<CopyPreview>(url, { source }));
+    } catch (e) {
+      setPreview(null);
+      setMessage((e as ApiError).message);
+    } finally { setBusy(false); }
+  };
+  return <details className="small">
+    <summary>Copy OpenCode environment</summary>
+    <div className="machine-form">
+      <label>Copy to {machine.name} from
+        <select disabled={busy} value={source} onChange={e => { setSource(e.target.value); setPreview(null); setMessage(""); }}>
+          {machines.filter(m => m.kind === "machine" && m.name !== machine.name).map(m =>
+            <option key={m.name} value={m.name}>{m.name === "local" ? "This server" : m.name}</option>)}
+        </select>
+      </label>
+      <div className="muted">{source === "local" ? "Server forwarding and sanitized OpenCode defaults (models, provider lists, regions and variable references)." : "Saved forwarding rules only. Choose This server for sanitized OpenCode defaults."} No remote environment, logins or keys are copied. Forwarding affects every command on the target.</div>
+      <div><button className="btn small" disabled={busy} onClick={() => void run()}>Preview changes</button></div>
+      {message && <div role="status">{message}</div>}
+      {preview && <>
+        {preview.notes.map(note => <div key={note}>{note}</div>)}
+        {!Object.keys(preview.choices).length && <div>No changes available.</div>}
+        {Object.entries(preview.choices).map(([action, label]) => <div key={action}>
+          {label} <button className="btn small" disabled={busy} onClick={() => void run(action)}>Copy {action}…</button>
+        </div>)}
+      </>}
+    </div>
+  </details>;
+}
+
+function EnvSection({ machine, machines, onChanged }: EnvProps) {
   const env = machine.env ?? NO_ENV;
   const [edit, setEdit] = useState(false);
   const [fwd, setFwd] = useState(env.forward_env);
@@ -199,6 +249,7 @@ function EnvSection({ machine, onChanged }: { machine: MachineInfo; onChanged: (
         <div className="small" data-testid="machine-env-summary">
           {summary.length ? summary.join(" · ") : <span className="muted">Nothing: the machine uses only its own environment.</span>}
           {machine.source === "config" && <div className="muted small">Set in the config file (forward_env, env_vars, forward_proxy, ca_bundle).</div>}
+          <OpenCodeCopy key={machine.name} machine={machine} machines={machines} onChanged={onChanged} />
         </div>
       )}
       {edit && (
@@ -743,7 +794,7 @@ export default function MachineView({ machine, machines, allowed, onOpenTerminal
       {panel === "hostkeys" && <HostKeys name={machine.name} onDone={() => void doCheck()} />}
       {panel === "install" && <InstallKey machine={machine} onDone={() => { setPanel(null); void doCheck(); }} />}
       {panel === "setup" && <SetupPanel machine={machine} onChanged={onChanged} />}
-      {!isLocal && !isBastion && <EnvSection machine={machine} onChanged={onChanged} />}
+      {!isLocal && !isBastion && <EnvSection machine={machine} machines={machines} onChanged={onChanged} />}
       {machine.capabilities ? <CapsView caps={machine.capabilities} /> : !isBastion && <div className="muted small">Not probed yet: <b>Probe</b> shows its OS, CPU, GPUs and tools.</div>}
       {!isBastion && <MachineBench machine={machine.name} />}
       {edit && <MachineDialog existing={machine} machines={machines} allowed={allowed} onClose={() => setEdit(false)} onSaved={async () => { setEdit(false); await onChanged(); }} />}

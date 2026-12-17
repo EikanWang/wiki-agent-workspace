@@ -6354,8 +6354,13 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   await expect(page.getByTestId("machine-caps")).toContainText("CPU");
   // environment: nothing by default; forward the proxy and one variable
   await expect(page.getByTestId("machine-env-summary")).toContainText("Nothing");
+  await page.getByText("Copy OpenCode environment", { exact: true }).click();
+  await page.getByRole("button", { name: "Preview changes" }).click();
+  await page.getByRole("button", { name: "Copy proxy…" }).click();
+  await page.getByRole("button", { name: `Apply to box-${tag}` }).click();
+  await expect(page.getByTestId("machine-env-summary")).toContainText(`Applied to box-${tag}`);
   await page.getByTestId("machine-env-edit").click();
-  await page.getByTestId("machine-env-proxy").check();
+  await expect(page.getByTestId("machine-env-proxy")).toBeChecked();
   await page.getByTestId("machine-env-vars").fill("AWS_BEARER_TOKEN_BEDROCK");
   await page.getByTestId("machine-env-save").click();
   await expect(page.getByTestId("machine-env-summary")).toContainText("this server's proxy");

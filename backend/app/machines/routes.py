@@ -18,8 +18,8 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..development.targets import LOCAL, LocalTarget, TargetError, target_for
 from ..errors import ApiError, bad_request, not_found
 from ..kv import kv_get, kv_put
-from . import bootstrap, conn, envfwd, health, hostkeys, keys, probe
-from .registry import ALLOWED_OPTIONS, MachineRegistry, validate
+from . import bootstrap, conn, envfwd, health, hostkeys, keys, opencode_copy, probe
+from .registry import ALLOWED_OPTIONS, MachineRegistry, host_env, validate
 
 router = APIRouter()
 LOCAL_KEY = "machine_local"
@@ -189,6 +189,32 @@ def _setup_host(ctx: AppContext, name: str) -> DevHost:
     if h.kind == "bastion":
         raise bad_request("bastions are only passed through; set up the machines behind them", "MACHINE_IS_BASTION")
     return h
+
+
+class OpenCodeCopyIn(BaseModel, extra="forbid"):
+    source: str
+    action: str | None = None
+    revision: str | None = None
+
+
+@router.post("/machines/{name}/opencode-copy")
+async def copy_opencode(name: str, body: OpenCodeCopyIn, ctx: AppContext = Depends(require_auth_mutating)):
+    target = _setup_host(ctx, name)
+    if body.source == name:
+        raise bad_request("Choose a different source machine", "INVALID_MACHINE")
+    source = None if body.source == LOCAL else _setup_host(ctx, body.source)
+    preview, changes, cfg = opencode_copy.plan(target, source, bool(ctx.settings.agent_env_script))
+    if body.action is None:
+        return preview
+    if body.revision != preview["revision"] or body.action not in preview["choices"]:
+        raise ApiError(409, "COPY_CHANGED", "Settings changed or unavailable. Preview again.")
+    if body.action == "config":
+        if ctx.extra["machine_jobs"].running(name):
+            raise ApiError(409, "MACHINE_BUSY", "Wait for the machine job to finish.")
+        await opencode_copy.create_config(target_for(reg(ctx).dev, name), target, cfg)
+    else:
+        await reg(ctx).update(name, {"env": {**host_env(target), **changes[body.action]}})
+    return {"applied": body.action}
 
 
 @router.get("/machines/{name}/bootstrap")

@@ -27,7 +27,7 @@ from test_development import make_source, new_branch_ws, wait_editor, wait_run
 from backend.app.agents.base import configure_env_script
 from backend.app.config import DevHost, DevSettings
 from backend.app.development import targets
-from backend.app.machines import bootstrap, envfwd
+from backend.app.machines import bootstrap, envfwd, opencode_copy
 
 TOKEN_VALUE = "tok-SECRET-0123456789"
 PROXY_WITH_CREDS = "http://alice:pr0xy-pass@proxy.example:3128"
@@ -259,6 +259,62 @@ async def test_terminal_on_a_machine_gets_the_environment(running_app, fwd_setti
         assert not list((tmp_path / "remote" / "run").glob("env-*.sh"))
     finally:
         await api.delete(f"/api/v1/terminals/{t['id']}")
+
+
+def test_opencode_copy_preserves_conflicting_forwarding_modes():
+    named = DevHost(name='named', ssh='one', source='ui', forward_env=True, env_vars=['A'], ca_bundle='/one.pem')
+    all_vars = DevHost(name='all', ssh='two', source='ui', forward_env=True, ca_bundle='/two.pem')
+    for target, source in [(named, all_vars), (all_vars, named)]:
+        preview, changes, cfg = opencode_copy.plan(target, source, True)
+        assert not changes and not cfg and not preview['choices']
+        assert len(preview['notes']) == 2
+
+
+async def test_opencode_copy(running_app, tmp_path, workspace, fake_env, clean):
+    s = make_settings(tmp_path, workspace)
+    s.development = DevSettings(ssh=str(FAKES / 'fake-ssh'), hosts=[
+        DevHost(name='src', ssh='src', forward_env=True, env_vars=['A'], forward_proxy=True)])
+    api = (await running_app(s)).api
+    root = '/api/v1/machines'
+    work = tmp_path / 'target work'
+    target = dict(name='dest', ssh='dest.internal', work_dir=str(work), opencode='/custom/oc',
+                  env=dict(forward_env=True, env_vars=['B']))
+    assert (await api.post(root, json=target)).status_code == 201
+    url = root + '/dest/opencode-copy'
+    preview = (await api.post(url, json={'source': 'src'})).json()
+    assert set(preview['choices']) == {'names', 'proxy'}
+    assert 'B, A' in preview['choices']['names']
+    assert not work.exists()
+    body = dict(source='src', action='names', revision=preview['revision'])
+    assert (await api.post(url, json=body)).status_code == 200
+    assert (await api.post(url, json=body)).status_code == 409
+    result = (await api.get(root + '/dest')).json()
+    assert result['env']['env_vars'] == ['B', 'A'] and not result['env']['forward_proxy']
+    assert result['opencode'] == '/custom/oc' and result['work_dir'] == str(work)
+    assert (await api.post(url, json={'source': 'dest'})).status_code == 400
+    assert (await api.post(root + '/local/opencode-copy', json={'source': 'dest'})).status_code == 400
+    assert not (await api.post(root + '/src/opencode-copy', json={'source': 'dest'})).json()['choices']
+
+    config = clean / '.config/opencode/opencode.jsonc'
+    config.parent.mkdir(parents=True)
+    config.write_text('''{"model":"bedrock/x", "provider":{"bedrock":{"options":{
+        "apiKey":"secret-value", "token":"{env:ACCESS_TOKEN}", "region":"us-west-2",
+        "baseURL":"https://secret-value@example.com", "bearer":"secret-value"}}},
+        "mcp":{"secret":"{file:~/.ssh/key}"},}''')
+    response = await api.post(url, json={'source': 'local'})
+    assert 'secret-value' not in response.text and 'ACCESS_TOKEN' in response.text
+    path = work / 'opencode/opencode.json'
+    assert not path.exists()
+    body = dict(source='local', action='config', revision=response.json()['revision'])
+    applied = await api.post(url, json=body)
+    assert applied.status_code == 200, applied.text
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text()) == {'model': 'bedrock/x', 'provider': {'bedrock': {'options': {
+        'token': '{env:ACCESS_TOKEN}', 'region': 'us-west-2'}}}}
+    path.write_text('target specific')
+    assert (await api.post(url, json=body)).status_code == 409
+    assert path.read_text() == 'target specific'
+    assert 'secret-value' not in _all_ssh_args(fake_env)
 
 
 async def test_machine_env_settings_validation(running_app, tmp_path, workspace, fake_env):
