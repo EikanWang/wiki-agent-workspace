@@ -3328,12 +3328,14 @@ test("GitHub PR tab: agent review → suggested comments in the diff; discuss, a
   const receipt = page.getByTestId("pr-agent-review-done").getByTestId("agent-receipt");
   await expect(receipt.getByTestId("agent-receipt-model")).toHaveAttribute("title", "fake/beta");
   await expect(receipt.getByTestId("agent-receipt-instructions")).toHaveAttribute("title", "Check the examples too.");
-  // In list mode the review conversation opens from its thread; flat mode shows the message inline.
-  const reviewThread = page.getByTestId("thread-item").filter({ hasText: "Review this pull request" }).last();
-  await expect(reviewThread.or(page.getByTestId("message-agent").last()).first()).toBeVisible();
-  if (await reviewThread.isVisible()) await reviewThread.click();
-  await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText(/2 suggested comment\(s\) were added to the diff|added to the diff \(Files\) as suggestions/);
-  await expect(page.locator('[data-testid="message-agent"]').last()).not.toContainText("is this guard needed"); // the JSON is not shown
+  // A different discussion may still be selected. Find this review by its saved instructions.
+  await page.getByTestId("mode-flat").click();
+  const reviewAnswer = page.locator('[data-testid="message-agent"][data-status="completed"]').filter({
+    has: page.locator('[data-testid="agent-receipt-instructions"][title="Check the examples too."]'),
+  });
+  await expect(reviewAnswer).toContainText(/2 suggested comment\(s\) were added to the diff|added to the diff \(Files\) as suggestions/);
+  await expect(reviewAnswer).not.toContainText("is this guard needed"); // the JSON is not shown
+  await page.getByTestId("mode-individual").click(); // the follow-up below checks its thread target
   await page.getByTestId("pr-tab-files").click();
   const agent = page.locator('[data-testid="pr-draft"][data-origin="agent"]');
   await expect(agent).toHaveCount(2);

@@ -521,8 +521,14 @@ test("Agent preferences: a save without a project answers the next read of the w
   const before = readsBeforeSave.filter(mine).length;
   await expect(pop.getByTestId("agent-picker-note")).toBeVisible();
   await expect(pop.getByTestId("agent-picker-effective-instructions")).toHaveAttribute("data-source", "feature");
+  // the picker reads its preferences again (in an effect) after the save and once more when reopened
+  await page.keyboard.press("Escape");
+  await expect(pop).toHaveCount(0);
+  await ask.getByTestId("agent-picker-button").click();
+  await expect(pop.getByTestId("agent-picker-loading")).toHaveCount(0);
+  await expect(pop.getByTestId("agent-picker-effective-instructions")).toHaveAttribute("data-source", "feature");
+  await expect(pop.getByTestId("agent-picker-edit-instructions")).toHaveValue("");
   // the save's answer is what the picker shows: its own preferences are not read again
-  await page.waitForTimeout(500);
   expect(gets.filter(mine).length).toBe(before);
 });
 
