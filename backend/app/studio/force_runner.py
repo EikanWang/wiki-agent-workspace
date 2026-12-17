@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import ApiError
-from . import machine, runs, service
+from . import force_resource_context, machine, runs, service
 from .service import rejected
 
 SAFE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -244,15 +244,24 @@ def launch(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, att
         return done
     tpl = _template(m, attempt["template"])
     revision, project = tpl["workflow"], m["project"]
-    on = h.session.read(machine.for_launch, ctx, revision, {})
+    resources = force_resource_context.for_attempt(m, task, attempt)
+    named = force_resource_context.machine_of(resources)
+    mode = "scratch" if task is None else tpl.get("workspace", "scratch")
+    if named is not None and mode != "scratch":
+        raise rejected(f"a machine resource runs this worker on {named}: only a scratch workspace is possible there",
+                       "workspace_unsupported", location="resources")
+    on = h.session.read(machine.for_launch, ctx, revision, {} if named is None else {"machine": named})
     ws = workspace(ctx, h, m, task, attempt, remote=on is not None)
     prompt = attempt.get("prompt") if task is None else _work_prompt(m, task, attempt)
     if not (isinstance(prompt, str) and prompt.strip()):
         raise rejected("the attempt has no prompt", "empty_prompt", location="prompt")
+    extra = force_resource_context.context(h, project, resources)
+    if extra:
+        prompt = f"{prompt}\n\n{extra}"
     ports = _ports(h, project, revision)
     if not ports:
         raise rejected("the workflow takes no Text task input", "workflow_inputs", location="workflow")
-    note = _note("scratch" if task is None else tpl.get("workspace", "scratch"), ws)
+    note = _note(mode, ws)
     values = {ports[0]: prompt, "evidence": note} if "evidence" in ports[1:] else {ports[0]: f"{prompt}\n\n{note}"}
     inputs = _inputs(h, project, mid, aid, values)
     budget = min(int(m["snapshot"]["force"].get("budget") or service.DEFAULT_BUDGET), service.MAX_BUDGET)

@@ -2665,6 +2665,30 @@ revision and save the team. Existing missions keep their original revisions.
    Switching to manager planning keeps your manual task graph in the form for later. **Discard this launch**
    clears the form. Save the design and finish or copy any draft work before closing the browser.
 
+**Give each role its own resources.** In **Task Forces → Designer → Worker templates**, select a template.
+Set the default resources for its frozen role revision. All templates in this project using that revision
+inherit those defaults, even if they run different workflows. Add or exclude resources on a template, then
+open **Task forces**, select a worker pool and adjust individual slots. Save the design before launching.
+
+For example, give the Software engineer role a setup wiki and a hardware specification. Add a review checklist
+to the reviewed engineer template. Give just the second engineer a test machine. On the mission's **Board → Team**,
+expand **Resources at launch** under each worker to check the assignments, including slot overrides.
+
+- **Reference only** is the default. Add a name, description and optional reference for a machine, wiki,
+  knowledge base, hardware specification or other resource. Include relevant facts such as memory size in the
+  description. A link or machine name alone grants no access. References aren't fetched automatically.
+- **Run on a machine** explicitly selects a registered machine for that worker's workflow. Use a scratch
+  workspace. A worker can have one execution machine; exclude an inherited selection before adding another.
+  Without a resource selection, the workflow keeps its usual machine assignment, if any.
+- **Include a file** from a frozen project Source for a wiki or knowledge base. Specify a relative path within
+  the Source, such as `guide/setup.md`. The Source's file filters still apply. The Source revision fixes the
+  folder settings; the file itself is read when the attempt starts. Changing the file can affect a later retry.
+
+Only attach material you intend to share with the workflow and its provider. Run inputs are saved, and workers
+may include information in reports that reach the manager and dependent tasks. Keep credentials and private
+keys out of descriptions, references and attached files. An assignment does not restrict other access the
+workflow or host CLI already has.
+
 **Working folders.** Scratch gives each attempt a separate folder. Shared lets workers exchange files in the
 same mission; coordinate concurrent writes. For local code changes, choose Git worktree and enter the absolute
 path of the checkout. Each task gets its own branch, `waw-force/<mission>/<task>`, starting from the checkout's

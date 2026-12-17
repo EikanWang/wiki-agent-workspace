@@ -15,7 +15,7 @@ import os
 import re
 from typing import Any
 
-from . import release, service
+from . import force_resources as fr, release, service, sources as src
 from ..errors import ApiError
 from .release import canonical
 from .service import bad, conflict, forbidden, missing, rejected
@@ -35,9 +35,10 @@ LIMITS = {"concurrency": (1, 32), "budget": (1, service.MAX_BUDGET), "maxTasks":
 def _stored(db, project: str) -> tuple[int, dict[str, Any]]:
     row = db.execute("SELECT generation, body FROM force_catalog WHERE project_id=?", (project,)).fetchone()
     if row is None:
-        return 0, {"templates": [], "forces": []}
+        return 0, {"templates": [], "forces": [], "roleResources": {}}
     body = json.loads(row["body"]) if row["body"] else {}
-    return row["generation"], {"templates": body.get("templates") or [], "forces": body.get("forces") or []}
+    return row["generation"], {"templates": body.get("templates") or [], "forces": body.get("forces") or [],
+                               "roleResources": body.get("roleResources") or {}}
 
 
 # ====================================================================== pinnable revisions
@@ -69,6 +70,16 @@ def _choices(db, actor: str, project: str) -> tuple[list[dict[str, Any]], list[d
             if workflow_ports(service.get_revision(db, actor, r["revision"])["body"]) is not None:
                 workflows.append({"revision": r["revision"], "name": item["name"], "number": r["number"]})
     return roles, workflows, titles
+
+
+def _sources(db, actor: str, project: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The frozen Source revisions of the project the actor sees, and each one's body."""
+    choices, bodies = [], {}
+    for item in service.catalog(db, actor, project, kind="source"):
+        for r in item["revisions"]:
+            choices.append({"revision": r["revision"], "name": item["name"], "number": r["number"]})
+            bodies[r["revision"]] = service.get_revision(db, actor, r["revision"])["body"] or {}
+    return choices, bodies
 
 
 def _on_machine(db, rev: str) -> bool:
@@ -151,6 +162,10 @@ def _template(t: Any, at: str) -> dict[str, Any]:
     out["workspace"] = t["workspace"]
     if out["workspace"] == "worktree":
         out["repo"] = t.get("repo")  # checked with the pins (`_check_pins`)
+    if t.get("resources") is not None:
+        resources = fr.override(t["resources"], f"{at}.resources")
+        if resources:
+            out["resources"] = resources
     return out
 
 
@@ -177,6 +192,10 @@ def _pool(p: Any, at: str, templates: set[str]) -> dict[str, Any]:
             fixed[slot] = tid
     if fixed:
         out["overrides"] = dict(sorted(fixed.items(), key=lambda kv: int(kv[0])))
+    if p.get("slotResources") is not None:
+        slots = fr.slot_resources(p["slotResources"], f"{at}.slotResources", out["max"])
+        if slots:
+            out["slotResources"] = slots
     return out
 
 
@@ -249,6 +268,33 @@ def _check_pins(db, t: dict[str, Any], at: str, roles: set[str], workflows: set[
         _repo(t.get("repo"), f"{at}.repo")
 
 
+def _check_sources(refs: list[tuple[str, str, str]], bodies: dict[str, dict[str, Any]]) -> None:
+    """Each (source revision, path, where) names a Source revision of the project whose filters show the path."""
+    for rev, path, at in refs:
+        if rev not in bodies:
+            raise rejected(f"{at}: the source is not a Source revision of this project", "source_unavailable",
+                           location=at)
+        if not src.selected(bodies[rev], path):
+            raise rejected(f"{at}: {path} is not a file the source's include and exclude patterns show",
+                           "source_file_hidden", location=at)
+
+
+def _worker_refs(lib: dict[str, Any], by_id: dict[str, dict[str, Any]], force: dict[str, Any],
+                 at: str) -> list[tuple[str, str, str]]:
+    """The per-worker resource bounds of every worker of `force` (its manager and each pool slot) checked, and the
+    file bindings of their overrides (template and slot) with where they are."""
+    refs = []
+    fr.check(lib, by_id[force["manager"]], f"{at}.manager")
+    for i, p in enumerate(force["pools"]):
+        for n in range(1, p["max"] + 1):
+            t = by_id[p.get("overrides", {}).get(str(n), p["template"])]
+            where = f"{at}.pools.{i}.slotResources.{n}"
+            fr.check(lib, t, where, p, n)
+            refs += [(s, path, where) for s, path in fr.source_refs((p.get("slotResources") or {})
+                                                                    .get(str(n), {}).get("add") or [])]
+    return refs
+
+
 def _used(force: dict[str, Any]) -> list[str]:
     ids = [force["manager"]]
     for p in force["pools"]:
@@ -260,9 +306,10 @@ def _used(force: dict[str, Any]) -> list[str]:
 def catalog(db, actor: str, project: str) -> dict[str, Any]:
     service.require_cap(db, actor, project, "read")
     roles, workflows, _ = _choices(db, actor, project)
+    choices, _ = _sources(db, actor, project)
     generation, body = _stored(db, project)
-    return {"roles": roles, "workflows": workflows, "templates": body["templates"], "forces": body["forces"],
-            "generation": generation}
+    return {"roles": roles, "workflows": workflows, "sources": choices, "templates": body["templates"],
+            "forces": body["forces"], "roleResources": body["roleResources"], "generation": generation}
 
 
 def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
@@ -280,31 +327,54 @@ def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
             raise conflict("The task forces were changed elsewhere. Reload them and apply your edits again.",
                            "stale_generation", generation=generation)
         templates, forces = _library(body)
+        # a client that leaves roleResources out keeps the stored defaults
+        role_res = (fr.role_resources(body["roleResources"]) if body.get("roleResources") is not None
+                    else stored["roleResources"])
         roles, workflows, _ = _choices(db, actor, project)
         role_ids, wf_ids = {r["revision"] for r in roles}, {w["revision"] for w in workflows}
+        _, source_bodies = _sources(db, actor, project)
+        refs: list[tuple[str, str, str]] = []
+        for rev, items in role_res.items():
+            if stored["roleResources"].get(rev) != items:  # an unchanged entry is checked again at launch
+                if rev not in role_ids:
+                    raise rejected("roleResources: a key is not a Role revision of this project", "role_unavailable",
+                                   location=f"roleResources.{rev}")
+                refs += [(s, p, f"roleResources.{rev}") for s, p in fr.source_refs(items)]
+        lib = {"roleResources": role_res}
         before = {t["id"]: t for t in stored["templates"]}
         for i, t in enumerate(templates):
+            fr.check(lib, t, f"templates.{i}.resources")
             if before.get(t["id"]) != t:  # an unchanged template is checked again at launch
                 if t["workspace"] == "worktree" and actor != service.OWNER:
                     raise forbidden("only the owner sets a template's repository")
                 _check_pins(db, t, f"templates.{i}", role_ids, wf_ids)
+                refs += [(s, p, f"templates.{i}.resources") for s, p in
+                         fr.source_refs(t.get("resources", {}).get("add") or [])]
         old = {f["id"]: f for f in stored["forces"]}
         after = {t["id"]: t for t in templates}
+        for i, f in enumerate(forces):
+            got = _worker_refs(lib, after, f, f"forces.{i}")
+            if {**f, "version": 0} != {**old.get(f["id"], {}), "version": 0}:
+                refs += got
+        _check_sources(refs, source_bodies)
 
-        def content(f, lib):  # a force with the templates it uses: what a launch pins
-            return {**f, "version": 0}, {tid: lib.get(tid) for tid in _used(f)}
+        def content(f, lib, by_role):  # a force with the templates it uses and their roles' resources: what a launch pins
+            used = {tid: lib.get(tid) for tid in _used(f)}
+            return ({**f, "version": 0}, used,
+                    {t["role"]: by_role.get(t["role"]) for t in used.values() if t is not None})
 
         for f in forces:
             prev = old.get(f["id"])
             if prev is None:
                 f["version"] = 1
-            elif content(prev, before) == content(f, after):
+            elif content(prev, before, stored["roleResources"]) == content(f, after, role_res):
                 f["version"] = prev["version"]
             else:
                 f["version"] = prev["version"] + 1
         db.execute("INSERT INTO force_catalog(project_id,generation,body) VALUES(?,?,?) ON CONFLICT(project_id) "
                    "DO UPDATE SET generation=excluded.generation, body=excluded.body",
-                   (project, generation + 1, canonical({"templates": templates, "forces": forces})))
+                   (project, generation + 1, canonical({"templates": templates, "forces": forces,
+                                                        "roleResources": role_res})))
         return catalog(db, actor, project)
 
     return service.receipt(db, actor, f"force-catalog:{project}", body.get("requestId"), service.strip_key(body), make)
@@ -333,5 +403,12 @@ def snapshot(db, actor: str, project: str, force_id: Any, generation: Any) -> di
             raise rejected(f"{force['name']} uses a template that is no longer in the library", "unknown_template")
         _check_pins(db, t, f"templates.{tid}", role_ids, wf_ids)
         templates.append(t)
-    return copy.deepcopy({"force": force, "templates": templates,
+    role_res = {t["role"]: stored["roleResources"][t["role"]] for t in templates if t["role"] in stored["roleResources"]}
+    lib, used = {"roleResources": role_res}, {t["id"]: t for t in templates}
+    refs = _worker_refs(lib, used, force, "force")
+    refs += [(s, p, f"roleResources.{rev}") for rev, items in role_res.items() for s, p in fr.source_refs(items)]
+    refs += [(s, p, f"templates.{t['id']}.resources") for t in templates
+             for s, p in fr.source_refs(t.get("resources", {}).get("add") or [])]
+    _check_sources(refs, _sources(db, actor, project)[1])
+    return copy.deepcopy({"force": force, "templates": templates, "roleResources": role_res,
                           "roleNames": {t["role"]: titles[t["role"]] for t in templates}})

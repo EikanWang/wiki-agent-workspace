@@ -91,7 +91,7 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
   generation.current = catalog?.generation ?? 0;
 
   /** Read the catalog. `full`: replace it even with unsaved edits (an explicit reload); otherwise, while the Designer
-      has edits, only the roles and workflows are taken (the templates, forces and generation they were made on stay). */
+      has edits, refresh the available revisions and keep the saved catalog the edits were based on. */
   // what a queued read was asked for (a read that runs after a busy one does what every caller asked for)
   const want = useRef(new Map<string, { full: boolean; report: boolean }>());
   const ask = (key: string, full: boolean, report: boolean) => {
@@ -105,7 +105,7 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
     try {
       const c = await sget<Catalog>(base);
       if (!alive.current || n !== epoch.current.catalog) return;
-      setCatalog((prev) => (prev && !full && forceDirty("draft") ? { ...prev, roles: c.roles, workflows: c.workflows } : c));
+      setCatalog((prev) => (prev && !full && forceDirty("draft") ? { ...prev, roles: c.roles, workflows: c.workflows, sources: c.sources } : c));
       setLoadError(null);
     } catch (e) {
       if (!alive.current) return;
@@ -226,8 +226,8 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
     void loadMission(id, true);
   }, [loadMission, setTab, onCancelRun]);
 
-  const save = useCallback((templates: Template[], forces: Force[]) => {
-    const body = { generation: generation.current, templates, forces };
+  const save = useCallback((templates: Template[], forces: Force[], roleResources?: Catalog["roleResources"]) => {
+    const body = { generation: generation.current, templates, forces, roleResources };
     const req = ids("save", body);
     return change("Saving failed", () => spost<Catalog>(base, { ...body, requestId: req.id }), (c) => {
       req.done(); epoch.current.catalog++; setCatalog(c); setNotice("Task forces saved.");

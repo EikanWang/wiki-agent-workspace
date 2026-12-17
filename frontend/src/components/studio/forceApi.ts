@@ -4,11 +4,13 @@
 import { storePath } from "../agentStudioApi";
 import { confirmAction } from "../Confirm";
 import { cap } from "./common";
+import type { ResourceOverride, RoleResources } from "./ForceResources";
 
 /** A frozen role or workflow revision of the project (shown as `${name} r${number}`). */
 export interface Choice { revision: string; name: string; number: number }
 export type Workspace = "scratch" | "shared" | "worktree";
 export interface Template {
+  resources?: ResourceOverride;
   id: string; name: string;
   /** a Studio role revision */
   role: string;
@@ -19,6 +21,7 @@ export interface Template {
   repo?: string;
 }
 export interface Pool {
+  slotResources?: Record<string, ResourceOverride>;
   id: string; name: string; template: string; min: number; max: number; concurrency: number;
   /** the parent pool's id (absent: reports to the manager) */
   reportsTo?: string;
@@ -35,7 +38,10 @@ export interface Force {
   /** each successful submission needs the user's acceptance */
   review: boolean; failFast: boolean;
 }
-export interface Catalog { roles: Choice[]; workflows: Choice[]; templates: Template[]; forces: Force[]; generation: number }
+export interface Catalog {
+  roles: Choice[]; workflows: Choice[]; templates: Template[]; forces: Force[]; generation: number;
+  sources?: Choice[]; roleResources?: RoleResources;
+}
 
 export interface Spec {
   id: string; title: string; pool: string;
@@ -50,7 +56,7 @@ export interface Attempt {
   run?: string; output?: string; error?: string; workspace?: string; feedback?: string; revisionNote?: string; phase?: Phase; prompt?: string;
 }
 export interface Task extends Spec { status: TaskStatus; attempts: Attempt[]; feedback?: string }
-export interface Snapshot { force: Force; templates: Template[]; roleNames: Record<string, string> }
+export interface Snapshot { force: Force; templates: Template[]; roleNames: Record<string, string>; roleResources?: RoleResources }
 export type MissionStatus = "planning" | "running" | "paused" | "attention" | "summarizing" | "completed" | "cancelled" | "failed";
 export interface Mission {
   id: string; project: string; objective: string; snapshot: Snapshot; status: MissionStatus;
@@ -71,7 +77,7 @@ export interface Action {
 /** What ForcePanel gives the Designer and the Board. The promises resolve false on a failure (already reported). */
 export interface ForceProps {
   catalog: Catalog; missions: Summary[]; mission: Mission | null; busy: boolean;
-  save: (templates: Template[], forces: Force[]) => Promise<boolean>;
+  save: (templates: Template[], forces: Force[], roleResources?: RoleResources) => Promise<boolean>;
   launch: (forceId: string, objective: string, tasks?: Spec[]) => Promise<boolean>;
   openMission: (id: string) => void;
   act: (a: Action) => Promise<boolean>;

@@ -243,6 +243,8 @@ backend/app/
                    probe, stores, packs, sources, manifest), remote.py (the CLI's
                    --server mode: store administration through the running server's routes).
                    Task Forces: force_routes.py (project endpoints), force_catalog.py (templates, pools, pins),
+                   force_resources.py (role defaults, template and slot overrides), force_resource_context.py
+                   (resource descriptions for planning, machine choice and scoped Source text for a run),
                    force_ideas.py (versioned conversations, saved task graphs and atomic launch),
                    force_idea_agent.py (discussion via the Project Agent CLI outside the store write lock,
                    bounded reply repair and scheduler validation),

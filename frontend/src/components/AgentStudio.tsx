@@ -704,8 +704,8 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
       else onMsg({ text: "The workflow of that run is not in this project's components (it may be archived or hidden from you).", error: true });
     }).catch((e) => { if (current()) onMsg({ text: errText(e), error: true }); });
   }, [store, navigation, onOpenRun, onMsg]);
-  // the roles and workflows a task force can pin: read again when a revision is added or archived
-  const revisionsKey = (items ?? []).filter((i) => i.kind === "role" || i.kind === "workflow")
+  // Refresh the choices for task force pins when a revision is added or archived.
+  const revisionsKey = (items ?? []).filter((i) => i.kind === "role" || i.kind === "workflow" || i.kind === "source")
     .map((i) => `${i.definition}:${i.archived ? "a" : ""}${i.revisions.length}`).join(",");
   useEffect(() => {
     if (!sel) return;

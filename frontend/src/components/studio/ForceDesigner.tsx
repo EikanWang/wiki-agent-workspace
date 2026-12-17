@@ -7,9 +7,12 @@ import { choiceLabel, ID_RULE as ID_RE, LIMITS, setForceDirty, type Catalog, typ
 import { Status, type Msg } from "./common";
 import { confirmAction } from "../Confirm";
 import "./ForceDesigner.css";
+import { useMachines } from "./StudioMachine";
+import { ResourceEditor, effectiveIssues, effectiveResources, normalizeOverride, normalizeRoleResources, resourceIssues, takenResourceIds, type RoleResources, type ResourceOverride } from "./ForceResources";
 
 export interface Issue { path: string; message: string }
-export interface Draft { templates: Template[]; forces: Force[] }
+export interface Draft { templates: Template[]; forces: Force[]; roleResources?: RoleResources }
+const taken = (d: Draft) => takenResourceIds(d.roleResources ?? {}, d.templates, d.forces.flatMap(f => f.pools));
 
 const rand = () => Math.random().toString(36).slice(2, 8);
 /** A fresh id `${prefix}-xxxxxx` not in `taken`. */
@@ -64,14 +67,20 @@ const intIn = (v: number, lo: number, hi: number) => Number.isInteger(v) && v >=
 const nameIssue = (n: string) => (!n.trim() ? "Give it a name." : n.trim().length > LIMITS.name ? `At most ${LIMITS.name} characters.` : null);
 
 /** Everything Save would be refused for, by path (`templates.<id>.name`, `forces.<id>.pools.<pool>.max`). */
-export function validateDraft(d: Draft, c: Pick<Catalog, "roles" | "workflows">): Issue[] {
+export function validateDraft(d: Draft, c: Pick<Catalog, "roles" | "workflows" | "sources">): Issue[] {
   const out: Issue[] = [];
+  for (const [rev, list] of Object.entries(d.roleResources ?? {})) {
+    const path = `roleResources.${rev}`;
+    out.push(...resourceIssues(list, path, c.sources), ...effectiveIssues(list, path, undefined));
+  }
   const add = (path: string, message: string) => out.push({ path, message });
   if (d.templates.length > MAX_TEMPLATES) add("templates", `At most ${MAX_TEMPLATES} worker templates (now ${d.templates.length}).`);
   if (d.forces.length > MAX_FORCES) add("forces", `At most ${MAX_FORCES} task forces (now ${d.forces.length}).`);
   const tids = new Set<string>();
   for (const t of d.templates) {
     const p = `templates.${t.id}`;
+    out.push(...resourceIssues(t.resources?.add ?? [], `${p}.resources`, c.sources),
+      ...effectiveIssues(effectiveResources(d.roleResources ?? {}, t), `${p}.resources`, t.workspace));
     if (!ID_RE.test(t.id)) add(`${p}.id`, "The id may use letters, digits, - and _ (1–64).");
     if (tids.has(t.id)) add(`${p}.id`, "Another worker template has this id.");
     tids.add(t.id);
@@ -114,6 +123,13 @@ export function validateDraft(d: Draft, c: Pick<Catalog, "roles" | "workflows">)
       else if (pool.reportsTo && !f.pools.some((x) => x.id === pool.reportsTo)) add(`${q}.reportsTo`, "It reports to a pool that is gone.");
       else if (depths[pool.id] === null) add(`${q}.reportsTo`, "The reporting lines loop.");
       else if ((depths[pool.id] ?? 0) > LIMITS.depth) add(`${q}.reportsTo`, `At most ${LIMITS.depth} levels below the manager.`);
+      for (const [slot, o] of Object.entries(pool.slotResources ?? {})) {
+        const path = `${q}.slotResources.${slot}`;
+        if (Number(slot) > pool.max) add(path, `Resources assigned beyond the pool's ${pool.max} slots.`);
+        const t = d.templates.find(x => x.id === (pool.overrides?.[slot] ?? pool.template));
+        out.push(...resourceIssues(o.add ?? [], path, c.sources));
+        if (t) out.push(...effectiveIssues(effectiveResources(d.roleResources ?? {}, t, pool, Number(slot)), path, t.workspace));
+      }
       for (const [slot, tid] of Object.entries(pool.overrides ?? {})) {
         const k = Number(slot);
         if (!/^[1-9]\d*$/.test(slot) || k > pool.max) add(`${q}.overrides.${slot}`, `Slot ${slot} is beyond the pool's ${pool.max} slots.`);
@@ -186,16 +202,23 @@ export function parsePlan(text: string): Spec[] {
     that repeat the pool's own template and empty override maps or parents dropped, overrides by slot number. */
 export function normalize(d: Draft): Draft {
   return {
+    roleResources: normalizeRoleResources(d.roleResources),
     templates: d.templates.map((t) => {
-      const { repo, ...rest } = t;
-      return { ...rest, name: t.name.trim(), ...(t.workspace === "worktree" ? { repo: (repo ?? "").trim() } : {}) };
+      const { repo, resources, ...rest } = t;
+      const o = normalizeOverride(resources);
+      return { ...rest, ...(o ? { resources: o } : {}), name: t.name.trim(), ...(t.workspace === "worktree" ? { repo: (repo ?? "").trim() } : {}) };
     }),
     forces: d.forces.map((f) => ({
       ...f, name: f.name.trim(),
       pools: f.pools.map((p) => {
-        const { reportsTo, overrides, ...rest } = p;
+        const { reportsTo, overrides, slotResources, ...rest } = p;
+        const slots: Record<string, ResourceOverride> = {};
+        for (const [n, value] of Object.entries(slotResources ?? {})) {
+          const normalized = normalizeOverride(value);
+          if (normalized) slots[n] = normalized;
+        }
         const o = Object.fromEntries(Object.entries(overrides ?? {}).filter(([, v]) => v && v !== p.template).sort(([a], [b]) => Number(a) - Number(b)));
-        return { ...rest, name: p.name.trim(), ...(reportsTo ? { reportsTo } : {}), ...(Object.keys(o).length ? { overrides: o } : {}) };
+        return { ...rest, name: p.name.trim(), ...(reportsTo ? { reportsTo } : {}), ...(Object.keys(o).length ? { overrides: o } : {}), ...(Object.keys(slots).length ? { slotResources: slots } : {}) };
       }),
     })),
   };
@@ -204,8 +227,8 @@ export function normalize(d: Draft): Draft {
 export const canonical = (x: unknown): string => JSON.stringify(x, (_k, v: unknown) =>
   v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v);
 /** The draft's content without what the server assigns (versions), for "has it changed". */
-export const keyOf = (d: Draft) => canonical(normalize({ templates: d.templates, forces: d.forces.map((f) => ({ ...f, version: 0 })) }));
-const draftOf = (c: Catalog): Draft => ({ templates: c.templates, forces: c.forces });
+export const keyOf = (d: Draft) => canonical(normalize({ ...d, forces: d.forces.map((f) => ({ ...f, version: 0 })) }));
+const draftOf = (c: Catalog): Draft => ({ templates: c.templates, forces: c.forces, roleResources: c.roleResources });
 
 /** Copies of `pools` (a saved force's hierarchy) under `parent` (undefined: the manager) with new ids not in
     `taken`; reporting lines inside the copy and slot overrides are kept. */
@@ -346,7 +369,7 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
     const body = normalize(draft);
     sent.current = keyOf(body);
     void run("Saving", async () => {
-      const ok = await save(body.templates, body.forces);
+      const ok = await save(body.templates, body.forces, body.roleResources);
       if (ok) setConflict(false); else sent.current = null;
       return ok;
     }, "Saved.");
@@ -396,6 +419,7 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
       }, "The example team is ready.")} />
       {tab === "library" && (
         <Library draft={draft} catalog={catalog} issues={issues} sel={selT} setSel={setSelT} updT={updT} setTemplates={setTemplates} setForces={setForces}
+          updateRoles={(roleResources) => setDraft(d => ({ ...d, roleResources }))}
           usesOf={usesOf} disabled={disabled} forceId={selF} setMsg={setMsg} openWorkflow={openWorkflow} />
       )}
       {tab === "forces" && (
@@ -449,7 +473,10 @@ interface LibraryProps {
   setTemplates: (f: (l: Template[]) => Template[]) => void; setForces: (f: (l: Force[]) => Force[]) => void; usesOf: (id: string) => string[];
   disabled: boolean; forceId: string | null; setMsg: (m: Msg) => void;
 }
-function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setForces, usesOf, disabled, forceId, setMsg, openWorkflow }: LibraryProps) {
+function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setForces, usesOf, disabled, forceId, setMsg, openWorkflow, updateRoles }: LibraryProps & { updateRoles: (r: RoleResources) => void }) {
+  const machines = useMachines();
+  const roles = draft.roleResources ?? {};
+  const shared = { machines, sources: catalog.sources, issues, disabled, taken: () => taken(draft) };
   const t = draft.templates.find((x) => x.id === sel) ?? null;
   const [dup, setDup] = useState<{ roles: string[]; workflows: string[]; addTo: string } | null>(null);
   useEffect(() => setDup(null), [sel]);
@@ -513,6 +540,13 @@ function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setF
             <button type="button" className="btn small" disabled={!t.workflow || disabled} data-testid="tf-template-open" onClick={() => openWorkflow(t.workflow)}>Open workflow in Designer</button>
           </div>
           <span className="small muted">Edit the workflow draft in Designer. Freeze a revision, then select it here and save to use it in future missions.</span>
+          {t.role && <ResourceEditor {...shared} scope="role" title="Role resources" note={<span className="small muted">Shared by every template using this role revision in this project.</span>}
+            path={`roleResources.${t.role}`} effectivePath={`roleResources.${t.role}`} own={roles[t.role] ?? []} effective={roles[t.role] ?? []}
+            setOwn={list => updateRoles({ ...roles, [t.role]: list })} />}
+          <ResourceEditor {...shared} scope="template" title="Resources for this template" inherited={roles[t.role] ?? []}
+            path={`templates.${t.id}.resources`} effectivePath={`templates.${t.id}.resources`} own={t.resources?.add ?? []} removed={t.resources?.remove}
+            setOwn={add => updT(t.id, { resources: { ...t.resources, add } })} setRemoved={remove => updT(t.id, { resources: { ...t.resources, remove } })}
+            effective={effectiveResources(roles, t)} />
           <p className="small muted">The workflow keeps its pinned models, policy and Skills; the worker gets the role's title and these instructions with each task.</p>
           <label className="tf-field"><span>Instructions <span className="muted small">({t.instructions.length}/{LIMITS.instructions})</span></span>
             <textarea rows={6} value={t.instructions} onChange={(e) => updT(t.id, { instructions: e.target.value })} data-testid="tf-template-instructions" placeholder="How this worker works: conventions, what to check before submitting, how to report." />
@@ -692,7 +726,7 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
           </select>
           <button type="button" className="btn small" onClick={copyTeam} disabled={disabled || !source} data-testid="tf-copy-go">Copy</button>
         </div>
-        {pool && <PoolForm key={f.id} force={f} pool={pool} index={poolIndex} templates={draft.templates} issues={issues} updPool={updPool} renamePool={renamePool} dupPool={dupPool} removePool={removePool} close={() => setSelP(null)} />}
+        {pool && <PoolForm key={f.id} draft={draft} sources={catalog.sources} force={f} pool={pool} index={poolIndex} templates={draft.templates} issues={issues} updPool={updPool} renamePool={renamePool} dupPool={dupPool} removePool={removePool} close={() => setSelP(null)} />}
         <div className="tf-row">
           <button type="button" className="btn small" onClick={() => duplicate(f)} disabled={disabled || full} data-testid="tf-force-duplicate">Duplicate task force</button>
           <button type="button" className="btn small danger" onClick={() => remove(f)} disabled={disabled} data-testid="tf-force-remove">Remove task force</button>
@@ -788,12 +822,15 @@ function IdInput({ value, taken, onCommit, what, test }: { value: string; taken:
   );
 }
 
-function PoolForm({ force, pool, index, templates, issues, updPool, renamePool, dupPool, removePool, close }: {
+function PoolForm({ draft, sources, force, pool, index, templates, issues, updPool, renamePool, dupPool, removePool, close }: {
+  draft: Draft; sources?: Choice[];
   force: Force; pool: Pool; index: number; templates: Template[]; issues: Issue[]; updPool: (id: string, g: (p: Pool) => Pool) => void; renamePool: (index: number, id: string) => void;
   dupPool: (p: Pool) => void; removePool: (p: Pool) => void; close: () => void;
 }) {
 
   const q = `forces.${force.id}.pools.${pool.id}`;
+  const machines = useMachines();
+  const roles = draft.roleResources ?? {};
   const set = (patch: Partial<Pool>) => updPool(pool.id, (p) => ({ ...p, ...patch }));
   const below = descendants(force.pools, pool.id);
   const parents = force.pools.filter((p) => p.id !== pool.id && !below.has(p.id));
@@ -802,7 +839,7 @@ function PoolForm({ force, pool, index, templates, issues, updPool, renamePool, 
     if (tid) o[String(slot)] = tid; else delete o[String(slot)];
     return { ...p, overrides: o };
   });
-  const stray = Object.keys(pool.overrides ?? {}).filter((k) => Number(k) > pool.max || !/^[1-9]\d*$/.test(k));
+  const stray = Object.keys({ ...pool.overrides, ...pool.slotResources }).filter((k) => Number(k) > pool.max || !/^[1-9]\d*$/.test(k));
   const slotCount = Number.isInteger(pool.max) ? Math.max(0, Math.min(pool.max, LIMITS.slots)) : 0;
   return (
     <section className="tf-pool" aria-label={`Pool ${pool.name}`} data-testid="tf-pool-form">
@@ -838,9 +875,23 @@ function PoolForm({ force, pool, index, templates, issues, updPool, renamePool, 
           </label>
         ))}
       </div>
+      {Array.from({ length: slotCount }, (_, i) => {
+        const n = i + 1, path = `${q}.slotResources.${n}`;
+        const t = templates.find(x => x.id === (pool.overrides?.[n] ?? pool.template));
+        if (!t) return null;
+        const o = pool.slotResources?.[n];
+        const update = (patch: ResourceOverride) => set({ slotResources: { ...pool.slotResources, [n]: { ...o, ...patch } } });
+        const effective = effectiveResources(roles, t, pool, n);
+        return <details key={`${pool.id}:${n}`} data-testid="tf-slot-res" data-slot={n}>
+          <summary>Slot {n} · {t.name} · Resources ({effective.length})</summary>
+          <ResourceEditor scope="slot" slot={n} title={`Resources for ${pool.id}:${n}`} machines={machines} sources={sources} issues={issues}
+            taken={() => taken(draft)} path={path} effectivePath={path} inherited={effectiveResources(roles, t)} effective={effective}
+            own={o?.add ?? []} removed={o?.remove} setOwn={add => update({ add })} setRemoved={remove => update({ remove })} />
+        </details>;
+      })}
       {stray.length > 0 && (
         <div className="small error-text" role="alert">Overrides for slots beyond {pool.max}: {stray.join(", ")}.
-          <button type="button" className="btn small" onClick={() => updPool(pool.id, (p) => ({ ...p, overrides: Object.fromEntries(Object.entries(p.overrides ?? {}).filter(([k]) => !stray.includes(k))) }))} data-testid="tf-override-prune">Drop them</button>
+          <button type="button" className="btn small" onClick={() => updPool(pool.id, (p) => ({ ...p, overrides: Object.fromEntries(Object.entries(p.overrides ?? {}).filter(([k]) => !stray.includes(k))), slotResources: Object.fromEntries(Object.entries(p.slotResources ?? {}).filter(([k]) => !stray.includes(k))) }))} data-testid="tf-override-prune">Drop them</button>
         </div>
       )}
       <div className="tf-row">
@@ -855,12 +906,13 @@ const emptySpec = (id: string, pool: string): Spec => ({ id, title: "", pool, de
 
 /** Whether a force's saved version differs from the draft (itself or a template it uses): a mission would not run
     what the designer shows. A force only in the draft is unsaved too. */
-export function unsaved(fid: string, draft: Draft, saved: Pick<Catalog, "templates" | "forces">): boolean {
+export function unsaved(fid: string, draft: Draft, saved: Draft): boolean {
   const s = saved.forces.find((f) => f.id === fid), d = draft.forces.find((f) => f.id === fid);
   if (!s || !d) return true;
   const used = (f: Force) => [f.manager, ...f.pools.flatMap((p) => [p.template, ...Object.values(p.overrides ?? {})])];
   const pick = (l: Template[], ids: string[]) => ids.map((id) => l.find((t) => t.id === id) ?? null);
   const ids = [...new Set([...used(s), ...used(d)])];
+  if (draft.templates.some(t => ids.includes(t.id) && canonical(draft.roleResources?.[t.role] ?? []) !== canonical(saved.roleResources?.[t.role] ?? []))) return true;
   return keyOf({ templates: pick(draft.templates, ids).filter((t): t is Template => !!t), forces: [d] })
     !== keyOf({ templates: pick(saved.templates, ids).filter((t): t is Template => !!t), forces: [s] });
 }

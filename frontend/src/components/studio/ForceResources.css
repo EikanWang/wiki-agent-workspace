@@ -1,0 +1,12 @@
+.tf-res, .tf-res-detail, .tf-res-list { display: grid; gap: 8px; min-width: 0; }
+.tf-res { border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-wrap: anywhere; }
+.tf-res-warning { margin: 0; line-height: 1.45; }
+.tf-res-list { padding: 0; margin: 0; list-style: none; }
+.tf-res-row { border-top: 1px solid var(--border); padding-top: 8px; min-width: 0; }
+.tf-res-row.inherited, .tf-res-effective { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tf-res-row.removed .tf-res-name { text-decoration: line-through; }
+.tf-res-kind, .tf-res-chip { padding: 2px 6px; background: var(--accent); border-radius: 4px; font-size: 12px; }
+.tf-res-detail { margin-top: 6px; }
+.tf-res .tf-field { min-width: min(180px, 100%); }
+.tf-res :is(input, select, textarea) { max-width: 100%; }
+.tf-form details > summary { cursor: pointer; padding: 5px 0; }

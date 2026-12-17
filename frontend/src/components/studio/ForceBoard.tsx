@@ -7,6 +7,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import MarkdownView from "../MarkdownView";
 import { confirmAction } from "../Confirm";
 import { timeAgo, utc8 } from "../../time";
+import { documentationLabel } from "../../resourceLabels";
+import { effectiveResources } from "./ForceResources";
 import { type Action, type Attempt, type ForceProps, ID_RULE, LIMITS, type Mission, type MissionStatus, type Pool, type Spec, type Summary, type Task, type TaskStatus, type Template, workerId } from "./forceApi";
 import "./ForceBoard.css";
 
@@ -805,6 +807,23 @@ function TeamView({ ctx, onSelect }: { ctx: Ctx; onSelect: (task: string) => voi
   const roots = force.pools.filter((p) => !p.reportsTo || !known.has(p.reportsTo));
   const managerActive = m.manager.find((a) => ATTEMPT_ACTIVE.has(a.status));
   const running = [...work.values()].filter((w) => w.active).length;
+  const resources = (slot?: Slot) => {
+    const template = ctx.templates.get(slot?.template ?? force.manager);
+    if (!template) return null;
+    const items = effectiveResources(m.snapshot.roleResources ?? {}, template, slot?.pool, slot?.index);
+    if (!items.length) return null;
+    return <details className="fb-resources small" data-testid="fb-resources" data-worker={slot?.id ?? "manager"}>
+      <summary>Resources at launch ({items.length})</summary>
+      <ul>{items.map((r) => <li key={r.id}>
+        <strong>{r.name}</strong> · {r.kind === "docs" ? documentationLabel : r.kind === "knowledge" ? "Knowledge base" : r.kind}
+        {r.machine ? <div>Run on machine: <code>{r.machine}</code></div>
+          : r.source ? <div>Include file: <code>{r.path}</code> from Source <code>{r.source}</code></div>
+          : <span className="muted"> · Reference only</span>}
+        {r.description && <div>{r.description}</div>}
+        {r.reference && <div className="muted">{r.reference}</div>}
+      </li>)}</ul>
+    </details>;
+  };
   const poolNode = (pool: Pool, depth: number) => (
     <li key={pool.id} className="fb-pool" data-testid="fb-pool" data-pool={pool.id}>
       <div className="fb-pool-head">
@@ -828,6 +847,7 @@ function TeamView({ ctx, onSelect }: { ctx: Ctx; onSelect: (task: string) => voi
                   <span className="fb-dot idle" aria-hidden="true" />{text}<span className="muted"> — {s.index <= pool.min ? "idle" : "on demand"}{w ? ` · ${w.done} done${w.failed ? `, ${w.failed} failed` : ""}` : " · not used yet"}</span>
                 </span>
               )}
+              {resources(s)}
             </li>
           );
         })}
@@ -847,6 +867,7 @@ function TeamView({ ctx, onSelect }: { ctx: Ctx; onSelect: (task: string) => voi
             <strong>Manager</strong>
             <span className="muted small">{ctx.templateName(force.manager)}{managerActive ? ` — ${managerActive.phase ? PHASE_LABEL[managerActive.phase].toLowerCase() : "working"}` : " — idle"}</span>
           </div>
+          {resources()}
           {roots.length ? <ul className="fb-org">{roots.map((p) => poolNode(p, 1))}</ul> : <p className="muted small">No worker pools.</p>}
         </li>
       </ul>

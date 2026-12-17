@@ -1665,7 +1665,7 @@ One editable library of workforce configurations per Studio project. The roles a
 |---|---|---|
 | `project_id` | TEXT PK FK → `project` | Project that owns this library. |
 | `generation` | INTEGER | Positive version used to reject stale edits and launches. |
-| `body` | TEXT (JSON) | Templates, pinned revision ids, teams and their pool configuration. |
+| `body` | TEXT (JSON) | Templates, pinned revision ids, teams and pools. Optional `roleResources` maps role revision ids to defaults. Template `resources` and pool `slotResources` add or exclude resources. |
 
 ### `force_mission`
 
@@ -1678,7 +1678,7 @@ Every launch has a separate snapshot. The scheduler commits each transition and 
 | `status` | TEXT | State used to find missions to resume. |
 | `created` | REAL | Launch time (Unix seconds). |
 | `updated` | REAL | Last persisted transition (Unix seconds). |
-| `body` | TEXT (JSON) | Objective, configuration snapshot, notes, task graph, attempts, manager turns, events and results. |
+| `body` | TEXT (JSON) | Objective, configuration snapshot (including resource assignments at launch), notes, task graph, attempts, manager turns, events and results. |
 
 ### `force_dispatch`
 

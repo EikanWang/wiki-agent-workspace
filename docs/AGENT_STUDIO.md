@@ -94,7 +94,7 @@ Reuse that id with the same body after an interrupted request. A mission replay 
 
 | Endpoint | Operation |
 |---|---|
-| `GET` / `POST` at the base | Read the catalog or replace `templates` and `forces` using the `generation` just read. A stale edit or launch is refused. |
+| `GET` / `POST` at the base | Read the catalog or replace `templates`, `forces` and `roleResources` using the `generation` just read. A stale edit or launch is refused. |
 | `POST /starter` | Add an example to the current `generation`; optional `liveModel` selects a configured provider and model. |
 | `GET /ideas` | Agent CLI availability, provider choices and project conversation summaries. |
 | `POST /ideas` | Start a conversation with `{forceId, generation, provider, model, variant}`. |
@@ -105,6 +105,17 @@ Reuse that id with the same body after an interrupted request. A mission replay 
 | `GET /missions/{id}` | Frozen team, task graph, manager and worker attempts, events, status and result. `run` links an attempt to its Studio workflow. |
 | `POST /missions/{id}` | `action`: `pause`, `resume`, `cancel`, `add`, `retry`, `revise`, `accept`, `cancelTask`, `message`, `replan` or `summarize`. Use `tasks` for additions, `task` for a task id, `note` for feedback and `worker` for reassignment. |
 | `GET` / `POST /insights` | Read project history and guidance or `add`, `edit` or `remove` a lesson. An addition includes `mission`, `body` and optionally `enabled`. Edits and removals identify the `lesson`. |
+
+**Resource inheritance.** `roleResources` maps a frozen role revision id to a list of resources. Omission on
+save preserves existing defaults. Each template's `resources` and each pool's `slotResources["1"]` (one-based)
+can remove inherited ids with `remove` and append resources with `add`, in that order. The template used by
+the slot determines the role. A manager uses its template's defaults and overrides.
+
+Each resource has `id`, `name`, `kind` (`machine`, `docs`, `knowledge`, `hardware` or `other`) and optional
+`description` and `reference`. To request execution on an existing machine, set `machine` to its registered name.
+To include text from a project Source, set `source` to a revision id from the catalog's `sources` and `path`
+to a relative file name. For example, a slot can use `{"remove":["default-host"],"add":[{"id":"build-host",
+"kind":"machine","name":"Build server","machine":"builder"}]}`. References alone trigger no reads or routing.
 
 Migration `015_force_ideas.sql` adds saved conversations. A `plan` replaces unlaunched drafts after validation.
 Each launch records its mission id on the draft in the same transaction. On a version conflict read the thread

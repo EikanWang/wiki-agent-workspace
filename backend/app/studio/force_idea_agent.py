@@ -98,7 +98,8 @@ def validate_draft(force: dict, objective: Any, tasks: Any) -> dict:
 # ====================================================================== prompt
 def _snapshot(catalog: dict, force: dict) -> dict:
     names = {r.get("revision"): r.get("name") for r in catalog.get("roles") or [] if isinstance(r, dict)}
-    return {"snapshot": {"force": force, "templates": catalog.get("templates") or [], "roleNames": names}}
+    return {"snapshot": {"force": force, "templates": catalog.get("templates") or [], "roleNames": names,
+                         "roleResources": catalog.get("roleResources") or {}}}
 
 
 def _team(m: dict) -> list[tuple[str, str, str]]:
@@ -232,6 +233,7 @@ def _job(action: str, force: dict, room: int, launched: int) -> str:
 
 
 def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: str, rejected: str = "") -> str:
+    from . import force_resource_context as resources
     m = _snapshot(catalog, force)
     places, legend = _workspaces(m)
     stale = ""
@@ -248,6 +250,7 @@ def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: st
         {"head": "WHERE EACH WORKER WORKS (pool: slot numbers and their workspace, by the template of the slot)",
          "text": places},
         {"head": "WORKSPACE KINDS", "text": legend, "prio": 5, "floor": 0},
+        {"head": resources.MAP_HEAD, "text": resources.slot_map(m), "prio": 3, "floor": 500},
         {"head": "LIMITS (set by the user)", "text": _limits(force)},
         {"head": "THE CONVERSATION SO FAR (oldest first)", "items": _history(thread.get("messages") or []),
          "prio": 2, "detail": 150},

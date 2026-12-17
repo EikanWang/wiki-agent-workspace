@@ -373,6 +373,7 @@ def _job(m: dict, phase: str) -> str:
 
 def prompt(m: dict, phase: str) -> str:
     """The Text input of a manager attempt for `phase` ('plan', 'update' or 'summary')."""
+    from . import force_resource_context as resources
     if phase not in ("plan", "update", "summary"):
         raise service.bad(f"unknown manager phase {phase!r}")
     manager = _template(m, _force(m).get("manager"))
@@ -383,6 +384,7 @@ def prompt(m: dict, phase: str) -> str:
         {"head": "INSTRUCTIONS", "text": clip(manager.get("instructions"), 8000), "prio": 1, "floor": 1000},
         {"head": "OBJECTIVE", "text": clip(m.get("objective"), OBJECTIVE_LIMIT), "prio": 0, "floor": 2000},
         {"head": ORG_HEAD, "items": organization(m), "prio": 4, "detail": 20, "excerpt": 40},
+        {"head": resources.MAP_HEAD, "text": resources.slot_map(m), "prio": 3, "floor": 500},
         {"head": "LIMITS (set by the user, you cannot change them)", "text": _limits(m)},
         {"head": "TASKS", "items": _board(m) if phase != "plan" or m.get("tasks") else [], "prio": 2},
         {"head": "RECENT EVENTS", "items": events if phase == "update" else [], "prio": 6, "detail": 40},
