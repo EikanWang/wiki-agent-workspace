@@ -1,7 +1,7 @@
 /** Studio's host resources. Each case owns its data and can run on its own server. */
 import { randomUUID } from "node:crypto";
 import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
-import { blankProject, create, login, openStudio as studio, reopenStudio, selectNode, stencil, type Call } from "./agentstudio_helpers";
+import { blankProject, create, login, openStudio as studio, personalReady, reopenStudio, selectNode, stencil, type Call } from "./agentstudio_helpers";
 
 // A shard's server outlives each case. Remove our own callers and drafts before
 // other specs inspect the host library, including when an assertion fails.
@@ -50,6 +50,7 @@ test("Shared: workflow survives workspace changes, a guarded workflow switch and
   const { call, errs } = host;
   const other = await probe(call, host.workflow());
   const id = host.workflow(), writes: string[] = [];
+  await personalReady(call);
   page.on("request", (r) => { if (r.url().includes("/api/v1/studio/") && r.method() !== "GET") writes.push(r.url()); });
   await studio(page, "workflows");
   await expect(page.getByTestId("as-view")).toHaveAttribute("data-project", "");

@@ -22,6 +22,14 @@ export async function login(page: Page): Promise<{ call: Call; errs: string[] }>
   return { call, errs };
 }
 
+/** Set up the Personal workspace (idempotent) so opening Studio on Projects does not set it up mid-test: specs that
+ * count the page's own Studio writes start counting after this. */
+export async function personalReady(call: Call) {
+  const r = await call("POST", "/studio/stores/default/init");
+  expect(r.status).toBe(200);
+  expect(r.body.ready).toBe(true);
+}
+
 export async function openStudio(page: Page, area: "projects" | "teams" | "workflows" | "packages" | "components") {
   const activity = page.getByTestId("activity-agentstudio"), section = page.getByTestId("as-section");
   if (!(await section.isVisible())) await activity.click();

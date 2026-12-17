@@ -2,7 +2,7 @@
  * a shipped template. Only the provider CLIs are fake; the designer, jobs, wiki and run store are real. */
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { login, newStore, openStudio, reopenStudio, selectNode, stencil } from "./agentstudio_helpers";
+import { login, newStore, openStudio, personalReady, reopenStudio, selectNode, stencil } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1366, height: 768 } });
 test.skip(!!process.env.WAW_REAL_AGENT, "The reader baseline requires the fake-provider e2e server");
@@ -390,6 +390,7 @@ async function completed(page: Page, team: Reader, id: string, task: string) {
 // e2e shard split
 test("WIKI READER: Studio launch drains overlapping edits once and history retains the snapshot after reload", async ({ page }, info) => {
   const team = await savedReader(page);
+  await personalReady(team.call);
   const writes: string[] = [], launches: string[] = [];
   page.on("request", (r) => {
     if (r.method() !== "GET" && r.url().includes("/api/v1/studio/")) writes.push(r.url());
