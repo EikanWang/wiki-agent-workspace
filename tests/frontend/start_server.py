@@ -634,6 +634,8 @@ def add_fake_review_queue(app) -> None:
                     "## 🆕 What's new\n\n- 🆕 **Fast decoding**: [arXiv](https://arxiv.org/abs/2611.11111)\n- 🆕 **Model X**: a model")
         if as_json:
             return '{"score": 80, "justification": "fake"}'
+        if task == "daily":
+            return "# Fake daily\n\n" + "\n".join(re.findall(r"^URL: (\S+)", prompt, re.M))
         return f"# Fake {task}\n\n- covered {len(prompt)} characters\n- [issue #777](https://github.com/pytorch/pytorch/issues/777)"
 
     ctx.extra["insights_llm"] = fake_llm

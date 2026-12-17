@@ -398,7 +398,7 @@ function RepoPage({ repo, onOpenPrReview, sessions, jump }: { repo: string; onOp
               {extErr && <div className="banner warn small" data-testid="insights-extends-error">{extErr}</div>}
               {open?.kind === "report" ? <ReportViewer key={`${open.id}:${readRev}`} repo={repo} id={open.id} onDiscuss={disc.ask} onDeleted={() => { setOpen(null); void load(); }} onRead={() => void load()} />
                 : open?.kind === "reports" ? <ReportsViewer key={readRev} repo={repo} ids={open.ids} onDiscuss={disc.ask} onClose={() => setOpen(null)} onRead={() => void load()} />
-                : open?.kind === "file" ? <FileViewer key={`${open.path}:${readRev}:${open.focus?.name ?? ""}`} repo={repo} path={open.path} onDiscuss={disc.ask} onRead={() => void load()}
+                : open?.kind === "file" ? <FileViewer key={`${open.path}:${ov.daily.find((f) => f.path === open.path)?.mtime}:${readRev}:${open.focus?.name ?? ""}`} repo={repo} path={open.path} onDiscuss={disc.ask} onRead={() => void load()}
                     focus={open.focus} onBack={open.back ? () => setOpen(open.back!) : undefined} />
                 : <div className="muted pad">Choose a report or a day.</div>}
             </div>} />
@@ -982,15 +982,24 @@ function DailyList({ ov, openPath, onOpen, onRan, onMarked }: { ov: Overview; op
   const { sel, set, setPicked } = usePicks(ov.daily.map((f) => f.name));
   const picks = ov.daily.filter((f) => sel.includes(f.name)).map((f) => ({ key: `f:${f.name}`, n: f.new ?? 0, unread: f.unread ?? f.new ?? 0 }));
   const job = ov.jobs.filter((j) => j.kind === "daily").slice(-1)[0];
+  const [starting, setStarting] = useState(false);
+  const run = async (day?: string) => {
+    setStarting(true); setErr(null);
+    try {
+      await post("/insights/run", { repo: ov.repo, kind: "daily", since: day ?? since, until: day ?? until, force: !!day });
+      await onRan();
+    } catch (e) { setErr((e as ApiError).message); }
+    finally { setStarting(false); }
+  };
   return (
     <div className="insights-items">
       <div className="row nowrap small pad-x">
         <input type="date" value={since} onChange={(e) => setSince(e.target.value)} /> – <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
-        <button className="btn small" onClick={async () => { setErr(null); try { await post("/insights/run", { repo: ov.repo, kind: "daily", since, until }); onRan(); } catch (e) { setErr((e as ApiError).message); } }}
+        <button className="btn small" disabled={starting || job?.status === "running"} onClick={() => void run()}
           title="Make the daily summaries of these days now (days that have one are kept)" data-testid="insights-run-daily">Make</button>
       </div>
       {job && job.status === "running" && <div className="muted small pad-x" data-testid="insights-daily-job">⏳ {job.step}</div>}
-      {err && <div className="error-text small pad-x">{err}</div>}
+      {(err || job?.error) && <div className="error-text small pad-x">{err || job?.error}</div>}
       {ov.daily.length > 0 && (
         <div className="row nowrap small pad-x insights-picked" data-testid="insights-day-picked">
           <PickAll ids={ov.daily.map((f) => f.name)} sel={sel} onSet={set} label="daily summaries" testId="insights-day-pick-all" />
@@ -1010,6 +1019,8 @@ function DailyList({ ov, openPath, onOpen, onRan, onMarked }: { ov: Overview; op
             <span className="row nowrap"><span className="mono small">{f.since}</span>{f.partial && <span className="chip">so far</span>}<span className="muted small">{Math.ceil(f.size / 1024)} KB</span></span>
             <NewCount n={f.new} unread={f.unread} />
           </button>
+          {openPath === f.path && <button className="btn small" data-testid="insights-remake-day" disabled={starting || job?.status === "running"}
+            title={`Regenerate the summary for ${f.since} from the day's issues and PRs`} onClick={() => void run(f.since)}>Regenerate</button>}
         </div>
       )} />
     </div>

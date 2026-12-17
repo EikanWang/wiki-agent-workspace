@@ -452,7 +452,8 @@ async def daily_summary(ctx: Any, repo: str, day: str, j: dict[str, Any] | None 
             names, ndays, keys = await baseline_terms(ctx, repo, "0001-01-01", prev, cached_only=True)
             ins = prompts.daily(names, f"everything before {day}", ndays)
             refused: list[int] = []
-            text = await llm.summarize(ctx, "daily", [gh.text_of(it, a, b) for it in items], ins, prompts.COMBINE, skipped=refused, repo=repo)
+            text = await llm.summarize(ctx, "daily", [gh.text_of(it, a, b) for it in items], ins, prompts.COMBINE,
+                                       skipped=refused, repo=repo, item_urls=[it["url"] for it in items])
             text, _ = store.unmark(text, keys)
             if prev:
                 text, chk = await check_new(ctx, repo, text, "0001-01-01", prev, f"the daily summary of {day}", f"everything before {day}")
@@ -461,6 +462,12 @@ async def daily_summary(ctx: Any, repo: str, day: str, j: dict[str, Any] | None 
             if refused:
                 step(j, f"issues and PRs of {day}: the model provider refused {len(refused)} item(s); the summary is made without them")
                 text = "\n\n".join(x for x in (text.strip(), _refused_note([items[i] for i in sorted(set(refused))])) if x)
+            # Removing a repeated What's new bullet can remove the only link for that item.
+            linked = llm.item_links(text)
+            other = [it for it in items if it["url"].lower() not in linked]
+            if other:
+                text += "\n\n## Other activity\n\n" + "\n".join(
+                    f"- [#{it['number']}]({it['url']}): {it['title']}" for it in other)
         partial = dt.date.fromisoformat(day) >= today()
         if partial:
             for old in store.index(ctx, repo):
