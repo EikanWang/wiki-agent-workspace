@@ -156,6 +156,34 @@ def add_ui_state_reset(app) -> None:
 
     app.router.routes.insert(0, Route("/e2e/reset-ui-state", reset, methods=["POST"]))
 
+    async def forget_pr(request):
+        """A PR as on a server that never discussed it (POST /e2e/forget-pr {repo, number}): its discussion page (file and
+        document, with their discussions) moves aside under .waw-github/forgotten/, and its repository has no wiki chosen.
+        Specs that start from a fresh PR call it, since others on the same server discuss the same fake PRs."""
+        from backend.app.models import Document, GithubPrDraft, GithubRepoWiki
+
+        body = await request.json()
+        repo, number = body["repo"].lower(), int(body["number"])
+        ctx = app.state.ctx
+        pages = {f".waw-github/{repo}/{number}.md", f".waw-github/{repo}/issue-{number}.md"}
+        moved = 0
+        with ctx.db.write() as s:
+            for d in s.query(Document).all():
+                if d.path.lower() not in pages:
+                    continue
+                aside = f".waw-github/forgotten/{d.id}-{Path(d.path).name}"
+                rt = ctx.workspaces.runtimes.get(d.workspace_id) if ctx.workspaces is not None else None
+                if rt is not None and (rt.root / d.path).exists():
+                    (rt.root / aside).parent.mkdir(parents=True, exist_ok=True)
+                    (rt.root / d.path).rename(rt.root / aside)
+                d.path = aside
+                moved += 1
+            s.query(GithubRepoWiki).filter_by(repo=repo).delete()
+            s.query(GithubPrDraft).filter_by(repo=repo, number=number).delete()
+        return JSONResponse({"moved": moved})
+
+    app.router.routes.insert(0, Route("/e2e/forget-pr", forget_pr, methods=["POST"]))
+
     async def studio_store(request):  # the file of a Studio store (status names no path), for specs that damage one
         from backend.app.studio.store import store_path
 

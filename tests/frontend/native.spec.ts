@@ -16,6 +16,8 @@ const WF = "profile-analysis";
 const supplied = (name: string) => JSON.parse(fs.readFileSync(path.join(PROFILE, name), "utf-8"));
 
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+// the fake opencode's queued answers a test did not use would answer the next spec's turns on this server
+test.afterEach(async ({ request }) => { await request.post("/e2e/agent-replies", { data: [], maxRetries: 2 }); });
 
 type Call = (method: string, url: string, body?: unknown) => Promise<{ status: number; body: any }>;
 interface Stored { id: string; name: string; version: number; origin: string; reason: string | null; sourceRun: string | null; sourceData: string | null; value: any }

@@ -65,7 +65,11 @@ test("HTML mode: the switch is sent with a new conversation; the page of an answ
   expect((await sent).headers()["x-answer-format"]).toBeUndefined();
   await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
   await expect(page.getByTestId("html-answer")).toHaveCount(0);
-  await page.getByTestId("new-doc-question").click();
+  // (the sent question's conversation may still get selected just after the click: then click again)
+  await expect(async () => {
+    await page.getByTestId("new-doc-question").click();
+    await expect(page.getByTestId("ask-document")).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 15000 });
 
   // HTML mode
   await page.getByTestId("ask-document").getByTestId("answer-format-html").click();

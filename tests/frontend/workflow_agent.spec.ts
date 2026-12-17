@@ -9,6 +9,8 @@ const LAB = "canvas-lab@1";
 type Call = (method: string, url: string, body?: unknown) => Promise<{ status: number; body: any }>;
 
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+// the fake opencode's queued answers a test did not use would answer the next spec's turns on this server
+test.afterEach(async ({ request }) => { await request.post("/e2e/agent-replies", { data: [], maxRetries: 2 }); });
 
 async function login(page: Page): Promise<{ call: Call; errs: string[] }> {
   const errs: string[] = [];
