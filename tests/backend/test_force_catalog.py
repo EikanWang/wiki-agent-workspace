@@ -32,7 +32,7 @@ def test_upgrade_preserves_project_agent_and_frozen_components(tmp_path, monkeyp
             prior.close()
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 13
+    assert store.initialize(path)["schema"] == 14
     upgraded = Studio(path)
     try:
         assert upgraded.r(planner.thread_view, upgraded.actor, thread["thread"]) == thread

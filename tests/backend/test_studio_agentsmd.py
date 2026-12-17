@@ -253,3 +253,42 @@ def test_a_host_file_is_read_bounded_and_a_read_error_is_a_diagnostic(tmp_path, 
             assert e.value.status == 400 and e.value.code == "agents_md_unreadable"
         finally:
             big.chmod(0o644)
+
+
+def test_a_store_at_the_task_forces_schema_upgrades_to_agentsmd_keeping_its_rows(tmp_path, monkeypatch):
+    import shutil
+    import sqlite3
+
+    old = tmp_path / "migrations"
+    old.mkdir()
+    for f in sorted(store.MIGRATIONS.glob("*.sql"))[:13]:  # main before AGENTS.md: 001…013_task_forces
+        shutil.copy(f, old / f.name)
+    assert sorted(store.MIGRATIONS.glob("*.sql"))[12].name == "013_task_forces.sql"
+    assert sorted(store.MIGRATIONS.glob("*.sql"))[13].name == "014_agentsmd.sql"
+    path = tmp_path / "studio.db"
+    plan = store.plan
+    monkeypatch.setattr(store, "plan", lambda folder=old: plan(folder))  # a store made by main's build
+    store.migrate(path, old)
+    store.seed(path)
+    monkeypatch.undo()
+    with pytest.raises(store.Invalid, match="migration required"):
+        store.status(path)
+    db = sqlite3.connect(path)
+    db.execute("INSERT INTO project(project_id,name) VALUES('p1','P')")
+    db.execute("INSERT INTO definition(def_id,project_id,kind,name,archived,created_by,created_seq) "
+               "VALUES('ag_1','p1','agent','A',0,'me',1)")
+    db.execute("INSERT INTO force_catalog(project_id,generation,body) VALUES('p1',1,'{}')")
+    with pytest.raises(sqlite3.IntegrityError):  # the Task Forces schema has no AGENTS.md kind yet
+        db.execute("INSERT INTO definition(def_id,project_id,kind,name,archived,created_by,created_seq) "
+                   "VALUES('ag_2','p1','agentsmd','M',0,'me',2)")
+    db.commit()
+    db.close()
+    assert store.initialize(path)["schema"] == 14
+    db = sqlite3.connect(path)
+    assert db.execute("SELECT max(version) FROM schema_migration").fetchone()[0] == 14
+    assert db.execute("SELECT kind,name FROM definition WHERE def_id='ag_1'").fetchone() == ("agent", "A")
+    assert db.execute("SELECT body FROM force_catalog WHERE project_id='p1'").fetchone() == ("{}",)
+    db.execute("INSERT INTO definition(def_id,project_id,kind,name,archived,created_by,created_seq) "
+               "VALUES('ag_2','p1','agentsmd','M',0,'me',2)")
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    db.close()
