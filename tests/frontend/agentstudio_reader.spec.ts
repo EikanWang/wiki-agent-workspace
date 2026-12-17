@@ -162,6 +162,18 @@ test("Projects: WIKI READER built with Data, Agent, review Loops and Text End fr
     for (const text of ["Lead", "Writer", "Reviewer1", "Researcher", "ResearchReviewer", ...Object.values(values)]) {
       expect(answerText).toContain(text);
     }
+    await page.getByTestId("activity-files").click();
+    const guide = page.getByTestId("tree-file-docs/guide.md");
+    if (!(await guide.count())) await page.locator(".tree-row.dir", { hasText: "docs" }).locator(".chev").click();
+    await guide.click();
+    await page.getByTestId("ask-whole-document").click();
+    const picker = page.getByTestId("selection-popover").getByTestId("model-choice-provider");
+    await picker.selectOption({ label: `▣ WIKI READER · ${store}` });
+    await page.getByTestId("selection-question").fill("What does TorchDynamo capture?");
+    await page.getByTestId("selection-send").click();
+    const answer = page.locator('[data-testid="message-agent"][data-status="completed"]').filter({ hasText: "WIKI READER" });
+    await expect(answer.getByTestId("msg-agent-system")).toContainText("Studio run", { timeout: 30000 });
+    await expect(answer).toContainText("captures PyTorch operations");
   }
   expect(errs).toEqual([]);
 });

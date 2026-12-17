@@ -1152,6 +1152,8 @@ def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discus
 def thread_system(ctx: Any, thread_id: str) -> dict[str, Any] | None:
     """{system_id, run_id} of the agent system answering a discussion (its last run), if that system still exists."""
     v = kv_get(ctx, f"agent_system_thread:{thread_id}", None)
+    if isinstance(v, dict) and str(v.get("system_id")).startswith("studio:"):
+        return v  # revalidated against the Studio store when resolving the next question
     return v if isinstance(v, dict) and v.get("system_id") in systems(ctx) else None
 
 

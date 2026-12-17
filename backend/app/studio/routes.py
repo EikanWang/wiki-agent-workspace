@@ -128,6 +128,19 @@ def list_stores(ctx: AppContext = Depends(require_auth)):
             "stores": [_status(ctx, n) for n in names if store.STORE_NAME.fullmatch(n)]}
 
 
+@router.get("/discussion-workflows")
+def discussion_workflows(ctx: AppContext = Depends(require_auth)):
+    from .discussions import choices
+
+    items = []
+    for st in list_stores(ctx)["stores"]:
+        if st["ready"]:
+            name = st["name"]
+            for choice in _host(ctx, name).session.read(choices, name):
+                items.append({"id": choice.id, "name": choice.name, "workspace": name})
+    return {"workflows": items}
+
+
 @router.get("/stores/{name}")
 def store_status(name: str, ctx: AppContext = Depends(require_auth)):
     return _status(ctx, name)

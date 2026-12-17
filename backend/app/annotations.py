@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from . import agent_systems
+from .studio import discussions as studio_discussions
 from . import anchors as anchoring
 from . import html_answers
 from .renderings import forms_of
@@ -503,8 +504,8 @@ class ThreadService:
         if not sys_id and target is not None and target["kind"] == "side" and body.model_choice is None and body.side_of:
             main_sys = agent_systems.thread_system(self.ctx, body.side_of)  # a side question of a chat a system answers
             sys_id = main_sys["system_id"] if main_sys else None
+        workflow = await self._answerer(doc, sys_id, body.pr_review, bool(image or pasted))
         if sys_id:
-            self._check_system_here(doc, body.pr_review, agent_systems.prepare(self.ctx, sys_id))
             sess = await self._session_for_new_thread(doc, None if body.session_id == "new" else body.session_id)
         elif body.model_choice is not None:
             # a model chosen for this discussion: the session it starts from, if it already runs that model, else a new one
@@ -631,7 +632,9 @@ class ThreadService:
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         context |= self._instructions_ctx(doc, context)
         context |= self._skills_choice_ctx(doc, context)
-        if sys_id:
+        if workflow:
+            job_id = self._workflow_answer(workflow, body.question, context, sess, thread_id, agent_msg_id, model.text, [])
+        elif sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id,
                                          workdir=self._chat_workdir(doc, dev_extra), side=target is not None and target["kind"] == "side")
         else:
@@ -672,9 +675,9 @@ class ThreadService:
         if not sys_id and mapped and body.model_choice is None and not body.session_id and body.chat_action is None:
             sys_id = mapped["system_id"]
         resume = mapped["run_id"] if mapped and sys_id == mapped["system_id"] else None
-        if sys_id:
-            self._check_system_here(doc, False, agent_systems.prepare(self.ctx, sys_id))
-        elif body.model_choice is not None:
+        workflow = await self._answerer(doc, sys_id, False, bool(pasted or body.chat_action))
+        evidence = self._model(doc)[0].text if workflow and not is_chat_path(doc.path) else ""
+        if not sys_id and body.model_choice is not None:
             sess = await self.sessions.session_for_model(sess, body.model_choice, self._session_title(doc))
         sess = await self._session_where(doc, sess, explicit=bool(body.session_id))
         self._check_chat_session(doc, sess)
@@ -802,7 +805,9 @@ class ThreadService:
         fmt = html_answers.effective(asked, structured=body.chat_action is not None or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt, said)
         context["answer_format"] = fmt
-        if sys_id:
+        if workflow:
+            job_id = self._workflow_answer(workflow, shown, context, sess, thread_id, agent_msg_id, evidence, prior)
+        elif sys_id:
             job_id = self._system_answer(sys_id, prompt, context, title=shown, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id, resume=resume,
                                          workdir=self._chat_workdir(doc, dev_extra), side=side is not None)
         else:
@@ -815,7 +820,33 @@ class ThreadService:
                 m.job_id = job_id
         return {"message_id": user_msg_id, "job_id": job_id, "session_id": sess.id, "agent_message_id": agent_msg_id}
 
-    def _check_system_here(self, doc: Document, pr_review: bool, tree: dict[str, Any]) -> None:
+    async def _answerer(self, doc, sid, pr_review, non_text):
+        if not sid:
+            return None
+        if not sid.startswith("studio:"):
+            self._check_system_here(doc, pr_review, agent_systems.prepare(self.ctx, sid))
+            return None
+        if (non_text or self._local(doc) or is_issue_path(doc.path) or image_attachments(self.docs, doc.path)
+                or (is_chat_path(doc.path) and self._chat_scope(doc) != "wiki")):
+            raise bad_request("Studio workflows answer text questions in wiki discussions and Wiki chats only.",
+                              "WORKFLOW_NOT_HERE")
+        self._check_system_here(doc, pr_review, None)
+        return await asyncio.to_thread(studio_discussions.resolve, self.ctx, sid)
+
+    def _workflow_answer(self, workflow, question, context, sess, thread_id, message_id, text, prior):
+        from .chats import chat_about
+        from .discussion_evidence import collect, with_sources
+
+        path = context["document_path"]
+        source = context.get("quote") or (text if not is_chat_path(path) else "")
+        about = chat_about(self.ctx, self.docs.workspace_id, path) if is_chat_path(path) else None
+        return studio_discussions.answer(self.ctx, workflow, question=question,
+                                         evidence=lambda: collect(self.docs.root, path, question, source, prior, about),
+                                         format_answer=with_sources,
+                                         session_id=sess.id, thread_id=thread_id, message_id=message_id,
+                                         context={k: context.get(k) for k in ("document_id", "document_path", "sha256", "answer_format")})
+
+    def _check_system_here(self, doc: Document, pr_review: bool, tree: dict[str, Any] | None) -> None:
         """Agent systems answer wiki page / passage discussions, folder chats and Local / machine chats (with their side
         questions); in a Local or machine chat every agent of the system (`tree`, its snapshot) must work where the
         chat's folder is: this server, or that machine."""
@@ -823,7 +854,7 @@ class ThreadService:
                 or self._trend(doc) or self._radar(doc)):
             raise bad_request("an agent system can answer wiki discussions, folder chats and Local / machine chats only", "AGENT_SYSTEM_NOT_HERE")
         about = self._local(doc)
-        if not about:
+        if not about or tree is None:
             return
         want = self._chat_machine(about)
         where = "this server" if want == "local" else f"the machine {want}"

@@ -1367,6 +1367,24 @@ working in parallel can wait at the same time and you approve them one by one (s
 `POST /api/v1/agent-runs/<id>/approve` with `{"step": <n>}`; without `step`, the turn waiting the longest). A run
 still going when the server restarts is shown as *interrupted*. Finished runs can be deleted.
 
+### A Studio project as the answerer of a discussion
+
+In the agent dropdown for a wiki passage, a whole document or a Wiki chat, choose **Agent Studio projects →
+▣ WIKI READER · wiki-reader** (the suffix is the Studio workspace). Sending a question starts a run of the latest
+frozen workflow. Its text answer appears in the discussion. Replies use the same workflow until you switch agents.
+The project saves your question, discussion context and matching wiki excerpts as run inputs. For live agents,
+enable **Live model calls** under **Runs & history → Launch**. This setting resets on server restart.
+
+The app searches the active wiki for relevant Markdown and text passages. In a wiki with a HAS source index
+(`db/has.sqlite`), it looks up raw chunks instead, using the summary index for navigation and checking the
+BSpec index when available. Ask for a specific platform and unit, for example “How many cache lines per sector
+does the CRI L2 have?” Follow-ups reuse recent questions as search terms. Results are limited to a few excerpts;
+long pages and discussion histories are shortened. Check the evidence and citations in **Runs & history**.
+
+The menu lists frozen workflows with a **Text** `question` input, an optional **Text** `evidence` input and
+**Text End** outputs. If a qualifying workflow has the project's name, only that entry point is listed for the
+project. Use a regular agent for images, file edits or interactive workflows.
+
 ### An agent system as the answerer of a discussion
 
 In a **wiki discussion** (a question about a passage, a page or a picture of a document), in a **folder chat**
