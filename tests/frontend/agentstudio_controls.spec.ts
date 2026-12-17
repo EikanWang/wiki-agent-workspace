@@ -9,6 +9,37 @@ import { blankProject, type Call, components, create, dat, input, login, op, pla
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 
+test("Changing a Text End output format keeps the graph valid and runs the new revision", async ({ page }) => {
+  test.setTimeout(45000);
+  const { call } = await login(page);
+  const store = `end-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const api = `/studio/stores/${store}`;
+  const body = { schemaVersion: 4, registry: "studio@1", entry: "End", returns: ["completed"],
+    data: { question: { type: "Text", input: "question" }, text_3: { type: "Text" } },
+    nodes: { End: { kind: "end", handler: "core.text-end@1", in: { text: "question" }, out: { text: "text_3" } } } };
+  const d = (await call("POST", `${api}/drafts`, { project, kind: "workflow", name: "Answer", body, layout: {}, requestId: `c-${store}` })).body;
+  expect((await call("POST", `${api}/drafts/${d.draft}/freeze`, { generation: d.generation, requestId: `f-${store}` })).status).toBe(201);
+  const wf = await reopen(page, view, store, project, "Answer");
+  await valid(wf);
+  await selectData(wf, "text_3");
+  const format = wf.getByTestId("ncv-data-type");
+  for (const type of ["JSON", "XML", "Markdown", "Text", "HTML"]) {
+    await format.selectOption(type);
+    await expect(format).toHaveValue(type);
+    await valid(wf);
+  }
+  await wf.getByTestId("as-d-freeze").click();
+  await expect(wf).toHaveAttribute("data-draft", "false");
+  await wf.getByTestId("as-d-run").click();
+  await expect(wf.getByTestId("as-run-revision")).toHaveValue("2");
+  await wf.getByTestId("as-run-input").fill("A < B");
+  await wf.getByTestId("as-launch-go").click();
+  await expect(wf.getByTestId("as-run")).toHaveAttribute("data-status", "completed");
+  expect(JSON.parse(await wf.getByTestId("as-run-outputs").innerText()).outputs.text)
+    .toEqual({ mediaType: "text/html", text: "<pre>A &lt; B</pre>" });
+});
+
 test("Studio document data preserves HTML, Markdown, XML and JSON source in frozen inputs and literals", async ({ page }) => {
   const { call } = await login(page);
   const store = `formats-${Date.now().toString(36)}`;

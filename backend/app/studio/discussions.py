@@ -8,7 +8,7 @@ from sqlalchemy import select
 from ..errors import ApiError, bad_request
 from ..kv import kv_put
 from ..models import WfCharge, WfOperation, WfTransition
-from . import runs, service
+from . import release, runs, service
 
 LIVE_HINT = "Enable Live model calls in Agent Studio → Runs & history → Launch."
 
@@ -43,7 +43,7 @@ def choices(db, workspace):
             if ports not in ({"question": "Text"}, {"question": "Text", "evidence": "Text"}):
                 continue
             ends = [n.get("handler") for n in body["nodes"].values() if n["kind"] == "end"]
-            if not ends or set(ends) != {"core.text-end@1"}:
+            if not ends or not set(ends) <= {"core.text-end@1", *release.DOCUMENT_ENDS}:
                 continue
             candidates.append(Choice(workspace, pid, item["definition"], rev, item["name"], "evidence" in ports))
         # Prefer the project-named entry point over its subflows.
@@ -146,6 +146,9 @@ def answer(ctx, selected, *, question, evidence, format_answer, session_id, thre
                 return "failed", "", "WORKFLOW_WAIT", "This workflow needs interaction. Launch it in Agent Studio."
             if result["status"] == "completed":
                 text = ((result.get("outputs") or {}).get("outputs") or {}).get("text")
+                if isinstance(text, dict) and "mediaType" in text and "text" in text:
+                    from .impls.core import document_answer
+                    text = document_answer(text)
                 if isinstance(text, str) and text.strip():
                     return "completed", format_answer(text, sources, choice.workspace, rid), None, None
             reason = result.get("error") or result.get("exitReason") or "no text answer"

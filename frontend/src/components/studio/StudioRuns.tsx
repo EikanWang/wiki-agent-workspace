@@ -37,7 +37,8 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
   machineFocus?: number;
 }) {
   const base = storePath(store);
-  const [number, setNumber] = useState<number | null>(view.revisions.length ? view.revisions[view.revisions.length - 1].number : null);
+  // Follow new freezes unless the user explicitly selected a historical revision.
+  const [historical, setHistorical] = useState<string | null>(null);
   const [rev, setRev] = useState<{ revision: string; body: Record<string, unknown> } | null>(null);
   const [vals, setVals] = useState<Record<string, unknown>>({});
   const [frozen, setFrozen] = useState<Record<string, string>>({});
@@ -72,8 +73,8 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
     if (body) body.scrollTop = 0;
   }, [run, replay]);
   useEffect(() => { sget<{ types: Record<string, T> }>(`${base}/types`).then((r) => setTypes(r.types)).catch(() => undefined); }, [base]);
-  useEffect(() => { if (view.revisions.length && (number == null || !view.revisions.some((r) => r.number === number))) setNumber(view.revisions[view.revisions.length - 1].number); }, [view.revisions]);
-  const pick = view.revisions.find((r) => r.number === number);
+  const latest = view.revisions[view.revisions.length - 1];
+  const pick = view.revisions.find((r) => r.revision === historical) ?? latest;
   useEffect(() => {
     setRev(null);
     if (!pick) return;
@@ -136,7 +137,10 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
         {view.kind === "workflow" && <MachineAssignment store={store} definition={view.definition} onChange={setAssigned} focus={machineFocus} />}
         {!view.revisions.length ? <div className="small muted">Freeze the workflow first: a run starts on a frozen revision.</div> : <>
           <label className="small">revision{" "}
-            <select value={number ?? ""} onChange={(e) => setNumber(Number(e.target.value))} data-testid="as-run-revision">
+            <select value={pick?.number ?? ""} onChange={(e) => {
+              const selected = view.revisions.find((r) => r.number === Number(e.target.value));
+              setHistorical(selected && selected !== latest ? selected.revision : null);
+            }} data-testid="as-run-revision">
               {view.revisions.map((r) => <option key={r.revision} value={r.number}>{r.number}</option>)}
             </select>
           </label>

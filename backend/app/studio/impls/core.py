@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 from typing import Any
 
@@ -24,6 +25,34 @@ def select(desc: dict[str, Any]):
     def run(ctx, values):
         return NativeResult(outcome, _outputs(ctx, outcome, values), status=status if end else None)
     return run
+
+
+@impl("core.documentEnd")
+def document_end(desc: dict[str, Any]):
+    media = desc["mediaType"]
+
+    def run(ctx, values):
+        text = values["text"]
+        if media == "application/json":
+            text = json.dumps({"text": text}, ensure_ascii=False)
+        elif media == "text/html":
+            text = f"<pre>{html.escape(text, quote=False)}</pre>"
+        elif media == "application/xml":
+            text = f"<text>{html.escape(text, quote=False)}</text>"
+        return NativeResult("end", {"text": {"mediaType": media, "text": text}}, status="completed")
+    return run
+
+
+def document_answer(doc: dict[str, str]) -> str:
+    """Recover the original answer for discussions from a document End's output."""
+    media, text = doc["mediaType"], doc["text"]
+    if media == "application/json":
+        return json.loads(text)["text"]
+    if media == "text/html":
+        return html.unescape(text.removeprefix("<pre>").removesuffix("</pre>"))
+    if media == "application/xml":
+        return html.unescape(text.removeprefix("<text>").removesuffix("</text>"))
+    return text
 
 
 @impl("core.statusByReason")

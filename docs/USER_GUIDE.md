@@ -2173,6 +2173,10 @@ which close with Escape.
       **Apply to the draft**. Markup stays visible as text. JSON and XML show syntax hints when you leave the
       editor. The document keeps its source text and media type; use a record or map for individually typed fields.
       In the Type editor, choose **document** to select a format, including plain text or a custom media type.
+    - For the **output** of a **Text End**, select the data node and choose **Output format**. This also switches
+      the End step in the draft. Freeze the new revision before running it. Markdown keeps the original text,
+      HTML and XML wrap escaped text in `<pre>` and `<text>` respectively, and JSON stores it in a `text` field.
+      Discussions still show the original answer. Choose **Text** to switch back.
     - A run input lists its frozen **value versions**. Edit one in the typed form (add a row, a map entry, change a
       document) or **Attach** a file (it is shown by its reference, never by its bytes), then **Freeze value**: a new
       version based on the one shown. No type or workflow revision changes.

@@ -33,6 +33,26 @@ def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
+@pytest.mark.parametrize("name,expected", [
+    ("HTML", "<pre>A &amp; &lt;b&gt;</pre>"), ("Markdown", "A & <b>"),
+    ("XML", "<text>A &amp; &lt;b&gt;</text>"), ("JSON", '{"text": "A & <b>"}'),
+])
+def test_document_end_runs_on_text_and_remains_a_discussion_choice(st, name, expected):
+    from backend.app.studio import discussions
+    from backend.app.studio.impls.core import document_answer
+
+    body = {"schemaVersion": 4, "registry": "studio@1", "entry": "End", "returns": ["completed"],
+            "data": {"question": {"type": "Text", "input": "question"}, "text_3": {"type": name}},
+            "nodes": {"End": {"kind": "end", "handler": f"core.document-{name.lower()}-end@1",
+                              "in": {"text": "question"}, "out": {"text": "text_3"}}}}
+    rev = st.component("workflow", "Answer", body)["revision"]
+    assert st.r(discussions.choices, "test")[0].revision == rev
+    rid = st.launch(rev, {"question": st.input("question", "Text", "A & <b>")})
+    doc = st.run(rid)["outputs"]["outputs"]["text"]
+    assert doc["text"] == expected
+    assert document_answer(doc) == "A & <b>"
+
+
 def test_document_presets_keep_existing_project_types_and_release_ids(st, monkeypatch):
     with monkeypatch.context() as old:
         old.setattr(release, "DOCUMENT_FORMATS", {})
