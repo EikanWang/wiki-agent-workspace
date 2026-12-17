@@ -102,6 +102,36 @@ async def test_create_only_init_makes_a_new_store_once_and_leaves_an_existing_on
     assert (await api.get(f"{S}/stores/fresh-b")).json()["ready"]
 
 
+async def test_remove_projects_then_empty_workspace(api, settings):
+    st = await init(api)
+    default = await init(api, "default")
+    owner = Http(api)
+    path = store.store_path("author-a", settings.state_dir)
+    tokens = path.with_suffix(".sqlite3.principals.json")
+    reviewer = Http(api, token=json.loads(tokens.read_text())["local-reviewer"])
+    confirm = {"confirm": "author-a", "store": st["store"]}
+    await Http(api, "default").ok("post", "/remove", {"confirm": "default", "store": default["store"]}, status=(409,))
+    await owner.ok("post", "/projects/local/remove", {"confirm": "local"}, status=(404,))
+    first, second = [(await owner.ok("post", "/projects", {"name": n, "withRoot": True}))["project"] for n in ("One", "Two")]
+    remove = f"/projects/{first}/remove"
+    await owner.ok("post", remove, {"confirm": second}, status=(400,))
+    await reviewer.ok("post", remove, {"confirm": first}, status=(403,))
+    await owner.ok("post", remove, {"confirm": first})
+    for actor in (owner, reviewer):
+        assert [p["project"] for p in (await actor.ok("get", "/projects"))["projects"]] == [second]
+        await actor.ok("get", f"/projects/{first}/catalog", status=(404,))
+    await owner.ok("post", "/remove", confirm, status=(409,))
+    assert (await owner.ok("get", f"/projects/{second}/catalog"))["definitions"]
+    await owner.ok("post", f"/projects/{second}/remove", {"confirm": second})
+    await reviewer.ok("post", "/remove", confirm, status=(403,))
+    await owner.ok("post", "/remove", confirm)
+    assert not path.exists() and not tokens.exists()
+    assert not any(s["name"] == "author-a" for s in (await api.get(f"{S}/stores")).json()["stores"])
+    fresh = await init(api)
+    await owner.ok("post", "/remove", confirm, status=(409,))
+    assert (await init(api))["store"] == fresh["store"] != st["store"]
+
+
 async def test_reset_needs_the_store_name_and_keeps_other_stores(api):
     a = await init(api)
     b = await init(api, "author-b")
@@ -221,6 +251,7 @@ async def test_principals_the_reviewer_approves_but_cannot_author(api, settings)
     run = await owner.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"},
                          wait="true")
     assert run["status"] == "waiting"
+    await owner.ok("post", f"/projects/{p}/remove", {"confirm": p}, status=(409,))
     r = await api.post(f"{reviewer.base}/drafts", json={"project": p, "kind": "workflow", "name": "No"},
                        headers=reviewer.h)
     assert r.status_code == 403

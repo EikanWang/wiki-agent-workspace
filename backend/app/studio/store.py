@@ -545,14 +545,19 @@ def reset(path=None):
     Only a recognized Studio store or a missing file is removed; any other SQLite file is left untouched.
     """
     path = Path(path or default_db())
+    remove(path)
+    return dict(initialize(path), reset=True)
+
+
+def remove(path):
+    """Remove one recognized store and its sidecars without recreating it."""
     forget_validated(path)
     if path.exists():
         with connection(path) as db:
             require(db.execute("PRAGMA application_id").fetchone()[0]==APP_ID
                     and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migration'").fetchone()
                     and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='installation'").fetchone(),
-                    "not a Studio store, refusing to reset")
+                    "not a Studio store, refusing to remove")
     for suffix in ("", "-wal", "-shm", ".principals.json"):
         Path(str(path) + suffix).unlink(missing_ok=True)
     shutil.rmtree(packages_root(path), ignore_errors=True)
-    return dict(initialize(path), reset=True)
