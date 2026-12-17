@@ -2350,11 +2350,15 @@ Capability packs and a project's source documents are installed by the operator 
 `python -m backend.app.studio` (see [AGENT_STUDIO.md](AGENT_STUDIO.md#capability-packs-and-source-collections)).
 
 - **KernelBench B580 project.** `scripts/kbench_studio.py` builds a ready project that optimizes one kbtorch case on
-  the Intel Arc B580: two Agents (Design, Predict) and the workflow **KernelBench B580 optimize**. Launch it with a
-  `case` input; each step that needs the B580 (projection, build, timing with the full correctness check,
-  re-diagnosis) waits for you, or an agent you run on the B580 host, to paste the evidence as JSON. The report says
-  `live: false` and **NOT LIVE** whenever any evidence is labelled `fixture`. See
-  [AGENT_STUDIO.md](AGENT_STUDIO.md#kernelbench-b580-optimization).
+  the Intel Arc B580 in the order of the kbtorch prompt (design sealed, final build and asm, a blind prediction from
+  that asm, then timing): Design and Predict Agents (or, with `--handoffs`, handoffs) and the workflow **KernelBench
+  B580 optimize**. Launch it with a `case` input; each step that needs the B580 (projection, baseline, build, timing
+  with the full correctness check, re-diagnosis, the final verification of the delivered tree) waits for you, or an
+  agent you run on the B580 host, to paste the evidence as JSON. With a case's `continueGaps`, a model or prediction
+  gap asks you whether to continue, with a hypothesis and its evidence. `--replay RUN_DIR` runs it once on the files
+  of a finished kbtorch run directory. The report says `live: false` and **NOT LIVE** whenever any evidence is a
+  fixture, an archive replay or a dry run. See
+  [(AGENT_STUDIO.md#kernelbench-b580-optimization).
 
 ## Agents (monitor)
 

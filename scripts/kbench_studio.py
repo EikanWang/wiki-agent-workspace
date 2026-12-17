@@ -1,32 +1,43 @@
 #!/usr/bin/env python3
 """Build the KernelBench B580 optimization project in an Agent Studio store, through the ordinary authoring
 operations (install the `kbench` pack, create a project, freeze Skills, Models, Agents and two workflows), and
-optionally run it once on the bundled fixture evidence.
+optionally run it once on the bundled fixture evidence or replay a finished kbtorch run directory.
 
     .venv/bin/python scripts/kbench_studio.py --db /tmp/opencode/kbench/studio.sqlite3 --demo
-    .venv/bin/python scripts/kbench_studio.py --server auto --store kbench [--live opencode[:model]]
+    .venv/bin/python scripts/kbench_studio.py --db /tmp/opencode/kbench/replay.sqlite3 --replay RUN_DIR
+    .venv/bin/python scripts/kbench_studio.py --server auto --store kbench [--live opencode[:model] | --handoffs]
 
 `--db FILE` works on the store file in this process: use it only for a store no running server has open (a fresh
 sandbox file is always safe). `--server URL` (`auto`: the configured server) goes through the
 running server's routes instead; the access token is read from the settings and never printed.
 
-The project ("KernelBench B580" by default) holds:
-- the Design and Predict Agents, each with its Skill and Model. By default the Model is the deterministic expression
-  provider and the Skill's front matter computes a dry-run design / prediction (no model is called); `--live
-  PROVIDER[:MODEL]` pins the host's agent CLI instead (`provider.host-cli@1`, needs `[workflows] live_models`).
-- "KernelBench iteration loop" (Loop of at most 3 iterations: design, seal, blind prediction, seal, build handoff,
-  timing handoff, re-diagnosis handoff, compare and accept, stop rules) and "KernelBench B580 optimize" (open the
-  case, projection handoff, projection gate, the loop, report), the one to launch with a `case` input of type KbCase.
+The project ("KernelBench B580" by default) holds two workflows. "KernelBench B580 optimize" is the one to launch,
+with a `case` input of type KbCase: open the case, the projection and baseline handoffs, the projection gate, the
+iteration loop, the final verification handoff of the delivered tree, the report. "KernelBench iteration loop" is a
+Loop of at most 5 iterations (the case budget stops it earlier) in the order of the kbtorch prompt: design, seal the
+design, the final build (kernel sha and asm), a blind prediction from that asm, seal it against the kernel sha, the
+paired timing with the full check, the re-diagnosis, compare and accept, the stop rules, and a gap review when the
+case continues gaps.
+
+Who designs and predicts:
+- by default the Design and Predict Agents run on the deterministic expression provider and their Skill computes a
+  dry-run design / prediction (no model is called; the report is never live);
+- `--live PROVIDER[:MODEL]` pins the host's agent CLI instead (`provider.host-cli@1`, needs `[workflows] live_models`);
+- `--handoffs` makes Design and Predict handoff Waits a person or an agent outside the Studio answers;
+- `--replay RUN_DIR` builds the handoff project and answers every handoff from the run directory's files (the archived
+  design, blind prediction, build, paired runners, full checks and re-diagnosis), labelled `archive`. The Studio gates
+  decide every outcome; the archive's own verdicts are not read. No model is called and the report is never live.
 
 Every measurement enters a run only as a handoff reply. `--demo` answers every handoff from
-`tests/fixtures/studio/kbench-fixture.json`, whose records are labelled `provenance: fixture`; the report then says
-`live: false`. Nothing here produces or presents a B580 measurement.
+`tests/fixtures/studio/kbench-fixture.json`, whose records are labelled `provenance: fixture`. Nothing here produces or
+presents a B580 measurement.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import re
 import sys
@@ -35,35 +46,40 @@ import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "studio" / "kbench-fixture.json"
 PACKS = ["kbench"]
-LOOP_LIMIT = 3  # the kbtorch-optimize-case budget: at most 3 iterations (a case may ask for fewer)
+LOOP_LIMIT = 5  # the largest case budget (kbtorch's default budget is 3; a case may set up to 5)
+R_GOAL = 0.85  # kbtorch steps R_GOAL
 TIMEOUT_EXIT = "handoff_timeout"
 DESIGN_EXITS = ("goal_at_baseline", "unremovable_gap", "knowledge_gap", "theory_gap")
 TERMINAL = ("completed", "partial", "blocked", "failed", "cancelled")
-STOPS = ("goal", "budget", "correctness", "implementation_gap", "model_gap", "prediction_gap")
+STOPS = ("goal", "budget", "correctness", "implementation_gap", "model_gap", "prediction_gap", "knowledge_gap_after")
+REVIEW_EXIT = "gap_stopped"
 
-DESIGN_IFACE = {"inputs": {"case": "KbCase", "projection": "KbProjection", "state": "KbState"},
+DESIGN_IFACE = {"inputs": {"case": "KbCase", "projection": "KbProjection", "baseline": "KbBaseline",
+                           "state": "KbState"},
                 "outputs": {"design": "KbDesign"}, "outcomes": {"done": ["design"]}}
-PREDICT_IFACE = {"inputs": {"case": "KbCase", "projection": "KbProjection", "state": "KbState",
-                            "design": "KbSealedDesign"},
+PREDICT_IFACE = {"inputs": {"case": "KbCase", "projection": "KbProjection", "baseline": "KbBaseline",
+                            "state": "KbState", "design": "KbSealedDesign", "build": "KbBuild"},
                  "outputs": {"prediction": "KbPrediction"}, "outcomes": {"done": ["prediction"]}}
 
 DESIGN_BODY = """# KernelBench design (one iteration, Step 13 theory)
 
 You design the next version of one kbtorch case's SYCL kernel for the Intel Arc B580. You see the case, the Step 4
-projection (t_proj = L + bytes / BW, L = 0.70 us; read BW 453 GB/s, 1:1 copy 400 GB/s) and the loop state: the best
-accepted version (bestUs, bestRatio R = t_proj / time, bestKernel), and every earlier attempt with its sealed design,
-prediction, measurement, comparison and outcome. Read all earlier attempts first.
+projection (t_proj, the bandwidth or peak and the launch latency measured on the device), the baseline (its runner
+time, the Steps 6-12 diagnosis report and counters, the public case notes) and the loop state: the best accepted
+version (bestUs, bestRatio R = t_proj / time, bestKernel) and every earlier attempt with its sealed design,
+prediction, measurement, comparison, outcome and the reviewed hypothesis of a gap. Read all of it first.
 
 Answer with one `design`:
 - `verdict: lever` - one lever that removes a named part of the gap between the best time and t_proj. `lever` names
-  it, `theory` gives the derivation (which bytes, launches or stalls it removes, and why), and `properties` lists
+  it, `theory` explains the binding constraint it removes, `derivation` derives the parameters, `properties` lists
   every property the generated asm must show for the theory to hold (message widths, block loads, the number of
-  kernels, the synchronisation structure). The re-diagnosis checks each one.
+  kernels, the synchronisation structure) and `undetermined` any parameter the theory cannot fix. The re-diagnosis
+  checks each property.
 - `verdict: no-lever` - no lever larger than the time tolerance exists (at the baseline with R >= the goal this ends
   the run with `goal`, the baseline delivered).
 - `verdict: unremovable` - the theory shows why no design removes the remaining gap (only below the goal).
@@ -74,38 +90,44 @@ You write no code and you never see a timing of the version you design: the desi
 
 PREDICT_BODY = """# KernelBench blind prediction
 
-You predict, before the kernel exists, what the sealed design will measure on the B580 target workload. You see the
-case, the projection, the loop state and the sealed design, never a timing of this version.
+You predict what the built kernel will measure on the B580 target workload, from the sealed design and the asm of
+its final build (the build record: kernel sha, asm, the asm gate's design revisions), before it is timed. You see the
+case, the projection, the baseline, the loop state, the sealed design and the build, never a timing of this version.
 
-Answer with one `prediction`: `lowUs` and `highUs`, the time range the design implies (lowUs >= t_proj unless the
-theory says otherwise); `tiers`, one {counter, low, high} range per Steps 6-11 counter the theory moves (DRAM read and
-write bytes, L3 lines, kernel count, ...); and the `rationale` deriving each number from the design and the projection.
-A measurement outside the range ends the run with `prediction-gap`, a counter outside its tier with `model-gap`.
+Answer with one `prediction`: `timeBasis` (compression-off when compression changes the bytes), `lowUs` and
+`highUs`, the time range the design and the asm imply (and `pointUs` inside it); `tiers`, one {counter, group, low,
+high} range per Steps 6-11 counter (group hard or spill: exact; traffic: DRAM bytes, within 2 % of the ends;
+instruction: recorded); `evidence`, the asm facts you read; and the `rationale` deriving each number. A counter
+outside its tier is a model gap, a time outside the range a prediction gap.
 """
 
 DESIGN_DRY = """---
 name: {name}
 description: Dry run - a deterministic design per iteration, no model is called.
-parameters: [case, projection, state]
+parameters: [case, projection, baseline, state]
 outputs:
   design:
     verdict: "'lever'"
     lever: "concat('dry-run lever ', state.iteration + 1)"
     theory: "concat('dry run: no theory; the gap to t_proj is ', state.bestUs - state.tProjUs, ' us')"
+    derivation: "'dry run: no derivation'"
     properties: "['dry-run property']"
+    undetermined: "[]"
 ---
 """
 
 PREDICT_DRY = """---
 name: {name}
 description: Dry run - a deterministic prediction between t_proj and the best time, no model is called.
-parameters: [case, projection, state, design]
+parameters: [case, projection, baseline, state, design, build]
 outputs:
   prediction:
+    timeBasis: "'compression-off'"
     lowUs: "state.tProjUs"
     highUs: "state.bestUs"
-    tiers: "[{{counter: 'dram_bytes', low: projection.bytesRead + projection.bytesWritten, high: 1.05 * (projection.bytesRead + projection.bytesWritten)}}]"
-    rationale: "'dry run: the range between t_proj and the best accepted time, DRAM bytes at the projection'"
+    tiers: "[{{counter: 'dram_read_bytes', group: 'traffic', low: projection.bytesRead, high: 1.05 * projection.bytesRead}}]"
+    evidence: "concat('dry run: the asm of kernel ', build.kernelSha, ' is not read')"
+    rationale: "'dry run: the range between t_proj and the best accepted time, DRAM reads at the projection'"
 ---
 """
 
@@ -120,14 +142,15 @@ def skill_text(role: str, live: bool) -> str:
     name, body = {"design": ("kbench-design", DESIGN_BODY), "predict": ("kbench-predict", PREDICT_BODY)}[role]
     if live:
         desc = {"design": "Designs the next kernel version of a kbtorch case on the B580 (one lever, sealed).",
-                "predict": "Predicts blind the time range and counter tiers of a sealed design."}[role]
+                "predict": "Predicts blind, from the final build's asm, the time range and counter tiers."}[role]
         return LIVE.format(name=name, description=desc) + body
     return (DESIGN_DRY if role == "design" else PREDICT_DRY).format(name=name + "-dry-run") + body
 
 
 # ====================================================================== the two workflows
-def loop_graph(design_rev: str, predict_rev: str) -> dict[str, Any]:
-    """The iteration loop: one Loop (at most 3 iterations; the case budget stops it earlier) followed by End."""
+def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str) -> dict[str, Any]:
+    """The iteration loop: one Loop (at most 5 iterations; the case budget stops it earlier) followed by End. A None
+    revision makes that step a handoff Wait instead of an Agent; `authors` labels who designs and predicts."""
     def agent(rev, ins, outs, nxt):
         return {"kind": "agent", "handler": f"agent.{rev}", "in": ins, "out": outs, "next": {"done": {"node": nxt}}}
 
@@ -136,51 +159,74 @@ def loop_graph(design_rev: str, predict_rev: str) -> dict[str, Any]:
 
     def wait(ref, ins, outs, ok, nxt):
         return {"kind": "wait", "handler": ref, "in": ins, "out": outs,
-                "next": {ok: {"node": nxt}, "timeout": {"exit": TIMEOUT_EXIT}}}
+                "next": {ok: nxt, "timeout": {"exit": TIMEOUT_EXIT}}}
 
     T = lambda t: {"type": t}  # noqa: E731
-    body = {
-        "Design": agent(design_rev, {"case": "case", "projection": "projection", "state": "cur"},
-                        {"design": "design"}, "SealDesign"),
-        "SealDesign": task("kbench.seal-design@1", {"case": "case", "state": "cur", "design": "design", "round": "round"},
-                           {"sealed": "sealedDesign", "closed": "closed"},
-                           {"sealed": {"node": "Predict"}, **{k: {"exit": k} for k in DESIGN_EXITS}}),
-        "Predict": agent(predict_rev, {"case": "case", "projection": "projection", "state": "cur",
-                                       "design": "sealedDesign"}, {"prediction": "prediction"}, "SealPrediction"),
-        "SealPrediction": task("kbench.seal-prediction@1",
-                               {"case": "case", "design": "sealedDesign", "prediction": "prediction"},
-                               {"sealed": "sealedPrediction", "ask": "buildAsk"}, {"sealed": {"node": "Build"}}),
-        "Build": wait("kbench.build@1", {"ask": "buildAsk", "case": "case", "prediction": "sealedPrediction"},
-                      {"build": "build", "timingAsk": "timingAsk"}, "built", "Timing"),
-        "Timing": wait("kbench.timing@1", {"ask": "timingAsk", "case": "case", "prediction": "sealedPrediction",
-                                           "build": "build"},
-                       {"timing": "timing", "diagnosisAsk": "diagnosisAsk"}, "timed", "Rediagnose"),
-        "Rediagnose": wait("kbench.diagnosis@1", {"ask": "diagnosisAsk", "case": "case", "design": "sealedDesign",
-                                                  "prediction": "sealedPrediction", "build": "build"},
-                           {"diagnosis": "diagnosis"}, "diagnosed", "Compare"),
-        "Compare": task("kbench.compare@1", {"case": "case", "state": "cur", "design": "sealedDesign",
-                                             "prediction": "sealedPrediction", "build": "build", "timing": "timing",
-                                             "diagnosis": "diagnosis"},
-                        {"attempt": "attempt"}, {"done": {"node": "Decide"}}),
-        "Decide": task("kbench.decide@1", {"case": "case", "state": "cur", "attempt": "attempt"}, {"state": "nxt"},
-                       {"repeat": {"repeat": "Design"}, **{k: {"exit": k} for k in STOPS}}),
-    }
+    seen = {"case": "case", "projection": "projection", "baseline": "baseline", "state": "cur"}
+    body: dict[str, Any] = {}
+    if design_rev:
+        entry = "Design"
+        body["Design"] = agent(design_rev, seen, {"design": "design"}, "SealDesign")
+    else:
+        entry = "Brief"
+        body["Brief"] = task("kbench.brief@1", {"case": "case", "state": "cur", "round": "round"},
+                             {"ask": "designAsk"}, {"done": {"node": "Design"}})
+        body["Design"] = wait("kbench.design@1", {"ask": "designAsk", "case": "case"}, {"design": "design"},
+                              "designed", {"node": "SealDesign"})
+    body["SealDesign"] = task("kbench.seal-design@1", {"case": "case", "state": "cur", "design": "design",
+                                                       "round": "round", "authors": "authors"},
+                              {"sealed": "sealedDesign", "ask": "buildAsk", "closed": "closed"},
+                              {"sealed": {"node": "Build"}, **{k: {"exit": k} for k in DESIGN_EXITS}})
+    body["Build"] = wait("kbench.build@1", {"ask": "buildAsk", "case": "case", "design": "sealedDesign"},
+                         {"build": "build", "predictAsk": "predictAsk"}, "built", {"node": "Predict"})
+    if predict_rev:
+        body["Predict"] = agent(predict_rev, {**seen, "design": "sealedDesign", "build": "build"},
+                                {"prediction": "prediction"}, "SealPrediction")
+    else:
+        body["Predict"] = wait("kbench.predict@1", {"ask": "predictAsk", "case": "case"},
+                               {"prediction": "prediction"}, "predicted", {"node": "SealPrediction"})
+    body["SealPrediction"] = task("kbench.seal-prediction@1",
+                                  {"case": "case", "design": "sealedDesign", "build": "build",
+                                   "prediction": "prediction", "authors": "authors"},
+                                  {"sealed": "sealedPrediction", "ask": "timingAsk"}, {"sealed": {"node": "Timing"}})
+    body["Timing"] = wait("kbench.timing@1", {"ask": "timingAsk", "case": "case", "prediction": "sealedPrediction",
+                                              "build": "build"},
+                          {"timing": "timing", "diagnosisAsk": "diagnosisAsk"}, "timed", {"node": "Rediagnose"})
+    body["Rediagnose"] = wait("kbench.diagnosis@1", {"ask": "diagnosisAsk", "case": "case", "design": "sealedDesign",
+                                                     "prediction": "sealedPrediction", "build": "build"},
+                              {"diagnosis": "diagnosis"}, "diagnosed", {"node": "Compare"})
+    body["Compare"] = task("kbench.compare@1", {"case": "case", "state": "cur", "design": "sealedDesign",
+                                                "prediction": "sealedPrediction", "build": "build", "timing": "timing",
+                                                "diagnosis": "diagnosis"},
+                           {"attempt": "attempt"}, {"done": {"node": "Decide"}})
+    body["Decide"] = task("kbench.decide@1", {"case": "case", "state": "cur", "attempt": "attempt"},
+                          {"state": "nxt", "ask": "reviewAsk"},
+                          {"repeat": {"repeat": entry}, "review": {"node": "Review"},
+                           **{k: {"exit": k} for k in STOPS}})
+    body["Review"] = wait("kbench.review@1", {"ask": "reviewAsk", "case": "case", "state": "nxt"},
+                          {"state": "reviewed"}, "continue", {"repeat": "Resume"})
+    body["Review"]["next"]["stopped"] = {"exit": REVIEW_EXIT}
+    body["Resume"] = task("kbench.resume@1", {"state": "cur"}, {"note": "resumeNote"}, {"done": {"node": entry}})
     publish = {**{k: {"state": "closed"} for k in DESIGN_EXITS}, **{k: {"state": "nxt"} for k in STOPS},
-               "budget_exhausted": {"state": "nxt"}, TIMEOUT_EXIT: {"state": "cur"}}
+               REVIEW_EXIT: {"state": "reviewed"}, "budget_exhausted": {"state": "nxt"}, TIMEOUT_EXIT: {"state": "cur"}}
+    local = {"round": T("Iteration"), "cur": T("KbState"), "design": T("KbDesign"), "sealedDesign": T("KbSealedDesign"),
+             "closed": T("KbState"), "buildAsk": T("Text"), "build": T("KbBuild"), "predictAsk": T("Text"),
+             "prediction": T("KbPrediction"), "sealedPrediction": T("KbSealedPrediction"), "timingAsk": T("Text"),
+             "timing": T("KbTiming"), "diagnosisAsk": T("Text"), "diagnosis": T("KbDiagnosis"),
+             "attempt": T("KbAttempt"), "nxt": T("KbState"), "reviewAsk": T("Text"), "reviewed": T("KbState"),
+             "resumeNote": T("Text"), **({} if design_rev else {"designAsk": T("Text")})}
     return {
         "schemaVersion": 4, "registry": "studio@1", "entry": "Iterate", "returns": ["completed"],
         "data": {"case": {"type": "KbCase", "input": "case"}, "projection": {"type": "KbProjection", "input": "projection"},
-                 "state": {"type": "KbState", "input": "state"},
+                 "baseline": {"type": "KbBaseline", "input": "baseline"}, "state": {"type": "KbState", "input": "state"},
+                 "authors": {"type": "KbAuthors", "literal": authors},
                  "finalState": T("KbState"), "why": T("ExitReason"), "outState": T("KbState"), "outReason": T("ExitReason")},
         "nodes": {
             "Iterate": {
-                "kind": "loop", "entry": "Design", "maxIterations": LOOP_LIMIT, "iteration": "round",
-                "slots": {"state": {"initial": "state", "current": "cur", "feedback": {"Design": "nxt"}}},
-                "data": {"round": T("Iteration"), "cur": T("KbState"), "design": T("KbDesign"),
-                         "sealedDesign": T("KbSealedDesign"), "closed": T("KbState"), "prediction": T("KbPrediction"),
-                         "sealedPrediction": T("KbSealedPrediction"), "buildAsk": T("Text"), "build": T("KbBuild"),
-                         "timingAsk": T("Text"), "timing": T("KbTiming"), "diagnosisAsk": T("Text"),
-                         "diagnosis": T("KbDiagnosis"), "attempt": T("KbAttempt"), "nxt": T("KbState")},
+                "kind": "loop", "entry": entry, "maxIterations": LOOP_LIMIT, "iteration": "round",
+                "slots": {"state": {"initial": "state", "current": "cur",
+                                    "feedback": {entry: "nxt", "Resume": "reviewed"}}},
+                "data": local,
                 "nodes": body,
                 "publish": publish,
                 "out": {"state": "finalState", "reason": "why"},
@@ -191,29 +237,48 @@ def loop_graph(design_rev: str, predict_rev: str) -> dict[str, Any]:
 
 
 def root_graph(loop: dict[str, Any]) -> dict[str, Any]:
-    """The workflow to launch: open the case, the projection handoff and gate, the iteration loop, the report."""
+    """The workflow to launch: open the case, the projection and baseline handoffs, the projection gate, the
+    iteration loop, the final verification of the delivered tree, the report."""
     T = lambda t: {"type": t}  # noqa: E731
+
+    def unanswered(ask):
+        return {"kind": "task", "handler": "kbench.unanswered@1", "in": {"ask": ask}, "out": {"ask": f"{ask}Left"},
+                "next": {}}
+
     return {
         "schemaVersion": 4, "registry": "studio@1", "entry": "Open", "returns": ["completed", "partial"],
         "data": {"case": {"type": "KbCase", "input": "case"}, "ask": T("Text"), "projection": T("KbProjection"),
-                 "start": T("KbState"), "finalState": T("KbState"), "why": T("ExitReason"), "report": T("KbReport"),
-                 "unanswered": T("Text")},
+                 "baselineAsk": T("Text"), "baseline": T("KbBaseline"), "start": T("KbState"),
+                 "finalState": T("KbState"), "why": T("ExitReason"), "finalAsk": T("Text"), "final": T("KbFinal"),
+                 "report": T("KbReport"), "askLeft": T("Text"), "baselineAskLeft": T("Text"),
+                 "finalAskLeft": T("Text")},
         "nodes": {
             "Open": {"kind": "task", "handler": "kbench.open@1", "in": {"case": "case"}, "out": {"ask": "ask"},
                      "next": {"done": {"node": "Projection"}}},
             "Projection": {"kind": "wait", "handler": "kbench.projection@1", "in": {"ask": "ask", "case": "case"},
-                           "out": {"projection": "projection"},
-                           "next": {"projected": {"node": "Project"}, "timeout": {"node": "Unanswered"}}},
-            "Project": {"kind": "task", "handler": "kbench.project@1", "in": {"case": "case", "projection": "projection"},
+                           "out": {"projection": "projection", "baselineAsk": "baselineAsk"},
+                           "next": {"projected": {"node": "Baseline"}, "timeout": {"node": "NoProjection"}}},
+            "Baseline": {"kind": "wait", "handler": "kbench.baseline@1", "in": {"ask": "baselineAsk", "case": "case"},
+                         "out": {"baseline": "baseline"},
+                         "next": {"received": {"node": "Project"}, "timeout": {"node": "NoBaseline"}}},
+            "Project": {"kind": "task", "handler": "kbench.project@1",
+                        "in": {"case": "case", "projection": "projection", "baseline": "baseline"},
                         "out": {"state": "start"}, "next": {"done": {"node": "Optimize"}}},
             "Optimize": {"kind": "workflowAgent", "workflow": {"id": loop["definition"], "revision": loop["number"]},
-                         "in": {"case": "case", "projection": "projection", "state": "start"},
-                         "out": {"state": "finalState", "reason": "why"}, "next": {"completed": {"node": "Report"}}},
+                         "in": {"case": "case", "projection": "projection", "baseline": "baseline", "state": "start"},
+                         "out": {"state": "finalState", "reason": "why"}, "next": {"completed": {"node": "Close"}}},
+            "Close": {"kind": "task", "handler": "kbench.close@1",
+                      "in": {"case": "case", "state": "finalState", "reason": "why"}, "out": {"ask": "finalAsk"},
+                      "next": {"done": {"node": "Final"}}},
+            "Final": {"kind": "wait", "handler": "kbench.final@1",
+                      "in": {"ask": "finalAsk", "case": "case", "state": "finalState"}, "out": {"final": "final"},
+                      "next": {"verified": {"node": "Report"}, "timeout": {"node": "NoFinal"}}},
             "Report": {"kind": "end", "handler": "kbench.report@1",
-                       "in": {"case": "case", "projection": "projection", "state": "finalState", "reason": "why"},
+                       "in": {"case": "case", "projection": "projection", "state": "finalState", "reason": "why",
+                              "final": "final"},
                        "out": {"report": "report"}},
-            "Unanswered": {"kind": "task", "handler": "kbench.unanswered@1", "in": {"ask": "ask"}, "out": {"ask": "unanswered"},
-                           "next": {}},
+            "NoProjection": unanswered("ask"), "NoBaseline": unanswered("baselineAsk"),
+            "NoFinal": unanswered("finalAsk"),
         }}
 
 
@@ -342,30 +407,35 @@ class Remote(Local):
                                                           "requestId": self.key("reply")})["state"]
 
 
-# ====================================================================== building and the fixture demo
-def build(api: Any, name: str = "KernelBench B580", live: str | None = None) -> dict[str, Any]:
-    """Install the pack, create the project and freeze every component; the revisions it made."""
+# ====================================================================== building
+def build(api: Any, name: str = "KernelBench B580", live: str | None = None,
+          handoffs: str | None = None) -> dict[str, Any]:
+    """Install the pack, create the project and freeze every component; the revisions it made. `handoffs` ('handoff'
+    or 'archive') makes Design and Predict handoff Waits labelled with it instead of Agents."""
     api.install(PACKS)
     project = api.new_project(name)
-    if live:
-        provider_, _, model = live.partition(":")
-        model_body = {"provider": "provider.host-cli@1", "settings": {"provider": provider_, "model": model}}
-    else:
-        model_body = {"provider": "provider.expr@1", "settings": {}}
-    out: dict[str, Any] = {"project": project, "live": bool(live)}
-    agents = {}
-    for role, title, iface in (("design", "Design", DESIGN_IFACE), ("predict", "Predict", PREDICT_IFACE)):
-        text = skill_text(role, bool(live))
-        root = next(line[5:].strip() for line in text.splitlines() if line.startswith("name:"))
-        sk = api.component("skill", f"KernelBench {title} skill", {"root": root, "files": {"SKILL.md": {"text": text}}})
-        mo = api.component("model", f"KernelBench {title} model", model_body)
-        ag = api.component("agent", f"KernelBench {title}", {
-            "interface": iface, "model": mo["revision"], "skill": sk["revision"], "tools": [], "policy": None,
-            "instructions": f"You are the {title.lower()} step of the kbtorch-optimize-case loop on the Intel Arc B580."})
-        agents[role] = ag["revision"]
-    loop = api.component("workflow", "KernelBench iteration loop", loop_graph(agents["design"], agents["predict"]))
+    authors = handoffs or ("live-agent" if live else "dry-run")
+    out: dict[str, Any] = {"project": project, "live": bool(live), "authors": authors, "agents": {}}
+    if not handoffs:
+        if live:
+            provider_, _, model = live.partition(":")
+            model_body = {"provider": "provider.host-cli@1", "settings": {"provider": provider_, "model": model}}
+        else:
+            model_body = {"provider": "provider.expr@1", "settings": {}}
+        for role, title, iface in (("design", "Design", DESIGN_IFACE), ("predict", "Predict", PREDICT_IFACE)):
+            text = skill_text(role, bool(live))
+            root = next(line[5:].strip() for line in text.splitlines() if line.startswith("name:"))
+            sk = api.component("skill", f"KernelBench {title} skill", {"root": root, "files": {"SKILL.md": {"text": text}}})
+            mo = api.component("model", f"KernelBench {title} model", model_body)
+            ag = api.component("agent", f"KernelBench {title}", {
+                "interface": iface, "model": mo["revision"], "skill": sk["revision"], "tools": [], "policy": None,
+                "instructions": f"You are the {title.lower()} step of the kbtorch-optimize-case loop on the Intel Arc "
+                                f"B580."})
+            out["agents"][role] = ag["revision"]
+    loop = api.component("workflow", "KernelBench iteration loop",
+                         loop_graph(out["agents"].get("design"), out["agents"].get("predict"), authors))
     root = api.component("workflow", "KernelBench B580 optimize", root_graph(loop))
-    out.update(agents=agents, loop=loop["revision"], workflow=root["revision"])
+    out.update(loop=loop["revision"], workflow=root["revision"])
     return out
 
 
@@ -377,10 +447,30 @@ def cited(prompt: str) -> dict[str, str]:
     return dict(CITE.findall(prompt or ""))
 
 
-def answer_all(api: Any, rid: str, fixture: dict[str, Any], log=print) -> dict[str, Any]:
-    """Answer each open handoff from the fixture, filling the cited digests and sha, until the run ends."""
-    nodes = {"Projection": "projection", "Build": "build", "Timing": "timing", "Rediagnose": "diagnosis"}
-    deadline = time.monotonic() + 300
+# ====================================================================== answering handoffs
+ITERATION_NODES = {"Design": "design", "Build": "build", "Predict": "prediction", "Timing": "timing",
+                   "Rediagnose": "diagnosis", "Review": "review"}
+
+
+def fixture_answers(fixture: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
+    """Each handoff's reply from the fixture, with the digests and sha the request cites."""
+    def answer(w: dict[str, Any]) -> Any:
+        node = w["node"]
+        if node in ITERATION_NODES:
+            its = fixture["iterations"]
+            if not 1 <= w["round"] <= len(its) or ITERATION_NODES[node] not in its[w["round"] - 1]:
+                return None
+            value = its[w["round"] - 1][ITERATION_NODES[node]]
+        else:
+            value = fixture[node.lower()]
+        return {**value, **cited(w["prompt"])} if node not in ("Review", "Design", "Predict") else value
+    return answer
+
+
+def drive(api: Any, rid: str, answer: Callable[[dict[str, Any]], Any], log=print, limit: float = 300) -> dict[str, Any]:
+    """Answer each open handoff until the run ends; stop (the run left waiting) at a handoff `answer` has no reply
+    for or whose reply is not accepted."""
+    deadline = time.monotonic() + limit
     while time.monotonic() < deadline:
         r = api.run(rid)
         if r["status"] in TERMINAL:
@@ -390,17 +480,248 @@ def answer_all(api: Any, rid: str, fixture: dict[str, Any], log=print) -> dict[s
             time.sleep(0.2)
             continue
         w = ws[0]
-        what = nodes[w["node"]]
-        if what == "projection":
-            value = dict(fixture["projection"])
-        else:
-            value = {**fixture["iterations"][w["round"] - 1][what], **cited(w["prompt"])}
+        where = f"iteration {w['round']}" if w["round"] else "outside the loop"
+        value = answer(w)
+        if value is None:
+            log(f"  {w['node']} ({where}): no reply available; the run is left waiting at: {w['prompt']}")
+            return r
         state = api.reply(rid, w, value)
-        where = f"iteration {w['round']}" if w["round"] else "before the loop"
         log(f"  {w['node']} ({where}): {state}")
         if state != "won":
-            raise SystemExit(f"the fixture reply to {w['node']} was {state}")
-    raise SystemExit("the run did not end within 300 s")
+            log(f"  the reply was not accepted; the handoff stays open: {w['prompt']}")
+            return api.run(rid)
+    raise SystemExit(f"the run did not end within {limit:.0f} s")
+
+
+def answer_all(api: Any, rid: str, fixture: dict[str, Any], log=print) -> dict[str, Any]:
+    return drive(api, rid, fixture_answers(fixture), log)
+
+
+# ====================================================================== replaying a finished kbtorch run directory
+def text(v: Any) -> str:
+    return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+
+
+def number(v: Any) -> float | None:
+    if isinstance(v, bool):
+        return float(v)
+    return float(v) if isinstance(v, (int, float)) else None
+
+
+class Archive:
+    """The records of a finished kbtorch loop directory (RUN_DIR) as handoff replies labelled `archive`. Only the
+    inputs of each step are read (the design, the blind prediction, the build's asm gate, the paired runner files,
+    the full checks, the measured counters, the design_asm_check, the hypothesis of a gap, result.json's sources); the
+    archive's own comparisons, outcomes and stops are not, so the Studio gates decide."""
+
+    def __init__(self, run_dir: Path, public: Path | None = None):
+        self.dir = run_dir.resolve()
+        self.result = self.load("result.json")
+        self.log = {e["iter"]: e for e in self.load("13_optimization_log.json")}
+        self.case_id = self.result["case"]
+        self.target = self.result["target_workload"]
+        self.public = (public / "cases" / self.case_id / "public") if public else None
+
+    def load(self, name: str) -> Any:
+        return json.loads((self.dir / name).read_text())
+
+    def exists(self, name: str) -> bool:
+        return (self.dir / name).is_file()
+
+    def sha(self, path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def case(self) -> dict[str, Any]:
+        first = self.log[min(self.log)]
+        return {"caseId": self.case_id, "workload": self.target,
+                "workloads": [w["name"] for w in self.result["checked_workloads"]],
+                "budget": int(first.get("budget") or 3), "goalRatio": R_GOAL, "tolerancePct": 0.5,
+                "requireLive": False, "continueGaps": bool(first.get("continue_gaps"))}
+
+    def projection(self) -> dict[str, Any]:
+        p = self.load("04_projection.json")
+        return {"workload": p.get("target_workload") or p["workload"], "provenance": "archive",
+                "bound": "compute" if text(p["bound"]).startswith("compute") else "memory",
+                "bytesRead": p["min_read_bytes"], "bytesWritten": p["min_write_bytes"], "flops": p.get("flops") or 0,
+                "bandwidthGBs": p["bw_gbps"], "peakGflops": p.get("peak_gflops") or 0, "latencyUs": p["latency_us"],
+                "tProjUs": p["t_proj_us"], "evidence": "04_projection.json: " + text(p.get("bw_source"))}
+
+    def paired(self, name: str) -> dict[str, Any]:
+        """The target workload of a runner file: the candidate and baseline medians and the larger batch spread."""
+        w = next(w for w in self.load(name)["workloads"] if w["name"] == self.target)
+        spread = max((max(w[s]["batches"]) - min(w[s]["batches"])) / w[s]["median"] * 100
+                     for s in ("candidate", "baseline") if w.get(s, {}).get("batches"))
+        return {"source": name, "candidateUs": w["candidate"]["median"], "baselineUs": w["baseline"]["median"],
+                "spreadPct": round(spread, 4)}
+
+    def checks(self, name: str) -> list[dict[str, Any]]:
+        return [{"workload": c["name"], "correct": bool(c["correct"])} for c in self.load(name)["checked"]]
+
+    def baseline(self) -> dict[str, Any] | None:
+        base = self.public / "baseline" if self.public else None
+        kernel = next((base / f for f in ("kernel.h", "kernel.py") if base and (base / f).is_file()), None)
+        if kernel is None:
+            return None
+        metrics = self.load("iter0/step_metrics.json")
+        counters = {}
+        for group in ("memory", "instructions"):
+            for k, v in (metrics.get(group) or {}).items():
+                if number(v) is not None:
+                    counters[f"{group}.{k}"] = number(v)
+        case_md = self.public / "case.md"
+        runner = next(n for n in ("runner_baseline_target.json", "runner_baseline.json") if self.exists(n))
+        return {"kind": "sycl" if kernel.name == "kernel.h" else "triton", "kernelSha": self.sha(kernel),
+                "baselineUs": self.paired(runner)["baselineUs"], "runner": runner,
+                "report": (self.dir / "iter0" / "12_final_report.md").read_text(), "counters": counters,
+                "caseNotes": case_md.read_text() if case_md.is_file() else text(self.case_id),
+                "evidence": f"{runner} (baseline median), iter0/12_final_report.md, iter0/step_metrics.json",
+                "provenance": "archive"}
+
+    def design(self, it: int) -> dict[str, Any] | None:
+        if not self.exists(f"iter{it}/13_design.json"):
+            return None
+        d = self.load(f"iter{it}/13_design.json")
+        fam = d.get("family") or {}
+        return {"verdict": "lever", "lever": text(fam.get("chosen") if isinstance(fam, dict) else fam) or text(d["design"])[:120],
+                "theory": text(d.get("theory")) + "\n\nDesign: " + text(d.get("design")),
+                "derivation": text(d.get("derivation")) + ("\n\nParameters: " + text(d["parameters"]) if d.get("parameters") else ""),
+                "properties": [text(p.get("property") if isinstance(p, dict) else p) for p in d.get("design_properties") or []],
+                "undetermined": [text(u) for u in d.get("undetermined") or []]}
+
+    def build(self, it: int, cite: dict[str, str]) -> dict[str, Any] | None:
+        if not self.exists(f"iter{it}/kernel.h"):
+            return None
+        gate = self.log.get(it, {}).get("asm_gate") or {}
+        variants = gate.get("variants") or []
+        return {**cite, "kernelSha": self.sha(self.dir / f"iter{it}" / "kernel.h"), "asm": text(gate.get("final") or {k: v for k, v in gate.items() if k not in ("build", "variants")}),
+                "evidence": f"{text(gate.get('build'))}; {len(variants)} asm-gate variants: "
+                            + "; ".join(f"{v.get('variant')}: {v.get('result')}" for v in variants),
+                "designRevisions": [text(r) for r in self.log.get(it, {}).get("design_revisions") or []],
+                "provenance": "archive"}
+
+    @staticmethod
+    def tiers(pred: dict[str, Any]) -> list[dict[str, Any]]:
+        out = []
+        for group in ("hard", "spill"):
+            for k, v in (pred.get(group) or {}).items():  # a per-kernel value is the tier name[kernel]
+                for name, x in ({f"{k}[{a}]": b for a, b in v.items()} if isinstance(v, dict) else {k: v}).items():
+                    if number(x) is not None:
+                        out.append({"counter": name, "group": group, "low": number(x), "high": number(x)})
+        for k, v in (pred.get("traffic") or {}).items():
+            if k not in ("dram_read_bytes", "dram_write_bytes"):  # kbtorch judges these two; others are instruction
+                pred = {**pred, "instruction": {k: v.get("point") if isinstance(v, dict) else v,
+                                                **(pred.get("instruction") or {})}}
+                continue
+            if isinstance(v, dict) and number(v.get("lo")) is not None and number(v.get("hi")) is not None:
+                out.append({"counter": k, "group": "traffic", "low": number(v["lo"]), "high": number(v["hi"]),
+                            "point": number(v.get("point"))})
+            elif number(v) is not None:
+                out.append({"counter": k, "group": "traffic", "low": number(v), "high": number(v)})
+        for k, v in (pred.get("instruction") or {}).items():  # point predictions, +-25 % (recorded, not judged)
+            if not ("slots" in k or k.endswith("_bytes")):
+                continue
+            for name, x in ({f"{k}.{a}": b for a, b in v.items()} if isinstance(v, dict) else {k: v}).items():
+                if number(x) is not None and name not in {t["counter"] for t in out}:
+                    out.append({"counter": name, "group": "instruction", "low": 0.75 * number(x),
+                                "high": 1.25 * number(x), "point": number(x)})
+        return out
+
+    def prediction(self, it: int) -> dict[str, Any] | None:
+        if not self.exists(f"iter{it}/13_prediction.json"):
+            return None
+        p = self.load(f"iter{it}/13_prediction.json")
+        t = p["predicted"]["time_us"][self.target]
+        return {"timeBasis": "compression-off" if "off" in text(t.get("basis")) else "compression-on",
+                "lowUs": t["lo"], "highUs": t["hi"], "pointUs": t.get("point"), "tiers": self.tiers(p["predicted"]),
+                "evidence": text(p.get("asm_facts")) or text(self.log.get(it, {}).get("asm_gate")),
+                "rationale": text(p.get("derivation") or p.get("decision_path")
+                                  or {k: t[k] for k in ("point_terms", "lo_assumes", "hi_assumes") if k in t})}
+
+    def timing(self, it: int, cite: dict[str, str]) -> dict[str, Any] | None:
+        if not (self.exists(f"runner_iter{it}.json") and self.exists(f"check_full_iter{it}.json")):
+            return None
+        runs = [{**self.paired(f"runner_iter{it}.json"), "basis": "compression-on"}]
+        if self.exists(f"runner_iter{it}_nocomp.json"):  # compression changes the bytes: judged compression-off
+            runs.append({**self.paired(f"runner_iter{it}_nocomp.json"), "basis": "compression-off"})
+        full = self.load(f"check_full_iter{it}.json")
+        return {**cite, "provenance": "archive", "runs": runs, "judgedBasis": runs[-1]["basis"],
+                "checks": self.checks(f"check_full_iter{it}.json"),
+                "fullCheck": f"check_full_iter{it}.json: {full.get('checked_sets')} sets, correct {full.get('correct')}",
+                "fixAttempts": len(self.log.get(it, {}).get("attempts") or []),
+                "evidence": " + ".join(r["source"] for r in runs) + ": paired candidate and baseline medians"}
+
+    def diagnosis(self, it: int, cite: dict[str, str]) -> dict[str, Any] | None:
+        e, mapping = self.log.get(it), f"iter{it}/11_asm_source_mapping.json"
+        if not e or not e.get("measured") or not self.exists(mapping):
+            return None
+        counters: dict[str, float] = {}
+        for group in ("hard", "spill", "traffic"):
+            for k, v in (e["measured"].get(group) or {}).items():
+                for name, x in ({f"{k}[{a}]": b for a, b in v.items()} if isinstance(v, dict) else {k: v}).items():
+                    if number(x) is not None:
+                        counters[name] = number(x)
+        for k, v in (e["measured"].get("instruction") or {}).items():
+            if isinstance(v, dict) and number(v.get("measured")) is not None:
+                counters[k] = number(v["measured"])
+        dac = self.load(mapping).get("design_asm_check") or []
+        asm = [{"property": text(x.get("property")), "present": x.get("present") is not False,
+                "cause": text(x.get("cause")),
+                "affectsPrediction": x.get("affects_prediction", True) not in (False, None, "", "none"),
+                "noEffectEvidence": text(x.get("no_effect_evidence")), "evidence": text(x.get("evidence"))}
+               for x in dac]
+        return {**cite, "provenance": "archive", "counters": counters, "designAsm": asm,
+                "evidence": f"iter{it}/06-10 (Steps 6-11 counters), {mapping} design_asm_check"}
+
+    def review(self, it: int) -> dict[str, Any]:
+        h = (self.log.get(it) or {}).get("hypothesis")
+        hyp, ev = (text(h.get("text")), h.get("evidence")) if isinstance(h, dict) else (text(h), None)
+        ev = [text(x) for x in (ev if isinstance(ev, list) else [ev] if ev else [])]
+        if hyp and ev:
+            return {"decision": "continue", "hypothesis": hyp, "evidence": ev, "provenance": "archive"}
+        return {"decision": "stop", "hypothesis": hyp, "evidence": ev, "provenance": "archive"}
+
+    def verify_line(self) -> str:
+        for name in ("agent_report.md", "12_final_report.md"):
+            if self.exists(name) and "OK: run deliverables consistent" in (self.dir / name).read_text():
+                return f"OK: run deliverables consistent (`steps verify`, recorded in {name})"
+        return ""
+
+    def final(self, cite: dict[str, str]) -> dict[str, Any] | None:
+        verify = self.verify_line()
+        if not verify:
+            return None
+        src = self.result.get("sources") or {}
+        sha = (self.result.get("candidate") or {}).get("sha256") or ""
+        if not sha:
+            return {"kernelSha": "", "delivered": False, "provenance": "archive", "runner": "", "fullCheck": "",
+                    "baselineUs": None, "candidateUs": None, "spreadPct": 0, "checks": [], "verify": verify}
+        run = self.paired(src["runner"])
+        return {"kernelSha": sha, "delivered": True, "provenance": "archive", "runner": src["runner"],
+                "fullCheck": src["full_check"], "baselineUs": run["baselineUs"], "candidateUs": run["candidateUs"],
+                "spreadPct": run["spreadPct"], "checks": self.checks(src["full_check"]), "verify": verify}
+
+    def answers(self) -> Callable[[dict[str, Any]], Any]:
+        def answer(w: dict[str, Any]) -> Any:
+            node, it, cite = w["node"], w["round"], cited(w["prompt"])
+            try:
+                return reply(node, it, cite)
+            except (OSError, KeyError, StopIteration, ValueError, TypeError) as exc:
+                print(f"  {node}: the archive has no usable record ({type(exc).__name__}: {exc})")
+                return None
+
+        def reply(node: str, it: int, cite: dict[str, str]) -> Any:
+            return {"Projection": lambda: self.projection(), "Baseline": lambda: self.baseline(),
+                    "Design": lambda: self.design(it), "Build": lambda: self.build(it, cite),
+                    "Predict": lambda: self.prediction(it), "Timing": lambda: self.timing(it, cite),
+                    "Rediagnose": lambda: self.diagnosis(it, cite), "Review": lambda: self.review(it),
+                    "Final": lambda: self.final(cite)}[node]()
+        return answer
+
+
+def run_report(api: Any, rid: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    r = api.run(rid)
+    out = r.get("outputs") or {}
+    return r, (out.get("outputs", out) or {}).get("report") or {}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -409,26 +730,33 @@ def main(argv: list[str] | None = None) -> int:
     where.add_argument("--db", help="a store file used in this process (created if missing)")
     where.add_argument("--server", metavar="URL", help="a running WAW server ('auto': the configured one)")
     p.add_argument("--store", help="the store name under <state>/agent-studio (with --server: required)")
-    p.add_argument("--project", default="KernelBench B580", help="the new project's name")
-    p.add_argument("--live", metavar="PROVIDER[:MODEL]", help="pin the host's agent CLI for Design and Predict")
-    p.add_argument("--demo", action="store_true", help="run once on the bundled fixture evidence (labelled fixture)")
+    p.add_argument("--project", help="the new project's name")
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--live", metavar="PROVIDER[:MODEL]", help="pin the host's agent CLI for Design and Predict")
+    how.add_argument("--handoffs", action="store_true", help="Design and Predict as handoffs answered outside the Studio")
+    how.add_argument("--demo", action="store_true", help="run once on the bundled fixture evidence (labelled fixture)")
+    how.add_argument("--replay", metavar="RUN_DIR", help="run once, answering every handoff from a finished kbtorch "
+                                                         "loop directory (labelled archive, never live)")
+    p.add_argument("--public", metavar="KBTORCH", default=str(Path.home() / "project" / "kernelbench-torch"),
+                   help="with --replay: the kbtorch checkout holding cases/<case>/public (the baseline kernel, case.md)")
     args = p.parse_args(argv)
     if args.server and not args.store:
         p.error("--server needs --store")
-    if args.demo and args.live:
-        p.error("--demo answers with fixture evidence; it runs the dry-run Agents, not --live")
+    archive = Archive(Path(args.replay), Path(args.public)) if args.replay else None
+    name = args.project or (f"KernelBench B580 replay {archive.case_id}" if archive else "KernelBench B580")
     api = Remote(args.server, args.store) if args.server else Local(Path(args.db).resolve())
-    made = build(api, args.project, args.live)
+    made = build(api, name, args.live, "archive" if archive else "handoff" if args.handoffs else None)
     print(json.dumps(made, indent=1))
-    if args.demo:
-        fixture = json.loads(FIXTURE.read_text())
-        rid = api.launch(made["workflow"], {"case": api.input("case", "KbCase", fixture["case"])})
-        print(f"demo run {rid} (fixture evidence):")
-        r = answer_all(api, rid, fixture)
-        out = r.get("outputs") or {}
-        rep = (out.get("outputs", out) or {}).get("report") or {}
+    if args.demo or archive:
+        fixture = json.loads(FIXTURE.read_text()) if args.demo else None
+        case = fixture["case"] if fixture else archive.case()
+        rid = api.launch(made["workflow"], {"case": api.input("case", "KbCase", case)})
+        print(f"run {rid} ({'fixture evidence' if fixture else 'archive replay of ' + str(archive.dir)}):")
+        r = drive(api, rid, fixture_answers(fixture) if fixture else archive.answers())
+        r, rep = run_report(api, rid)
         print(json.dumps({"status": r["status"], "exitReason": r.get("exitReason"),
                           "report": {k: v for k, v in rep.items() if k != "attempts"}}, indent=1))
+        return 0 if r["status"] in ("completed", "partial") else 1
     return 0
 
 
