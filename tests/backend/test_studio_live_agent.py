@@ -89,6 +89,34 @@ async def test_a_live_model_is_an_explicit_choice_the_host_settings_decide(api, 
     assert _turns() == []  # choosing a live Model calls nothing
 
 
+async def test_project_answers_wiki_discussions(api, settings):
+    settings.workflows = {"live_models": True}
+    h, p, r, c = await _project(api)
+    r = (await _apply(h, r, "a1", liveModel=LIVE, interface=READER)).json()
+    c = (await _apply(h, c, "a2", liveModel=LIVE, interface=CHECKER)).json()
+    await h.component(p, "workflow", "Research", flat_graph(r, c))
+    workflow = await h.component(p, "workflow", "Wiki", flat_graph(r, c))
+    choices = (await api.get("/api/v1/studio/discussion-workflows")).json()["workflows"]
+    [choice] = [w for w in choices if w["name"] in ("Wiki", "Research")]
+    assert choice["name"] == "Wiki"
+    doc = await api.open_doc()
+    _queue(*[_reply("done", {"answer": "Operations"}), _reply("done", {"verdict": "Verified.", "ok": True})] * 2)
+    response = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={
+        "whole_document": True, "version_sha256": doc["sha256"], "question": "What is captured?",
+        "model_choice": {"agent_system": choice["id"]}})
+    assert response.status_code == 201, response.text
+    events = await api.wait_job(response.json()["job_id"])
+    assert events[-1]["type"] == "completed", events[-1]
+    assert events[-1]["payload"]["text"] == "Verified."
+    rid = next(e["payload"]["run_id"] for e in events if e["type"] == "agent_system")
+    assert (await h.ok("get", f"/runs/{rid}"))["revision"] == workflow["revision"]
+    assert "captures PyTorch operations" in _turns()[0]["prompt"]
+    reply = await api.post(f"/api/v1/threads/{response.json()['thread_id']}/messages", json={"text": "Why?"})
+    events = await api.wait_job(reply.json()["job_id"])
+    assert events[-1]["type"] == "completed", events[-1]
+    assert "Verified." in _turns()[2]["prompt"]
+
+
 async def test_a_live_reader_and_checker_answer_the_question_through_the_host_cli(api, settings):
     settings.workflows = {"live_models": True}
     h, p, r, c = await _project(api)

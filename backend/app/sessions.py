@@ -53,7 +53,7 @@ class ModelChoiceIn(BaseModel):
     provider: str | None = Field(None, max_length=40)
     model: str | None = Field(None, max_length=300)
     variant: str | None = Field(None, max_length=40)
-    agent_system: str | None = Field(None, max_length=64)  # an agent system answers instead (wiki discussions, folder chats)
+    agent_system: str | None = Field(None, max_length=96)  # a team or studio:<workspace>:<workflow definition>
 
 
 # set while creating sessions for a development workspace on a machine: its turns run the machine's own CLI, so this

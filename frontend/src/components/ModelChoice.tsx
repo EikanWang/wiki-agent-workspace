@@ -6,6 +6,8 @@ import { AgentSession, ModelList, get, variantsFor } from "../api";
 export interface ModelChoiceValue { provider?: string; model?: string; variant?: string; agent_system?: string }
 
 interface SystemItem { id: string; name: string; description: string; agents: number }
+interface WorkflowItem { id: string; name: string; workspace: string }
+const workflows = () => get<{ workflows: WorkflowItem[] }>("/studio/discussion-workflows");
 let sysList: Promise<SystemItem[]> | null = null;
 /** The saved agent systems (read again when the menu opens, so new ones show up). */
 function agentSystems(fresh = false): Promise<SystemItem[]> {
@@ -61,7 +63,7 @@ export interface ModelChoiceSource {
  * (or the provider's configured default) — and shows what that is; choosing another runs the discussion in a
  * session with that model (a new one unless the session already uses it), so other discussions keep theirs.
  */
-export default function ModelChoice({ value, onChange, session, provider, providers, systems, source }: {
+export default function ModelChoice({ value, onChange, session, provider, providers, systems, projects, source }: {
   value: ModelChoiceValue | null;
   onChange: (v: ModelChoiceValue | null) => void;
   /** the session the question would use by default (its model is the default shown) */
@@ -72,10 +74,14 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   providers?: string[];
   /** the agent menu also offers the agent systems (they answer wiki discussions and folder chats) */
   systems?: boolean;
+  projects?: boolean;
   source?: ModelChoiceSource;
 }) {
   const [avail, setAvail] = useState<{ names: string[]; dflt: string | null } | null>(null);
   const [teams, setTeams] = useState<SystemItem[]>([]);
+  const [flows, setFlows] = useState<WorkflowItem[]>([]);
+  const refreshProjects = () => workflows().then((r) => setFlows(r.workflows)).catch(() => setFlows([]));
+  useEffect(() => { if (projects) void refreshProjects(); }, [projects]);
   useEffect(() => { if (!providers && !source) void availableProviders().then(setAvail).catch(() => undefined); }, [providers]);
   useEffect(() => { if (systems) void agentSystems().then(setTeams).catch(() => undefined); }, [systems]);
   const provs = source ? source.providers.map((p) => p.name) : providers ?? avail?.names;
@@ -119,15 +125,16 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   }
   if (!prov) return null;
   const team = value?.agent_system ? teams.find((t) => t.id === value.agent_system) : undefined;
+  const flow = projects && flows.find((f) => f.id === value?.agent_system);
   const pickAgent = (v: string) => {
     if (v.startsWith("sys:")) { setCustom(false); onChange({ agent_system: v.slice(4) }); return; }
     if (value?.agent_system) { onChange(v === baseProvider ? null : { provider: v }); return; }
     set({ provider: v, model: undefined, variant: undefined });
   };
-  const agentMenu = (provs && provs.length > 1) || (systems && teams.length > 0) ? (
+  const agentMenu = (provs && provs.length > 1) || (systems && teams.length > 0) || projects ? (
     <select value={value?.agent_system ? `sys:${value.agent_system}` : prov} onChange={(e) => pickAgent(e.target.value)}
-      onFocus={() => { if (systems) void agentSystems(true).then(setTeams).catch(() => undefined); }} data-testid="model-choice-provider"
-      title={systems ? "The agent that answers, or one of your agent systems (a team of agents)" : undefined}>
+      onFocus={() => { if (systems) void agentSystems(true).then(setTeams).catch(() => undefined); if (projects) void refreshProjects(); }} data-testid="model-choice-provider"
+      title={projects ? "Choose an agent, team or Studio project workflow" : systems ? "Choose an agent or team" : undefined}>
       {systems && teams.length > 0 ? <optgroup label="Agents">{(provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}</optgroup>
         : (provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}
       {systems && teams.length > 0 && (
@@ -135,14 +142,17 @@ export default function ModelChoice({ value, onChange, session, provider, provid
           {teams.map((t) => <option key={t.id} value={`sys:${t.id}`}>▣ {t.name}</option>)}
         </optgroup>
       )}
-      {value?.agent_system && !team && <option value={`sys:${value.agent_system}`}>▣ (agent system)</option>}
+      {projects && flows.length > 0 && <optgroup label="Agent Studio projects">
+        {flows.map((f) => <option key={f.id} value={`sys:${f.id}`}>▣ {f.name} · {f.workspace}</option>)}
+      </optgroup>}
+      {value?.agent_system && !team && !flow && <option value={`sys:${value.agent_system}`}>▣ (agent system)</option>}
     </select>
   ) : null;
   if (value?.agent_system) {
     return (
-      <span className="model-choice" data-testid="model-choice" title="An agent system answers: its entry agent gets the question with its context">
+      <span className="model-choice" data-testid="model-choice" title={flow ? "Each question starts a Studio run. The project saves the question and discussion text as inputs." : "An agent system answers: its entry agent gets the question with its context"}>
         {agentMenu}
-        <span className="muted small" data-testid="model-choice-system">{team ? `${team.agents} agent${team.agents === 1 ? "" : "s"} · each question is a run` : "agent system"}</span>
+        <span className="muted small" data-testid="model-choice-system">{flow ? "Project · text only" : team ? `${team.agents} agent${team.agents === 1 ? "" : "s"} · each question is a run` : "agent system"}</span>
         <button className="link-btn small" onClick={() => onChange(null)} title="Back to the default agent" data-testid="model-choice-reset">default</button>
       </span>
     );

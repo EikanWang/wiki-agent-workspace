@@ -515,7 +515,11 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
       <div className="msg-head">
         <span className="who">{m.role === "user" ? "You" : "Agent"}</span>
         <span className="muted small msg-time" title={m.role === "user" ? "Asked" : "Answer started"} data-testid="msg-time">{utc8(m.created_at)}</span>
-        {team && (
+        {team?.system_id.startsWith("studio:") ? (
+          <span className="small msg-team" data-testid="msg-agent-system" title={`Agent Studio → ${team.system_id.split(":")[1]} → Runs & history · ${team.run_id}`}>
+            ▣ {team.name} · Studio run {team.run_id.slice(0, 11)}
+          </span>
+        ) : team && (
           <span className="small msg-team" data-testid="msg-agent-system" title="An agent system answered: its agents worked together on the question">
             ▣ {team.name} <button className="link-btn small" onClick={() => openAgentRun(team)} data-testid="msg-open-run">open the run</button>
           </span>
