@@ -26,8 +26,24 @@ function markWriting(key: string, on: boolean) {
 }
 const watchWriting = (w: () => void) => { watchers.add(w); return () => { watchers.delete(w); }; };
 
-export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
-  store: string; items: Item[]; sel: string | null; onSel: (id: string, kind: Kind) => void; onChanged: () => void; onMsg: (m: Msg) => void;
+// A write answered after its list was unmounted (the project left and opened again: a new StudioProject) reloads
+// the catalog of whichever view of that project is mounted now, not the one that sent it.
+const written = new Map<string, Set<() => void>>();
+const projectKey = (store: string, project: string) => `${store}\u0000${project}`;
+function announceWritten(store: string, project: string) { written.get(projectKey(store, project))?.forEach((r) => r()); }
+/** reload this project's catalog whenever a category of it is written, whoever sent the write */
+export function useCategoryWrites(store: string, project: string, reload: () => void) {
+  useEffect(() => {
+    const key = projectKey(store, project);
+    const set = written.get(key) ?? new Set();
+    written.set(key, set);
+    set.add(reload);
+    return () => { set.delete(reload); if (!set.size) written.delete(key); };
+  }, [store, project, reload]);
+}
+
+export function DefinitionList({ store, project, items, sel, onSel, onMsg }: {
+  store: string; project: string; items: Item[]; sel: string | null; onSel: (id: string, kind: Kind) => void; onMsg: (m: Msg) => void;
 }) {
   const [stored, setGroup] = usePersistentState<Group>("studio.definitions.group", "kind");
   const group: Group = stored === "category" ? "category" : "kind";
@@ -37,11 +53,12 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
   const opened = useRef(0);
   const toggle = (id: string) => setFiling(filing?.id === id ? null : { id, n: ++opened.current });
   const pending = useSyncExternalStore(watchWriting, () => writingNow);
-  /** form `n` of `i` is done: it closes only if it is still the open one; a save always reloads and says so */
+  /** form `n` of `i` is done: it closes only if it is still the open one; a save always reloads the project (as it
+   * is mounted now: `useCategoryWrites`) and says so */
   const done = (i: Item, n: number) => (saved?: string | null) => {
     setFiling((f) => f?.n === n ? null : f);
     if (saved === undefined) return;
-    onChanged();
+    announceWritten(store, project);
     onMsg({ text: saved ? `${i.name} filed under ${saved}` : `${i.name} has no category now` });
   };
   /** one write per definition at a time, across remounts of this list (folding it, switching away and back) */

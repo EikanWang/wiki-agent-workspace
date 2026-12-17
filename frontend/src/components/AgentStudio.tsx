@@ -21,7 +21,7 @@ import { StudioLibrary } from "./studio/StudioCatalog";
 import StudioDesigner, { type DesignerGuard } from "./studio/StudioDesigner";
 import ComponentEditor from "./studio/StudioEditors";
 import { ProjectPanel } from "./studio/StudioComposition";
-import { DefinitionList } from "./studio/StudioDefinitions";
+import { DefinitionList, useCategoryWrites } from "./studio/StudioDefinitions";
 import StudioProjectAgent from "./studio/StudioProjectAgent";
 import { ForcePanel } from "./studio/ForcePanel";
 import { confirmLeaveForces, forceDirty } from "./studio/forceApi";
@@ -669,6 +669,7 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   const [items, setItems] = useState<Item[] | null>(null);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
+  useCategoryWrites(store, project, reload);
 
   useEffect(() => {
     // a reload keeps the list (and the open editor) until the new one arrives
@@ -818,7 +819,7 @@ function Components({ paneSize, store, project, items, sel, onSel, onChanged, on
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "type" ? "TypeName" : "name"} aria-label="Component name" data-testid="as-new-name" />
         <button className="btn small" disabled={!name.trim()} data-testid="as-new-go">Create</button>
       </form>
-      <DefinitionList store={store} items={items ?? []} sel={sel} onSel={onSel} onChanged={onChanged} onMsg={onMsg} />
+      <DefinitionList store={store} project={project} items={items ?? []} sel={sel} onSel={onSel} onMsg={onMsg} />
       <ProjectPanel store={store} project={project} onImported={onImported} />
     </div>
   );

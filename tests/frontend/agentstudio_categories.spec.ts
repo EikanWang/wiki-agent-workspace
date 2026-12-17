@@ -189,3 +189,46 @@ test("While a definition's category write is pending, a reopened form of it cann
   expect(Object.fromEntries(items.map((i) => [i.name, i.category]))).toEqual({ Sorting: "Alpha", Budget: null });
   expect(errs).toEqual([]);
 });
+
+test("A category write answered after leaving the project and opening it again shows in the project as opened now", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { call, errs } = await login(page);
+  const store = `categories-away-${Date.now().toString(36)}`;
+  const { panel, view, project } = await blankProject(page, store, "Alpha");
+  const picker = panel.getByTestId("as-picker-project"), title = view.getByTestId("as-workflow").getByTestId("as-title");
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Beta");
+  await panel.getByTestId("as-new-project-go").click();
+  await expect(title).toHaveText("Beta");
+  await picker.selectOption({ label: "Alpha" });
+  await expect(title).toHaveText("Alpha");
+  await components(view);
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const answered = page.waitForResponse((r) => r.url().endsWith("/category") && r.request().method() === "PUT");
+  await page.route("**/api/v1/studio/stores/*/definitions/*/category", async (route) => {
+    await held;  // sent to the server only when released
+    await route.continue();
+  });
+  await view.getByRole("button", { name: "Category of Alpha", exact: true }).click();
+  await view.getByTestId("as-category-input").fill("Kept");
+  await view.getByTestId("as-category-input").press("Enter");
+  await expect(view.getByTestId("as-category-input")).toBeDisabled();
+
+  await picker.selectOption({ label: "Beta" });
+  await expect(title).toHaveText("Beta");
+  // back in Alpha: its catalog is read again while the write is still unanswered, so it shows no category yet
+  const reread = page.waitForResponse((r) => r.url().includes(`/projects/${project}/catalog`) && r.request().method() === "GET");
+  await picker.selectOption({ label: "Alpha" });
+  await expect(title).toHaveText("Alpha");
+  await reread;
+  await components(view);
+  await expect(item(view, "Alpha")).toHaveAttribute("data-category", "");
+  release();
+  await answered;
+  expect((await catalog(call, store, project))[0].category).toBe("Kept");
+  await expect(item(view, "Alpha")).toHaveAttribute("data-category", "Kept");
+  await expect(page.getByTestId("as-panel").getByTestId("as-msg")).toHaveText("Alpha filed under Kept");
+  await page.unroute("**/api/v1/studio/stores/*/definitions/*/category");
+  expect(errs).toEqual([]);
+});
