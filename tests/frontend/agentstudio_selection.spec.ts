@@ -90,6 +90,44 @@ async function encloses(r: Locator, node: Locator) {
   expect(o.y + o.height).toBeGreaterThan(n.y + n.height);
 }
 
+test("Move pans across nodes and ports, preserves marks and menus, and switches back to Select", async ({ page }) => {
+  const { cv, errs } = await open(page);
+  const box = cv.getByTestId("ncv-box"), node = op(cv, `${L}/B`), card = node.locator(":scope > rect");
+  const tools = cv.locator(".as-viewport");
+  await expect(tools.getByTestId("ncv-select")).toHaveAttribute("aria-pressed", "true");
+  await selectNode(cv, "A");
+  await card.click({ modifiers: ["Shift"] });
+  await tools.getByTestId("ncv-hand").click();
+  for (let i = 0; i < 10; i++) await tools.getByTestId("ncv-zoom-in").click();
+  const pos = await node.getAttribute("transform");
+  const scroll = () => box.evaluate((b) => b.scrollLeft);
+  for (const target of [card, port(cv, `${L}/B`, "value", "out")]) {
+    await target.evaluate((r) => r.scrollIntoView({ block: "center", inline: "center" }));
+    await expect(target).toHaveCSS("cursor", "grab");
+    const before = await scroll(), dx = before > 50 ? 50 : -50;
+    const rect = (await target.boundingBox())!;
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await expect(target).toHaveCSS("cursor", "grabbing");
+    await page.mouse.move(x + dx, y, { steps: 5 });
+    await expect(cv.getByTestId("ncv-marquee")).toHaveCount(0);
+    await page.mouse.up();
+    await expect.poll(scroll).toBe(before - dx);
+    await expect(node).toHaveAttribute("transform", pos!);
+    await expect(node).toHaveAttribute("data-marked", "true");
+    await expect(inspected(cv)).toHaveAttribute("data-node", "A");
+  }
+  await card.click({ button: "right" });
+  await expect(page.getByTestId("ncv-menu-isolate")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await tools.getByTestId("ncv-select").click();
+  await expect(card).not.toHaveCSS("cursor", "grab");
+  await card.click();
+  await expect(inspected(cv)).toHaveAttribute("data-node", `${L}/B`);
+  expect(errs).toEqual([]);
+});
+
 test("Agent Studio canvas: the selected node and the marked nodes are outlined above every node style, for operations, data nodes, open Loops and their nodes, in light and dark", async ({ page }) => {
   const { cv, errs } = await open(page);
   await expect(cv.getByTestId("ncv-ring")).toHaveCount(0);

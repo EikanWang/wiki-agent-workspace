@@ -2693,6 +2693,23 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const [scopePick, setScopePick] = useState("auto");
   const [seek, setSeek] = useState<{ x: number; y: number; n: number } | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
+  const [hand, setHand] = useState(false);
+  const pan = useRef<{ id: number; x: number; y: number } | null>(null);
+  // Capture primary drags before the sheet's node, wire and background gestures.
+  const startPan = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!hand || e.button !== 0) return;
+    const b = e.currentTarget;
+    if (e.target === b && (e.nativeEvent.offsetX >= b.clientWidth || e.nativeEvent.offsetY >= b.clientHeight)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (pan.current) return;
+    b.setPointerCapture(e.pointerId);
+    pan.current = { id: e.pointerId, x: b.scrollLeft + e.clientX, y: b.scrollTop + e.clientY };
+  };
+  const dragPan = (e: React.PointerEvent<HTMLDivElement>) => {
+    const p = pan.current;
+    if (p?.id === e.pointerId) e.currentTarget.scrollTo(p.x - e.clientX, p.y - e.clientY);
+  };
   const [loopPick, setLoopPick] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
   useEffect(() => { setExtracting(false); }, [ed.id]);
@@ -3260,6 +3277,12 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
             <button className="btn small" disabled={ro || !ed.canUndo} onClick={ed.undo} title="Undo (Ctrl+Z)" data-testid="ncv-undo">↶ Undo</button>
             <button className="btn small" disabled={ro || !ed.canRedo} onClick={ed.redo} title="Redo (Ctrl+Shift+Z or Ctrl+Y)" data-testid="ncv-redo">↷ Redo</button>
           </>}
+          {defs && !childOpen && <span role="group" aria-label="Pointer tool" className="ncv-seg">
+            <button className={`btn small${hand ? " toggle on" : ""}`} aria-pressed={hand} onClick={() => setHand(true)} data-testid="ncv-hand"
+              title="Drag anywhere to pan without moving nodes"><span aria-hidden="true">✋</span> Move</button>
+            <button className={`btn small${hand ? "" : " toggle on"}`} aria-pressed={!hand} onClick={() => setHand(false)} data-testid="ncv-select"
+              title={ro || iso ? "Click a node to inspect it" : "Click or move nodes, connect ports, or drag on the background to select nodes"}><span aria-hidden="true">↖</span> Select</button>
+          </span>}
           <span role="group" aria-label="View" className="ncv-seg">
             {compact ? <select aria-label="Canvas view" data-testid="ncv-mode" value={iso ? "" : mode} onChange={(e) => switchMode(e.target.value as Mode)}>
               {iso && <option value="" disabled>Data flow only</option>}
@@ -3346,7 +3369,12 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
         })()}
         {canvasMenu()}
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
-        <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}
+        <div className={`agentsys-graph-box ncv-box${hand ? " ncv-hand" : ""}`} ref={box} onScroll={onScroll}
+          onPointerDownCapture={startPan} onPointerMove={dragPan}
+          onLostPointerCapture={(e) => { if (pan.current?.id === e.pointerId) pan.current = null; }}
+          onClickCapture={(e) => { if (hand && e.detail) e.stopPropagation(); }}
+          onDoubleClickCapture={(e) => { if (hand) e.stopPropagation(); }}
+          onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}
           tabIndex={0} aria-label="Workflow canvas" aria-haspopup="menu"
           onContextMenu={(e) => {
             if (!geo) return;

@@ -2119,6 +2119,9 @@ which close with Escape.
       about that step, and the agent changes what is around it so everything still fits (untick it for the whole
       workflow). It can design or change any part: inputs and data, Agents (new ones, or the instructions and ports
       of an existing one), Branches, a Loop, approval and question Waits, calls of other workflows, the End.
+    - **Move / Select** beside the view controls changes what dragging does. Choose **Move** to pan a zoomed-in
+      graph by dragging anywhere, even over a node or port. Choose **Select** (the default) to inspect, reposition
+      or connect nodes and draw selection rectangles. Right-click menus work in both modes.
     - **Several steps together.** Shift+click or Ctrl+click (⌘+click) nodes on the canvas to mark them (click a
       marked one again to unmark it). Or hold the left mouse button on an empty part of the canvas (also the space
       past the diagram, or the empty body of an open Loop, to take nodes inside it) and drag a rectangle: on release, the nodes wholly inside it are marked instead of the earlier marks (hold Shift or Ctrl

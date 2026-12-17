@@ -45,6 +45,9 @@
 .ncv-focus-list label > span { overflow-wrap: anywhere; min-width: 0; }
 .ncv-bar .btn { flex: none; }
 .ncv-box { position: relative; }
+.ncv-box.ncv-hand { touch-action: none; user-select: none; cursor: grab; }
+.ncv-box.ncv-hand:active { cursor: grabbing; }
+.ncv-box.ncv-hand * { cursor: inherit !important; }
 .ncv-empty { position: absolute; left: 16px; top: 16px; pointer-events: none; }
 .ncv-diagnostics { padding: 6px 12px; border-bottom: 1px solid var(--border); max-height: 150px; overflow: auto; }
 .ncv-diag { text-align: left; }
