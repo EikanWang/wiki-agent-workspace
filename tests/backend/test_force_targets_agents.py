@@ -127,6 +127,44 @@ def test_worker_and_dependency_briefs_name_the_selected_target():
     assert "repository target" not in plain and "shared by all workers" in plain
 
 
+def test_full_board_keeps_each_target_reference():
+    ids = ['t' * 63 + suffix for suffix in 'ab']
+    tasks = [task(f'd{i:063}', 'accepted', pool='writers', target=ids[i % 2], criteria='x' * 4000,
+                  attempts=[dict(id=f'a{i}', status='completed', output='data' * 500)]) for i in range(128)]
+    m = targeted(tasks)
+    m['snapshot']['force']['pools'][1]['targets'] = [dict(id=i, repo='/tmp/app') for i in ids]
+    m.update(notes=['note' * 1000] * 12, objective='x' * 16000)
+    for phase in ('update', 'summary'):
+        text = fm.prompt(m, phase)
+        assert f"`{ids[0]}`, `{ids[1]}` [R2, R3]" in text
+        assert all(f"`{t['id']}` [accepted] [R{2 + i % 2}]" in text for i, t in enumerate(tasks))
+        assert text.endswith(fm._job(m, phase))
+
+
+def test_full_board_with_maximum_pools_and_resources_keeps_references():
+    pools = [dict(id=f'p{i:063}', name='n' * 100, template='res', max=1, concurrency=1,
+                  targets=[dict(id=f'r{i:063}', repo='/tmp/app')],
+                  slotResources={'1': {'add': [dict(id=f's{i}-{j}', kind='docs', name=f'{i}-{j}' + 'x' * 80)
+                                                for j in range(2)]}})
+             for i in range(64)]
+    for i, pool in enumerate(pools):
+        if i % 6:
+            pool['reportsTo'] = pools[i - 1]['id']
+    tasks = [task(f'd{i:063}', 'accepted', pool=pools[i % 64]['id'], target=f'r{i % 64:063}',
+                  attempts=[dict(id=f'a{i}', status='completed', output='data' * 500)]) for i in range(128)]
+    m = targeted(tasks)
+    m['snapshot']['force']['pools'] = pools
+    for t in m['snapshot']['templates']:
+        t.update(instructions='i' * 8000, name='x' * 100, workflow='w' * 40)
+    m.update(notes=['note' * 1000] * 12, objective='x' * 16000, events=[dict(message='e' * 300)] * 15)
+    m['manager'] = [dict(phase=phase, status='rejected', error='X' * 5000) for phase in ('update', 'summary')]
+    for phase in ('update', 'summary'):
+        text = fm.prompt(m, phase)
+        assert all(f"`{t['id']}` [accepted] [R{1 + i % 64}]" in text for i, t in enumerate(tasks))
+        assert all(f'`r{i:063}` (the default) [R{i + 1}]' in text for i in range(64))
+        assert text.endswith(fm._job(m, phase))
+
+
 def test_large_dependency_brief_keeps_each_pool_and_target():
     pid = 'p' * 64
     targets = [dict(id=f't{i:063}', repo='/tmp/app') for i in range(16)]

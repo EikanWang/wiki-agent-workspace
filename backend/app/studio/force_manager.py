@@ -230,6 +230,13 @@ def _compose(parts: list[dict], limit: int = PROMPT_LIMIT) -> str:
         floor.append(min(n, f))
     overhead = sum(len(p["head"]) + 1 for p in parts if p.get("head")) + 2 * max(len(parts) - 1, 0)
     left = limit - overhead - sum(floor)
+    if left < 0:
+        # A dense board and a large resource map can exhaust the budget together. Shorten
+        # excerpts before sacrificing any task key or the final instructions.
+        smaller = [dict(p, detail=p.get('detail', 0) // 2, excerpt=p.get('excerpt', EXCERPT) // 2)
+                   if 'items' in p else p for p in parts]
+        if any('items' in p and (p.get('detail') or p.get('excerpt', EXCERPT)) for p in parts):
+            return _compose(smaller, limit)
     sizes = list(floor)
     for i in sorted((i for i, p in enumerate(parts) if p.get("prio") is not None), key=lambda i: parts[i]["prio"]):
         extra = min(need[i] - floor[i], max(left, 0))
@@ -292,6 +299,11 @@ def _target_ids(p: dict) -> str:
 ORG_KEYS = 16_000  # the never-cut pool lines switch to the compact form (with shorter names) beyond this
 
 
+def _target_refs(m: dict) -> dict[tuple[str, str], str]:
+    pairs = ((p['id'], t['id']) for p in _pools(m).values() for t in _targets(p))
+    return {pair: f'R{i}' for i, pair in enumerate(pairs, 1)}
+
+
 def organization(m: dict) -> list[tuple[str, str, str]]:
     """The reporting tree as entries: the manager, then each pool under the pool (or the manager) it reports to.
     An entry's key, kept whole under any prompt pressure, has the pool id, its slots and the template (name, role,
@@ -321,8 +333,12 @@ def organization(m: dict) -> list[tuple[str, str, str]]:
             break
     from .force_resource_context import pool_aliases
     aliases = pool_aliases(m)
+    refs = _target_refs(m) if m.get('tasks') else {}
     out = [(f"- Manager (you): {_who(m, manager, names)}", "", "")]
     for key, (p, _, overrides) in zip(keys, rows):
+        if refs and _targets(p):
+            labels = [refs[p['id'], t['id']] for t in _targets(p)]
+            key += f" [{', '.join(labels)}]"
         if aliases:
             key += f" [resources {aliases[p['id']]}]"
         # Focus of the templates in use only: the default (unless every slot is overridden), then each override.
@@ -337,7 +353,7 @@ def organization(m: dict) -> list[tuple[str, str, str]]:
 ORG_HEAD = ("ORGANIZATION (assign each task to a pool, optionally to one exact worker `<pool>:<n>` to pick its "
             "template; automatic assignment prefers the previous worker if free, then the lowest free slot; "
             "standing slots are the first ones, on-demand slots start only when needed; a pool with repository "
-            "targets works on the `target` its task names, by id)")
+            "targets works on the `target` its task names, by id; [R numbers] refer to targets in listed order)")
 
 
 def _limits(m: dict) -> str:
@@ -369,9 +385,12 @@ def _board(m: dict) -> list[tuple[str, str, str]]:
     """One (key, detail, body) entry per task: its id and state; its pool, worker, attempts, dependencies and
     title; then its error, feedback and output."""
     out = []
+    refs = _target_refs(m)
     for t in m.get("tasks") or []:
         attempts = t.get("attempts") or []
         key = f"- `{t['id']}` [{t.get('status')}]"
+        if selected := task_target(m, t):
+            key += f" [{refs[t['pool'], selected['id']]}]"
         detail = (f"pool `{t.get('pool')}`"
                   + (f" worker `{t['worker']}`" if t.get("worker") else "")
                   + _target_note(m, t)
@@ -515,7 +534,7 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
          "text": clip(attempt.get("feedback") or task.get("feedback"), NOTE_LIMIT), "prio": 0, "floor": 1000},
         {"head": "RESULTS OF THE TASKS YOU DEPEND ON", "items": deps, "prio": 4},
         {"head": "EARLIER ATTEMPTS OF THIS TASK", "text": "\n".join(lines), "prio": 5, "floor": 500},
-        {"head": NOTES_HEAD, "items": _notes(m), "prio": 6, "detail": 40 if len(deps) > 100 else 100},
+        {"head": NOTES_HEAD, "items": _notes(m), "prio": 6, "detail": 100},
         {"head": "WORKSPACE", "text": f"Your working directory is {ws}."
                                       + (f" Path: {attempt['workspace']}" if attempt.get("workspace") else "")},
         {"text": "Reply with your complete result for this task as text; it is what your manager and the tasks "

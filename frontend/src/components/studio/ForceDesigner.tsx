@@ -138,7 +138,11 @@ export function validateDraft(d: Draft, c: Pick<Catalog, "roles" | "workflows" |
         if (!ID_RE.test(t.id)) add(`${r}.id`, "The id may use letters, digits, - and _ (1–64).");
         else if (seenTargets.has(t.id)) add(`${r}.id`, "Another target of this pool has this id.");
         seenTargets.add(t.id);
-        if (!t.repo.trim().startsWith("/")) add(`${r}.repo`, "The absolute path of a local Git checkout.");
+        const repo = t.repo.trim();
+        const parts = repo.slice(repo.startsWith("//") ? 2 : 1);
+        if (!repo.startsWith("/") || repo.includes("\0") || [...repo].length > 1024 ||
+            (parts && parts.split("/").some((part) => !part || part === "." || part === "..")))
+          add(`${r}.repo`, "Use a normalized absolute checkout path (up to 1,024 characters).");
         const rev = (t.revision ?? "").trim();
         if (rev.length > LIMITS.revision) add(`${r}.revision`, `At most ${LIMITS.revision} characters.`);
         else if (rev && !REVISION_RE.test(rev)) add(`${r}.revision`, "A branch, tag or commit SHA: letters, digits and _ . / @ { } ~ ^ + -, not starting with -, without .. and not ending in .lock.");
@@ -202,7 +206,7 @@ export function validatePlan(tasks: Spec[], force: Force): Issue[] {
 }
 
 /** A task graph typed as JSON (`{"tasks": [...]}` or the list itself) read strictly: every field has its type. */
-export function parsePlan(text: string): Spec[] {
+export function parsePlan(text: string, pools: Pool[] = []): Spec[] {
   const v = JSON.parse(text) as unknown;
   const list = Array.isArray(v) ? v : v && typeof v === "object" ? (v as { tasks?: unknown }).tasks : undefined;
   if (!Array.isArray(list)) throw new Error('Expected {"tasks": [...]}.');
@@ -218,7 +222,7 @@ export function parsePlan(text: string): Spec[] {
     const deps = o.dependsOn === undefined ? [] : o.dependsOn;
     if (!Array.isArray(deps) || deps.some((d) => typeof d !== "string")) throw new Error(`${at}: "dependsOn" must be a list of task ids.`);
     const worker = o.worker === undefined || o.worker === "" ? "" : str("worker");
-    const target = o.target === undefined || o.target === "" ? "" : str("target");
+    const target = o.target == null || o.target === "" ? autoTarget(pools.find((p) => p.id === o.pool)) : str("target");
     return { id: str("id"), title: str("title"), pool: str("pool"), criteria: str("criteria", true), dependsOn: deps as string[], ...(worker ? { worker } : {}), ...(target ? { target } : {}) };
   });
 }
@@ -1050,7 +1054,7 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
     setTasks(first); setAuto(canonical(first));
   };
   const applyJson = () => {
-    try { editTasks(parsePlan(json ?? "")); setJson(null); setJsonErr(null); }
+    try { editTasks(parsePlan(json ?? "", force?.pools)); setJson(null); setJsonErr(null); }
     catch (e) { setJsonErr(e instanceof Error ? e.message : String(e)); }
   };
   const go = async () => {

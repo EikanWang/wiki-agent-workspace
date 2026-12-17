@@ -66,7 +66,7 @@ export const cleanSpec = ({ worker, target, ...t }: Spec): Spec =>
 export function targetIssue(pool: Pick<Pool, "targets"> | undefined, target: string | undefined): string | null {
   const list = pool?.targets ?? [];
   if (!list.length) return target ? "This pool has no Git targets: choose none." : null;
-  if (!target) return "Choose the Git target this task works in.";
+  if (!target) return list.length === 1 ? null : "Choose the Git target this task works in.";
   return list.some((t) => t.id === target) ? null : `"${target}" is not a Git target of the pool.`;
 }
 export type TaskStatus = "blocked" | "ready" | "running" | "waiting" | "submitted" | "failed" | "accepted" | "cancelled";

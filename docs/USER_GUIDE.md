@@ -2731,10 +2731,10 @@ revision and save the team. Existing missions keep their original revisions.
 
 **Use one pool for several repositories.** For example, give a pool two slots with the same *Kernel engineer*
 template. In the pool settings add two repository targets: `pytorch` pointing to `/project/pytorch` and
-`xpu-ops` pointing to `/project/torch-xpu-ops`. Choose a branch, tag or commit for each, or leave the revision
+`torch-xpu-ops` pointing to `/project/torch-xpu-ops`. Choose a branch, tag or commit for each, or leave the revision
 empty to use the checkout's `HEAD`. Save the team. Both checkouts must already exist on the server.
 
-Assign the copy task to `pytorch` and the softmax task to `xpu-ops`. Leave worker selection automatic so either
+Assign the copy task to `pytorch` and the softmax task to `torch-xpu-ops`. Leave worker selection automatic so either
 engineer can take either task. A pool with one target selects it automatically. With several, choose one per
 task or let the manager select from the saved IDs. To work on two revisions of the same checkout, give each
 revision its own target ID.
