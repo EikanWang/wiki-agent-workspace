@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from . import agent_systems
+from .discussion_evidence import saved_links
 from .studio import discussions as studio_discussions
 from . import anchors as anchoring
 from . import html_answers
@@ -350,7 +351,7 @@ def thread_dict(s: Session, t: Thread, messages: list[Message], jobs_by_message:
         "updated_at": iso(t.updated_at),
         "messages": [
             {
-                "id": m.id, "thread_id": t.id, "role": m.role, "content": m.content, "status": m.status, "session_id": m.session_id,
+                "id": m.id, "thread_id": t.id, "role": m.role, "content": saved_links(m.content, systems_.get(m.job_id)), "status": m.status, "session_id": m.session_id,
                 "job_id": m.job_id, "created_at": iso(m.created_at),
                 "error_code": (jobs_by_message[m.id].error_code if m.id in jobs_by_message else None),
                 "error_message": (jobs_by_message[m.id].error_message if m.id in jobs_by_message else None),
@@ -1377,6 +1378,26 @@ class PermissionDecisionIn(BaseModel):
 @router.get("/documents/{doc_id}/threads")
 def list_threads(doc_id: str, ctx: AppContext = Depends(require_auth)):
     return ThreadService(ctx).list_threads(doc_id)
+
+
+@router.get("/discussion-sources/{store}/{run}/{key}")
+def discussion_source(store: str, run: str, key: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    from fastapi.responses import PlainTextResponse
+    from .discussion_evidence import frozen_excerpt
+    from .studio import runs, service
+    from .studio.routes import _actor, _host
+
+    host = _host(ctx, store)
+    actor = _actor(request, host)
+    inputs = json.loads(runs.meta_row(host, actor, run)["inputs"])
+    version = inputs.get("evidence") or inputs.get("question")
+    if version and re.fullmatch(r"[0-9a-f]{16}:\d+", key):
+        item = host.session.read(service.input_version, actor, version)
+        if item["origin"] == "message" and isinstance(item["value"], str):
+            excerpt = frozen_excerpt(item["value"], key)
+            if excerpt:
+                return PlainTextResponse(excerpt, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    raise not_found("Source excerpt not found in this run", "SOURCE_NOT_FOUND")
 
 
 @router.get("/threads/{thread_id}/attachments/{name}")

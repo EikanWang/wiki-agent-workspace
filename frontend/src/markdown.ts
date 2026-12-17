@@ -198,7 +198,7 @@ export function renderMarkdown(src: string, docPath: string, opts: { imageUrl?: 
       a.removeAttribute("href");
       return;
     }
-    if (/^https?:/i.test(href) || /^mailto:/i.test(href)) {
+    if (/^https?:/i.test(href) || /^mailto:/i.test(href) || href.startsWith("/api/v1/discussion-sources/")) {
       a.setAttribute("target", "_blank");
       a.setAttribute("rel", "noopener noreferrer");
       a.setAttribute("data-external", "1");

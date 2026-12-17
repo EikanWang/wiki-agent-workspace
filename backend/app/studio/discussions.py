@@ -3,8 +3,11 @@
 import asyncio
 from dataclasses import dataclass
 
+from sqlalchemy import select
+
 from ..errors import ApiError, bad_request
 from ..kv import kv_put
+from ..models import WfCharge, WfOperation, WfTransition
 from . import runs, service
 
 LIVE_HINT = "Enable Live model calls in Agent Studio → Runs & history → Launch."
@@ -64,6 +67,39 @@ def resolve(ctx, sid):
     raise bad_request("This Studio workflow is no longer available. Choose another answerer.", "WORKFLOW_UNAVAILABLE")
 
 
+def progress(host, rid, name):
+    """Include nested invocations and repeated steps in the root's activation order."""
+    with host.db.read() as db:
+        steps = db.execute(select(WfCharge.node, WfOperation.status, WfTransition.outcome)
+                           .select_from(WfCharge).outerjoin(WfOperation, WfOperation.op_id == WfCharge.op_id)
+                           .outerjoin(WfTransition, (WfTransition.op_id == WfCharge.op_id) & (WfTransition.kind == 'node'))
+                           .where(WfCharge.root_id == rid).order_by(WfCharge.charged_at)).all()
+    count = f"step {len(steps)} of at most {service.DEFAULT_BUDGET}" if steps else "starting"
+    lines = [f"**▣ {name}** is working on it — {count}. Open the run above to follow each agent.", ""]
+    for node, status, outcome in steps[-12:]:
+        mark, state = {"done": ("✓", outcome or "completed"), "failed": ("✗", "failed")}.get(status, ("…", "working"))
+        lines.append(f"- {mark} {node.replace('/', ' › ')} — {state}")
+    return '\n'.join(lines)
+
+
+async def drive_with_progress(host, rid, name, emit):
+    previous = None
+    task = asyncio.create_task(runs.drive(host, rid))
+    try:
+        while True:
+            text = await asyncio.to_thread(progress, host, rid, name)
+            if previous != text:
+                emit('delta', {'part_id': 'studio', 'text': text, 'replace': True})
+                previous = text
+            if task.done():
+                return await task
+            await asyncio.wait({task}, timeout=0.5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 def answer(ctx, selected, *, question, evidence, format_answer, session_id, thread_id, message_id, context):
     host, choice = selected
     stopped = False
@@ -101,8 +137,7 @@ def answer(ctx, selected, *, question, evidence, format_answer, session_id, thre
             mapping = {"system_id": choice.id, "run_id": rid}
             kv_put(ctx, f"agent_system_thread:{thread_id}", mapping)
             emit("agent_system", {**mapping, "name": choice.name})
-            emit("delta", {"part_id": "studio", "text": "Running the Studio workflow…"})
-            await runs.drive(host, rid)
+            await drive_with_progress(host, rid, choice.name, emit)
             result = await asyncio.to_thread(runs.get_run, host, service.OWNER, rid)
             if stopped or result["status"] == "cancelled":
                 return cancelled
@@ -112,7 +147,7 @@ def answer(ctx, selected, *, question, evidence, format_answer, session_id, thre
             if result["status"] == "completed":
                 text = ((result.get("outputs") or {}).get("outputs") or {}).get("text")
                 if isinstance(text, str) and text.strip():
-                    return "completed", format_answer(text, sources), None, None
+                    return "completed", format_answer(text, sources, choice.workspace, rid), None, None
             reason = result.get("error") or result.get("exitReason") or "no text answer"
             return "failed", "", "WORKFLOW_FAILED", f"{choice.name}: {reason}. See Runs & history in Agent Studio."
         except ApiError as exc:

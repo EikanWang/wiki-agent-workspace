@@ -41,7 +41,7 @@ export function linkifyPaths(html: string): string {
 
 /** Is this link one to follow in the app (a file, not a web page or an anchor of the answer itself)? */
 export function isRefHref(href: string | null): href is string {
-  return !!href && !href.startsWith("#") && !/^(https?|mailto):/i.test(href);
+  return !!href && !href.startsWith("#") && !href.startsWith("/api/v1/discussion-sources/") && !/^(https?|mailto):/i.test(href);
 }
 
 /** The links of an answer to files, in order, each once. */

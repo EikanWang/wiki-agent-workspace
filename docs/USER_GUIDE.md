@@ -1381,6 +1381,11 @@ BSpec index when available. Ask for a specific platform and unit, for example ‚Ä
 does the CRI L2 have?‚Äù Follow-ups reuse recent questions as search terms. Results are limited to a few excerpts;
 long pages and discussion histories are shortened. Check the evidence and citations in **Runs & history**.
 
+While the project works, the discussion shows the current step, completed steps and review outcomes. The step
+limit counts workflow nodes, including nested calls and repeated reviews. Click **open Studio run** beside the
+project name during or after an answer to follow that exact run. Under **Sources**, indexed citations open the
+saved excerpt in a new tab, so you can check the text the agents saw even after the source index changes.
+
 The menu lists frozen workflows with a **Text** `question` input, an optional **Text** `evidence` input and
 **Text End** outputs. If a qualifying workflow has the project's name, only that entry point is listed for the
 project. Use a regular agent for images, file edits or interactive workflows.

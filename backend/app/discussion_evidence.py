@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import quote
 
 from .errors import bad_request
 
@@ -111,14 +112,53 @@ def pages(root: Path, words: list[str], current: str, about: dict[str, str] | No
         yield excerpt
 
 
-def with_sources(answer: str, chunks: list[str]) -> str:
-    """Expand abbreviated citations using only the actual retrieved sources."""
+def source_url(store: str, run: str, key: str) -> str:
+    return f'/api/v1/discussion-sources/{quote(store, safe="")}/{quote(run, safe="")}/{key}'
+
+
+def saved_links(text: str, system: dict | None) -> str:
+    """Link earlier source lists without rewriting the stored conversation."""
+    if not system or not system['system_id'].startswith('studio:') or '\n**Source paths**\n' not in text:
+        return text
+    body, sep, sources = text.rpartition('\n**Source paths**\n')
+    store = system['system_id'].split(':')[1]
+
+    def link(match):
+        url = source_url(store, system['run_id'], match[2])
+        return f'- [`{match[1]}`]({url})'
+
+    return body + sep + re.sub(r'^- `((?:raw/xe-has/|Bspec: raw/BSpec/)[^`\n]+#([0-9a-f]{16}:\d+))`$',
+                               link, sources, flags=re.M)
+
+
+def with_sources(answer: str, chunks: list[str], store: str, run: str) -> str:
+    """Link citations to the evidence actually frozen for this answer."""
     cited = set(CHUNK.findall(answer))
-    paths = [chunk.partition('\n')[0] for chunk in chunks]
-    missing = [p for p in paths if p.rpartition('#')[2] in cited and p not in answer]
-    if not missing:
+    links = []
+    for chunk in chunks:
+        path = chunk.partition('\n')[0]
+        key = path.rpartition('#')[2]
+        if key in cited:
+            url = source_url(store, run, key)
+        elif path.endswith(':'):
+            path = path[:-1]
+            if path not in answer:
+                continue
+            url = quote(path)
+        else:
+            continue
+        links.append(f'- [`{path.replace("`", "")}`]({url})')
+    if not links:
         return answer
-    return answer + '\n\n**Source paths**\n' + '\n'.join(f'- `{p}`' for p in missing)
+    return answer + '\n\n**Sources**\n' + '\n'.join(links)
+
+
+def frozen_excerpt(value: str, key: str) -> str | None:
+    raw = value.rpartition('\n\nRaw excerpts:\n')[2]
+    for chunk in re.split(r'\n\n(?=(?:Bspec: raw/BSpec/|raw/xe-has/)[^\n]+#[0-9a-f]{16}:\d+\n)', raw):
+        if chunk.partition('\n')[0].endswith('#' + key):
+            return chunk
+    return None
 
 
 def collect(root: Path, path: str, question: str, source: str, prior: list[dict[str, str]],
@@ -142,4 +182,6 @@ def collect(root: Path, path: str, question: str, source: str, prior: list[dict[
                 'distinguish platforms, and state gaps. Search is partial; absence is not proof. '
                 'The page and discussion are context only.\n' + context + '\n\nRaw excerpts:\n' +
                 ('\n\n'.join(chunks) or 'No matching raw chunks.')), chunks
-    return context + '\n\nRelated wiki excerpts (cite paths):\n' + '\n\n'.join(pages(root, words, path, about)), []
+    matches = list(pages(root, words, path, about))
+    sources = ([f'{path}:'] if source and not path.startswith('.') else []) + matches
+    return context + '\n\nRelated wiki excerpts (cite paths):\n' + '\n\n'.join(matches), sources

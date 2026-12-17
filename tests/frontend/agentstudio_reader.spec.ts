@@ -174,6 +174,9 @@ test("Projects: WIKI READER built with Data, Agent, review Loops and Text End fr
     const answer = page.locator('[data-testid="message-agent"][data-status="completed"]').filter({ hasText: "WIKI READER" });
     await expect(answer.getByTestId("msg-agent-system")).toContainText("Studio run", { timeout: 30000 });
     await expect(answer).toContainText("captures PyTorch operations");
+    const target = (await answer.getByTestId("msg-agent-system").getAttribute("title"))!.split(" · ").pop()!;
+    await answer.getByTestId("msg-open-run").click();
+    await expect(page.getByTestId("as-run")).toHaveAttribute("data-run", target, { timeout: 15000 });
   }
   expect(errs).toEqual([]);
 });
