@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, Bootstrap, BootstrapPlan, HostKeyHop, MachineCaps, MachineCheck, MachineEnv, MachineInfo, MachineJob, MachineRecipe, Recipe, SshKeyInfo, TerminalInfo, del, get, patch, post, put, subscribeGlobal } from "../api";
 import { writeClipboard } from "../clipboard";
 import { MachineBench } from "./DevBench";
@@ -23,16 +23,21 @@ const STATUS_TEXT: Record<string, string> = {
   unreachable: "unreachable", shell_failed: "remote shell failed", unknown_bastion: "bastion missing", failed: "failed", skipped: "skipped",
 };
 
-export function useMachines(enabled: boolean): { machines: MachineInfo[]; allowed: string[]; reload: () => Promise<void> } {
+export function useMachines(enabled: boolean) {
   const [machines, setMachines] = useState<MachineInfo[]>([]);
   const [allowed, setAllowed] = useState<string[]>([]);
-  const reload = useCallback(async () => {
+  const requested = useRef(0);
+  const displayed = useRef(0);
+  const reload = useCallback(async (requireFresh = false) => {
+    const id = ++requested.current;
     try {
       const r = await get<{ machines: MachineInfo[]; allowed_options: string[] }>("/machines");
+      if (id < displayed.current) return;
+      displayed.current = id;
       setMachines(r.machines);
       setAllowed(r.allowed_options);
     } catch {
-      /* shown where it is used */
+      if (requireFresh && id > displayed.current) throw new Error("Settings copied. Refresh the machine list before editing.");
     }
   }, []);
   useEffect(() => {
@@ -163,10 +168,10 @@ function CapsView({ caps }: { caps: MachineCaps }) {
 const NO_ENV: MachineEnv = { forward_env: false, env_vars: [], forward_proxy: false, ca_bundle: null };
 
 type CopyPreview = { choices: Record<string, string>; notes: string[]; revision: string };
-type EnvProps = { machine: MachineInfo; machines: MachineInfo[]; onChanged: () => Promise<void> | void;
+type EnvProps = { machine: MachineInfo; machines: MachineInfo[]; onChanged: (requireFresh?: boolean) => Promise<void> | void;
   providers: Bootstrap["providers"]; defaultProvider: Bootstrap["default_provider"] };
 
-function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }: EnvProps) {
+function AgentCopy({ machine, machines, onChanged, providers, defaultProvider, setApplying }: EnvProps & { setApplying: (v: boolean) => void }) {
   const agents = Object.keys(providers);
   const [provider, setProvider] = useState(defaultProvider ?? agents.find(p => providers[p].available) ?? agents[0] ?? "");
   const tool = machine.capabilities?.tools?.[provider];
@@ -176,29 +181,47 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }:
   const [message, setMessage] = useState("");
   const [configStatus, setConfigStatus] = useState("");
   const [error, setError] = useState("");
+  const sources = machines.filter(m => m.kind === "machine" && m.name !== machine.name);
+  const eligible = sources.some(m => m.name === source);
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    if (eligible) return;
+    ++generation.current;
+    setSource("local");
+    setPreview(null);
+    setMessage("");
+    setError("");
+  }, [eligible]);
   const showStatus = provider === "opencode" && source === "local" && configStatus;
   const choices = Object.entries(preview?.choices ?? {}).filter(([action]) => !(showStatus && action === "config"));
   const url = `/machines/${machine.name}/agent-copy`;
   const from = source === "local" ? "this server" : source;
   const run = async (action?: string) => {
+    if (!eligible) return;
+    const current = generation.current;
     setBusy(true);
+    if (action) setApplying(true);
     setError("");
     try {
       if (action && preview) {
         if (!await confirmAction({ title: `Copy ${provider} environment from ${from} to ${machine.name}?`, message: preview.choices[action] +
           (action === "config" ? ". Existing files are protected." : ". All commands on this machine may receive sensitive values from this server."), confirmLabel: "Apply to " + machine.name })) return;
+        if (current !== generation.current) return;
         await post(url, { provider, source, action, revision: preview.revision });
         if (action === "config") {
           // File creation does not change the forwarding plan or registry revision.
           setConfigStatus(`Created opencode.json on ${machine.name}.`);
           return;
         }
-        setMessage(`Applied to ${machine.name}: ${preview.choices[action]}`);
         setPreview(null);
         await onChanged();
+        if (current !== generation.current) return;
+        setMessage(`Applied to ${machine.name}: ${preview.choices[action]}`);
       }
-      setPreview(await post<CopyPreview>(url, { provider, source }));
+      const result = await post<CopyPreview>(url, { provider, source });
+      if (current === generation.current) setPreview(result);
     } catch (e) {
+      if (current !== generation.current) return;
       if (action === "config" && (e as ApiError).code === "CONFIG_EXISTS") {
         setConfigStatus(`opencode.json already exists on ${machine.name}. Nothing was overwritten.`);
       } else {
@@ -206,7 +229,10 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }:
         if (action) setPreview(null);
         setError((e as ApiError).message);
       }
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+      if (action) setApplying(false);
+    }
   };
   return <details className="small">
     <summary>Copy agent environment</summary>
@@ -221,12 +247,12 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }:
       </div>}
       <label>Copy to {machine.name} from
         <select disabled={busy} value={source} onChange={e => { setSource(e.target.value); setPreview(null); setMessage(""); setError(""); }}>
-          {machines.filter(m => m.kind === "machine" && m.name !== machine.name).map(m =>
+          {sources.map(m =>
             <option key={m.name} value={m.name}>{m.name === "local" ? "This server" : m.name}</option>)}
         </select>
       </label>
       <div className="muted">{source === "local" ? "Server forwarding options." : "Saved machine forwarding rules only."} {provider === "opencode" ? (source === "local" ? "Also supports sanitized OpenCode defaults (models, provider lists, regions and variable references)." : "Choose This server for sanitized OpenCode defaults.") : "Provider config copying is unsupported."} No remote environment, logins or keys are copied. Forwarding affects all agents and commands on the target.</div>
-      <div><button className="btn small" disabled={busy || !providers[provider]} onClick={() => void run()}>Preview changes</button></div>
+      <div><button className="btn small" disabled={busy || !eligible || !providers[provider]} onClick={() => void run()}>Preview changes</button></div>
       {message && <div role="status">{message}</div>}
       {showStatus && <div role="status">{configStatus}</div>}
       {error && <div role="alert" className="error-text">{error}</div>}
@@ -243,6 +269,17 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }:
 
 function EnvSection(props: EnvProps) {
   const { machine, onChanged } = props;
+  const [applying, setApplying] = useState(false);
+  const [stale, setStale] = useState(false);
+  const refreshCopy = async () => {
+    try {
+      await onChanged(true);
+      setStale(false);
+    } catch (e) {
+      setStale(true);
+      throw e;
+    }
+  };
   const env = machine.env ?? NO_ENV;
   const [edit, setEdit] = useState(false);
   const [fwd, setFwd] = useState(env.forward_env);
@@ -273,13 +310,14 @@ function EnvSection(props: EnvProps) {
       <h4>Environment
         <span className="muted small">what commands, terminals, the editor and agents there get from this server</span>
         <span className="spacer" />
-        {machine.editable && !edit && <button className="link-btn small" onClick={() => { reset(); setEdit(true); }} data-testid="machine-env-edit">Edit</button>}
+        {machine.editable && !edit && <button className="link-btn small" disabled={applying || stale || busy} onClick={() => { reset(); setEdit(true); }} data-testid="machine-env-edit">Edit</button>}
       </h4>
       {!edit && (
         <div className="small" data-testid="machine-env-summary">
           {summary.length ? summary.join(" · ") : <span className="muted">Nothing: the machine uses only its own environment.</span>}
           {machine.source === "config" && <div className="muted small">Set in the config file (forward_env, env_vars, forward_proxy, ca_bundle).</div>}
-          <AgentCopy key={`${machine.name}:${machine.ssh}:${machine.work_dir}`} {...props} />
+          {stale ? <div role="alert">Settings copied. Refresh failed. <button className="btn small" onClick={() => void refreshCopy().catch(() => {})}>Refresh machines</button></div>
+            : <AgentCopy {...props} setApplying={setApplying} onChanged={refreshCopy} />}
         </div>
       )}
       {edit && (
@@ -821,7 +859,7 @@ export default function MachineView({ machine, machines, allowed, onOpenTerminal
       {panel === "hostkeys" && <HostKeys name={machine.name} onDone={() => void doCheck()} />}
       {panel === "install" && <InstallKey machine={machine} onDone={() => { setPanel(null); void doCheck(); }} />}
       {panel === "setup" && <SetupPanel machine={machine} onChanged={onChanged} />}
-      {!isLocal && !isBastion && <EnvSection machine={machine} machines={machines} providers={providers} defaultProvider={defaultProvider} onChanged={onChanged} />}
+      {!isLocal && !isBastion && <EnvSection key={`${machine.name}:${machine.ssh}:${machine.work_dir}`} machine={machine} machines={machines} providers={providers} defaultProvider={defaultProvider} onChanged={onChanged} />}
       {machine.capabilities ? <CapsView caps={machine.capabilities} /> : !isBastion && <div className="muted small">Not probed yet: <b>Probe</b> shows its OS, CPU, GPUs and tools.</div>}
       {!isBastion && <MachineBench machine={machine.name} />}
       {edit && <MachineDialog existing={machine} machines={machines} allowed={allowed} onClose={() => setEdit(false)} onSaved={async () => { setEdit(false); await onChanged(); }} />}

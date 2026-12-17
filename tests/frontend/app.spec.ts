@@ -6327,6 +6327,7 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   };
   const tag = Date.now().toString(36);
   await add(`jump-${tag}`, "jump.example", "bastion");
+  await add(`source-${tag}`, "source.example", "machine");
   const workDir = workspaceDir().replace(/\/[^/]+\/?$/, "") + `/box-work-${tag}`;  // (the fake ssh runs here)
   await add(`box-${tag}`, "box.internal", "machine", `jump-${tag}`, workDir);
   // a forbidden ssh option is refused with the reason
@@ -6361,15 +6362,44 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   await expect(env).toContainText("sanitized OpenCode defaults");
   // A successful create consumes just that choice. Even a failed later preview keeps the result.
   const copyUrl = `**/machines/box-${tag}/agent-copy`;
+  const preview = env.getByRole("button", { name: "Preview changes" });
+  const source = env.getByRole("combobox", { name: `Copy to box-${tag} from` });
+  await source.selectOption(`source-${tag}`);
+  let releasePreview!: () => void;
+  const heldPreview = new Promise<void>(resolve => { releasePreview = resolve; });
+  let count = 0;
+  await page.route(copyUrl, async route => {
+    if (++count === 2) await heldPreview;
+    return route.fulfill({ json: { choices: { names: "Old source names" }, notes: [], revision: "old" } });
+  });
+  await preview.click();
+  await expect(env).toContainText("Old source names");
+  const pending = page.waitForRequest(copyUrl);
+  await preview.click();
+  await pending;
+  // A deletion in another tab invalidates both the visible result and the response still in flight.
+  try {
+    expect(await page.evaluate(async name => {
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      return (await fetch(`/api/v1/machines/${name}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf } })).ok;
+    }, `source-${tag}`)).toBe(true);
+    await expect(source.locator(`option[value="source-${tag}"]`)).toHaveCount(0);
+    await expect(source).toHaveValue("local");
+    await expect(env).not.toContainText("Old source names");
+  } finally { releasePreview(); }
+  await expect(preview).toBeEnabled();
+  await expect(env).not.toContainText("Old source names");
+  await page.unroute(copyUrl);
   let previews = 0;
   await page.route(copyUrl, async route => {
     if (route.request().postDataJSON().action === "config") return route.fulfill({ json: { applied: "config" } });
     if (++previews === 2) return route.fulfill({ status: 503, json: { error: { code: "OFFLINE", message: "Preview unavailable" } } });
     return route.fulfill({ json: { choices: { config: "Create opencode.json", proxy: "Enable proxy" }, notes: [], revision: "test" } });
   });
-  const preview = env.getByRole("button", { name: "Preview changes" });
   const copyConfig = env.getByRole("button", { name: "Copy config…" });
+  const nextPreview = page.waitForRequest(copyUrl);
   await preview.click();
+  expect((await nextPreview).postDataJSON().source).toBe("local");
   await copyConfig.click();
   await page.getByTestId("confirm-ok").click();
   await expect(env).toContainText("Created opencode.json");
@@ -6392,8 +6422,19 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   }
   await page.getByRole("button", { name: "Copy proxy…" }).click();
   await expect(page.getByTestId("confirm-dialog")).toContainText("antigravity");
-  await page.getByRole("button", { name: `Apply to box-${tag}` }).click();
+  const listUrl = "**/api/v1/machines";
+  let releaseList!: () => void;
+  const heldList = new Promise<void>(resolve => { releaseList = resolve; });
+  await page.route(listUrl, async route => { await heldList; await route.continue(); });
+  const refreshing = page.waitForRequest(listUrl);
+  try {
+    await page.getByRole("button", { name: `Apply to box-${tag}` }).click();
+    await refreshing;
+    await expect(page.getByTestId("machine-env-edit")).toBeDisabled();
+    await expect(env).not.toContainText(`Applied to box-${tag}`);
+  } finally { releaseList(); }
   await expect(page.getByTestId("machine-env-summary")).toContainText(`Applied to box-${tag}`);
+  await page.unroute(listUrl);
   await page.getByTestId("machine-env-edit").click();
   await expect(page.getByTestId("machine-env-proxy")).toBeChecked();
   await page.getByTestId("machine-env-vars").fill("AWS_BEARER_TOKEN_BEDROCK");

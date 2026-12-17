@@ -1135,7 +1135,9 @@ Bastions have only ✎.
   environment**. Choose an enabled agent, select another machine or **This server**, then **Preview changes**.
   The menu follows the app's agent list. It marks unavailable server agents and shows target CLI status when
   the last probe checked that tool. You can prepare forwarding before installing the CLI. Confirm each change
-  separately. A machine contributes its saved forwarding rules only: named variables are combined, existing CA
+  separately. If the source stops being eligible, the menu returns to **This server** and clears the preview.
+  After copying forwarding settings, **Edit** waits for the machine list to refresh. If that fails, select
+  **Refresh machines** to retry. A machine contributes its saved forwarding rules only: named variables are combined, existing CA
   bundles are kept, and all-script and named forwarding cannot replace each other. Named suggestions skip
   server-local names, agent home/config overrides and other agents' prefixes. All-script forwarding is broader:
   it uses the shared script, including future additions, but misses variables set only in the server process.
