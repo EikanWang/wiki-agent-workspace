@@ -177,7 +177,9 @@
 .as-dock[data-open=false] > .as-dock-tabs { flex-direction: column; flex-wrap: nowrap; padding: 4px 2px; border-bottom: none; overflow: auto; }
 .as-dock[data-open=false] > .as-dock-tabs > [role=tab] { writing-mode: vertical-rl; padding: 8px 3px; }
 .as-dock[data-open=false] .as-dock-tools { order: -1; margin: 0 0 4px; }
-.as-d-main:has(> .as-dock[data-open=false]) > .as-d-canvas > .ncv > [data-testid=ncv-inspector-splitter] { display: none; }
+@media (width > 900px) {
+  .as-designer .ncv-palette:has(+ .splitter.folded) { display: none; }
+}
 .as-dock-tabs button { max-width: 100%; overflow-wrap: anywhere; }
 .as-interaction { display: grid; gap: 10px; padding: 6px 4px; overflow-wrap: anywhere; }
 .as-interaction [role=log]:empty { display: none; }
@@ -203,6 +205,9 @@
 .as-nav-hint { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .as-view .as-list-toggle { white-space: nowrap; }
 .as-view .splitter:focus-visible .splitter-fold { opacity: 1; }
+.as-view .splitter-fold:focus-visible { opacity: 1; }
+/* Keep both buttons inside the scrolling canvas when the dock is outside it. */
+.as-d-canvas > .ncv > .splitter.x:last-child .splitter-fold { left: auto; right: 0; }
 .as-view .splitter:focus-visible { background: var(--primary); outline-offset: 0; }
 .as-teams .agentsys-head { padding: 5px 10px; gap: 6px 10px; }
 .as-teams .agentsys-tabs button { padding: 3px 10px; font-size: 13px; }
@@ -261,6 +266,7 @@
 .as-designer.dock-focus > .as-d-body > .as-d-left, .as-designer.dock-focus > .as-d-body > .as-d-main > .as-d-canvas { display: none; }
 .as-designer.dock-focus > .as-d-body > .as-d-main > .as-dock { flex: 1; }
 @media (max-width: 900px) {
+  .as-designer .ncv > .splitter.x { display: none; }
   .as-d-main { flex-direction: column; }
   .as-d-main > .as-dock { width: auto !important; max-height: 55vh; border-left: none; border-top: 1px solid var(--border, #8884); }
   .as-designer .as-side-inspector > .agentsys-inspector { max-height: none; }

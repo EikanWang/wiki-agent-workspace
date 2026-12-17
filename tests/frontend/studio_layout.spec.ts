@@ -451,7 +451,6 @@ test("Projects: the palette and the inspector resize by drag and keyboard, keep 
   await expect(palBar).toHaveAttribute("role", "separator");
   await expect(palBar).toHaveAttribute("aria-valuemin", "150");
   await expect(inspBar).toHaveAttribute("aria-valuemin", "240");
-  await expect(palBar.locator(".splitter-fold")).toHaveCount(0);
   const p0 = await width(pal), i0 = await width(insp);
   expect(p0).toBe(196);
   expect(i0).toBe(320);
@@ -482,6 +481,23 @@ test("Projects: the palette and the inspector resize by drag and keyboard, keep 
   await expect.poll(() => width(pal)).toBe(p0 + 60);
   await drag(inspBar, -80);
   await expect.poll(() => width(insp)).toBe(i0 + 80);
+  const both = await width(canvas);
+  await palBar.hover();
+  await palBar.getByRole("button", { name: "Fold the palette" }).click();
+  await expect(pal).toBeHidden();
+  await expect.poll(() => width(canvas)).toBeGreaterThan(both);
+  await palBar.getByRole("button", { name: "Show the palette" }).click();
+  await expect.poll(() => width(pal)).toBe(p0 + 60);
+  await inspBar.hover();
+  await inspBar.getByRole("button", { name: "Fold the side panel" }).click();
+  await expect(insp).toBeHidden();
+  await wf.getByTestId("as-tab-inspector").click();
+  await expect.poll(() => width(insp)).toBe(i0 + 80);
+  await inspBar.hover();
+  await inspBar.getByRole("button", { name: "Fold the canvas" }).click();
+  await expect(canvas).toBeHidden();
+  await wf.getByTestId("as-dock-focus").click();
+  await expect.poll(() => width(canvas)).toBe(both);
   // the limits: never narrower than the minimum, never so wide that the canvas loses its room
   const room = () => width(wf.getByTestId("as-d-main")); // the canvas with its side panel
   const body = await room();
@@ -491,7 +507,7 @@ test("Projects: the palette and the inspector resize by drag and keyboard, keep 
   const palMax = Math.min(420, Math.round(body * 0.3));
   await expect.poll(() => width(pal)).toBe(palMax);
   await drag(inspBar, -900);
-  await expect.poll(() => width(insp)).toBe(Math.max(240, Math.min(720, Math.round(body * 0.45), body - palMax - 372)));
+  await expect.poll(() => width(insp)).toBe(Math.max(240, Math.min(960, Math.round(body * 0.6), body - palMax - 372)));
   expect(await width(canvas)).toBeGreaterThanOrEqual(358);
   await shoot(page, info, "designer-panes-wide");
   await palBar.dblclick();
@@ -504,7 +520,7 @@ test("Projects: the palette and the inspector resize by drag and keyboard, keep 
   await page.setViewportSize({ width: 1024, height: 768 });
   await expect.poll(room).toBeLessThan(1000);
   const narrow = await room();
-  await expect.poll(() => width(insp)).toBe(Math.max(240, Math.min(i0 + 40, Math.round(narrow * 0.45), narrow - p0 - 372)));
+  await expect.poll(() => width(insp)).toBe(Math.max(240, Math.min(i0 + 40, Math.round(narrow * 0.6), narrow - p0 - 372)));
   expect(await width(canvas)).toBeGreaterThanOrEqual(358);
   await page.setViewportSize({ width: 860, height: 768 });
   await expect(palBar).toBeHidden();

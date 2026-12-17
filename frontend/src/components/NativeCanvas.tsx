@@ -2673,7 +2673,7 @@ export interface CanvasProps {
   shown?: boolean;
   /** The host's resizable palette and inspector widths: a drag bar (focusable, the arrow keys resize) between each and
       the canvas (default: fixed widths, no bars). */
-  panes?: { palette: Pane; inspector: Pane };
+  panes?: { palette: Pane; inspector: Pane; foldCanvas: () => void };
   /** Draws the inspector where the host wants it (its side panel, which then takes the inspector's width). */
   side?: (inspector: React.ReactNode) => React.ReactNode;
 }
@@ -3205,7 +3205,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     onSel(blank);
     requestAnimationFrame(() => inspector.current?.querySelector<HTMLSelectElement>("select")?.focus());
   };
-  const findNode = () => { setQuery(""); search.current?.focus(); };
+  const findNode = () => {
+    setQuery("");
+    if (panes?.palette.folded) panes.palette.setFolded(false);
+    requestAnimationFrame(() => search.current?.focus());
+  };
   const kinds = def ? [...new Set(entries(def).map((e) => String(e.node.kind)))] : [];
   const runRow = runs.find((r) => r.id === run);
   const childOpen = !replaying && (view.open ?? []).length > 0;
@@ -3287,7 +3291,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           {!ro && defs && !shownStencils.length && <div className="small muted">No stencil matches.</div>}
         </div>
       )}
-      {panes && (!ro || (defs && !replaying)) && <Splitter dir="x" side="before" pane={panes.palette} label="palette" testId="ncv-palette-splitter" keyboard fold={false} />}
+      {panes && (!ro || (defs && !replaying)) && <Splitter dir="x" side="before" pane={panes.palette} label="palette" testId="ncv-palette-splitter" keyboard />}
       <div className="agentsys-canvas">
         <div className={compact ? "as-viewport" : "agentsys-toolbar ncv-toolbar"} role={compact ? "group" : "toolbar"} aria-label="Canvas tools">
           {!host.ownUndo && !hideEdit && <>
@@ -3428,7 +3432,8 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </div>
         )}
       </div>
-      {panes && <Splitter dir="x" side="after" pane={panes.inspector} label="inspector" testId="ncv-inspector-splitter" keyboard fold={false} />}
+      {panes && !panes.inspector.folded && <Splitter dir="x" side="after" pane={panes.inspector} label="side panel" testId="ncv-inspector-splitter" keyboard
+        other={{ label: "canvas", onFold: panes.foldCanvas }} />}
       {(side ?? ((x: React.ReactNode) => x))(<div className="agentsys-inspector" data-testid="wf-inspector" ref={inspector} style={panes && !side ? { width: panes.inspector.size } : undefined} role={defs ? "region" : undefined} aria-label={defs ? "Inspector" : undefined}>
         {defs && <div className="as-context">
           <strong aria-live="polite">{replaying ? "Run" : selData ? "Data" : selected?.kind === "agent" ? "Agent" : sel ? "Node" : "Workflow"}{sel ? ` · ${selData ?? sel}` : ""}</strong>

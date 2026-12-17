@@ -246,7 +246,13 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   }, []);
   const w = room || 1366;
   const palettePane = usePane("studio.designer.palette", 196, 150, Math.max(150, Math.min(420, Math.round(w * 0.3))));
-  const panes = { palette: palettePane, inspector: usePane("studio.designer.inspector", 320, 240, Math.max(240, Math.min(960, Math.round(w * 0.6), w - palettePane.size - 372))) };
+  const inspectorPane = usePane("studio.designer.inspector", 320, 240, Math.max(240, Math.min(960, Math.round(w * 0.6), w - palettePane.size - 372)));
+  // The dock owns visibility per workflow and keeps its tabs available when folded.
+  const panes = {
+    palette: palettePane,
+    inspector: { ...inspectorPane, folded: !dockOpen, setFolded: (folded: boolean) => setDockOpen(!folded) },
+    foldCanvas: () => setDockMax(true),
+  };
   const [modes, setModes] = useState<string[]>([]);
   const focus = useRef<string | null>(kept?.focus ?? null);
   const root = useRef<HTMLDivElement | null>(null);

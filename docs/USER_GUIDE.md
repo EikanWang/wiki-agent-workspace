@@ -2157,10 +2157,12 @@ which close with Escape.
     click its name to open it (a workflow in the Designer, anything else in the side panel), and place a frozen Agent or
     another frozen workflow with **＋ place**.
   - Drag the bar between the palette and the canvas, or between the canvas and the inspector, to widen or
-    narrow that side panel. Double-click a bar for its default width. A bar also takes keyboard focus (`Tab`):
+    narrow that side panel. Hover over the left bar and click **‹** to fold the palette; click the **Palette** strip
+    to reopen it. On the right bar, **›** hides the side panel and **‹** folds the canvas. Click a panel tab or
+    **Restore** to bring the hidden side back. Double-click a bar for its default width. A bar also takes keyboard focus (`Tab`):
     the arrow keys resize the panel by 16 px (with `Shift`, 64 px), and `Home` restores the default. The palette
-    is 150–420 px wide and the inspector 240–720 px; neither may take more than about a third (palette) or
-    nearly half (inspector) of the Designer's width, so the canvas always keeps room. The widths are kept for
+    is 150–420 px wide and the inspector 240–960 px. Their upper limits shrink to 30% and 60% of the Designer's
+    width respectively, with additional space reserved for the canvas. The widths are kept for
     your account and shared by every Designer. Below 900 px the panels stack above and below the canvas and the
     bars are hidden.
   - On a new blank workflow the **First workflow** guide lets you create an input, focus palette search or
