@@ -22,6 +22,7 @@ import ComponentEditor from "./StudioEditors";
 import { canvasNames, cap, errText, type Msg, revLabel, runName, short, Status, TechDetails, type TechRow } from "./common";
 import { ComposeSite } from "./StudioComposition";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
+import LaunchDialog, { type LaunchMode } from "./StudioLaunch";
 import { MachineChip } from "./StudioMachine";
 import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
@@ -95,7 +96,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [msg, setMsg] = useState<Msg>(null);
   const [runs, setRuns] = useState<RunRowS[]>([]);
   const [run, setRun] = useState<string | null>(null);
-  const [runMode, setRunMode] = useState<"normal" | "debug">("normal");
+  const [runMode, setRunMode] = useState<LaunchMode>("normal");
+  // the launch dialog (StudioLaunch.tsx) while it is open: its mode and the run of the history it starts from
+  const [launching, setLaunching] = useState<{ from?: string } | null>(null);
+  const [launched, setLaunched] = useState<{ run: string; status: string } | null>(null);
   const [replay, setReplay] = useState(false);
   const [runSel, setRunSel] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
@@ -359,6 +363,27 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   useEffect(() => {
     if (linkedRun) { pickRun(linkedRun); setFollow(true); openDock("runs"); }
   }, [linkedRun]);
+  const openLaunch = (mode: LaunchMode, from?: string) => {
+    if (!st?.view.revisions.length) { setMsg({ text: "Freeze the workflow first: a run starts on a frozen revision.", error: true }); return; }
+    setRunMode(mode); setLaunching({ from });
+  };
+  // F5 opens the dialog in debug mode, Ctrl+F5 for a normal run (as in VS Code): in the Designer that has the focus
+  // (the innermost one; with the focus outside every Designer, the top-level one shown), not while it shows a run
+  const f5 = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  f5.current = (e) => {
+    const r = root.current;
+    if (e.key !== "F5" || e.altKey || e.shiftKey || e.defaultPrevented || !r || !shown || child || launching || (replay && run)) return;
+    if (!r.getClientRects().length || document.querySelector("dialog[open], [role=dialog][aria-modal=true]")) return;
+    const t = e.target instanceof Element && e.target !== document.body ? e.target.closest(".as-designer") : null;
+    if (t ? t !== r : !!r.parentElement?.closest(".as-designer")) return;
+    e.preventDefault();
+    openLaunch(e.ctrlKey || e.metaKey ? "normal" : "debug");
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => f5.current(e);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
   if (!st || !ed) return (
     <div className="wf-view as-workflow as-designer" data-testid="as-workflow" data-definition={item.definition} data-state={loadError ? "failed" : "loading"}>
       {caller && <CallerBar caller={caller} name={item.name} leave={leave} />}
@@ -546,8 +571,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               setMsg(m);
             }} data-testid="as-d-validate">Validate</button>
             <button className="btn small" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || ed.diag.errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
-            <button className="btn small primary" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
-            <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("debug"); openDock("runs"); }} data-testid="as-d-debug">Debug</button>
+            <button className="btn small primary" disabled={!st.view.revisions.length} onClick={() => openLaunch("normal")} data-testid="as-d-run"
+              aria-haspopup="dialog" aria-keyshortcuts="Control+F5" title={st.view.revisions.length ? "Run… — choose the inputs and launch a run on a frozen revision (Ctrl+F5)" : "Freeze the workflow first"}>Run</button>
+            <button className="btn small" disabled={!st.view.revisions.length} onClick={() => openLaunch("debug")} data-testid="as-d-debug"
+              aria-haspopup="dialog" aria-keyshortcuts="F5" title={st.view.revisions.length ? "Debug… — choose the inputs, breakpoints and assertions (F5)" : "Freeze the workflow first"}>Debug</button>
             <MachineChip store={store} definition={item.definition} onOpen={() => { openDock("runs"); setMachineFocus((n) => n + 1); }} />
             {run && <button className="btn small" onClick={() => setReplay(true)} data-testid="as-d-to-run" data-run={run}>Back to {runName(rows, run)}</button>}
           </span>
@@ -677,8 +704,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           )}
           {/* the runs stay mounted while another tab shows: a followed run keeps its event log */}
           <div hidden={dock !== "runs"}>
-            <RunsPanel store={store} project={project} replay={running} view={st.view} runs={rows} run={run} ready={!!rv}
-              setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} setMode={setRunMode} onView={setRunView} follow={follow} values={vals.values} machineFocus={machineFocus} />
+            <RunsPanel store={store} replay={running} view={st.view} runs={rows} run={run} ready={!!rv}
+              setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} onLaunch={openLaunch} launched={launched} onView={setRunView} follow={follow} machineFocus={machineFocus} />
           </div>
           {openItem && <div hidden={dock !== "component"}>{openItem.kind === "workflow"
             ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={onOpen} />
@@ -686,6 +713,12 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
               revision={pinnedRev?.number} note={pinnedRev?.note} />}</div>}
         </div>
       </div>
+      {launching && <LaunchDialog store={store} project={project} workflow={item.name} view={st.view} values={vals.values} types={st.reg.types}
+        history={rows.map((r) => ({ id: r.id, revision: r.revision, status: r.status, mode: runs.find((x) => x.run === r.id)?.mode ?? "" }))}
+        mode={runMode} setMode={setRunMode} from={launching.from} selected={sel && !sel.startsWith("data:") ? sel : null}
+        onClose={() => setLaunching(null)}
+        onLaunched={(r, status) => { setLaunching(null); setLaunched({ run: r, status }); pickRun(r); vals.reload(); openDock("runs"); }}
+        onAssign={() => { setLaunching(null); openDock("runs"); setMachineFocus((n) => n + 1); }} />}
       {children.map((d) => {
         const it = items.find((i) => i.definition === d);
         const here = child?.definition === d;

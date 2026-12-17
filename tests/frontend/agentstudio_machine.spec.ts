@@ -66,9 +66,15 @@ async function openSum(page: Page, store: string): Promise<Locator> {
   return wf;
 }
 
-async function launch(wf: Locator) {
-  for (const [k, v] of Object.entries({ a: "2", b: "3" })) await wf.locator(`[data-testid="as-run-input"][data-port="${k}"]`).fill(v);
-  await wf.getByTestId("as-launch-go").click();
+/** Runs & history → Run… opens the launch dialog: the inputs, this launch's machine pick (if any), launch. */
+async function launch(wf: Locator, machine?: string, open = true) {
+  const dialog = wf.getByTestId("as-launch-dialog");
+  if (open) await wf.getByTestId("as-launch-run").click();
+  await expect(dialog).toHaveAttribute("data-ready", "true");
+  if (machine !== undefined) await dialog.getByTestId("as-run-machine").selectOption(machine);
+  for (const [k, v] of Object.entries({ a: "2", b: "3" })) await dialog.locator(`[data-testid="as-run-input"][data-port="${k}"]`).fill(v);
+  await dialog.getByTestId("as-launch-go").click();
+  await expect(dialog).toHaveCount(0);
 }
 
 test("Agent Studio machine: the Designer's chip opens the assignment, which persists and the launch follows", async ({ page }) => {
@@ -95,19 +101,23 @@ test("Agent Studio machine: the Designer's chip opens the assignment, which pers
   await expect(wf.getByTestId("as-d-machine")).toHaveText("Machine: arcs");
   await wf.getByTestId("as-d-machine").click();
   await expect(wf.getByTestId("as-machine-env")).toHaveValue("/work/env.sh");
-  await expect(wf.getByTestId("as-run-machine")).toHaveValue("");
-  await expect(wf.getByTestId("as-run-machine").locator("option").first()).toHaveText("arcs (assigned)");
+  // the launch dialog shows the assignment and does not change it
+  await wf.getByTestId("as-launch-run").click();
+  const dialog = wf.getByTestId("as-launch-dialog");
+  await expect(dialog.getByTestId("as-launch-assignment")).toContainText("Assigned to arcs");
+  await expect(dialog.getByTestId("as-run-machine")).toHaveValue("");
+  await expect(dialog.getByTestId("as-run-machine").locator("option").first()).toHaveText("arcs (assigned)");
 
-  // the launch follows the assignment (no machine of its own), or carries its pick
-  await launch(wf);
+  // the launch follows the assignment (no machine of its own), or carries its pick (for that launch only)
+  await launch(wf, undefined, false);
   await expect.poll(() => state.launches.length).toBe(1);
   expect(state.launches[0]).not.toHaveProperty("machine");
-  await wf.getByTestId("as-run-machine").selectOption("arcs-2");
-  await launch(wf);
+  await launch(wf, "arcs-2");
   await expect.poll(() => state.launches.length).toBe(2);
   expect(state.launches[1].machine).toMatchObject({ name: "arcs-2", envScript: "/work/env.sh", workDir: "/work/runs" });
-  await wf.getByTestId("as-run-machine").selectOption("-");
-  await launch(wf);
+  await wf.getByTestId("as-launch-run").click();
+  await expect(dialog.getByTestId("as-run-machine")).toHaveValue("");
+  await launch(wf, "-", false);
   await expect.poll(() => state.launches.length).toBe(3);
   expect(state.launches[2].machine).toBeNull();
 
@@ -126,9 +136,11 @@ test("Agent Studio machine: a server without machine assignments keeps the Desig
   const wf = await sumFlow(page, call, store);
   await expect(wf.getByTestId("as-d-run")).toBeEnabled();
   await expect(wf.getByTestId("as-d-machine")).toHaveCount(0);
-  await wf.getByTestId("as-d-run").click();
+  await wf.getByTestId("as-tab-runs").click();
   await expect(wf.getByTestId("as-machine-unavailable")).toBeVisible();
-  await launch(wf);
+  await wf.getByTestId("as-d-run").click();
+  await expect(wf.getByTestId("as-launch-assignment")).toContainText("not available here");
+  await launch(wf, undefined, false);
   await expect.poll(() => state.launches.length).toBe(1);
   await expect(wf.getByTestId("as-r-state")).toHaveText("completed", { timeout: 20000 });
 });

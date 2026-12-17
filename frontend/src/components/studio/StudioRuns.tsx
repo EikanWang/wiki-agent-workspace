@@ -1,63 +1,39 @@
-/* The runs of a Studio workflow: launch one on a frozen revision (typed inputs, normal or debug with breakpoint and
-   assertion rules from a form), follow its event log (SSE, or paged with a principal token), answer its waits, act
+/* The runs of a Studio workflow: open the launch dialog (StudioLaunch.tsx: typed inputs, normal or debug with
+   breakpoint and assertion rules), follow a run's event log (SSE, or paged with a principal token), answer its waits, act
    on its gate, show its verdicts and Rounds and fork one from a recorded Round boundary. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RunRow, T } from "../DataEditor";
-import { DocumentSource } from "../DocumentSource";
+import type { RunRow } from "../DataEditor";
 import {
-  type Boundary, type DefView, type Event, type ForkPreview, requestId, type Rule, type RunView, sget, spost, storePath, studioToken, type Verdict, type Wait,
+  type Boundary, type DefView, type Event, type ForkPreview, requestId, type RunView, sget, spost, storePath, studioToken, type Verdict, type Wait,
 } from "../agentStudioApi";
-import { type Base, baseOf, cap, errText, j, type Msg, runName, short, Status, TechDetails, ValueInput } from "./common";
+import { cap, errText, j, type Msg, runName, short, Status, TechDetails } from "./common";
 import { RunPins } from "./StudioCatalog";
-import { type Assignment, LaunchMachinePick, launchMachine, MachineAssignment, RunMachineTrace } from "./StudioMachine";
+import type { LaunchMode } from "./StudioLaunch";
+import { MachineAssignment, RunMachineTrace } from "./StudioMachine";
 import { setHostLive, useLive } from "./useLive";
-import type { ValueVersion } from "./StudioData";
 
 export const TERMINAL = new Set(["completed", "failed", "cancelled", "partial"]);
-interface InputPort { name: string; type: string }
-const inputsOf = (body: Record<string, unknown> | null): InputPort[] =>
-  Object.values((body?.data ?? {}) as Record<string, { input?: string; type: string }>).filter((d) => typeof d.input === "string").map((d) => ({ name: d.input!, type: d.type }));
-/** Every node of a graph (also inside Loops), as `Loop/A` paths. */
-function sitesOf(body: Record<string, unknown> | null): string[] {
-  const out: string[] = [];
-  const walk = (nodes: Record<string, { nodes?: Record<string, unknown> }> | undefined, pre: string) => {
-    for (const [k, n] of Object.entries(nodes ?? {})) { out.push(pre + k); if (n?.nodes) walk(n.nodes as Record<string, { nodes?: Record<string, unknown> }>, `${pre}${k}/`); }
-  };
-  walk(body?.nodes as Record<string, { nodes?: Record<string, unknown> }>, "");
-  return out;
-}
 const parseOther = (t: string): unknown => { try { return JSON.parse(t); } catch { return t; } };
 const external = (w: Wait): boolean => !!w.event && w.event !== "studio.reply";
 
-export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode, setMode, onView, follow = true, values = [], replay, machineFocus = 0 }: {
-  store: string; project: string; view: DefView; runs: RunRow[]; run: string | null; setRun: (r: string | null) => void;
-  mode: "normal" | "debug"; setMode: (mode: "normal" | "debug") => void;
-  onView: (v: RunView | null) => void; follow?: boolean; values?: ValueVersion[]; replay: boolean; ready: boolean;
+/** Runs & history: pick a run of the history (its detail below), open the launch dialog (Run…, Debug…, Run again…)
+    and the workflow's machine assignment. The launch itself is the dialog's (StudioLaunch.tsx). */
+export function RunsPanel({ store, view, runs, run, ready, setRun, mode, onLaunch, launched, onView, follow = true, replay, machineFocus = 0 }: {
+  store: string; view: DefView; runs: RunRow[]; run: string | null; setRun: (r: string | null) => void;
+  mode: LaunchMode; onLaunch: (mode: LaunchMode, from?: string) => void;
+  /** The run the dialog launched last: its line reads the run's status from the run list as it is followed. */
+  launched: { run: string; status: string } | null;
+  onView: (v: RunView | null) => void; follow?: boolean; replay: boolean; ready: boolean;
   /** Bumped to open and focus the machine assignment (the Designer's machine chip). */
   machineFocus?: number;
 }) {
-  const base = storePath(store);
-  // Follow new freezes unless the user explicitly selected a historical revision.
-  const [historical, setHistorical] = useState<string | null>(null);
-  const [rev, setRev] = useState<{ revision: string; body: Record<string, unknown> } | null>(null);
-  const [vals, setVals] = useState<Record<string, unknown>>({});
-  const [frozen, setFrozen] = useState<Record<string, string>>({});
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [rule, setRule] = useState<{ kind: "break" | "assert"; site: string; expr: string; round: string }>({ kind: "break", site: "", expr: "", round: "" });
-  const [budget, setBudget] = useState("");
-  const [types, setTypes] = useState<Record<string, T>>({});
-  const [msg, setMsg] = useState<Msg>(null);
-  // the run this form launched: its line reads the run's status from the run list as it is followed
-  const [launched, setLaunched] = useState<{ run: string; status: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [assigned, setAssigned] = useState<Assignment | null>(null);
-  const [onMachine, setOnMachine] = useState("");
-  const host = useLive(base);
+  const host = useLive(storePath(store));
   const [savingLive, setSavingLive] = useState(false);
+  const [liveMsg, setLiveMsg] = useState<Msg>(null);
   const changeLive = async (live: boolean) => {
     setSavingLive(true);
-    try { await setHostLive(live); setMsg(null); }
-    catch (e) { setMsg({ text: errText(e), error: true }); }
+    try { await setHostLive(live); setLiveMsg(null); }
+    catch (e) { setLiveMsg({ text: errText(e), error: true }); }
     finally { setSavingLive(false); }
   };
   const panel = useRef<HTMLDivElement>(null);
@@ -72,46 +48,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
     const body = panel.current?.closest(".as-dock-body");
     if (body) body.scrollTop = 0;
   }, [run, replay]);
-  useEffect(() => { sget<{ types: Record<string, T> }>(`${base}/types`).then((r) => setTypes(r.types)).catch(() => undefined); }, [base]);
-  const latest = view.revisions[view.revisions.length - 1];
-  const pick = view.revisions.find((r) => r.revision === historical) ?? latest;
-  useEffect(() => {
-    setRev(null);
-    if (!pick) return;
-    let active = true;
-    sget<{ revision: string; body: Record<string, unknown> }>(`${base}/revisions/${cap(pick.revision)}`)
-      .then((r) => { if (active) setRev(r); }).catch((e) => { if (active) setMsg({ text: errText(e), error: true }); });
-    return () => { active = false; };
-  }, [base, pick?.revision]);
-  const ports = inputsOf(rev?.body ?? null);
-  const sites = sitesOf(rev?.body ?? null);
-  const launch = async () => {
-    if (!rev || rev.revision !== pick?.revision) return;
-    setBusy(true); setMsg(null); setLaunched(null);
-    try {
-      const inputs: Record<string, string> = {};
-      for (const p of ports) {
-        if (frozen[p.name] && values.some((x) => x.inputVersion === frozen[p.name])) { inputs[p.name] = frozen[p.name]; continue; }
-        const b = baseOf(p.type, types), v = vals[p.name];
-        const value = types[p.type]?.kind === "document" ? { mediaType: types[p.type].mediaType, text: String(v ?? "") }
-          : b === "other" && typeof v === "string" ? parseOther(v) : v;
-        const r = await spost<{ inputVersion: string }>(`${base}/inputs`, { project, port: p.name, type: p.type, value, requestId: requestId("input") });
-        inputs[p.name] = r.inputVersion;
-      }
-      let plan: string | undefined;
-      if (mode === "debug" && rules.length) plan = (await spost<{ plan: string }>(`${base}/plans`, { project, rules })).plan;
-      const body: Record<string, unknown> = { project, revision: rev.revision, inputs, mode, requestId: requestId("run"), ...(plan ? { plan } : {}), ...(budget.trim() ? { budget: Number(budget) } : {}), ...launchMachine(onMachine, assigned) };
-      const r = await spost<{ run: string; status: string }>(`${base}/runs`, body);
-      setRun(r.run);
-      setLaunched({ run: r.run, status: r.status });
-    } catch (e) { setMsg({ text: `The run was not launched — ${errText(e)}`, error: true }); }
-    finally { setBusy(false); }
-  };
-  const addRule = () => {
-    if (!rule.site) return;
-    const r: Rule = { id: `${rule.kind === "break" ? "b" : "a"}${rules.length + 1}`, kind: rule.kind, site: rule.site, ...(rule.round.trim() ? { round: Number(rule.round) } : {}), ...(rule.kind === "assert" ? { expr: rule.expr } : {}) };
-    setRules([...rules, r]);
-  };
+  const frozen = view.revisions.length > 0;
   return (
     <div ref={panel} className={`as-runs${replay ? " replay" : ""}`} data-testid="as-runs">
       <div className="as-row as-history">
@@ -124,60 +61,24 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
         {run && <>
           <button className="btn small" disabled={!ready} onClick={() => { if (!replay) setRun(run); jump(".as-run"); }}>Current run</button>
           <button className="btn small" disabled={!ready} onClick={() => jump(".as-events")} data-testid="as-event-log">Event log</button>
-          <button className="btn small" onClick={() => jump(".as-launch")}>New run</button>
+          <button className="btn small" aria-haspopup="dialog" onClick={() => onLaunch(mode, run)} data-testid="as-run-again"
+            title="Open the launch dialog with this run's revision and exact inputs">Run again…</button>
         </>}
       </div>
-      <fieldset className="wf-fieldset as-launch" data-testid="as-launch">
+      <fieldset className="wf-fieldset as-launch-panel" data-testid="as-launch-panel">
         <legend>Launch</legend>
         {host && <div className="as-row small">
-          <label><input type="checkbox" checked={host.live} disabled={busy || savingLive || !!studioToken()}
-            onChange={(e) => void changeLive(e.target.checked)} /> Live model calls</label>
+          <label><input type="checkbox" checked={host.live} disabled={savingLive || !!studioToken()}
+            onChange={(e) => void changeLive(e.target.checked)} data-testid="as-live" /> Live model calls</label>
           <span className="muted">Host-wide until restart · uses provider credits{studioToken() ? " · owner only" : ""}</span>
         </div>}
-        {view.kind === "workflow" && <MachineAssignment store={store} definition={view.definition} onChange={setAssigned} focus={machineFocus} />}
-        {!view.revisions.length ? <div className="small muted">Freeze the workflow first: a run starts on a frozen revision.</div> : <>
-          <label className="small">revision{" "}
-            <select value={pick?.number ?? ""} onChange={(e) => {
-              const selected = view.revisions.find((r) => r.number === Number(e.target.value));
-              setHistorical(selected && selected !== latest ? selected.revision : null);
-            }} data-testid="as-run-revision">
-              {view.revisions.map((r) => <option key={r.revision} value={r.number}>{r.number}</option>)}
-            </select>
-          </label>
-          {ports.map((p) => {
-            const b: Base = baseOf(p.type, types);
-            return (
-              <label key={p.name} className="small as-input">{p.name} <span className="muted">{p.type}</span>
-                {values.some((x) => x.port === p.name) && <select value={frozen[p.name] ?? ""} onChange={(e) => setFrozen((x) => ({ ...x, [p.name]: e.target.value }))} data-testid="as-run-version" data-port={p.name} aria-label={`${p.name}: a frozen value version`}>
-                  <option value="">a new value…</option>
-                  {values.filter((x) => x.port === p.name).map((x) => <option key={x.inputVersion} value={x.inputVersion}>v{x.number}</option>)}
-                </select>}
-                {!frozen[p.name] && (types[p.type]?.kind === "document"
-                  ? <DocumentSource media={types[p.type].mediaType ?? ""} text={String(vals[p.name] ?? "")} label={`${p.name}: ${p.type} source`} onChange={(v) => setVals((x) => ({ ...x, [p.name]: v }))} test="as-run-input" port={p.name} />
-                  : <ValueInput base={b === "other" ? "string" : b} value={vals[p.name]} onChange={(v) => setVals((x) => ({ ...x, [p.name]: v }))} test="as-run-input" port={p.name} />)}
-              </label>
-            );
-          })}
-          <label className="small">mode{" "}
-            <select value={mode} onChange={(e) => setMode(e.target.value as "normal" | "debug")} data-testid="as-run-mode"><option value="normal">normal</option><option value="debug">debug</option></select>
-          </label>
-          <LaunchMachinePick value={onMachine} onChange={setOnMachine} assigned={assigned} />
-          <label className="small">budget <input type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} size={6} placeholder="default" data-testid="as-run-budget" /></label>
-          {mode === "debug" && (
-            <div className="as-block" data-testid="as-run-rules">
-              <div className="as-row small">
-                <select value={rule.kind} onChange={(e) => setRule({ ...rule, kind: e.target.value as "break" | "assert" })} data-testid="as-run-rule-kind" aria-label="Rule kind"><option value="break">breakpoint</option><option value="assert">assertion</option></select>
-                at <select value={rule.site} onChange={(e) => setRule({ ...rule, site: e.target.value })} data-testid="as-run-rule-site" aria-label="Rule site"><option value="">node…</option>{sites.map((s) => <option key={s} value={s}>{s}</option>)}</select>
-                Round <input type="number" min={1} value={rule.round} onChange={(e) => setRule({ ...rule, round: e.target.value })} size={3} placeholder="any" data-testid="as-run-rule-round" aria-label="Round" />
-                {rule.kind === "assert" && <input value={rule.expr} onChange={(e) => setRule({ ...rule, expr: e.target.value })} placeholder="left >= 0" data-testid="as-run-rule-expr" aria-label="Assertion" />}
-                <button type="button" className="btn small" disabled={!rule.site || (rule.kind === "assert" && !rule.expr.trim())} onClick={addRule} data-testid="as-run-rule-add">Add rule</button>
-              </div>
-              {rules.map((r, i) => <div key={r.id} className="small" data-testid="as-run-rule" data-site={r.site} data-kind={r.kind}>{r.kind} at <code>{r.site}</code>{r.round ? ` Round ${r.round}` : ""}{r.expr ? `: ${r.expr}` : ""} <button type="button" className="link-btn" onClick={() => setRules(rules.filter((_, n) => n !== i))}>remove</button></div>)}
-            </div>
-          )}
-          <button className="btn primary small" disabled={busy || savingLive || !rev || rev.revision !== pick?.revision} onClick={() => void launch()} data-testid="as-launch-go">Launch</button>
-        </>}
-        <Status msg={msg ?? (launched ? { text: `${runs.some((x) => x.id === launched.run) ? runName(runs, launched.run) : "The run"} launched (${runs.find((x) => x.id === launched.run)?.status ?? launched.status})` } : null)} />
+        {view.kind === "workflow" && <MachineAssignment store={store} definition={view.definition} onChange={() => undefined} focus={machineFocus} />}
+        {!frozen ? <div className="small muted">Freeze the workflow first: a run starts on a frozen revision.</div> : <div className="as-row">
+          <button className="btn primary small" aria-haspopup="dialog" onClick={() => onLaunch("normal")} data-testid="as-launch-run" aria-keyshortcuts="Control+F5">Run…</button>
+          <button className="btn small" aria-haspopup="dialog" onClick={() => onLaunch("debug")} data-testid="as-launch-debug" aria-keyshortcuts="F5">Debug…</button>
+          <span className="small muted">Opens the launch dialog: inputs, revision, machine and debug rules.</span>
+        </div>}
+        <Status msg={liveMsg ?? (launched ? { text: `${runs.some((x) => x.id === launched.run) ? runName(runs, launched.run) : "The run"} launched (${runs.find((x) => x.id === launched.run)?.status ?? launched.status})` } : null)} />
       </fieldset>
       {run && <RunDetail key={run} store={store} run={run} name={runName(runs, run)} onFork={(r) => setRun(r)} onView={onView} follow={follow} replay={replay} />}
     </div>

@@ -284,10 +284,11 @@ test("Agent Studio controls: UIX-01 — from blank, two inputs and two outputs, 
     if (await again.getByTestId("as-r-design").isVisible()) await again.getByTestId("as-r-design").click();
     const before = (await again.getByTestId("as-run").count()) ? await again.getByTestId("as-run").getAttribute("data-run") : null;
     await again.getByTestId("as-d-run").click();
-    await expect(again.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
     await again.locator('[data-testid="as-run-input"][data-port="x"]').fill(String(x));
     await again.locator('[data-testid="as-run-input"][data-port="y"]').fill(String(y));
     await again.getByTestId("as-launch-go").click();
+    await expect(again.getByTestId("as-launch-dialog")).toHaveCount(0);
+    await expect(again.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
     const run = again.getByTestId("as-run");
     if (before) await expect(run).not.toHaveAttribute("data-run", before);
     await expect(run).toHaveAttribute("data-status", "completed", { timeout: 20000 });

@@ -83,12 +83,13 @@ export const outputs = async (call: Call, store: string, rid: string) => {
 /** Launch the shown revision from the dock on frozen value versions (port → version label "vN"). */
 export async function launch(wf: Locator, versions: Record<string, string>, revision?: number): Promise<string> {
   if (await wf.getByTestId("as-r-design").isVisible()) await wf.getByTestId("as-r-design").click();  // a run shown: back to the design
+  const before = (await wf.getByTestId("as-run").count()) ? await wf.getByTestId("as-run").getAttribute("data-run") : null;
   await wf.getByTestId("as-d-run").click();
-  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
   if (revision) await wf.getByTestId("as-run-revision").selectOption(String(revision));
   for (const [port, label] of Object.entries(versions)) await wf.locator(`[data-testid="as-run-version"][data-port="${port}"]`).selectOption({ label });
-  const before = (await wf.getByTestId("as-run").count()) ? await wf.getByTestId("as-run").getAttribute("data-run") : null;
   await wf.getByTestId("as-launch-go").click();
+  await expect(wf.getByTestId("as-launch-dialog")).toHaveCount(0);
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
   const run = wf.getByTestId("as-run");
   if (before) await expect(run).not.toHaveAttribute("data-run", before);
   await expect(run).toHaveAttribute("data-status", /completed|failed/, { timeout: 20000 });

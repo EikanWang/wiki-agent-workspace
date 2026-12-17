@@ -544,7 +544,8 @@ the site-typed `core.project@1` End (as a conversion does).
 ## Running and debugging
 
 **Launch** a frozen workflow revision with JSON values for its run inputs, in `normal` or `debug` mode, optionally
-with an activation budget. A debug run takes rules:
+with an activation budget. In the Designer, the launch dialog (Run, Debug, F5, Ctrl+F5) asks for each typed input and
+the rules before it launches ([User guide](USER_GUIDE.md)). A debug run takes rules:
 `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]` (or `"kind": "assert"` with an `expr`, a
 `severity` of `required` (default) or `warning`, and `pause`). An assertion's `check` is `threshold` (the default:
 an `expr`, or `target` `operator` `expected` with an optional `unit`), `evidence` (the named `evidence` must be

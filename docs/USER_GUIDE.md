@@ -2217,7 +2217,8 @@ which close with Escape.
     component's bytes are gone, the pin says **missing pin**: nothing newer is used instead, and launching that
     revision is refused until the same bytes are back.
 - **Running from the Designer.** Open **Runs & history** and choose a run from **Run history**. Jump to
-  **Current run**, **Event log** or **New run** without losing launch inputs. Selecting a run swaps the design bar for the **run bar**: pinned revision,
+  **Current run** or **Event log**, or choose **Run again…** to open the launch dialog with that run's revision and
+  exact inputs. Selecting a run swaps the design bar for the **run bar**: pinned revision,
   state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas
   without the edit tools (Undo, Redo, Group into Loop, Extract, Delete), and a left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
   and the held step allows them (Out is off at the top-level workflow). **Back to design** restores the draft selection.
@@ -2294,8 +2295,33 @@ which close with Escape.
     creates a new project and opens it; if any part is invalid, nothing is imported and every problem names its
     place in the document and a repair.
 - **Interaction mode** appears beside the **Interact** composer. Only Run Time is available. Design Time is shown but disabled.
-- **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
-  In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
+- **Launch dialog.** **Run** and **Debug** on the design bar, **Run…** and **Debug…** in **Runs & history → Launch**,
+  **F5** (debug) and **Ctrl+F5** (normal run) all open one dialog before anything starts. F5 works in the Designer
+  that has the focus while it shows the design (not a selected run). The dialog asks for:
+  - **Mode**: **Run (normal)** or **Debug** (breakpoints and assertions).
+  - **Revision**: the frozen revision to run, the newest by default.
+  - **Start from**: **Last used settings** (what this workflow was last launched with, kept across reloads),
+    an **Empty form**, or a run of the history, which fills in that run's revision and its exact input versions.
+  - **Inputs**: one field per run input of the chosen revision, with its type and the nodes that read it. The field
+    fits the type. A prompt, question, task or notes input is a multi-line text box. An input named like a folder,
+    directory, path or repository has a path box with **Browse…**, which browses the machine the run goes to. A list
+    of folders has one row per folder, with **+ Add folder**, **Browse and add…**, ↑ and ✕. Numbers, true/false and
+    choices have their own controls, a document its source editor, and a structured value the typed value editor.
+    If the input already has value versions, pick one (**v1**, **v2** …) instead of **a new value…**. Choosing
+    **a new value…** after a version starts from that version's value.
+  - **Where it runs**: the workflow's machine assignment, which the dialog shows but never changes (**Change the
+    assignment…** opens it in **Runs & history**). **runs on** picks another machine or this server for this launch
+    only. **Call live models** is the host-wide **Live model calls** setting. **Budget** limits the activations.
+  - In debug mode, **Breakpoints and assertions**: pick breakpoint or assertion, the node (the one selected on the
+    canvas is suggested), an optional Round and, for an assertion, its expression, then **Add rule**.
+
+  **Run** (or **Start debugging**) checks every input first: a required input left empty, a number that is not
+  whole, or an invalid structured value is marked next to the field, the first one gets the focus and nothing is
+  stored. A path that is not absolute only gets a hint. **Ctrl+Enter** launches from anywhere in the dialog, and
+  **Enter** does too from a one-line field (in a list row, Enter adds a row). **Escape**, **Cancel** or **×**
+  closes it and returns the focus to the button you came from. If the server refuses the launch, the dialog stays
+  open with the reason. Once the run starts, the dialog closes and the Designer shows the run in
+  **Runs & history**.
 - **Running on a machine.** In the Designer, the run bar's **Machine** button shows where runs run (**Machine…**:
   this server) and opens **Runs & history → Machine**. Choose one of your Machines (add it in the
   Machines view first), optionally an env script to source before every command (for example the machine's

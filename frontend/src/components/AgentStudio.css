@@ -109,8 +109,8 @@
 .as-diags { margin: 0; padding-left: 18px; font-size: 12px; }
 .as-run { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border, #8884); padding-top: 6px; }
 .as-history { position: sticky; top: 0; background: var(--bg); padding: 5px 0; z-index: 1; }
-.as-run, .as-events, .as-launch { scroll-margin-top: 44px; }
-.as-runs.replay > .as-launch { order: 1; }
+.as-run, .as-events, .as-launch-panel { scroll-margin-top: 44px; }
+.as-runs.replay > .as-launch-panel { order: 1; }
 .as-events table { width: 100%; text-align: left; }
 .as-events th, .as-events td { padding: 4px; border-bottom: 1px solid var(--border); }
 .as-stop { display: grid; gap: 6px; padding: 8px; margin-bottom: 12px; border-left: 3px solid var(--primary); background: var(--accent); overflow-wrap: anywhere; }
@@ -292,3 +292,31 @@
 .as-tech-row dt { font-weight: 600; }
 .as-tech-row dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .as-tech-inline { display: inline-block; vertical-align: middle; }
+
+/* the launch dialog (StudioLaunch.tsx) */
+.as-launch-dialog { width: min(760px, 96vw); max-height: 90vh; padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--fg); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3); }
+.as-launch-dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+.as-launch-dialog > .as-launch { display: flex; flex-direction: column; max-height: 90vh; }
+.as-launch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px 0; }
+.as-launch-head h2 { margin: 0; font-size: 17px; }
+.as-launch-dialog #as-launch-desc { margin: 4px 16px 8px; }
+.as-launch-body { overflow: auto; padding: 0 16px 8px; display: flex; flex-direction: column; gap: 10px; }
+.as-launch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.as-launch-opt { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.as-launch-section { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.as-launch-section legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
+.as-launch-field { display: flex; flex-direction: column; gap: 3px; }
+.as-launch-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.as-launch-version { margin-left: auto; }
+.as-launch-field textarea, .as-launch-text, .as-launch-path input { width: 100%; border: 1px solid var(--border); border-radius: 6px; padding: 5px 7px; background: var(--bg); }
+.as-launch-prompt { min-height: 5em; resize: vertical; }
+.as-launch-number { width: 12em; }
+.as-launch-path { display: flex; gap: 6px; align-items: center; }
+.as-launch-path input { flex: 1; font-family: var(--mono); font-size: 13px; }
+.as-launch-list { display: flex; flex-direction: column; gap: 4px; }
+.as-launch-field.invalid :is(input, textarea, select), .as-launch-field [aria-invalid="true"] { border-color: var(--red); outline-color: var(--red); }
+.as-launch-frozen { margin: 0; max-height: 8em; overflow: auto; }
+.as-launch-structured { border-left: 2px solid var(--border); padding-left: 8px; }
+.as-launch-foot { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
+.as-launch-foot .spacer { flex: 1; }
+.as-launch-dialog [data-testid="as-run-rule-round"], .as-launch-dialog [data-testid="as-run-budget"] { width: 7em; }

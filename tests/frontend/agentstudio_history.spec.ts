@@ -69,11 +69,14 @@ test("A live stop explains its inputs once; pinned history and design selection 
   await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "End");
   const history = wf.getByLabel("Run history");
   const first = await history.inputValue();
-  await wf.getByTestId("as-run-mode").selectOption("normal");
+  // Debug and Run open the launch dialog in their mode; it starts from the last launch's inputs
   await wf.getByTestId("as-d-debug").click();
   await expect(wf.getByTestId("as-run-mode")).toHaveValue("debug");
+  await wf.getByTestId("as-launch-cancel").click();
+  await expect(wf.getByTestId("as-launch-dialog")).toHaveCount(0);
   await wf.getByTestId("as-d-run").click();
   await expect(wf.getByTestId("as-run-mode")).toHaveValue("normal");
+  await expect(wf.locator("[data-testid=as-run-input][data-port=subtotal]")).toHaveValue("42");
   await wf.getByTestId("as-launch-go").click();
   await expect(history).not.toHaveValue(first);
   await expect(wf.getByTestId("as-r-state")).toHaveText("completed");

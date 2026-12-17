@@ -121,6 +121,7 @@ test("Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; 
   expect(JSON.stringify(await P.ok("GET", `/runs/${rid}/pins`))).not.toContain(sk2);
   expect(await outputs(call, store, rid)).toEqual(before);  // the history stays readable
   const runsBefore = (await P.ok("GET", `/projects/${project}/runs`)).runs.length;
+  await wf.getByTestId("as-launch-run").click();
   for (const port of ["profile", "goalUs"]) await wf.locator(`[data-testid="as-run-version"][data-port="${port}"]`).selectOption({ label: "v1" });
   await wf.getByTestId("as-launch-go").click();
   await expect(wf.getByTestId("as-launch").getByTestId("as-msg")).toHaveAttribute("data-error", "true");
@@ -128,6 +129,7 @@ test("Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; 
   await expect(wf.getByTestId("as-launch").getByTestId("as-msg")).toContainText("The run was not launched");
   await expect(wf.getByTestId("as-launch").getByTestId("as-msg")).toContainText(sk1);
   expect((await P.ok("GET", `/projects/${project}/runs`)).runs.length).toBe(runsBefore);
+  await wf.getByTestId("as-launch-cancel").click();  // the failed launch kept the dialog open
   lib = await library(view);
   await lib.getByTestId("lib-archived").check();
   await lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`).click();

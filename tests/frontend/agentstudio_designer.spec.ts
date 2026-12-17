@@ -22,10 +22,13 @@ async function openItem(view: Locator, kind: string, name: string) {
 }
 async function launch(wf: Locator, values: Record<string, string>, mode: "normal" | "debug" = "normal") {
   await wf.getByTestId(mode === "debug" ? "as-d-debug" : "as-d-run").click();
-  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
+  const dialog = wf.getByTestId("as-launch-dialog");
+  await expect(dialog).toBeVisible();
   await expect(wf.getByTestId("as-run-mode")).toHaveValue(mode);
   for (const [k, v] of Object.entries(values)) await wf.locator(`[data-testid="as-run-input"][data-port="${k}"]`).fill(v);
   await wf.getByTestId("as-launch-go").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
 }
 
 /** Draw `a`, `b` -> Sum (add) -> End (a Value End) on a blank workflow; Sum's right operand is left unbound. */
@@ -88,7 +91,7 @@ test("Agent Studio Designer: an incomplete draft is saved and reopened, blocked 
   const refused = await call("POST", `/studio/stores/${store}/runs`, { project, revision: def.draft.draft, inputs: {}, requestId: `r-${Date.now()}` });
   expect(refused.status).toBeGreaterThanOrEqual(400);
   await wf.getByTestId("as-tab-runs").click();
-  await expect(wf.getByTestId("as-launch")).toContainText("Freeze the workflow first");
+  await expect(wf.getByTestId("as-launch-panel")).toContainText("Freeze the workflow first");
 
   // reload and reopen: the draft and its diagnostic are still there
   await page.reload();
@@ -364,8 +367,11 @@ test("Agent Studio Designer: a debug run holds at a breakpoint and is continued 
   const server = (await call("GET", `/studio/stores/${store}/runs/${rid}`)).body;
   expect(server).toMatchObject({ status: "completed", outputs: { outputs: { left: 11, taken: 9 } } });
   // Stop on a second held run ends it
+  // the dialog starts from the last launch's settings: its inputs and its breakpoint
   await bar.getByTestId("as-r-design").click();
   await wf.getByTestId("as-d-debug").click();
+  await expect(wf.locator('[data-testid="as-run-input"][data-port="a"]')).toHaveValue("2");
+  await expect(wf.locator('[data-testid="as-run-rule"][data-site="Max"]')).toHaveCount(1);
   await wf.getByTestId("as-launch-go").click();
   await expect(bar.getByTestId("as-r-state")).toHaveText(/held at Max/, { timeout: 20000 });
   const second = (await bar.getAttribute("data-run"))!;
@@ -498,6 +504,7 @@ test("Agent Studio Designer: A1 — a placed leaf Agent shows its exact pins in 
   expect(server).toMatchObject({ status: "completed", outputs: { status: "completed", outputs: { left: 2, taken: 3 } } });
   // a width of zero breaks the Skill's precondition: the run fails at A, nothing is taken
   await expect(wf).toHaveAttribute("data-selection", "run");
+  await wf.getByTestId("as-launch-run").click();  // Runs & history → Run… while a run is shown
   await wf.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
   await wf.locator('[data-testid="as-run-input"][data-port="width"]').fill("0");
   const prev = await run.getAttribute("data-run");

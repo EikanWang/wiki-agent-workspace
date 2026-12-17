@@ -59,14 +59,15 @@ async function takeAgent(view: Locator, call: Call, store: string, project: stri
 }
 /** Run the frozen revision n with remaining 5, width 3; back to the design; the run's id. */
 async function runOnce(wf: Locator, n: number) {
+  const run = wf.getByTestId("as-run");
+  const before = (await run.count()) ? await run.getAttribute("data-run") : null;
   await wf.getByTestId("as-d-run").click();
-  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
   await wf.getByTestId("as-run-revision").selectOption(String(n));
   await wf.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
   await wf.locator('[data-testid="as-run-input"][data-port="width"]').fill("3");
-  const run = wf.getByTestId("as-run");
-  const before = (await run.count()) ? await run.getAttribute("data-run") : null;
   await wf.getByTestId("as-launch-go").click();
+  await expect(wf.getByTestId("as-launch-dialog")).toHaveCount(0);
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
   if (before) await expect(run).not.toHaveAttribute("data-run", before);
   await expect(run).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   const rid = (await run.getAttribute("data-run"))!;

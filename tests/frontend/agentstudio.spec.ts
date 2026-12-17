@@ -211,6 +211,7 @@ test("Agent Studio: a workflow drawn from a blank project is frozen, run and ste
 
   // a normal run on the frozen revision
   await wf.getByTestId("as-tab-runs").click();
+  await wf.getByTestId("as-launch-run").click();
   await wf.locator('[data-testid="as-run-input"][data-port="count"]').fill("7");
   await wf.locator('[data-testid="as-run-input"][data-port="small"]').fill("2");
   await wf.getByTestId("as-launch-go").click();
@@ -224,8 +225,11 @@ test("Agent Studio: a workflow drawn from a blank project is frozen, run and ste
   expect(server).toMatchObject({ status: "completed", mode: "normal", outputs: { status: "completed", outputs: { left: 5, taken: 2 } } });
 
   // a debug run held at A by a breakpoint: step, then continue
-  await wf.getByTestId("as-run-mode").selectOption("debug");
-  const live = wf.getByRole("checkbox", { name: "Live model calls" });
+  // Runs & history → Debug… opens the launch dialog in debug mode, with the last inputs and Live model calls
+  await wf.getByTestId("as-launch-debug").click();
+  await expect(wf.getByTestId("as-run-mode")).toHaveValue("debug");
+  await expect(wf.locator('[data-testid="as-run-input"][data-port="count"]')).toHaveValue("7");
+  const live = wf.getByTestId("as-launch-live");
   await expect(live).toBeChecked();
   try {
     await live.click(); // checked state follows the server response

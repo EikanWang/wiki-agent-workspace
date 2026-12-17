@@ -49,15 +49,18 @@ async function literal(cv: Locator, name: string, value: string) {
 }
 /** Launch revision `n` of the outer Designer's workflow and wait for the run to complete. */
 async function runOnce(call: Call, store: string, d: ReturnType<typeof designer>, n: number) {
-  await d.bar.getByTestId("as-d-run").click();
-  await expect(d.dock).toHaveAttribute("data-tab", "runs");
+  await d.wf.getByTestId("as-tab-runs").first().click();
   const runs = d.dock.getByTestId("as-runs").filter({ visible: true });
-  await runs.getByTestId("as-run-revision").selectOption(String(n));
-  await runs.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
-  await runs.locator('[data-testid="as-run-input"][data-port="width"]').fill("3");
   const run = runs.getByTestId("as-run");
   const before = (await run.count()) ? await run.getAttribute("data-run") : null;
-  await runs.getByTestId("as-launch-go").click();
+  await d.bar.getByTestId("as-d-run").click();
+  const launch = d.bar.page().getByTestId("as-launch-dialog");
+  await launch.getByTestId("as-run-revision").selectOption(String(n));
+  await launch.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
+  await launch.locator('[data-testid="as-run-input"][data-port="width"]').fill("3");
+  await launch.getByTestId("as-launch-go").click();
+  await expect(launch).toHaveCount(0);
+  await expect(d.dock).toHaveAttribute("data-tab", "runs");
   if (before) await expect(run).not.toHaveAttribute("data-run", before);
   await expect(run).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   const r = (await call("GET", `/studio/stores/${store}/runs/${await run.getAttribute("data-run")}`)).body;

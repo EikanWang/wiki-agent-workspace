@@ -205,10 +205,12 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
 
   // a run of the frozen caller r1 is history: read-only, without Edit child
   await wf.getByTestId("as-d-run").first().click();
+  const launch = page.getByTestId("as-launch-dialog");
+  await launch.getByTestId("as-run-revision").selectOption("1");
+  await launch.locator('[data-testid="as-run-input"][data-port="x"]').fill("2");
+  await launch.getByTestId("as-launch-go").click();
+  await expect(launch).toHaveCount(0);
   const runs = wf.getByTestId("as-dock").first().getByTestId("as-runs").filter({ visible: true });
-  await runs.getByTestId("as-run-revision").selectOption("1");
-  await runs.locator('[data-testid="as-run-input"][data-port="x"]').fill("2");
-  await runs.getByTestId("as-launch-go").click();
   await expect(runs.getByTestId("as-run")).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   await expect(wf).toHaveAttribute("data-selection", "run");
   await expect(wf.getByTestId("as-r-revision")).toHaveText("revision 1 (pinned)");
