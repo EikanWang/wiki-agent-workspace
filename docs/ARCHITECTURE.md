@@ -924,6 +924,20 @@ that matches nothing, or a shard that repeats others' tests, fails the run. In a
 Lint/type checks used in review: `.venv/bin/ruff check --select F,E9 backend tests` and
 `cd frontend && npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters`.
 
+### Checking test independence
+
+Run `scripts/check-test-isolation.sh [base-ref]` after building the UI. The default base is the agent worktree's
+base or `main`. The check compares the working tree with the merge base, including untracked tests. GitHub Actions
+runs it on pull requests. To enforce the result at merge time, require the `isolation` job in the branch rules.
+
+For changed backend test modules it runs edited pytest cases (including each parameter) alone, then runs the
+modules sequentially and repeats their cases in a reproducibly shuffled order with one and two workers. For changed Playwright
+specs it runs the files together, then each edited case on a fresh server twice, concurrently in opposite orders.
+Playwright edits from a case declaration up to the next declaration count toward that case. Existing serial cases
+may need their setup extracted when edited. Changes confined to shared helpers are outside automatic case
+selection: run affected consumers individually as well as the normal suites. These checks sample schedules;
+review resource ownership and teardown even when they pass.
+
 ### Several agents at once
 
 Each task gets its own Git worktree, so agents never edit the same files on disk or share a running server:

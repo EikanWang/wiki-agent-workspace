@@ -44,3 +44,16 @@ state directory (`~/.local/share/wiki-agent-workspace`) unless the user explicit
   any new `WAW_*` variable (`tests/backend/test_docs.py` enforces it and checks relative links in the docs).
 - User-visible change: update `docs/USER_GUIDE.md`.
 - Commit messages are one descriptive line: the feature, then what changed for the user.
+
+## Test independence (mandatory for implementation agents)
+
+- Every new or modified case must pass alone, in any order and alongside other tests. Create prerequisites in
+  the test or a per-test fixture. Share helpers and immutable inputs only. Clean up even on failure. Wait for
+  observable conditions instead of sleeping. Never serialize tests, reduce parallelism or add retries to hide a race.
+- pytest: use `tmp_path`, `monkeypatch` and function-scoped fixtures. Isolate databases, Git workspaces, ports,
+  tmux sessions and process discovery. Avoid mutable globals and fixed resource names outside the test sandbox.
+- Playwright: a new context still shares server state. Create unique data per case; prefer independent specs.
+  Don't extend legacy serial chains. Use `// e2e shard split` only at an independent boundary.
+- Before reporting, run `scripts/check-test-isolation.sh` in addition to the normal suites. For changes to shared
+  helpers, also run their consumers individually. Fix failures before handoff. Report standalone, sequential and
+  parallel results, any skipped checks or shared resources, and confirm parallelism was preserved.

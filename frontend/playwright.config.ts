@@ -21,7 +21,7 @@ export default defineConfig({
     url: url + "/api/v1/health",
     // the server listens where the tests look (and names the files it leaves for them after this port)
     env: { ...process.env, WAW_E2E_PORT: new URL(url).port || "80" } as Record<string, string>,
-    reuseExistingServer: !!process.env.WAW_E2E_URL,
+    reuseExistingServer: !!process.env.WAW_E2E_URL && !process.env.PW_ISOLATION,
     timeout: 60_000,
     stdout: "pipe",
     stderr: "pipe",

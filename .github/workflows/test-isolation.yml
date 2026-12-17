@@ -1,0 +1,32 @@
+name: Test isolation
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare test environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          python -m venv .venv
+          .venv/bin/pip install -e '.[dev]'
+          ln -s ../../frontend/node_modules tests/frontend/node_modules
+          cd frontend
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Check changed cases
+        run: scripts/check-test-isolation.sh "${{ github.event.pull_request.base.sha }}"
