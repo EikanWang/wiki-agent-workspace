@@ -6,6 +6,11 @@ The owner confirmed completion of U02 and U03 and accepted attempt 3. The eviden
 below describe the frozen U01 submission. The trial observations, independent verdict and signed checklist
 were not supplied with the confirmation. This record does not attest to those details on the participants' behalf.
 
+## Candidate record at U01 submission
+
+The table preserves the submission as it stood on December 15, before the human trials. The final row records
+the owner's subsequent decision on December 16.
+
 | Record | Value |
 |---|---|
 | Attempt ID and submission time in UTC | `ms1-u01-attempt-3`. Evidence observed at 2026-12-15T15:48:24Z (`TraceEvidence.csv`, observedAtUtc). |
