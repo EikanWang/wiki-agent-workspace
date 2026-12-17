@@ -662,9 +662,12 @@ def archive(name: str, def_id: str, request: Request, body: dict[str, Any] = Bod
 @router.put("/stores/{name}/definitions/{def_id}/category")
 def put_category(name: str, def_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                  ctx: AppContext = Depends(require_auth_mutating)):
-    """File the definition under a category of its project ({category}; null or blank clears it)."""
+    """File the definition under a category of its project ({category}; an explicit null or blank clears it, a body
+    without `category` is refused rather than read as a clear)."""
+    if "category" not in body:
+        raise ApiError(400, "invalid_category", "Name the category, or send null to clear it.", location="category")
     h = _host(ctx, name)
-    return h.session.write(categories.set_category, _actor(request, h), def_id, body.get("category"))
+    return h.session.write(categories.set_category, _actor(request, h), def_id, body["category"])
 
 
 @router.post("/stores/{name}/inputs", status_code=201)

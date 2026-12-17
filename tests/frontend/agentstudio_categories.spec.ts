@@ -54,6 +54,14 @@ test("Project definitions of every kind are filed under categories, regrouped, f
   await expect(list.getByTestId("as-def-filter")).toHaveValue("all");
   await expect(groups.last()).toHaveAttribute("data-category", "");
   await expect(groups.last().getByTestId("as-item")).toHaveText([/Sorting/]);
+  // the vanished filter is forgotten: Research made again does not narrow the list by surprise
+  await fileUnder(view, "Sorting", "Research");
+  await expect(item(view, "Sorting")).toHaveAttribute("data-category", "Research");
+  await expect(list.getByTestId("as-def-filter")).toHaveValue("all");
+  await expect(list.getByTestId("as-item")).toHaveCount(3);
+  await view.getByRole("button", { name: "Category of Sorting", exact: true }).click();
+  await view.getByTestId("as-category-clear").click();
+  await expect(item(view, "Sorting")).toHaveAttribute("data-category", "");
   await list.getByTestId("as-def-filter").selectOption("none");
   await expect(list.getByTestId("as-item")).toHaveCount(1);
 
@@ -67,5 +75,61 @@ test("Project definitions of every kind are filed under categories, regrouped, f
   await expect(item(view, "Reader")).toHaveAttribute("data-category", "Ops");
   await list.getByTestId("as-def-group").selectOption("kind");
   await expect(list.locator('.as-kind[data-kind="agent"]').locator(".as-cat-tag")).toHaveText("Ops");
+  expect(errs).toEqual([]);
+});
+
+test("A save answered after switching to another definition's form keeps that form; a category named Uncategorized is not the built-in group", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { errs } = await login(page);
+  const { view } = await blankProject(page, `categories-late-${Date.now().toString(36)}`, "Sorting");
+  await create(view, "policy", "Budget");
+  const list = view.getByTestId("as-components");
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let first = true;
+  await page.route("**/api/v1/studio/stores/*/definitions/*/category", async (route) => {
+    if (first) { first = false; await held; }
+    await route.continue();
+  });
+  await view.getByRole("button", { name: "Category of Sorting", exact: true }).click();
+  await view.getByTestId("as-category-input").fill("Alpha");
+  await view.getByTestId("as-category-input").press("Enter");
+  await expect(view.getByTestId("as-category-input")).toBeDisabled();  // the save is pending
+  await view.getByRole("button", { name: "Category of Budget", exact: true }).click();
+  const form = view.getByTestId("as-category-form");
+  await expect(form).toHaveAttribute("aria-label", "Category of Budget");
+  await form.getByTestId("as-category-input").fill("Half typed");
+  release();
+  await expect(item(view, "Sorting")).toHaveAttribute("data-category", "Alpha");
+  await expect(page.getByTestId("as-panel").getByTestId("as-msg")).toHaveText("Sorting filed under Alpha");
+  await expect(form).toHaveCount(1);
+  await expect(form).toHaveAttribute("aria-label", "Category of Budget");
+  await expect(form.getByTestId("as-category-input")).toHaveValue("Half typed");
+  await expect(form.getByTestId("as-category-input")).toBeEnabled();
+  await page.unroute("**/api/v1/studio/stores/*/definitions/*/category");
+
+  // a literal category "Uncategorized" sits with the categories; the built-in group and choice look different
+  await form.getByTestId("as-category-input").fill("Uncategorized");
+  await form.getByTestId("as-category-input").press("Enter");
+  await expect(item(view, "Budget")).toHaveAttribute("data-category", "Uncategorized");
+  await view.getByRole("button", { name: "Category of Sorting", exact: true }).click();
+  await view.getByTestId("as-category-clear").click();
+  await expect(item(view, "Sorting")).toHaveAttribute("data-category", "");
+  await list.getByTestId("as-def-group").selectOption("category");
+  const literal = list.locator('[data-testid="as-def-group-list"][data-category="Uncategorized"]');
+  const builtin = list.locator('[data-testid="as-def-group-list"][data-unfiled="true"]');
+  await expect(literal).not.toHaveAttribute("data-unfiled", /.*/);
+  await expect(literal.locator(".as-def-unfiled")).toHaveCount(0);
+  await expect(literal.getByTestId("as-item")).toHaveText([/Budget/]);
+  await expect(builtin.locator(".as-def-unfiled")).toHaveText("— Uncategorized —");
+  await expect(builtin.locator(".as-def-unfiled")).toHaveCSS("font-style", "italic");
+  await expect(builtin.getByTestId("as-item")).toHaveText([/Sorting/]);
+  const filter = list.getByTestId("as-def-filter");
+  await expect(filter.getByTestId("as-def-filter-categories").locator("option")).toHaveText(["Uncategorized (1)"]);
+  await expect(filter.getByTestId("as-def-filter-builtin").locator('option[value="none"]')).toHaveText("Uncategorized (1)");
+  await filter.selectOption("c:Uncategorized");
+  await expect(list.getByTestId("as-item")).toHaveText([/Budget/]);
+  await filter.selectOption("none");
+  await expect(list.getByTestId("as-item")).toHaveText([/Sorting/]);
   expect(errs).toEqual([]);
 });

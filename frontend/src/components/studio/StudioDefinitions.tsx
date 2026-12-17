@@ -1,7 +1,7 @@
 /* The project's definitions in the Library's component list (AgentStudio.tsx `Components`): grouped by kind or by
    category, narrowed to one category (or the uncategorized ones), and filed under a category, moved to another or
    cleared in place (PUT …/definitions/{id}/category). A category is organisation only: it changes no draft or revision. */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type Item, KINDS, type Kind, sput, storePath } from "../agentStudioApi";
 import { usePersistentState } from "../../persist";
 import { cap, errText, type Msg } from "./common";
@@ -19,19 +19,31 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
   const [stored, setGroup] = usePersistentState<Group>("studio.definitions.group", "kind");
   const group: Group = stored === "category" ? "category" : "kind";
   const [filter, setFilter] = useState<Filter>("all");
-  const [filing, setFiling] = useState<string | null>(null);
+  // the open category form; `n` tells it from a later form, so a save answered after a switch closes only its own
+  const [filing, setFiling] = useState<{ id: string; n: number } | null>(null);
+  const opened = useRef(0);
+  const toggle = (id: string) => setFiling(filing?.id === id ? null : { id, n: ++opened.current });
+  /** form `n` of `i` is done: it closes only if it is still the open one; a save always reloads and says so */
+  const done = (i: Item, n: number) => (saved?: string | null) => {
+    setFiling((f) => f?.n === n ? null : f);
+    if (saved === undefined) return;
+    onChanged();
+    onMsg({ text: saved ? `${i.name} filed under ${saved}` : `${i.name} has no category now` });
+  };
   const counts = new Map<string, number>();
   for (const i of items) { const c = catOf(i); if (c) counts.set(c, (counts.get(c) ?? 0) + 1); }
   const categories = [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   const unfiled = items.filter((i) => !catOf(i)).length;
   // a category that no longer has a definition (all moved or cleared) shows everything again
   const shown: Filter = filter === "none" ? (unfiled ? "none" : "all") : filter.startsWith("c:") && !counts.has(filter.slice(2)) ? "all" : filter;
+  // and forgets it: a category made again later with that name is not filtered by surprise
+  useEffect(() => { if (shown !== filter) setFilter(shown); }, [shown, filter]);
   const visible = items.filter((i) => shown === "all" || (shown === "none" ? !catOf(i) : catOf(i) === shown.slice(2)));
   const rank = (k: Kind) => KINDS.indexOf(k);
-  const groups: { key: string; label: string; list: Item[] }[] = group === "kind"
+  const groups: { key: string; label: string; list: Item[]; unfiled?: boolean }[] = group === "kind"
     ? KINDS.map((k) => ({ key: `k:${k}`, label: KIND_LABEL[k], list: visible.filter((i) => i.kind === k) }))
     : [...categories.map((c) => ({ key: `c:${c}`, label: c, list: visible.filter((i) => catOf(i) === c) })),
-      { key: "none", label: "Uncategorized", list: visible.filter((i) => !catOf(i)) }]
+      { key: "none", label: "Uncategorized", list: visible.filter((i) => !catOf(i)), unfiled: true }]
       .map((g) => ({ ...g, list: [...g.list].sort((a, b) => rank(a.kind) - rank(b.kind)) }));
   return <>
     <div className="as-def-head">
@@ -42,16 +54,22 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
           <option value="category">By category</option>
         </select>
         <select aria-label="Show category" value={shown} onChange={(e) => setFilter(e.target.value)} data-testid="as-def-filter">
-          <option value="all">All categories</option>
-          {categories.map((c) => <option key={c} value={`c:${c}`}>{c} ({counts.get(c)})</option>)}
-          {categories.length > 0 && unfiled > 0 && <option value="none">Uncategorized ({unfiled})</option>}
+          {/* the built-in choices apart from the project's categories, which may use the same words */}
+          <optgroup label="Show" data-testid="as-def-filter-builtin">
+            <option value="all">All categories</option>
+            {categories.length > 0 && unfiled > 0 && <option value="none">Uncategorized ({unfiled})</option>}
+          </optgroup>
+          {categories.length > 0 && <optgroup label="Categories" data-testid="as-def-filter-categories">
+            {categories.map((c) => <option key={c} value={`c:${c}`}>{c} ({counts.get(c)})</option>)}
+          </optgroup>}
         </select>
       </div>}
     </div>
     {groups.map((g) => g.list.length > 0 && (
       <div key={g.key} className="as-kind" data-kind={g.key.startsWith("k:") ? g.key.slice(2) : undefined}
-        data-category={group === "category" ? (g.key === "none" ? "" : g.label) : undefined} data-testid="as-def-group-list">
-        <div className="small muted">{g.label}</div>
+        data-category={group === "category" ? (g.unfiled ? "" : g.label) : undefined} data-unfiled={g.unfiled ? "true" : undefined} data-testid="as-def-group-list">
+        {g.unfiled ? <div className="small muted as-def-unfiled" title="Definitions without a category">— {g.label} —</div>
+          : <div className="small muted">{g.label}</div>}
         <ul className="as-list">
           {g.list.map((i) => <li key={i.definition}>
             <div className="as-item-row">
@@ -61,13 +79,12 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
                 {group === "kind" ? catOf(i) && <span className="as-cat-tag small" title="Category">{catOf(i)}</span>
                   : <span className="muted small"> · {KIND_NAME[i.kind]}</span>}
               </button>
-              <button className="as-cat-edit small" aria-expanded={filing === i.definition} aria-label={`Category of ${i.name}`}
+              <button className="as-cat-edit small" aria-expanded={filing?.id === i.definition} aria-label={`Category of ${i.name}`}
                 title={catOf(i) ? `Category: ${catOf(i)}. Change or clear it` : "File under a category"} data-testid="as-item-category"
-                onClick={() => setFiling(filing === i.definition ? null : i.definition)}>#</button>
+                onClick={() => toggle(i.definition)}>#</button>
             </div>
-            {filing === i.definition && <CategoryForm store={store} item={i} categories={categories}
-              onDone={(saved) => { setFiling(null); if (saved !== undefined) { onChanged(); onMsg({ text: saved ? `${i.name} filed under ${saved}` : `${i.name} has no category now` }); } }}
-              onError={(text) => onMsg({ text, error: true })} />}
+            {filing?.id === i.definition && <CategoryForm key={filing.n} store={store} item={i} categories={categories}
+              onDone={done(i, filing.n)} onError={(text) => onMsg({ text, error: true })} />}
           </li>)}
         </ul>
       </div>

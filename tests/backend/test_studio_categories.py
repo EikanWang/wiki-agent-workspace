@@ -136,3 +136,21 @@ async def test_the_category_route_files_and_clears(api):
     assert r.status_code == 200 and r.json()["category"] is None
     r = await api.put(f"{base}/definitions/{p['root']}/category", json={"category": ["x"]})
     assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_category"
+
+
+async def test_the_category_route_never_reads_a_missing_category_as_a_clear(api):
+    assert (await api.post(f"{S}/stores/cat-b/init")).status_code == 200
+    base = f"{S}/stores/cat-b"
+    p = (await api.post(f"{base}/projects", json={"name": "Kept", "withRoot": True, "requestId": "p-1"})).json()
+    url = f"{base}/definitions/{p['root']}/category"
+    assert (await api.put(url, json={"category": "Pipelines"})).json()["category"] == "Pipelines"
+    for kw in ({}, {"json": {}}, {"json": {"name": "Pipelines"}}):  # no body, an empty one, another key
+        r = await api.put(url, **kw)
+        assert r.status_code == 400, r.text
+        assert r.json()["error"]["code"] == "invalid_category" and r.json()["error"]["location"] == "category"
+    items = (await api.get(f"{base}/projects/{p['project']}/catalog")).json()["definitions"]
+    assert [i["category"] for i in items] == ["Pipelines"]
+    for clear in (None, "  "):  # an explicit null or blank still clears
+        assert (await api.put(url, json={"category": "Pipelines"})).status_code == 200
+        r = await api.put(url, json={"category": clear})
+        assert r.status_code == 200 and r.json()["category"] is None

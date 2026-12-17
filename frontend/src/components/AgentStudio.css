@@ -380,3 +380,5 @@
 .as-components .as-list .as-cat-form .btn { width: auto; text-align: center; padding: 3px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); }
 .as-components .as-list .as-cat-form .btn:hover:not(:disabled) { border-color: var(--primary); }
 .as-components .as-list .as-cat-form .btn.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; }
+/* the built-in group of definitions without a category, never mistaken for a category of that name */
+.as-def-unfiled { font-style: italic; }

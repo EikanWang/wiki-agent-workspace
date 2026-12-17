@@ -270,8 +270,14 @@ A project's definitions of every kind can be filed under categories of that proj
 `definition_category`, migration `016_categories.sql`). In **Library → Components**, the **#** button beside a
 definition files it under a new or existing category, moves it to another one, or clears it. **By kind** / **By
 category** sets how the list is grouped; this choice is saved in the browser as `studio.definitions.group`. The
-category filter shows one category or the uncategorized definitions. `PUT /stores/{s}/definitions/{id}/category` takes
-`{category}` and returns `{definition, category}`. A `null` or blank value clears the category. Names are trimmed,
+category filter shows one category or the uncategorized definitions; the built-in choices (All categories,
+Uncategorized) are listed apart from the project's categories, and the built-in group is headed *— Uncategorized —* in
+italics, so a category literally named Uncategorized is never mistaken for it. A filtered category that loses its last
+definition sets the filter back to All categories, so a category made again later with that name does not narrow the
+list. A save answered after the user opened another definition's form closes only its own form.
+`PUT /stores/{s}/definitions/{id}/category` takes `{category}` and returns `{definition, category}`. An explicit `null`
+or blank value clears the category; a body without `category` (or no body) is refused (400 `invalid_category`), never
+read as a clear. Names are trimmed,
 inner whitespace is collapsed, and the limit is 64 characters on one line (`invalid_category`). A name that differs
 only in case from a category the actor can see in that project uses the existing spelling. Setting a category requires
 `edit` and a definition visible to the actor.
