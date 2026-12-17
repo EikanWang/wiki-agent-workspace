@@ -2001,7 +2001,11 @@ which close with Escape.
 
   The conversation is kept in the workspace: reopening New Project / Agent continues your latest open conversation,
   **New conversation** starts another, and **Earlier conversations** lists them (one that created its project offers
-  **Open project**). A workspace made by an older version needs an update in Settings first.
+  **Open project** until the project is removed). When you refine a plan, the agent receives the latest valid
+  plan you have kept open, including its workflows and Agent instructions. If a send fails, retrying the same
+  message in the panel reuses the original request. You can close the panel or switch workspaces while a project
+  is being created; it will stay in its original workspace without taking you back there.
+  A workspace made by an older version needs an update in Settings first.
 - **Coming back.** After a reload, Agent Studio opens the same workspace, project and component again, and a workflow
   keeps its selection and viewport.
 - **Inspecting IDs.** Studio shows names and revision numbers for components and numbers each run in its history.

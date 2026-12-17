@@ -118,9 +118,14 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const [renamed, setRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   const teams = section === "teams";
   const [naming, setNaming] = useState(false);
-  const [planning, setPlanning] = useState(false);
+  const [planning, showPlanner] = useState(false);
   const [library, setLibrary] = usePersistentState("studio.library", false);
   const navigation = useRef(0);
+  const plannerNavigation = navigation.current;
+  const setPlanning = (open: boolean) => {
+    if (planning && !open) navigation.current++;
+    showPlanner(open);
+  };
   useEffect(() => () => { navigation.current++; }, []);
   const [stores, setStores] = useState<{ default: string; stores: StoreStatus[] } | null>(null);
   // the projects of one store: never shown for another (a switch, or a fallback from a removed store)
@@ -331,7 +336,13 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           <button type="button" className="btn small" onClick={() => setNaming(false)}>Close</button>
         </form>}
         {planning && inProject && store && st?.ready && <StudioProjectAgent key={store} store={store} onClose={() => setPlanning(false)}
-          onCreated={(c) => { refresh(); navigate({ store, project: c.project, item: c.first }); setMsg({ text: `Project ${c.name} created with ${c.workflows.length} workflow${c.workflows.length === 1 ? "" : "s"}` }); }}
+          onCreated={(c) => {
+            if (activeStore.current !== store) return;
+            refresh();
+            if (navigation.current !== plannerNavigation) return;
+            navigate({ store, project: c.project, item: c.first });
+            setMsg({ text: `Project ${c.name} created with ${c.workflows.length} workflow${c.workflows.length === 1 ? "" : "s"}` });
+          }}
           onOpen={(id) => { refresh(); openProject(id); }} />}
         {settings && <StudioSettings key={store} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
           selected={selected} empty={projects?.length === 0 && !listFailed} onRemoved={removed}

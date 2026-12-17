@@ -521,7 +521,8 @@ the host's agent CLIs, using the workflow grammar from [Designer discussion](#de
   questions is `409 stale_questions`. The answers are written into the message as `question → choices; own answer`.
   The prompt is the workflow limits (`discussion.LIMITS`), the release's actions, Waits, Ends and types
   (read on a project made in a rolled-back savepoint), and the last 24 messages with each question asked and its
-  choices. The author's first message (the brief) is always included whole, and their newest words whole up to
+  choices. Each fresh session also receives the complete design of the latest valid open plan, even when the
+  plan predates that window. The author's first message (the brief) is always included whole, and their newest words whole up to
   48000 characters (older ones shortened). Discuss answers `{reply, questions: [{question, choices, multiple}], ready}` (at most 5 questions of at most
   6 choices; a plain string is an open question). Propose adds the shared grammar of Agents and graphs
   (`discussion.GRAMMAR`, `discussion.PATTERNS`) and answers `{reply, assumptions, project: {name, summary}, agents,

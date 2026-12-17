@@ -150,6 +150,87 @@ test("a project is planned from requirements and answers sent with Plan project,
   expect(errs).toEqual([]);
 });
 
+test("lost start and turn responses retry the original requests, then identical new messages get fresh IDs", async ({ page, request }) => {
+  const { call } = await login(page);
+  const { panel } = await newStore(page, "projagentretry");
+  const pa = await open(panel);
+  const starts: string[] = [], turns: string[] = [];
+  for (const [pattern, ids] of [["**/planner/threads", starts], ["**/planner/threads/*/messages", turns]] as const) {
+    await page.route(pattern, async route => {
+      ids.push(route.request().postDataJSON().requestId);
+      const response = await route.fetch();
+      if (ids.length === 1) await route.fulfill({ status: 502, json: { error: { code: "lost", message: "Lost reply" } } });
+      else await route.fulfill({ response });
+    });
+  }
+  await pa.getByTestId("as-pa-provider").selectOption("opencode");
+  await pa.getByTestId("as-pa-start").click();
+  await expect(pa.getByTestId("as-pa-error")).toContainText("Lost reply");
+  await pa.getByTestId("as-pa-start").click();
+  await expect(pa).toHaveAttribute("data-state", "ready");
+  expect(starts).toEqual([starts[0], starts[0]]);
+  await request.post("/e2e/agent-replies", { data: [QUESTIONS, block({ reply: "Second turn." })] });
+  await pa.getByTestId("as-pa-text").fill(NEEDS);
+  await pa.getByTestId("as-pa-discuss").click();
+  await expect(pa.getByTestId("as-pa-error")).toContainText("Lost reply");
+  await pa.getByTestId("as-pa-discuss").click();
+  await answered(pa, 1);
+  expect(turns).toEqual([turns[0], turns[0]]);
+  await pa.getByTestId("as-pa-text").fill(NEEDS);
+  await pa.getByTestId("as-pa-discuss").click();
+  await expect(await answered(pa, 2)).toContainText("Second turn.");
+  expect(turns[2]).not.toBe(turns[0]);
+  const history = await call("GET", "/studio/stores/projagentretry/planner");
+  expect(history.body.threads).toHaveLength(1);
+  expect(history.body.threads[0].messages).toBe(4);
+});
+
+for (const leave of ["close", "switch"]) test(`a delayed create cannot navigate after planner ${leave}`, async ({ page, request }) => {
+  const { call, errs } = await login(page);
+  const store = `projagent${leave}`;
+  const { panel, view } = await newStore(page, store);
+  const pa = await open(panel);
+  await startThread(pa);
+  await request.post("/e2e/agent-replies", { data: [block(plan("Delayed project"))] });
+  await pa.getByTestId("as-pa-text").fill(NEEDS);
+  await pa.getByTestId("as-pa-propose").click();
+  await answered(pa, 1);
+  let release!: () => void, created!: (id: string) => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const committed = new Promise<string>(resolve => { created = resolve; });
+  await page.route("**/planner/messages/*/create", async route => {
+    const response = await route.fetch();
+    created((await response.json()).project);
+    await hold;
+    await route.fulfill({ response });
+  });
+  await pa.getByTestId("as-pa-create").click();
+  const id = await committed;
+  if (leave === "close") await pa.getByTestId("as-pa-close").click();
+  else await panel.getByTestId("as-store").selectOption("default");
+  await expect(pa).toHaveCount(0);
+  const received = page.waitForResponse(response => response.url().endsWith("/create"));
+  release();
+  await received;
+  if (leave === "close") {
+    await expect(panel.getByTestId("as-picker-project").locator(`option[value="${id}"]`)).toHaveCount(1);
+    const removed = await call("POST", `/studio/stores/${store}/projects/${id}/remove`, { confirm: id });
+    expect(removed.status).toBe(200);
+  } else {
+    await expect(view).toHaveAttribute("data-store", "default");
+    await expect(panel.getByTestId("as-project-new")).toBeEnabled();
+  }
+  await expect(view).toHaveAttribute("data-project", "");
+  if (leave === "close") {
+    await open(panel);
+    await pa.getByTestId("as-pa-thread").click();
+    await expect(pa.getByTestId("as-pa-done")).toContainText("project was removed");
+    await expect(pa.getByTestId("as-pa-open")).toBeDisabled();
+    await expect(pa.getByTestId("as-pa-open-plan")).toBeDisabled();
+  }
+  expect(errs).toEqual([]);
+});
+
 test("Ctrl+Enter in an answer sends the answers once, and the list of conversations follows", async ({ page, request }) => {
   const { errs } = await login(page);
   const { panel } = await newStore(page, "projagent2");

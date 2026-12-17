@@ -27,6 +27,19 @@ type Answer = { choices: string[]; custom: string };
 
 const errorsOf = (l: Diag[] | undefined) => (l ?? []).filter((d) => (d.severity ?? "error") === "error");
 
+/** A failed POST may already have committed. Retry the same payload against its original receipt. */
+function useRetryPost<T>(tag: string) {
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  return async (path: string, body: object) => {
+    const key = JSON.stringify([path, body]);
+    const id = attempt.current?.key === key ? attempt.current.id : requestId(tag);
+    attempt.current = { key, id };
+    const result = await spost<T>(path, { ...body, requestId: id });
+    attempt.current = null;
+    return result;
+  };
+}
+
 export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }: {
   store: string;
   /** A project was created from a plan: refresh the projects and open its first workflow. */
@@ -36,6 +49,8 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
   onClose: () => void;
 }) {
   const base = storePath(store);
+  const startThread = useRetryPost<Thread>("planner-thread");
+  const postTurn = useRetryPost<{ answer: string }>("planner-msg");
   const [status, setStatus] = useState<Status | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [cli, setCli] = useState<CliChoice>({ provider: "", model: "", variant: "" });
@@ -111,7 +126,7 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
   const start = async () => {
     setError(null); setBusy(true);
     try {
-      const t = await spost<Thread>(`${base}/planner/threads`, { provider: cli.provider, model: cli.model.trim(), variant: cli.variant, requestId: requestId("planner-thread") });
+      const t = await startThread(`${base}/planner/threads`, { provider: cli.provider, model: cli.model.trim(), variant: cli.variant });
       want.current = t.thread;
       setThread(t); setDraft(null); setAwaiting(null);
       setStatus((s) => s && { ...s, threads: [{ thread: t.thread, title: t.title, provider: t.provider, model: t.model, variant: t.variant, messages: 0, project: null }, ...s.threads] });
@@ -123,8 +138,8 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
     const id = thread.thread, sent = text;
     sending.current = true; setError(null); setBusy(true);
     try {
-      const r = await spost<{ answer: string }>(`${base}/planner/threads/${cap(id)}/messages`, { text: text.trim(), mode,
-        ...(asking && items.length ? { answers: { to: asking.message, items } } : {}), requestId: requestId("planner-msg") });
+      const r = await postTurn(`${base}/planner/threads/${cap(id)}/messages`, { text: text.trim(), mode,
+        ...(asking && items.length ? { answers: { to: asking.message, items } } : {}) });
       // only what was sent leaves the box: words typed while it was being sent stay
       setText((cur) => cur === sent ? "" : cur.startsWith(sent) ? cur.slice(sent.length).trimStart() : cur);
       setDraft(null); setPollFailed(0);
@@ -139,8 +154,6 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
     sending.current = true; setError(null); setBusy(true);
     try {
       const c = await spost<Created>(`${base}/planner/messages/${cap(m.message)}/create`, { name: name.trim(), agents, requestId: requestId("planner-create") });
-      await load(id).catch(() => undefined);
-      refreshList();
       onCreated(c);
     } catch (e) {
       setError(errText(e));
@@ -212,12 +225,12 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
           questions={m === asking ? <Questions questions={m.meta.questions ?? []} busy={busy || waiting} answers={answersOf} ready={canSend("discuss") && !!items.length}
             onChange={(by) => setDraft({ to: m.message, by })} onSend={(mode) => void send(mode)} onKey={enter} /> : null}
           onCreate={(name) => void create(m, name)} onDiscard={() => void discard(m)} onFix={() => fix(m)}
-          onOpen={() => thread.project && onOpen(thread.project.project)} />)}
+          onOpen={thread.project?.name ? () => onOpen(thread.project!.project) : undefined} />)}
       </div>
       {waiting && pollFailed > 0 && <div className="as-row small error-text" role="alert" data-testid="as-pa-poll-failed">Couldn&apos;t read the answer; trying again…
         <button className="btn small" onClick={retry} data-testid="as-pa-poll-retry">Retry now</button></div>}
-      {done ? <div className="as-row small" data-testid="as-pa-done">This conversation created the project {thread.project?.name ?? ""}.
-        <button className="btn small primary" onClick={() => onOpen(thread.project!.project)} data-testid="as-pa-open">Open project</button></div> : (
+      {done ? <div className="as-row small" data-testid="as-pa-done">{thread.project?.name ? `This conversation created the project ${thread.project.name}.` : "This project was removed."}
+        <button className="btn small primary" disabled={!thread.project?.name} onClick={() => onOpen(thread.project!.project)} data-testid="as-pa-open">Open project</button></div> : (
         <form className="as-pa-compose" onSubmit={(e) => { e.preventDefault(); void send("discuss"); }}>
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder={thread.messages.length ? "Add details or answer in your own words…" : `e.g. ${PROJECT_EXAMPLE}`}
             aria-label="Message to the Project Agent" data-testid="as-pa-text" onKeyDown={enter} />
@@ -275,7 +288,7 @@ function PlannerMessage({ m, busy, closed, latest, questions, agents, onAgents, 
   latest: boolean;
   /** the open questions' form, for the agent's last answer that asks them */
   questions: React.ReactNode;
-  onCreate: (name: string) => void; onDiscard: () => void; onFix: () => void; onOpen: () => void;
+  onCreate: (name: string) => void; onDiscard: () => void; onFix: () => void; onOpen?: () => void;
 }) {
   // the plan arrives after the message first renders (pending): its name is the default until the author types one
   const [typed, setName] = useState<string | null>(null);
@@ -334,7 +347,7 @@ function PlannerMessage({ m, busy, closed, latest, questions, agents, onAgents, 
             <button type="button" className="btn small" disabled={busy} onClick={onDiscard} data-testid="as-pa-discard">Discard</button>
           </div>
         </form> : <div className="as-row small muted" data-testid="as-pa-closed">{m.planStatus === "created" ? <>Created as {m.meta.created?.name ?? "a project"}.
-          <button className="btn small" onClick={onOpen} data-testid="as-pa-open-plan">Open project</button></>
+          <button className="btn small" disabled={!onOpen} onClick={onOpen} data-testid="as-pa-open-plan">Open project</button></>
           : m.planStatus === "discarded" ? "Discarded." : "Not used: another plan of this conversation was created."}</div>}
       </div>}
     </div>

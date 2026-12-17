@@ -261,3 +261,36 @@ async def test_creating_one_plan_closes_the_other_open_plans_of_the_conversation
     r = await api.post(f"{h.base}/planner/messages/{first['message']}/create", json={"agents": "local"})
     assert r.status_code == 409 and r.json()["error"]["code"] == "plan_closed"
     assert await _projects(h) == ["Support desk two"]
+    pid = made["project"]
+    await h.ok("post", f"/projects/{pid}/remove", {"confirm": pid})
+    history = await h.ok("get", f"/planner/threads/{t}")
+    assert history["project"] == {"project": pid, "name": None}
+    assert history["messages"][-1]["planStatus"] == "created"
+
+
+async def test_refinement_keeps_the_complete_latest_open_design_and_repairs_bad_shapes(api, settings):
+    settings.workflows = {"live_models": True}
+    await init(api)
+    h = Http(api)
+    t = (await h.ok("post", "/planner/threads", LIVE))["thread"]
+    old = plan()
+    old["project"]["name"] = "Discarded version"
+    original = plan()
+    original["agents"][-1] = dict(SUMMARY, instructions="Compare each source twice and report missing dates.")
+    _queue(original, old)
+    _, first = await _say(h, t, NEEDS, mode="propose")
+    _, second = await _say(h, t, "Another option", mode="propose")
+    await h.ok("post", f"/planner/messages/{second['message']}/discard", {})
+    malformed = plan()
+    malformed["workflows"][1]["workflow"]["returns"] = [1]
+    bad_loop = plan()
+    bad_loop["workflows"][0]["workflow"]["nodes"]["Repeat"] = {"kind": "loop", "data": [1]}
+    _queue(malformed, bad_loop, original)
+    _, refined = await _say(h, t, "Change only the first workflow", mode="propose")
+    assert refined["status"] == "done" and refined["plan"]["valid"]
+    prompt, retry, last = [turn["prompt"] for turn in _turns()[-3:]]
+    design = prompt.split("Latest open valid design.", 1)[1].splitlines()[1]
+    assert json.loads(design) == first["plan"]["design"]
+    assert "workflows.1.workflow.returns: returns must be a list" in retry
+    assert "workflows.0.workflow.nodes.Repeat.data: data must be an object" in last
+    assert await _projects(h) == []

@@ -93,7 +93,9 @@ def thread_view(db, actor: str, thread_id: str) -> dict[str, Any]:
     answered = {(loads(r["meta"]) or {}).get("answers", {}).get("to") for r in rows if r["role"] == "author"}
     project = None
     if t["project_id"]:
-        p = db.execute("SELECT name FROM project WHERE project_id=?", (t["project_id"],)).fetchone()
+        # Removal keeps the project ledger for historical references, but drops its Studio metadata.
+        p = db.execute("SELECT p.name FROM project p JOIN project_meta USING(project_id) WHERE project_id=?",
+                       (t["project_id"],)).fetchone()
         project = {"project": t["project_id"], "name": p[0] if p else None}
     return {"thread": t["thread_id"], "title": t["title"], "provider": t["provider"], "model": t["model"],
             "variant": t["variant"], "project": project, "messages": [_message_view(r, answered) for r in rows]}
@@ -368,6 +370,14 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
     hist = _history(db, t["thread_id"], q["seq"] if q else ans["seq"])
     if hist:
         parts += ["", "The conversation so far:", *hist]
+    # Each turn runs in a fresh CLI session. The last usable design can predate the history window.
+    previous = db.execute("SELECT plan FROM planner_message WHERE thread_id=? AND seq<? AND plan_status='open' "
+                          "AND json_extract(plan, '$.valid')=1 ORDER BY seq DESC LIMIT 1",
+                          (t["thread_id"], ans["seq"])).fetchone()
+    if previous:
+        parts += ["", "Latest open valid design. When refining it, preserve all other workflows, graph wiring, "
+                  "Agent instructions and interfaces. Return the whole updated design when asked to plan.",
+                  service.canonical(loads(previous[0])["design"])]
     words = q["text"] if q is not None and q["text"] else (
         "Design the project from our conversation so far." if ans["mode"] == "propose" else "")
     parts += ["", "The author's message:", words]
@@ -406,6 +416,7 @@ def _where(i: int, d: dict[str, Any]) -> dict[str, Any]:
     p = d.get("path") or ""
     if p.startswith("design.agents"):
         return dict(d, path=p.replace("design.agents", "agents", 1))
+    p = p.removeprefix("design.workflow.")
     return dict(d, path=f"workflows.{i}.workflow" + (f".{p}" if p else ""))
 
 

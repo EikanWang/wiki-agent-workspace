@@ -802,6 +802,33 @@ def _design_problems(design: Any) -> list[dict[str, Any]]:
     wf = design.get("workflow")
     if not isinstance(wf, dict):
         out.append(service.diag("design.workflow", "invalid_design", "workflow is the whole graph (an object)"))
+    else:
+        # Preview and diff traverse the graph even when semantic validation finds errors. Check the
+        # container shapes they rely on first so malformed CLI replies go through diagnostic repair.
+        statuses = wf.get("returns", ["completed"])
+        if not isinstance(statuses, list) or not all(isinstance(x, str) for x in statuses):
+            out.append(service.diag("design.workflow.returns", "bad_returns", "returns must be a list of status names"))
+
+        def scope(graph, path):
+            for key in ("data", "nodes"):
+                if not isinstance(graph.get(key, {}), dict):
+                    out.append(service.diag(f"{path}.{key}", "invalid_design", f"{key} must be an object"))
+            if not isinstance(graph.get("nodes"), dict):
+                return
+            for name, node in graph["nodes"].items():
+                where = f"{path}.nodes.{name}"
+                if not isinstance(node, dict) or not isinstance(node.get("kind"), str):
+                    out.append(service.diag(where, "invalid_design", "each node must be an object with a kind"))
+                elif node["kind"] == "loop":
+                    scope(node, where)
+                elif node["kind"] == "fork":
+                    arms = node.get("arms", [])
+                    if not isinstance(arms, list) or any(not isinstance(a, dict) or not isinstance(a.get("node"), str)
+                                                        for a in arms):
+                        out.append(service.diag(f"{where}.arms", "invalid_design", "fork arms must list node targets"))
+                elif node["kind"] == "workflowAgent" and not isinstance(node.get("workflow"), dict):
+                    out.append(service.diag(f"{where}.workflow", "invalid_design", "workflow must be an object"))
+        scope(wf, "design.workflow")
     return out
 
 
