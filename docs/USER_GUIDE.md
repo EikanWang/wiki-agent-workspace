@@ -1644,8 +1644,8 @@ profile (see **Runs** below). See
   call. Fixture runs are labelled **SYNTHETIC**.
   - **live model calls** (when the Agent leaves are adopted onto a live model profile, below) runs the revision
     with real model answers. It needs typed or stored inputs, never a fixture's, and the run is labelled **LIVE**.
-    It is off unless `live_models = true` is set in `[workflows]` of `config.toml`, because each call spends the
-    provider account's credits.
+    Each call spends the provider account's credits. Enable calls until restart in **Agent Studio → Runs & history
+    → Launch → Live model calls**, or set `[workflows] live_models = true` in `config.toml` for the startup default.
 - **Unsaved work.** An edited value, a schema draft, a correction and typed run inputs are unsaved until you save or
   submit them. Changing the observer, the revision, the node, the view or the tab then asks first: **Save** (for
   an edited value), **Discard** or **Cancel**. Commit binding keeps the inspector open on the new revision.
@@ -2072,8 +2072,9 @@ which close with Escape.
       (the agent CLIs this host enables), then a **Model** (suggested from that provider, or typed; empty means
       the provider's default). Apply makes the Model **Live <provider> <model>** once, and Agents that choose the
       same pair share it. The generated Skill then describes the ports and outcomes in plain words for the model.
-      This is the only way to opt in. It's offered only when the host's settings allow live models
-      (`[workflows] live_models = true`) and enable that provider; a project can't turn it on. Each run spends that
+      The host owner can switch **Live model calls** on or off in **Runs & history → Launch**, even before freezing.
+      This takes effect immediately across projects, Studio Copilot and native workflows. Restarting restores
+      `[workflows] live_models` from `config.toml` (off by default). The provider must be enabled. Each run spends that
       account's credits. The host is checked again at Apply, at launch and at every call, so a run is refused if
       live models were turned off or the provider was disabled since.
     - The workflow gives a live Agent no tools: it answers from its inputs. That's not a sandbox, though. What the

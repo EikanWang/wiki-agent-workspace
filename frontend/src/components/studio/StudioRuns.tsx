@@ -8,6 +8,7 @@ import {
 } from "../agentStudioApi";
 import { type Base, baseOf, cap, errText, j, type Msg, short, Status, ValueInput } from "./common";
 import { RunPins } from "./StudioCatalog";
+import { setHostLive, useLive } from "./useLive";
 import type { ValueVersion } from "./StudioData";
 
 export const TERMINAL = new Set(["completed", "failed", "cancelled", "partial"]);
@@ -44,6 +45,14 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
   // the run this form launched: its line reads the run's status from the run list as it is followed
   const [launched, setLaunched] = useState<{ run: string; status: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const host = useLive(base);
+  const [savingLive, setSavingLive] = useState(false);
+  const changeLive = async (live: boolean) => {
+    setSavingLive(true);
+    try { await setHostLive(live); setMsg(null); }
+    catch (e) { setMsg({ text: errText(e), error: true }); }
+    finally { setSavingLive(false); }
+  };
   const panel = useRef<HTMLDivElement>(null);
   const jump = (selector: string) => {
     const el = panel.current?.querySelector<HTMLElement>(selector);
@@ -111,6 +120,11 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
       </div>
       <fieldset className="wf-fieldset as-launch" data-testid="as-launch">
         <legend>Launch</legend>
+        {host && <div className="as-row small">
+          <label><input type="checkbox" checked={host.live} disabled={busy || savingLive || !!studioToken()}
+            onChange={(e) => void changeLive(e.target.checked)} /> Live model calls</label>
+          <span className="muted">Host-wide until restart · uses provider credits{studioToken() ? " · owner only" : ""}</span>
+        </div>}
         {!view.revisions.length ? <div className="small muted">Freeze the workflow first: a run starts on a frozen revision.</div> : <>
           <label className="small">revision{" "}
             <select value={number ?? ""} onChange={(e) => setNumber(Number(e.target.value))} data-testid="as-run-revision">
@@ -145,7 +159,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
               {rules.map((r, i) => <div key={r.id} className="small" data-testid="as-run-rule" data-site={r.site} data-kind={r.kind}>{r.kind} at <code>{r.site}</code>{r.round ? ` Round ${r.round}` : ""}{r.expr ? `: ${r.expr}` : ""} <button type="button" className="link-btn" onClick={() => setRules(rules.filter((_, n) => n !== i))}>remove</button></div>)}
             </div>
           )}
-          <button className="btn primary small" disabled={busy || !rev || rev.revision !== pick?.revision} onClick={() => void launch()} data-testid="as-launch-go">Launch</button>
+          <button className="btn primary small" disabled={busy || savingLive || !rev || rev.revision !== pick?.revision} onClick={() => void launch()} data-testid="as-launch-go">Launch</button>
         </>}
         <Status msg={msg ?? (launched ? { text: `run ${short(launched.run)} launched (${runs.find((x) => x.id === launched.run)?.status ?? launched.status})` } : null)} />
       </fieldset>

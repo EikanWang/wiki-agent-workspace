@@ -8,25 +8,13 @@ import { type Item, requestId, sget, spost, storePath } from "../agentStudioApi"
 import { cap, errText, type Msg, revisions, Status } from "./common";
 import { type EditorCtx, Outcomes, PortList, useTypes } from "./StudioEditors";
 import { useModelList } from "../NativeCanvas";
+import { useLive } from "./useLive";
 
 type Body = Record<string, unknown>;
 type LiveChoice = { provider: string; model: string };
 interface AgentView {
   definition: string; name: string; revision: string; number: number; body: Body; latest: { revision: string; number: number }; generatedSkill: boolean;
   liveModel: LiveChoice | null; draft: string | null;
-}
-/** What this host offers a live Model (`GET /studio/stores/{name}/live`): read once per store. */
-interface LiveOpts { live: boolean; providers: string[]; choices: string[]; behaviour?: Record<string, string>; provider: string }
-const liveOpts = new Map<string, Promise<LiveOpts>>();
-function useLive(base: string): LiveOpts | null {
-  const [o, setO] = useState<LiveOpts | null>(null);
-  useEffect(() => {
-    let alive = true, p = liveOpts.get(base);
-    if (!p) { p = sget<LiveOpts>(`${base}/live`); p.catch(() => liveOpts.delete(base)); liveOpts.set(base, p); }
-    p.then((x) => { if (alive) setO(x); }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [base]);
-  return o;
 }
 const LIVE = "__live";
 export interface Applied { definition: string; name: string; revision: string; number: number; handler: string }
@@ -129,7 +117,7 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
   };
   const models = revisions(items, "model"), skills = revisions(items, "skill");
   const canLive = !!lo?.live && lo.providers.length > 0;
-  const liveNote = !lo ? "" : !lo.live ? "Live models are off on this host ([workflows] live_models in its settings): a project can't turn them on."
+  const liveNote = !lo ? "" : !lo.live ? "Live model calls are off. The host owner can enable them in Runs & history → Launch."
     : !lo.providers.length ? "This host enables no agent CLI that answers live." : "";
   return (
     // a div, not a form: the port and outcome rows are forms of their own

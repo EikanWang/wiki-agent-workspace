@@ -10,7 +10,14 @@ export const short = (id: string) => id.slice(0, 11);
 export const diagsOf = (e: unknown): Diag[] => (e instanceof ApiError && Array.isArray(e.details?.diagnostics) ? (e.details.diagnostics as Diag[]) : []);
 export const errText = (e: unknown): string => {
   if (!(e instanceof ApiError)) return e instanceof Error ? e.message : String(e);
-  const ds = diagsOf(e);
+  const diagnostics = diagsOf(e);
+  const ds = diagnostics.filter((d) => d.code !== "live_off");
+  if (e.code === "live_off" || ds.length !== diagnostics.length) {
+    const hint = "Live model calls are off. The host owner can enable them in Runs & history → Launch.";
+    const other = ds.map((d) => `${d.path}: ${d.message}`);
+    if (e.code !== "live_off" && !ds.some((d) => d.code === e.code)) other.unshift(e.message);
+    return [hint, ...other].join(" ");
+  }
   return `${e.code}: ${e.message}${e.location ? ` (at ${e.location})` : ""}${ds.length ? ` — ${ds.map((d) => `${d.path}: ${d.message}`).join("; ")}` : ""}`;
 };
 

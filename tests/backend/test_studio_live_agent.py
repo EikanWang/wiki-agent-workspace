@@ -127,10 +127,15 @@ async def test_a_live_run_is_refused_at_launch_when_the_host_no_longer_calls_it(
     c = (await _apply(h, c, "a2", interface=CHECKER)).json()
     w = await h.component(p, "workflow", "Wiki reader", flat_graph(r, c))
     ins = {"question": await h.input(p, "question", "Text", "Q?"), "evidence": await h.input(p, "evidence", "Text", "E.")}
-    settings.workflows = {"live_models": False}
+    url = "/api/v1/studio/live"
+    assert (await h.api.post(url, json={"live": False})).status_code == 200
+    assert (await h.api.post(url, json={"live": "false"})).status_code == 400
+    denied = await h.api.post(url, json={"live": True}, headers={"X-Studio-Token": "project"})
+    assert denied.status_code == 403
+    assert (await h.ok("get", "/live"))["live"] is False
     off = await h.api.post(f"{h.base}/runs", json={"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
     assert off.status_code == 422 and off.json()["error"]["code"] == "live_off", off.text
-    settings.workflows = {"live_models": True}
+    assert (await h.api.post(url, json={"live": True})).json() == {"live": True}
     app.ctx.providers.adapters.pop("codex")  # the host no longer enables that CLI
     gone = await h.api.post(f"{h.base}/runs", json={"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r2"})
     assert gone.status_code == 422 and gone.json()["error"]["code"] == "provider_unavailable"

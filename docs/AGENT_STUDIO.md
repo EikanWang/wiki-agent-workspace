@@ -68,6 +68,9 @@ It's an explicit opt-in per Agent; nothing global changes. The host's settings d
 - `[workflows] live_models` must be on, and the provider must be enabled. Otherwise Apply refuses (`live_off`,
   `provider_unavailable`), as do launch (`runs.live_problems`) and the call itself (`Fail`).
 - `GET /stores/{store}/live` reports whether live is on and which providers are enabled.
+- The local owner can change the host-wide setting in **Runs & history → Launch → Live model calls**
+  (`POST /live {"live": true}` or `false`). Restart restores the configured default. A Studio principal token
+  cannot change this setting.
 - It isn't a test double, so test faults never act on it. **Agent from Library…** stays off there: a Project's reusable Agents are its own
 components.
 

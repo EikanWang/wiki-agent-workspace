@@ -225,6 +225,25 @@ test("Agent Studio: a workflow drawn from a blank project is frozen, run and ste
 
   // a debug run held at A by a breakpoint: step, then continue
   await wf.getByTestId("as-run-mode").selectOption("debug");
+  const live = wf.getByRole("checkbox", { name: "Live model calls" });
+  await expect(live).toBeChecked();
+  try {
+    await live.click(); // checked state follows the server response
+    await expect(live).not.toBeChecked();
+    await expect(wf.getByTestId("as-launch-go")).toBeEnabled();
+    expect((await call("GET", `/studio/stores/${store}/live`)).body.live).toBe(false);
+    const diagnostics = ["Reviewer", "Writer"].map(name => ({ code: "live_off", path: `agents.${name}.model.provider`, message: `${name}: calls off` }));
+    await page.route(`**/studio/stores/${store}/runs`, route => route.fulfill({ status: 422, json: {
+      error: { ...diagnostics[0], details: { diagnostics } },
+    } }), { times: 1 });
+    await wf.getByTestId("as-launch-go").click();
+    await expect(wf.getByTestId("as-launch").getByTestId("as-msg")).toHaveText(
+      "The run was not launched — Live model calls are off. The host owner can enable them in Runs & history → Launch.");
+    await live.click();
+    await expect(live).toBeChecked();
+  } finally {
+    await call("POST", "/studio/live", { live: true });
+  }
   await wf.getByTestId("as-run-rule-site").selectOption("A");
   await wf.getByTestId("as-run-rule-add").click();
   await expect(wf.locator('[data-testid="as-run-rule"][data-site="A"]')).toHaveAttribute("data-kind", "break");

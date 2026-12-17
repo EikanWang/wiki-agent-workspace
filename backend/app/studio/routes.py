@@ -308,6 +308,15 @@ def new_agent(name: str, project: str, request: Request, body: dict[str, Any] = 
     return h.session.write(quickagent.create_agent, _actor(request, h), project, body)
 
 
+@router.post("/live")
+def set_live(request: Request, live: bool = Body(embed=True, strict=True), ctx: AppContext = Depends(require_auth_mutating)):
+    """The signed-in owner can change the shared workflow gate until the next service restart."""
+    if request.headers.get(TOKEN_HEADER):
+        raise ApiError(403, "owner_required", "Only the host owner can change live model calls.")
+    ctx.settings.workflows["live_models"] = live
+    return {"live": live}
+
+
 @router.get("/stores/{name}/live")
 def live_options(name: str, ctx: AppContext = Depends(require_auth)):
     """What a project Agent may choose as a live Model on this host: whether the host allows live calls

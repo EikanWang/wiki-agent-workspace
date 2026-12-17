@@ -753,8 +753,9 @@ read-only only for codex and antigravity (their read-only sandbox). opencode run
 which allows every action, so the model is offered opencode's own tools inside the scratch folder. In that call it
 used none. This is why ADP-01 is recorded as failed.
 
-**Turning it on.** Live calls cost the provider account's credits, so they are off by default. Set
-`live_models = true` in `[workflows]` of `config.toml` (see [CONFIGURATION.md](CONFIGURATION.md)). Without it a
+**Turning it on.** Live calls cost the provider account's credits, so they are off by default. The owner can use
+**Agent Studio → Runs & history → Launch → Live model calls** until restart or set `live_models = true` in
+`[workflows]` of `config.toml` for startup (see [CONFIGURATION.md](CONFIGURATION.md)). While off, a
 check or a live run is refused with 400 `LIVE_OFF`.
 
 **The isolated check.** `POST /library/models/{name}/check {ref}` calls one profile revision once with a small
