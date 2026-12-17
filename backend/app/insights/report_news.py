@@ -34,20 +34,41 @@ def _merge_references(entry: str, block: str, mark: re.Match) -> str:
 
 def consolidate(text: str, *, reclassified: bool = False) -> str:
     """Run after the baseline check: extensions keep their origin, but don't count as new."""
-    if '🆕' not in text and '➕' not in text:
+    if not reclassified and '🆕' not in text and '➕' not in text:
         return text
     lines = text.splitlines()
-    # Use Markdown block boundaries so wrapped descriptions, links and sublists travel with a bullet.
+    # A list item's range includes every descendant. Only its own paragraph decides whether
+    # to move it. Nested marked items take ownership of their own lines, even under a new item.
     blocks = {}
     headings = {}
+    list_ends = {}
+    owner = {}
     for token in MarkdownIt().parse(text):
         if not token.map:
             continue
         start, end = token.map
         if token.type == 'heading_open' and token.level == 0:
             headings[start] = int(token.tag[1])
-        if token.type in ('paragraph_open', 'list_item_open', 'fence', 'code_block'):
-            blocks.setdefault(start, (end, token.type))
+        if token.type == 'list_item_open':
+            list_ends[start] = end
+        if token.type in ('paragraph_open', 'fence', 'code_block'):
+            if token.type == 'paragraph_open' and start in list_ends:
+                if any(_MARK.search(line) for line in lines[start:end]):
+                    stop = list_ends[start]
+                    while stop > end and not lines[stop - 1].strip():
+                        stop -= 1
+                    for j in range(start, stop):
+                        owner[j] = start
+            elif token.type == 'paragraph_open' and lines[start].startswith('**Summary:**'):
+                # Some writers omit both the blank line and the list prefix before the first entry.
+                end = next((j for j in range(start + 1, end) if _MARK.search(lines[j])), end)
+            blocks[start] = (end, token.type)
+
+    details = {}
+    for j, parent in owner.items():
+        if j >= blocks[parent][0]:
+            indent = len(lines[parent]) - len(lines[parent].lstrip())
+            details.setdefault(parent, []).append(lines[j][indent:])
 
     body, notes, candidates = [], [], []
     body_headings = []
@@ -55,6 +76,9 @@ def consolidate(text: str, *, reclassified: bool = False) -> str:
     level = 0
     i = 0
     while i < len(lines):
+        if i in owner and owner[i] != i:
+            i += 1
+            continue
         line = lines[i]
         if i in headings:
             title = line.lstrip('# ').strip(' *#')
@@ -70,19 +94,21 @@ def consolidate(text: str, *, reclassified: bool = False) -> str:
         end, kind = blocks.get(i, (i + 1, ''))
         original = lines[i:end]
         block = '\n'.join(original).rstrip()
+        children = '\n'.join(details.get(i, [])).rstrip()
+        bullet = i in list_ends
         i = end
         if kind not in ('fence', 'code_block') and _MARK.search(block):
-            if not level and kind == 'paragraph_open' and not _MARK.match(block):
+            if not level and not bullet and kind == 'paragraph_open' and not _MARK.match(block):
                 # A sentence or table may discuss unrelated work too. Keep its context in place.
                 body.append(_MARK.sub(r'**\2**', block))
                 for line in original:
                     if _MARK.search(line):
-                        candidates.append((False, line.strip(' |').replace(' | ', ' — ')))
+                        candidates.append((False, line.strip(' |').replace(' | ', ' — '), ''))
             else:
-                candidates.append((bool(level), _BULLET.sub('', block)))
+                candidates.append((bool(level), _BULLET.sub('', block), children))
         elif not level:
             body.extend(original)
-        elif block and block not in notes and not (reclassified and block.startswith('**Summary:**')):
+        elif block and block not in notes:
             notes.append(block)
 
     # Prefer the dedicated entries over incidental mentions. Keep additional citations and the
@@ -90,7 +116,8 @@ def consolidate(text: str, *, reclassified: bool = False) -> str:
     items: list[str] = []
     seen: dict[str, int] = {}
     names, extensions = [], []
-    for _, block in sorted(candidates, key=lambda pair: not pair[0]):
+    extra = False
+    for dedicated, block, children in sorted(candidates, key=lambda pair: not pair[0]):
         def collect(m: re.Match) -> str:
             key = store.new_key(m[2])
             if key not in seen:
@@ -104,13 +131,21 @@ def consolidate(text: str, *, reclassified: bool = False) -> str:
 
         entry = _MARK.sub(collect, block)
         if _MARK.search(entry):
+            extra |= not dedicated
             items.append('- ' + entry)
+            index = len(items) - 1
+        else:
+            index = seen[store.new_key(_MARK.search(block)[2])]
+        # A duplicate parent may still carry unique, unmarked sub-bullets.
+        if children and children not in items[index]:
+            items[index] += '\n' + children
 
     if not items and not had_section:
         return text
-    if items and sum(note.startswith('**Summary:**') for note in notes) != 1:
+    if extra or reclassified or sum(note.startswith('**Summary:**') for note in notes) != 1:
         notes = [note for note in notes if not note.startswith('**Summary:**')]
-        notes.insert(0, _summary(names, extensions))
+        if items:
+            notes.insert(0, _summary(names, extensions))
     # A section made entirely of moved bullets would otherwise leave an empty heading.
     end = len(body)
     for start in reversed(body_headings):

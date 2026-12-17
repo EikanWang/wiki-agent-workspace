@@ -38,6 +38,38 @@ def test_report_news():
     assert inline.startswith("## 🆕 What's new") and '## Changes' not in inline and '## Numbers' in inline
 
 
+def test_report_news_nested_items_keep_their_context():
+    text = ("## Changes\n- Fix crash\n  - 🆕 **Foo** support\n- Fix hang\n\n"
+            "## 🆕 What's new\n\n- 🆕 **Foo** feature")
+    out = report_news.consolidate(text)
+    assert out.endswith("## Changes\n- Fix crash\n- Fix hang\n")
+    assert out.count("🆕 **Foo**") == 1 and "**Foo** feature" in out
+
+    nested = ("## Changes\n- 🆕 **Foo** support\n  - Keep this detail\n    - 🆕 **Bar** option\n"
+              "    - More detail\n  - Keep this too\n- Fix hang\n\n"
+              "## 🆕 What's new\n\n- 🆕 **Foo** feature\n  - Original detail")
+    out = report_news.consolidate(nested)
+    assert "- 🆕 **Foo** feature\n  - Original detail\n  - Keep this detail\n    - More detail\n  - Keep this too\n- 🆕 **Bar** option" in out
+    assert out.count("🆕 **Foo**") == 1 and out.endswith("## Changes\n- Fix hang\n")
+    assert report_news.consolidate(out) == out
+
+
+def test_report_news_summary_tracks_surviving_items():
+    summary = "**Summary:** A faster cache."
+    head = f"# Week\n\n## 🆕 What's new\n\n{summary}\n"
+    for prefix in ("", "- ", "2. "):
+        out = report_news.consolidate(head + prefix + "🆕 **Cache** feature")
+        assert out == head + "\n- 🆕 **Cache** feature\n"
+    more = head + "- 🆕 **Cache** feature\n\n## Changes\n- 🆕 **Graphs** support"
+    out = report_news.consolidate(more)
+    assert summary not in out and "**Summary:** 2 new additions: Cache, Graphs." in out
+    assert out.count("**Summary:**") == 1
+    filtered, _ = store.unmark(head + "- 🆕 **Cache** feature\n\n## Numbers\n\n42 commits.", {"cache"})
+    assert report_news.consolidate(filtered, reclassified=True) == "# Week\n\n## Numbers\n\n42 commits.\n"
+    extension = report_news.consolidate(head + "- ➕ **Cache** *(extends Storage)*", reclassified=True)
+    assert summary not in extension and "**Summary:** 1 extension: Cache." in extension
+
+
 def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
