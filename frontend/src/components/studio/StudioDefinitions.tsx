@@ -1,7 +1,7 @@
 /* The project's definitions in the Library's component list (AgentStudio.tsx `Components`): grouped by kind or by
    category, narrowed to one category (or the uncategorized ones), and filed under a category, moved to another or
    cleared in place (PUT …/definitions/{id}/category). A category is organisation only: it changes no draft or revision. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type Item, KINDS, type Kind, sput, storePath } from "../agentStudioApi";
 import { usePersistentState } from "../../persist";
 import { cap, errText, type Msg } from "./common";
@@ -13,6 +13,19 @@ type Group = "kind" | "category";
 type Filter = string;
 const catOf = (i: Item) => i.category || null;
 
+// category writes in flight, by store and definition. They live outside any component so that folding the list, or
+// any other remount, cannot reopen a definition to a second write that the first one, answered later, would overwrite.
+const writing = new Set<string>();
+const watchers = new Set<() => void>();
+let writingNow: ReadonlySet<string> = new Set();
+const writeKey = (store: string, def: string) => `${store}\u0000${def}`;
+function markWriting(key: string, on: boolean) {
+  if (on) writing.add(key); else writing.delete(key);
+  writingNow = new Set(writing);
+  watchers.forEach((w) => w());
+}
+const watchWriting = (w: () => void) => { watchers.add(w); return () => { watchers.delete(w); }; };
+
 export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
   store: string; items: Item[]; sel: string | null; onSel: (id: string, kind: Kind) => void; onChanged: () => void; onMsg: (m: Msg) => void;
 }) {
@@ -23,14 +36,7 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
   const [filing, setFiling] = useState<{ id: string; n: number } | null>(null);
   const opened = useRef(0);
   const toggle = (id: string) => setFiling(filing?.id === id ? null : { id, n: ++opened.current });
-  // definitions with a category write in flight, kept here (not in the form) so closing and reopening a form cannot
-  // send a second write that the first one, answered later, would overwrite
-  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const writing = useRef(new Set<string>());
-  const mark = (id: string, on: boolean) => {
-    if (on) writing.current.add(id); else writing.current.delete(id);
-    setPending(new Set(writing.current));
-  };
+  const pending = useSyncExternalStore(watchWriting, () => writingNow);
   /** form `n` of `i` is done: it closes only if it is still the open one; a save always reloads and says so */
   const done = (i: Item, n: number) => (saved?: string | null) => {
     setFiling((f) => f?.n === n ? null : f);
@@ -38,16 +44,16 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
     onChanged();
     onMsg({ text: saved ? `${i.name} filed under ${saved}` : `${i.name} has no category now` });
   };
-  /** one write per definition at a time; a form of it reopened meanwhile shows the old value, so it closes too */
+  /** one write per definition at a time, across remounts of this list (folding it, switching away and back) */
   const save = (i: Item, n: number) => async (category: string | null) => {
-    if (writing.current.has(i.definition)) return;
-    mark(i.definition, true);
+    const key = writeKey(store, i.definition);
+    if (writing.has(key)) return;
+    markWriting(key, true);
     try {
       const r = await sput<{ category: string | null }>(`${storePath(store)}/definitions/${cap(i.definition)}/category`, { category });
-      setFiling((f) => f?.id === i.definition ? null : f);
       done(i, n)(r.category);
     } catch (e) { onMsg({ text: errText(e), error: true }); }
-    finally { mark(i.definition, false); }
+    finally { markWriting(key, false); }
   };
   const counts = new Map<string, number>();
   for (const i of items) { const c = catOf(i); if (c) counts.set(c, (counts.get(c) ?? 0) + 1); }
@@ -103,7 +109,7 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
                 onClick={() => toggle(i.definition)}>#</button>
             </div>
             {filing?.id === i.definition && <CategoryForm key={filing.n} item={i} categories={categories}
-              busy={pending.has(i.definition)} onSave={save(i, filing.n)} onDone={done(i, filing.n)} />}
+              busy={pending.has(writeKey(store, i.definition))} onSave={save(i, filing.n)} onDone={done(i, filing.n)} />}
           </li>)}
         </ul>
       </div>
@@ -122,6 +128,10 @@ function CategoryForm({ item, categories, busy, onSave, onDone }: {
   onDone: () => void;
 }) {
   const [text, setText] = useState(item.category ?? "");
+  // opened while an earlier write of this definition was pending: it shows the old value, so it closes when that ends
+  const stale = useRef(busy);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (stale.current && !busy) onDone(); }, [busy]);
   const list = `as-cat-${item.definition}`;
   const save = (category: string | null) => { if (!busy) onSave(category); };
   const trimmed = text.trim();

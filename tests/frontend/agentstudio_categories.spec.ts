@@ -134,7 +134,7 @@ test("A save answered after switching to another definition's form keeps that fo
   expect(errs).toEqual([]);
 });
 
-test("While a definition's category write is pending, a reopened form of it cannot send another; other definitions stay open to edit", async ({ page, request }) => {
+test("While a definition's category write is pending, a reopened form of it cannot send another, also after folding the list; other definitions stay open to edit", async ({ page, request }) => {
   await request.post("/e2e/reset-ui-state");
   const { call, errs } = await login(page);
   const store = `categories-once-${Date.now().toString(36)}`;
@@ -164,7 +164,18 @@ test("While a definition's category write is pending, a reopened form of it cann
   await toggle("Budget");  // another definition is free to edit meanwhile
   await expect(form).toHaveAttribute("aria-label", "Category of Budget");
   await expect(form.getByTestId("as-category-input")).toBeEnabled();
+  // folding the component list unmounts it; unfolded, the pending write still holds
+  const fold = view.getByTestId("as-components-splitter-fold");
+  await fold.click();
+  await expect(view.getByTestId("as-components")).toHaveCount(0);
+  await fold.click();
+  await expect(item(view, "Sorting")).toHaveAttribute("data-category", "");
+  await expect(form).toHaveCount(0);
   await toggle("Sorting");
+  await expect(form).toHaveAttribute("aria-label", "Category of Sorting");
+  await expect(form.getByTestId("as-category-input")).toBeDisabled();
+  await expect(form.getByTestId("as-category-save")).toBeDisabled();
+  await form.evaluate((f: HTMLFormElement) => f.requestSubmit());
   expect(sent).toHaveLength(1);
   release();
   await expect(item(view, "Sorting")).toHaveAttribute("data-category", "Alpha");
