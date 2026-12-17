@@ -18,7 +18,7 @@ import {
 } from "./agentStudioApi";
 import { cap, errText, type Msg, short, Status } from "./studio/common";
 import { StudioLibrary } from "./studio/StudioCatalog";
-import StudioDesigner, { type OpenChoice } from "./studio/StudioDesigner";
+import StudioDesigner, { type DesignerGuard } from "./studio/StudioDesigner";
 import ComponentEditor from "./studio/StudioEditors";
 import { ProjectPanel } from "./studio/StudioComposition";
 import StudioProjectAgent from "./studio/StudioProjectAgent";
@@ -214,16 +214,22 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
   const [linkedRun, setLinkedRun] = useState<{ item: string; run: string; at: number } | null>(null);
   /** Show `run` in the Designer of `item` (each request is shown, also the same run again). */
   const showRun = (next: StudioNav & { item: string }, run: string) => { navigate(next); setLinkedRun({ item: next.item, run, at: Date.now() }); };
+  // the open project's Designer: a run of one of its workflows goes through its guard (its tabs and unsaved edits)
+  const shownProject: ProjectGuard = useRef(null);
   useEffect(() => {
     if (!link || !("store" in link)) return;
     const start = ++navigation.current;
+    const live = () => navigation.current === start;
     setSection("projects");
     sget<{ project: string }>(`${storePath(link.store)}/runs/${cap(link.run)}`).then(async ({ project: target }) => {
-      if (navigation.current !== start) return;
-      if ((target !== activeProject.current || link.store !== activeStore.current) && !(await confirmLeaveForces("Opening the linked run"))) return;
-      if (navigation.current !== start) return;
+      if (!live()) return;
+      if (target !== activeProject.current || link.store !== activeStore.current) {
+        if (!(await confirmLeaveForces("Opening the linked run")) || !live()) return;
+        if (shownProject.current && (!(await shownProject.current.leave("Opening the linked run")) || !live())) return;
+      } else if (shownProject.current && (await shownProject.current.run(link.item, link.run, live))) return;
+      if (!live()) return;
       showRun({ store: link.store, project: target, item: link.item }, link.run);
-    }).catch(e => { if (navigation.current === start) setMsg({ text: errText(e), error: true }); });
+    }).catch(e => { if (live()) setMsg({ text: errText(e), error: true }); });
     return () => { navigation.current++; };
   }, [link]);
   /** Another project or workspace chosen by the user: unsaved task force edits are only lost when they say so. */
@@ -393,7 +399,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
       <div className="as-keep" hidden={!inProject}>
       {store && project && projectName
         ? <StudioProject key={`${store}|${project}`} shown={inProject && !hidden} navigation={navigation} store={store} project={project} projectName={projectName} item={item} library={library} forces={forces} onWorkflow={setWorkflow} onLibrary={setLibrary}
-            linkedRun={linkedRun && linkedRun.item === item ? linkedRun : undefined}
+            linkedRun={linkedRun && linkedRun.item === item ? linkedRun : undefined} guarded={shownProject}
             onSelect={(id) => navigate({ store, project, item: id })} onMissing={() => navigate({ store, project: null, item: null })}
             onOpenRun={(id, run) => showRun({ store, project, item: id }, run)}
             onImported={(id) => { refresh(); openProject(id); }} onMsg={setMsg} />
@@ -634,8 +640,15 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
   );
 }
 
-function StudioProject({ shown, store, project, projectName, item, library, forces, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg, onOpenRun, linkedRun, navigation }: {
-  linkedRun?: { run: string; at: number }; forces: boolean;
+/** What Studio asks the open project's Designer before it shows a run there or opens another project. */
+type ProjectGuard = React.MutableRefObject<{
+  /** true: handled (shown in the tab that edits the run's workflow, or declined); false: Studio opens `definition` */
+  run: (definition: string, run: string, live: () => boolean) => Promise<boolean>;
+  leave: (what: string) => Promise<boolean>;
+} | null>;
+
+function StudioProject({ shown, store, project, projectName, item, library, forces, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg, onOpenRun, linkedRun, navigation, guarded }: {
+  linkedRun?: { run: string; at: number }; forces: boolean; guarded: ProjectGuard;
   /** Studio's navigation count: a run lookup answered after another navigation is dropped */
   navigation: React.MutableRefObject<number>;
   /** open a run of a workflow of this project in its Designer */
@@ -688,7 +701,7 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
       return;
     }
     const current = () => navigation.current === n && runAsk.current === ask;
-    const choice = flowItem && guard.current ? await guard.current(owner.definition, current) : "replace";
+    const choice = flowItem && guard.current ? await guard.current.open(owner.definition, { live: current }) : "replace";
     if (choice === "cancel" || !current()) return;
     setDesignRequest({ definition: owner.definition });
     select(choice === "shown" && flowItem ? flowItem.definition : owner.definition);
@@ -698,11 +711,11 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   const openRun = useCallback((run: string) => {
     const n = ++navigation.current, ask = ++runAsk.current;
     const current = () => n === navigation.current && ask === runAsk.current;
-    sget<{ revision: string }>(`${storePath(store)}/runs/${cap(run)}`).then(({ revision }) => {
+    sget<{ revision: string }>(`${storePath(store)}/runs/${cap(run)}`).then(async ({ revision }) => {
       if (!current()) return;
       const owner = itemsRef.current?.find((i) => i.kind === "workflow" && i.revisions.some((r) => r.revision === revision));
-      if (owner) onOpenRun(owner.definition, run);
-      else onMsg({ text: "The workflow of that run is not in this project's components (it may be archived or hidden from you).", error: true });
+      if (!owner) { onMsg({ text: "The workflow of that run is not in this project's components (it may be archived or hidden from you).", error: true }); return; }
+      if (!(await runIn.current(owner.definition, run, current)) && current()) onOpenRun(owner.definition, run);
     }).catch((e) => { if (current()) onMsg({ text: errText(e), error: true }); });
   }, [store, navigation, onOpenRun, onMsg]);
   // Refresh the choices for task force pins when a revision is added or archived.
@@ -721,12 +734,26 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   };
   // a workflow opened from the library goes through the Designer's guard, as its own Open… does: a workflow open in
   // one of its tabs is shown there, another one replaces it after a confirmation when unsaved changes would be lost
-  const guard = useRef<((definition: string, current?: () => boolean) => Promise<OpenChoice>) | undefined>(undefined);
+  const guard = useRef<DesignerGuard | undefined>(undefined);
   const open = (id: string, kind = "workflow") => {
     const g = guard.current;
     if (kind !== "workflow" || !g || !flowItem) { select(id, kind); return; }
-    void g(id).then((c) => { if (c !== "cancel") select(c === "shown" ? flowItem.definition : id); });
+    void g.open(id).then((c) => { if (c !== "cancel") select(c === "shown" ? flowItem.definition : id); });
   };
+  // a run of `definition`: shown in the Designer's tab that edits it (the Designer comes to the front); false: no
+  // such tab, and the user agreed to lose what replacing the Designer discards (the caller opens the workflow)
+  const runIn = useRef<(definition: string, run: string, live: () => boolean) => Promise<boolean>>(async () => false);
+  runIn.current = async (definition, run, live) => {
+    const g = guard.current, root = flowItem;
+    if (!g || !root) return false;
+    const c = await g.open(definition, { run, live });
+    if (c === "shown" && live()) select(root.definition);
+    return c !== "replace";
+  };
+  useEffect(() => {
+    guarded.current = { run: (d, r, live) => runIn.current(d, r, live), leave: (what) => guard.current?.leave(what) ?? Promise.resolve(true) };
+    return () => { guarded.current = null; };
+  }, [guarded]);
   const lastFocus = useRef<HTMLElement | null>(null);
   const comps = usePane("studio.project.components", 220, 170, 420);
   useEffect(() => {

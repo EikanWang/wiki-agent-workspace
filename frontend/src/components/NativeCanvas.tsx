@@ -2751,24 +2751,35 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const exec = execOf(ed, words);
   const hideEdit = replaying && !!host.hideEditTools;
 
-  // pan is the scroll position of the box: restored when a graph is opened, stored (layout only) when it settles
-  useEffect(() => {
-    const b = box.current;
-    if (b && visible && !live.current.iso) { b.scrollLeft = view.x ?? 0; b.scrollTop = view.y ?? 0; }
-  }, [ed.stamp, visible, !!defs && replaying]);
-  useEffect(() => { const b = box.current; if (b && seek) { b.scrollLeft = seek.x; b.scrollTop = seek.y; } }, [seek]);
+  // pan is the scroll position of the box: restored when a graph is opened, stored (layout only) when it settles.
+  // Each scroll is read at once (`panned`); only its storing waits, and a canvas hidden meanwhile (another tab
+  // shown) stores it right away: a hidden box reports zero offsets, not the pan
   const scrollT = useRef(0);
+  const panned = useRef<{ x: number; y: number } | null>(null);
   const live = useRef({ ed, replaying, iso: !!iso });
   live.current = { ed, replaying, iso: !!iso };
-  const onScroll = () => {
-    if (!visible) return;
+  const storePan = () => {
     window.clearTimeout(scrollT.current);
-    scrollT.current = window.setTimeout(() => {
-      const b = box.current, e = live.current.ed, v = e.layout.view ?? {};
-      // A hidden Designer reports zero scroll offsets, not a new user pan.
-      if (!b || (defs && !b.clientHeight) || live.current.replaying || live.current.iso || ((v.x ?? 0) === b.scrollLeft && (v.y ?? 0) === b.scrollTop)) return;
-      e.setLayout({ ...e.layout, view: { ...v, x: b.scrollLeft, y: b.scrollTop } });
-    }, 300);
+    const p = panned.current, e = live.current.ed, v = e.layout.view ?? {};
+    panned.current = null;
+    if (!p || live.current.replaying || live.current.iso || ((v.x ?? 0) === p.x && (v.y ?? 0) === p.y)) return;
+    e.setLayout({ ...e.layout, view: { ...v, x: p.x, y: p.y } });
+  };
+  const opened = useRef(ed.stamp);
+  useEffect(() => {
+    const b = box.current;
+    // a pan read from the graph shown before another one was opened is not this graph's
+    if (opened.current !== ed.stamp) { opened.current = ed.stamp; panned.current = null; window.clearTimeout(scrollT.current); }
+    if (!visible) { storePan(); return; }
+    if (b && !live.current.iso) { b.scrollLeft = view.x ?? 0; b.scrollTop = view.y ?? 0; }
+  }, [ed.stamp, visible, !!defs && replaying]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const b = box.current; if (b && seek) { b.scrollLeft = seek.x; b.scrollTop = seek.y; } }, [seek]);
+  const onScroll = () => {
+    const b = box.current;
+    if (!visible || !b || (defs && !b.clientHeight) || replaying || iso) return;
+    panned.current = { x: b.scrollLeft, y: b.scrollTop };
+    window.clearTimeout(scrollT.current);
+    scrollT.current = window.setTimeout(storePan, 300);
   };
   useEffect(() => () => window.clearTimeout(scrollT.current), []);
   const setView = (v: NonNullable<NLayout["view"]>) => ed.setLayout({ ...layout, view: { ...view, ...v } });

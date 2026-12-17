@@ -1,7 +1,7 @@
 /* Task Forces navigation and request races (studio/ForcePanel.tsx, AgentStudio.tsx). The projects are real; the task
    force endpoints are served by the test (page.route) so each answer can be held back or failed on purpose. */
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { blankProject, login } from "./agentstudio_helpers";
+import { blankProject, designerCanvas, login, stencil } from "./agentstudio_helpers";
 
 const now = () => Date.now() / 1000;
 const template = { id: "eng", name: "Engineer", role: "rv_role", workflow: "rv_flow", instructions: "", workspace: "scratch" };
@@ -384,5 +384,39 @@ test("A run lookup answered while Studio is left (kept for unsaved edits) does n
   await expect(view.getByTestId("as-designer-slot")).toHaveAttribute("data-shown", "false");
   await view.getByTestId("as-force-tab-design").click();
   await expect(view.getByTestId("tf-dirty")).toBeVisible();
+  expect(errs).toEqual([]);
+});
+
+test("Open run of another workflow asks before the Designer's unsaved edits are discarded", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { errs } = await login(page);
+  const store = `tfrunask-${Date.now().toString(36)}`;
+  // the run's revision belongs to a second workflow of the project, which no tab of the Designer edits
+  await page.route(new RegExp(`/api/v1/studio/stores/${store}/projects/[^/]+/catalog$`), async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const wf = body.definitions.find((d: { kind: string }) => d.kind === "workflow");
+    body.definitions.push({ ...wf, definition: "wo_other", name: "Other", revisions: [{ revision: "rv_other", number: 1, digest: "d" }] });
+    await route.fulfill({ response, json: body });
+  });
+  const { lookup, answered } = await runFixture(page, store, "run-other", "rv_other");
+  const { view } = await blankProject(page, store, "Ran");
+  await view.getByTestId("as-tab-designer").click();
+  const wf = view.getByTestId("as-workflow").first();
+  await stencil(designerCanvas(wf), "data").click();
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await openAttemptRun(page);
+  lookup.open();
+  await expect.poll(answered).toBe(1);
+  const dialog = page.getByTestId("confirm-dialog");
+  await expect(dialog).toContainText("Opening Other at the run closes Ran");
+  await expect(dialog).toContainText("Ran has unsaved changes");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view.getByTestId("as-forces-slot")).toBeVisible();
+  await expect(view.getByTestId("as-designer-slot")).toHaveAttribute("data-shown", "false");
+  await view.getByTestId("as-tab-designer").click();
+  await expect(wf.getByTestId("as-title").first()).toHaveText("Ran");
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
   expect(errs).toEqual([]);
 });

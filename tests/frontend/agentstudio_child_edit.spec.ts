@@ -628,3 +628,209 @@ test("Agent Studio child tabs: Open… and the project catalog show an open tab 
   await expect(lw.getByTestId("as-tabs")).toHaveCount(0);
   expect(errs).toEqual([]);
 });
+
+const TWICE = (id: string) => ({ ...ONE_CALL(id), data: { ...ONE_CALL(id).data, b: { type: "Integer" } },
+  nodes: { Call: call(id, "x", "a", "Again"), Again: call(id, "a", "b", "End"), End: { kind: "end", handler: "core.value-end@1", in: { value: "b" }, out: { value: "r" } } } });
+
+test("Agent Studio child tabs: another revision asks before unsaved edits are discarded; a pan is kept when the tab is left at once; an explicit return drops a hierarchy path still loading; a workflow leaving the catalog keeps the tabs below it", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chk-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const leaf = await frozen(call, store, project, "Leaf", CHILD);
+  const mid = await frozen(call, store, project, "Middle", ONE_CALL(leaf));
+  // Middle r2 calls Leaf twice (an identical body would freeze as r1 again)
+  await revise(call, store, project, mid, TWICE(leaf));
+  const other = await frozen(call, store, project, "Other", CHILD);
+  await frozen(call, store, project, "Main", parent(mid, other));
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = designerCanvas(wf);
+  const dialog = page.getByTestId("confirm-dialog");
+
+  // Middle r2 in a child tab, with an unsaved edit: r1 is opened only once the loss is confirmed
+  await selectNode(cv, "A");
+  await cv.getByTestId("as-d-call-edit").click();
+  const m = childOf(wf, mid), mcv = designerCanvas(m), rev = m.getByTestId("as-revision").first();
+  await expect(m).toHaveAttribute("data-saved", "2");
+  await stencil(mcv, "data").click();
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+  await rev.selectOption("1");
+  await expect(dialog).toContainText("Middle has unsaved changes");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(m).toHaveAttribute("data-saved", "2");
+  await expect(rev).toHaveValue("2");
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+  await expect(mcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+  await expect(m.getByTestId("as-d-undo").first()).toBeEnabled();
+  await rev.selectOption("1");
+  await dialog.getByTestId("confirm-ok").click();
+  await expect(m).toHaveAttribute("data-saved", "1");
+  await expect(m).toHaveAttribute("data-unsaved", "false");
+  await expect(mcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(0);
+  // nothing unsaved: another revision opens without a question
+  await rev.selectOption("2");
+  await expect(m).toHaveAttribute("data-saved", "2");
+  await expect(dialog).toHaveCount(0);
+
+  // a pan, then another tab at once (before the pan is stored): back in Middle, the pan is where it was left
+  for (let i = 0; i < 4; i++) await mcv.getByTestId("ncv-zoom-in").click();
+  const box = mcv.getByTestId("ncv-box");
+  await expect.poll(() => box.evaluate((b) => b.scrollWidth - b.clientWidth)).toBeGreaterThan(100);
+  const panned = await box.evaluate(async (b) => {
+    b.scrollLeft = 120;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const x = b.scrollLeft;
+    (document.querySelector('[data-testid="as-wtab"][data-tab="root"] [data-testid="as-wtab-go"]') as HTMLElement).click();
+    return x;
+  });
+  expect(panned).toBeGreaterThan(0);
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await page.waitForTimeout(600);
+  await tabOf(wf, mid, "edit").getByTestId("as-wtab-go").click();
+  await expect(m).toBeVisible();
+  await expect.poll(() => box.evaluate((b) => b.scrollLeft)).toBe(panned);
+
+  // a hierarchy path whose first level is still loading when the author returns to Main: it never opens the
+  // levels below it, nor takes Main's tab away
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+  await selectNode(cv, "A");
+  const hier = cv.getByTestId("cmp-hierarchy").locator(`[data-testid="cmp-hier-node"][data-workflow="${leaf}"]`).getByTestId("cmp-hier-open").first();
+  await expect(hier).toBeVisible();
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let asked = 0;
+  const pinned = (u: URL) => u.pathname.endsWith(`/definitions/${mid}`) && u.searchParams.get("revision") === "1";
+  await page.route(pinned, async (r) => { asked++; await held; await r.continue(); });
+  await hier.click();
+  await expect(tabOf(wf, mid, "view")).toHaveAttribute("data-active", "true");
+  await expect.poll(() => asked).toBe(1);
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  release();
+  await expect(viewOf(wf, mid, 1).getByTestId("as-title").first()).toHaveText("Middle");
+  await page.waitForTimeout(500);
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await expect(tabOf(wf, leaf, "view")).toHaveCount(0);
+  await page.unroute(pinned);
+
+  // Leaf edited below Middle; Middle leaves the catalog (hidden from the project): Middle and its pinned revision
+  // close, the edited Leaf stays open under Main with its unsaved edit, and its caller bar pins nothing
+  await tabOf(wf, mid, "edit").getByTestId("as-wtab-go").click();
+  await selectNode(mcv, "Call");
+  await mcv.getByTestId("as-d-call-edit").click();
+  const l = childOf(wf, leaf), lcv = designerCanvas(l);
+  await expect(l.getByTestId("as-title").first()).toHaveText("Leaf");
+  await stencil(lcv, "data").click();
+  await expect(l).toHaveAttribute("data-unsaved", "true");
+  await page.route(`**/api/v1/studio/stores/${store}/projects/*/catalog`, async (r) => {
+    const res = await r.fetch();
+    const body = await res.json();
+    body.definitions = body.definitions.filter((d: { definition: string }) => d.definition !== mid);
+    await r.fulfill({ response: res, json: body });
+  });
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+  await stencil(cv, "data").click();
+  await wf.getByTestId("as-d-save").first().click();
+  await expect(tabOf(wf, mid, "edit")).toHaveCount(0);
+  await expect(tabOf(wf, mid, "view")).toHaveCount(0);
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(2);
+  await expect(tabOf(wf, leaf, "edit")).toHaveAttribute("data-unsaved", "true");
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await tabOf(wf, leaf, "edit").getByTestId("as-wtab-go").click();
+  await expect(l).toBeVisible();
+  await expect(lcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+  await expect(l.getByTestId("as-child-trail")).toHaveText("Main › Call › Leaf");
+  await expect(l.getByTestId("as-child-pin")).toHaveAttribute("data-calls", "false");
+  await expect(l.getByTestId("as-child-adopt")).toHaveCount(0);
+  // it is protected as before: closing it asks
+  await tabOf(wf, leaf, "edit").getByTestId("as-wtab-close").click();
+  await expect(dialog).toContainText("Leaf has unsaved changes");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(tabOf(wf, leaf, "edit")).toHaveCount(1);
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio child tabs: a linked run shows in the tab that edits its workflow; a run of another workflow or project asks before unsaved tabs are discarded and opens where it belongs", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chr-${Date.now().toString(36)}`;
+  const api = `/studio/stores/${store}`;
+  const { view, project } = await blankProject(page, store);
+  const leaf = await frozen(call, store, project, "Leaf", CHILD);
+  const mid = await frozen(call, store, project, "Middle", ONE_CALL(leaf));
+  const other = await frozen(call, store, project, "Other", CHILD);
+  const main = await frozen(call, store, project, "Main", parent(mid, other));
+  const p2 = await call("POST", `${api}/projects`, { name: "Far", withRoot: false, requestId: `p-far-${store}` });
+  expect(p2.status, JSON.stringify(p2.body)).toBe(201);
+  const far = await frozen(call, store, p2.body.project, "Far flow", CHILD);
+  const launch = async (proj: string, def: string) => {
+    const revision = (await call("GET", `${api}/definitions/${def}`)).body.revisions[0].revision;
+    const x = await call("POST", `${api}/inputs`, { project: proj, port: "x", type: "Integer", value: 2, requestId: `x-${def}` });
+    expect(x.status, JSON.stringify(x.body)).toBe(201);
+    const r = await call("POST", `${api}/runs?wait=true`, { project: proj, revision, inputs: { x: x.body.inputVersion }, requestId: `run-${def}` });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    return r.body.run as string;
+  };
+  const leafRun = await launch(project, leaf), otherRun = await launch(project, other), farRun = await launch(p2.body.project, far);
+  const link = (item: string, run: string) => page.evaluate(([s, i, r]) => {
+    window.dispatchEvent(new CustomEvent("waw:open-agent-run", { detail: { system_id: `studio:${s}:${i}`, run_id: r } }));
+  }, [store, item, run]);
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = designerCanvas(wf);
+  const dialog = page.getByTestId("confirm-dialog");
+
+  // Main and Leaf (in a tab below Middle) have unsaved edits
+  await stencil(cv, "data").click();
+  await selectNode(cv, "A");
+  await cv.getByTestId("as-d-call-edit").click();
+  const m = childOf(wf, mid);
+  await selectNode(designerCanvas(m), "Call");
+  await designerCanvas(m).getByTestId("as-d-call-edit").click();
+  const l = childOf(wf, leaf);
+  await stencil(designerCanvas(l), "data").click();
+  await expect(l).toHaveAttribute("data-unsaved", "true");
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+
+  // a run of Leaf: its tab is shown at the run, nothing is asked or closed
+  await link(leaf, leafRun);
+  await expect(tabOf(wf, leaf, "edit")).toHaveAttribute("data-active", "true");
+  await expect(l.getByTestId("as-run-bar")).toHaveAttribute("data-run", leafRun);
+  await expect(dialog).toHaveCount(0);
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(3);
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await expect(rootTab(wf).getByTestId("as-wtab-go")).toHaveText(/^Main/);
+
+  // a run of Other (no tab of its own) asks first: Cancel keeps everything
+  await link(other, otherRun);
+  await expect(dialog).toContainText("Opening Other at the run closes Main and its child tabs");
+  await expect(dialog).toContainText("Main, Leaf have unsaved changes");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view.getByTestId("as-workflow").first()).toHaveAttribute("data-definition", main);
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(3);
+  await expect(l).toHaveAttribute("data-unsaved", "true");
+
+  // a run in another project asks too: Cancel stays in this project with every tab
+  await link(far, farRun);
+  await expect(dialog).toContainText("Opening the linked run closes Main and its child tabs");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view).toHaveAttribute("data-project", project);
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(3);
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+
+  // confirmed, the run of Other opens in Other's Designer
+  await link(other, otherRun);
+  await dialog.getByTestId("confirm-ok").click();
+  const ow = view.getByTestId("as-workflow").first();
+  await expect(ow).toHaveAttribute("data-definition", other);
+  await expect(ow.getByTestId("as-run-bar").first()).toHaveAttribute("data-run", otherRun);
+  await expect(ow.getByTestId("as-tabs")).toHaveCount(0);
+  // nothing unsaved any more: the run in the other project opens at once
+  await link(far, farRun);
+  await expect(view).toHaveAttribute("data-project", p2.body.project);
+  const fw = view.getByTestId("as-workflow").first();
+  await expect(fw).toHaveAttribute("data-definition", far);
+  await expect(fw.getByTestId("as-run-bar").first()).toHaveAttribute("data-run", farRun);
+  await expect(dialog).toHaveCount(0);
+  expect(errs).toEqual([]);
+});

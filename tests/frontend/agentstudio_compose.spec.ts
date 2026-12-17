@@ -1,5 +1,5 @@
 /** Agent Studio composition in the Designer (StudioComposition.tsx mounted by StudioDesigner.tsx): an Agent leaf of
- * the canvas is converted into a child workflow, the child opens in the same workspace, Undo and Redo walk the
+ * the canvas is converted into a child workflow, the child opens in a child tab of the Designer, Undo and Redo walk the
  * conversion on the canvas, and the call site adopts a newer child revision and is rolled back. Every step is
  * confirmed through the API.
  *
@@ -26,7 +26,7 @@ outputs:
 Take at most width from remaining.
 `;
 
-/** The outer Designer of the view: the canvas, the design bar and the dock (a child opened in the dock is a second
+/** The outer Designer of the view: the canvas, the design bar and the dock (a child opened in a child tab is a second
     Designer inside it, so every locator is scoped to the outer one's own parts). */
 function designer(view: Locator) {
   const wf = view.getByTestId("as-workflow").first();
@@ -180,19 +180,26 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
     in: { remaining: "remaining", width: "width" }, out: { left: "left", taken: "taken" }, next: { completed: { node: "End" } } });
   expect(v.draft.body.data.spare).toMatchObject({ type: "Integer", literal: 2 });
 
-  // the same workspace opens the child at once: its canvas can place nodes and its entry, the same Agent, is selected
-  await expect(dock).toHaveAttribute("data-tab", "component");
-  const child = dock.getByTestId("as-workflow");
+  // the child opens at once in a child tab (Edit child of the call): its canvas can place nodes and its entry, the
+  // same Agent, is selected; the caller stays in its tab, and no workflow opens in the side panel
+  const childTab = d.wf.locator(`[data-testid="as-wtab"][data-definition="${res.child.definition}"][data-mode="edit"]`);
+  await expect(childTab).toHaveAttribute("data-active", "true");
+  await expect(dock.getByTestId("as-tab-component")).toHaveCount(0);
+  const child = d.wf.locator(`[data-testid="as-child-slot"][data-definition="${res.child.definition}"][data-mode="edit"] > [data-testid="as-workflow"]`);
   await expect(child).toHaveAttribute("data-definition", res.child.definition);
   await expect(child.getByTestId("as-title")).toHaveText("Take child");
   await expect(child.getByTestId("ncv-palette")).toBeVisible();
   await expect(child.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
   await expect(child.getByTestId("ncv-node-inspector")).toHaveAttribute("data-kind", "agent");
+  await expect(child.getByTestId("as-child-bar")).toHaveAttribute("data-site", "A");
+  await expect(child.getByTestId("as-child-pin")).toHaveText("A pins r1 (the newest)");
   const cbody = (await call("GET", `/studio/stores/${store}/revisions/${res.child.revision}`)).body.body;
   expect(cbody).toMatchObject({ entry: "A", nodes: { A: { kind: "agent", handler: `agent.${agent}`, in: { remaining: "remaining", width: "width" } } } });
 
   // Open child: the pinned child revision, read-only, in a tab of its own; Back returns to the caller's tab
-  await dock.getByTestId("as-tab-inspector").first().click();
+  await child.getByTestId("as-child-back").click();
+  await expect(d.wf.locator('[data-testid="as-wtab"][data-tab="root"]')).toHaveAttribute("data-active", "true");
+  await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
   await cv.getByTestId("cmp-open-child").click();
   const preview = d.wf.locator(`[data-testid="as-child-slot"][data-mode="view"][data-definition="${res.child.definition}"] > [data-testid="as-workflow"]`);
   await expect(preview.getByTestId("as-title").first()).toHaveText("Take child");
@@ -204,7 +211,8 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   await preview.getByTestId("as-child-back").click();
   await expect(preview).toBeHidden();
   await d.wf.locator('[data-testid="as-wtab"][data-mode="view"]').getByTestId("as-wtab-close").click();
-  await expect(d.wf.getByTestId("as-tabs")).toHaveCount(0);
+  await expect(d.wf.locator('[data-testid="as-wtab"][data-mode="view"]')).toHaveCount(0);
+  await expect(d.wf.getByTestId("as-wtab")).toHaveCount(2);
 
   // Undo: the exact prior node, its wires, the selection and the viewport; the unsaved edit is still there
   await bar.getByTestId("as-d-undo").click();
@@ -237,13 +245,15 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   const callRun = await runOnce(call, store, d, 2);
   expect(result(callRun)).toEqual(result(leafRun));
 
-  // a second child revision, edited in the same workspace (a node placed in the child, frozen as revision 2)
-  await dock.getByTestId("as-tab-component").click();
+  // a second child revision, edited in its tab (a node placed in the child, frozen as revision 2)
+  await childTab.getByTestId("as-wtab-go").click();
   await expect(child).toBeVisible();
   await literal(designerCanvas(child), "extra", "7");
   await valid(child);
-  await child.getByTestId("as-d-freeze").click();
+  await child.getByTestId("as-d-freeze").first().click();
   await expect(child).toHaveAttribute("data-saved", "2");
+  await child.getByTestId("as-child-back").click();
+  await expect(d.wf.locator('[data-testid="as-wtab"][data-tab="root"]')).toHaveAttribute("data-active", "true");
   let items = await catalog(call, store, project);
   const c1 = items.find((i) => i.name === "Take child")!.revisions[0].revision, c2 = latest(items, "Take child");
 

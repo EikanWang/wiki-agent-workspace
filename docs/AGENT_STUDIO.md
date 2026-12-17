@@ -689,11 +689,20 @@ read and no layout is stored. An open tab with the same key (edit: the definitio
 is shown again instead, and moves under its new caller unless that caller is below it. **Open…** in any tab, a
 workflow Designer in the dock and the project Library's **Open workflow** (AgentStudio's `StudioProject`, through
 the root's `guard`) share one decision: the tab of that workflow is shown when one is open, else the root Designer
-is replaced, after a confirmation when the root or a child tab has unsaved changes. A rename (a new catalog name)
+is replaced, after a confirmation when the root or a child tab has unsaved changes. The same `DesignerGuard`
+(`open(definition, {run, live})`, `leave(what)`) serves linked runs and Task Forces' run links: a run of a workflow
+open in an edit tab is shown in that tab (`runFor`); a run of another workflow replaces the Designer only when
+confirmed, and a run in another project asks before the project changes (`ProjectGuard` in `AgentStudio.tsx`). A
+navigation answered after a newer one (`live()` false) does nothing. Choosing another revision in the bar
+(`switchRevision`) asks first when the working copy is dirty. A hierarchy path (`then`) is dropped when its tab is
+left before it loads. A conversion (`onConverted`) opens the new child as an edit tab of the converted call, with
+the child's first node selected. When a tab's workflow leaves the catalog, the tab closes and its descendants that
+are still listed move under the nearest surviving tab (their caller bar then names no call). A rename (a new catalog name)
 relabels the tabs without loading any Designer again. The caller bar of a tab checks that its call site still
 names the tab's workflow: a rebound or removed call shows no pin and pins nothing. Closing a tab closes the tabs opened from it, after a confirmation when one has unsaved
 changes. Leaving a tab (Back, a caller in the trail, **Open…**) first stores its pending layout change (`settle`),
-so a reload right after keeps moved nodes. A child that cannot be loaded still shows its caller bar, with
+so a reload right after keeps moved nodes. The canvas records a scroll at once and stores it after 300 ms, so a
+tab left at once keeps its pan. A child that cannot be loaded still shows its caller bar, with
 **Retry**. Tabs live in the page only: a reload starts with the root workflow alone.
 The caller bar of the child shows the trail of callers, the call site and its pin (`as-child-pin`). A freeze of
 the child changes no caller. When the child has a revision newer than the pin, **Pin r*N* here** (inspector) or
