@@ -686,6 +686,7 @@ function revealIn(f: FocusLayout, key: string, data: boolean): FocusLayout {
   return data ? { ...f, open, shown: [...new Set([...(f.shown ?? []), leaf(key)])] } : { ...f, open };
 }
 interface Geo {
+  left: number; top: number;
   ents: Ent[]; data: DataEnt[]; edges: Edge[]; ports: Record<string, Ports>; op: Record<string, Box>; dat: Record<string, Box>;
   producer: Map<string, DRef>; folded: Map<string, DRef>; fold: Fold; width: number; height: number;
 }
@@ -797,7 +798,16 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
     op[e.path] = { x: x1 - PADL, y: y1 - PADT, w: Math.max(dimension(posN[e.path]?.openW, 0), x2 - x1 + PADL + PADR), h: Math.max(dimension(posN[e.path]?.openH, 0), y2 - y1 + PADT + 16, nh(e.path) + 20) };
   }
   const boxes = [...Object.values(op), ...Object.values(dat)];
-  return { ents, data, edges, ports, op, dat, producer, folded, fold, width: Math.max(320, ...boxes.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...boxes.map((b) => b.y + b.h)) + 50 };
+  // Saved positions can extend above or left of zero. Move the viewport, not the layout.
+  const left = Math.min(0, ...boxes.map(b => b.x - 20)), top = Math.min(0, ...boxes.map(b => b.y - 24));
+  return { ents, data, edges, ports, op, dat, producer, folded, fold, left, top,
+    width: Math.max(320, ...boxes.map(b => b.x + b.w)) + 60 - left,
+    height: Math.max(200, ...boxes.map(b => b.y + b.h)) + 50 - top };
+}
+function diagramPoint(e: { clientX: number; clientY: number }, svg: SVGSVGElement | null, zoom: number) {
+  const r = svg?.getBoundingClientRect(), origin = svg?.viewBox.baseVal;
+  return { x: (e.clientX - (r?.left ?? 0)) / zoom + (origin?.x ?? 0),
+    y: (e.clientY - (r?.top ?? 0)) / zoom + (origin?.y ?? 0) };
 }
 /** The port rows of a node: in Focus, a node without a data node shown has only its outcomes. */
 const portRows = (fold: Fold, ports: Record<string, Ports>, p: string) =>
@@ -1148,10 +1158,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const geo = sizing && preview ? geometry(def, reg, resizeLayout(layout, original, sizing.key, preview), mode, !!overlay) : original;
   const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [], lasso: (_e: PointerEvent) => {} });
   live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b), lasso: (e: PointerEvent) => lasso(e) };
-  const at = (e: { clientX: number; clientY: number }) => {
-    const r = svg.current?.getBoundingClientRect();
-    return { x: (e.clientX - (r?.left ?? 0)) / live.current.zoom, y: (e.clientY - (r?.top ?? 0)) / live.current.zoom };
-  };
+  const at = (e: { clientX: number; clientY: number }) => diagramPoint(e, svg.current, live.current.zoom);
   const acting = act?.type ?? null;
   // the canvas around the diagram (not its scroll bars) starts a selection rectangle too
   useEffect(() => {
@@ -1305,7 +1312,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   });
   const stateOf = (p: string, port: string) => overlay?.nodes[p]?.inputs[port]?.state;
   return (
-    <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`0 0 ${geo.width} ${geo.height}`}
+    <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`${geo.left} ${geo.top} ${geo.width} ${geo.height}`}
       style={acting === "move" || acting === "box" ? { overflow: "visible" } : undefined}
       onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
       <defs>
@@ -2372,7 +2379,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     setView({ zoom: clamp(Math.floor(ratio * 100) / 100), x: 0, y: 0 });
     setSeek({ x: 0, y: 0, n: Date.now() });
   };
-  const boxOf = (k: string | null) => (geo && k ? (k.startsWith("data:") ? geo.dat[k.slice(5)] : geo.op[k]) : undefined);
+  const boxOf = (k: string | null) => {
+    if (!geo || !k) return undefined;
+    const b = k.startsWith("data:") ? geo.dat[k.slice(5)] : geo.op[k];
+    return b && { ...b, x: b.x - geo.left, y: b.y - geo.top };
+  };
   const selBox = boxOf(sel);
   const resize = (key: string, size?: Size) => {
     if (geo && !ro) ed.commit(ed.def, resizeLayout(layout, geo, key, size));
@@ -2598,8 +2609,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     const stencil = e.dataTransfer.getData("text/plain");
     if (!stencil.startsWith("ncv:") || ro || !geo) return;
     e.preventDefault();
-    const r = e.currentTarget.querySelector("svg")?.getBoundingClientRect();
-    const p = { x: (e.clientX - (r?.left ?? 0)) / zoom, y: (e.clientY - (r?.top ?? 0)) / zoom };
+    const p = diagramPoint(e, e.currentTarget.querySelector("svg"), zoom);
     const into = loops.filter((l) => { const b = geo.op[l]; return b && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h; }).sort((a, b) => b.length - a.length)[0] ?? "";
     put(stencil.slice(4), into, p);
   };

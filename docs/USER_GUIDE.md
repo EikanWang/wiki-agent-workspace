@@ -1589,6 +1589,7 @@ profile (see **Runs** below). See
     **Fold all** folds them all again. Each is offered only when it would change something; the same applies to
     **Fold all** / **Expand all** under **More**. In a replay they act on the replayed revision.
   - Main flow keeps node positions and sizes of its own, so adjusting a node there leaves the full view as it was.
+    The canvas expands to include cards moved above or left of the original diagram. **Fit to graph** shows them together.
     Drag the lower-right corner of any operation, agent, Loop or data card to resize it, or select it and enter
     **Width** and **Height** in the inspector. Double-click the corner or choose **Reset size** to restore the
     automatic size. Cards stay tall enough for their ports and fields, and open Loops always enclose their contents.
