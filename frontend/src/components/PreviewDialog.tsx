@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { AgentSession, ApiError, Capabilities, Preview, get, post } from "../api";
+import { AgentPicker, AgentReceipt, loadAgentPreferences, resolveAction, useGeneration, type AgentConfig, type AgentPreferences } from "./AgentPreferences";
 import DiffView from "./DiffView";
 import MarkdownView from "./MarkdownView";
 import { useJobStream } from "./DiscussionPanel";
+
+type PreviewRun = Preview & { agent_config?: AgentConfig | null };
 
 export default function PreviewDialog({
   docId,
@@ -25,7 +28,33 @@ export default function PreviewDialog({
 }) {
   const [instruction, setInstruction] = useState("");
   const [sessionChoice, setSessionChoice] = useState<string>(defaultSessionId ?? "__default__");
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
+  // with no session chosen: the session whose agent and model the preview keeps (previews.document_session), so the
+  // picker resolves as the run will; undefined while loading. Read again whenever preferences change (saved in the
+  // picker or anywhere): the last answer stays meanwhile, so an open picker is not closed
+  const gen = useGeneration();
+  const [implicitSession, setImplicitSession] = useState<string | null | undefined>(undefined);
+  useEffect(() => { setImplicitSession(undefined); }, [docId]);
+  useEffect(() => {
+    let live = true;
+    get<{ session_id: string | null }>(`/documents/${docId}/previews/agent`).then((a) => { if (live) setImplicitSession(a.session_id); },
+      () => { if (live) setImplicitSession(null); });
+    return () => { live = false; };
+  }, [docId, gen]);
+  const pickerSession = sessionChoice === "__default__" ? implicitSession : sessionChoice;
+  // what the preview will run (the preferences with that session's agent, the choice over them), and the app's
+  // default agent for a configuration that names none
+  const [prefs, setPrefs] = useState<AgentPreferences | null>(null);
+  const [defaultProvider, setDefaultProvider] = useState<string | null>(null);
+  useEffect(() => {
+    if (pickerSession === undefined) return;
+    let live = true;
+    loadAgentPreferences("preview", undefined, pickerSession).then((p) => { if (live) setPrefs(p); }, () => { if (live) setPrefs(null); });
+    get<{ effective_provider: string | null }>("/agent-defaults").then((d) => { if (live) setDefaultProvider(d.effective_provider); },
+      () => { if (live) setDefaultProvider(null); });
+    return () => { live = false; };
+  }, [pickerSession, gen]);
+  const [preview, setPreview] = useState<PreviewRun | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const job = useJobStream(preview?.job_id ?? null, () => void refresh());
@@ -33,8 +62,8 @@ export default function PreviewDialog({
   const refresh = async () => {
     if (!preview) return;
     try {
-      const p = await get<Preview>(`/previews/${preview.preview_id}`);
-      setPreview(p);
+      const p = await get<PreviewRun>(`/previews/${preview.preview_id}`);
+      setPreview((cur) => ({ ...p, agent_config: p.agent_config ?? cur?.agent_config }));
     } catch (e) {
       setError((e as ApiError).message);
     }
@@ -51,12 +80,13 @@ export default function PreviewDialog({
     setBusy(true);
     setError(null);
     try {
-      const r = await post<{ preview_id: string; job_id: string; base_sha256: string }>(`/documents/${docId}/previews`, {
+      const r = await post<{ preview_id: string; job_id: string; base_sha256: string; agent_config?: AgentConfig | null }>(`/documents/${docId}/previews`, {
         instruction: instruction.trim(),
         base_sha256: baseSha,
         session_id: sessionChoice === "__default__" ? null : sessionChoice,
+        agent_config: agentCfg,
       });
-      setPreview({ preview_id: r.preview_id, document_id: docId, job_id: r.job_id, status: "pending", base_sha256: r.base_sha256, proposed_sha256: null, job_status: "queued", job_error: null });
+      setPreview({ preview_id: r.preview_id, document_id: docId, job_id: r.job_id, status: "pending", base_sha256: r.base_sha256, proposed_sha256: null, job_status: "queued", job_error: null, agent_config: r.agent_config ?? null });
     } catch (e) {
       const ae = e as ApiError;
       setError(ae.code === "PREVIEW_UNAVAILABLE" ? `Preview unavailable: ${ae.message}. Use the direct-edit flow (ask the agent explicitly in a discussion) or the terminal instead.` : ae.message);
@@ -84,8 +114,13 @@ export default function PreviewDialog({
     }
   };
 
-  const providerOf = sessionChoice === "__default__" ? sessions.find((s) => s.id === defaultSessionId)?.provider : sessions.find((s) => s.id === sessionChoice)?.provider;
+  const effective = prefs ? resolveAction(prefs, "preview", agentCfg).value : null;
+  // a team's run is checked member by member when it starts (each one's own agent): no single agent to warn about
+  const providerOf = !effective || effective.system_id ? undefined
+    : effective.provider || defaultProvider || (pickerSession ? sessions.find((s) => s.id === pickerSession)?.provider : undefined);
   const caps = providerOf ? providers[providerOf] : undefined;
+  const noPreview = caps ? (caps.mode === "server" ? `${providerOf} runs as a server in the workspace folder and cannot work in the isolated copy (use its CLI mode).`
+    : caps.preview_isolation !== "copy" ? "The selected provider does not support isolated previews." : null) : null;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -96,7 +131,7 @@ export default function PreviewDialog({
         </div>
         <div className="muted small">
           The agent edits <code>{docPath}</code> in an isolated temporary copy of the workspace; your worktree is untouched until you click Apply, which verifies the file was not changed externally. Apply never commits or pushes.
-          {caps && caps.preview_isolation !== "copy" && <span className="warn"> The selected provider does not support isolated previews.</span>}
+          {noPreview && <span className="warn" data-testid="preview-provider-warning"> {noPreview}</span>}
         </div>
         {!preview && (
           <>
@@ -108,7 +143,9 @@ export default function PreviewDialog({
                   <option key={s.id} value={s.id}>Provider of {s.provider}</option>
                 ))}
               </select>
-              <button className="btn primary" disabled={busy || !instruction.trim()} onClick={() => void start()} data-testid="preview-start">Generate preview</button>
+              {pickerSession === undefined ? <span className="muted small">Loading the agent…</span>
+                : <AgentPicker feature="preview" sessionId={pickerSession} value={agentCfg} onChange={setAgentCfg} disabled={busy} />}
+              <button className="btn primary" disabled={busy || !instruction.trim() || pickerSession === undefined} onClick={() => void start()} data-testid="preview-start">Generate preview</button>
             </div>
           </>
         )}
@@ -118,6 +155,7 @@ export default function PreviewDialog({
               <span className={`chip status ${preview.status}`}>{previewStatusLabel(preview.status)}</span>
               {job && job.status !== "completed" && <span className="muted small">{job.status}</span>}
               {preview.stale && <span className="chip warn">file changed after preview</span>}
+              <AgentReceipt config={preview.agent_config} />
             </div>
             {job && job.activity.length > 0 && preview.status === "pending" && (
               <ul className="activity">{job.activity.slice(-5).map((a, i) => <li key={i}>{a}</li>)}</ul>

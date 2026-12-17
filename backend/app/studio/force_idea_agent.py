@@ -285,7 +285,7 @@ def _job(action: str, force: dict, room: int, launched: int, m: dict | None = No
 
 
 def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: str, rejected: str = "") -> str:
-    from . import force_resource_context as resources
+    from . import force_resource_context as resources, planner
     m = _snapshot(catalog, force)
     places, legend = _workspaces(m)
     stale = ""
@@ -297,6 +297,7 @@ def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: st
         {"text": f"You advise the user on the missions of the task force \"{force.get('name', '')}\" of their "
                  "project: what to ask the team to do and, when asked, mission drafts the user can launch."},
         {"text": SAFETY},
+        {"text": planner.instructions_part(str(thread.get("instructions") or ""), "THE USER'S INSTRUCTIONS FOR YOU")},
         {"head": "THE TEAM (pools of worker slots; a task goes to a pool, optionally to one exact worker, and to one of "
                  "the pool's repository targets when it lists them)",
          "items": _team(m), "prio": 3, "detail": 20, "excerpt": 40},

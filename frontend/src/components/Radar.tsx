@@ -6,7 +6,8 @@ import { DiscussBody, Started, useInsightsDiscussion } from "./InsightsDiscussio
 import { Columns, useColumns } from "./Columns";
 import { MONTHS, NewCount, NewThings, weeksOf } from "./Insights";
 import SelectionAsk from "./SelectionAsk";
-import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
+import type { AgentConfig } from "./AgentPreferences";
+import { type AgentConfigs, RunAgentPicker, TaskAgentPicker, TaskAgents, type TaskModel, hasAgent } from "./InsightsAgents";
 import { confirmAction } from "./Confirm";
 import { utc8 } from "../time";
 import { PeoplePage, usePeople } from "./RadarPeople";
@@ -18,15 +19,17 @@ export interface RadarNav { tab: RadarTab; day?: string | null; weekly?: boolean
 interface Topic { name: string; new: boolean; items: string[] }
 interface DigestMeta { day: string; kind: "daily" | "weekly"; made_at: number | null; items: number | null; topics: Topic[]; new?: number | null; new_names?: string[] }
 interface Digest extends DigestMeta {
-  text: string; top?: string[]; days?: string[]; llm?: { mode: string; model?: string | null };
+  text: string; top?: string[]; days?: string[]; llm?: { mode: string; model?: string | null }; agent_configs?: AgentConfigs;
   known?: { label: string; days: number; unmarked: string[] }; check_line?: string;
 }
 type ReportKind = "week" | "month" | "quarter" | "year" | "custom";
 interface ReportMeta {
   id: string; job_id: string; kind: ReportKind; since: string; until: string; label: string; focus: string; status: string; step?: string; error?: string;
   created_at: string; scheduled: boolean; new?: number; new_names?: string[]; facts?: string[]; baseline?: { label: string; days: number };
+  agent_configs?: AgentConfigs;
 }
 interface Report extends ReportMeta { text: string }
+const AGENT_TASKS: Record<string, string> = { "AI Radar daily digest": "Digest", "AI Radar report": "Report", "AI Radar terms": "What a day is about", "AI Radar check": "New-things check" };
 type ReadNew = Record<string, string[]>;
 type Schedule = { enabled: boolean; time: string; reports: Record<"week" | "month" | "quarter" | "year", boolean> };
 interface SourceState { at?: string; ok_at?: string; error?: string | null; new?: number; total?: number }
@@ -43,7 +46,7 @@ interface Source {
   id: string; name: string; type: string; kind: string; enabled: boolean; builtin?: boolean; url?: string; pattern?: string;
   categories?: string[]; repos?: string[]; topics?: string[]; min_stars?: number; min_points?: number; limit?: number;
 }
-interface LlmCfg { mode: "api" | "agent"; provider: string | null; model: string | null; variant: string | null }
+type LlmCfg = TaskModel;
 interface Settings {
   data_dir: string; interests: string; sources: Source[]; schedule: Schedule;
   timezone_offset: number; llm: LlmCfg; endpoint: { base_url: string; model: string; has_key: boolean };
@@ -267,7 +270,7 @@ function DigestPage({ ov, nav, onNav, sessions, running, onRead }: { ov: Overvie
     </>} main={
       <div className="insights-main">
         {exists && day
-          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} read={ov.read[`${weekly ? "w" : "d"}:${day}`] ?? []} running={running} onDiscuss={disc.ask} onRead={onRead}
+          ? <DigestViewer key={`${weekly}:${day}`} kind={weekly ? "weekly" : "daily"} day={day} read={ov.read[`${weekly ? "w" : "d"}:${day}`] ?? []} running={running} onDiscuss={disc.ask} agent={disc.picker} onRead={onRead}
               onTopic={(t) => onNav({ tab: "items", day, topic: t })} onItems={() => onNav({ tab: "items", day })} />
           : <NoDigest ov={ov} weekly={weekly} running={running} />}
       </div>} />
@@ -295,8 +298,10 @@ function NoDigest({ ov, weekly, running }: { ov: Overview; weekly: boolean; runn
   );
 }
 
-function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, onRead }: { kind: "daily" | "weekly"; day: string; read: string[]; running: boolean; onDiscuss: (b: DiscussBody) => Promise<void>;
-  onTopic: (name: string) => void; onItems: () => void; onRead: OnRead }) {
+function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, onRead, agent }: { kind: "daily" | "weekly"; day: string; read: string[]; running: boolean; onDiscuss: (b: DiscussBody) => Promise<void>;
+  onTopic: (name: string) => void; onItems: () => void; onRead: OnRead;
+  /** the agent of the next discussion (useInsightsDiscussion's picker) */
+  agent?: React.ReactNode }) {
   const [d, setD] = useState<Digest | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -322,6 +327,7 @@ function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, o
         <span className="spacer" />
         <button className="btn small" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await onDiscuss({}); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } }}
           title="Ask the agent what to look at first: a new discussion in the panel on the right (or select a part: Discuss this)" data-testid="radar-digest-ask">Ask about all of it</button>
+        {agent}
         {kind === "daily" && <button className="btn small" onClick={onItems} title="Every item of the day" data-testid="radar-digest-items">All items</button>}
         {kind === "daily" && <button className="btn small" disabled={running} onClick={() => void rewrite()} title="Write the digest again" data-testid="radar-digest-rewrite">Rewrite</button>}
       </div>
@@ -332,6 +338,7 @@ function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, o
           {d.check_line && <span className="muted">{d.check_line}</span>}
         </div>
       )}
+      <TaskAgents configs={d.agent_configs} labels={AGENT_TASKS} />
       {d.topics.length > 0 && (
         <div className="radar-topics" data-testid="radar-digest-topics">
           {d.topics.map((t) => (
@@ -346,7 +353,7 @@ function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, o
         <NewThings repo="AI Radar" readKey={`${kind === "daily" ? "d" : "w"}:${day}`} text={d.text.replace(/^# .*\n/, "")} read={read} onRead={() => undefined}
           save={(names, on) => saveRead(`${kind === "daily" ? "d" : "w"}:${day}`, names, on)} label={kind === "daily" ? `Daily digest ${day}` : `Weekly digest · week of ${day}`} /></div>
       <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-sel"
-        hint="A new discussion in the panel on the right, with the digest as its material"
+        hint="A new discussion in the panel on the right, with the digest as its material" extra={agent}
         onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, answer_format: format }); }} />
       {err && <div className="error-text small">{err}</div>}
     </div>
@@ -401,7 +408,7 @@ function ReportsPage({ ov, nav, onNav, sessions, onRead }: { ov: Overview; nav: 
     </>} main={
       <div className="insights-main">
         {open
-          ? <RadarReportViewer key={open} id={open} read={ov.read[`r:${open}`] ?? []} onDiscuss={disc.ask} onRead={onRead} onDeleted={() => onNav({ tab: "reports" })} />
+          ? <RadarReportViewer key={open} id={open} read={ov.read[`r:${open}`] ?? []} onDiscuss={disc.ask} agent={disc.picker} onRead={onRead} onDeleted={() => onNav({ tab: "reports" })} />
           : <div className="insights-report muted" data-testid="radar-no-report">Open a report, or write one for a week, a month, a quarter, a year or any dates: the technical trends (new, rising, fading, and why), the creative ideas, what was genuinely new and what is worth reading in full.</div>}
       </div>} />
   );
@@ -422,6 +429,7 @@ function RadarNewReport({ today, onCreated }: { today: string; onCreated: (id: s
   const [since, setSince] = useState(addDays(today, -30));
   const [until, setUntil] = useState(today);
   const [focus, setFocus] = useState("");
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const create = async () => {
@@ -430,7 +438,9 @@ function RadarNewReport({ today, onCreated }: { today: string; onCreated: (id: s
     try {
       const value = period === "week" ? (week || weekList[0]?.[0]) : period === "month" ? `${year}-${String(Math.min(month, lastMonth) + 1).padStart(2, "0")}`
         : period === "quarter" ? `${year}-Q${Math.min(quarter, lastQ)}` : String(year);
-      const r = await post<ReportMeta>("/radar/reports", period === "custom" ? { period, since, until, focus } : { period, value, focus });
+      const agent = hasAgent(agentCfg) ? { agent_config: agentCfg } : {};
+      const r = await post<ReportMeta>("/radar/reports", period === "custom" ? { period, since, until, focus, ...agent } : { period, value, focus, ...agent });
+      setAgentCfg({});
       radarChanged();
       onCreated(r.id);
     } catch (e) {
@@ -468,13 +478,15 @@ function RadarNewReport({ today, onCreated }: { today: string; onCreated: (id: s
         </select>
       )}
       <input className="insights-focus" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="focus (optional), e.g. inference efficiency, agents" data-testid="radar-focus" />
+      <RunAgentPicker value={agentCfg} onChange={setAgentCfg} />
       <button className="btn small primary" disabled={busy} onClick={() => void create()} data-testid="radar-create-report">{busy ? "Starting…" : "Write report"}</button>
       {err && <span className="error-text small" role="alert">{err}</span>}
     </div>
   );
 }
 
-function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted }: { id: string; read: string[]; onDiscuss: (b: DiscussBody) => Promise<void>; onRead: OnRead; onDeleted: () => void }) {
+function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted, agent }: { id: string; read: string[]; onDiscuss: (b: DiscussBody) => Promise<void>; onRead: OnRead; onDeleted: () => void;
+  agent?: React.ReactNode }) {
   const [r, setR] = useState<Report | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -506,6 +518,7 @@ function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted }: { id: str
         <span className="spacer" />
         {r.status === "done" && <button className="btn small" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await onDiscuss({}); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } }}
           title="Ask the agent about the report: a new discussion in the panel on the right (or select a part: Discuss this)" data-testid="radar-report-ask">Ask about it</button>}
+        {r.status === "done" && agent}
         {r.status !== "running" && <button className="btn small" onClick={() => void remove()} data-testid="radar-report-delete">Delete</button>}
       </div>
       {r.focus && <div className="small"><span className="muted">Focus:</span> {r.focus}</div>}
@@ -519,8 +532,9 @@ function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted }: { id: str
         </div>
       )}
       {r.status === "done" && <SelectionAsk container={textRef} within=".radar-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-report-sel"
-        hint="A new discussion in the panel on the right, with the report as its material"
+        hint="A new discussion in the panel on the right, with the report as its material" extra={agent}
         onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, answer_format: format }); }} />}
+      <TaskAgents configs={r.agent_configs} labels={AGENT_TASKS} />
       {r.facts && r.facts.length > 0 && <details className="small muted"><summary>How it was made</summary><ul>{r.facts.map((f) => <li key={f}>{f}</li>)}</ul></details>}
       {err && <div className="error-text small">{err}</div>}
     </div>
@@ -657,7 +671,7 @@ function ItemsPage({ ov, nav, onNav, sessions, onRead }: { ov: Overview; nav: Ra
             {shown.slice(0, limit).map((x) => (
               <ItemRow key={x.id} it={x} sourceName={names[x.source] ?? x.source} selected={discItem === x.id} pick={rank.has(x.id) && (rank.get(x.id) ?? 1e6) < 1000}
                 onChange={(ch) => void change([x.id], ch)} onSelect={() => setDiscItem(x.id)}
-                onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} onRead={onRead} />
+                onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} onRead={onRead} agent={discItem === x.id ? disc.picker : undefined} />
             ))}
           </div>
           {shown.length > limit && <button className="btn small" onClick={() => setLimit((n) => n + 300)} data-testid="radar-more">Show more ({shown.length - limit})</button>}
@@ -666,8 +680,10 @@ function ItemsPage({ ov, nav, onNav, sessions, onRead }: { ov: Overview; nav: Ra
   );
 }
 
-function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain, onRead }: { it: RadarItem; sourceName: string; selected: boolean; pick?: boolean;
-  onChange: (ch: { star?: boolean; read?: boolean; hidden?: boolean }) => void; onSelect: () => void; onExplain: () => void; onRead: OnRead }) {
+function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain, onRead, agent }: { it: RadarItem; sourceName: string; selected: boolean; pick?: boolean;
+  onChange: (ch: { star?: boolean; read?: boolean; hidden?: boolean }) => void; onSelect: () => void; onExplain: () => void; onRead: OnRead;
+  /** (the selected item) the agent of its next discussion, for 💬 Explain */
+  agent?: React.ReactNode }) {
   const [more, setMore] = useState(false);
   const [opening, setOpening] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -708,6 +724,7 @@ function ItemRow({ it, sourceName, selected, pick, onChange, onSelect, onExplain
         <button className="btn small" disabled={opening} onClick={read} data-testid="radar-open"
           title={it.url.includes("/pull/") ? "Open the pull request in the app's PR view, where you discuss it with the agent" : "Read it in the app's reader (a paper as its PDF, a post as text): select any part to discuss it with the agent"}>📖 Read</button>
         <button className="btn small" onClick={onExplain} title="Ask the agent to explain it (it reads the paper / the post): a discussion in the panel on the right" data-testid="radar-explain">💬 Explain</button>
+        {agent}
         <button className="icon-btn small" onClick={() => onChange({ read: !it.read })} title={it.read ? "Mark unread" : "Mark read"} aria-pressed={!!it.read} data-testid="radar-read">{it.read ? "●" : "○"}</button>
         <button className="icon-btn small" onClick={() => onChange({ hidden: !it.hidden })} title={it.hidden ? "Interested after all" : "Not interested: hidden, and the next digests rank such things lower"}
           aria-pressed={!!it.hidden} data-testid="radar-hide">{it.hidden ? "↺" : "🚫"}</button>
@@ -744,7 +761,8 @@ function StarredPage({ sessions, onRead }: { sessions: AgentSession[]; onRead: O
           {rows && rows.length === 0 && <div className="muted">Nothing starred yet: star (☆) the items worth coming back to.</div>}
           <div className="radar-list">
             {rows?.map((x) => <ItemRow key={x.id} it={{ ...x, star: x.star ?? true }} sourceName={x.source} selected={discItem === x.id}
-              onChange={(ch) => void change(x.id, ch)} onSelect={() => setDiscItem(x.id)} onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} onRead={onRead} />)}
+              onChange={(ch) => void change(x.id, ch)} onSelect={() => setDiscItem(x.id)} onExplain={() => { setDiscItem(x.id); setPendingAsk(x.id); }} onRead={onRead}
+              agent={discItem === x.id ? disc.picker : undefined} />)}
           </div>
         </div>
       </div>
@@ -871,9 +889,9 @@ function RadarSettings({ ov }: { ov: Overview }) {
             <option value="api">model endpoint ({s.endpoint.model}{s.endpoint.has_key ? "" : " — no API key: Repo Insights ⚙"})</option>
             <option value="agent">the app's agent</option>
           </select>
-          {s.llm.mode === "agent" && <ModelChoice value={s.llm.provider || s.llm.model ? { provider: s.llm.provider ?? undefined, model: s.llm.model ?? undefined, variant: s.llm.variant ?? undefined } : null}
-            onChange={(v: ModelChoiceValue | null) => void save({ llm: { mode: "agent", provider: v?.provider ?? null, model: v?.model ?? null, variant: v?.variant ?? null } })} />}
-          <span className="muted">(the endpoint and its key are Repo Insights'; a day's items can be long: a model with a large context helps)</span>
+          {s.llm.mode === "agent" && <TaskAgentPicker value={s.llm} onChange={(v) => void save({ llm: v })} />}
+          <span className="muted">(the endpoint and its key are Repo Insights'; on the agent, what is not set here comes from your agent preferences
+            for Analysis, or Background tasks for the scheduled runs; a day's items can be long: a model with a large context helps)</span>
         </div>
         <div className="small strong">Data folder</div>
         <input className="mono" defaultValue={s.data_dir} onBlur={(e) => { if (e.target.value.trim() && e.target.value !== s.data_dir) void save({ data_dir: e.target.value.trim() }); }} data-testid="radar-data-dir" />

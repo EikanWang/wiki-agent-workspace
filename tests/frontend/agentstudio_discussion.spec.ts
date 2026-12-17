@@ -359,6 +359,65 @@ test("only the agents the app can start now are offered, and with none nothing c
   expect(errs).toEqual([]);
 });
 
+test("the agent button's agent decides who answers, and its choice stays with its own discussion", async ({ page, request }) => {
+  await page.route("**/studio/stores/discuss12/discussions", async (route) => {
+    const r = await route.fetch(); const b = await r.json();
+    for (const p of b.providers) if (p.name === "codex") { p.available = false; p.reason = "codex is logged out"; }
+    await route.fulfill({ response: r, json: b });
+  });
+  const { errs, dc } = await discussion(page, "discuss12", "Picker");
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "OpenCode answered.", questions: [] })] });
+  await say(dc, "First question");
+  await expect((await answered(dc)).getByTestId("message-agent")).toContainText("OpenCode answered.");
+  // the agent button names Codex, which cannot answer now: the discussion says so (the model menu still says opencode)
+  const picker = dc.getByTestId("agent-picker");
+  await expect(picker).toHaveAttribute("data-feature", "studio");
+  await picker.getByTestId("agent-picker-button").click();
+  await picker.getByTestId("agent-picker-edit-provider").selectOption("codex");
+  await picker.getByTestId("agent-picker-button").click();
+  await expect(dc.getByTestId("as-dc-chosen-unavailable")).toContainText("codex is unavailable");
+  await dc.getByTestId("chat-input").fill("Second question");
+  await expect(dc.getByTestId("chat-send")).toBeDisabled();
+  // a new discussion does not carry that choice over; back in the first one, it is still there
+  await dc.getByTestId("as-dc-new").click();
+  await expect(dc.getByTestId("as-dc-chosen-unavailable")).toHaveCount(0);
+  await expect(picker.getByTestId("agent-picker-button")).not.toContainText("codex");
+  const first = await dc.getByTestId("as-dc-threads").locator("option").nth(1).getAttribute("value");
+  await dc.getByTestId("as-dc-threads").selectOption(first!);
+  await expect(picker.getByTestId("agent-picker-button")).toContainText("codex");
+  await expect(dc.getByTestId("as-dc-chosen-unavailable")).toContainText("codex is unavailable");
+  expect(errs).toEqual([]);
+});
+
+test("a retry still running when another discussion is selected clears its choice only in its own discussion", async ({ page, request }) => {
+  const { errs, dc } = await discussion(page, "discuss13", "Retry here");
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "Hi.", questions: [] })] });
+  await say(dc, "First question");
+  await expect((await answered(dc)).getByTestId("message-agent")).toContainText("Hi.");
+  await say(dc, "Second [[fail:the provider is down]]");
+  const a = await answered(dc);
+  await expect(a.getByTestId("message-agent")).toHaveAttribute("data-status", "failed");
+  // the retry's reply is held until another discussion is selected and given its own reasoning level
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route("**/discussions/messages/*/retry", async (route) => { await held; await route.continue(); });
+  await dc.getByTestId("model-choice-model").selectOption("fake/alpha");
+  await a.getByTestId("retry-job").click();
+  await dc.getByTestId("as-dc-new").click();
+  await expect(dc.getByTestId("as-dc-msg")).toHaveCount(0);
+  await dc.getByTestId("model-choice-model").selectOption("fake/beta");
+  await dc.getByTestId("model-choice-effort").selectOption("high");
+  const retried = page.waitForResponse((r) => r.url().includes("/retry"));
+  release();
+  await retried;
+  // the new discussion keeps what was chosen in it; no error of the other discussion is shown here
+  await expect(dc.getByTestId("model-choice-model")).toHaveValue("fake/beta");
+  await expect(dc.getByTestId("model-choice-effort")).toHaveValue("high");
+  await expect(dc.getByTestId("as-dc-msg")).toHaveCount(0);
+  await expect(dc.getByTestId("as-dc-error")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
 test("when the discussion's agent becomes unavailable and one other can answer, the author switches to it", async ({ page, request }) => {
   let down: string[] = [];
   await page.route("**/studio/stores/discuss8/discussions", async (route) => {

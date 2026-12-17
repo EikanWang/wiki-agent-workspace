@@ -5,6 +5,7 @@ import { wholeDocument } from "../textmodel";
 import ChatView from "./ChatView";
 import { useJobStream } from "./DiscussionPanel";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
+import { AgentPicker, type AgentConfig } from "./AgentPreferences";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
@@ -37,6 +38,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
   const [first, setFirst] = usePersistentState(`trend.chat.new.${repo}`, "");
   const firstPics = usePictures();
   const [firstModel, setFirstModel] = useState<ModelChoiceValue | null>(null);
+  const [firstAgent, setFirstAgent] = useState<AgentConfig>({}); // the new chat's agent action (agent picker)
   const [since, setSince] = useState(() => day(8));
   const [until, setUntil] = useState(() => day(1));
   const [busy, setBusy] = useState(false);
@@ -96,11 +98,13 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
       const c = await post<TrendChatItem>(chatsUrl, { title });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
-        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, answer_format: firstFormat },
+        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, answer_format: firstFormat,
+          agent_config: Object.keys(firstAgent).length ? firstAgent : undefined },
         { idempotencyKey: newIdempotencyKey(), workspace: c.workspace_id });
       setFirst("");
       firstPics.clear();
       setFirstModel(null);
+      setFirstAgent({});
       await loadList();
       setOpenPath(c.path);
       setJobId(r.job_id);
@@ -155,6 +159,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
                 {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="trend-chat-first" />
               <div className="chat-composer-bar">
                 <ModelChoice value={firstModel} onChange={setFirstModel} />
+                <AgentPicker feature="chat" value={firstAgent} onChange={setFirstAgent} disabled={busy} />
                 <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
                 <span className="spacer" />
                 <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length)} onClick={() => void startNew()} data-testid="trend-chat-send">{busy ? "Starting…" : "Send"}</button>
@@ -173,13 +178,13 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
             sessions={sessions}
             liveJob={live}
             workspaceId={open.workspace_id}
-            onStart={async (q, mc, images, fmt) => {
-              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images, answer_format: fmt },
+            onStart={async (q, mc, images, fmt, agent) => {
+              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images, answer_format: fmt, agent_config: agent },
                 { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await after(r.job_id);
             }}
-            onSend={async (tid, text, mc, images) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images }, { idempotencyKey: newIdempotencyKey() });
+            onSend={async (tid, text, mc, images, agent) => {
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
               await after(r.job_id);
             }}
             onAction={async () => undefined}
@@ -196,15 +201,15 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
             }}
             onWatchJob={(j) => setJobId(j)}
             sideLive={sideLive}
-            onSideAsk={async (mainId, messageId, quote, question, images, answerFormat) => {
+            onSideAsk={async (mainId, messageId, quote, question, images, answerFormat, agent) => {
               const r = await post<{ job_id: string; thread_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, quote, question,
-                side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+                side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await loadThreads(doc, ws);
               setSideJobId(r.job_id);
               return r.thread_id;
             }}
-            onSideReply={async (tid, text, sc, images) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images }, { idempotencyKey: newIdempotencyKey() });
+            onSideReply={async (tid, text, sc, images, agent) => {
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
               await loadThreads(doc, ws);
               setSideJobId(r.job_id);
             }}

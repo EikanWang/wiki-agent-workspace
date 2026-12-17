@@ -82,10 +82,9 @@ async function openPr(page: Page, head: string, checkout: string) {
 /** Agent review from the PR tab, in a new agent session; the new round. */
 async function agentReview(page: Page, name: string, before: number): Promise<Round> {
   await page.getByTestId("pr-agent-review").click();
-  await expect(page.getByTestId("selection-question")).toHaveValue(/Review this pull request/);
-  await page.getByTestId("selection-session").selectOption("new");
+  await expect(page.getByTestId("pr-agent-review-question")).toHaveValue(/Review this pull request/);
   const t0 = Date.now();
-  await page.getByTestId("selection-send").click();
+  await page.getByTestId("pr-agent-review-start").click();
   await expect(page.getByTestId("pr-agent-reviewing")).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId("pr-agent-reviewing")).toHaveCount(0, { timeout: LONG });
   await expect(page.getByTestId("pr-agent-review-failed")).toHaveCount(0);

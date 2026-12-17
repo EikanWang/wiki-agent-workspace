@@ -345,11 +345,13 @@ level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR'
   ("🤖 deciding levels of N PRs…" above the list). It reads the PR's details, description, changed files and diff:
   a small diff (≤ 12k characters) in full; a larger one is first **summarized file by file** (one turn per ~25k
   characters, a bigger file in parts, the 60 biggest files; lock / vendored / generated / binary files only named),
-  then it decides from the summaries. Summaries are kept until a file's change changes; editing your descriptions
-  re-runs only the decisions. Pick the agent and model for the **summaries** and for the **decision** separately
-  (e.g. a cheaper model for summaries). Its turns only read (Codex: read-only sandbox; Antigravity: plan mode) and its sessions are hidden
+  then it decides from the summaries. Summaries are kept until a file's change changes, or the summaries' agent,
+  model, level or instructions change; editing your descriptions re-runs only the decisions, and a change of either
+  agent decides the levels again. Pick the agent and model for the **summaries** and for the **decision** separately
+  (e.g. a cheaper model for summaries); both start from your *Background tasks* preferences. Its turns only read (Codex: read-only sandbox; Antigravity: plan mode) and its sessions are hidden
   from the session pickers. **Re-classify all** asks it again for every PR. In a PR tab, **🤖 Agent's view of the
-  changes** shows its reason and the summary of each file.
+  changes** shows its reason and the summary of each file, with what decided (*Decided by*) and what summarized the
+  files (*Files summarized by*, also when every summary came from the cache).
 - **Categories** — the order and names of the three sections.
 The level filter next to the sort (*only P0*, *P0–P1*…) shows only the more urgent PRs.
 **Opening a PR quickly (⚙ → Cache).** PR Review keeps a local copy of each pull request — details, files and diffs,
@@ -384,7 +386,11 @@ a repository's box to select all of its PRs shown (again to unselect them), or a
 reviewed yet*, *New activity since your comments* or *Commented, nothing new* inside a repository) to select just
 the PRs of that category in that repository. A bar above the list says how many are
 selected: **🤖 Agent review N** starts the review of each — the same review as its tab's **Agent review** button,
-with the prefilled question and what the agent learned — and **Clear** unselects. Two run at a time; the others
+with the prefilled question and what the agent learned — and **Clear** unselects. **Agent** in the bar chooses the
+agent (or agent system), model, level or instructions for these reviews only; it shows this wiki's *Pull request
+reviews* preferences, and a PR whose repository has its own agent wiki runs there, with that wiki's preferences
+under your choice (the notice after starting says how many). The choice goes back to your preferences after the
+reviews start, and each review records what it ran with. Two run at a time; the others
 show "🤖 queued (k)" and start in order ("🤖 starting review…", then "🤖 reviewing…"; **cancel waiting** in the
 bar takes those not started off the queue). A PR already being reviewed or queued is skipped (the bar says so). A
 repository without an agent wiki gets the wiki you are in, as if you chose it in one of its PR tabs. When a review
@@ -402,8 +408,10 @@ own PRs are left alone, as are PRs being reviewed or queued. They share the two 
 lists them). Switches: **Review new and changed PRs automatically** (on), **Draft PRs too** (on), **PRs waiting for the
 author (Copilot's must-fix comments) too** (off), and **at most N reviews per hour** (6; the most urgent level first,
 the others at a later refresh). A line under them says what the last check did ("queued #123 · skipped 2 draft(s)…")
-and what was reviewed recently. A repository without an agent wiki uses the wiki most of your repositories use (else
-the first open one).
+and what was reviewed recently, and **Runs with** what automatic reviews use: your *Pull request reviews*
+preferences of the wiki each review runs in (one line per wiki when your repositories' wikis differ). A repository
+without an agent wiki uses the wiki most of your repositories use (else the first open one). Every review, automatic
+or not, runs in a session of its own, so a one-off agent or model never carries over to the next review of the PR.
 **Issues and RFCs** (below the pull requests; ⚙ → **Issues**): Reviews also lists open GitHub issues to look at,
 searched in the **issue repositories** (pytorch/pytorch and intel/torch-xpu-ops by default) in the background, at most
 every 10 minutes (↻ searches again when the last search is over a minute old), without slowing down the PR list:
@@ -431,7 +439,10 @@ Nothing is posted to GitHub; the answer is in the discussion panel, where you ca
 root cause of new XPU issues automatically** (on) every XPU issue (not RFCs) updated in the last 30 days that was never
 analysed gets one by itself, at most 4 per hour, the most urgent first (the others at a later search); a failed one
 is not tried again (use 🤖 to retry). The rows say "🤖 analysis queued / agent analysing… / analysed / analysis
-failed"; analyses share the queue of agent reviews. Under ⚙ → Issues you can also turn the list off, match keywords
+failed"; analyses share the queue of agent reviews. They use your *Root cause analysis* preferences of the wiki the
+analysis runs in (the repository's, else the one chosen in the tab): **Analysis agent (🤖)** above the issue list, and
+**Agent** beside **Analyze root cause** in the tab, change them for the next analysis only. The analysis and the Issues
+status line (*Runs with*, per wiki when they differ) say what it ran with. Under ⚙ → Issues you can also turn the list off, match keywords
 in titles only, and edit each list of repositories, labels and keywords (**Save and search again**).
 - each PR is a compact row: the CI dot and the title (up to two lines), then one line with the status (Draft /
   Merged / Closed), #number, author, last update and size (+/−), then — on a line of its own, never cut off —
@@ -608,7 +619,12 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     closes the list.
   - **Ask agent** on a file's header asks about all of that file's changes (its diff goes with the question);
     the same box can instead add a review comment on the whole file.
-  - **Agent review**: the agent reviews the whole PR (the question is prefilled; edit it to focus the review).
+  - **Agent review**: opens the review sheet. Its question is prefilled (edit it to focus the review) and its
+    **Agent** button shows your *Pull request reviews* preferences of the PR's wiki: choose another agent, model,
+    level or an agent system (a team, Agent Studio → Teams) and instructions for this review only, or keep the
+    change as a default. **Start review** has the agent review the whole PR in a session of its own; the banner
+    while it runs and after it names what it ran with (a team's review runs as a run of the team, its comments and
+    findings arrive the same way).
     Its line comments appear in **Files** at their lines as **Agent suggestions** — nothing goes to GitHub. For
     each choose **Apply** (published with your review), **Undecided** or **Discard** (not published, dropped when
     the review is submitted), edit it, or **Discuss with agent…** to ask about it first. Comments on lines outside
@@ -679,8 +695,11 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     and nothing from them is used before you accept a lesson. **Rejected** lessons: the same text is never
     proposed again; the model is also told not to propose the idea again in other words, which usually but not
     always works (reject it again, or delete it to allow it once more). Settings: use the lessons or not, learn after each
-    review or only with *Learn now*, learn from other reviewers, and the model: the app's agent (default) or the
-    Repo Insights model endpoint (your comments are then sent there).
+    review or only with *Learn now*, learn from other reviewers, and the model: the app's agent (default; your
+    *Review learning* preferences) or the Repo Insights model endpoint (your comments are then sent there). **Agent**
+    next to *Learn now* and *Draft it for me* changes the agent for that one run; a different agent drops the
+    settings' model and level. The learning state and the draft say what they ran with ("the Repo Insights model
+    endpoint" for the endpoint).
   - **Enforcing a lesson.** Some lessons are better checked by a tool than reminded in every review. Each
     lesson has a kind: **Contextual** (a review prompt — needs judgement), **Deterministic** (a lint rule),
     **Behavioural** (a test) or **Structural** (a CI check). Learning *suggests* the kind ("Suggested
@@ -961,6 +980,13 @@ here too. The agent searches the wiki before it changes code, follows it (and sa
 contradicts it), ends with **Wiki references** (the pages it relied on), runs the build and tests, and never commits,
 pushes or switches branches — that stays with you. The session's model and effort are chosen at the top.
 
+A file's new discussions, and **New session** for a file, start with your *PR Development* preference in **Agent
+Preferences** (agent, model, reasoning level, extra instructions). The agent button next to the model menu, in the
+agent panel and in the editor's discussion box, chooses them for the next request only; with a model chosen there the
+file's discussions continue in a session with that model. Choose the agent and model in one of the two menus: picking
+one in either clears it in the other. PR Development runs a single agent (an agent system cannot work in the
+worktree), so the button offers no agent systems. Each answer shows the agent, model and instructions it ran with.
+
 ### Chat about a project, a folder or a file
 
 - **Wiki** — 💬 on a folder or file of the tree starts a chat about it (Chats page; the root folder's 💬 is the
@@ -1033,7 +1059,8 @@ runs on a machine (and PR Development) has no chip: there the CLI's own files ca
   another). They are tmux sessions: they keep running when the page reloads and are listed in the Terminal view too.
 
 - **Build & test** — run the build, the tests or any command in the worktree; the output streams in; a failed run
-  has **Fix with the agent** (the output goes with the request).
+  has **Fix with the agent** (the output goes with the request; the agent button beside it picks the agent, model
+  and instructions of that fix).
 - **Benchmarks** — benchmarks of the workspace, on the machine it is on. Define one with **New** (a `[[bench]]`
   table, kept in the app for this workspace or for every workspace of the repository) or in the repository's
   `.waw/bench.toml`, which wins by name:
@@ -1076,7 +1103,9 @@ runs on a machine (and PR Development) has no chip: there the CLI's own files ca
   on those lines and the agent gets the diff — or **Open in editor** (double-click a line does the same); **Ask
   agent** in a file's header asks about all of its changes. **Commit…** in its header opens the commit panel at the top, as on
   the wiki's Diff page: tick the files to commit (there or in each file's header; build outputs and caches are
-  unticked), **Draft with agent** writes the message from the diff of the ticked files, **Commit**, then **Push** under
+  unticked), **Draft with agent** writes the message from the diff of the ticked files (the agent button beside it
+  picks its agent, model and instructions, default: your *Commit messages* preference; the draft shows what ran, and
+  says so when your preference names an agent system, which cannot run in a worktree), **Commit**, then **Push** under
   *Share* (to the branch's remote; for a PR, to its head branch; never forced). After a rebase, amend or squash, the
   status shows "N pushed commits rewritten here" and **Force push** (after a confirmation) replaces the remote branch
   with yours. It is a `--force-with-lease`: refused, with nothing overwritten, if someone else pushed to the branch
@@ -1087,7 +1116,8 @@ runs on a machine (and PR Development) has no chip: there the CLI's own files ca
   to the code, the tab's × closes it); **±** on a file or folder of the explorer shows only its changes ("only <path>" —
   × for all of them again). **Back to editor** returns the view to the bottom panel. With the VS Code option the
   changes take the whole editor area, as before.
-- **Pull request** — for new work: title and description (**Draft with agent**, **Verify against wiki first**),
+- **Pull request** — for new work: title and description (**Draft with agent** — its agent button picks the agent,
+  model and instructions of the draft, default: your *PR Development* preference — and **Verify against wiki first**),
   **Create pull request** (pushes first; draft by default). For a PR: its checks, **Address review comments**, **Fix
   failing CI**, **Verify against wiki**.
 
@@ -2229,9 +2259,13 @@ which close with Escape.
     documents disagree, tell me. Have somebody double-check the facts and the wording before I see it."*
     - **Choose who answers, per message.** Under the message box, pick the agent (only those this host can start now
       are offered), its model and its reasoning level, as in any discussion. With nothing picked, the discussion's
-      last agent and model answer (a new discussion: the app's default agent). Another choice applies to that
-      message and is kept from then on; each answer shows the agent, model and reasoning it ran with. No setting is
-      changed, and the discussion works whether or not the host runs live workflow calls. Each message goes to that
+      last agent and model answer (a new discussion: your *Agent Studio* preference in **Agent Preferences**, of
+      this project, else of the feature, else the app's default agent; a preference that clears the model or
+      reasoning level gets the agent's own default, not the app's default model). Another choice applies to that message and is kept from then on. The agent
+      button next to the model menu chooses this message's agent, model, reasoning level and extra instructions
+      (*Agent Studio* preferences): its instructions apply to that answer only. Choose the agent and model in one of
+      the two: picking one in either clears it in the other. Each answer shows the agent, model, reasoning and
+      instructions it ran with. No setting is changed, and the discussion works whether or not the host runs live workflow calls. Each message goes to that
       agent with this workflow, the selected or marked steps, the conversation so far and the project's Agents (names,
       instructions, ports). What the agent may do on its own is shown by **ⓘ what … may do**: Codex runs in its
       read-only sandbox and Antigravity in plan mode, but OpenCode keeps its own configured permissions (its tools may
@@ -2241,8 +2275,9 @@ which close with Escape.
       choose another.
     - **Send** talks it through: the agent answers, says what is unclear or not possible, and asks a few plain
       questions. It remembers the conversation, so follow-ups like *"another agent is fine"* work — even when another
-      agent or model answers the next message. A running answer can be cancelled; a failed one is retried (with the
-      agent, model and reasoning picked now).
+      agent or model answers the next message. A running answer can be cancelled; a failed one is retried with the
+      agent, model, reasoning and instructions it was asked with (also in a new session), unless you pick another
+      agent or model now: then that one answers, with the same instructions.
     - **Generate workflow** (on an empty workflow) or **Propose change** asks for a design: of what you typed, or, with
       the box empty, of the conversation so far. With a node selected, **about *node*** is ticked: the message is
       about that step, and the agent changes what is around it so everything still fits (untick it for the whole
@@ -3084,6 +3119,15 @@ Answers come in one of two forms: **Markdown** (text, the default) or **HTML** (
   once, with no new run, and the form you chose for that answer is still shown after a reload. If a rewrite fails,
   **Retry** runs it again (or **Show it as written**). This toggle changes only how you see that answer, never
   the conversation's form.
+- **Choose who rewrites it.** The **⟳** button next to the toggle opens the agent picker (**Agent Preferences** →
+  *Renderings*): pick the agent, model, reasoning level or extra instructions for this rewrite, then **Rewrite as
+  HTML / Markdown** (or **Rewrite again** to replace a kept rewrite). When no *Renderings* preference picks the agent
+  CLI, the agent and model that gave the answer rewrite it (a preference for an agent that is no longer installed is
+  skipped); the picker shows the agent the rewrite will actually use, also right after you save a preference from it. A line *Rewritten by* under the rewrite shows
+  the agent and model that ran. Only one rewrite of an answer runs at a time: ⟳ and **Rewrite again** wait while
+  either form is being rewritten, even when it is hidden. If a new rewrite cannot start (e.g. its agent is not
+  available), the kept rewrite and the form shown stay as they were. **Retry** on a failed rewrite uses the agent
+  chosen for it, also after a reload, unless you pick another with ⟳ first.
 
 With **HTML**, an answer that has a shape comes as a page instead of a long text: options to compare side by
 side, a flow or an architecture as a diagram, numbers as a table or a chart, a report on work done, a plan with
@@ -3137,18 +3181,110 @@ skills folder of your agent (for OpenCode `~/.config/opencode/skills/`, or `.ope
 ask for an HTML answer: the agent writes the page to an `.html` file and gives you its path (its last section,
 *Outside Wiki Agent Workspace*, says how; the app does not send that section).
 
+## Agent preferences
+
+Open the account menu and choose **Agent preferences…** to decide which agent runs a task. For example, you can
+use a review team for pull requests, a single agent with higher reasoning for investigations and a faster model
+for commit messages. Start by choosing the feature. Check the effective settings before you save a change.
+
+Settings apply from broadest to most specific:
+
+1. **All features** (global) supplies the starting choices across features. Its agent, model and reasoning level
+   are the same setting as **Default agent and model…**: a change in either dialog shows in the other.
+2. **Feature** changes the defaults for one kind of work, such as reviews.
+3. **This project** changes that feature for the current workspace.
+4. **This session** changes that feature for one conversation (offered when the dialog or the picker belongs to a
+   session). An existing session also keeps its own agent, model and level over the three scopes above; only a
+   session preference or an action changes them. A saved session preference stays: it applies to every later
+   request of that session for the feature until you reset it; an action's choice is for its request only.
+5. **Action** changes one request without changing the saved defaults.
+
+Every field (agent system, agent, model, reasoning level, instructions) is **inherited**, **cleared** or **set**.
+*Inherit* (or the field's **inherit** link) takes what the broader scopes give; the menu shows that value. Clearing
+is a choice of its own and stays even when a broader scope changes later: *A single agent (no agent system)*, *The
+configured default* agent, *The agent's default* model, *The model's default* level, or **clear** for inherited
+instructions. *All features* cannot clear a field: leave it empty there. **Reset** forgets every field of the open
+scope, so it inherits everything again. The effective summary names the scope each value comes from, and *Inspect
+sources* lists what each scope saves.
+
+Instructions typed in a scope **replace** the inherited ones; they are not added to them. They are sent to the agent
+after the task's own prompt, so keep private reminders in your notes.
+
+Choosing another agent drops the model and reasoning level of that scope, and a model chosen in a broader scope is
+never passed to a different agent: choose the model and level again. Choosing another model drops the inherited
+reasoning level, even one the new model offers: set the level in the same scope to keep it. The editor warns when an
+inherited level is not offered by the model.
+
+In an action's agent picker, a change applies to that request only (**use preferences** undoes it). **Keep it as the
+default for:** *this session*, the feature or *this project* saves the change in that scope: later requests use it,
+and the picker shows your preferences again. In an existing conversation, open **This session** in the picker
+to **edit** or **reset** its saved choices. Resetting restores the session's own agent and model. It leaves past
+answers unchanged.
+
+For a pull request, choose the review settings before starting the review. Choose a single agent and its model
+and reasoning level, or select an agent system where offered. Leave a team's model settings inherited to keep
+each member's own configuration. A run-specific override leaves the saved system design intact. A result's
+configuration describes the run that produced it; changing preferences later does not change that history.
+
+**Example: use a team just for reviews.** Choose **Pull request reviews**, select the feature scope, choose your
+agent system and save. Leave the individual agent, model and level inherited to use the team's own choices.
+To use a different model across the team for one review, open the action picker, select the provider that
+offers that model, then choose the model and reasoning level. Check the summary before starting the review.
+
+An existing native session in the Agents monitor stays with the provider that created it. Published workflows
+and Task Force roles keep their pinned model profiles. Editor completions use the editor's separate configuration.
+
+Discussions started outside a wiki page use your *Wiki chats* preferences for the wiki folder they are kept in: a
+to-do's **💬 Ask the agent**; in Repo Insights and AI Radar, **Ask about all of it** / **Compare them** / **Ask about
+it**, a question about selected text, and **💬 Explain** on the selected item; a person's **✨ Summary** and **💬
+Explain** on their selected post; and **Summarize key changes** of a connected local checkout (the repository's agent
+wiki). The agent button beside each of these actions changes the agent for the next discussion it starts only: once it
+has started, or when you turn to another item, post, report, person, to-do or repository, the button shows your
+preferences again. The ask box of the discussions panel and its replies have their own agent button. Later discussions
+of the same material continue the session of its earlier ones, so a *This session* preference saved from the button
+applies to them. Each answer shows the agent and model it ran with.
+
+PR Development (its discussions, drafts and fixes) and Agent Studio's Designer discussion run a single agent: their
+agent buttons offer no agent systems, and a request naming one is refused (an *All features* agent system is not
+used there). The *Agent Studio* preference picks the agent of a Designer discussion's first answer only: later
+answers keep the discussion's agent and model until you choose another. Where a composer also has the model menu,
+choose the agent and model in one of the two (the request is refused when both name one).
+
+**Discussions and chats.** Every composer of a wiki discussion, a folder chat, a Local or machine chat, a side
+question and a diff question has the agent button: the ask box, a question about selected text, replies, a new chat's
+first message and the box of **Ask in side chat**. Its choice goes with that message only; switching to another
+discussion, document or chat shows your preferences again (*Wiki discussions*, *Wiki chats*, *Local files chat*,
+*Machine chat* or *Diff questions*, for the folder the conversation is kept in; in a Local chat after **Continue a
+session…**, that session's). How the answer is chosen:
+
+- An agent system answering the discussion goes on answering its replies (and retries), also the team of a pull
+  request review or of a diff question. An agent or model chosen in the button applies to every agent of the team;
+  *A single agent (no agent system)* answers with one agent instead. A team chosen in your preferences, including
+  *This session*, answers the next reply too, where agent systems can answer.
+- A reply in a **new session** starts with the agent and model your feature or project preference names (else the
+  discussion's current one). Choosing a session for a reply makes that session's agent answer.
+- **Retry** runs in the session of the answer that failed, with the agent it was asked for; choosing another session
+  for the retry runs that session's agent and model instead.
+- A model chosen for one message runs in a session of its own: the discussion goes on with it, but it does not
+  become the document's default session, so other discussions keep your preferences.
+
 ## Agent sessions and models
 
 - **Default agent and model** (account menu → **Default agent and model…**): the agent, model and reasoning level
   every **new** session starts with — wiki discussions and chats, Local files and PR Development chats, reviews,
-  previews, commit messages, … Sessions that already exist keep their agent and model (and so do the discussions
-  that use them); a question or session can still pick another. *From the configuration* goes back to
-  `agents.default_provider` with each agent's own default model.
+  previews, commit messages, … unless an **Agent preferences** feature or project scope chooses another for that
+  task. It is the *All features* scope of Agent preferences: the two dialogs edit the same setting. Sessions that
+  already exist keep their agent and model (and so do the discussions that use them); a question or session can
+  still pick another. *From the configuration* goes back to `agents.default_provider` with each agent's own default
+  model.
 - **Agents**: OpenCode, Codex and **Google Antigravity** (its `agy` CLI) — each one installed and logged in on the
   server is offered wherever you pick an agent (**+ New session** buttons, the agent / model menus of the dialogs,
   PR Development, Local files chat). Antigravity streams its answer as it writes it; its conversations can be linked
   like the others'.
-- Each document has a default session (top bar). The first question creates one with the default provider;
+- Each document has a default session (top bar). The first question creates one with the default provider, or with
+  the agent and model your agent preferences resolve to when the feature's or project's preference (or the
+  question's own agent choice) names one. A discussion goes on with the agent and model its message chose: follow-ups
+  continue in that session;
   **+ New session** makes a fresh one for future discussions; the session dialog can also **link an existing
   provider session** (e.g. the terminal conversation that wrote the page).
 - **Model**: every session has a model and reasoning effort for its future turns — choose them in the session
@@ -3163,7 +3299,8 @@ ask for an HTML answer: the agent writes the page to an `.html` file and gives y
   Beside an answer’s timestamp, **Model** shows the model reported by the provider; **Requested model** shows the
   settings recorded for that turn when no provider report is available. **Reasoning** shows its level, or says
   when the provider’s default level was not reported. Changing the picker does not relabel earlier answers.
-- Jobs on the same session run one after another ("waiting for session"); different sessions run in parallel.
+- Single-agent turns on the same session run one after another ("waiting for session"). Different sessions can run
+  in parallel. A team uses its members’ own sessions and doesn’t wait for the discussion’s session.
 - **Follow-ups are short**: the agent keeps its own conversation, so a reply sends only your new message when the
   agent already has the discussion — its last turn ran in the same session, no other discussion used that session
   since, and the file is unchanged. Otherwise (another discussion in between, another model or a new session, the
@@ -3271,7 +3408,20 @@ in place of the rendered view.
 - Ask explicitly ("please change …") in a discussion; the agent edits with its own configured permissions. The
   banner, **View diff** and the version history show exactly what changed. Nothing is committed automatically.
 - **Preview change** (top bar) asks the agent to work in an isolated copy and shows a diff first; **Apply** writes it
-  only if the file is still unchanged.
+  only if the file is still unchanged. The agent button beside **Generate preview** picks the agent, model, reasoning
+  level and extra instructions for this preview (default: your *Edit previews* preference, or the provider of the
+  session chosen in the list); with nothing chosen, the model of the document's session is kept, and clearing the
+  model uses the provider's default. The preview shows the agent and model that actually ran. A team can preview
+  too: every agent of the team, including those of nested teams, must be able to work in the isolated copy. A team
+  is refused before anything is copied if any of its agents is an OpenCode server (`opencode serve` works in its own
+  folder, not the copy), runs on another machine, or has a CLI that cannot isolate. A team does not need the
+  default agent to be available. The team is checked once, and that version runs even if you edit it, or change the
+  default agent its members without their own agent use, while the copy is made. If the checked team can no longer
+  be used, the preview is refused (or fails) rather than running an unchecked team. With **Default provider** chosen,
+  the agent button starts from the document's session when the preview will keep its model, so it shows what will
+  run, and follows preferences you save from it. A warning appears when the agent that will run cannot preview,
+  e.g. a default agent that is OpenCode in server mode. When a team runs, each of its agents is checked as the
+  preview starts instead.
 
 ## Locks
 
@@ -3296,6 +3446,9 @@ uncommitted changes of that folder).
 - **Ask agent** on a file's header asks about all of that file's changes (like GitHub's per-file ask): the
   question and the file's diff go to the agent; the discussion appears at the top of the file in the diff and
   in the document's discussions.
+- **Ask now**, **Ask agent** and every inline reply have an agent button: the agent, model, reasoning level and extra
+  instructions of that one question (default: the *Diff explanations* preferences over the session the discussion
+  runs in; it shows what will run).
 
 
 ## Reviews (stash, then submit)
@@ -3306,6 +3459,8 @@ Like a GitHub pull-request review:
    them. Edit or delete them in the review tray; add an overall note.
 2. **Submit review** sends all comments to the agent in **one** turn. For each comment it decides **address** (makes
    the change), **reply** (answers or disagrees, no edit) or **skip** (with a reason). Locked files are never edited.
+   It runs the agent the tray's agent button shows: by default a new review session on the *Diff explanations*
+   preferences (the comments' discussions then go on in it), or the session chosen next to **Submit review**.
 3. Each comment becomes a discussion carrying the verdict; the diff shows *addressed / replied / skipped* badges and
    the tray's *Last review* summarises the outcome.
 
@@ -3314,7 +3469,12 @@ Like a GitHub pull-request review:
 **Commit…** in the Diff header:
 
 1. Tick the changed files to include (all are pre-selected; locked files are excluded).
-2. **Draft with agent** writes a commit message from the actual diff of those files; edit it as you like.
+2. **Draft with agent** writes a commit message from the actual diff of those files; edit it as you like. The agent
+   button next to it chooses the agent, model, reasoning level and extra instructions for this draft (default: your
+   *Commit messages* preference). A draft started from a chosen session runs in that session's conversation, and a
+   different model chosen for the draft applies to that draft only. A different agent cannot continue that
+   conversation: the draft runs in a new conversation of that agent, and the chosen session is left unchanged. The
+   chips show the agent of the draft now in the box: a draft that fails does not take them over, and they clear after **Commit**.
 3. **Commit** — only the ticked files, with your Git identity. Nothing is pushed.
 4. **Push** — to `origin` (sets the upstream on the first push). The app never force-pushes; if the remote moved on,
    pull/rebase in the terminal first.
@@ -3386,6 +3546,14 @@ The chart icon in the activity bar. It shows what happened in GitHub repositorie
 - **Daily** tab: every day's summary; *Make* fills a range now. **XPU highlights** tab: scored items of any dates in two views — **Per day** (like Daily: the days are listed on the left, newest first, and the chosen day's highlights show on the right; items an earlier day already had are marked *seen before*, and *only new each day* hides them — the daily runs' windows overlap) and **All, no duplicates** (each item once with the newest score and "on N days"); *Score now* scores a range.
 - **Regenerate** appears beside the open day in **Daily**. It rebuilds that day even if a summary exists. Busy days are processed in smaller batches. Repo Insights checks the links against the day's issues and PRs, retries missing items, and keeps the verified sections if combining them loses links. If coverage still fails, the previous summary stays available.
 - **⚙ Settings**: the folder, the model endpoint (OpenAI-compatible; the key is stored in `<state_dir>/insights-secrets.json`, mode 0600, never sent to the browser), which tasks use the endpoint or the app's agent, the highlight threshold, per-repository sources / RFC rules / XPU highlights, and **every day at HH:MM** (UTC+8; off by default): the previous UTC day's summary and highlights, with up to a week caught up after downtime. A daily run that fails is tried again after 30 minutes, 2 hours and 6 hours (then the next day; the settings show why it waits) while the other repositories go on, and what its summary had finished is kept for the next try. Items the model provider's safety filter refuses are left out of the day's summary and listed under *Not summarized*. **Reports when a period ends** — *weekly*, *monthly*, *quarterly*, *yearly* (each off by default): once a week (Mon–Sun), month, quarter or year has ended, its report is made by itself, after the repository's time of day and — when its daily run is on — once the daily summary of the period's last day is in (the report reuses the day summaries). Only the latest finished period is made, once (turning *yearly* on in November makes last year's report at once); a failed one is not retried by itself (make it again with **Summarize**). Daily runs go first, then the reports, one at a time and only with enough GitHub quota; the settings show what is due.
+- **Who does each task — the agent**: a task on the model endpoint keeps it (your agent preferences do not move it).
+  A task on *the app's agent* has an **agent picker**: what it leaves unset (agent, model, reasoning level, agent
+  system, extra instructions) comes from your agent preferences for **Analysis**, and for the work of the schedule
+  (daily runs, reports when a period ends, AI Radar's daily fetch) from **Background tasks**, always one agent (an
+  agent system chosen for the task is not used there). **Make** (daily summaries) and **Summarize** (a report) have a
+  picker too: a choice there is for that run only and runs all of its tasks on the agent. An agent that cannot run is
+  refused when you save or start, not later. A summary, a report and a running job show what each task ran with
+  (*Made by …*; never a key).
 
 ## AI Radar
 
@@ -3420,7 +3588,8 @@ interests. A **•** on the icon means a new digest.
 - **Settings**: your interests (your stars and "not interested" marks count too); the schedule — **Every day at**
   (07:30 UTC+8, off by default) fetches and writes the day's digest, then, once a period has ended, its report
   (*weekly* and *monthly* on, *quarterly* and *yearly* off); who writes the digests (the model endpoint of Repo
-  Insights, or the app's agent); the data folder; and the sources — turn each on or off, tune it (arXiv categories, release
+  Insights, or the app's agent, on your agent preferences as in Repo Insights; a new report can choose its own agent, and
+  a digest or report shows what made it); the data folder; and the sources — turn each on or off, tune it (arXiv categories, release
   repositories, minimum stars or points …), see its last fetch, fetch it now, remove one you added, or **Add source** (an RSS / Atom feed, or a page of links with the path its posts start with).
 - **People** 🔒 (only when you are signed in with GitHub as the account the server's `gh` uses — the same owner as PR
   Review): follow people, not only projects. **+ Person** takes a name, a note and their profiles:

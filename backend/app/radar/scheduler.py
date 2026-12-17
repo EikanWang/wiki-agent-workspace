@@ -97,7 +97,7 @@ def tick(ctx: Any, now: dt.datetime | None = None) -> str | None:
         meta = rp.new(ctx, kind, a, b, label, scheduled=True)
         state["running"] = meta["job_id"]
         return meta["job_id"]
-    j = pl.new_job("radar", "AI Radar", day=day)
+    j = pl.new_job("radar", "AI Radar", day=day, background=True)  # (background work: not "scheduled", which Insights waits for)
 
     def done(jj: dict[str, Any]) -> None:
         runs = kv_get(ctx, RUNS_KEY, {}) or {}

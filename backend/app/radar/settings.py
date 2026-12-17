@@ -81,7 +81,8 @@ def defaults(state_dir: Path) -> dict[str, Any]:
         # the daily fetch and digest of what is new, and (once a period has ended) its report: off until turned on
         "schedule": {"enabled": False, "time": "07:30", "reports": dict(REPORTS)},
         "timezone_offset": 8,  # the schedule's time and the days are in UTC+8
-        "llm": {"mode": "api", "provider": None, "model": None, "variant": None},
+        # on the agent, what is not set here comes from the agent preferences (Analysis; Background tasks on the schedule)
+        "llm": {"mode": "api", "provider": None, "model": None, "variant": None, "system_id": None, "instructions": None},
     }
 
 
@@ -184,10 +185,9 @@ def save(ctx: Any, patch: dict[str, Any]) -> dict[str, Any]:
     if "timezone_offset" in patch:
         cur["timezone_offset"] = max(-12, min(14, int(patch["timezone_offset"])))
     if "llm" in patch:
-        v = patch["llm"] or {}
-        if v.get("mode", "api") not in ("api", "agent"):
-            raise ApiError(400, "INVALID_MODE", "mode is api or agent")
-        cur["llm"] = {"mode": v.get("mode", "api"), **{k: (str(v[k])[:300] if v.get(k) else None) for k in ("provider", "model", "variant")}}
+        from ..insights.agents import task_model
+
+        cur["llm"] = task_model("AI Radar", patch["llm"] or {})
     cur["sources"] = [{k: v for k, v in x.items() if k != "builtin"} for x in cur["sources"]]
     kv_put(ctx, KEY, cur)
     return load(ctx)

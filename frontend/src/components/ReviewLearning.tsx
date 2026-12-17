@@ -4,6 +4,7 @@ import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { confirmAction } from "./Confirm";
 import { writeClipboard } from "../clipboard";
 import { renderGithubMarkdown } from "../markdown";
+import { AgentConfig, AgentPicker, AgentReceipt } from "./AgentPreferences";
 
 /**
  * Review learning: what you do with the agent's review suggestions (apply, edit, discard with a reason) and the
@@ -51,8 +52,16 @@ interface Case {
 interface Model { mode: "agent" | "api"; provider: string | null; model: string | null; variant: string | null }
 interface Settings { enabled: boolean; auto: boolean; reviewers: boolean; model: Model; max_lessons: number; max_chars: number; examples: number; min_cases: number }
 interface RepoStats { suggested: number; applied: number; edited: number; discarded: number; missed: number; taught: number }
+/** What a learning turn ran with: an agent configuration, or the Repo Insights endpoint ({endpoint: "insights"}). */
+type LearnedWith = AgentConfig & { endpoint?: string };
+
+function LearnedBy({ config }: { config: LearnedWith }) {
+  if (config.endpoint) return <span className="agp-receipt" data-testid="learning-endpoint-receipt">the Repo Insights model endpoint</span>;
+  return <AgentReceipt config={config} />;
+}
+
 interface Overview {
-  settings: Settings; state: { running: boolean; error: string | null; last_run: string | null; last: Record<string, number> | null };
+  settings: Settings; state: { running: boolean; error: string | null; last_run: string | null; last: Record<string, number> | null; agent_config?: LearnedWith | null };
   pending_cases: number; lessons: Lesson[]; proposed: number; flagged: number; stats: Record<string, RepoStats>; reasons: Record<string, string>;
 }
 
@@ -108,6 +117,7 @@ export function LearningSettings() {
   // the latest load wins: an older answer arriving after a newer one (a poll while a change reloaded) would show an
   // outdated lesson, whose revision the next step would then be refused for
   const loads = useRef(0);
+  const [agent, setAgent] = useState<AgentConfig>({});
   const load = useCallback(async () => {
     const n = ++loads.current;
     try {
@@ -164,13 +174,18 @@ export function LearningSettings() {
       </div>
       {s.model.mode === "api" && <div className="muted small">Set in Repo Insights ⚙. Your review comments and the agent's suggestions are sent to that endpoint.</div>}
       <div className="row small">
-        <button className="btn small" disabled={o.state.running || !o.pending_cases} onClick={() => void run(() => post("/review-learning/distill"))} data-testid="learning-distill"
+        <button className="btn small" disabled={o.state.running || !o.pending_cases} onClick={() => void run(async () => { await post("/review-learning/distill", { agent_config: agent }); setAgent({}); })} data-testid="learning-distill"
           title="Read what happened since the last time and propose lessons">{o.state.running ? "Learning…" : "Learn now"}</button>
         <span className="muted" data-testid="learning-state">
           {o.pending_cases} new case(s){o.state.last_run ? ` · last ${new Date(o.state.last_run).toLocaleString()}` : ""}
           {o.state.last ? ` (${o.state.last.added ?? 0} new, ${o.state.last.revised ?? 0} revised)` : ""}
+          {o.state.agent_config && <> · <LearnedBy config={o.state.agent_config} /></>}
         </span>
       </div>
+      <details className="small" data-testid="learning-agent">
+        <summary>Agent for “Learn now”</summary>
+        <AgentPicker feature="learning" value={agent} onChange={setAgent} disabled={o.state.running} />
+      </details>
       {o.state.error && <div className="warn small" data-testid="learning-error">Last run failed: {o.state.error}</div>}
       {Object.entries(o.stats).map(([repo, x]) => (
         <div key={repo} className="small learning-stat" data-testid="learning-stats" data-repo={repo}>
@@ -462,13 +477,18 @@ export function TeachBox({ apiBase, body, path, line, lineText, author, onError 
   const [glob, setGlob] = useState("");
   const [busy, setBusy] = useState<"draft" | "save" | null>(null);
   const [done, setDone] = useState(false);
+  const [agent, setAgent] = useState<AgentConfig>({});
+  const [ran, setRan] = useState<LearnedWith | null>(null);
   if (!repo) return null;
   if (done) return <span className="muted small" data-testid="teach-done">Remembered for future reviews.</span>;
   if (text === null) return <button className="link-btn small" onClick={() => setText("")} title="Turn this comment into a lesson for the agent's future reviews" data-testid="teach">Remember…</button>;
   const draft = async () => {
     setBusy("draft");
     try {
-      setText((await post<{ text: string }>("/review-learning/teach/draft", { repo, body, path, line_text: lineText ?? "", author: author ?? null })).text);
+      const d = await post<{ text: string; agent_config?: LearnedWith | null }>("/review-learning/teach/draft", { repo, body, path, line_text: lineText ?? "", author: author ?? null, agent_config: agent });
+      setText(d.text);
+      setRan(d.agent_config ?? null);
+      setAgent({}); // a one-off choice
     } catch (e) {
       onError((e as ApiError).message);
     } finally {
@@ -492,6 +512,11 @@ export function TeachBox({ apiBase, body, path, line, lineText, author, onError 
     <div className="gh-reply-box teach-box" data-testid="teach-box">
       <div className="muted small">A lesson for the agent's future reviews, learned from this comment:</div>
       <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. Check the output dtype of new kernels." data-testid="teach-text" />
+      {ran && <div className="muted small" data-testid="teach-drafted-by">Drafted by <LearnedBy config={ran} /></div>}
+      <details className="small" data-testid="teach-agent">
+        <summary>Agent for “Draft it for me”</summary>
+        <AgentPicker feature="learning" value={agent} onChange={setAgent} disabled={busy !== null} />
+      </details>
       <div className="row small">
         <button className="btn small" disabled={busy !== null} onClick={() => void draft()} title="Let the model word a general lesson from this comment" data-testid="teach-draft">{busy === "draft" ? "Drafting…" : "Draft it for me"}</button>
         <select value={scope} onChange={(e) => setScope(e.target.value as "repo" | "all")} data-testid="teach-scope">

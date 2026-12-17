@@ -89,7 +89,8 @@ def test_discussion_turns_and_plans_are_saved_with_server_draft_ids(st, agent):
         {k: t[k] for k in ("id", "title", "forceId", "provider", "model", "variant", "updated")}]
     t = say(st, t)
     assert t["version"] == 2 and t["title"] == "Our login is broken"
-    assert t["messages"] == [{"role": "user", "text": "Our login is broken"}, {"role": "assistant", "text": "Sounds good."}]
+    assert t["messages"] == [{"role": "user", "text": "Our login is broken"}, {"role": "assistant", "text": "Sounds good.",
+                                                                               "agent": {"provider": "opencode", "model": "fake/alpha"}}]
     thread, catalog, action, text = agent.calls[-1]
     assert thread["messages"] == [] and catalog["forces"] and (action, text) == ("discuss", "Our login is broken")
     agent.replies.append(PLAN)
@@ -397,3 +398,45 @@ async def test_http_discuss_plan_save_and_launch_starts_the_mission(api, monkeyp
     assert r == {"deleted": t["id"]} and (await api.get(path)).status_code == 404
     assert (await api.get(f"{base}/missions/{mid}")).status_code == 200
     assert BASE in base
+
+
+async def test_http_new_discussions_follow_the_studio_agent_preferences_and_keep_them(api, monkeypatch):
+    agent = Agent(monkeypatch)
+    base, catalog = await setup(api)
+    ideas = base + "/ideas"
+    r = await api.put("/api/v1/agent-preferences", json={"feature": "studio", "scope": "feature", "config": {
+        "provider": "opencode", "model": "fake/beta", "variant": "high", "instructions": "Prefer small missions."}})
+    assert r.status_code == 200, r.text
+    force = {"forceId": catalog["forces"][0]["id"], "generation": catalog["generation"]}
+    # no choice at all is no opt-in: nothing is started
+    r = await api.post(ideas, json={**force, "requestId": "none"})
+    assert r.status_code == 400 and r.json()["error"]["location"] == "provider"
+    # the preferences answer a new discussion, the choice of the action wins over them
+    t = await post(api, ideas, **force, agent={})
+    assert (t["provider"], t["model"], t["variant"], t["instructions"]) == ("opencode", "fake/beta", "high",
+                                                                            "Prefer small missions.")
+    own = await post(api, ideas, **force, agent={"model": "fake/alpha", "instructions": "Only one mission."})
+    assert (own["model"], own["variant"], own["instructions"]) == ("fake/alpha", "", "Only one mission.")
+    # an explicit CLI is kept as asked; only the instructions come from the preferences
+    pinned = await post(api, ideas, **force, provider="opencode", model="", variant="")
+    assert (pinned["model"], pinned["variant"], pinned["instructions"]) == ("", "", "Prefer small missions.")
+    # later preference changes leave existing discussions as they were started
+    await api.put("/api/v1/agent-preferences", json={"feature": "studio", "scope": "feature", "config": {}})
+    t = await post(api, f"{ideas}/{t['id']}", action="discuss", text="Fix our bug", version=t["version"],
+                   generation=catalog["generation"])
+    assert agent.calls[-1][0]["instructions"] == "Prefer small missions."
+    assert t["messages"][-1]["agent"] == {"provider": "opencode", "model": "fake/beta", "variant": "high",
+                                          "instructions": "Prefer small missions."}
+    r = await api.post(ideas, json={**force, "requestId": "bad", "agent": {"provider": "opencode", "temperature": 1}})
+    assert r.status_code == 400 and r.json()["error"]["location"] == "agent"
+
+
+def test_the_prompt_carries_the_discussion_instructions_after_the_rules(st):
+    c = cat(st)
+    force = c["forces"][0]
+    thread = {"forceId": force["id"], "messages": [], "drafts": [], "instructions": "Answer in French."}
+    p = fi._agent().build_prompt(thread, c, force, "discuss", "Hello")
+    assert "THE USER'S INSTRUCTIONS FOR YOU" in p and "Answer in French." in p
+    assert p.index("RULES") < p.index("Answer in French.") < p.index("THE USER'S MESSAGE")
+    assert "INSTRUCTIONS FOR YOU" not in fi._agent().build_prompt({**thread, "instructions": ""}, c, force,
+                                                                  "discuss", "Hello")

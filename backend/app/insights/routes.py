@@ -10,8 +10,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
+from ..agent_prefs import AgentConfig, config_dict
 from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
+from . import agents
 from . import pipeline as pl
 from . import settings as st
 from . import report_news, store
@@ -47,6 +49,15 @@ class SettingsIn(BaseModel):
 @router.put("/insights/settings")
 def put_settings(body: SettingsIn, ctx: AppContext = Depends(require_auth_mutating)):
     patch = {k: v for k, v in body.model_dump().items() if v is not None and k != "endpoint"}
+    # every task choice as it will be saved (the settings' and each repository's own): a malformed one or an agent that
+    # cannot run is refused now, before anything is saved (not at 3 am)
+    own = [r.get("llm") for r in patch.get("repos") or [] if isinstance(r, dict) and r.get("llm") is not None]
+    for o in [patch.get("llm") or {}, *own]:
+        if not isinstance(o, dict):
+            raise ApiError(400, "INVALID_MODE", "llm is an object of task: model")
+        for t, v in o.items():
+            if t in st.TASKS and v is not None:
+                agents.validated(ctx, t, v)
     out = st.save(ctx, patch)
     if body.endpoint:
         st.save_secrets(ctx, {k: body.endpoint.get(k) for k in ("base_url", "model", "api_key") if body.endpoint.get(k) is not None})
@@ -118,7 +129,8 @@ def read_file(path: str = Query(..., max_length=4096), ctx: AppContext = Depends
     if m and m['a'] == m['b']:
         header, _, content = text.partition('\n')
         text = header + '\n\n' + report_news.consolidate(content.lstrip())
-    return {"path": str(p), "name": p.name, "text": text, "repo": m["repo"] if m else None, "read_new": read}
+    return {"path": str(p), "name": p.name, "text": text, "repo": m["repo"] if m else None, "read_new": read,
+            "agent_configs": store.read_agents(p)}
 
 
 READ_KEY = re.compile(r"^(r:[A-Za-z0-9-]{1,64}|f:[A-Za-z0-9_.-]{1,200})$")
@@ -194,6 +206,7 @@ class ReportIn(BaseModel):
     focus: str = Field("", max_length=20000)
     preset: str | None = Field(None, max_length=40)
     baseline: dict[str, str | None] | None = None  # {mode, date}: what new things are compared with (default: the repository's)
+    agent_config: AgentConfig | None = None  # the agent this report is written with (empty: as the settings say)
 
 
 @router.post("/insights/reports", status_code=201)
@@ -212,7 +225,9 @@ async def create_report(body: ReportIn, ctx: AppContext = Depends(require_auth_m
         if p:
             focus = (p["text"] + ("\n" + focus if focus else "")).strip()
     baseline = st.baseline_of(body.baseline) if body.baseline is not None else None
-    return pl.new_report(ctx, repo, since, until, {k: bool(v) for k, v in src.items()}, focus, label, body.preset, kind, baseline=baseline)
+    action = agents.check(ctx, body.agent_config)
+    return pl.new_report(ctx, repo, since, until, {k: bool(v) for k, v in src.items()}, focus, label, body.preset, kind, baseline=baseline,
+                         agent_action=action)
 
 
 @router.get("/insights/reports/{owner}/{name}/{rid}")
@@ -237,14 +252,15 @@ class ChatIn(BaseModel):
     # material (instead of a chat of its own)
     discussion: str | None = Field(None, max_length=600)
     answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.ThreadCreateIn)
+    agent_config: AgentConfig | None = None  # the agent for this discussion (empty: the Wiki chat preferences)
 
 
 @router.get("/insights/repos/{owner}/{name}/discussion")
 def material_discussion(owner: str, name: str, key: str = Query(..., max_length=600), ctx: AppContext = Depends(require_auth)):
     """The document with the discussions about one report / summary / highlights (null before the first one)."""
-    from .chat import discussion_doc
+    from .chat import discussion_lookup
 
-    return {"discussion": discussion_doc(ctx, _repo(owner, name), key.strip())}
+    return discussion_lookup(ctx, _repo(owner, name), key.strip())
 
 
 @router.post("/insights/reports/{owner}/{name}/{rid}/chat", status_code=201)
@@ -342,7 +358,8 @@ async def _chat_on(ctx: AppContext, repo: str, ids: list[str], body: ChatIn, mat
         q = asked
     t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
                                                                                    whole_document=True, chat_brief=brief,
-                                                                                   answer_format=body.answer_format))
+                                                                                   answer_format=body.answer_format,
+                                                                                   agent_config=config_dict(body.agent_config) or None))
     return {**chat, "workspace_id": rt.id, "thread_id": t["thread_id"], "job_id": t["job_id"]}
 
 
@@ -443,6 +460,7 @@ class RunIn(BaseModel):
     since: str
     until: str | None = None
     force: bool = False
+    agent_config: AgentConfig | None = None  # the agent of this run's model requests (empty: as the settings say)
 
 
 @router.post("/insights/run", status_code=202)
@@ -455,14 +473,16 @@ async def run_now(body: RunIn, ctx: AppContext = Depends(require_auth_mutating))
     days = pl.days_of(since, until)
     if len(days) > 62:
         raise ApiError(400, "INVALID_DATE", "at most 62 days at a time")
-    j = pl.new_job(body.kind, repo, since=since, until=until)
+    action = agents.check(ctx, body.agent_config)
+    j = pl.new_job(body.kind, repo, since=since, until=until, agent_action=action)
     pl.start(ctx, j, pl.run_days(ctx, j, repo, body.kind, since, until, body.force),
-             durable=("insights.run", {"repo": repo, "kind": body.kind, "since": since, "until": until, "force": body.force}))
+             durable=("insights.run", {"repo": repo, "kind": body.kind, "since": since, "until": until, "force": body.force,
+                                       **({"agent_action": action} if action else {})}))
     return _public(j)
 
 
 def _public(j: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in j.items() if k != "on_done"}
+    return {**{k: v for k, v in j.items() if k != "on_done"}, "agent_configs": agents.receipts(j)}
 
 
 @router.get("/insights/jobs/{jid}")

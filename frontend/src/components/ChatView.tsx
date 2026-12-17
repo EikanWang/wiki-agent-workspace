@@ -16,6 +16,7 @@ import { useConversationFormat } from "../answerFormat";
 import { RefContext, useRefOpen } from "./Refs";
 import { splitLocal } from "../localPath";
 import WikiFolderPicker from "./WikiFolderPicker";
+import { AgentPicker, type AgentConfig } from "./AgentPreferences";
 
 export const CHAT_PREFIX = ".waw-chat/";
 export const isChatPath = (p: string | null | undefined) => !!p && p.startsWith(CHAT_PREFIX);
@@ -31,7 +32,9 @@ type Action = "distill" | "update";
  * includes the side questions.
  */
 export default function ChatView({ doc, folderName, threads, sessions, liveJob, sideLive = null, onStart, onSend, onAction, onRetry, onCancel, onPermission, onReviewChanges, onArchived, onWatchJob, starred, onUpdate,
-  onSideAsk, onSideReply, onWatchSideJob, workspaceId, wikis = [], trend, local, machine, radar }: {
+  onSideAsk, onSideReply, onWatchSideJob, workspaceId, wikis = [], trend, local, machine, radar, pendingSessionId }: {
+  /** the session chosen for the next message (Local / machine chat: Continue a session…): the agent picker shows its preferences */
+  pendingSessionId?: string | null;
   doc: OpenDocument;
   folderName: string;
   threads: Thread[];
@@ -40,8 +43,9 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   /** the running side question's turn */
   sideLive?: LiveJob | null;
   /** `answerFormat`: the form chosen for the new chat's answers */
-  onStart: (question: string, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
-  onSend: (threadId: string, text: string, modelChoice?: ModelChoiceValue | null, images?: string[]) => Promise<void>;
+  /** `agentConfig`: this message's agent action (agent picker), over the chat's preferences */
+  onStart: (question: string, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
+  onSend: (threadId: string, text: string, modelChoice?: ModelChoiceValue | null, images?: string[], agentConfig?: AgentConfig) => Promise<void>;
   /** `targetWorkspace`: a distill into another open wiki folder (null: the chat's own) */
   onAction: (threadId: string, action: Action, target: string | null, note: string, targetWorkspace?: string | null) => Promise<void>;
   onRetry: (threadId: string, messageId: string, sessionChoice: string | null) => Promise<void>;
@@ -56,8 +60,8 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   /** follow a running turn (e.g. one started elsewhere: a change summary, or after a reload) */
   onWatchJob?: (jobId: string) => void;
   /** a side question about `quote` (a part of the answer `messageId` of the chat `mainId`): its thread's id */
-  onSideAsk?: (mainId: string, messageId: string | null, quote: string, question: string, images?: string[], answerFormat?: AnswerFormat) => Promise<string | null>;
-  onSideReply?: (threadId: string, text: string, sessionChoice: string | null, images?: string[]) => Promise<void>;
+  onSideAsk?: (mainId: string, messageId: string | null, quote: string, question: string, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<string | null>;
+  onSideReply?: (threadId: string, text: string, sessionChoice: string | null, images?: string[], agentConfig?: AgentConfig) => Promise<void>;
   onWatchSideJob?: (jobId: string) => void;
   /** the chat's project (folder) when it is not the window's active one */
   workspaceId?: string;
@@ -162,15 +166,25 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
     if (team) setModelChoice((c) => c ?? { agent_system: team });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [team]);
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({}); // this message's agent action (agent picker)
+  const [sideAgent, setSideAgent] = useState<AgentConfig>({}); // a new side question's (its own new session)
+  useEffect(() => { setAgentCfg({}); setSideAgent({}); }, [doc.document_id, workspaceId]); // (an action is for one chat)
+  const agentFeature = machine || (local && splitLocal(local).machine) ? "machine" : local ? "local" : "chat";
   const send = () => {
     const q = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
     if (!q || running) return;
+    const agent = Object.keys(agentCfg).length ? agentCfg : undefined;
+    const picks = !!agent && (["provider", "model", "variant", "system_id"] as const).some((k) => k in agent);
+    // the team kept in the model picker only because it answers this chat gives way to the agent picker's choice
+    // (which goes on with that team, its agents taking the chosen model, unless it clears the team)
+    const sticky = !!team && !!modelChoice && Object.keys(modelChoice).length === 1 && modelChoice.agent_system === team;
     // "default" chosen in a chat a team answers: the default agent answers (no choice at all would keep the team)
-    const choice = modelChoice ?? (team ? {} : null);
+    const choice = picks && (sticky || !modelChoice) ? null : modelChoice ?? (team ? {} : null);
     void run(async () => {
-      if (thread) await onSend(thread.id, q, choice, pics.urls);
-      else await onStart(q, choice, pics.urls, answerFormat);
+      if (thread) await onSend(thread.id, q, choice, pics.urls, agent);
+      else await onStart(q, choice, pics.urls, answerFormat, agent);
       if (!machine && !modelChoice?.agent_system) setModelChoice(null);
+      setAgentCfg({});
       setText("");
       pics.clear();
     });
@@ -265,8 +279,10 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       {thread && onSideAsk && (
         <SelectionAsk container={messagesRef} hint={control ? "Ask a side question" : offWiki ? "Answered in the side questions panel" : "Answered in the side questions panel; included when you distill"} testId="chat-sel-ask"
           label="Ask in side chat" startFormat={answerFormat} quote={{ label: "Ask in chat", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(inputRef); } }}
+          extra={<AgentPicker feature={agentFeature} project={workspaceId} sessionId={null} value={sideAgent} onChange={setSideAgent} />}
           onAsk={async (p, q, images, format) => {
-            const id = await onSideAsk(thread.id, p.messageId, p.quote, q, images, format);
+            const id = await onSideAsk(thread.id, p.messageId, p.quote, q, images, format, Object.keys(sideAgent).length ? sideAgent : undefined);
+            setSideAgent({});
             if (id) setActiveSideId(id);
             setSideOpen(true);
           }} />
@@ -322,6 +338,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, send, setText, () => setText(""))} data-testid="chat-input" autoFocus />
         <div className="chat-composer-bar">
           <ModelChoice value={modelChoice} onChange={setModelChoice} session={chatSession} systems={!trend && !radar} projects={!offWiki && !control} />
+          <AgentPicker feature={agentFeature} project={workspaceId} sessionId={pendingSessionId ?? thread?.last_session_id ?? doc.default_session_id ?? null} value={agentCfg} onChange={setAgentCfg} disabled={busy} />
           <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
           <span className="spacer" />
           <button className="btn primary" disabled={busy || running || (!text.trim() && !pics.pictures.length)} onClick={send} data-testid="chat-send">{running ? "Agent is answering…" : "Send"}</button>
@@ -335,7 +352,8 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
       {sides.length > 0 && sideOpen && (
         <div className="chat-side" style={{ width: sideWidth }} data-testid="chat-side">
           <DiscussionPanel side thread={activeSide} threads={sides} sessions={sessions} defaultSessionId={null} liveJob={sideLive}
-            onReply={(tid, q, sc, images) => (onSideReply ? onSideReply(tid, q, sc, images) : onSend(tid, q, null, images))}
+            agentFeature={agentFeature} agentProject={workspaceId}
+            onReply={(tid, q, sc, images, agent) => (onSideReply ? onSideReply(tid, q, sc, images, agent) : onSend(tid, q, null, images, agent))}
             onRetry={onRetry} onCancel={onCancel} onPermission={onPermission}
             onSelectThread={(id) => {
               setActiveSideId(id);

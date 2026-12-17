@@ -15,6 +15,7 @@ export default function SessionPicker({
   onChanged,
   onClose,
   onPick,
+  feature = "discussion",
   title = "Document session",
   hint = "New discussions default to the session selected here; existing discussions and their history are unchanged.",
 }: {
@@ -25,6 +26,8 @@ export default function SessionPicker({
   onChanged: () => Promise<void>;
   onClose: () => void;
   onPick?: (s: AgentSession) => void;
+  /** the agent task (agent preferences feature) a new session is for: it starts on that task's preferred model */
+  feature?: string;
   title?: string;
   hint?: string;
 }) {
@@ -32,7 +35,7 @@ export default function SessionPicker({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [manualId, setManualId] = useState("");
-  const [manualProvider, setManualProvider] = useState(defaultProvider ?? "opencode");
+  const [manualProvider, setManualProvider] = useState(defaultProvider ?? "");
 
   const load = async () => {
     try {
@@ -75,7 +78,7 @@ export default function SessionPicker({
     setError(null);
     try {
       // start on the model of the current session (the backend copies it only when the provider matches)
-      const s = await post<AgentSession>("/agent-sessions", { provider, display_name: `Wiki session ${new Date().toLocaleString()}`, inherit_from: defaultSessionId ?? undefined });
+      const s = await post<AgentSession>("/agent-sessions", { provider, display_name: `Wiki session ${new Date().toLocaleString()}`, inherit_from: defaultSessionId ?? undefined, feature });
       if (onPick) return await choose(s);
       await put(`/documents/${docId}/default-session`, { session_id: s.id });
       await onChanged();
@@ -108,6 +111,9 @@ export default function SessionPicker({
   };
 
   const providers = list ? Object.keys(list.capabilities) : [];
+  // linking needs the provider to confirm the id: only available providers that list their sessions
+  const linkable = providers.filter((p) => list!.capabilities[p].available && list!.capabilities[p].can_list_sessions);
+  const linkProvider = linkable.includes(manualProvider) ? manualProvider : linkable[0] ?? "";
   const known = list?.sessions ?? sessions; // (freshly listed: sessions started since the app loaded are in it)
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -128,15 +134,17 @@ export default function SessionPicker({
         <section>
           <div className="label">New session</div>
           <div className="row">
-            {(providers.length ? providers : ["opencode", "codex"]).map((p) => {
-              const cap = list?.capabilities[p];
+            {providers.map((p) => {
+              const cap = list!.capabilities[p];
               return (
-                <button key={p} className="btn" disabled={busy || (cap ? !cap.available : false)} onClick={() => void createNew(p)} title={cap?.error ?? cap?.version ?? ""} data-testid={`new-session-${p}`}>
-                  + {p}{cap && !cap.available ? " (unavailable)" : ""}
+                <button key={p} className="btn" disabled={busy || !cap.available} onClick={() => void createNew(p)} title={cap.error ?? cap.version ?? ""} data-testid={`new-session-${p}`}>
+                  + {p}{!cap.available ? " (unavailable)" : ""}
                 </button>
               );
             })}
           </div>
+          {!list && !error && <div className="muted small">Checking the agent CLIs…</div>}
+          {list && providers.length === 0 && <div className="muted small">No agent CLI is enabled.</div>}
           {list && Object.entries(list.errors).map(([p, e]) => <div key={p} className="warn small">{p}: {e}</div>)}
         </section>
         <section>
@@ -163,13 +171,12 @@ export default function SessionPicker({
             {list && list.provider_sessions.length === 0 && <div className="muted small">The provider returned no session list (listing may be unsupported, or you are not logged in).</div>}
           </div>
           <div className="row">
-            <select value={manualProvider} onChange={(e) => setManualProvider(e.target.value)}>
-              <option value="opencode">opencode</option>
-              <option value="codex">codex</option>
-              <option value="antigravity">antigravity</option>
+            <select value={linkProvider} onChange={(e) => setManualProvider(e.target.value)} disabled={!linkable.length} data-testid="link-provider">
+              {linkable.map((p) => <option key={p} value={p}>{p}</option>)}
+              {!linkable.length && <option value="">{list ? "no provider can link sessions" : "loading…"}</option>}
             </select>
             <input value={manualId} onChange={(e) => setManualId(e.target.value)} placeholder="Enter a provider session id" />
-            <button className="btn" disabled={busy || !manualId.trim()} onClick={() => void link(manualProvider, manualId.trim())}>Link</button>
+            <button className="btn" disabled={busy || !linkProvider || !manualId.trim()} onClick={() => void link(linkProvider, manualId.trim())} data-testid="link-session">Link</button>
           </div>
         </section>
         {error && <div className="error-text" role="alert">{error}</div>}

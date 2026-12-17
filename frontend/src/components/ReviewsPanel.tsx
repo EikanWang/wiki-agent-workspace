@@ -14,6 +14,7 @@ import { LearningSettings, useLearningSummary } from "./ReviewLearning";
 import { ReviewSkills } from "./ReviewSkills";
 import { AgentStatus, CATEGORY_HINT, CacheSettings, Category, LevelMenu, PriorityAgent, PriorityLevel, PriorityRule, PrioritySettings } from "./ReviewPriority";
 import { tabGet, tabSet } from "../tabState";
+import { AgentConfig, AgentPicker, AgentReceipt } from "./AgentPreferences";
 
 export interface ReviewPR {
   repo: string;
@@ -69,6 +70,7 @@ export interface ReviewPR {
   my_last_at?: string | null;
   since_mine?: string[];
   /** the agent's review of this PR: still running, or done and waiting for you to apply / discard its suggestions */
+  /** running wins over waiting: a review running again still counts the earlier one's suggestions in `proposed` */
   agent_review?: { state: "running" | "waiting"; proposed: number; unread?: boolean } | null;
   /** priority: the level (id), its rank (0 = most urgent), where it comes from, and why */
   level?: string;
@@ -134,7 +136,7 @@ export interface IssueWatchPrefs {
   enabled: boolean; auto_analyze: boolean; match_body: boolean; per_hour: number; auto_days: number;
   repos: string[]; xpu_repos: string[]; xpu_labels: string[]; xpu_keywords: string[]; related_keywords: string[]; rfc_labels: string[];
 }
-export interface IssueAnalysis { state: "queued" | "preparing" | "running" | "done" | "failed"; auto?: boolean; at?: string; error?: string; thread_id?: string; workspace_id?: string; doc_path?: string }
+export interface IssueAnalysis { state: "queued" | "preparing" | "running" | "done" | "failed"; auto?: boolean; at?: string; error?: string; thread_id?: string; workspace_id?: string; doc_path?: string; agent_config?: AgentConfig | null }
 export const ANALYSIS_LABEL: Record<string, string> = {
   queued: "analysis queued", preparing: "analysis starting", running: "agent analysing…", done: "analysed", failed: "analysis failed",
 };
@@ -149,7 +151,7 @@ export interface IssueList {
   enabled: boolean; refreshing: boolean; fetched_at: string | null; error: string | null;
   problems: { repo: string; error?: string; capped?: string[] }[];
   items: WatchedIssue[]; hidden: { repo: string; number: number; title: string; kind?: string }[];
-  auto: { active: boolean; last: { at: string; queued: string[]; skipped: Record<string, number> } | null; recent: { issue: string; at: string }[]; started_last_hour: number; room: number };
+  auto: { active: boolean; last: { at: string; queued: string[]; skipped: Record<string, number> } | null; recent: { issue: string; at: string }[]; started_last_hour: number; room: number; agent_config?: AgentConfig | null; agent_scopes?: AgentScopeRun[] };
 }
 export interface HiddenPr { at: string; title: string }
 interface Queue {
@@ -187,6 +189,31 @@ export interface AutoReviewStatus {
   recent: { pr: string; head: string | null; kind: "new" | "changed"; at: string }[];
   started_last_hour: number;
   room: number;
+  /** the agent automatic reviews run (the PR review preferences of the default wiki) */
+  agent_config?: AgentConfig | null;
+  /** wiki by wiki: what the reviews of the repositories that run in it use */
+  agent_scopes?: AgentScopeRun[];
+}
+/** What automatic runs use in one wiki: its repositories (and, for the default wiki, every other one). */
+export interface AgentScopeRun { workspace_id: string; name: string; repos: string[]; fallback: boolean; agent_config: AgentConfig | null }
+
+/** "Runs with": one receipt, or one per wiki when repositories run in wikis whose preferences differ. */
+function RunsWith({ config, scopes, testId }: { config?: AgentConfig | null; scopes?: AgentScopeRun[]; testId: string }) {
+  const distinct = new Set((scopes ?? []).map((s) => JSON.stringify(s.agent_config ?? null)));
+  if (!scopes || scopes.length < 2 || distinct.size < 2) return config ? <> Runs with: <AgentReceipt config={config} /></> : null;
+  return (
+    <ul className="small" data-testid={testId}>
+      {scopes.map((s) => (
+        <li key={s.workspace_id}>
+          In <b>{s.name}</b> ({[...s.repos, ...(s.fallback ? ["every other repository"] : [])].join(", ")}): {s.agent_config ? <AgentReceipt config={s.agent_config} /> : "cannot be resolved"}
+        </li>
+      ))}
+    </ul>
+  );
+}
+/** The agent's suggestions wait for you: a finished review, or earlier suggestions while the agent reviews again. */
+function waitsForYou(a: { state: string; proposed: number } | null | undefined): boolean {
+  return !!a && (a.state === "waiting" || a.proposed > 0);
 }
 export interface AutoReviewPrefs { enabled: boolean; drafts: boolean; copilot_blocked: boolean; per_hour: number }
 /** Agent reviews started for several PRs at once (POST /github/batch-review): waiting in order, running, failed. */
@@ -198,6 +225,8 @@ export interface BatchStatus {
   auto?: Record<string, "new" | "changed">;
   concurrency: number;
   max_prs?: number;
+  /** queued / running: the agent chosen for that review (empty: the review defaults) */
+  agent_configs?: Record<string, AgentConfig>;
 }
 const prKey = (p: { repo: string; number: number }) => `${p.repo}#${p.number}`.toLowerCase();
 
@@ -230,7 +259,7 @@ const storedView = (): ReviewView => {
 };
 const keepPr = (p: ReviewPR, v: ReviewView) => {
   const f = v.filter.trim().toLowerCase();
-  return (v.agentOnly ? p.agent_review?.state === "waiting" : v.showDrafts || !p.draft) && (p.level_rank ?? 0) <= v.maxRank
+  return (v.agentOnly ? waitsForYou(p.agent_review) : v.showDrafts || !p.draft) && (p.level_rank ?? 0) <= v.maxRank
     && matchesSource(p, v.source)
     && (!f || `${p.repo} #${p.number} ${p.title} ${p.author ?? ""} ${p.requested_by ?? ""} ${p.level ?? ""} ${p.labels.map((l) => l.name).join(" ")}`.toLowerCase().includes(f));
 };
@@ -331,7 +360,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
   const [showBotCc, setShowBotCc] = usePersistedFlag("reviews.botCc");
   const [maxRank, setMaxRank] = useState<number>(() => Number(localStorage.getItem("waw.reviews.maxRank") ?? "99"));
   useEffect(() => localStorage.setItem("waw.reviews.maxRank", String(maxRank)), [maxRank]);
-  const agentWaiting = [...(queue?.items ?? []), ...(queue?.watched ?? [])].filter((p) => p.agent_review?.state === "waiting").length;
+  const agentWaiting = [...(queue?.items ?? []), ...(queue?.watched ?? [])].filter((p) => waitsForYou(p.agent_review)).length;
   const [sort, setSort] = useState<Sort>(() => (localStorage.getItem("waw.reviews.sort") as Sort) || "updated");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem("waw.reviews.collapsed") || "[]")));
   useEffect(() => localStorage.setItem("waw.reviews.drafts", showDrafts ? "1" : "0"), [showDrafts]);
@@ -366,6 +395,8 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
   order.current = [];
   const [batchNote, setBatchNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [starting, setStarting] = useState(false);
+  const [batchAgent, setBatchAgent] = useState<AgentConfig>({});
+  const [issueAgent, setIssueAgent] = useState<AgentConfig>({});
   const batch = queue?.batch_review;
   const batchBusy = batch ? batch.queued.length + Object.keys(batch.running).length : 0;
   const pick = (p: ReviewPR, range: boolean) => {
@@ -412,16 +443,19 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
     setBatchNote(null);
     try {
       // the server takes at most max_prs per request: a big selection goes in parts, queued in order
-      const r: { queued: string[]; skipped: { pr: string; reason: string }[] } = { queued: [], skipped: [] };
+      const r: { queued: string[]; skipped: { pr: string; reason: string }[]; agent_configs?: Record<string, AgentConfig> } = { queued: [], skipped: [] };
+      const elsewhere = new Set<string>(); // PRs whose repository keeps its discussions in another wiki: its preferences apply
       const per = batch?.max_prs ?? 50;
       for (let i = 0; i < prs.length; i += per) {
-        const part = await post<typeof r>("/github/batch-review", { prs: prs.slice(i, i + per) });
+        const part = await post<typeof r>("/github/batch-review", { prs: prs.slice(i, i + per), agent_config: batchAgent });
         r.queued.push(...part.queued);
         r.skipped.push(...part.skipped);
+        Object.keys(part.agent_configs ?? {}).forEach((k) => elsewhere.add(k));
       }
       const skipped = r.skipped.length ? ` · skipped ${r.skipped.length}: ${r.skipped.map((x) => `${x.pr} (${x.reason})`).join(", ")}` : "";
-      setBatchNote({ text: `🤖 Agent review started for ${r.queued.length} PR(s)${r.queued.length > (batch?.concurrency ?? 2) ? `, ${batch?.concurrency ?? 2} at a time` : ""}${skipped}. Open a PR to apply or discard its suggestions.` });
+      setBatchNote({ text: `🤖 Agent review started for ${r.queued.length} PR(s)${r.queued.length > (batch?.concurrency ?? 2) ? `, ${batch?.concurrency ?? 2} at a time` : ""}${skipped}. Open a PR to apply or discard its suggestions.${elsewhere.size ? ` ${elsewhere.size} of them run in their repository's own wiki, with that wiki's agent preferences under your choice.` : ""}` });
       setSelected(new Map());
+      setBatchAgent({}); // a one-off choice
       lastPick.current = null;
       await loadReviews(false);
     } catch (e) {
@@ -531,7 +565,7 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
         </span>
         {/* what waits for you (the agent's suggestions, Copilot's must-fix, a deferral): its own line, never cut off */}
         <span className="review-pr-status small" data-testid="review-pr-status">
-          {p.agent_review?.state === "waiting" && (
+          {p.agent_review && waitsForYou(p.agent_review) && (
             <span className="git-badge agent-waiting" title="The agent reviewed this PR: apply or discard its suggested comments (Files tab)" data-testid="review-agent-waiting">
               {" "}🤖 {p.agent_review.proposed ? `${p.agent_review.proposed} suggestion${p.agent_review.proposed > 1 ? "s" : ""} to confirm` : "review to confirm"}
             </span>
@@ -602,7 +636,8 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
     const [o, r] = i.repo.split("/");
     setBusy(`analyze:${i.repo}#${i.number}`);
     try {
-      await post(`/github/issue/${o}/${r}/${i.number}/analyze`, {});
+      await post(`/github/issue/${o}/${r}/${i.number}/analyze`, { agent_config: issueAgent });
+      setIssueAgent({}); // a one-off choice
       await loadReviews(false);
     } catch (e) {
       set({ error: (e as ApiError).message });
@@ -696,6 +731,11 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
         </div>
         {open && <>
           {list.error && <div className="tree-error stale small">Could not search the issues ({list.error}); showing the earlier list.</div>}
+          <details className="small reviews-meta" data-testid="reviews-issue-agent">
+            <summary>Analysis agent (🤖)</summary>
+            <AgentPicker feature="root_cause" value={issueAgent} onChange={setIssueAgent} disabled={busy !== null} />
+            <div className="muted small">The preferences shown are this wiki's. An issue whose repository has its own agent wiki runs there, with that wiki's preferences under your choice; its analysis shows what it ran with.</div>
+          </details>
           {problems.length > 0 && <div className="muted small reviews-meta" title={problems.join("\n")} data-testid="reviews-issues-problems">⚠ {problems.length} repositor{problems.length > 1 ? "ies" : "y"}: {problems[0]}</div>}
           {!list.fetched_at && !list.refreshing && <div className="muted small reviews-meta">Not searched yet.</div>}
           {list.fetched_at && shownIssues.length === 0 && <div className="muted small reviews-meta">{list.items.length ? "Nothing matches the filter." : "No open XPU issues or related RFCs."}</div>}
@@ -894,6 +934,11 @@ export default function ReviewsPanel({ onOpen, onOpenPr, activePr = null }: {
               <button className="btn small primary" disabled={starting} onClick={() => void startBatch()} title={`The agent reviews each selected PR like its Agent review button (${batch?.concurrency ?? 2} at a time); its comments wait in the PR's Files tab for you to apply or discard. A repository without an agent wiki uses this wiki.`} data-testid="reviews-batch-review">
                 {starting ? "Starting…" : `🤖 Agent review ${selected.size}`}
               </button>
+              <details className="small" data-testid="reviews-batch-agent">
+                <summary>Agent</summary>
+                <AgentPicker feature="review" value={batchAgent} onChange={setBatchAgent} disabled={starting} />
+                <div className="muted small">The preferences shown are this wiki's. A PR whose repository has its own agent wiki runs there, with that wiki's preferences under your choice.</div>
+              </details>
               <button className="btn small" disabled={starting} onClick={() => void deleteSelected()} title="Delete the agent's comments on the selected PRs (in this app; nothing on GitHub changes)" data-testid="reviews-delete-agent-comments">
                 Delete agent comments
               </button>
@@ -1162,6 +1207,7 @@ function IssueWatchSettings({ prefs, busy, change, status }: {
           {a?.active && <>
             {a.last ? `Last analysis check ${ago(a.last.at)} ago: ${a.last.queued.length ? `queued ${a.last.queued.map(shortPr).join(", ")}` : "nothing new to analyse"}${skipped.length ? ` · skipped ${skipped.join(", ")}` : ""}. ` : ""}
             {a.started_last_hour} started in the last hour{a.room === 0 ? " (the limit: the others wait)" : ""}.
+            <RunsWith config={a.agent_config} scopes={a.agent_scopes} testId="issue-watch-scopes" />
           </>}
         </>}
       </div>
@@ -1202,6 +1248,7 @@ function AutoReviewSettings({ prefs, busy, change, status }: {
           {last ? `Last check ${ago(last.at)} ago: ${last.queued.length ? `queued ${last.queued.map(shortPr).join(", ")}` : "nothing new to review"}${skipped.length ? ` · skipped ${skipped.join(", ")}` : ""}.` : "Not run yet: after the next refresh of the list."}
           {" "}{status.started_last_hour} started in the last hour{status.room === 0 ? " (the limit: the others wait)" : ""}.
           {status.recent.length > 0 && <> Recently: {status.recent.map((r) => `${shortPr(r.pr)}${r.kind === "changed" ? " (new commits)" : ""}`).join(", ")}.</>}
+          <RunsWith config={status.agent_config} scopes={status.agent_scopes} testId="reviews-auto-scopes" />
         </>}
       </div>
     </div>

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, GitStatus, get, post } from "../api";
+import { AgentPicker, AgentReceipt, type AgentConfig } from "./AgentPreferences";
 import { FileIcon } from "./FileIcon";
 import { useJobStream } from "./DiscussionPanel";
 
@@ -12,6 +13,10 @@ export default function CommitPanel({ refreshKey, preselect, onDone, onNotify }:
   const [selected, setSelected] = useState<Set<string>>(new Set(preselect ?? []));
   const [message, setMessage] = useState("");
   const [draftJob, setDraftJob] = useState<string | null>(null);
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
+  // the agent of the draft now in the message box: set when a draft succeeds (a failed one leaves the earlier one's)
+  const [draftAgent, setDraftAgent] = useState<AgentConfig | null>(null);
+  const pendingAgent = useRef<AgentConfig | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [lastCommit, setLastCommit] = useState<{ short: string; subject: string; branch: string | null } | null>(null);
@@ -37,6 +42,7 @@ export default function CommitPanel({ refreshKey, preselect, onDone, onNotify }:
   const draft = useJobStream(draftJob, (job) => {
     if (job.status === "completed" && job.text.trim()) {
       setMessage(job.text.trim());
+      setDraftAgent(pendingAgent.current);
       if (!prTitle) setPrTitle(job.text.trim().split("\n")[0].slice(0, 120));
     } else if (job.error) setError(`${job.error.code}: ${job.error.message}`);
     setDraftJob(null);
@@ -69,7 +75,8 @@ export default function CommitPanel({ refreshKey, preselect, onDone, onNotify }:
 
   const draftMessage = () =>
     run("draft", async () => {
-      const r = await post<{ job_id: string }>("/git/draft-message", { paths: [...selected] });
+      const r = await post<{ job_id: string; agent_config?: AgentConfig | null }>("/git/draft-message", { paths: [...selected], agent_config: agentCfg });
+      pendingAgent.current = r.agent_config ?? null;
       setDraftJob(r.job_id);
     });
 
@@ -79,6 +86,7 @@ export default function CommitPanel({ refreshKey, preselect, onDone, onNotify }:
       setLastCommit(r);
       if (!prTitle) setPrTitle(r.subject);
       setMessage("");
+      setDraftAgent(null);
       setSelected(new Set());
       onNotify(`Committed ${r.short}: ${r.subject}`);
       await load();
@@ -140,7 +148,9 @@ export default function CommitPanel({ refreshKey, preselect, onDone, onNotify }:
           <button className="btn small" disabled={!selected.size || busy !== null || !!draftJob} onClick={() => void draftMessage()} data-testid="commit-draft" title="Let the agent summarise the selected changes into a commit message (you can edit it)">
             {draftJob ? "Drafting…" : "Draft with agent"}
           </button>
+          <AgentPicker feature="commit" value={agentCfg} onChange={setAgentCfg} disabled={busy !== null || !!draftJob} />
           {draft && draftJob && <span className="muted small">{draft.status}</span>}
+          {draftAgent && <span className="small" data-testid="commit-draft-agent"><AgentReceipt config={draftAgent} /></span>}
         </div>
         <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={6} placeholder="Subject line (≤72 chars), blank line, then details. Or click 'Draft with agent'." data-testid="commit-message" />
         <div className="row">

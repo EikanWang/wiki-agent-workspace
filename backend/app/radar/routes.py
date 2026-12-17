@@ -8,9 +8,11 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
+from ..agent_prefs import AgentConfig, config_dict
 from ..deps import AppContext, is_hub_owner, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..github_hub import require_owner, require_owner_mutating
+from ..insights import agents
 from ..insights import pipeline as pl
 from ..insights import settings as insights_st
 from . import digest as dg
@@ -34,7 +36,7 @@ def _day(v: str | None) -> str:
 
 
 def _public(j: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in j.items() if k != "on_done"}
+    return {**{k: v for k, v in j.items() if k != "on_done"}, "agent_configs": agents.receipts(j)}
 
 
 @router.get("/radar/settings")
@@ -53,6 +55,8 @@ class SettingsIn(BaseModel):
 
 @router.put("/radar/settings")
 def put_settings(body: SettingsIn, ctx: AppContext = Depends(require_auth_mutating)):
+    if body.llm is not None:
+        agents.validated(ctx, "AI Radar", body.llm)  # as it will be saved: malformed, or an agent that cannot run, refused now
     return {**st.save(ctx, {k: v for k, v in body.model_dump().items() if v is not None}), "endpoint": insights_st.llm_public(ctx)}
 
 
@@ -173,6 +177,7 @@ class RunIn(BaseModel):
     fetch: bool = True
     sources: list[str] | None = Field(None, max_length=200)  # only these (else every enabled one)
     daily: str | None = Field(None, max_length=10)  # (after the fetch) the day's digest
+    agent_config: AgentConfig | None = None  # the agent the digest is written with (empty: as the settings say)
 
 
 @router.post("/radar/run", status_code=202)
@@ -185,7 +190,8 @@ async def run_now(body: RunIn, ctx: AppContext = Depends(require_auth_mutating))
         raise ApiError(409, "RADAR_BUSY", "AI Radar is already fetching or writing a digest")
     if daily and not body.fetch and not store.items(ctx, daily):
         dg.raise_empty(daily)
-    j = pl.new_job("radar", "AI Radar", fetch=body.fetch, daily=daily)
+    action = agents.check(ctx, body.agent_config)
+    j = pl.new_job("radar", "AI Radar", fetch=body.fetch, daily=daily, agent_action=action)
 
     async def go() -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -226,6 +232,7 @@ class ReportIn(BaseModel):
     since: str | None = Field(None, max_length=10)  # (custom)
     until: str | None = Field(None, max_length=10)
     focus: str = Field("", max_length=2000)
+    agent_config: AgentConfig | None = None  # the agent the report is written with (empty: as the settings say)
 
 
 @router.post("/radar/reports", status_code=202)
@@ -235,7 +242,7 @@ async def new_report(body: ReportIn, ctx: AppContext = Depends(require_auth_muta
         _day(body.since)
         _day(body.until)
     a, b, label = rp.period(ctx, body.period, body.value, body.since, body.until)
-    return rp.new(ctx, body.period, a, b, label, body.focus)
+    return rp.new(ctx, body.period, a, b, label, body.focus, agent_action=agents.check(ctx, body.agent_config))
 
 
 @router.get("/radar/reports/{rid}")
@@ -285,10 +292,10 @@ def _private_key(ctx: AppContext, request: Request, key: str) -> bool:
 
 @router.get("/radar/discussion")
 def discussion(request: Request, key: str = Query(..., max_length=600), ctx: AppContext = Depends(require_auth)):
-    from ..insights.chat import discussion_doc
+    from ..insights.chat import discussion_lookup
 
     _private_key(ctx, request, key.strip())
-    return {"discussion": discussion_doc(ctx, DISC, key.strip())}
+    return discussion_lookup(ctx, DISC, key.strip())
 
 
 class DiscussIn(BaseModel):
@@ -299,6 +306,7 @@ class DiscussIn(BaseModel):
     dirs: list[str] = Field(default_factory=list, max_length=30)
     answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.ThreadCreateIn)
     days: int = Field(30, ge=1, le=365)  # person-summary:<id>: the days summarized
+    agent_config: AgentConfig | None = None  # the agent for this discussion (empty: the Wiki chat preferences)
 
 
 def _material(ctx: AppContext, key: str, days: int = 30) -> tuple[str, str, str]:
@@ -407,7 +415,8 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
     opened = rt.docs.open_document(chat["path"])
     t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
                                                                                    whole_document=True, chat_brief=brief,
-                                                                                   answer_format=body.answer_format))
+                                                                                   answer_format=body.answer_format,
+                                                                                   agent_config=config_dict(body.agent_config) or None))
     return {"path": chat["path"], "document_id": chat["document_id"], "workspace_id": rt.id, "thread_id": t["thread_id"], "job_id": t["job_id"]}
 
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AgentSession, ApiError, del, get, post, put } from "../api";
-import { Started, useInsightsDiscussion } from "./InsightsDiscussions";
+import { MaterialAgentPicker, Started, useInsightsDiscussion } from "./InsightsDiscussions";
+import type { AgentConfig } from "./AgentPreferences";
 import { Columns, useColumns } from "./Columns";
 import { confirmAction } from "./Confirm";
 import { utc8 } from "../time";
@@ -90,16 +91,39 @@ export function PeoplePage({ person, onPerson, sessions }: { person: string | nu
   const open = ov?.people.find((p) => p.id === person) ?? ov?.people[0] ?? null;
   const [discKey, setDiscKey] = useState<string | null>(null);
   const discItem = discKey?.startsWith("person-item:") ? discKey.slice("person-item:".length) : null;
-  const [pendingAsk, setPendingAsk] = useState<{ key: string; days?: number } | null>(null);
+  const [pendingAsk, setPendingAsk] = useState<{ key: string; days?: number; agent: AgentConfig } | null>(null);
   const disc = useInsightsDiscussion("@radar", discKey, sessions, (body) => post<Started>("/radar/discuss", body),
     { label: "timeline", onFold: () => cols.setMainFolded(true) }, "/radar/discussion");
+  // the agent of the next discussion about one material (the person's summary, or one post): used once, and dropped
+  // when turning to another person or post
+  const [choice, setChoice] = useState<{ key: string; config: AgentConfig } | null>(null);
+  const [rev, setRev] = useState(0);
+  // another person: none of the previous one's discussion, pending ask or agent choice (reset while rendering, so that
+  // nothing of theirs is looked up, asked or sent for the new one)
+  const [shownPerson, setShownPerson] = useState(open?.id ?? null);
+  if (shownPerson !== (open?.id ?? null)) {
+    setShownPerson(open?.id ?? null);
+    setDiscKey(null);
+    setPendingAsk(null);
+    setChoice(null);
+  }
+  const [seen, setSeen] = useState(discKey);
+  if (seen !== discKey) {
+    setSeen(discKey);
+    if (choice && choice.key !== discKey) setChoice(null);
+  }
+  const choiceFor = (k: string) => (choice?.key === k ? choice.config : {});
+  const agentFor = (k: string) => <MaterialAgentPicker lookup="/radar/discussion" materialKey={k} rev={rev} value={choiceFor(k)} onChange={(c) => setChoice({ key: k, config: c })} />;
   useEffect(() => {
     if (pendingAsk && discKey === pendingAsk.key) {
+      const p = pendingAsk;
       setPendingAsk(null);
-      disc.ask(pendingAsk.days ? { days: pendingAsk.days } : {}).catch((e) => setFetchErr((e as ApiError).message));
+      disc.ask({ ...(p.days ? { days: p.days } : {}), agent_config: p.agent })
+        .then(() => { setChoice((c) => (c?.key === p.key ? null : c)); setRev((n) => n + 1); })
+        .catch((e) => setFetchErr((e as ApiError).message));
     }
   }, [pendingAsk, discKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const askAbout = (key: string, days?: number) => { setDiscKey(key); setPendingAsk({ key, days }); };
+  const askAbout = (key: string, days?: number) => { setDiscKey(key); setPendingAsk({ key, days, agent: choiceFor(key) }); };
   const fetchNow = async (id?: string) => {
     setFetchErr(null);
     try { await post("/radar/people/fetch", id ? { id } : {}); peopleChanged(); } catch (e) { setFetchErr((e as ApiError).message); }
@@ -131,7 +155,7 @@ export function PeoplePage({ person, onPerson, sessions }: { person: string | nu
             onDone={(p) => { setEditing(null); if (p) onPerson(p.id); peopleChanged(); }} />
           : open ? <Timeline key={open.id} person={open} fetching={ov.running && (ov.fetching === null || ov.fetching === open.id)} selected={discItem}
               onFetch={() => void fetchNow(open.id)} onEdit={() => setEditing(open)} onSelect={(id) => setDiscKey(`person-item:${id}`)}
-              onExplain={(id) => askAbout(`person-item:${id}`)} onSummary={(days) => askAbout(`person-summary:${open.id}`, days)}
+              onExplain={(id) => askAbout(`person-item:${id}`)} onSummary={(days) => askAbout(`person-summary:${open.id}`, days)} agentFor={agentFor}
               summaryOpen={discKey === `person-summary:${open.id}`} onRemoved={() => onPerson(null)} />
           : <div className="insights-report muted" data-testid="radar-people-empty">Add a person: their GitHub login, and for X / Twitter, Facebook, LinkedIn and other sites a feed (RSS / Atom, e.g. from an RSSHub or nitter bridge) or a public page to watch for new posts. Without one, LinkedIn's public posts, X's public timeline and a site's new links are read from the profile's page.</div>}
       </div>} />
@@ -155,9 +179,11 @@ function stateLine(s?: ProfileState) {
   </>);
 }
 
-function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExplain, onSummary, summaryOpen, onRemoved }: {
+function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExplain, onSummary, summaryOpen, onRemoved, agentFor }: {
   person: Person; fetching: boolean; selected: string | null; onFetch: () => void; onEdit: () => void; onSelect: (id: string) => void;
   onExplain: (id: string) => void; onSummary: (days: number) => void; summaryOpen: boolean; onRemoved: () => void;
+  /** the agent of the next discussion about a material here (`person-summary:<id>`, `person-item:<id>`) */
+  agentFor?: (key: string) => React.ReactNode;
 }) {
   const [days, setDays] = useState(7);
   const [its, setIts] = useState<PersonItem[] | null>(null);
@@ -197,6 +223,7 @@ function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExp
           <select value={days} onChange={(e) => setDays(Number(e.target.value))} title="The days summarized" data-testid="radar-person-summary-days">
             {[7, 30, 90].map((d) => <option key={d} value={d}>last {d} days</option>)}
           </select>
+          {agentFor?.(`person-summary:${person.id}`)}
         </span>
         <button className="btn small" disabled={fetching} onClick={onFetch} data-testid="radar-person-fetch">{fetching ? "Fetching…" : "⟳ Fetch now"}</button>
         <button className="btn small" onClick={onEdit} data-testid="radar-person-edit">Edit</button>
@@ -251,6 +278,7 @@ function Timeline({ person, fetching, selected, onFetch, onEdit, onSelect, onExp
             </div>
             <div className="radar-item-actions">
               <button className="btn small" onClick={() => onExplain(x.id)} title="Ask the agent about it: a private discussion in the panel on the right" data-testid="radar-person-explain">💬 Explain</button>
+              {selected === x.id && agentFor?.(`person-item:${x.id}`)}
               <button className="icon-btn small" onClick={() => void change([x.id], { read: !x.read })} aria-pressed={!!x.read} title={x.read ? "Mark unread" : "Mark read"} data-testid="radar-read">{x.read ? "●" : "○"}</button>
             </div>
           </div>

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 
+from .agent_prefs import AgentConfig, config_dict
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError
 from .github_hub import _check_names, _hooks, _rest, require_owner, require_owner_mutating
@@ -583,9 +584,9 @@ def material(ctx: AppContext, t: dict[str, Any]) -> tuple[str, str, str]:
 
 @router.get("/todos/discussion")
 def discussion(key: str = Query(..., max_length=100), ctx: AppContext = Depends(require_auth)):
-    from .insights.chat import discussion_doc
+    from .insights.chat import discussion_lookup
 
-    return {"discussion": discussion_doc(ctx, DISC, key.strip())}
+    return discussion_lookup(ctx, DISC, key.strip())
 
 
 class DiscussIn(BaseModel):
@@ -595,6 +596,7 @@ class DiscussIn(BaseModel):
     question: str = Field("", max_length=8_000)
     dirs: list[str] = Field(default_factory=list, max_length=30)
     answer_format: Literal["markdown", "html"] | None = None
+    agent_config: AgentConfig | None = None  # the agent for this discussion (empty: the Wiki chat preferences)
 
 
 @router.post("/todos/discuss", status_code=201)
@@ -638,5 +640,6 @@ async def discuss(body: DiscussIn, ctx: AppContext = Depends(require_auth_mutati
     opened = rt.docs.open_document(chat["path"])
     th = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
                                                                                     whole_document=True, chat_brief=brief,
-                                                                                    answer_format=body.answer_format))
+                                                                                    answer_format=body.answer_format,
+                                                                                    agent_config=config_dict(body.agent_config) or None))
     return {"path": chat["path"], "document_id": chat["document_id"], "workspace_id": rt.id, "thread_id": th["thread_id"], "job_id": th["job_id"]}

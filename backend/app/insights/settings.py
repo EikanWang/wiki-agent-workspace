@@ -62,12 +62,11 @@ def _repo_defaults(r: dict[str, Any]) -> dict[str, Any]:
 
 
 def _task_model(task: str, v: Any) -> dict[str, Any]:
-    """A valid task model {mode, provider, model, variant} (a bad mode is refused)."""
-    v = v if isinstance(v, dict) else {}
-    mode = v.get("mode", "api")
-    if mode not in ("api", "agent"):
-        raise ApiError(400, "INVALID_MODE", f"{task}: mode is api or agent")
-    return {"mode": mode, **{k: (str(v[k])[:300] if v.get(k) else None) for k in ("provider", "model", "variant")}}
+    """A valid task model {mode, provider, model, variant, system_id, instructions} (a bad mode is refused; on the
+    agent, what is not set comes from the agent preferences: insights.agents)."""
+    from .agents import task_model
+
+    return task_model(task, v)
 
 
 def task_cfg(ctx: Any, task: str, repo: str | None = None, s: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -93,7 +92,9 @@ def defaults(state_dir: Path) -> dict[str, Any]:
         "timezone_offset": 8,  # schedule times are in UTC+8 (like the jobs they replace)
         "repos": [_repo_defaults(r) for r in DEFAULT_REPOS],
         # how each task reaches a model: "api" (an OpenAI-compatible endpoint, default) or "agent" (OpenCode / Codex)
-        "llm": {t: {"mode": "api", "provider": None, "model": None, "variant": None} for t in TASKS},
+        # (on the agent, what a task does not set comes from the agent preferences: Analysis, or Background tasks for
+        # the schedule's work)
+        "llm": {t: {"mode": "api", "provider": None, "model": None, "variant": None, "system_id": None, "instructions": None} for t in TASKS},
         "highlight": {"threshold": 70, "number_of_ccer": 5},
         "max_chars": 1_500_000,   # characters per model request (the text is split in parts beyond it)
         "agent_max_chars": 400_000,  # the same for a task on the app's agent (its model holds less; beyond it the agent compacts and fails)
@@ -167,7 +168,7 @@ def save(ctx: Any, patch: dict[str, Any]) -> dict[str, Any]:
         cur["repos"] = repos
     if "llm" in patch:
         for t, v in (patch["llm"] or {}).items():
-            if t in TASKS and isinstance(v, dict):
+            if t in TASKS and v is not None:
                 cur["llm"][t] = _task_model(t, v)
     if "highlight" in patch:
         h = patch["highlight"] or {}

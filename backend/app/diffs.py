@@ -15,6 +15,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
+from .agent_actions import job_config
+from .agent_prefs import AgentConfig
 from .annotations import ThreadService, build_prompt
 from .db import new_id
 from .deps import AppContext, require_auth, require_auth_mutating
@@ -22,7 +24,7 @@ from .documents import MARKDOWN_SUFFIXES, DocumentService, sha256_bytes
 from .kv import extra_context
 from .errors import ApiError, bad_request, not_found
 from .gitinfo import git_info, git_run, valid_ref
-from .models import Document, FileReview, Message, Thread
+from .models import Document, FileReview, Job, Message, Thread
 from .textmodel import NO_TEXT_FORMATS, document_format
 
 router = APIRouter()
@@ -294,7 +296,17 @@ class DiffService:
         prefix = "" if whole else model.text[max(0, start - 40):start]
         suffix = "" if whole else model.text[end:end + 40]
         heading = model.heading_for(start)
-        sess = await svc._session_for_new_thread(doc, body.session_id)
+        # (a single question: the "diff" preferences and this comment's agent action; a review's deferred comments are
+        # answered by its one review job, reviews.py)
+        base = svc._base_session(doc, body.session_id)
+        action, eff = svc._agent_resolve("diff", body.agent_config, base)
+        team = None if body.defer_agent else svc._team_of(action, eff)  # (run by the shared team dispatch)
+        if team:
+            svc._check_shared_team(team)
+        if not body.defer_agent and not team and svc._wants_model("diff", action, base):
+            sess = await svc._agent_session(doc, eff, base, temporary=svc._picks_model(action))
+        else:
+            sess = await svc._session_for_new_thread(doc, body.session_id)
         diff_ctx = {"base": body.base, "target": body.target, "side": body.side, "line_no": body.line_no, "line_end": body.line_end,
                     "line_text": body.line_text, "hunk": body.hunk[:4000] if body.hunk else None, "anchored": anchored or whole}
         question = body.question
@@ -342,7 +354,8 @@ class DiffService:
         assert self.ctx.jobs
         job_id = self.ctx.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt,
                                             context={"document_id": doc.id, "document_path": rel, "sha256": sha, "quote": quote, "diff": diff_ctx,
-                                                     "attachments": pictures},
+                                                     "attachments": pictures,
+                                                     **svc._agent_ctx("diff", action, eff, sess, team, fresh=base is None or sess.id != base.id)},
                                             agent_message_id=agent_msg_id)
         with self.ctx.db.write() as s:
             m = s.get(Message, agent_msg_id)
@@ -362,6 +375,8 @@ class DiffService:
 
             for t in threads:
                 msgs = s.query(Message).filter_by(thread_id=t.id).order_by(Message.created_at).all()
+                ids = [m.job_id for m in msgs if m.job_id]
+                jobs = {j.id: j for j in s.query(Job).filter(Job.id.in_(ids)).all()} if ids else {}
                 images = message_images(self.docs.snapshots_dir, t.id)
                 first = msgs[0] if msgs else None
                 last = msgs[-1] if msgs else None
@@ -371,7 +386,8 @@ class DiffService:
                     "last_session_id": t.last_session_id,
                     # the whole mini-thread so the diff view can show answers inline without leaving the review
                     "messages": [{"id": m.id, "thread_id": t.id, "role": m.role, "content": m.content, "status": m.status, "job_id": m.job_id,
-                                  "created_at": m.created_at.isoformat() if m.created_at else None, "images": images.get(m.id, [])} for m in msgs],
+                                  "created_at": m.created_at.isoformat() if m.created_at else None, "images": images.get(m.id, []),
+                                  "agent_config": job_config(jobs.get(m.job_id)) if m.role == "agent" else None} for m in msgs],
                 })
             return out
 
@@ -407,6 +423,8 @@ class DiffCommentIn(BaseModel):
     defer_agent: bool = False
     # pictures pasted into the composer (data:image/…;base64 URLs), sent with the question
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=6)
+    # this question's agent action (agent_prefs: agent, model, level, additional instructions over the "diff" preferences)
+    agent_config: AgentConfig | None = None
 
 
 @router.get("/diff")

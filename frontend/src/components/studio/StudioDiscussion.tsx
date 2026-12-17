@@ -9,6 +9,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentSession, ApiError, Message as ChatMessage, get, post } from "../../api";
 import { MessageView, useJobStream } from "../DiscussionPanel";
 import ModelChoice, { type ModelChoiceValue } from "../ModelChoice";
+import { AgentPicker, loadAgentPreferences, useGeneration, type AgentConfig } from "../AgentPreferences";
+import { agentConfigOf, syncedChoice } from "../agentChoice";
 import { COMPOSER_HINT, composerKeyDown } from "../keys";
 import { usePersistentState, writePersistentState } from "../../persist";
 import { type Diag, requestId, sget, spost, storePath } from "../agentStudioApi";
@@ -34,6 +36,8 @@ interface Message {
   proposal: (Proposal & { base?: Record<string, unknown> }) | null; proposalStatus: "open" | "applied" | "discarded" | null;
   id: string; content: string; created_at: string | null; job_id: string | null; session_id: string | null; error_code: string | null; error_message: string | null;
   choice: Choice | null; turn_model: ChatMessage["turn_model"];
+  /** what the answer ran with (agent_prefs "studio"): agent, model, reasoning level, extra instructions */
+  agent_config?: AgentConfig | null;
 }
 interface Thread { thread: string; title: string; provider: string | null; model: string | null; variant: string | null; session: string | null; messages: Message[] }
 interface ThreadItem { thread: string; title: string; provider: string | null; model: string | null; messages: number; first: string }
@@ -60,8 +64,10 @@ const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"]);
 function asChat(m: Message): ChatMessage {
   const status = m.status === "pending" ? "running" : m.status === "done" ? "completed" : m.error_code === "CANCELLED" ? "cancelled" : "failed";
   const content = m.role === "author" && !m.text ? "Generate the design from our conversation." : m.content;
-  return { id: m.id, role: m.role === "author" ? "user" : "agent", content, status, session_id: m.session_id, job_id: m.job_id,
+  const out: ChatMessage & { agent_config?: AgentConfig | null } = { id: m.id, role: m.role === "author" ? "user" : "agent", content, status, session_id: m.session_id, job_id: m.job_id,
     created_at: m.created_at ?? "", error_code: m.error_code, error_message: m.error_message, turn_model: m.turn_model };
+  out.agent_config = m.agent_config ?? null; // shown by MessageView as the answer's receipt
+  return out;
 }
 
 /** The picker's label of a thread: its first words, the agent it last ran with and its length (two threads of one
@@ -72,6 +78,7 @@ const itemOf = (t: Thread): ThreadItem => ({ thread: t.thread, title: t.title, p
 const NEW = "new";
 const draftKey = (definition: string, sel: string | null) => `studio.discussion.text.${definition}.${sel ?? NEW}`;
 const choiceKey = (definition: string, sel: string | null) => `studio.discussion.model.${definition}.${sel ?? NEW}`;
+const agentKey = (definition: string, sel: string | null) => `studio.discussion.agent.${definition}.${sel ?? NEW}`;
 
 const label = (k: string) => k.replace(/^data:/, "");
 const targetsOf = (m: Message) => m.targets ?? (m.target ? [m.target] : []);
@@ -100,6 +107,20 @@ export default function StudioDiscussion({ store, definition, name, current, sel
   // the composer's draft and agent / model / reasoning choice belong to one thread (and the new discussion)
   const [text, setText] = usePersistentState(draftKey(definition, sel), "");
   const [modelChoice, setModelChoice] = usePersistentState<ModelChoiceValue | null>(choiceKey(definition, sel), null);
+  // the next message's own agent (over the "studio" preferences), for that message only; like the draft and the
+  // model choice it belongs to one thread (and the new discussion)
+  const [agentCfg, setAgentCfg] = usePersistentState<AgentConfig>(agentKey(definition, sel), {});
+  // the agent the "studio" preferences give a new discussion (the server answers its first message with it), read
+  // again whenever preferences are saved anywhere in the app (a superseded read is dropped)
+  const prefsGen = useGeneration();
+  const [preferred, setPreferred] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void loadAgentPreferences("studio").then((p) => { if (alive) setPreferred(p.effective.provider || null); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [prefsGen]);
+  const agentOf = () => agentConfigOf(agentCfg);
+  const pickers = syncedChoice(setModelChoice, setAgentCfg); // one choice of agent / model between the two pickers
   const [about, setAbout] = useState(true);
   // a new selection is what the next message is about again
   const selKey = selection.join("\n");
@@ -207,15 +228,17 @@ export default function StudioDiscussion({ store, definition, name, current, sel
       }
       const now = current();
       const targets = about ? selection : [];
-      await spost(`${base}/discussions/threads/${cap(id)}/messages`, { text: words.trim(), mode, ...(targets.length > 1 ? { targets } : { target: targets[0] ?? null }), workflow: now.body, model_choice: modelChoice, requestId: requestId("discussion-msg") });
+      await spost(`${base}/discussions/threads/${cap(id)}/messages`, { text: words.trim(), mode, ...(targets.length > 1 ? { targets } : { target: targets[0] ?? null }), workflow: now.body, model_choice: modelChoice, agent_config: agentOf(), requestId: requestId("discussion-msg") });
       // the draft sent and the choice it ran with (from now on the thread's default) are cleared where they were
       // typed, even when another thread is selected meanwhile
       if (selRef.current === from) {
         if (clear) setText((x) => (x === fromText ? "" : x));
         setModelChoice(null);
+        setAgentCfg({});
       } else {
         if (clear) writePersistentState(draftKey(definition, from), "");
         writePersistentState(choiceKey(definition, from), null);
+        writePersistentState(agentKey(definition, from), {});
       }
       if (!from && selRef.current === null) select(id);
       else await loadThread(id);
@@ -223,12 +246,21 @@ export default function StudioDiscussion({ store, definition, name, current, sel
   };
   const retry = async (m: Message, sid: string | null) => {
     if (!thread) return;
+    const id = thread.thread, from = selRef.current;
     setError(null);
     try {
-      await spost(`${base}/discussions/messages/${cap(m.id)}/retry`, { model_choice: modelChoice, ...(sid === "new" ? { session: "new" } : {}) });
-      setModelChoice(null);
-      await loadThread(thread.thread);
-    } catch (e) { setError(errText(e)); void loadOptions(); }
+      await spost(`${base}/discussions/messages/${cap(m.id)}/retry`, { model_choice: modelChoice, agent_config: agentOf(), ...(sid === "new" ? { session: "new" } : {}) });
+      // as for a message: the choice it was retried with is cleared in the thread it was made in, never in a thread
+      // selected meanwhile
+      if (selRef.current === from) {
+        setModelChoice(null);
+        setAgentCfg({});
+      } else {
+        writePersistentState(choiceKey(definition, from), null);
+        writePersistentState(agentKey(definition, from), {});
+      }
+      if (selRef.current === id) await loadThread(id);
+    } catch (e) { if (selRef.current === from) setError(errText(e)); void loadOptions(); }
   };
   const cancel = async (jobId: string) => {
     try { await post(`/jobs/${cap(jobId)}/cancel`); } catch (e) { setError(errText(e)); }
@@ -281,10 +313,12 @@ export default function StudioDiscussion({ store, definition, name, current, sel
   const available = opts.providers.filter((p) => p.available);
   const session = thread?.session ? sessions[thread.session] ?? null : null;
   // a discussion keeps the agent it last answered with (shown as unavailable if it is gone); a new one starts with
-  // the app's default agent when it can answer, else the first one that can
+  // the "studio" preference's agent, else the app's default agent when it can answer, else the first one that can
   const fallback = (available.some((p) => p.name === opts.default) ? opts.default : available[0]?.name) ?? opts.default ?? null;
-  const usual = session?.provider || thread?.provider || fallback;
-  const chosen = modelChoice?.provider ?? usual;
+  const usual = session?.provider || thread?.provider || preferred || fallback;
+  // who answers the next message: the agent button's agent (a cleared one: the app's default), else the model menu's,
+  // else the discussion's (the two never both name one: picking in either clears the other)
+  const chosen = agentCfg.provider !== undefined ? agentCfg.provider || opts.default || fallback : modelChoice?.provider ?? usual;
   const chosenOpt = opts.providers.find((p) => p.name === chosen) ?? null;
   const chosenOk = !!chosenOpt?.available;
   const running = !!pending;
@@ -365,7 +399,8 @@ export default function StudioDiscussion({ store, definition, name, current, sel
             placeholder={`${now.empty ? `e.g. ${DISCUSSION_EXAMPLE}` : "What should change? e.g. “have a person approve the answer before it is sent”"} (${COMPOSER_HINT})`}
             aria-label="Message to the agent" onKeyDown={(e) => composerKeyDown(e, () => { if (text.trim() && canAsk) void send("discuss"); }, setText, () => setText(""))} data-testid="chat-input" />
           <div className="chat-composer-bar">
-            <ModelChoice value={modelChoice} onChange={setModelChoice} session={session} provider={usual} providers={available.map((p) => p.name)} />
+            <ModelChoice value={modelChoice} onChange={pickers.onModelChoice} session={session} provider={usual} providers={available.map((p) => p.name)} />
+            <AgentPicker feature="studio" sessionId={session?.id} value={agentCfg} onChange={pickers.onAgentConfig} disabled={busy} />
             {chosenOpt?.behaviour ? <span className="muted small as-dc-behaviour" data-testid="as-dc-behaviour" title={String(chosenOpt.behaviour)}>ⓘ what {chosenOpt.name} may do</span> : null}
             <span className="spacer" />
             <button className="btn primary" disabled={!canAsk || !text.trim()} onClick={() => void send("discuss")} data-testid="chat-send"

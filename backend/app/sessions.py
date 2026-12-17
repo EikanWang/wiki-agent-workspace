@@ -217,6 +217,8 @@ class SessionCreateIn(BaseModel):
     model: str | None = None
     variant: str | None = None
     inherit_from: str | None = None  # session id: copy its model/variant (same provider) unless model/variant are given
+    # agent_prefs feature the new session is for: otherwise its preferred model/variant when the provider matches
+    feature: str | None = Field(None, max_length=40)
 
 
 class SessionModelIn(BaseModel):
@@ -431,6 +433,11 @@ async def create_session(body: SessionCreateIn, ctx: AppContext = Depends(requir
         raise bad_request("unknown workspace", "WORKSPACE_NOT_FOUND")
     clean_model(body.model, body.variant)  # reject bad ids before creating anything
     source = svc.get(body.inherit_from) if body.inherit_from else None
+    pref = None
+    if body.feature and not body.native_id:
+        from . import agent_prefs
+
+        pref = agent_prefs.resolve(ctx, body.feature)  # (rejects an unknown feature before creating anything)
     try:
         if body.native_id:
             row = await svc.link_existing(body.provider, body.native_id, body.display_name)
@@ -438,10 +445,19 @@ async def create_session(body: SessionCreateIn, ctx: AppContext = Depends(requir
             row = await svc.create_for_provider(body.provider, body.display_name)
     except ProviderError as exc:
         raise ApiError(502, exc.code, exc.message)
-    # an explicit model/variant wins; otherwise take over the one of the session the user came from
-    model, variant = (body.model, body.variant) if (body.model or body.variant) else inherited_model(source, body.provider)
-    if model or variant:
-        row = svc.set_model(row.id, model, variant)
+    # an explicit model/variant wins; otherwise take over the one of the session the user came from (same provider),
+    # else the feature's preferred one when it is for this provider (create_for_provider started it on the app's
+    # default model: a feature layer that clears the model / reasoning level puts the provider's default back);
+    # a linked session keeps its own. A feature-aware request also takes over an inherited provider default (a
+    # session whose model was reset), a legacy one (no feature) keeps the app's default model then
+    if body.model or body.variant:
+        row = svc.set_model(row.id, body.model, body.variant)
+    elif source is not None and source.provider == body.provider:
+        model, variant = inherited_model(source, body.provider)
+        if model or variant or pref is not None:
+            row = svc.set_model(row.id, model, variant)
+    elif pref is not None and pref.get("provider") == body.provider:
+        row = svc.set_model(row.id, pref.get("model"), pref.get("variant"))
     return session_dict(row)
 
 

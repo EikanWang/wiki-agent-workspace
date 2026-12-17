@@ -12,7 +12,8 @@ import { writeClipboard } from "../../clipboard";
 import { timeAgo } from "../../time";
 import { confirmAction } from "../Confirm";
 import { requestId, sget, spost } from "../agentStudioApi";
-import AgentCliChoice, { answeringWith, type CliChoice } from "./AgentCliChoice";
+import { type AgentConfig, AgentPicker, AgentReceipt } from "../AgentPreferences";
+import { answeringWith, useStudioAgent } from "./AgentCliChoice";
 import { cap, errText } from "./common";
 import { STALE_GENERATION, cleanSpec, setForceDirty, type Catalog, type Force, type Spec } from "./forceApi";
 import { PlanEditor, canonical, validatePlan } from "./ForceDesigner";
@@ -30,7 +31,9 @@ interface Thread extends Row {
   stale?: boolean;
   /** the agent is answering this conversation (e.g. for another tab) */
   busy?: boolean;
-  messages: { role: "user" | "assistant"; text: string }[];
+  /** the instructions the conversation was started with (agent preferences or the choice at Start) */
+  instructions?: string;
+  messages: { role: "user" | "assistant"; text: string; agent?: AgentConfig }[];
   drafts: IdeaDraft[];
 }
 interface Status { available: boolean; reason: string | null; providers: string[]; behaviour: Record<string, unknown>; threads: Row[] }
@@ -102,7 +105,9 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
   const orphansRef = useRef<Orphans>({});
   const setOrphans = useCallback((f: (all: Orphans) => Orphans) => { orphansRef.current = f(orphansRef.current); setOrphansState(orphansRef.current); }, []);
   const [texts, setTexts] = useState<Record<string, string>>({});
-  const [cli, setCli] = useState<CliChoice>({ provider: "", model: "", variant: "" });
+  // the agent of the next conversation: this action's own choice over the Studio agent preferences
+  const [agent, setAgent] = useState<AgentConfig>({});
+  const chosen = useStudioAgent(agent, status?.providers);
   const [pickedForce, setPickedForce] = useState(initialForceId ?? "");
   const [busy, setBusy] = useState<Busy>(null);
   const running = useRef(false);
@@ -276,8 +281,8 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
 
   const forceOf = (id: string): Force | null => catalog.forces.find((f) => f.id === id) ?? null;
   const startForce = forceOf(pickedForce) ? pickedForce : forceOf(initialForceId ?? "") ? initialForceId! : catalog.forces[0]?.id ?? "";
-  const start = () => run("start", null, () => post<Thread>(path, { forceId: startForce, generation: catalog.generation, provider: cli.provider, model: cli.model.trim(), variant: cli.variant }),
-    (t) => { choose(t.id); show(t, true); }, "The conversation could not start");
+  const start = () => run("start", null, () => post<Thread>(path, { forceId: startForce, generation: catalog.generation, agent }),
+    (t) => { choose(t.id); show(t, true); setAgent({}); }, "The conversation could not start");  // the choice was for that one
 
   const tid = thread?.id ?? "";
   const text = texts[tid] ?? "";
@@ -464,7 +469,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       force={forceOf(gone[goneId].forceId)} onDiscard={() => void discardLocal(goneId)} />;
   } else if (!thread) {
     main = selected ? <p className="small muted">Opening the conversation…</p> : (
-      <form className="fidea-start" data-testid="fi-idea-start-form" onSubmit={(e) => { e.preventDefault(); if (startForce && cli.provider && !busy) void start(); }}>
+      <form className="fidea-start" data-testid="fi-idea-start-form" onSubmit={(e) => { e.preventDefault(); if (startForce && chosen.ok && !busy) void start(); }}>
         <strong>Talk through a mission with an agent</strong>
         {(() => {
           const f = forceOf(startForce);
@@ -485,8 +490,9 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
                     {catalog.forces.map((f) => <option key={f.id} value={f.id}>{f.name} (v{f.version})</option>)}
                   </select>
                 </label>
-                <AgentCliChoice providers={status.providers} value={cli} onChange={setCli} disabled={!!busy} test="fi-idea-cli" />
-                <button className="btn small primary" disabled={!startForce || !cli.provider || !!busy || teamDirty} data-testid="fi-idea-start">{busy === "start" ? "Starting…" : "Start"}</button>
+                <span className="small">Answered by</span>
+                <AgentPicker feature="studio" value={agent} onChange={setAgent} disabled={!!busy} />
+                <button className="btn small primary" disabled={!startForce || !chosen.ok || !!busy || teamDirty} data-testid="fi-idea-start">{busy === "start" ? "Starting…" : "Start"}</button>
               </div>
               {(() => {
                 const f = forceOf(startForce);
@@ -496,7 +502,8 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
                     : "the agent drafts tasks within the team's stages; the stages and their gates are fixed."}</p>;
               })()}
               {teamDirty && <p className="small warn" data-testid="fi-idea-team-dirty">The task forces have unsaved edits in Task forces: save or discard them first.</p>}
-              {cli.provider && !!status.behaviour[cli.provider] && <p className="small muted" data-testid="fi-idea-behaviour">{String(status.behaviour[cli.provider])}</p>}
+              {chosen.problem && <p className="small muted" data-testid="fi-idea-agent-problem">{chosen.problem}</p>}
+              {chosen.ok && !!status.behaviour[chosen.provider] && <p className="small muted" data-testid="fi-idea-behaviour">{String(status.behaviour[chosen.provider])}</p>}
               <p className="small muted">By starting, you opt in to sending each message you send — with the conversation so far and the team&apos;s organisation — to the agent CLI you choose, on this host. The conversation is kept in this project.</p>
             </>}
       </form>
@@ -508,7 +515,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       : mode === "workflow" ? "This team follows a fixed workflow: launch the objective from the Launch tab." : null;
     main = <div className="fidea-view">
       <div className="fidea-who small" data-testid="fi-idea-who" data-generation={t.generation} data-catalog={catalog.generation}>
-        <span><b>{t.title || "Untitled conversation"}</b> · team <b>{force?.name ?? "gone"}</b> · answered by {answeringWith(t)}</span>
+        <span><b>{t.title || "Untitled conversation"}</b> · team <b>{force?.name ?? "gone"}</b> · answered by {answeringWith(t)}{t.instructions ? <span title={t.instructions} data-testid="fi-idea-instructions"> · with your instructions</span> : null}</span>
         <span className="spacer" />
         <button type="button" className="btn small danger" onClick={() => void remove()} disabled={!!busy || answering} data-testid="fi-idea-delete"
           title="Delete this conversation and its unlaunched drafts (launched missions are kept)">Delete conversation…</button>
@@ -545,6 +552,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
         {t.messages.map((m, i) => <div key={i} className={`fidea-msg ${m.role}`} data-testid="fi-idea-msg" data-role={m.role}>
           <b className="small">{m.role === "user" ? "You" : "Agent"}</b>
           <div className="fidea-pre" data-testid="fi-idea-msg-text">{m.text}</div>
+          {m.role === "assistant" && m.agent && <div className="small muted" data-testid="fi-idea-answered-with">Answered with <AgentReceipt config={m.agent} /></div>}
         </div>)}
         {(busy === "discuss" || busy === "plan") && <div className="fidea-msg assistant small muted" role="status" data-testid="fi-idea-waiting">{busy === "plan" ? "The agent is drafting missions…" : "The agent is answering…"}</div>}
       </div>

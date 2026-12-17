@@ -5,6 +5,7 @@ import ChatView from "./ChatView";
 import { NamedFileIcon } from "./FileIcon";
 import { useJobStream } from "./DiscussionPanel";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
+import { AgentPicker, type AgentConfig } from "./AgentPreferences";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState, writePersistentState } from "../persist";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
@@ -75,11 +76,14 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
   const [first, setFirst] = usePersistentState(drive ? `${key}.new` : `local.chat.new.${target.path}`, "");
   const firstPics = usePictures();
   const [firstModel, setFirstModel] = useState<ModelChoiceValue | null>(null);
+  const [firstAgent, setFirstAgent] = useState<AgentConfig>({}); // the new chat's agent action (agent picker)
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [session, setSession] = useState<AgentSession | null>(null); // the session the next message continues
   const [picking, setPicking] = useState(false);
+  // the chat's own conversation (as ChatView): the session it runs when no other one is chosen for the next message
+  const mainThread = threads.find((t) => t.target?.kind !== "side") ?? null;
   const name = drive ? drive.label : target.path.split("/").pop() || target.path;
   const [newMode, setNewMode] = usePersistentState<DriveMode>(`${key}.mode`, "server"); // a new chat's mode
   const mode: DriveMode = !drive || drive.local ? "server" : open ? open.about?.mode ?? "server" : newMode;
@@ -168,11 +172,13 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
         : await post<LocalChatItem>("/local/chats", { path: target.path, title, wiki: wiki || undefined });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
-        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id, answer_format: firstFormat },
+        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id, answer_format: firstFormat,
+          agent_config: Object.keys(firstAgent).length ? firstAgent : undefined },
         { idempotencyKey: newIdempotencyKey(), workspace: c.workspace_id });
       if (drive && firstModel) writePersistentState(`chat.model.${d.document_id}`, firstModel);
       setFirst("");
       firstPics.clear();
+      setFirstAgent({});
       if (!firstModel?.agent_system) setFirstModel(null);
       setSession(null);
       setQuote(null);
@@ -262,6 +268,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
               {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
             <div className="chat-composer-bar">
               <ModelChoice value={firstModel} onChange={setFirstModel} session={session} systems />
+              <AgentPicker feature={drive || machine ? "machine" : "local"} sessionId={session?.id ?? null} value={firstAgent} onChange={setFirstAgent} disabled={busy} />
               <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
               {session ? (
                 <span className="chip" title="This chat continues that agent session (it keeps what was discussed there)" data-testid="local-chat-session-chosen">
@@ -287,15 +294,16 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
           sessions={sessions}
           liveJob={live}
           workspaceId={open.workspace_id}
-          onStart={async (q, mc, images, fmt) => {
-            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id, answer_format: fmt },
+          pendingSessionId={session?.id ?? null}
+          onStart={async (q, mc, images, fmt, agent) => {
+            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id, answer_format: fmt, agent_config: agent },
               { idempotencyKey: newIdempotencyKey(), workspace: ws });
             setSession(null);
             setQuote(null);
             await after(r.job_id);
           }}
-          onSend={async (tid, text, mc, images) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: withQuote(quote, text), model_choice: mc ?? undefined, images, session_id: session?.id }, { idempotencyKey: newIdempotencyKey() });
+          onSend={async (tid, text, mc, images, agent) => {
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: withQuote(quote, text), model_choice: mc ?? undefined, images, session_id: session?.id, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
             setSession(null);
             setQuote(null);
             await after(r.job_id);
@@ -314,15 +322,15 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
           }}
           onWatchJob={(j) => setJobId(j)}
           sideLive={sideLive}
-          onSideAsk={async (mainId, messageId, quote, question, images, answerFormat) => {
+          onSideAsk={async (mainId, messageId, quote, question, images, answerFormat, agent) => {
             const r = await post<{ job_id: string; thread_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, quote, question,
-              side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+              side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
             await loadThreads(doc, ws);
             setSideJobId(r.job_id);
             return r.thread_id;
           }}
-          onSideReply={async (tid, text, sc, images) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images }, { idempotencyKey: newIdempotencyKey() });
+          onSideReply={async (tid, text, sc, images, agent) => {
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
             await loadThreads(doc, ws);
             setSideJobId(r.job_id);
           }}
@@ -330,7 +338,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
         />
       )}
       {picking && (
-        <SessionPicker title="Continue an agent session" defaultSessionId={session?.id ?? null} sessions={sessions} defaultProvider={null}
+        <SessionPicker title="Continue an agent session" defaultSessionId={session?.id ?? mainThread?.last_session_id ?? null} sessions={sessions} defaultProvider={null} feature={drive || machine ? "machine" : "local"}
           hint={`Pick the session to continue: ${open ? "the next message of this chat" : "this chat"} goes to it, so the agent keeps what was discussed there — and works on ${name}.`}
           onChanged={async () => { await onSessionsChanged?.(); }} onPick={(s) => { setSession(s); setErr(null); }} onClose={() => setPicking(false)} />
       )}

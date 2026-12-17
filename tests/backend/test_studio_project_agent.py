@@ -301,3 +301,55 @@ async def test_refinement_keeps_the_complete_latest_open_design_and_repairs_bad_
         assert fixed["status"] == "done" and fixed["plan"]["valid"]
         assert "workflow requires a string id" in _turns()[-1]["prompt"]
     assert await _projects(h) == []
+
+
+async def test_a_new_conversation_follows_the_studio_agent_preferences_and_shows_them_on_answers(api, settings):
+    settings.workflows = {"live_models": True}
+    await init(api)
+    h = Http(api)
+    r = await api.put("/api/v1/agent-preferences", json={"feature": "studio", "scope": "feature", "config": {
+        "provider": "opencode", "model": "fake/beta", "variant": "high", "instructions": "Name every workflow in French."}})
+    assert r.status_code == 200, r.text
+    r = await api.post(f"{h.base}/planner/threads", json={})
+    assert r.status_code == 400 and r.json()["error"]["location"] == "provider"  # no choice: no opt-in
+    t = await h.ok("post", "/planner/threads", {"agent": {}, "requestId": "t1"})
+    assert (t["provider"], t["model"], t["variant"]) == ("opencode", "fake/beta", "high")
+    # the action's own choice wins; an explicit CLI is kept as asked
+    own = await h.ok("post", "/planner/threads", {"agent": {"model": "fake/alpha", "instructions": ""}, "requestId": "t2"})
+    assert (own["model"], own["variant"]) == ("fake/alpha", "")
+    pinned = await h.ok("post", "/planner/threads", {**LIVE, "requestId": "t3"})
+    assert (pinned["model"], pinned["variant"]) == ("fake/alpha", "")
+    # preferences changed later leave the conversation as it was started
+    await api.put("/api/v1/agent-preferences", json={"feature": "studio", "scope": "feature", "config": {}})
+    _queue({"reply": "Tell me more.", "questions": [], "ready": False})
+    _, a = await _say(h, t["thread"], NEEDS)
+    p = _turns()[-1]["prompt"]
+    assert "THE AUTHOR'S INSTRUCTIONS FOR YOU" in p and "Name every workflow in French." in p
+    assert a["meta"]["agent"] == {"provider": "opencode", "model": "fake/beta", "variant": "high",
+                                  "instructions": "Name every workflow in French."}
+    _queue({"reply": "Tell me more.", "questions": [], "ready": False})
+    _, b = await _say(h, own["thread"], NEEDS)  # cleared for this conversation
+    assert "INSTRUCTIONS FOR YOU" not in _turns()[-1]["prompt"]
+    assert b["meta"]["agent"] == {"provider": "opencode", "model": "fake/alpha"}
+    _queue({"reply": "Tell me more.", "questions": [], "ready": False})
+    _, c = await _say(h, pinned["thread"], NEEDS)  # the preferences' instructions when it was started
+    assert c["meta"]["agent"]["instructions"] == "Name every workflow in French."
+
+
+async def test_a_conversation_keeps_the_provider_default_model_when_the_global_default_changes_later(api, settings):
+    settings.workflows = {"live_models": True}
+    await init(api)
+    h = Http(api)
+    t = await h.ok("post", "/planner/threads", {"provider": "opencode", "model": "", "requestId": "t1"})
+    assert t["model"] == ""
+    r = await api.put("/api/v1/agent-preferences", json={"feature": "*", "scope": "global", "config": {
+        "provider": "opencode", "model": "fake/beta", "variant": "high"}})
+    assert r.status_code == 200, r.text
+    flag = _state() / "opencode_last_variant"
+    flag.unlink(missing_ok=True)
+    _queue({"reply": "Tell me more.", "questions": [], "ready": False})
+    _, a = await _say(h, t["thread"], NEEDS)
+    seen = a["meta"]["attempts"][0]["observed"]
+    assert a["status"] == "done" and not seen["model"] and not seen["variant"], seen
+    assert not flag.exists() or flag.read_text() != "high"
+    assert a["meta"]["agent"] == {"provider": "opencode"}

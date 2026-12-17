@@ -6,6 +6,7 @@ import { confirmAction } from "./Confirm";
 import DevPrState, { usePrInfo } from "./DevPrState";
 import { GhRefreshSelect, useGhAutoRefresh } from "../ghRefresh";
 import { usePersistentState } from "../persist";
+import { AgentPicker, AgentReceipt, type AgentConfig } from "./AgentPreferences";
 
 /** Build outputs and caches: left out of a commit unless you tick them (the checkout may lack a .gitignore for them). */
 export const isArtifact = (p: string) => /(^|\/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.cache|build|cmake-build-[^/]*|node_modules|\.venv)(\/|$)|\.(pyc|pyo|o|obj|so|a)$/.test(p);
@@ -22,6 +23,7 @@ export function TasksTab({ dev, onAsked }: { dev: DevWorkspace; onAsked: () => v
   const [log, setLog] = useState("");
   const [custom, setCustom] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [fixCfg, setFixCfg] = useState<AgentConfig>({}); // the agent of "Fix with the agent" (preferences of "development")
   const offset = useRef(0);
   const pre = useRef<HTMLPreElement>(null);
   const load = useCallback(async () => {
@@ -100,7 +102,10 @@ export function TasksTab({ dev, onAsked }: { dev: DevWorkspace; onAsked: () => v
             <span className="spacer" />
             {cur.status === "running" && <button className="btn small" onClick={() => void post(`/dev/tasks/${cur.id}/cancel`).then(load)}>Stop</button>}
             {cur.status === "failed" && (
-              <button className="btn small primary" onClick={() => void post(`/dev/tasks/${cur.id}/fix`).then(onAsked).catch((e) => setErr((e as ApiError).message))} data-testid="dev-run-fix"
+              <AgentPicker feature="development" value={fixCfg} onChange={setFixCfg} />
+            )}
+            {cur.status === "failed" && (
+              <button className="btn small primary" onClick={() => void post(`/dev/tasks/${cur.id}/fix`, Object.keys(fixCfg).length ? { agent_config: fixCfg } : undefined).then(() => { setFixCfg({}); onAsked(); }).catch((e) => setErr((e as ApiError).message))} data-testid="dev-run-fix"
                 title="Send this output to the agent: it finds the cause, fixes it and runs the command again">Fix with the agent</button>
             )}
           </div>
@@ -132,6 +137,8 @@ export function PrTab({ dev, onAsk, onChanged, onShowDiff }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [draftJob, setDraftJob] = useState<string | null>(null);
+  const [draftCfg, setDraftCfg] = useState<AgentConfig>({}); // the agent of the description draft
+  const [draftAgent, setDraftAgent] = useState<AgentConfig | null>(null); // what the last draft ran with
   const [url, setUrl] = useState<string | null>(null);
   const loadChecks = useCallback(async () => {
     if (!dev.pr_number) return;
@@ -187,7 +194,10 @@ export function PrTab({ dev, onAsk, onChanged, onShowDiff }: {
       <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Pull request title" data-testid="dev-pr-title" />
       <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={6} placeholder="Description (Markdown)" />
       <div className="row">
-        <button className="btn small" disabled={!!draftJob} onClick={() => void post<{ job_id: string }>(`/dev/workspaces/${dev.id}/draft?what=pr`).then((r) => setDraftJob(r.job_id)).catch((e) => setErr((e as ApiError).message))}>{draftJob ? "Drafting…" : "Draft with agent"}</button>
+        <button className="btn small" disabled={!!draftJob} onClick={() => void post<{ job_id: string; agent_config?: AgentConfig }>(`/dev/workspaces/${dev.id}/draft?what=pr`, Object.keys(draftCfg).length ? { agent_config: draftCfg } : {})
+          .then((r) => { setDraftJob(r.job_id); setDraftAgent(r.agent_config ?? null); }).catch((e) => setErr((e as ApiError).message))} data-testid="dev-pr-draft">{draftJob ? "Drafting…" : "Draft with agent"}</button>
+        <AgentPicker feature="development" value={draftCfg} onChange={setDraftCfg} disabled={!!draftJob} />
+        {draftAgent && <span className="small" data-testid="dev-pr-draft-agent"><AgentReceipt config={draftAgent} /></span>}
         <button className="btn small" onClick={() => void onAsk("verify", "Verify the changes of this branch against the wiki.")}>Verify against wiki first</button>
         {diffBtn}
         <label className="small"><input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> draft</label>

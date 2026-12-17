@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
+from ..agent_prefs import AgentConfig
 from ..deps import AppContext, get_ctx, require_auth, require_auth_mutating
 from ..errors import ApiError, bad_request, not_found, unauthorized
 from ..models import Job, Message, Thread
@@ -78,10 +79,127 @@ class AskIn(BaseModel):
     # pictures pasted into the composer (data:image/…;base64 URLs), shown with the message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=6)
     answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.MessageIn)
+    # the agent of this turn (agent_prefs "development"): provider / model / reasoning level / extra instructions
+    agent_config: AgentConfig | None = None
 
 
 class DraftIn(BaseModel):
     paths: list[str] | None = Field(None, max_length=2000)  # a commit message for these files only
+    agent_config: AgentConfig | None = None  # the agent of the draft (agent_prefs "commit" / "development")
+
+
+class TaskFixIn(BaseModel):
+    agent_config: AgentConfig | None = None
+
+
+FEATURE = "development"
+MODEL_KEYS = ("provider", "model", "variant")
+
+
+def _action(cfg: Any, model_choice: Any = None) -> dict[str, str]:
+    """An action's agent choice for a development task. A single agent: a team cannot work in a worktree, so an
+    action naming one is refused (an empty system_id, "no team", is the single agent anyway). Only one of the legacy
+    model_choice and agent_config may choose the agent / model (both: refused, neither is silently ignored)."""
+    from .. import agent_prefs
+
+    act = agent_prefs.config_dict(cfg)
+    if act.get("system_id"):
+        raise bad_request("PR Development runs a single agent: an agent system cannot work in a worktree",
+                          "AGENT_SYSTEM_NOT_HERE")
+    act.pop("system_id", None)
+    if model_choice is not None and _picks_model(act):
+        raise bad_request("choose the agent and model either in model_choice or in agent_config, not in both",
+                          "AGENT_CHOICE_CONFLICT")
+    return act
+
+
+def _picks_model(action: dict[str, str]) -> bool:
+    return any(k in action for k in MODEL_KEYS)
+
+
+def _kept_choice(start: dict[str, Any], action: dict[str, str]) -> dict[str, str]:
+    """What of a session's agent / model / level a partial action keeps: the agent unless the action names another one;
+    the model too unless the action names a model; the level too unless the action names a model or a level. A model or
+    level the session runs without stays cleared (""), never the preferences' (they are for new sessions)."""
+    p = start.get("provider")
+    if not p or action.get("provider", p) != p:
+        return {}
+    if "model" in action:
+        return {"provider": p}
+    # kept as the session has them, "" for none (cleared: the preferences' model / level are not filled in again)
+    kept = {"provider": p, "model": start.get("model") or ""}
+    return kept | ({} if "variant" in action else {"variant": start.get("variant") or ""})
+
+
+def _model_of(cfg: dict[str, str]) -> tuple[str | None, ...]:
+    return tuple(cfg.get(k) or None for k in MODEL_KEYS)
+
+
+def _resolved(ctx: AppContext, feature: str, action: dict[str, str], session_id: str | None) -> dict[str, str]:
+    """The resolved configuration of a single-agent development job (see _team_notice for a preferred team)."""
+    from .. import agent_prefs
+
+    eff = agent_prefs.resolve(ctx, feature, session_id=session_id, action=action or None)
+    return {k: v for k, v in eff.items() if k != "system_id"}
+
+
+def _team_notice(ctx: AppContext, feature: str, action: dict[str, str]) -> str | None:
+    """Why the preferences' team does not run this job (said in the response: a team is never dropped silently)."""
+    from .. import agent_prefs
+
+    if "system_id" in action or not agent_prefs.resolve(ctx, feature, action=action or None).get("system_id"):
+        return None
+    return ("Your preferences choose an agent system for this task, but PR Development runs a single agent in its "
+            "worktree: the agent of your preferences answers instead.")
+
+
+async def _exact_session(svc: Any, base: Any, eff: dict[str, str], title: str) -> Any:
+    """A session running exactly the resolved `eff`: `base` when it already does, else a new one. A model or reasoning
+    level `eff` leaves out (or a preference clears) is the provider's default, never the app's default model filled in
+    again (`session_for_model`'s "default" of the legacy model picker)."""
+    from ..sessions import clean_model
+
+    assert svc.ctx.providers is not None
+    provider = eff.get("provider") or (base.provider if base is not None else None) or svc.ctx.providers.default_provider()
+    if not provider:
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
+    svc.ctx.providers.get(provider)
+    model, variant = clean_model(eff.get("model") or None, eff.get("variant") or None)
+    if base is not None and (base.provider, base.model or None, base.variant or None) == (provider, model, variant):
+        return base
+    row = await svc._create_for_provider(provider, title)
+    return svc.set_model(row.id, model, variant)
+
+
+async def _agent_session(ctx: AppContext, feature: str, action: dict[str, str], base: Any, title: str) -> tuple[Any, dict[str, Any]]:
+    """The session a one-off development job (a draft) runs in: `base` unless the action (or, without a base, the
+    preferences) names another agent / model; and the job context that makes the runner apply and record it."""
+    from ..sessions import SessionService
+
+    svc = SessionService(ctx)
+    sess, new = base, False
+    if base is None or _picks_model(action):
+        # what the action leaves out (a level alone, or the same agent with a level) stays as the conversation's
+        # session has it, not as the preferences would give a new session
+        start = {"provider": base.provider, "model": base.model, "variant": base.variant} if base is not None else {}
+        want = {**_kept_choice(start, action), **action}
+        sess = await _exact_session(svc, base, _resolved(ctx, feature, want, None), title)
+        new = base is None or sess.id != base.id
+    eff = _resolved(ctx, feature, action, sess.id)
+    out: dict[str, Any] = {"_agent_feature": feature, "_agent_action": action, "_agent_effective": eff}
+    if new:
+        out["_agent_new"] = True
+    return sess, out
+
+
+def _turn_config(ctx: AppContext, job_id: str | None, action: dict[str, str], session_id: str | None) -> dict[str, Any] | None:
+    """What a turn runs with: the runner's record of its job, else the configuration resolved for its session."""
+    from ..review_agents import job_config
+
+    got = job_config(ctx, job_id)
+    if got is not None:
+        return got
+    return _resolved(ctx, FEATURE, action, session_id) if session_id else None
 
 
 class CommitIn(BaseModel):
@@ -286,6 +404,7 @@ async def ask(ctx: AppContext, dev_id: str, body: AskIn) -> dict[str, Any]:
     row = _svc(ctx).get(dev_id)
     if body.kind not in KINDS:
         raise bad_request(f"kind must be one of {', '.join(KINDS)}", "INVALID_KIND")
+    action = _action(body.agent_config, body.model_choice)
     if body.image:
         body.context = {**(body.context or {}), "_images": [_save_image(ctx, body.image)]}
     if not row.document_id or ctx.workspaces is None:
@@ -306,10 +425,13 @@ async def ask(ctx: AppContext, dev_id: str, body: AskIn) -> dict[str, Any]:
             raise not_found("thread not found", "THREAD_NOT_FOUND")
         out = await svc.add_message(body.thread_id, MessageIn(text=body.text, session_id=body.session_id, dev_kind=body.kind,
                                                                dev_context=body.context, model_choice=body.model_choice, images=body.images,
-                                                               answer_format=body.answer_format))
+                                                               answer_format=body.answer_format, agent_config=action or None),
+                                    feature=FEATURE)
         out["thread_id"] = body.thread_id
+        out.setdefault("agent_config", _turn_config(ctx, out.get("job_id"), action, out.get("session_id")))
         a = _json_target(t)
-        if a and a.get("file") and (body.model_choice is not None or not file_sessions(ctx, dev_id).get(f"{a.get('root') or 'wt'}:{a['file']}")):
+        if a and a.get("file") and (body.model_choice is not None or _picks_model(action)
+                                    or not file_sessions(ctx, dev_id).get(f"{a.get('root') or 'wt'}:{a['file']}")):
             set_file_session(ctx, dev_id, a.get("root") or "wt", a["file"], out["session_id"])
         return out
     _, _, sha = rt.docs.current_content(doc)
@@ -335,7 +457,9 @@ async def ask(ctx: AppContext, dev_id: str, body: AskIn) -> dict[str, Any]:
     out = await svc.create_thread(doc.id, ThreadCreateIn(version_sha256=sha, question=body.text, whole_document=True,
                                                          session_id=session_id,
                                                          dev_kind=body.kind, dev_context=context, model_choice=body.model_choice,
-                                                         images=body.images, answer_format=body.answer_format))
+                                                         images=body.images, answer_format=body.answer_format,
+                                                         agent_config=action or None), feature=FEATURE)
+    out.setdefault("agent_config", _turn_config(ctx, out.get("job_id"), action, out.get("session_id")))
     if body.anchor is not None:
         import json as _json
 
@@ -425,6 +549,7 @@ class FileSessionIn(BaseModel):
     root: str = Field("wt", pattern="^(wt|wiki)$")
     file: str = Field(min_length=1, max_length=4096)
     session_id: str | None = Field(None, max_length=36)  # an app session id, "new" (a fresh one), or None (forget)
+    agent_config: AgentConfig | None = None  # "new": the agent / model of the fresh session (default: the preferences)
 
 
 @router.put("/dev/workspaces/{dev_id}/file-session")
@@ -436,16 +561,23 @@ async def put_file_session(dev_id: str, body: FileSessionIn, ctx: AppContext = D
     sid = body.session_id
     if sid == "new":
         assert ctx.providers is not None
-        provider = ctx.providers.default_provider()
-        if not provider:
-            raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
         cur = file_session(ctx, dev_id, body.root, body.file)
         ss = SessionService(ctx)
+        # the agent of development's preferences (or the action's); the file's previous session's model carries
+        # over (same agent) unless the preferences or the action name one
+        action = _action(body.agent_config)
+        eff = _resolved(ctx, FEATURE, action, None)
+        provider = eff.get("provider") or ctx.providers.default_provider()
+        if not provider:
+            raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
         from ..sessions import on_machine
 
         with on_machine(row.host != "local"):
             sess = await ss.create_for_provider(provider, f"Dev: {row.name} · {body.file.split('/')[-1]}",
                                                 inherit_from=ss.get(cur) if cur else None)
+        if _picks_model(action) or _model_of(eff) != _model_of(_resolved(ctx, "*", {}, None)):
+            if (sess.model, sess.variant) != (eff.get("model"), eff.get("variant")):
+                sess = ss.set_model(sess.id, eff.get("model"), eff.get("variant"))
         sid = sess.id
     elif sid:
         SessionService(ctx).get(sid)  # 404 if unknown
@@ -519,22 +651,32 @@ async def draft(dev_id: str, what: str = Query(pattern="^(commit|pr)$"), body: D
     with ctx.db.read() as s:
         t = s.query(Thread).filter_by(document_id=row.document_id).order_by(Thread.updated_at.desc()).first()
         session_id = t.last_session_id if t else None
-    if not session_id:
-        provider = ctx.providers.default_provider() if ctx.providers else None
-        if not provider:
-            raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
-        from ..sessions import on_machine
+    base = None
+    if session_id:
+        try:
+            base = sess_svc.get(session_id)
+        except ApiError:
+            base = None
+    if ctx.providers is None or (base is None and not ctx.providers.default_provider()):
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
+    from ..sessions import on_machine
 
-        with on_machine(row.host != "local"):
-            session_id = (await sess_svc.create_for_provider(provider, f"Dev drafts: {row.name}")).id
+    # a commit message is the "commit" feature's (as in Changes), a PR description development's; the conversation's
+    # latest session answers unless the draft's agent names another agent / model
+    feature = "commit" if what == "commit" else FEATURE
+    action = _action(body.agent_config if body else None)
+    with on_machine(row.host != "local"):
+        sess, agent = await _agent_session(ctx, feature, action, base, f"Dev drafts: {row.name}")
     from .agent import dev_turn
 
     _, extra = await dev_turn(ctx, row, question="draft", kind="ask", context=None, prior=None)
     assert ctx.jobs is not None
-    job_id = ctx.jobs.enqueue_turn(session_id=session_id, thread_id=None, prompt=prompt,
-                                   context={k: v for k, v in extra.items() if k in ("_cwd", "_remote", "dev_id")} | {"dev_draft": what},
+    job_id = ctx.jobs.enqueue_turn(session_id=sess.id, thread_id=None, prompt=prompt,
+                                   context={k: v for k, v in extra.items() if k in ("_cwd", "_remote", "dev_id")} | {"dev_draft": what} | agent,
                                    agent_message_id=None, kind="dev_draft")
-    return {"job_id": job_id}
+    out = {"job_id": job_id, "session_id": sess.id, "agent_config": agent["_agent_effective"]}
+    notice = _team_notice(ctx, feature, action)
+    return out | ({"agent_notice": notice} if notice else {})
 
 
 # ---------------------------------------------------------------------- git / PR
@@ -701,12 +843,13 @@ async def task_cancel(run_id: str, ctx: AppContext = Depends(require_auth_mutati
 
 
 @router.post("/dev/tasks/{run_id}/fix", status_code=201)
-async def task_fix(run_id: str, ctx: AppContext = Depends(require_auth_mutating)):
+async def task_fix(run_id: str, body: TaskFixIn | None = None, ctx: AppContext = Depends(require_auth_mutating)):
     """Ask the agent to fix what made this run fail (its output goes with the request)."""
     tr = _tasks(ctx)
     r = tr.get(run_id)
     return await ask(ctx, r.dev_id, AskIn(text=f"The {r.kind} command failed. Find the cause and fix it, then run it again.",
-                                          kind="fix", context={"task_command": r.command, "task_output": tr.tail(run_id)}))
+                                          kind="fix", context={"task_command": r.command, "task_output": tr.tail(run_id)},
+                                          agent_config=body.agent_config if body else None))
 
 
 # ---------------------------------------------------------------------- the integration extension (token auth)

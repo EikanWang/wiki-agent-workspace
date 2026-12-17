@@ -1039,11 +1039,13 @@ async def test_local_checkout_fetches_the_pr_and_is_the_agents_reference(running
     assert st["state"] == "done" and st["base_updated"] is None and st["notes"] == []
     # summarize the repository's changes over a period from the checkout's git log: a chat in the repo's wiki
     assert (await api.post("/api/v1/github/repo-summary", json={"repo": "pytorch/pytorch", "period": "fortnight"})).json()["error"]["code"] == "INVALID_PERIOD"
-    r = await api.post("/api/v1/github/repo-summary", json={"repo": "pytorch/pytorch", "period": "week", "focus": "XPU"})
+    r = await api.post("/api/v1/github/repo-summary", json={"repo": "pytorch/pytorch", "period": "week", "focus": "XPU",
+                                                            "agent_config": {"provider": "opencode", "model": "prov/summary"}})
     assert r.status_code == 201, r.text
     summ = r.json()
     assert summ["path"].startswith(".waw-chat/pytorch-pytorch-changes-week-") and summ["commits"] == 3 and summ["workspace_id"] == ws
     await api.wait_job(summ["job_id"])
+    assert (await api.get(f"/api/v1/jobs/{summ['job_id']}")).json()["agent_config"]["model"] == "prov/summary"  # the agent chosen
     with h.ctx.db.read() as s:
         prompt = s.query(Job).order_by(Job.created_at.desc()).first().prompt
     assert "Summarize the key changes of pytorch/pytorch in the week" in prompt and "Focus: XPU" in prompt

@@ -18,7 +18,8 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from . import html_answers
+from . import agent_actions, agent_prefs, html_answers
+from .agent_prefs import AgentConfig
 from .db import iso, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, conflict, not_found
@@ -81,7 +82,24 @@ def _view(s: Session, r: MessageRendering) -> dict[str, Any]:
     if status in ("failed", "cancelled", "interrupted") and job is not None:
         code, message = job.error_code, job.error_message
     return {"format": r.format, "status": status, "content": content if status == "completed" else "", "job_id": r.job_id,
-            "shown": bool(r.shown), "error_code": code, "error_message": message, "updated_at": iso(r.updated_at)}
+            "shown": bool(r.shown), "error_code": code, "error_message": message, "updated_at": iso(r.updated_at),
+            "agent_config": agent_actions.job_config(job)}
+
+
+def rows_of(s: Session, message_id: str) -> dict[str, MessageRendering]:
+    return {r.format: r for r in s.query(MessageRendering).filter_by(message_id=message_id).all()}
+
+
+def _chosen(s: Session, r: MessageRendering | None) -> dict[str, str] | None:
+    """The agent choice made for a rendering's last run (its job's `_agent_action`), None without one."""
+    job = s.get(Job, r.job_id) if r is not None and r.job_id else None
+    if job is None:
+        return None
+    try:
+        action = json.loads(job.context_json or "{}").get("_agent_action")
+    except ValueError:
+        return None
+    return agent_prefs.config_dict(action) or None if isinstance(action, dict) else None
 
 
 def _recent(r: MessageRendering) -> bool:
@@ -130,37 +148,64 @@ def form_state(ctx: AppContext, thread_id: str, message_id: str) -> dict[str, An
         return {"message_id": m.id, **forms_of(s, [m]).get(m.id, {"form": html_answers.form_of(m.content), "shown": None, "renderings": []})}
 
 
-async def show(ctx: AppContext, thread_id: str, message_id: str, fmt: str) -> dict[str, Any]:
-    """Show the answer in `fmt`: as written, a rewrite made before, or a new rewrite (also when the last one failed)."""
-    with ctx.db.write() as s:
+async def show(ctx: AppContext, thread_id: str, message_id: str, fmt: str, agent_config: AgentConfig | dict[str, str] | None = None,
+               rerun: bool = False) -> dict[str, Any]:
+    """Show the answer in `fmt`: as written, a rewrite made before, or a new rewrite (also when the last one failed, or
+    with `rerun`: always a new run, e.g. by another agent, `agent_config`). A failed rewrite run again without an
+    `agent_config` keeps the one chosen for it (a one-shot choice is not lost, e.g. by a reload). Nothing changes until the rewrite's agent
+    is checked, and a rewrite that cannot be started leaves the kept one (and the form shown) as they were."""
+    with ctx.db.read() as s:
         m = _answer(s, thread_id, message_id)
         if m.status != "completed":
             raise conflict("MESSAGE_NOT_COMPLETED", f"the answer is {m.status}")
         original = html_answers.form_of(m.content)
-        rows = {r.format: r for r in s.query(MessageRendering).filter_by(message_id=message_id).all()}
-        for r in rows.values():
-            r.shown = r.format == fmt != original
-        row = rows.get(fmt)
-        again = fmt != original and (row is None or _view(s, row)["status"] not in ("completed", *ACTIVE))
+        if rerun and fmt == original:
+            raise conflict("NOTHING_TO_REWRITE", f"the answer is written as {fmt}; rewrite it in the other form")
+        views = {r.format: _view(s, r) for r in s.query(MessageRendering).filter_by(message_id=message_id).all()}
+        if rerun and any(v["status"] in ACTIVE for v in views.values()):
+            raise conflict("RENDERING_RUNNING", "the answer is being rewritten; wait for it or cancel it first")
+        was = views[fmt]["status"] if fmt in views else None
+        again = fmt != original and (was is None or rerun or was not in ("completed", *ACTIVE))
         question = ""
         if again:
             asked = s.query(Message).filter(Message.thread_id == thread_id, Message.role == "user",
                                             Message.created_at <= m.created_at).order_by(Message.created_at.desc()).first()
             question = asked.content if asked else ""
+            if agent_config is None and was in ("failed", "cancelled", "interrupted"):
+                agent_config = _chosen(s, rows_of(s, message_id).get(fmt))
+        answer, source_session = m.content, m.session_id
+    agent_plan = await _plan(ctx, source_session, agent_config) if again else None  # (refused here: nothing changed)
+    with ctx.db.write() as s:
+        rows = {r.format: r for r in s.query(MessageRendering).filter_by(message_id=message_id).all()}
+        shown_before = {f: bool(r.shown) for f, r in rows.items()}
+        row, prev = rows.get(fmt), None
+        if again and row is not None:
+            if _view(s, row)["status"] in ACTIVE:
+                raise conflict("RENDERING_RUNNING", "the answer is being rewritten; wait for it or cancel it first")
+            prev = (row.status, row.content, row.job_id, row.updated_at)
+        for r in rows.values():
+            r.shown = r.format == fmt != original
+        if again:
             if row is None:
                 row = MessageRendering(message_id=message_id, format=fmt, shown=True)
                 s.add(row)
             row.status, row.content, row.job_id, row.updated_at = "queued", "", None, utcnow()
-        answer, source_session = m.content, m.session_id
     if again:
+        assert agent_plan is not None
         try:
-            job_id = await _start(ctx, thread_id, message_id, fmt, rewrite_prompt(question, answer, fmt), source_session)
-        except ApiError as exc:
+            job_id = await _start(ctx, agent_plan, thread_id, message_id, fmt, rewrite_prompt(question, answer, fmt))
+        except BaseException:
             with ctx.db.write() as s:
                 r = s.get(MessageRendering, (message_id, fmt))
-                if r is not None:
-                    r.status = "failed"
-            raise exc
+                if r is not None and r.job_id is None:
+                    if prev is None:
+                        s.delete(r)
+                    else:
+                        r.status, r.content, r.job_id, r.updated_at = prev
+                for o in s.query(MessageRendering).filter_by(message_id=message_id).all():
+                    if o.format in shown_before:
+                        o.shown = shown_before[o.format]
+            raise
         with ctx.db.write() as s:
             r = s.get(MessageRendering, (message_id, fmt))
             if r is not None and r.job_id is None:
@@ -168,25 +213,29 @@ async def show(ctx: AppContext, thread_id: str, message_id: str, fmt: str) -> di
     return form_state(ctx, thread_id, message_id)
 
 
-async def _start(ctx: AppContext, thread_id: str, message_id: str, fmt: str, prompt: str, source_session: str | None) -> str:
-    """The rewrite's run: a fresh session of the provider (and model) that gave the answer, else the default agent."""
-    from .sessions import SessionService
+async def rewrite_session(ctx: AppContext, source: AgentSession | None) -> str | None:
+    """The session whose agent a rewrite runs with: the one that gave the answer, unless the rewrite preferences (of
+    the feature or the project) choose the agent CLI, or its provider is not available here (e.g. a chat run by a
+    machine's own CLI). A choice made for one rewrite is resolved over it (agent_prefs), as the picker shows."""
+    if source is None or ctx.providers is None or source.provider not in ctx.providers.adapters:
+        return None
+    if agent_actions.provider_configured(ctx, "rendering"):
+        return None
+    return source.id if (await ctx.providers.capabilities(source.provider)).available else None
 
+
+async def _plan(ctx: AppContext, source_session: str | None, agent_config: AgentConfig | dict[str, str] | None) -> agent_actions.Plan:
     if ctx.jobs is None or ctx.providers is None:
         raise ApiError(503, "PROVIDER_UNAVAILABLE", "agents are not available")
     with ctx.db.read() as s:
         source = s.get(AgentSession, source_session) if source_session else None
-    provider = source.provider if source is not None and source.provider in ctx.providers.adapters else None
-    if provider is not None and not (await ctx.providers.capabilities(provider)).available:
-        provider = None  # (e.g. a chat run by a machine's own CLI)
-    provider = provider or ctx.providers.default_provider()
-    if not provider:
-        raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
-    sess = await SessionService(ctx).create_for_provider(provider, f"Answer as {'HTML' if fmt == 'html' else 'Markdown'}", inherit_from=source)
-    with ctx.db.write() as s:
-        row = s.get(AgentSession, sess.id)
-        if row is not None:
-            row.origin = "render"
+    return await agent_actions.plan(ctx, "rendering", base=source, action=agent_config, session_id=await rewrite_session(ctx, source))
+
+
+async def _start(ctx: AppContext, agent_plan: agent_actions.Plan, thread_id: str, message_id: str, fmt: str, prompt: str) -> str:
+    """The rewrite's run: a fresh session on the plan's agent (see `rewrite_session`), read-only."""
+    assert ctx.jobs is not None
+    sess, agent = await agent_actions.start_session(ctx, agent_plan, f"Answer as {'HTML' if fmt == 'html' else 'Markdown'}", "render")
     root = ctx.workspace_root or ctx.settings.workspace_root
 
     async def on_complete(job_id: str) -> None:
@@ -199,13 +248,15 @@ async def _start(ctx: AppContext, thread_id: str, message_id: str, fmt: str, pro
             r.content = _final_text(s, job_id) if r.status == "completed" else ""
             r.job_id = job_id
 
-    context = {"_cwd": str(root), "_read_only": True, "answer_format": fmt, "rendering_of": message_id}
+    context = {"_cwd": str(root), "_read_only": True, "answer_format": fmt, "rendering_of": message_id, **agent}
     return ctx.jobs.enqueue_turn(session_id=sess.id, thread_id=thread_id, prompt=prompt, context=context,
                                  agent_message_id=None, kind="render", on_complete=on_complete)
 
 
 class FormIn(BaseModel):
     format: Literal["markdown", "html"]
+    agent_config: AgentConfig | None = None
+    rerun: bool = False
 
 
 @router.get("/threads/{thread_id}/messages/{message_id}/form")
@@ -214,10 +265,20 @@ def get_form(thread_id: str, message_id: str, ctx: AppContext = Depends(require_
     return form_state(ctx, thread_id, message_id)
 
 
+@router.get("/threads/{thread_id}/messages/{message_id}/form/agent")
+async def get_form_agent(thread_id: str, message_id: str, ctx: AppContext = Depends(require_auth)) -> dict[str, Any]:
+    """The session whose agent a new rewrite of this answer starts from (None: the rewrite preferences alone), for
+    the rewrite's agent picker."""
+    with ctx.db.read() as s:
+        m = _answer(s, thread_id, message_id)
+        source = s.get(AgentSession, m.session_id) if m.session_id else None
+    return {"message_id": message_id, "session_id": await rewrite_session(ctx, source)}
+
+
 @router.post("/threads/{thread_id}/messages/{message_id}/form")
 async def post_form(thread_id: str, message_id: str, body: FormIn, ctx: AppContext = Depends(require_auth_mutating)) -> dict[str, Any]:
     """Show an answer in this form; rewrites it when there is no rewrite in that form yet (or the last one failed)."""
     with ctx.db.read() as s:
         if s.get(Thread, thread_id) is None:
             raise not_found("thread not found", "THREAD_NOT_FOUND")
-    return await show(ctx, thread_id, message_id, body.format)
+    return await show(ctx, thread_id, message_id, body.format, body.agent_config, body.rerun)

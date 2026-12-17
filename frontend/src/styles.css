@@ -2186,6 +2186,10 @@ button.ev-summary:focus-visible, .ev-step-btn:focus-visible, button.ev-map-part:
 .answer-form:hover, .answer-form:focus-within { opacity: 1; }
 .answer-form button { padding: 0 6px; }
 .answer-form button:disabled { cursor: progress; }
+.answer-rewrite-open { flex: none; opacity: 0.6; font-size: 12px; }
+.answer-rewrite-open:hover, .answer-rewrite-open.active { opacity: 1; }
+.answer-rewrite-run { gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.answer-rewrite-receipt { margin: 2px 0 4px; }
 .answer-rewriting { margin: 4px 0; }
 .answer-rewriting > .row { align-items: center; gap: 6px; }
 .spinner.small-spinner { width: 12px; height: 12px; border-width: 2px; }

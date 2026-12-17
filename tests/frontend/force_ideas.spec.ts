@@ -34,7 +34,9 @@ async function start(page: Page) {
   const ctx = await setup(page);
   const { view, ideas } = ctx;
   await view.getByTestId("tf-tab-ideas").click();
-  await ideas.getByTestId("fi-idea-cli-provider").selectOption("opencode");
+  await ideas.getByTestId("agent-picker-button").click();
+  await ideas.getByTestId("agent-picker-edit-provider").selectOption("opencode");
+  await page.keyboard.press("Escape");
   await ideas.getByTestId("fi-idea-start").click();
   await expect(ideas.getByTestId("fi-idea-text")).toBeVisible();
   return ctx;
@@ -236,6 +238,12 @@ test("conversations keep separate messages and drafts, even when the same team i
   const input = ideas.getByTestId("fi-idea-text");
   await input.fill("Unsent report question");
   await ideas.getByTestId("fi-idea-new").click();
+  // the agent chosen for the first conversation was for that one: the next starts from the preferences again
+  await ideas.getByTestId("agent-picker-button").click();
+  await expect(ideas.getByTestId("agent-picker-reset")).toHaveCount(0);
+  await expect(ideas.getByTestId("agent-picker-edit-provider")).toHaveValue("__inherit");
+  await ideas.getByTestId("agent-picker-edit-provider").selectOption("opencode");
+  await page.keyboard.press("Escape");
   await ideas.getByTestId("fi-idea-start").click();
   await expect(input).toHaveValue("");
   await expect(ideas.getByTestId("fi-idea-draft")).toHaveCount(0);

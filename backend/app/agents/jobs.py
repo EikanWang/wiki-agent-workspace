@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 from typing import Any, AsyncIterator
 
+from .. import agent_dispatch
 from ..db import Database, iso, new_id, utcnow
 from ..errors import ApiError, conflict, not_found
 from ..events import EventBus
@@ -41,11 +42,15 @@ class JobManager:
         self._on_complete: dict[str, Any] = {}
         self._external_cancel: dict[str, Any] = {}  # job id → how to stop an external job's work
         self._key_notes: dict[str, str] = {}  # job id → what switching API keys did, added to its error
+        self._team_state: dict[str, dict[str, Any]] = {}  # job id → its team run (agent_dispatch.team_runner)
+        self._team_specs: dict[str, Any] = {}  # job id → the team its caller checked (agent_dispatch.TeamSpec)
         self._shutting_down = False
         self.locks = None       # LockService of the primary root, set by main
         self.documents = None   # DocumentService of the primary root, set by main
         self.registry = None    # WorkspaceRegistry: resolves each session's root folder
         self.machines = None    # MachineRegistry: what remote turns get from this server (machines.envfwd)
+        self.ctx = None         # AppContext (agent preferences, teams); else the machine registry's (agent_dispatch)
+        self._foreign: set[str] = set()  # jobs whose turn runs another provider than their session's: never bound to it
 
     # ------------------------------------------------------------------ startup
     def mark_interrupted(self) -> int:
@@ -163,11 +168,20 @@ class JobManager:
         ctx = dict(context)
         if cwd is not None:
             ctx["_cwd"] = str(cwd)
+        claimed = agent_dispatch.claim_spec(ctx)  # (in memory only: never stored with the job)
+        ctx = agent_dispatch.prepare(self, session_id=session_id, kind=kind, context=ctx)
+        spec = agent_dispatch.bind_spec(ctx, claimed)  # (fails closed: a checked team is never checked again)
         with self.db.write() as s:
             s.add(Job(id=job_id, session_id=session_id, thread_id=thread_id, kind=kind, status="queued", prompt=prompt,
                       context_json=json.dumps(ctx, ensure_ascii=False), agent_message_id=agent_message_id))
         if on_complete is not None:
             self._on_complete[job_id] = on_complete
+        if (agent_dispatch.config_of(ctx) or {}).get("dispatch") == "team":
+            team_state: dict[str, Any] = {}
+            self._team_state[job_id] = team_state
+            if spec is not None:
+                self._team_specs[job_id] = spec
+            self._external_cancel[job_id] = lambda: agent_dispatch.team_stop(team_state)
         self._emit(job_id, "queued", {"status": "queued", "thread_id": thread_id, "session_id": session_id})
         self._tasks[job_id] = asyncio.get_running_loop().create_task(self._run(job_id))
         return job_id
@@ -180,20 +194,58 @@ class JobManager:
 
     # ------------------------------------------------------------------ external jobs
     def enqueue_external(self, *, session_id: str, thread_id: str | None, prompt: str, context: dict[str, Any],
-                         agent_message_id: str | None, kind: str, runner, cancel) -> str:
+                         agent_message_id: str | None, kind: str, runner, cancel, on_complete=None) -> str:
         """A job whose work is done elsewhere (an agent system's run answering a discussion): `runner(emit)` reports
         its progress through `emit(type, payload)` and returns (status, text, error code, error message); `cancel()`
-        stops the work. It does not take the session's lock (the work runs its own turns) and runs no CLI itself."""
+        stops the work. It does not take the session's lock (the work runs its own turns) and runs no CLI itself. Its agent
+        preferences (agent_dispatch tags) are resolved and kept as for a turn; one that cannot be resolved fails the job
+        before `runner` starts. `on_complete(job_id)` is awaited once the job has settled."""
         job_id = new_id()
+        context = dict(context)
+        claimed = agent_dispatch.claim_spec(context)  # (the work is the caller's own run of it: only recorded)
+        context = agent_dispatch.prepare(self, session_id=session_id, kind=kind, context=context)
+        agent_dispatch.bind_external_spec(context, claimed)
+        cfg = agent_dispatch.config_of(context)
+        if cfg is not None:
+            cfg.pop("dispatch", None)  # the work is the team's own run
         with self.db.write() as s:
             s.add(Job(id=job_id, session_id=session_id, thread_id=thread_id, kind=kind, status="queued", prompt=prompt,
                       context_json=json.dumps(context, ensure_ascii=False), agent_message_id=agent_message_id))
         self._external_cancel[job_id] = cancel
+        if on_complete is not None:
+            self._on_complete[job_id] = on_complete
         self._emit(job_id, "queued", {"status": "queued", "thread_id": thread_id, "session_id": session_id})
         self._tasks[job_id] = asyncio.get_running_loop().create_task(self._run_external(job_id, runner))
         return job_id
 
     async def _run_external(self, job_id: str, runner) -> None:
+        try:
+            await self._run_external_settled(job_id, runner)
+        finally:
+            self._team_state.pop(job_id, None)
+            self._team_specs.pop(job_id, None)
+            cb = self._on_complete.pop(job_id, None)
+            if cb is not None:
+                try:
+                    await cb(job_id)
+                except Exception:  # pragma: no cover
+                    log.exception("on_complete for %s failed", job_id)
+
+    async def _run_external_settled(self, job_id: str, runner) -> None:
+        with self.db.read() as s:
+            job = s.get(Job, job_id)
+            assert job is not None
+            done, error = job.status in TERMINAL, json.loads(job.context_json or "{}").get("_agent_error")
+        if done:  # cancelled while queued
+            self._tasks.pop(job_id, None)
+            self._external_cancel.pop(job_id, None)
+            self._cancel_requested.discard(job_id)
+            return
+        if error:
+            self._tasks.pop(job_id, None)
+            self._external_cancel.pop(job_id, None)
+            self._fail_unresolved(job_id, error)
+            return
         with self.db.write() as s:
             job = s.get(Job, job_id)
             assert job is not None
@@ -228,12 +280,101 @@ class JobManager:
                                          "thread_id": thread_id, "hint": "See the run in Agent Studio → Teams; ask again to retry."})
 
     # ------------------------------------------------------------------ run
+    def _fail_unresolved(self, job_id: str, error: dict[str, Any]) -> None:
+        code, msg = str(error.get("code") or "AGENT_PREFS_FAILED"), str(error.get("message") or "the agent preferences could not be applied")
+        with self.db.read() as s:
+            job = s.get(Job, job_id)
+            thread_id = job.thread_id if job else None
+        self._finish(job_id, "failed", code, msg, "")
+        self._emit(job_id, "failed", {"status": "failed", "code": code, "message": msg, "thread_id": thread_id,
+                                     "hint": "Check the agent preferences of this task (account menu → Default agent and model…), then retry."})
+
+    def _team_job(self, job_id: str, context: dict[str, Any], cfg: dict[str, Any]):
+        """The runner of a job its agent preferences give to a team (agent_dispatch), or None: it cannot, and the job
+        failed (never done by one agent instead)."""
+        with self.db.read() as s:
+            job = s.get(Job, job_id)
+            assert job is not None
+            sess = s.get(AgentSession, job.session_id)
+            kind, prompt, ws = job.kind, job.prompt, (sess.workspace_id if sess is not None else None)
+        app = agent_dispatch.app_context(self)
+        why = agent_dispatch.team_job_ok(cfg, kind, context)
+        if why is None and app is None:
+            why = "teams are not available: the app is not ready"
+        if why:
+            self._fail_unresolved(job_id, {"code": "TEAM_NOT_SUPPORTED", "message": why})
+            return None
+        root, locks_svc = self._root_and_locks(ws)
+        cwd = Path(context["_cwd"]) if context.get("_cwd") else None
+        read_only = bool(context.get("_read_only"))
+        doc_path = context.get("document_path")
+        lock = locks_svc.covering(doc_path) if locks_svc is not None and doc_path else None
+        try:
+            given = self._team_specs.pop(job_id, None)
+            if given is None and (cfg.get("team_run") or {}).get("checked"):  # (its spec is gone: a restart)
+                raise ApiError(409, "TEAM_SPEC_INVALID", "the team checked for this job is no longer valid; start it again")
+            if given is not None:  # checked by the caller (before its own preparation): not resolved again
+                spec = agent_dispatch.checked_spec(given, cfg, read_only=read_only or bool(lock))
+            else:
+                spec = agent_dispatch.team_spec(app, cfg, read_only=read_only or bool(lock))
+        except ApiError as exc:
+            self._fail_unresolved(job_id, {"code": exc.code, "message": exc.message})
+            return None
+        if spec["kind"] != "system":
+            self._fail_unresolved(job_id, {"code": "TEAM_NOT_SUPPORTED", "message": "Studio workflows answer wiki discussions and Wiki chats only"})
+            return None
+        if lock:
+            self._emit(job_id, "notice", {"message": f"{doc_path} is locked; every agent of the team runs read-only for this job"})
+        self._record_team(job_id, spec, checked=given is not None)
+        state = self._team_state.setdefault(job_id, {})
+        attachments = [str(p) for p in context.get("attachments", []) if Path(p).is_file()]
+        return agent_dispatch.team_runner(app, spec, agent_dispatch.with_instructions(prompt, cfg),
+                                          title=f"{cfg.get('feature') or kind}: {spec['name']}",
+                                          workdir=agent_dispatch.team_workdir(cwd, root), attachments=attachments, state=state)
+
+    def _record_team(self, job_id: str, spec: dict[str, Any], *, checked: bool) -> None:
+        """Keeps on the job the team that does it, as the run's snapshot has it (agent_dispatch.team_receipt)."""
+        with self.db.write() as s:
+            job = s.get(Job, job_id)
+            if job is None:
+                return
+            c = json.loads(job.context_json or "{}")
+            if isinstance(c.get("agent_config"), dict):
+                c["agent_config"]["team_run"] = agent_dispatch.team_receipt(spec, checked=checked)
+                job.context_json = json.dumps(c, ensure_ascii=False)
+
     async def _run(self, job_id: str) -> None:
         with self.db.read() as s:
             job = s.get(Job, job_id)
             assert job is not None
             s.get(AgentSession, job.session_id)
             session_id = job.session_id
+            context = json.loads(job.context_json or "{}")
+        cfg = agent_dispatch.config_of(context)
+        if context.get("_agent_error") or (cfg or {}).get("dispatch") == "team":
+            # (no session lock: a team runs its own sessions; a preference that cannot be applied runs nothing)
+            with self.db.read() as s:
+                cur = s.get(Job, job_id)
+                terminal = cur is None or cur.status in TERMINAL
+            if not terminal:
+                if context.get("_agent_error"):
+                    self._fail_unresolved(job_id, context["_agent_error"])
+                else:
+                    runner = self._team_job(job_id, context, cfg or {})
+                    if runner is not None:
+                        return await self._run_external(job_id, runner)
+            self._tasks.pop(job_id, None)
+            self._external_cancel.pop(job_id, None)
+            self._team_state.pop(job_id, None)
+            self._team_specs.pop(job_id, None)
+            self._cancel_requested.discard(job_id)
+            cb = self._on_complete.pop(job_id, None)
+            if cb is not None:
+                try:
+                    await cb(job_id)
+                except Exception:  # pragma: no cover
+                    log.exception("on_complete for %s failed", job_id)
+            return
         lock = self._lock_for(session_id)
         if lock.locked():
             log.info("job %s waiting for session %s", job_id, session_id)
@@ -257,6 +398,8 @@ class JobManager:
             finally:
                 log.info("job %s released session %s", job_id, session_id)
                 self._handles.pop(job_id, None)
+                self._foreign.discard(job_id)
+                self._cancel_requested.discard(job_id)
                 self._pending_permissions.pop(job_id, None)
                 self._tasks.pop(job_id, None)
                 cb = self._on_complete.pop(job_id, None)
@@ -288,6 +431,16 @@ class JobManager:
             context = json.loads(job.context_json or "{}")
             thread_id = job.thread_id
             kind = job.kind
+        cfg = agent_dispatch.config_of(context)
+        if cfg is not None:  # this turn only: the session keeps its own agent and model
+            own = provider
+            provider, model, variant, foreign = agent_dispatch.turn_choice(cfg, provider, model, variant)
+            prompt = agent_dispatch.with_instructions(prompt, cfg)
+            if foreign:
+                native_id = None  # (the session's conversation belongs to its own CLI)
+                self._foreign.add(job_id)
+                self._emit(job_id, "notice", {"message": f"this task runs with {provider} (its agent preferences) in a new conversation; "
+                                                         f"the session's own agent, {own}, is unchanged"})
         self._emit(job_id, "running", {"status": "running", "provider": provider, "native_session_id": native_id, "model": model, "variant": variant})
 
         used_key: str | None = None  # the API key (key file or env script) the turn runs with
@@ -366,6 +519,10 @@ class JobManager:
                                network=bool(context.get("_network")), writable=[Path(p) for p in context.get("_writable") or []],
                                web_search=bool(context.get("_web_search")), isolate=isolate)
             used_key = agents_base.active_key()
+            if job_id in self._cancel_requested:  # stopped while the turn was being prepared: nothing is started
+                self._finish(job_id, "cancelled", "CANCELLED", "cancelled before it started", "")
+                self._emit(job_id, "cancelled", {"status": "cancelled", "thread_id": thread_id})
+                return
             handle = await adapter.resume_turn(turn)
             if turn.path and isinstance(handle, SubprocessTurn):
                 handle.prepend_path(turn.path)
@@ -381,6 +538,14 @@ class JobManager:
             return
 
         self._handles[job_id] = handle
+        if job_id in self._cancel_requested:  # stopped while the turn was starting: cancel() found no handle yet
+            try:
+                await handle.cancel()  # (stops what the adapter started; a CLI not started yet never starts)
+            except Exception:  # pragma: no cover - the job settles as cancelled all the same
+                log.debug("cancel after start failed for %s", job_id, exc_info=True)
+            self._finish(job_id, "cancelled", "CANCELLED", "cancelled before it started", "")
+            self._emit(job_id, "cancelled", {"status": "cancelled", "thread_id": thread_id})
+            return
         texts: dict[str, str] = {}
         order: list[str] = []
         final: AgentEvent | None = None
@@ -659,6 +824,8 @@ class JobManager:
         return "Retry explicitly, or continue in the terminal."
 
     def _bind_native_id(self, job_id: str, native_id: str) -> None:
+        if job_id in self._foreign:  # another provider's conversation: never the session's
+            return
         with self.db.write() as s:
             job = s.get(Job, job_id)
             if not job:
@@ -677,7 +844,7 @@ class JobManager:
             sess.status = "ready"
 
     def _mark_session_from_failure(self, job_id: str, code: str) -> None:
-        if code not in ("SESSION_NOT_FOUND",):
+        if code not in ("SESSION_NOT_FOUND",) or job_id in self._foreign:
             return
         with self.db.write() as s:
             job = s.get(Job, job_id)
@@ -763,14 +930,30 @@ class JobManager:
                 raise not_found("job not found", "JOB_NOT_FOUND")
             return job_dict(job)
 
+    async def settle(self, job_ids, timeout: float = 120.0) -> bool:
+        """Waits until the jobs `job_ids` have settled (their process ended, their callbacks ran). False: some still run
+        after `timeout` seconds."""
+        tasks = [t for j in job_ids if j and (t := self._tasks.get(j)) is not None and t is not asyncio.current_task()]
+        if not tasks:
+            return True
+        _, pending = await asyncio.wait(tasks, timeout=timeout)
+        if pending:
+            log.warning("%d child jobs still running after %.0f s", len(pending), timeout)
+        return not pending
+
     def active_count(self) -> int:
         return len(self._tasks)
 
 
 def job_dict(job: Job) -> dict[str, Any]:
+    try:
+        cfg = json.loads(job.context_json or "{}").get("agent_config")
+    except (ValueError, AttributeError):
+        cfg = None
     return {
         "id": job.id, "session_id": job.session_id, "thread_id": job.thread_id, "kind": job.kind, "status": job.status,
         "error_code": job.error_code, "error_message": job.error_message, "agent_message_id": job.agent_message_id,
         "pending_permission": json.loads(job.pending_permission_json) if job.pending_permission_json else None,
         "created_at": iso(job.created_at), "started_at": iso(job.started_at), "finished_at": iso(job.finished_at),
+        "agent_config": cfg if isinstance(cfg, dict) else None,  # the agent preferences it ran with (None: older jobs)
     }

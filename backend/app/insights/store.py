@@ -229,6 +229,27 @@ def write_summary(ctx: Any, repo: str, since: str, until: str, text: str, partia
     return p
 
 
+def agents_path(md: str | Path) -> Path:
+    """The agent configurations a summary was made with (task → AgentConfig, beside it; not a summary itself)."""
+    p = Path(md)
+    return p.with_name(f"{p.name}.agents.json")
+
+
+def write_agents(md: str | Path, used: dict[str, Any]) -> None:
+    p = agents_path(md)
+    tmp = p.with_name(f".{p.name}.tmp")
+    tmp.write_text(json.dumps(used, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def read_agents(md: str | Path) -> dict[str, Any] | None:
+    try:
+        v = json.loads(agents_path(md).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
 def _hl_items(r: dict[str, Any]) -> list[dict[str, Any]]:
     """A highlight file's items; a score left at -1 but present in the justification is taken from there."""
     from .llm import parse_score

@@ -17,7 +17,7 @@ from ..db import new_id
 from ..errors import ApiError
 from . import commits as cm
 from . import github as gh
-from . import llm, prompts, registry, report_news, store
+from . import agents, llm, prompts, registry, report_news, store
 from . import settings as st
 
 log = logging.getLogger("waw.insights")
@@ -25,6 +25,7 @@ log = logging.getLogger("waw.insights")
 _jobs: dict[str, dict[str, Any]] = {}
 _day_locks: dict[str, asyncio.Lock] = {}
 WEEK_BLOCKS_AFTER = 14  # longer periods are rolled up week by week
+DAILY_TASKS = ("daily", "terms", "check")  # what a daily summary's receipt shows
 
 
 def today() -> dt.date:
@@ -335,7 +336,7 @@ def start(ctx: Any, j: dict[str, Any], coro, durable: tuple[str, dict[str, Any]]
             gh_queue.state(ctx, j["id"], info["state"])
 
     async def run() -> None:
-        with gh_limits.priority(gh_limits.BACKGROUND, wait=True), gh_limits.operation(f"insights:{j['kind']}", on_wait=on_wait):
+        with gh_limits.priority(gh_limits.BACKGROUND, wait=True), gh_limits.operation(f"insights:{j['kind']}", on_wait=on_wait), agents.scope(j):
             try:
                 j["result"] = await coro
                 j["status"], j["state"] = "done", "RUNNING"
@@ -400,12 +401,13 @@ def resume(ctx: Any, op: dict[str, Any]) -> None:
             return
         meta["status"] = "running"
         _meta_write(ctx, meta)
-        j = new_job("report", p["repo"], jid=op["id"], since=meta["since"], until=meta["until"])
+        j = new_job("report", p["repo"], jid=op["id"], since=meta["since"], until=meta["until"], scheduled=bool(meta.get("scheduled")),
+                    agent_action=meta.get("agent_action") or {})
         step(j, f"resumed after a restart (resume {op['resumes']})")
         j["on_done"] = _report_done(ctx, meta)
         start(ctx, j, make_report(ctx, meta, j), durable=(op["kind"], p), resumed=True)
     elif op["kind"] == "insights.run":
-        j = new_job(p["kind"], p["repo"], jid=op["id"], since=p["since"], until=p["until"])
+        j = new_job(p["kind"], p["repo"], jid=op["id"], since=p["since"], until=p["until"], agent_action=p.get("agent_action") or {})
         step(j, f"resumed after a restart (resume {op['resumes']})")
         start(ctx, j, run_days(ctx, j, p["repo"], p["kind"], p["since"], p["until"], p.get("force", False)), durable=(op["kind"], p), resumed=True)
 
@@ -435,48 +437,62 @@ async def daily_summary(ctx: Any, repo: str, day: str, j: dict[str, Any] | None 
         hit = store.daily(ctx, repo, day)
         if hit and not force:
             return report_news.consolidate(store.body(hit["path"])).strip()
-        step(j, f"issues and PRs of {day}: reading GitHub")
-        items = await gh.items_of_day(ctx, repo, day)
-        a, b = gh.window(day)
-        if not items:
-            text = f"No notable activity in issues and pull requests on {day}."
-        else:
-            step(j, f"issues and PRs of {day}: summarizing {len(items)} item(s)")
-            # day to day: new is what no day before had (the day before is listed now; older days as listed before)
-            prev, row, _ = store.previous_day_known(ctx, repo, day)
-            try:
-                if row:
-                    await day_terms(ctx, repo, row)
-            except ApiError:
-                pass
-            names, ndays, keys = await baseline_terms(ctx, repo, "0001-01-01", prev, cached_only=True)
-            ins = prompts.daily(names, f"everything before {day}", ndays)
-            refused: list[int] = []
-            text = await llm.summarize(ctx, "daily", [gh.text_of(it, a, b) for it in items], ins, prompts.COMBINE,
-                                       skipped=refused, repo=repo, item_urls=[it["url"] for it in items])
-            before = store.new_names(text)
-            text, _ = store.unmark(text, keys)
-            if prev:
-                text, chk = await check_new(ctx, repo, text, "0001-01-01", prev, f"the daily summary of {day}", f"everything before {day}")
-                if chk:
-                    store.write_check(ctx, repo, day, chk)
-            text = report_news.consolidate(text.strip(), reclassified=before != store.new_names(text)).strip()
-            if refused:
-                step(j, f"issues and PRs of {day}: the model provider refused {len(refused)} item(s); the summary is made without them")
-                text = "\n\n".join(x for x in (text.strip(), _refused_note([items[i] for i in sorted(set(refused))])) if x)
-            # Removing a repeated What's new bullet can remove the only link for that item.
-            linked = llm.item_links(text)
-            other = [it for it in items if it["url"].lower() not in linked]
-            if other:
-                text += "\n\n## Other activity\n\n" + "\n".join(
-                    f"- [#{it['number']}]({it['url']}): {it['title']}" for it in other)
+        with agents.collect() as used:  # (this day's receipt: not the job's other days)
+            text = await _make_daily(ctx, repo, day, j)
         partial = dt.date.fromisoformat(day) >= today()
         if partial:
             for old in store.index(ctx, repo):
                 if old["daily"] and old["since"] == day and old["partial"]:
                     Path(old["path"]).unlink(missing_ok=True)
-        store.write_summary(ctx, repo, day, day, text, partial=partial)
+                    store.agents_path(old["path"]).unlink(missing_ok=True)
+        md = store.write_summary(ctx, repo, day, day, text, partial=partial)
+        ran = {t: c for t, c in ((t, agents.public(c)) for t, c in used.items()) if t in DAILY_TASKS and c}
+        if ran:
+            store.write_agents(md, ran)
+        else:  # made without a model (a quiet day): no receipt, not an earlier one of the same file
+            store.agents_path(md).unlink(missing_ok=True)
         return text
+
+
+async def _make_daily(ctx: Any, repo: str, day: str, j: dict[str, Any] | None) -> str:
+    """The text of the day's summary of issues and PRs (fetched from GitHub, summarized; not written)."""
+    step(j, f"issues and PRs of {day}: reading GitHub")
+    items = await gh.items_of_day(ctx, repo, day)
+    a, b = gh.window(day)
+    if not items:
+        text = f"No notable activity in issues and pull requests on {day}."
+    else:
+        step(j, f"issues and PRs of {day}: summarizing {len(items)} item(s)")
+        # day to day: new is what no day before had (the day before is listed now; older days as listed before)
+        prev, row, _ = store.previous_day_known(ctx, repo, day)
+        try:
+            if row:
+                with agents.collect():  # (the day before's terms: not this day's receipt)
+                    await day_terms(ctx, repo, row)
+        except ApiError:
+            pass
+        names, ndays, keys = await baseline_terms(ctx, repo, "0001-01-01", prev, cached_only=True)
+        ins = prompts.daily(names, f"everything before {day}", ndays)
+        refused: list[int] = []
+        text = await llm.summarize(ctx, "daily", [gh.text_of(it, a, b) for it in items], ins, prompts.COMBINE,
+                                   skipped=refused, repo=repo, item_urls=[it["url"] for it in items])
+        before = store.new_names(text)
+        text, _ = store.unmark(text, keys)
+        if prev:
+            text, chk = await check_new(ctx, repo, text, "0001-01-01", prev, f"the daily summary of {day}", f"everything before {day}")
+            if chk:
+                store.write_check(ctx, repo, day, chk)
+        text = report_news.consolidate(text.strip(), reclassified=before != store.new_names(text)).strip()
+        if refused:
+            step(j, f"issues and PRs of {day}: the model provider refused {len(refused)} item(s); the summary is made without them")
+            text = "\n\n".join(x for x in (text.strip(), _refused_note([items[i] for i in sorted(set(refused))])) if x)
+        # Removing a repeated What's new bullet can remove the only link for that item.
+        linked = llm.item_links(text)
+        other = [it for it in items if it["url"].lower() not in linked]
+        if other:
+            text += "\n\n## Other activity\n\n" + "\n".join(
+                f"- [#{it['number']}]({it['url']}): {it['title']}" for it in other)
+    return text
 
 
 async def ensure_dailies(ctx: Any, repo: str, days: list[str], j: dict[str, Any] | None) -> dict[str, str]:
@@ -785,17 +801,21 @@ async def make_report(ctx: Any, meta: dict[str, Any], j: dict[str, Any]) -> dict
     md = _reports_dir(ctx, repo) / f"{meta['id']}.md"
     md.write_text(f"Report of {repo} from {since} to {until}:\n\n{text.strip()}\n", encoding="utf-8")
     names = store.new_names(text)
-    meta.update(status="done", finished_at=time.time(), facts=facts, news_grouped=True, new=len(names), new_names=[store.new_key(n) for n in names])
+    meta.update(status="done", finished_at=time.time(), facts=facts, news_grouped=True, new=len(names), new_names=[store.new_key(n) for n in names],
+                agent_configs=agents.receipts(j))
     _meta_write(ctx, meta)
     return {"report": meta["id"]}
 
 
 def new_report(ctx: Any, repo: str, since: str, until: str, sources: dict[str, bool], focus: str, label: str, preset: str | None,
-               kind: str = "dates", scheduled: bool = False, baseline: dict[str, Any] | None = None) -> dict[str, Any]:
-    j = new_job("report", repo, since=since, until=until, scheduled=scheduled)
+               kind: str = "dates", scheduled: bool = False, baseline: dict[str, Any] | None = None,
+               agent_action: dict[str, str] | None = None) -> dict[str, Any]:
+    """`agent_action`: the agent this report is written with (an AgentConfig: over the settings and preferences)."""
+    j = new_job("report", repo, since=since, until=until, scheduled=scheduled, agent_action=agents.choice(agent_action))
     meta = {"id": j["id"], "job_id": j["id"], "repo": repo, "since": since, "until": until, "label": label, "kind": kind, "sources": sources,
             "focus": focus, "preset": preset, "status": "running", "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-            "scheduled": scheduled, "baseline": st.baseline_of(baseline or st.repo_cfg(ctx, repo)["new_baseline"])}
+            "scheduled": scheduled, "baseline": st.baseline_of(baseline or st.repo_cfg(ctx, repo)["new_baseline"]),
+            **({"agent_action": j["agent_action"]} if j["agent_action"] else {})}
     _meta_write(ctx, meta)
     j["on_done"] = _report_done(ctx, meta)
     start(ctx, j, make_report(ctx, meta, j), durable=("insights.report", {"repo": repo}))

@@ -186,16 +186,16 @@ async def test_settings_defaults_validation_and_secrets(running_app, tmp_path):
 async def test_each_repository_can_choose_who_does_each_task(running_app, tmp_path, monkeypatch):
     h, _, _ = await make(running_app, tmp_path, {})
     api = h.api
-    from backend.app import review_priority
-    from backend.app.insights import llm
+    from backend.app.insights import agents, llm
     s = (await api.put("/api/v1/insights/settings", json={"endpoint": {"api_key": "sk-x"}})).json()
     assert all(r["llm"] == {} for r in s["repos"])  # nothing of their own: as the settings say
     own = {"daily": {"mode": "agent", "provider": "codex", "model": "gpt-x", "variant": "high"}, "report": {"mode": "api"}, "nope": {"mode": "agent"}}
     repos = [{**r, "llm": own} if r["repo"] == "vllm-project/vllm" else r for r in s["repos"]]
     s = (await api.put("/api/v1/insights/settings", json={"repos": repos, "llm": {"report": {"mode": "agent", "provider": "opencode"}}})).json()
     vllm = next(r for r in s["repos"] if r["repo"] == "vllm-project/vllm")
-    assert vllm["llm"] == {"daily": {"mode": "agent", "provider": "codex", "model": "gpt-x", "variant": "high"},
-                           "report": {"mode": "api", "provider": None, "model": None, "variant": None}}  # unknown tasks dropped
+    none = {"system_id": None, "instructions": None}
+    assert vllm["llm"] == {"daily": {"mode": "agent", "provider": "codex", "model": "gpt-x", "variant": "high", **none},
+                           "report": {"mode": "api", "provider": None, "model": None, "variant": None, **none}}  # unknown tasks dropped
     # the repository's own choice wins; other tasks and other repositories follow the settings
     assert st.task_cfg(h.ctx, "daily", "vllm-project/VLLM")["provider"] == "codex"
     assert st.task_cfg(h.ctx, "report", "vllm-project/vllm")["mode"] == "api"
@@ -207,7 +207,7 @@ async def test_each_repository_can_choose_who_does_each_task(running_app, tmp_pa
     async def fake_turn(ctx, choice, prompt, title):
         turns.append((choice["provider"], choice["model"], choice["variant"], title))
         return "by the agent"
-    monkeypatch.setattr(review_priority, "run_turn", fake_turn)
+    monkeypatch.setattr(agents, "turn", fake_turn)
     monkeypatch.delitem(h.ctx.extra, "insights_llm", raising=False)  # the real routing, not the tests' stand-in
     assert await llm.complete(h.ctx, "daily", "p", repo="vllm-project/vllm") == "by the agent"
     assert turns == [("codex", "gpt-x", "high", "Insights: daily")]
@@ -575,8 +575,7 @@ async def test_scheduled_reports_after_the_daily_run_once_per_period(running_app
 
 
 async def test_a_task_set_to_the_agent_runs_an_agent_turn(running_app, tmp_path, monkeypatch):
-    from backend.app import review_priority
-    from backend.app.insights import llm
+    from backend.app.insights import agents, llm
 
     h, _, _ = await make(running_app, tmp_path, {})
     h.ctx.extra.pop("insights_llm")
@@ -585,7 +584,7 @@ async def test_a_task_set_to_the_agent_runs_an_agent_turn(running_app, tmp_path,
     async def fake_turn(ctx, choice, prompt, title):
         seen.append((choice["provider"], title, prompt))
         return "from the agent"
-    monkeypatch.setattr(review_priority, "run_turn", fake_turn)
+    monkeypatch.setattr(agents, "turn", fake_turn)
     st.save(h.ctx, {"llm": {"report": {"mode": "agent", "provider": "codex"}}})
     assert await llm.complete(h.ctx, "report", "write it") == "from the agent"
     assert seen == [("codex", "Insights: report", "write it")]

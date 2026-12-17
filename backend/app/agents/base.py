@@ -716,6 +716,12 @@ class SubprocessTurn(TurnHandle):
             env=agent_env(self.env, self.cwd),
             start_new_session=True,
         )
+        if self._cancelled:  # cancel() ran while the process was being created (it found none): stop it now
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+            self._stderr_task = asyncio.get_running_loop().create_task(self._drain_stderr())
+            await self._terminate()
+            return
         if self.stdin_data is not None:
             assert self.proc.stdin is not None
             try:
@@ -776,6 +782,9 @@ class SubprocessTurn(TurnHandle):
 
     async def cancel(self) -> None:
         self._cancelled = True
+        await self._terminate()
+
+    async def _terminate(self) -> None:
         if not self.proc or self.proc.returncode is not None:
             return
         try:
@@ -788,7 +797,8 @@ class SubprocessTurn(TurnHandle):
             try:
                 os.killpg(self.proc.pid, signal.SIGKILL)
             except ProcessLookupError:
-                pass
+                return
+            await self.proc.wait()
 
     def stderr_text(self) -> str:
         return "\n".join(self.stderr_tail[-12:])

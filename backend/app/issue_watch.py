@@ -500,21 +500,26 @@ def analysis_states(ctx: Any) -> dict[str, dict[str, Any]]:
     from .models import Job
 
     recs: dict[str, dict[str, Any]] = kv_get(ctx, ANALYSIS_KEY, {}) or {}
-    jobs: dict[str, tuple[str, str | None]] = {}
+    from .review_agents import config_of
+
+    jobs: dict[str, tuple[str, str | None, dict[str, Any] | None]] = {}
     ids = [r["job_id"] for r in recs.values() if isinstance(r, dict) and r.get("job_id")]
     if ids:
         with ctx.db.read() as s:
             for i in range(0, len(ids), 500):
                 for j in s.query(Job).filter(Job.id.in_(ids[i:i + 500])):
-                    jobs[j.id] = (j.status, j.error_message)
+                    jobs[j.id] = (j.status, j.error_message, config_of(j.context_json))
     out: dict[str, dict[str, Any]] = {}
     for k, r in recs.items():
         if not isinstance(r, dict):
             continue
-        st, err = jobs.get(r.get("job_id") or "", ("failed", "its run is gone"))
+        st, err, cfg = jobs.get(r.get("job_id") or "", ("failed", "its run is gone", None))
         state = "done" if st == "completed" else "failed" if st in ("failed", "cancelled", "interrupted") else "running"
-        out[k] = {**r, "state": state, **({"error": err} if state == "failed" and err else {})}
+        out[k] = {**r, "state": state, "agent_config": cfg, **({"error": err} if state == "failed" and err else {})}
     bs = batch_review.status()
+    for k, cfg in (bs.get("agent_configs") or {}).items():  # chosen for an analysis that has not started its run yet
+        if k in (bs.get("issues") or {}) and (k in bs["queued"] or k in bs["running"]):
+            out[k] = {**(out.get(k) or {}), "agent_action": cfg}
     for k in bs.get("issues") or {}:
         if k in bs["running"]:
             out[k] = {**(out.get(k) or {}), "state": "preparing" if bs["running"][k] == "preparing" else "running", "auto": k in bs["auto"]}
@@ -605,5 +610,11 @@ def status(ctx: Any, owner: str, conf: dict[str, Any] | None = None) -> dict[str
     st = kv_get(ctx, auto_key(owner), {}) or {}
     now = time.time()
     used = sum(1 for t in st.get("started") or [] if now - t < HOUR)
+    from .auto_review import default_wiki
+    from .review_agents import per_wiki, safe_resolve
+
+    wiki = default_wiki(ctx)
     return {"active": bool(analysis_allowed(ctx)) and conf["enabled"] and conf["auto_analyze"], "last": st.get("last"),
-            "recent": list(reversed(st.get("log") or []))[:10], "started_last_hour": used, "room": max(0, conf["per_hour"] - used)}
+            "recent": list(reversed(st.get("log") or []))[:10], "started_last_hour": used, "room": max(0, conf["per_hour"] - used),
+            # what automatic analyses run with: the root-cause preferences of the wiki each one runs in
+            "agent_config": safe_resolve(ctx, "root_cause", project=wiki), "agent_scopes": per_wiki(ctx, "root_cause", wiki)}

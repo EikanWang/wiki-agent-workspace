@@ -53,8 +53,15 @@ async function open(panel: Locator) {
   await expect(pa).toHaveAttribute("data-state", "choose");
   return pa;
 }
+/** Choose the agent CLI of the next conversation for this action (over the Studio agent preferences). */
+async function pickAgent(pa: Locator, provider = "opencode") {
+  await pa.getByTestId("agent-picker-button").click();
+  await pa.getByTestId("agent-picker-edit-provider").selectOption(provider);
+  await pa.page().keyboard.press("Escape");
+  await expect(pa.getByTestId("agent-picker-popover")).toHaveCount(0);
+}
 async function startThread(pa: Locator) {
-  await pa.getByTestId("as-pa-provider").selectOption("opencode");
+  await pickAgent(pa);
   await pa.getByTestId("as-pa-start").click();
   await expect(pa).toHaveAttribute("data-state", "ready");
 }
@@ -70,14 +77,15 @@ test("a project is planned from requirements and answers sent with Plan project,
   const button = panel.getByTestId("as-project-agent");
   await expect(button.locator("span")).toHaveText(["New Project", "Agent"]);
   const pa = await open(panel);
-  await expect(pa.getByTestId("as-pa-start")).toBeDisabled();
+  await expect(pa.getByTestId("agent-picker")).toHaveAttribute("data-feature", "studio");
   await startThread(pa);
 
   // requirements: questions with choices come back
   await request.post("/e2e/agent-replies", { data: [QUESTIONS] });
   await pa.getByTestId("as-pa-text").fill(NEEDS);
   await pa.getByTestId("as-pa-discuss").click();
-  await answered(pa, 1);
+  const first = await answered(pa, 1);
+  await expect(first.getByTestId("as-pa-answered-with").getByTestId("agent-receipt-provider")).toHaveText("opencode");
   const qs = pa.getByTestId("as-pa-questions");
   await expect(qs.locator('[data-question="q1"] input[type=radio]')).toHaveCount(2);
   await expect(qs.locator('[data-question="q2"] input[type=checkbox]')).toHaveCount(2);
@@ -163,7 +171,7 @@ test("lost start and turn responses retry the original requests, then identical 
       else await route.fulfill({ response });
     });
   }
-  await pa.getByTestId("as-pa-provider").selectOption("opencode");
+  await pickAgent(pa);
   await pa.getByTestId("as-pa-start").click();
   await expect(pa.getByTestId("as-pa-error")).toContainText("Lost reply");
   await pa.getByTestId("as-pa-start").click();
@@ -180,6 +188,11 @@ test("lost start and turn responses retry the original requests, then identical 
   await pa.getByTestId("as-pa-discuss").click();
   await expect(pa.getByTestId("as-pa-error")).toContainText("Lost reply");
   await pa.getByTestId("as-pa-new").click();
+  // the choice was for the started conversation: a second one starts from the preferences again
+  await pa.getByTestId("agent-picker-button").click();
+  await expect(pa.getByTestId("agent-picker-reset")).toHaveCount(0);
+  await expect(pa.getByTestId("agent-picker-edit-provider")).toHaveValue("__inherit");
+  await pa.page().keyboard.press("Escape");
   await pa.getByTestId("as-pa-thread").click();
   await expect(await answered(pa, 2)).toContainText("Second turn.");
   expect(turns[2]).not.toBe(turns[0]);

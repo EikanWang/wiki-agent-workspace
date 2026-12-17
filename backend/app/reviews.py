@@ -23,9 +23,10 @@ from pydantic import BaseModel, Field
 from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .diffs import DiffService
-from .errors import ApiError, bad_request, conflict, not_found
+from .errors import bad_request, conflict, not_found
 from .models import Job, Message, Review, ReviewComment
-from .sessions import SessionService
+from . import review_agents
+from .agent_prefs import AgentConfig
 from .textmodel import document_format
 
 router = APIRouter()
@@ -46,6 +47,7 @@ def _review_dict(r: Review, comments: list[ReviewComment], job: Job | None = Non
         "job_id": r.job_id, "job_status": job.status if job else None, "job_error": job.error_message if job else None,
         "result": json.loads(r.result_json) if r.result_json else None,
         "comments": [_comment_dict(c) for c in comments], "created_at": iso(r.created_at),
+        "agent_config": review_agents.config_of(job.context_json) if job else None,
         "submitted_at": iso(r.submitted_at), "finished_at": iso(r.finished_at),
     }
 
@@ -151,27 +153,36 @@ class ReviewService:
         diffs = DiffService(self.ctx)
         from .diffs import DiffCommentIn
 
+        action = review_agents.clean(body.agent_config)
+        session_id = body.session_id
+        tags: dict[str, Any]
+        if session_id:
+            # refused (an unknown session, an unavailable agent or team) before any thread is made, as below
+            from .sessions import SessionService
+
+            SessionService(self.ctx).get(session_id)
+            review_agents.resolve(self.ctx, "diff", session_id=session_id, action=action)
+            tags = review_agents.job_context("diff", action)  # resolved over this session's own agent by the dispatch
+        else:
+            # no session chosen: a fresh one on the chosen agent over the diff review preferences — what the review
+            # tray shows — resolved (and refused) before any thread is made; the comments' discussions go on with it
+            from .agent_actions import plan, start_session
+
+            p = await plan(self.ctx, "diff", action=action or None)
+            sess, tags = await start_session(self.ctx, p, "Review", "review")
+            session_id = sess.id
         thread_by_comment: dict[str, dict[str, Any]] = {}
         for c in comments:
             created = await diffs.comment(DiffCommentIn(
                 path=c.path, base=r.base, target=r.target, side=c.side, line_no=c.line_no, line_end=c.line_end, line_text=c.line_text,
-                hunk=c.hunk, question=c.body, session_id=body.session_id, defer_agent=True,
+                hunk=c.hunk, question=c.body, session_id=session_id, defer_agent=True,
             ))
             thread_by_comment[c.id] = created
-        session_id = body.session_id
-        if not session_id:
-            if thread_by_comment:
-                session_id = next(iter(thread_by_comment.values()))["session_id"]
-            else:
-                svc = SessionService(self.ctx)
-                provider = self.ctx.providers.default_provider() if self.ctx.providers else None
-                if not provider:
-                    raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
-                session_id = (await svc.create_for_provider(provider, "Review")).id
 
         locks = self.ctx.locks
         prompt = self._build_prompt(r, comments, body.summary, locks)
-        context = {"review_id": review_id, "comment_ids": [c.id for c in comments], "paths": sorted({c.path for c in comments})}
+        context = {"review_id": review_id, "comment_ids": [c.id for c in comments], "paths": sorted({c.path for c in comments}),
+                   **tags}
         job_id = self.jobs.enqueue_turn(session_id=session_id, thread_id=None, prompt=prompt, context=context, agent_message_id=None,
                                         kind="review", on_complete=self._make_on_complete(review_id))
         with self.ctx.db.write() as s:
@@ -186,7 +197,8 @@ class ReviewService:
                 cc = s.get(ReviewComment, c.id)
                 if cc is not None and c.id in thread_by_comment:
                     cc.thread_id = thread_by_comment[c.id]["thread_id"]
-        return {"review_id": review_id, "job_id": job_id, "session_id": session_id, "comments": len(comments)}
+        return {"review_id": review_id, "job_id": job_id, "session_id": session_id, "comments": len(comments),
+                "agent_config": review_agents.job_config(self.ctx, job_id)}
 
     def _build_prompt(self, r: Review, comments: list[ReviewComment], summary: str | None, locks) -> str:
         parts = [
@@ -317,6 +329,7 @@ class CommentUpdateIn(BaseModel):
 class SubmitIn(BaseModel):
     summary: str | None = Field(None, max_length=20000)
     session_id: str | None = None
+    agent_config: AgentConfig | None = None  # the agent for this review (empty: the review defaults)
 
 
 # ---------------------------------------------------------------------- routes

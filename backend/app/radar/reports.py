@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from ..errors import ApiError
-from ..insights import llm, registry
+from ..insights import agents, llm, registry
 from ..insights import pipeline as pl
 from ..insights import store as ins
 from . import digest as dg
@@ -228,14 +228,17 @@ async def make(ctx: Any, meta: dict[str, Any], j: dict[str, Any]) -> dict[str, A
             facts.append(registry.summary(chk))
     (_dir(ctx) / f"{meta['id']}.md").write_text(text.strip() + "\n", encoding="utf-8")
     new = ins.new_names(text)
-    meta.update(status="done", finished_at=time.time(), facts=facts, new=len(new), new_names=[ins.new_key(n) for n in new], llm=news.who(ctx))
+    meta.update(status="done", finished_at=time.time(), facts=facts, new=len(new), new_names=[ins.new_key(n) for n in new], llm=news.who(ctx),
+                agent_configs=agents.receipts(j))
     _write(ctx, meta)
     return {"report": meta["id"]}
 
 
-def new(ctx: Any, kind: str, since: str, until: str, label: str, focus: str = "", scheduled: bool = False) -> dict[str, Any]:
-    """Starts a report (a job of AI Radar); returns what it is."""
-    j = pl.new_job("radar-report", REPO, since=since, until=until, scheduled=scheduled)
+def new(ctx: Any, kind: str, since: str, until: str, label: str, focus: str = "", scheduled: bool = False,
+        agent_action: dict[str, str] | None = None) -> dict[str, Any]:
+    """Starts a report (a job of AI Radar); returns what it is. `agent_action`: the agent it is written with (an
+    AgentConfig, over the settings and the agent preferences)."""
+    j = pl.new_job("radar-report", REPO, since=since, until=until, scheduled=scheduled, agent_action=agents.choice(agent_action))
     meta = {"id": j["id"], "job_id": j["id"], "kind": kind, "since": since, "until": until, "label": label, "focus": focus.strip()[:2000],
             "status": "running", "created_at": dt.datetime.now(dt.timezone.utc).isoformat(), "scheduled": scheduled}
     _write(ctx, meta)

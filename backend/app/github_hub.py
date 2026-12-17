@@ -25,6 +25,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
+from .agent_prefs import AgentConfig, config_dict
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError
 from .kv import kv_get, kv_put
@@ -3032,11 +3033,11 @@ def agent_review_states(ctx: AppContext) -> dict[str, dict[str, Any]]:
                     continue
                 m = s.get(Message, r.get("message_id"))
                 status = m.status if m else "failed"
-                if status in ("queued", "running", "streaming"):
-                    out.setdefault(key, {"state": "running", "proposed": 0})
+                if status in ("queued", "running", "streaming"):  # wins over waiting suggestions of an earlier review
+                    out.setdefault(key, {"proposed": 0})["state"] = "running"
                 elif status == "completed":  # finished, its suggestions not brought in yet
                     cur = out.setdefault(key, {"state": "waiting", "proposed": 0})
-                    cur["state"], cur["unread"] = "waiting", True
+                    cur["unread"] = True
     return out
 
 
@@ -3159,7 +3160,9 @@ def _import_agent_reviews(ctx: AppContext, owner: str, repo: str, number: int) -
         r.update(state="done", added=len(drafts), replaced=replaced, problem="; ".join(x for x in (problem, ev_problem) if x) or None)
     if changed:
         kv_put(ctx, key, runs)
-    return runs
+    from .review_agents import job_config
+
+    return [{**r, "agent_config": job_config(ctx, r.get("job_id"))} for r in runs]  # what each review ran with
 
 
 
@@ -3241,6 +3244,7 @@ class RepoSummaryIn(BaseModel):
     period: str  # day | week | month | quarter | year
     end: str | None = None  # last day of the window (YYYY-MM-DD); default today
     focus: str = ""
+    agent_config: AgentConfig | None = None  # the agent for this chat (empty: the Wiki chat preferences)
 
 
 @router.post("/github/repo-summary", status_code=201)
@@ -3273,7 +3277,8 @@ async def repo_summary(body: RepoSummaryIn, auth: tuple[AppContext, str] = Depen
                 "notable fixes, build / CI changes), cite PR numbers or commit hashes, and point out what touches topics of "
                 "this wiki." + (f" Focus: {body.focus.strip()}" if body.focus.strip() else ""))
     r = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(
-        version_sha256=opened["sha256"], question=question, whole_document=True, chat_brief=summary_brief(repo, log_, body.focus)))
+        version_sha256=opened["sha256"], question=question, whole_document=True, chat_brief=summary_brief(repo, log_, body.focus),
+        agent_config=config_dict(body.agent_config) or None))
     return {**chat, "thread_id": r["thread_id"], "job_id": r["job_id"], "commits": log_["commits"], "since": log_["since"], "until": log_["until"]}
 
 
@@ -3854,6 +3859,7 @@ async def get_issue(owner: str, repo: str, number: int, cached: bool = Query(Fal
 class IssueAnalyzeIn(BaseModel):
     question: str | None = Field(None, max_length=20000)
     workspace_id: str | None = None  # the wiki for a repository that has none yet (default: this request's)
+    agent_config: AgentConfig | None = None  # the agent for this analysis (empty: the root-cause defaults)
 
 
 @router.post("/github/issue/{owner}/{repo}/{number}/analyze", status_code=202)
@@ -3869,12 +3875,16 @@ async def analyze_issue(owner: str, repo: str, number: int, body: IssueAnalyzeIn
     if wiki and ctx.workspaces is not None and wiki not in ctx.workspaces.runtimes:
         raise ApiError(400, "WORKSPACE_NOT_OPEN", "choose a folder that is open in this window")
     question = (body.question or "").strip() or issue_watch.question(issue_watch.kind_of(ctx, login, f"{owner}/{repo}#{number}"))
+    from . import review_agents
+
+    action = review_agents.clean(body.agent_config)
+    effective = review_agents.resolve(ctx, "root_cause", project=batch_review.target_wiki(ctx, f"{owner}/{repo}", wiki), action=action)
     why = batch_review.add(owner, repo, number, question=question, workspace_id=wiki, login=login,
-                           active=issue_watch.analysis_states(ctx), kind="issue")
+                           active=issue_watch.analysis_states(ctx), kind="issue", agent_config=action)
     if why:
         raise ApiError(409, "ALREADY_QUEUED", why)
     batch_review.start_workers(ctx)
-    return {"queued": batch_review.pr_key(f"{owner}/{repo}", number), "status": batch_review.status()}
+    return {"queued": batch_review.pr_key(f"{owner}/{repo}", number), "agent_config": effective, "status": batch_review.status()}
 
 
 class IssueStateIn(BaseModel):

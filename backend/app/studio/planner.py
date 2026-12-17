@@ -65,6 +65,70 @@ def _refusal(provider: str) -> list[dict[str, Any]]:
     return hostcli.problems({"provider": provider}, "")
 
 
+AGENT_FEATURE = "studio"  # agent_prefs feature of the Project Agent and the Task Force idea discussions
+INSTRUCTIONS_LIMIT = 20_000
+
+
+def agent_choice(ctx: Any, body: Any, *, project: str | None = None) -> dict[str, str] | None:
+    """The agent of a new conversation, chosen once when it is created: an explicit `provider` (with its `model` and
+    `variant`) is kept as asked, else an `agent` choice (an AgentConfig, `{}`: the preferences only) is resolved over
+    the Studio preferences (agent_prefs feature `studio`). The instructions that apply come with either. None when the
+    request names neither: it chose nothing, and nothing is answered without a choice (the author's opt-in)."""
+    from .. import agent_prefs
+
+    if not isinstance(body, dict):
+        return None
+    agent = body.get("agent")
+    if agent is not None and not isinstance(agent, dict):
+        raise bad("agent is an agent configuration {provider, model, variant, instructions}", location="agent")
+    try:
+        act = agent_prefs.AgentConfig.model_validate(
+            {k: v for k, v in (agent or {}).items() if k != "system_id"}).model_dump(exclude_none=True)
+    except ValueError:
+        raise bad("agent is an agent configuration {provider, model, variant, instructions}", location="agent") from None
+    explicit = isinstance(body.get("provider"), str) and bool(body["provider"])
+    if not explicit and agent is None:
+        return None
+    if explicit:  # the CLI asked for wins whole; only the instructions come from the preferences or the choice
+        own = {"instructions": act["instructions"]} if "instructions" in act else None
+        eff = agent_prefs.resolve(ctx, AGENT_FEATURE, project=project, action=own)
+        return {"provider": body["provider"], "model": body.get("model") or "", "variant": body.get("variant") or "",
+                "instructions": eff.get("instructions") or ""}
+    eff = agent_prefs.resolve(ctx, AGENT_FEATURE, project=project, action=act or None)
+    return {k: eff.get(k) or "" for k in ("provider", "model", "variant", "instructions")}
+
+
+def _session_key(thread_id: str) -> str:
+    return "studio:" + thread_id
+
+
+def keep_instructions(ctx: Any, thread_id: str, instructions: str) -> None:
+    """The instructions a new Project Agent conversation answers with, kept as its own session preference."""
+    from .. import agent_prefs
+
+    if instructions:
+        agent_prefs.save_layer(ctx, AGENT_FEATURE, "session", {"instructions": instructions[:INSTRUCTIONS_LIMIT]},
+                               session_id=_session_key(thread_id))
+
+
+def instructions_of(ctx: Any, thread_id: str) -> str:
+    """The instructions saved with a Project Agent conversation ("" for none, and for conversations made before)."""
+    from .. import agent_prefs
+
+    if ctx is None or getattr(ctx, "db", None) is None:
+        return ""
+    got = agent_prefs.layers(ctx, AGENT_FEATURE, None, _session_key(thread_id))["session"].get("instructions")
+    return got if isinstance(got, str) else ""
+
+
+def instructions_part(instructions: str, head: str) -> str:
+    """Standing instructions of the person (agent preferences or their choice) as a prompt section ("" for none)."""
+    if not instructions.strip():
+        return ""
+    return (f"{head} (follow them, within the rules and the answer format of this prompt):\n"
+            + instructions.strip()[:INSTRUCTIONS_LIMIT])
+
+
 def _require_creator(db, actor: str) -> None:
     if "admin" not in service.caps(db, actor, "local"):
         raise forbidden("creating projects requires admin")
@@ -108,16 +172,18 @@ def list_threads(db, actor: str) -> dict[str, Any]:
                          "variant": r["variant"], "messages": r["n"], "project": r["project_id"]} for r in rows]}
 
 
-def create_thread(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
-    """A new conversation answered by the CLI the author chose ({provider, model, variant})."""
+def create_thread(db, actor: str, body: dict[str, Any], agent: dict[str, str] | None = None) -> dict[str, Any]:
+    """A new conversation answered by the CLI the author chose ({provider, model, variant}), or by `agent`, the
+    choice resolved over the preferences (`agent_choice`)."""
     _require_creator(db, actor)
-    provider, model = body.get("provider"), body.get("model") or ""
+    src = agent if agent is not None else body
+    provider, model = src.get("provider"), src.get("model") or ""
     if not isinstance(provider, str) or not provider:
         raise bad("choose the agent CLI that answers (provider)", location="provider")
     if not isinstance(model, str) or len(model) > 120 or any(c.isspace() for c in model):
         raise bad("model is a model identifier without spaces (empty: the provider's default)", location="model")
     from ..sessions import clean_model
-    variant = body.get("variant", "")
+    variant = src.get("variant", "")
     if not isinstance(variant, str) or len(variant) > 40:
         raise bad("invalid reasoning level", location="variant")
     _, variant = clean_model(model, variant)
@@ -347,8 +413,9 @@ def _history(db, thread_id: str, before: int) -> list[str]:
     return out
 
 
-def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
-    """The prompt of the pending answer `msg_id`. Writes nothing (the release is read on a rolled-back project)."""
+def build_prompt(db, actor: str, msg_id: str, instructions: str = "") -> tuple[str, dict[str, Any]]:
+    """The prompt of the pending answer `msg_id` (with the conversation's `instructions`). Writes nothing (the
+    release is read on a rolled-back project)."""
     ans = db.execute("SELECT * FROM planner_message WHERE msg_id=?", (msg_id,)).fetchone()
     t = _thread(db, actor, ans["thread_id"])
     q = db.execute("SELECT * FROM planner_message WHERE thread_id=? AND seq=?", (t["thread_id"], ans["seq"] - 1)).fetchone()
@@ -367,6 +434,9 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
         parts.append(f"{what} you may use: " + json.dumps([h for h in caps["handlers"] if h["kind"] == kind],
                                                           ensure_ascii=False))
     parts.append("Types: " + ", ".join(caps["types"]) + " (use Text for prose, Boolean for yes/no, Integer for counts).")
+    own = instructions_part(instructions, "THE AUTHOR'S INSTRUCTIONS FOR YOU")
+    if own:
+        parts += ["", own]
     hist = _history(db, t["thread_id"], q["seq"] if q else ans["seq"])
     if hist:
         parts += ["", "The conversation so far:", *hist]
@@ -487,26 +557,46 @@ def _parse(text: str) -> dict[str, Any] | None:
 
 
 async def _ask(ctx: Any, provider: str, model: str, variant: str, prompt: str) -> tuple[str, dict[str, Any]]:
-    """Use Discussion's session chooser, with a fresh session and scratch folder for every planning attempt."""
+    """A fresh session running exactly the conversation's {provider, model, variant} (a model or level left empty is
+    the provider's own default, never the app's default model as it is now) and a scratch folder, for every
+    planning attempt."""
+    from ..agents.base import ProviderError
+    from ..errors import ApiError
+    from ..models import AgentSession
+    from ..sessions import SessionService
     from ..workflows.native.hostmodel import HostAgentModel
 
     probs = _refusal(provider)
     if probs:
         raise RuntimeError(probs[0]["message"])
-    choice = await discussion.choose(ctx, None, {"provider": provider, "model": model, "variant": variant},
-                                     "Studio Project Agent")
+    try:
+        sess = await discussion._exact_session(SessionService(ctx), None, {"provider": provider, "model": model,
+                                                                           "variant": variant}, "Studio Project Agent")
+        caps = await ctx.providers.capabilities(sess.provider)
+    except ProviderError as exc:
+        raise ApiError(409, "provider_unavailable", exc.message) from None
+    if not caps.available:
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", caps.error or f"{sess.provider} is unavailable")
+    with ctx.db.write() as s:
+        row = s.get(AgentSession, sess.id)
+        if row is not None:
+            row.origin = "agentsys"  # (design turns: not offered in the app's session pickers)
     sandbox = Path(ctx.settings.state_dir) / "workflow-sandbox"
     cwd = sandbox / service.new_id()
     cwd.mkdir(parents=True)
     host = HostAgentModel(ctx, sandbox)
-    jid, text = await host._turn(choice["session"], prompt, cwd, discussion.TIMEOUT)
+    jid, text = await host._turn(sess.id, prompt, cwd, discussion.TIMEOUT)
     return text, host._observed(jid)
 
 
 async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
+    row = await asyncio.to_thread(session.read, lambda db: db.execute(
+        "SELECT thread_id FROM planner_message WHERE msg_id=?", (msg_id,)).fetchone())
+    instructions = await asyncio.to_thread(instructions_of, ctx, row[0]) if row is not None else ""
     # (build_prompt rolls back the project it reads the release on, so it runs as a write: one writer at a time)
-    prompt, info = await asyncio.to_thread(session.write, build_prompt, actor, msg_id)
+    prompt, info = await asyncio.to_thread(session.write, build_prompt, actor, msg_id, instructions)
     t = info["thread"]
+    used = {"provider": t["provider"], "model": t["model"], "variant": t["variant"], "instructions": instructions}
     attempts: list[dict[str, Any]] = []
     ask = prompt
     for attempt in range(REPAIRS + 2):
@@ -523,7 +613,8 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
                 raise ValueError("the Project Agent's answer was not the JSON object it was asked for")
         reply = str(got.get("reply") or "").strip()[:TEXT_LIMIT]
         meta = {"questions": _questions(got.get("questions")), "ready": bool(got.get("ready")),
-                "assumptions": discussion._strs(got.get("assumptions")), "attempts": attempts}
+                "assumptions": discussion._strs(got.get("assumptions")), "attempts": attempts,
+                "agent": {k: v for k, v in used.items() if v}}
         if info["mode"] == "discuss" or "workflows" not in got:
             await asyncio.to_thread(session.write, _finish, msg_id, "done", reply or "(no answer)", None, None, meta)
             return

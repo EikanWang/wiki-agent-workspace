@@ -100,8 +100,9 @@ def ideas(name: str, project: str, request: Request, ctx: AppContext = Depends(r
 @router.post('/ideas', status_code=201)
 def idea_new(name: str, project: str, request: Request, body: dict[str, Any],
              ctx: AppContext = Depends(require_auth_mutating)):
+    """A new discussion: answered by {provider, model, variant}, or `agent`, a choice over the Studio preferences."""
     h = _host(ctx, name)
-    return h.session.write(force_ideas.create, _actor(request, h), project, body)
+    return h.session.write(force_ideas.create, _actor(request, h), project, body, planner.agent_choice(ctx, body))
 
 
 @router.get('/ideas/{tid}')

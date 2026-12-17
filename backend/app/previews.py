@@ -16,6 +16,8 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from . import agent_actions, agent_prefs
+from .agent_prefs import AgentConfig
 from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .documents import sha256_bytes
@@ -68,20 +70,38 @@ class PreviewService:
         base_sess = None
         if body.session_id:
             base_sess = self.sessions.get(body.session_id)
-            provider = base_sess.provider
-        else:
-            provider = self.ctx.providers.default_provider()
-            if not provider:
-                raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
-            if doc.default_session_id:  # start on the model of the document's session
-                with self.ctx.db.read() as s:
-                    base_sess = s.get(AgentSession, doc.default_session_id)
-        caps = await self.ctx.providers.capabilities(provider)
-        if not caps.available:
-            raise ApiError(503, "PROVIDER_UNAVAILABLE", caps.error or f"{provider} unavailable")
-        if caps.preview_isolation != "copy":
-            raise ApiError(409, PREVIEW_UNAVAILABLE, f"{provider} cannot run isolated previews in this mode; use the direct-edit flow")
+        elif doc.default_session_id:  # start on the model of the document's session
+            with self.ctx.db.read() as s:
+                base_sess = s.get(AgentSession, doc.default_session_id)
 
+        async def isolates(provider: str, eff: dict[str, Any]) -> dict[str, Any] | None:
+            """Every agent that would edit the copy can work in it: the one agent, or each agent of the team (modules
+            included); a team's run needs nothing of the agent its session record is on. An OpenCode server works in
+            the folder it was started in, not in the copy: it cannot run a preview. Returns the team's checked spec."""
+            assert self.ctx.providers
+            spec = agent_actions.team_spec(self.ctx, eff)
+            todo: list[tuple[str, str | None]] = [("", provider)] if spec is None else []
+            for path, a in agent_actions.team_agents(spec):
+                who = f"the team's agent {'/'.join(x for x in (path, str(a.get('id') or '')) if x)}"
+                if a.get("machine") and a["machine"] != "local":
+                    raise ApiError(409, PREVIEW_UNAVAILABLE, f"{who} works on another machine and cannot edit this server's isolated copy")
+                todo.append((who, a.get("provider") or self.ctx.providers.default_provider()))
+            for who, p in todo:
+                at = f" ({who})" if who else ""
+                if not p or p not in self.ctx.providers.adapters:
+                    raise ApiError(503, "PROVIDER_UNAVAILABLE", f"no available agent provider{at}")
+                caps = await self.ctx.providers.capabilities(p)
+                if not caps.available:
+                    raise ApiError(503, "PROVIDER_UNAVAILABLE", (caps.error or f"{p} unavailable") + at)
+                if caps.mode == "server":
+                    raise ApiError(409, PREVIEW_UNAVAILABLE, f"{p}{at} runs as a server in the workspace folder and cannot work in an "
+                                   "isolated copy; use its CLI mode or the direct-edit flow")
+                if caps.preview_isolation != "copy":
+                    raise ApiError(409, PREVIEW_UNAVAILABLE, f"{p}{at} cannot run isolated previews in this mode; use the direct-edit flow")
+            return spec
+
+        agent_plan = await agent_actions.plan(self.ctx, "preview", base=base_sess, action=body.agent_config, check=isolates,
+                                              session_id=body.session_id or await document_session(self.ctx, doc))
         preview_root = Path(self.ctx.settings.state_dir) / "previews"
         preview_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmpdir = Path(tempfile.mkdtemp(prefix="preview-", dir=preview_root))
@@ -92,11 +112,11 @@ class PreviewService:
             raise
         # The preview uses a fresh provider session so the user's real session history is not polluted
         # with an isolated-copy context. Codex sandbox write scope = the temporary copy.
-        sess = await self.sessions.create_for_provider(provider, f"Preview: {doc.path}", inherit_from=base_sess)
-        with self.ctx.db.write() as s:
-            srow = s.get(type(sess), sess.id)
-            if srow:
-                srow.origin = "preview"
+        try:
+            sess, agent = await agent_actions.start_session(self.ctx, agent_plan, f"Preview: {doc.path}", "preview")
+        except BaseException:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            raise
         preview_id = new_id()
         prompt = (
             "You are preparing a PROPOSED change to a Markdown wiki document. You are working in an isolated copy of the "
@@ -105,12 +125,13 @@ class PreviewService:
             f"Document SHA-256 before the change: {sha}\n\nInstruction:\n{body.instruction}"
         )
         job_id = self.jobs.enqueue_turn(
-            session_id=sess.id, thread_id=None, prompt=prompt, context={"document_id": doc_id, "document_path": doc.path, "sha256": sha, "preview_id": preview_id},
+            session_id=sess.id, thread_id=None, prompt=prompt, context={"document_id": doc_id, "document_path": doc.path, "sha256": sha, "preview_id": preview_id, **agent},
             agent_message_id=None, kind="preview", cwd=tmpdir, on_complete=self._make_on_complete(preview_id, tmpdir, doc.path),
         )
         with self.ctx.db.write() as s:
             s.add(Preview(id=preview_id, document_id=doc_id, job_id=job_id, base_sha256=sha, status="pending"))
-        return {"preview_id": preview_id, "job_id": job_id, "session_id": sess.id, "base_sha256": sha}
+        return {"preview_id": preview_id, "job_id": job_id, "session_id": sess.id, "base_sha256": sha,
+                "agent_config": agent["_agent_effective"]}
 
     def _make_on_complete(self, preview_id: str, tmpdir: Path, rel_path: str):
         async def on_complete(job_id: str) -> None:
@@ -157,7 +178,7 @@ class PreviewService:
             "preview_id": p.id, "document_id": p.document_id, "job_id": p.job_id, "status": p.status,
             "base_sha256": p.base_sha256, "proposed_sha256": p.proposed_sha256, "created_at": iso(p.created_at),
             "applied_at": iso(p.applied_at), "job_status": job.status if job else None,
-            "job_error": (job.error_message if job else None),
+            "job_error": (job.error_message if job else None), "agent_config": agent_actions.job_config(job),
         }
         if p.status in ("ready", "applied") and p.proposed_snapshot_ref:
             base = self.docs.snapshot_text(doc.id, p.base_sha256) or ""
@@ -214,10 +235,35 @@ class PreviewCreateIn(BaseModel):
     instruction: str = Field(min_length=1, max_length=100000)
     base_sha256: str
     session_id: str | None = None
+    agent_config: AgentConfig | None = None
 
 
 class ApplyIn(BaseModel):
     base_sha256: str
+
+
+async def document_session(ctx: AppContext, doc: Any) -> str | None:
+    """The session whose agent and model a preview with no session chosen keeps: the document's session, when no
+    *Edit previews* preference (of the feature or the project) chooses the agent, model or level and its agent is the
+    one the preferences give, available here. The preview's own choice is resolved over it (agent_prefs)."""
+    if not doc.default_session_id or ctx.providers is None:
+        return None
+    with ctx.db.read() as s:
+        sess = s.get(AgentSession, doc.default_session_id)
+    if sess is None or agent_actions.model_chosen(ctx, "preview", {}):
+        return None
+    eff = agent_prefs.resolve(ctx, "preview") or {}
+    if sess.provider != (eff.get("provider") or ctx.providers.default_provider()):
+        return None
+    return sess.id if await agent_actions.available(ctx, sess.provider) else None
+
+
+@router.get("/documents/{doc_id}/previews/agent")
+async def preview_agent(doc_id: str, ctx: AppContext = Depends(require_auth)):
+    """The session whose agent a preview with no session chosen starts from (None: the preferences alone), for the
+    preview's agent picker."""
+    doc = PreviewService(ctx).docs.get_document(doc_id)
+    return {"document_id": doc_id, "session_id": await document_session(ctx, doc)}
 
 
 @router.post("/documents/{doc_id}/previews", status_code=201)

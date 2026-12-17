@@ -10,6 +10,8 @@ import { isArtifact } from "./DevTabs";
 import { confirmAction } from "./Confirm";
 import { CodeAnchor } from "./DevAgentPanel";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { AgentPicker, AgentReceipt, type AgentConfig } from "./AgentPreferences";
+import { agentConfigOf } from "./agentChoice";
 
 /** What the agent is asked about from the Changes view. */
 export interface ChangesAsk { text: string; anchor?: CodeAnchor; context: Record<string, unknown>; images?: string[] }
@@ -77,6 +79,9 @@ export default function DevChanges({ dev, refreshKey, onChanged, onAsk, onOpenFi
   useEffect(() => { sessionStorage.setItem(`waw.dev.commitmsg.${dev.id}`, msg); }, [msg, dev.id]);
   const [busy, setBusy] = useState<string | null>(null);
   const [draftJob, setDraftJob] = useState<string | null>(null);
+  const [draftCfg, setDraftCfg] = useState<AgentConfig>({}); // the agent of the commit message draft (preferences of "commit")
+  const [draftAgent, setDraftAgent] = useState<AgentConfig | null>(null); // what the last draft ran with
+  const [draftNotice, setDraftNotice] = useState<string | null>(null); // e.g. a preferred team that cannot run here
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   // per-file folding; "all": every file folded / unfolded at once
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -201,7 +206,16 @@ export default function DevChanges({ dev, refreshKey, onChanged, onAsk, onOpenFi
         <div className="label">
           Commit message
           <button className="btn small" disabled={!selected.length || !!busy || !!draftJob} data-testid="dev-commit-draft" title="Let the agent summarise the selected changes into a commit message (you can edit it)"
-            onClick={() => void run("draft", async () => { setDraftJob((await post<{ job_id: string }>(`/dev/workspaces/${dev.id}/draft?what=commit`, { paths: selected })).job_id); })}>{draftJob ? "Drafting…" : "Draft with agent"}</button>
+            onClick={() => void run("draft", async () => {
+              const r = await post<{ job_id: string; agent_config?: AgentConfig; agent_notice?: string }>(`/dev/workspaces/${dev.id}/draft?what=commit`,
+                { paths: selected, agent_config: agentConfigOf(draftCfg) });
+              setDraftJob(r.job_id);
+              setDraftAgent(r.agent_config ?? null);
+              setDraftNotice(r.agent_notice ?? null);
+            })}>{draftJob ? "Drafting…" : "Draft with agent"}</button>
+          <AgentPicker feature="commit" singleOnly value={draftCfg} onChange={setDraftCfg} disabled={!!busy || !!draftJob} />
+          {draftAgent && <span className="small" data-testid="dev-commit-draft-agent"><AgentReceipt config={draftAgent} /></span>}
+          {draftNotice && <span className="small muted" data-testid="dev-commit-draft-notice">{draftNotice}</span>}
         </div>
         <textarea value={msg} onChange={(e) => setMsg(e.target.value)} rows={6} placeholder="Subject line (≤72 chars), blank line, then details. Or click 'Draft with agent'." data-testid="dev-commit-msg" />
         <div className="row">

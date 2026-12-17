@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, ModelList, get, post, put, variantsFor } from "../api";
 import { forgetModelLists } from "./ModelChoice";
+import { forgetAgentPreferences } from "./AgentPreferences";
 
 interface AgentKey { index: number; label: string; script: string; exists: boolean; active: boolean; chosen: boolean; failed: boolean; status: "unknown" | "accepted" | "failed" | null; added: boolean; private: boolean; retry_in_seconds: number | null; error: string | null }
 interface AgentKeys { mode: "files" | "scripts" | null; auto_switch: boolean; active: string | null; retry_minutes: number; switch_command: string | null; target: string | null; models: string[]; keys: AgentKey[]; candidates: string[]; checked?: { in_use: string; refused: string[] } }
@@ -84,6 +85,7 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
     try {
       await put("/agent-defaults", { provider: provider || null, model: provider ? model || null : null, variant: provider ? variant || null : null });
       forgetModelLists();
+      forgetAgentPreferences();
       onClose();
     } catch (e) {
       setErr((e as ApiError).message);
@@ -108,7 +110,12 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
         {provider && (
           <>
             <label className="dev-field"><span className="label">Model</span>
-              <input className="mono" list="agent-defaults-models" value={model} onChange={(e) => setModel(e.target.value.trim())}
+              <input className="mono" list="agent-defaults-models" value={model} onChange={(e) => {
+                const m = e.target.value.trim();
+                // a level chosen for another model: kept only when the new model offers it
+                if (m !== model && variant && !(list && variantsFor(list, m).includes(variant))) setVariant("");
+                setModel(m);
+              }}
                 placeholder={list?.default_model && !model ? `the agent's own default (${list.default_model})` : "the agent's own default"} data-testid="agent-defaults-model" />
               <datalist id="agent-defaults-models">{ids.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</datalist>
             </label>

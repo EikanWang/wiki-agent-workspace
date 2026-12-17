@@ -1,4 +1,5 @@
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
+import { AgentPicker, type AgentConfig } from "./AgentPreferences";
 import { useCallback, useEffect, useState } from "react";
 import { AgentSession, ApiError, OpenDocument, Thread, WorkspaceInfo, getIn, newIdempotencyKey, patch, post } from "../api";
 import { wholeDocument } from "../textmodel";
@@ -37,6 +38,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
   const firstPics = usePictures();
   const [busy, setBusy] = useState(false);
   const [firstModel, setFirstModel] = useState<ModelChoiceValue | null>(null);
+  const [firstAgent, setFirstAgent] = useState<AgentConfig>({}); // the new chat's agent action (agent picker)
   const [err, setErr] = useState<string | null>(null);
   const [scope, setScope] = useState<"wiki" | "control_center">("wiki");
   const [sources, setSources] = useState<string[]>(["reviews", "insights", "agents"]);
@@ -104,10 +106,12 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
       const c = await post<{ path: string }>("/chats", { title, scope, about: target?.about || undefined,
         ...(scope === "control_center" ? { sources } : {}) }, { workspace: ws });
       const d = await getIn<OpenDocument>(ws, `/documents/open?path=${encodeURIComponent(c.path)}`);
-      const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`, { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: mc ?? undefined, images: firstPics.urls, answer_format: firstFormat },
+      const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`, { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: mc ?? undefined, images: firstPics.urls, answer_format: firstFormat,
+        agent_config: Object.keys(firstAgent).length ? firstAgent : undefined },
         { idempotencyKey: newIdempotencyKey(), workspace: ws });
       setFirst("");
       firstPics.clear();
+      setFirstAgent({});
       if (!mc?.agent_system) setFirstModel(null);
       onTarget({ ws, path: c.path });
       setJobId(r.job_id);
@@ -180,6 +184,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
                 {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="chat-first" />
               <div className="chat-composer-bar">
                 <ModelChoice value={firstModel} onChange={setFirstModel} systems projects={scope === "wiki"} />
+                <AgentPicker feature="chat" project={ws ?? undefined} value={firstAgent} onChange={setFirstAgent} disabled={busy} />
                 <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
                 <span className="spacer" />
                 <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length) || (scope === "control_center" && !sources.length)} onClick={() => void startNew()} data-testid="chat-first-send">{busy ? "Starting…" : "Send"}</button>
@@ -194,12 +199,12 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
             threads={threads}
             sessions={sessions}
             liveJob={live}
-            onStart={async (q, mc, images, fmt) => {
-              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images, answer_format: fmt }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+            onStart={async (q, mc, images, fmt, agent) => {
+              const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: q, model_choice: mc ?? undefined, images, answer_format: fmt, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await after(r.job_id);
             }}
-            onSend={async (tid, text, mc, images) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images }, { idempotencyKey: newIdempotencyKey() });
+            onSend={async (tid, text, mc, images, agent) => {
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
               await after(r.job_id);
             }}
             onAction={async (tid, action, tgt, note, tws) => {
@@ -226,15 +231,15 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
               if (change.title !== undefined) setDocVersion((v) => v + 1);
             }}
             sideLive={sideLive}
-            onSideAsk={async (mainId, messageId, quote, question, images, answerFormat) => {
+            onSideAsk={async (mainId, messageId, quote, question, images, answerFormat, agent) => {
               const r = await post<{ job_id: string; thread_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, quote, question,
-                side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+                side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await loadThreads(doc, ws);
               setSideJobId(r.job_id);
               return r.thread_id;
             }}
-            onSideReply={async (tid, text, sc, images) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images }, { idempotencyKey: newIdempotencyKey() });
+            onSideReply={async (tid, text, sc, images, agent) => {
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
               await loadThreads(doc, ws);
               setSideJobId(r.job_id);
             }}

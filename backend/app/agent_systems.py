@@ -840,6 +840,25 @@ class Orchestrator:
         self.run.setdefault("sessions", {})[key] = sess.id
         return sess.id
 
+    def wanted_model(self, a: dict[str, Any]) -> dict[str, Any] | None:
+        """The agent CLI, model and reasoning level each turn of agent `a` runs with, as this run's snapshot says (its
+        per-run overrides included): what a new session of it would get (no model: the app's default model of that
+        provider, else the provider's own). Given to every turn (agent_dispatch `_agent_effective`), so a session
+        reused from an earlier run runs this run's choice without being changed."""
+        from .sessions import clean_model
+
+        providers = getattr(self.ctx, "providers", None)
+        provider = a.get("provider") or (providers.default_provider() if providers is not None else None)
+        if not provider:
+            return None
+        model, variant = clean_model(a.get("model"), a.get("variant"))
+        cleared = set(a.get("cleared") or [])  # (cleared for this run, agent_dispatch.team_spec: the provider's own default)
+        if not (model or variant) and providers is not None:
+            dm, dv = providers.default_model(provider)
+            model, variant = (None if "model" in cleared else dm), (None if "variant" in cleared else dv)
+        return {"provider": provider, **({"model": model} if model else {}), **({"variant": variant} if variant else {}),
+                "source": "team"}
+
     async def _context(self, sc: Scope, aid: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
         a = sc.nodes[aid]
         here = self._cwd(a)
@@ -850,6 +869,8 @@ class Orchestrator:
             context["_ref_folders"] = list(a["references"])
         # only what it was given: its ticked skills (in the brief) and AGENTS.md files, none the CLI finds by itself
         context |= {"_instructions": self.agents_md(a), "_isolate": "full"}
+        if (want := self.wanted_model(a)) is not None:
+            context["_agent_effective"] = want
         if a.get("web_search"):
             context["_web_search"] = True
         if a.get("read_only"):
@@ -1082,10 +1103,11 @@ class Orchestrator:
             _TASKS.pop(run["id"], None)
 
 
-def prepare(ctx: Any, sid: str) -> dict[str, Any]:
-    """The snapshot a run of `sid` would work on, checked (modules, machines, agents) before anything starts."""
+def prepare(ctx: Any, sid: str, tree: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The snapshot a run of `sid` would work on, checked (modules, machines, agents) before anything starts. `tree`:
+    a snapshot of `sid` made for one run (agent_dispatch.team_spec: its per-run overrides), checked again."""
     system(ctx, sid)
-    s = snapshot(ctx, sid)  # the whole module tree as it is now: later edits do not change the run
+    s = tree if tree is not None else snapshot(ctx, sid)  # the whole module tree as it is now: later edits do not change the run
     if ctx.jobs is None or ctx.providers is None:
         raise ApiError(503, "PROVIDER_UNAVAILABLE", "agents are not available")
     agents = [a for _, a in walk(s)]
@@ -1122,12 +1144,14 @@ def _reusable_sessions(ctx: Any, tree: dict[str, Any], prev: dict[str, Any]) -> 
 
 
 def start_run(ctx: Any, sid: str, task: str, *, title: str | None = None, discussion: dict[str, Any] | None = None,
-              attachments: list[str] | None = None, resume: str | None = None, workdir: dict[str, Any] | None = None) -> dict[str, Any]:
+              attachments: list[str] | None = None, resume: str | None = None, workdir: dict[str, Any] | None = None,
+              tree: dict[str, Any] | None = None) -> dict[str, Any]:
     """Starts a run of `sid` on `task`. A discussion's run (`discussion`: thread, message, document) gets `attachments`
     with its task; `resume`: an earlier run of the same system whose shared folder and agent sessions it goes on with
     (the sessions only when the agents still work in the same folder: an agent CLI's session belongs to its folder);
-    `workdir` ({path, machine, remote, wiki}): the wiki or the Local / machine chat's folder, where its agents work."""
-    s = prepare(ctx, sid)
+    `workdir` ({path, machine, remote, wiki}): the wiki or the Local / machine chat's folder, where its agents work;
+    `tree`: the snapshot to run (agent_dispatch.team_spec), else the system as it is now."""
+    s = prepare(ctx, sid, tree)
     rid = new_id()
     folder = Path(ctx.settings.state_dir) / "agent-systems" / "runs" / rid
     sessions: dict[str, str] = {}
@@ -1212,10 +1236,11 @@ def progress(run: dict[str, Any], last: int = 12) -> str:
 
 def answer(ctx: Any, sid: str, prompt: str, *, title: str, session_id: str, thread_id: str, agent_message_id: str,
            document_path: str, attachments: list[str], context: dict[str, Any], resume: str | None = None,
-           workdir: dict[str, Any] | None = None, side: bool = False) -> str:
+           workdir: dict[str, Any] | None = None, side: bool = False, tree: dict[str, Any] | None = None) -> str:
     """A discussion's question answered by a run of the system `sid`: the job (kind ANSWER_KIND) of the answer, which
     shows the run's progress while it works and its result when it ends; stopping the job stops the run. `side`: the
-    discussion is a side question of a chat (the agent given it delegates before it answers)."""
+    discussion is a side question of a chat (the agent given it delegates before it answers). `tree`: the snapshot to
+    run (agent_dispatch.team_spec, with this run's overrides)."""
     assert ctx.jobs is not None
     s = system(ctx, sid)
     state: dict[str, Any] = {"run": None, "stopped": False}
@@ -1224,7 +1249,7 @@ def answer(ctx: Any, sid: str, prompt: str, *, title: str, session_id: str, thre
         if state["stopped"]:
             return "cancelled", "", "CANCELLED", "stopped before the run started"
         try:
-            run = start_run(ctx, sid, prompt, title=title, attachments=attachments, resume=resume, workdir=workdir,
+            run = start_run(ctx, sid, prompt, title=title, attachments=attachments, resume=resume, workdir=workdir, tree=tree,
                             discussion={"thread_id": thread_id, "message_id": agent_message_id, "document_path": document_path,
                                         **({"side": True} if side else {})})
         except ApiError as exc:

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AgentSession, ApiError, ModelList, get, put, variantsFor } from "../api";
+import { forgetAgentPreferences } from "./AgentPreferences";
 
 /** Another product's own model list and saved choice (default off: an agent session's provider models). Only listed
  * ids can be chosen (no typed id); a saved id the list lacks is shown as such; `defaultLabel` names the empty choice. */
@@ -41,7 +42,11 @@ export default function ModelPicker({ session, onChanged, compact = false, sourc
     setError(null);
     try {
       if (source) await source.save(m, v);
-      else onChanged?.(await put<AgentSession>(`/agent-sessions/${session?.id}/model`, { model: m || null, variant: v || null }));
+      else {
+        const s = await put<AgentSession>(`/agent-sessions/${session?.id}/model`, { model: m || null, variant: v || null });
+        forgetAgentPreferences(); // the session's own model is part of what its agent pickers show
+        onChanged?.(s);
+      }
     } catch (e) {
       setError((e as ApiError).message);
     } finally {

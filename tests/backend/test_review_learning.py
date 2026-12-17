@@ -200,7 +200,7 @@ async def test_a_failed_distill_keeps_the_cases(running_app, workspace, fake_env
     _, c = await _agent_review(h)
     await h.api.delete(f"{BASE}/drafts/{c['drafts'][0]['id']}")
 
-    async def broken(ctx, prompt, title):
+    async def broken(ctx, prompt, title, **_):
         return "I cannot help with that."
     import backend.app.review_learning as mod
 
@@ -305,7 +305,7 @@ async def test_running_is_not_stored_and_one_bad_repository_does_not_block_the_o
     add("zzz/fine", 1)
     seen: list[str] = []
 
-    async def model(ctx, prompt, title):
+    async def model(ctx, prompt, title, **_):
         repo = title.removeprefix("Review learning: ")
         seen.append(repo)
         assert rl.load_state(ctx)["running"] is True  # while it runs

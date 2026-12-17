@@ -8,7 +8,8 @@ import ContextFolders from "./ContextFolders";
 import FolderPicker from "./FolderPicker";
 import MarkdownView from "./MarkdownView";
 import GithubRate from "./GithubRate";
-import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
+import type { AgentConfig } from "./AgentPreferences";
+import { API_TASK, type AgentConfigs, RunAgentPicker, TaskAgentPicker, TaskAgents, type TaskModel, agentTask, hasAgent, taskAgent, whoDoes } from "./InsightsAgents";
 import { Columns, useColumns } from "./Columns";
 import { BadgeMode, countOf, setBadgeMode, unreadChanged, useInsightsUnread } from "../insightsUnread";
 import { utc8 } from "../time";
@@ -48,13 +49,6 @@ function BaselinePick({ value, onChange, testid }: { value: Baseline; onChange: 
     </span>
   );
 }
-interface TaskModel { mode: "api" | "agent"; provider: string | null; model: string | null; variant: string | null }
-const modelValue = (m: TaskModel): ModelChoiceValue | null =>
-  (m.provider || m.model ? { provider: m.provider ?? undefined, model: m.model ?? undefined, variant: m.variant ?? undefined } : null);
-const agentModel = (v: ModelChoiceValue | null): TaskModel => ({ mode: "agent", provider: v?.provider ?? null, model: v?.model ?? null, variant: v?.variant ?? null });
-/** in words: who does a task (for "as in the settings") */
-const whoDoes = (m: TaskModel | undefined, endpointModel: string) =>
-  (!m || m.mode === "api" ? `model endpoint (${endpointModel})` : `the app's agent${m.model ? ` (${[m.provider, m.model, m.variant].filter(Boolean).join(" · ")})` : ""}`);
 
 /** One repository's own "Who does each task": each task as in the settings, or its own endpoint / agent and model. */
 function RepoTasks({ repo, global, endpointModel, onChange }: {
@@ -78,12 +72,12 @@ function RepoTasks({ repo, global, endpointModel, onChange }: {
           <div key={task} className="row nowrap small" data-testid="insights-repo-task" data-task={task}>
             <span className="insights-task-name">{TASK_LABEL[task] ?? task}</span>
             <select value={m ? m.mode : "default"} data-testid="insights-repo-task-mode"
-              onChange={(e) => { const v = e.target.value; set(task, v === "default" ? null : v === "api" ? { mode: "api", provider: null, model: null, variant: null } : agentModel(global[task]?.mode === "agent" ? modelValue(global[task]) : null)); }}>
+              onChange={(e) => { const v = e.target.value; set(task, v === "default" ? null : v === "api" ? API_TASK : agentTask(global[task]?.mode === "agent" ? taskAgent(global[task]) : null)); }}>
               <option value="default">as in the settings: {whoDoes(global[task], endpointModel)}</option>
               <option value="api">model endpoint ({endpointModel})</option>
               <option value="agent">the app's agent</option>
             </select>
-            {m?.mode === "agent" && <ModelChoice value={modelValue(m)} onChange={(v) => set(task, agentModel(v))} />}
+            {m?.mode === "agent" && <TaskAgentPicker value={m} onChange={(v) => set(task, v)} />}
           </div>
         );
       })}
@@ -99,8 +93,8 @@ interface Settings {
 interface FileRow { path: string; name: string; since: string; until: string; daily: boolean; partial: boolean; size: number; mtime: number; new?: number; unread?: number }
 interface ReportMeta { id: string; repo: string; since: string; until: string; label: string; kind?: string; status: string; step?: string; created_at: string;
   sources: Record<string, boolean>; focus: string; preset: string | null; error?: string; facts?: string[]; log?: string[]; text?: string | null; new?: number; unread?: number; baseline?: Baseline;
-  read_new?: string[] }
-interface Job { id: string; kind: string; status: string; step: string; error: string | null; log: string[] }
+  read_new?: string[]; agent_configs?: AgentConfigs }
+interface Job { id: string; kind: string; status: string; step: string; error: string | null; log: string[]; agent_configs?: AgentConfigs }
 interface Overview {
   repo: string; config: InsightsRepo; daily: FileRow[]; daily_count: number; first_day: string | null; last_day: string | null;
   longer: FileRow[]; highlight_files: FileRow[]; reports: ReportMeta[]; jobs: Job[];
@@ -396,9 +390,9 @@ function RepoPage({ repo, onOpenPrReview, sessions, jump }: { repo: string; onOp
             </>} main={
             <div className="insights-main" ref={mainRef}>
               {extErr && <div className="banner warn small" data-testid="insights-extends-error">{extErr}</div>}
-              {open?.kind === "report" ? <ReportViewer key={`${open.id}:${readRev}`} repo={repo} id={open.id} onDiscuss={disc.ask} onDeleted={() => { setOpen(null); void load(); }} onRead={() => void load()} />
-                : open?.kind === "reports" ? <ReportsViewer key={readRev} repo={repo} ids={open.ids} onDiscuss={disc.ask} onClose={() => setOpen(null)} onRead={() => void load()} />
-                : open?.kind === "file" ? <FileViewer key={`${open.path}:${ov.daily.find((f) => f.path === open.path)?.mtime}:${readRev}:${open.focus?.name ?? ""}`} repo={repo} path={open.path} onDiscuss={disc.ask} onRead={() => void load()}
+              {open?.kind === "report" ? <ReportViewer key={`${open.id}:${readRev}`} repo={repo} id={open.id} onDiscuss={disc.ask} agent={disc.picker} onDeleted={() => { setOpen(null); void load(); }} onRead={() => void load()} />
+                : open?.kind === "reports" ? <ReportsViewer key={readRev} repo={repo} ids={open.ids} onDiscuss={disc.ask} agent={disc.picker} onClose={() => setOpen(null)} onRead={() => void load()} />
+                : open?.kind === "file" ? <FileViewer key={`${open.path}:${ov.daily.find((f) => f.path === open.path)?.mtime}:${readRev}:${open.focus?.name ?? ""}`} repo={repo} path={open.path} onDiscuss={disc.ask} agent={disc.picker} onRead={() => void load()}
                     focus={open.focus} onBack={open.back ? () => setOpen(open.back!) : undefined} />
                 : <div className="muted pad">Choose a report or a day.</div>}
             </div>} />
@@ -553,6 +547,7 @@ function NewReport({ repo, cfg, onCreated }: { repo: string; cfg: InsightsRepo; 
   const [preset, setPreset] = useState("");
   const [focus, setFocus] = useState("");
   const [baseline, setBaseline] = useState<Baseline>(cfg.new_baseline ?? { mode: "previous", date: null });
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
   useEffect(() => setBaseline(cfg.new_baseline ?? { mode: "previous", date: null }), [cfg.new_baseline?.mode, cfg.new_baseline?.date]); // eslint-disable-line react-hooks/exhaustive-deps
   const [presets, setPresets] = useState(settingsCache?.presets ?? []);
   const [busy, setBusy] = useState(false);
@@ -565,7 +560,9 @@ function NewReport({ repo, cfg, onCreated }: { repo: string; cfg: InsightsRepo; 
       const value = period === "day" ? day : period === "week" ? (week || weekList[0]?.[0]) : period === "month" ? `${year}-${String(Math.min(month, lastMonth) + 1).padStart(2, "0")}`
         : period === "quarter" ? `${year}-Q${Math.min(quarter, lastQ)}` : String(year);
       const body = period === "custom" ? { repo, period, since, until } : { repo, period, value };
-      const r = await post<ReportMeta>("/insights/reports", { ...body, sources: src, focus, preset: preset || undefined, baseline: { mode: baseline.mode, date: baseline.date } });
+      const r = await post<ReportMeta>("/insights/reports", { ...body, sources: src, focus, preset: preset || undefined, baseline: { mode: baseline.mode, date: baseline.date },
+        ...(hasAgent(agentCfg) ? { agent_config: agentCfg } : {}) });
+      setAgentCfg({});
       onCreated(r.id);
     } catch (e) {
       setErr((e as ApiError).message);
@@ -614,6 +611,7 @@ function NewReport({ repo, cfg, onCreated }: { repo: string; cfg: InsightsRepo; 
         {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
       <input className="insights-focus" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="focus (optional), e.g. inductor, distributed" data-testid="insights-focus" />
+      <RunAgentPicker value={agentCfg} onChange={setAgentCfg} />
       <button className="btn small primary" disabled={busy || (!src.issues && !src.commits && !src.rfcs && !src.highlights)} onClick={() => void create()} data-testid="insights-create">{busy ? "Starting…" : "Summarize"}</button>
       {err && <span className="error-text small" role="alert">{err}</span>}
     </div>
@@ -624,7 +622,9 @@ function reportBody(text?: string | null) {
   return (text ?? "").replace(/^Report of [^\n]+:\r?\n/, "");
 }
 
-function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string; id: string; onDiscuss: (b: DiscussBody) => Promise<void>; onDeleted: () => void; onRead: () => void }) {
+function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead, agent }: { repo: string; id: string; onDiscuss: (b: DiscussBody) => Promise<void>; onDeleted: () => void; onRead: () => void;
+  /** the agent of the next discussion (useInsightsDiscussion's picker) */
+  agent?: React.ReactNode }) {
   const [r, setR] = useState<ReportMeta | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -655,6 +655,7 @@ function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string
           <button className="btn small" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await onDiscuss({}); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } }}
             title="Ask the agent what to look at first in this report: a new discussion in the panel on the right (or select a part of it: Discuss this)" data-testid="insights-chat">Ask about all of it</button>
         )}
+        {r.status === "done" && agent}
         <button className="icon-btn small" onClick={async () => { if (await confirmAction({ title: "Delete this report?", message: "Its daily summaries and highlights stay.", confirmLabel: "Delete" })) { await del(`/insights/reports/${repo}/${id}`); onDeleted(); } }} title="Delete" data-testid="insights-report-delete">🗑</button>
       </div>
       {r.status === "running" && (
@@ -665,12 +666,13 @@ function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string
       )}
       {r.status === "failed" && <div className="banner warn small" role="alert">Failed: {r.error}</div>}
       {r.status === "interrupted" && <div className="banner warn small">Interrupted (the server restarted): make it again.</div>}
+      <TaskAgents configs={r.agent_configs} labels={TASK_LABEL} />
       {r.facts && <details className="small muted"><summary>Material</summary><ul>{r.facts.map((f) => <li key={f}>{f}</li>)}</ul></details>}
       {text && <div ref={textRef} className="insights-report-text"><NewThings repo={repo} readKey={`r:${id}`} text={text} read={r.read_new ?? []} onRead={onRead} label={`Report ${r.label}`} /></div>}
       {text && r.status === "done" && (
         <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
           hint="A new discussion in the panel on the right, with the report as its material"
-          extra={<DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />}
+          extra={<><DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />{agent}</>}
           onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
       )}
       {err && <div className="error-text small">{err}</div>}
@@ -679,7 +681,8 @@ function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string
 }
 
 /** Several reports, one after the other: discussed together (e.g. to compare them). */
-function ReportsViewer({ repo, ids, onDiscuss, onClose, onRead }: { repo: string; ids: string[]; onDiscuss: (b: DiscussBody) => Promise<void>; onClose: () => void; onRead: () => void }) {
+function ReportsViewer({ repo, ids, onDiscuss, onClose, onRead, agent }: { repo: string; ids: string[]; onDiscuss: (b: DiscussBody) => Promise<void>; onClose: () => void; onRead: () => void;
+  agent?: React.ReactNode }) {
   const [reps, setReps] = useState<ReportMeta[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -699,6 +702,7 @@ function ReportsViewer({ repo, ids, onDiscuss, onClose, onRead }: { repo: string
         <span className="spacer" />
         <button className="btn small" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await onDiscuss({}); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } }}
           title="Ask the agent to compare them: a new discussion in the panel on the right (or select a part: Discuss this)" data-testid="insights-reports-chat">Compare them</button>
+        {agent}
         <button className="icon-btn small" onClick={onClose} title="Close" aria-label="Close">×</button>
       </div>
       {err && <div className="error-text small">{err}</div>}
@@ -713,7 +717,7 @@ function ReportsViewer({ repo, ids, onDiscuss, onClose, onRead }: { repo: string
       </div>
       <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
         hint="A new discussion in the panel on the right, with these reports as its material"
-        extra={<DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />}
+        extra={<><DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />{agent}</>}
         onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
     </div>
   );
@@ -745,14 +749,14 @@ function DiscussFolders({ repo, dirs, onChange }: { repo: string; dirs: string[]
 }
 
 /** A daily summary or a highlights file: select a part of it to discuss it with the agent, or chat about all of it. */
-function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack }: { repo: string; path: string; onDiscuss: (b: DiscussBody) => Promise<void>; onRead: () => void;
-  focus?: FirstSeen; onBack?: () => void }) {
-  const [f, setF] = useState<{ text: string; name?: string; repo?: string | null; read_new?: string[]; failed?: boolean } | null>(null);
+function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack, agent }: { repo: string; path: string; onDiscuss: (b: DiscussBody) => Promise<void>; onRead: () => void;
+  focus?: FirstSeen; onBack?: () => void; agent?: React.ReactNode }) {
+  const [f, setF] = useState<{ text: string; name?: string; repo?: string | null; read_new?: string[]; failed?: boolean; agent_configs?: AgentConfigs | null } | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const [dirs, setDirs] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { setF(null); void get<{ text: string; name: string; repo: string | null; read_new: string[] }>(`/insights/file?path=${encodeURIComponent(path)}`).then(setF).catch((e) => setF({ text: `(${(e as ApiError).message})`, failed: true })); }, [path]);
+  useEffect(() => { setF(null); void get<{ text: string; name: string; repo: string | null; read_new: string[]; agent_configs?: AgentConfigs | null }>(`/insights/file?path=${encodeURIComponent(path)}`).then(setF).catch((e) => setF({ text: `(${(e as ApiError).message})`, failed: true })); }, [path]);
   // opened from "(extends …)": scroll to the first block naming the thing and mark it
   useEffect(() => {
     const el = textRef.current;
@@ -780,9 +784,11 @@ function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack }: { repo: st
             {focus.line === null && <span className="muted"> (this summary words it differently; it is not marked)</span>}</span>
         </div>
       )}
+      <TaskAgents configs={f.agent_configs} labels={TASK_LABEL} />
       <div className="row nowrap"><span className="muted small">{head}</span><span className="spacer" />
         {!f.failed && <button className="btn small" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await chat({}); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } }}
           title="Ask the agent about all of it: a new discussion in the panel on the right (or select a part of it: Discuss this)" data-testid="insights-file-chat">Ask about all of it</button>}
+        {!f.failed && agent}
       </div>
       {err && <div className="error-text small">{err}</div>}
       <div ref={textRef} className="insights-report-text">
@@ -792,7 +798,7 @@ function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack }: { repo: st
       {!f.failed && (
         <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
           hint="A new discussion in the panel on the right, with this as its material"
-          extra={<DiscussFolders repo={f.repo ?? repo} dirs={dirs} onChange={setDirs} />}
+          extra={<><DiscussFolders repo={f.repo ?? repo} dirs={dirs} onChange={setDirs} />{agent}</>}
           onAsk={async (part, question, _images, format) => { await chat({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
       )}
     </div>
@@ -987,10 +993,13 @@ function DailyList({ ov, openPath, onOpen, onRan, onMarked }: { ov: Overview; op
   const picks = ov.daily.filter((f) => sel.includes(f.name)).map((f) => ({ key: `f:${f.name}`, n: f.new ?? 0, unread: f.unread ?? f.new ?? 0 }));
   const job = ov.jobs.filter((j) => j.kind === "daily").slice(-1)[0];
   const [starting, setStarting] = useState(false);
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
   const run = async (day?: string) => {
     setStarting(true); setErr(null);
     try {
-      await post("/insights/run", { repo: ov.repo, kind: "daily", since: day ?? since, until: day ?? until, force: !!day });
+      await post("/insights/run", { repo: ov.repo, kind: "daily", since: day ?? since, until: day ?? until, force: !!day,
+        ...(hasAgent(agentCfg) ? { agent_config: agentCfg } : {}) });
+      setAgentCfg({}); // (the choice was for that run: the next one is as in the settings again)
       await onRan();
     } catch (e) { setErr((e as ApiError).message); }
     finally { setStarting(false); }
@@ -1001,8 +1010,10 @@ function DailyList({ ov, openPath, onOpen, onRan, onMarked }: { ov: Overview; op
         <input type="date" value={since} onChange={(e) => setSince(e.target.value)} /> – <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
         <button className="btn small" disabled={starting || job?.status === "running"} onClick={() => void run()}
           title="Make the daily summaries of these days now (days that have one are kept)" data-testid="insights-run-daily">Make</button>
+        <RunAgentPicker value={agentCfg} onChange={setAgentCfg} />
       </div>
       {job && job.status === "running" && <div className="muted small pad-x" data-testid="insights-daily-job">⏳ {job.step}</div>}
+      {job && <div className="pad-x"><TaskAgents configs={job.agent_configs} labels={TASK_LABEL} /></div>}
       {(err || job?.error) && <div className="error-text small pad-x">{err || job?.error}</div>}
       {ov.daily.length > 0 && (
         <div className="row nowrap small pad-x insights-picked" data-testid="insights-day-picked">
@@ -1153,6 +1164,7 @@ function Highlights({ repo, tabs, onRan, enabled, onOpenPr, sessions }: { repo: 
             <span className="spacer" />
             <button className="btn small" disabled={chatting || total === 0} onClick={async () => { setChatting(true); setErr(null); try { await chat({}); } catch (e) { setErr((e as ApiError).message); } finally { setChatting(false); } }}
               title="Ask the agent about the highlights shown: a new discussion in the panel on the right (or select a part of them: Discuss this)" data-testid="insights-hl-chat">Ask about all of it</button>
+            {disc.picker}
             <button className="btn small" onClick={async () => { setErr(null); try { await post("/insights/run", { repo, kind: "highlights", since, until }); onRan(); } catch (e) { setErr((e as ApiError).message); } }}
               title={enabled ? "Score every issue and PR active in these days now" : "XPU highlights are off for this repository (⚙); you can still score now"} data-testid="insights-run-hl">Score now</button>
           </div>
@@ -1174,7 +1186,7 @@ function Highlights({ repo, tabs, onRan, enabled, onOpenPr, sessions }: { repo: 
           {total > 0 && (
             <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
               hint="A new discussion in the panel on the right, with the highlights shown as its material"
-              extra={<DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />}
+              extra={<><DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />{disc.picker}</>}
               onAsk={async (part, question, _images, format) => { await chat({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
           )}
         </div>
@@ -1325,6 +1337,8 @@ function InsightsSettings() {
         <button className="btn small" disabled={!key} onClick={() => void save({ endpoint: { api_key: key } }).then(() => setKey(""))}>Set key</button>
       </div>
       <div className="small strong">Who does each task <span className="muted">(each repository below can choose its own)</span></div>
+      <div className="muted small">A task on the model endpoint keeps it. A task on the app's agent uses your agent preferences for
+        Analysis (scheduled runs: Background tasks, one agent) for what it does not set itself.</div>
       {Object.entries(s.llm).map(([task, m]) => (
         <div key={task} className="row nowrap small" data-testid="insights-task" data-task={task}>
           <span className="insights-task-name">{TASK_LABEL[task] ?? task}</span>
@@ -1332,7 +1346,7 @@ function InsightsSettings() {
             <option value="api">model endpoint ({s.endpoint.model})</option>
             <option value="agent">the app's agent</option>
           </select>
-          {m.mode === "agent" && <ModelChoice value={modelValue(m)} onChange={(v: ModelChoiceValue | null) => setTask(task, agentModel(v))} />}
+          {m.mode === "agent" && <TaskAgentPicker value={m} onChange={(v) => setTask(task, v)} />}
         </div>
       ))}
       <div className="row nowrap small">XPU highlight threshold <input type="number" className="insights-num" defaultValue={s.highlight.threshold} onBlur={(e) => void save({ highlight: { ...s.highlight, threshold: Number(e.target.value) } })} />

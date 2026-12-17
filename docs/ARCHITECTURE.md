@@ -74,6 +74,21 @@ backend/app/
                    for absolute path + #heading / #page=N / #L10-L20 links) and POST /refs/resolve (target → the
                    open folder's document, else a server file for Local files, else files of that name: the user
                    picks)
+  agent_prefs.py   Agent preferences: authenticated /agent-preferences, feature capabilities and layered resolution
+                   (global = kv agent_defaults + agent_prefs, feature, project, an existing session's own agent,
+                   session, then the request's action; a missing field inherits, "" clears, a model / level only
+                   with its provider). AgentPreferences.tsx supplies the account editor, shared action picker and
+                   result display.
+  agent_dispatch.py  Applies the resolved configuration when a job is queued (context tags _agent_feature,
+                   _agent_action, _agent_project, _agent_new, _agent_effective → context agent_config, or
+                   _agent_error: the job fails, never another agent): a single turn gets the provider / model /
+                   variant for that turn only (another provider: a fresh conversation, the session unchanged) and
+                   the instructions appended to the prompt; a system_id runs the job as a team run (team_spec,
+                   team_runner) with the team_provider / team_model / team_variant overrides
+  agent_actions.py one-shot actions (commit drafts, edit previews, answer rewrites): plan / fresh_session /
+                   on_session resolve the action's choice and tag the job; job_config reads what ran
+  review_agents.py the agent of reviews, diff reviews, root-cause analyses, review learning and background
+                   (priority) turns: resolve + job_context tags for agent_dispatch
   sessions.py      SessionService: app sessions, create/link provider sessions, model/variant, default agent
                    (kv agent_defaults); /agent-sessions, /providers/{p}/models
   skills.py        skills of the connected folders and projects (SKILL.md under .opencode/.claude/.agents/.codex
@@ -603,6 +618,9 @@ backend/app/
     commits.py     a period's commit history: the connected checkout or an app-owned blobless clone
     llm.py         model requests: an OpenAI-compatible endpoint (default DeepSeek) or the app's agents, per task;
                    long material split into parts, answers kept until whole
+    agents.py      who answers a task on the app's agent: agent preferences "analysis" (started by hand, may be a
+                   team) or "background" (the schedule, one agent) under the task's and the run's own choice; an
+                   endpoint task keeps its endpoint; records each task's configuration (j["agent_configs"])
     prompts.py     the prompts (wording of the existing summaries kept; "🆕" marks what is new)
     registry.py    the term registry of a repository and the model check of what is new (repeat, duplicate,
                    extension, new)
@@ -810,8 +828,16 @@ folders are remembered in `localStorage`; ones that vanished are forgotten when 
 2. `ThreadService.create_thread` re-reads the file, rejects on hash mismatch (409 `DOCUMENT_VERSION_CONFLICT`),
    validates the anchor against the server-side text model (400 `INVALID_ANCHOR`), picks the session
    (explicit → document default → new default via `default_provider`), writes thread + user message + empty agent
-   message, and enqueues a job with the built prompt.
-3. `JobManager._run` waits for the session lock, emits `queued/waiting/running`, calls
+   message, and enqueues a job with the built prompt. When the message's own agent choice, or (for a new session) the
+   feature's / project's preference, names an agent or model, the session is one running the effective
+   configuration (`_agent_session`: the base session when it already matches, else a new one); the thread keeps it,
+   so follow-ups continue with that choice. The job is tagged with the agent preferences of its feature and the
+   request's own choice; `agent_dispatch.prepare` resolves them once, at queue time (`agent_prefs.resolve`), into the
+   job's `agent_config`. A choice naming another provider than the session's runs that turn only, in a fresh
+   conversation of that provider; a team (`system_id`) answers through a team run instead (annotations.py with
+   `team_spec`), with the team overrides applied to its agents.
+3. `JobManager._run` waits for the session lock (a team job and a job whose preferences failed to resolve skip it: a
+   team runs its own sessions), emits `queued/waiting/running`, calls
    `adapter.resume_turn()`, and translates adapter events into persisted `job_events` (`started` binds the native
    session id; `delta`; `tool_activity`; `permission_request`; final `completed|failed|cancelled`). The agent
    message content/status is updated at the end (`_finish`).

@@ -5,6 +5,7 @@ import { CopyLinesButton, linesText, sideOf, useCopyLines } from "../diffCopy";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { AgentSession, ApiError, DiffComment, DiffFile, DiffResult, GitRefs, Review, ReviewComment, del, get, getWorkspace, post, put } from "../api";
 import { FileIcon } from "./FileIcon";
+import { AgentConfig, AgentPicker, AgentReceipt } from "./AgentPreferences";
 import { useRestoredScroll } from "../persist";
 import CommitPanel from "./CommitPanel";
 import MarkdownView from "./MarkdownView";
@@ -145,6 +146,11 @@ export default function DiffReview({
   const [question, setQuestion] = useState("");
   const pics = usePictures();
   const [sessionChoice, setSessionChoice] = useState<string>("__default__");
+  const [agent, setAgent] = useState<AgentConfig>({}); // the agent of "Ask now" (this question only)
+  const composerDocSession = useDocSession(composer && sessionChoice === "__default__" ? composer.file : null);
+  // the choice belongs to the draft: gone once it is sent, stashed, cancelled or replaced by another selection
+  const composerOpen = !!composer;
+  useEffect(() => { if (!composerOpen) setAgent({}); }, [composerOpen]);
   const [busy, setBusy] = useState(false);
   const [posted, setPosted] = useState<{ thread_id: string; file: string } | null>(null);
   const [showCommit, setShowCommit] = useState(false);
@@ -283,8 +289,10 @@ export default function DiffReview({
         question: q,
         session_id: sessionChoice === "__default__" ? null : sessionChoice,
         images: pics.urls,
+        agent_config: agent,
       });
       pics.clear();
+      setAgent({}); // a one-off choice
       // Stay in the diff: the comment appears inline under the line and the agent's answer streams there too.
       // The user can jump to the full discussion with the marker's "Open discussion" link.
       setPosted({ thread_id: r.thread_id, file: composer.file });
@@ -368,6 +376,9 @@ export default function DiffReview({
           <CopyLinesButton text={copyText ?? ""} testId="diff-copy-lines" />
           <button className="btn small" onClick={() => { setComposer(null); setRange(null); pics.clear(); }}>Cancel</button>
         </div>
+        {/* "Ask now" only: stashed comments run with the agent chosen in the review tray */}
+        <AgentPicker feature="diff" sessionId={sessionChoice === "__default__" ? composerDocSession : sessionChoice === "new" ? null : sessionChoice}
+          value={agent} onChange={setAgent} disabled={busy} />
         {!file.commentable && <div className="warn small">Comments can only be attached to files the reader can open (Markdown, text/source, .docx).</div>}
       </div>
     );
@@ -475,8 +486,8 @@ export default function DiffReview({
             onExtend={(i) => extendSelect(f.path, i)}
             onViewed={(v) => void setViewed(f, v)}
             onReload={() => void load()}
-            onAskFile={async (q, images) => {
-              const r = await post<{ thread_id: string }>("/diff/comments", { path: f.path, base, target, side: "file", line_no: null, line_text: "", hunk: f.unified.slice(0, 20000), question: q, images });
+            onAskFile={async (q, images, agentConfig) => {
+              const r = await post<{ thread_id: string }>("/diff/comments", { path: f.path, base, target, side: "file", line_no: null, line_text: "", hunk: f.unified.slice(0, 20000), question: q, images, agent_config: agentConfig });
               setPosted({ thread_id: r.thread_id, file: f.path });
               await load();
               window.setTimeout(() => setPosted(null), 6000);
@@ -492,6 +503,20 @@ export default function DiffReview({
       )}
     </div>
   );
+}
+
+/** The document's default session (a new diff discussion of `path` starts on it): what its agent picker resolves over. */
+function useDocSession(path: string | null): string | null {
+  const [found, setFound] = useState<{ path: string; id: string | null } | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    get<{ documents: { path: string; default_session_id: string | null }[] }>("/documents")
+      .then((r) => { if (live) setFound({ path, id: r.documents.find((d) => d.path === path)?.default_session_id ?? null }); })
+      .catch(() => { if (live) setFound({ path, id: null }); });
+    return () => { live = false; };
+  }, [path]);
+  return found?.path === path ? found.id : null;
 }
 
 function commentKey(side: string, text: string) {
@@ -517,7 +542,7 @@ function FileDiff({ file, lines, comments: allComments, pending, lastReview, col
   onViewed: (viewed: boolean) => void;
   onReload: () => void;
   /** ask the agent about all of this file's changes (like GitHub's per-file "Ask"): a discussion of the document */
-  onAskFile: (question: string, images: string[]) => Promise<void>;
+  onAskFile: (question: string, images: string[], agentConfig: AgentConfig) => Promise<void>;
 }) {
   const fileComments = allComments.filter((c) => c.diff.side === "file");
   const comments = allComments.filter((c) => c.diff.side !== "file");
@@ -525,15 +550,20 @@ function FileDiff({ file, lines, comments: allComments, pending, lastReview, col
   const [askBusy, setAskBusy] = useState(false);
   const [askErr, setAskErr] = useState<string | null>(null);
   const askPics = usePictures();
+  const [askAgent, setAskAgent] = useState<AgentConfig>({});
+  const askDocSession = useDocSession(asking !== null ? file.path : null);
+  const askOpen = asking !== null;
+  useEffect(() => { if (!askOpen) setAskAgent({}); }, [askOpen]);
   const ask = async () => {
     const q = asking?.trim() || (askPics.pictures.length ? picturesOnly(askPics.pictures.length) : "");
     if (!q) return;
     setAskBusy(true);
     setAskErr(null);
     try {
-      await onAskFile(q, askPics.urls);
+      await onAskFile(q, askPics.urls, askAgent);
       setAsking(null);
       askPics.clear();
+      setAskAgent({});
     } catch (e) {
       setAskErr((e as ApiError).message);
     } finally {
@@ -623,6 +653,7 @@ function FileDiff({ file, lines, comments: allComments, pending, lastReview, col
             <button className="btn small primary" disabled={askBusy || (!asking.trim() && !askPics.pictures.length)} onClick={() => void ask()} data-testid="diff-ask-file-send">Ask agent</button>
             <button className="btn small" onClick={() => setAsking(null)}>Cancel</button>
           </div>
+          <AgentPicker feature="diff" sessionId={askDocSession} value={askAgent} onChange={setAskAgent} disabled={askBusy} />
         </div>
       )}
       {!collapsed && fileComments.map((c) => (
@@ -731,15 +762,17 @@ function InlineThread({ comment, decision, onOpen, onChanged, testId = "diff-com
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState(true);
   const pics = usePictures();
+  const [agent, setAgent] = useState<AgentConfig>({}); // this reply's agent (over the discussion's session)
   const send = async () => {
     const text = reply.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
     if (!text) return;
     setBusy(true);
     setErr(null);
     try {
-      await post(`/threads/${comment.thread_id}/messages`, { text, images: pics.urls, answer_format: "markdown" });
+      await post(`/threads/${comment.thread_id}/messages`, { text, images: pics.urls, answer_format: "markdown", agent_config: agent });
       setReply("");
       pics.clear();
+      setAgent({});
       onChanged();
     } catch (e) {
       setErr((e as ApiError).message);
@@ -773,6 +806,7 @@ function InlineThread({ comment, decision, onOpen, onChanged, testId = "diff-com
                   <span className="diff-msg-text">{content}</span>
                 )}
                 <MessageImages threadId={m.thread_id ?? comment.thread_id} names={m.images} />
+                {m.role === "agent" && <AgentReceipt config={(m as { agent_config?: AgentConfig | null }).agent_config} />}
                 {m.role === "agent" && status !== "completed" && <span className={`chip status ${status}`}>{status}</span>}
               </div>
             );
@@ -781,6 +815,7 @@ function InlineThread({ comment, decision, onOpen, onChanged, testId = "diff-com
           <div className="diff-reply">
             <input value={reply} onChange={(e) => setReply(e.target.value)} placeholder={`Reply… (Enter to send; ${PASTE_HINT})`} disabled={busy} {...pics.handlers} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void send(); }} data-testid="diff-reply-input" />
             <button className="btn small" disabled={busy || (!reply.trim() && !pics.pictures.length)} onClick={() => void send()}>Reply</button>
+            <AgentPicker feature="diff" sessionId={comment.last_session_id ?? null} value={agent} onChange={setAgent} disabled={busy} />
           </div>
           {err && <div className="error-text small">{err}</div>}
         </>
@@ -806,6 +841,7 @@ function ReviewTray({ review, last, lastJob, summary, onSummary, sessions, onCha
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [sessionChoice, setSessionChoice] = useState<string>("__default__");
+  const [agent, setAgent] = useState<AgentConfig>({});
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     onError(null);
@@ -820,7 +856,8 @@ function ReviewTray({ review, last, lastJob, summary, onSummary, sessions, onCha
   const submit = () =>
     run(async () => {
       if (!review.id) return;
-      await post(`/reviews/${review.id}/submit`, { summary: summary.trim() || null, session_id: sessionChoice === "__default__" ? null : sessionChoice });
+      await post(`/reviews/${review.id}/submit`, { summary: summary.trim() || null, session_id: sessionChoice === "__default__" ? null : sessionChoice, agent_config: agent });
+      setAgent({}); // a one-off choice
       onSummary("");
       await onChanged();
     });
@@ -860,7 +897,7 @@ function ReviewTray({ review, last, lastJob, summary, onSummary, sessions, onCha
           <textarea rows={2} value={summary} onChange={(e) => onSummary(e.target.value)} placeholder="Overall note for the agent (optional)" data-testid="review-summary" />
           <div className="row">
             <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)}>
-              <option value="__default__">Document sessions (default)</option>
+              <option value="__default__">New review session (default)</option>
               <SessionOptions sessions={sessions.filter((s) => s.origin !== "preview" && s.origin !== "priority" && s.origin !== "render")} render={(s) => (
                 <option key={s.id} value={s.id}>{s.provider} · {s.display_name ?? s.short_id ?? s.id.slice(0, 8)}</option>
               )} />
@@ -870,6 +907,7 @@ function ReviewTray({ review, last, lastJob, summary, onSummary, sessions, onCha
             </button>
             <span className="muted small">One agent run handles all comments: it edits for the ones it addresses, replies to questions, skips the rest.</span>
           </div>
+          <AgentPicker feature="diff" sessionId={sessionChoice === "__default__" ? null : sessionChoice} value={agent} onChange={setAgent} disabled={busy} />
         </div>
       )}
       {last && (
@@ -877,6 +915,7 @@ function ReviewTray({ review, last, lastJob, summary, onSummary, sessions, onCha
           <div className="label">
             Last review · {last.status === "submitted" ? (lastJob ? `running (${lastJob.status})` : "running") : last.status}
             {last.finished_at && <span className="muted small"> · {utc8(last.finished_at)}</span>}
+            {" "}<AgentReceipt config={(last as Review & { agent_config?: AgentConfig | null }).agent_config} />
           </div>
           {last.status === "submitted" && lastJob?.activity.length ? <ul className="activity">{lastJob.activity.slice(-4).map((a, i) => <li key={i}>{a}</li>)}</ul> : null}
           {last.result?.summary && <div className="small">{String(last.result.summary)}</div>}

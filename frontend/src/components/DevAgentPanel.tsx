@@ -11,6 +11,8 @@ import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures"
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
 import { chooseAction } from "./Confirm";
+import { AgentPicker, type AgentConfig } from "./AgentPreferences";
+import { agentConfigOf, syncedChoice } from "./agentChoice";
 
 export const DEV_KINDS: { id: string; label: string; hint: string; pr?: boolean }[] = [
   { id: "implement", label: "Implement", hint: "Plan from the wiki, edit, add tests, build and test" },
@@ -139,6 +141,8 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   const fileView = view === "file" && !!activeFile;
   const [busy, setBusy] = useState(false);
   const [modelChoice, setModelChoice] = useState<ModelChoiceValue | null>(null);
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({}); // this message's agent (preferences of "development")
+  const pickers = syncedChoice(setModelChoice, setAgentCfg); // one choice of agent / model between the two pickers
   const [err, setErr] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [skills, setSkills] = useState<{ skills: Skill[]; note: string | null } | null>(null);
@@ -191,7 +195,8 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
     if (!activeFile) return;
     setErr(null);
     try {
-      await put(`/dev/workspaces/${dev.id}/file-session`, { root: activeFile.root, file: activeFile.path, session_id: sid || null });
+      await put(`/dev/workspaces/${dev.id}/file-session`, { root: activeFile.root, file: activeFile.path, session_id: sid || null,
+        agent_config: sid === "new" ? agentConfigOf(agentCfg) : undefined });
       setTarget("__new__");
       await onReload();
       onSessionsChanged();
@@ -215,8 +220,10 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
       const r = await post<{ job_id: string; thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, {
         text: body, kind, thread_id: targetThread?.id, anchor, context: chosen.length ? { files: chosen } : undefined,
         model_choice: modelChoice ?? undefined, images: pics.urls, answer_format: targetThread ? undefined : answerFormat,
+        agent_config: agentConfigOf(agentCfg),
       });
       setModelChoice(null);
+      setAgentCfg({});
       if (kind === "rebase") setKind("ask");
       setText("");
       pics.clear();
@@ -364,7 +371,8 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
         <textarea ref={composer} value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder={`${DEV_KINDS.find((k) => k.id === kind)?.hint ?? ""} (${PASTE_HINT})`}
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} data-testid="dev-input" />
         <div className="row">
-          <ModelChoice value={modelChoice} onChange={setModelChoice} session={lastSession ?? null} />
+          <ModelChoice value={modelChoice} onChange={pickers.onModelChoice} session={lastSession ?? null} />
+          <AgentPicker feature="development" sessionId={sessionId} value={agentCfg} onChange={pickers.onAgentConfig} disabled={running || busy} />
           <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
           <span className="spacer" />
           <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || running || busy} onClick={() => void send()} data-testid="dev-send">{running ? "Working…" : "Send"}</button>

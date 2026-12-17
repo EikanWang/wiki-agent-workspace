@@ -5,7 +5,8 @@
    as a draft, opened in the Designer. The conversation is kept in the workspace, so it can be continued later. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Diag, requestId, sget, spost, storePath } from "../agentStudioApi";
-import AgentCliChoice, { answeringWith, type CliChoice } from "./AgentCliChoice";
+import { type AgentConfig, AgentPicker, AgentReceipt } from "../AgentPreferences";
+import { answeringWith, useStudioAgent } from "./AgentCliChoice";
 import { cap, errText } from "./common";
 
 export const PROJECT_EXAMPLE = "A project for our support team: answer customer questions from the documents we paste in, with the sources, and have the facts checked before I see the answer. Also a separate check of a draft reply before it is sent.";
@@ -16,7 +17,7 @@ interface PlanAgent { name: string; instructions: string; interface: { inputs?: 
 interface Plan { valid: boolean; project: { name: string; summary: string }; workflows: PlanWorkflow[]; agents: PlanAgent[]; diagnostics: Diag[]; live: { provider: string; model: string } }
 interface Message {
   message: string; seq: number; role: "author" | "agent"; mode: "discuss" | "propose"; text: string; status: "pending" | "done" | "failed"; error: string | null;
-  meta: { questions?: Question[]; ready?: boolean; assumptions?: string[]; unrealised?: boolean; diagnostics?: Diag[]; created?: Created; answers?: { to: string } };
+  meta: { questions?: Question[]; ready?: boolean; assumptions?: string[]; unrealised?: boolean; diagnostics?: Diag[]; created?: Created; answers?: { to: string }; agent?: AgentConfig };
   plan: Plan | null; planStatus: "open" | "created" | "discarded" | "superseded" | null; answered: boolean;
 }
 interface Thread { thread: string; title: string; provider: string; model: string; variant: string; project: { project: string; name: string | null } | null; messages: Message[] }
@@ -54,7 +55,9 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
   const [thread, setThread] = useState<Thread | null>(null);
   const startThread = useRetryPost<Thread>("planner-thread", thread?.thread);
   const postTurn = useRetryPost<{ answer: string }>("planner-msg", thread?.thread);
-  const [cli, setCli] = useState<CliChoice>({ provider: "", model: "", variant: "" });
+  // the agent of the next conversation: this action's own choice over the Studio agent preferences
+  const [agent, setAgent] = useState<AgentConfig>({});
+  const chosen = useStudioAgent(agent, status?.providers);
   const [text, setText] = useState("");
   // the author's choices and own answers to the questions of the agent's last answer (`to`), sent with any message
   const [draft, setDraft] = useState<{ to: string; by: Record<string, Answer> } | null>(null);
@@ -127,9 +130,10 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
   const start = async () => {
     setError(null); setBusy(true);
     try {
-      const t = await startThread(`${base}/planner/threads`, { provider: cli.provider, model: cli.model.trim(), variant: cli.variant });
+      const t = await startThread(`${base}/planner/threads`, { agent });
       want.current = t.thread;
       setThread(t); setDraft(null); setAwaiting(null);
+      setAgent({});  // a one-off choice: the next conversation starts from the preferences again
       setStatus((s) => s && { ...s, threads: [{ thread: t.thread, title: t.title, provider: t.provider, model: t.model, variant: t.variant, messages: 0, project: null }, ...s.threads] });
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
@@ -197,15 +201,17 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
         asks about what is unclear (pick an answer or type your own), then plans a project: its workflows, step by step, and the Agents they use. You review the plan;
         nothing is created until you choose Create project.</p>
       {!status.available ? <div className="small error-text" role="alert" data-testid="as-pa-unavailable">The Project Agent is unavailable: {status.reason}</div> : (
-        <form className="as-row as-pa-choose" onSubmit={(e) => { e.preventDefault(); if (cli.provider && !busy) void start(); }}>
-          <AgentCliChoice providers={status.providers} value={cli} onChange={setCli} disabled={busy} test="as-pa" />
-          <button className="btn small primary" disabled={!cli.provider || busy} data-testid="as-pa-start"
+        <form className="as-row as-pa-choose" onSubmit={(e) => { e.preventDefault(); if (chosen.ok && !busy) void start(); }}>
+          <span className="small">Answered by</span>
+          <AgentPicker feature="studio" value={agent} onChange={setAgent} disabled={busy} />
+          <button className="btn small primary" disabled={!chosen.ok || busy} data-testid="as-pa-start"
             title="Start a conversation: each message is sent to this agent CLI on this host">Start</button>
+          {chosen.problem && <span className="small muted" data-testid="as-pa-agent-problem">{chosen.problem}</span>}
         </form>
       )}
       {status.available && <p className="small muted" data-testid="as-pa-scope">By starting, you opt in to sending each message to the agent CLI you choose, on this
         host, together with the conversation so far and what Studio&apos;s workflows can do. The conversation is kept in this workspace, so you can come back to it.</p>}
-      {status.available && cli.provider && <p className="small muted">{String(status.behaviour[cli.provider] ?? "")}</p>}
+      {status.available && chosen.ok && <p className="small muted">{String(status.behaviour[chosen.provider] ?? "")}</p>}
       {!!status.threads.length && <div className="small muted" data-testid="as-pa-threads">Earlier conversations:
         <ul>{status.threads.map((t) => <li key={t.thread} data-testid="as-pa-thread-row" data-thread={t.thread}>
           <button className="link-btn" disabled={busy} onClick={() => open(t.thread)} data-testid="as-pa-thread" data-project={t.project ?? ""}>{t.title}</button>
@@ -311,6 +317,7 @@ function PlannerMessage({ m, busy, closed, latest, questions, agents, onAgents, 
       {m.status === "pending" ? <div className="small muted">thinking…</div>
         : m.status === "failed" ? <div className="small error-text" data-testid="as-pa-failed">No answer: {m.error}</div>
           : <div className="as-pa-text" data-testid="as-pa-reply">{m.text}</div>}
+      {m.status === "done" && m.meta.agent && <div className="small muted" data-testid="as-pa-answered-with">Answered with <AgentReceipt config={m.meta.agent} /></div>}
       {qs.length > 0 && (questions ?? <ul className="small" data-testid="as-pa-asked">{qs.map((q) => <li key={q.id}>{q.question}{q.choices.length ? <span className="muted"> ({q.choices.join(" · ")})</span> : null}</li>)}</ul>)}
       {m.meta.ready && !p && <div className="small muted" data-testid="as-pa-ready">The agent has what it needs: choose Plan project when you are ready.</div>}
       {!!m.meta.assumptions?.length && <div className="small muted" data-testid="as-pa-assumptions">Assumed: {m.meta.assumptions.join("; ")}</div>}

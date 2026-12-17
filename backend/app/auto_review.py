@@ -221,5 +221,9 @@ def status(ctx: Any, owner: str) -> dict[str, Any]:
     now = time.time()
     conf = settings((kv_get(ctx, "github_hub_prefs", {}) or {}).get("auto_review"))
     used = sum(1 for t in st.get("started") or [] if now - t < HOUR)
+    from .review_agents import per_wiki, safe_resolve
+
     return {"active": bool(allowed(ctx)) and conf["enabled"], "last": st.get("last"), "recent": list(reversed(st.get("log") or []))[:10],
-            "started_last_hour": used, "room": max(0, conf["per_hour"] - used)}
+            "started_last_hour": used, "room": max(0, conf["per_hour"] - used),
+            # what automatic reviews run with: the review preferences of the wiki each one runs in
+            "agent_config": safe_resolve(ctx, "review", project=default_wiki(ctx)), "agent_scopes": per_wiki(ctx, "review", default_wiki(ctx))}

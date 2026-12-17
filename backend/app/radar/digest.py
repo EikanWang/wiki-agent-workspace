@@ -11,7 +11,7 @@ import logging
 import re
 from typing import Any
 
-from ..insights import llm
+from ..insights import agents, llm
 from ..insights import pipeline as pl
 from . import news
 from . import settings as st
@@ -243,7 +243,7 @@ async def make_daily(ctx: Any, day: str, j: dict[str, Any] | None = None) -> dic
         t["new"] = norm(t["name"]) not in known
     new = ins.new_names(text)
     store.save_digest(ctx, "daily", day, text, {"items": len(its), "topics": topics, "top": [str(i) for i in meta.get("top") or [] if str(i) in ids][:20],
-                                               "llm": _who(ctx), "new": len(new), "new_names": [ins.new_key(n) for n in new],
+                                               "llm": _who(ctx), "agent_configs": agents.receipts(j), "new": len(new), "new_names": [ins.new_key(n) for n in new],
                                                "known": {"label": label, "days": ndays, "unmarked": dropped[:100]},
                                                **({"check": chk, "check_line": registry.summary(chk)} if chk else {})})
     return {"day": day, "topics": len(topics), "new": len(new)}

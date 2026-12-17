@@ -26,9 +26,10 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from . import gh_limits
+from . import gh_limits, review_agents
 from .errors import ApiError
 from .github_hub import require_owner_mutating
+from .agent_prefs import AgentConfig
 
 log = logging.getLogger("waw.batch_review")
 
@@ -43,7 +44,8 @@ DEFAULT_QUESTION = ("Review this pull request: correctness, performance, tests, 
 _TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
 _queue: list[str] = []                    # PR keys ("owner/repo#n", lower case) waiting, in order
-_items: dict[str, dict[str, Any]] = {}    # key → {owner, repo, number, question, workspace_id, login, auto, kind}
+_items: dict[str, dict[str, Any]] = {}    # key → {owner, repo, number, question, workspace_id, login, auto, kind, agent_config}
+_configs: dict[str, dict[str, Any]] = {}  # key → the agent chosen for it (queued / running; empty: the review defaults)
 _running: dict[str, str] = {}             # key → "preparing" | "reviewing"
 _failed: dict[str, dict[str, Any]] = {}   # key → {error, at}; cleared when the PR is queued again
 _auto: dict[str, str] = {}                # key → "new" | "changed" | "issue": queued / running as an automatic review / analysis
@@ -65,6 +67,7 @@ def reset() -> None:
     _failed.clear()
     _auto.clear()
     _kinds.clear()
+    _configs.clear()
     _state.update(started=0, finished=0)
 
 
@@ -75,7 +78,7 @@ def pr_key(repo: str, number: int) -> str:
 def status() -> dict[str, Any]:
     """For the Reviews list: what waits, what runs, what failed (with why)."""
     return {"queued": list(_queue), "running": dict(_running), "failed": dict(_failed), "auto": dict(_auto), "issues": dict(_kinds),
-            "concurrency": CONCURRENCY,
+            "agent_configs": {k: dict(v) for k, v in _configs.items() if v}, "concurrency": CONCURRENCY,
             "max_prs": MAX_PRS, **_state}
 
 
@@ -89,6 +92,7 @@ class BatchReviewIn(BaseModel):
     question: str | None = Field(None, max_length=20000)
     # wiki for repositories that have none yet; default: the wiki of this request (X-Workspace)
     workspace_id: str | None = None
+    agent_config: AgentConfig | None = None  # the agent for these reviews (empty: the review defaults)
 
 
 class BatchCancelIn(BaseModel):
@@ -105,7 +109,10 @@ async def start_batch_review(body: BatchReviewIn, auth: tuple[Any, str] = Depend
     if wiki and ctx.workspaces is not None and wiki not in ctx.workspaces.runtimes:
         raise ApiError(400, "WORKSPACE_NOT_OPEN", "choose a folder that is open in this window")
     question = (body.question or "").strip() or DEFAULT_QUESTION
+    action = review_agents.clean(body.agent_config)
+    effective = review_agents.resolve(ctx, "review", project=wiki, action=action)
     active = agent_review_states(ctx)
+    per_pr: dict[str, dict[str, Any]] = {}  # a PR whose repository keeps its discussions in another wiki: its preferences
     queued: list[str] = []
     skipped: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -117,19 +124,68 @@ async def start_batch_review(body: BatchReviewIn, auth: tuple[Any, str] = Depend
         if key in seen:
             continue
         seen.add(key)
-        why = add(parts[0], parts[1], p.number, question=question, workspace_id=wiki, login=login, active=active)
+        why = add(parts[0], parts[1], p.number, question=question, workspace_id=wiki, login=login, active=active, agent_config=action)
         if why:
             skipped.append({"pr": key, "reason": why})
         else:
             queued.append(key)
+            target = target_wiki(ctx, p.repo, wiki)
+            if target and target != wiki:
+                per_pr[key] = review_agents.resolve(ctx, "review", project=target, action=action)
     start_workers(ctx)
-    return {"queued": queued, "skipped": skipped, "status": status()}
+    return {"queued": queued, "skipped": skipped, "agent_config": effective, "agent_configs": per_pr, "status": status()}
+
+
+def target_wiki(ctx: Any, repo: str, given: str | None) -> str | None:
+    """The wiki a review (an analysis) of `repo` runs in, as start_review picks it: the repository's agent wiki when
+    it is open, else the one given (the request's). Its preferences (the project layer) are the run's."""
+    from .github_hub import repo_wiki
+
+    wiki = repo_wiki(ctx, repo.lower())
+    if wiki and ctx.workspaces is not None and wiki in ctx.workspaces.runtimes:
+        return wiki
+    return given or None
+
+
+class SingleReviewIn(BaseModel):
+    question: str | None = Field(None, max_length=20000)
+    workspace_id: str | None = None  # wiki for a repository that has none yet (default: this request's)
+    agent_config: AgentConfig | None = None  # the agent for this review (empty: the review defaults)
+
+
+@router.post("/github/pr/{owner}/{repo}/{number}/agent-review", status_code=202)
+async def start_single_review(owner: str, repo: str, number: int, body: SingleReviewIn,
+                              auth: tuple[Any, str] = Depends(require_owner_mutating)):
+    """The PR tab's **Agent review** with the agent you chose: starts at once (not through the queue)."""
+    from .github_hub import _check_names, agent_review_states
+
+    ctx, login = auth
+    _check_names(owner, repo)
+    wiki = body.workspace_id or ctx.workspace_id or None
+    if wiki and ctx.workspaces is not None and wiki not in ctx.workspaces.runtimes:
+        raise ApiError(400, "WORKSPACE_NOT_OPEN", "choose a folder that is open in this window")
+    key = pr_key(f"{owner}/{repo}", number)
+    if key in _running or key in _items or (agent_review_states(ctx).get(key) or {}).get("state") == "running":
+        raise ApiError(409, "ALREADY_REVIEWING", "the agent is already reviewing it")
+    action = review_agents.clean(body.agent_config)
+    effective = review_agents.resolve(ctx, "review", project=target_wiki(ctx, f"{owner}/{repo}", wiki), action=action)
+    item = {"owner": owner, "repo": repo, "number": number, "question": (body.question or "").strip() or DEFAULT_QUESTION,
+            "workspace_id": wiki, "login": login, "auto": None, "kind": "pr", "agent_config": action}
+    # reserved until start_review has registered the review: a second start meanwhile (another tab, a batch, an
+    # automatic review) sees it running instead of starting the same review again
+    _running[key] = "preparing"
+    try:
+        job_id = await start_review(ctx, item)
+    finally:
+        _running.pop(key, None)
+    return {"job_id": job_id, "agent_config": review_agents.job_config(ctx, job_id) or effective}
 
 
 def add(owner: str, repo: str, number: int, *, question: str, workspace_id: str | None, login: str,
-        active: dict[str, dict[str, Any]], auto: str | None = None, kind: str = "pr") -> str | None:
+        active: dict[str, dict[str, Any]], auto: str | None = None, kind: str = "pr",
+        agent_config: dict[str, Any] | None = None) -> str | None:
     """Queue one PR's review (auto: why an automatic review queues it; kind "issue": an issue's root-cause
-    analysis); → why it was not queued, or None."""
+    analysis; agent_config: the agent chosen for it, empty: the review defaults); → why it was not queued, or None."""
     key = pr_key(f"{owner}/{repo}", number)
     if key in _running or key in _items:
         return "already queued"
@@ -137,7 +193,8 @@ def add(owner: str, repo: str, number: int, *, question: str, workspace_id: str 
         return "the agent is already analyzing it" if kind == "issue" else "the agent is already reviewing it"
     _failed.pop(key, None)
     _items[key] = {"owner": owner, "repo": repo, "number": number, "question": question, "workspace_id": workspace_id, "login": login,
-                   "auto": auto, "kind": kind}
+                   "auto": auto, "kind": kind, "agent_config": review_agents.clean(agent_config)}
+    _configs[key] = _items[key]["agent_config"]
     _queue.append(key)
     if auto:
         _auto[key] = auto
@@ -158,6 +215,7 @@ async def cancel_batch_review(body: BatchCancelIn, auth: tuple[Any, str] = Depen
         _items.pop(k, None)
         _auto.pop(k, None)
         _kinds.pop(k, None)
+        _configs.pop(k, None)
     return {"removed": removed, "status": status()}
 
 
@@ -190,6 +248,7 @@ async def _worker(ctx: Any) -> None:
         finally:
             _running.pop(key, None)
             _auto.pop(key, None)
+            _configs.pop(key, None)
             if key not in _failed:
                 _kinds.pop(key, None)
             _state["finished"] += 1
@@ -230,13 +289,22 @@ async def start_review(ctx: Any, item: dict[str, Any]) -> str:
     sctx = replace(ctx, documents=rt.docs, locks=rt.locks, watcher=rt.watcher, workspace_id=rt.id, workspace_root=rt.root)
     opened = rt.docs.open_document(data["doc_path"])
     r = await ThreadService(sctx).create_thread(opened["document_id"], ThreadCreateIn(
-        version_sha256=opened["sha256"], question=item["question"], whole_document=True, pr_review=not issue))
+        version_sha256=opened["sha256"], question=item["question"], whole_document=True, pr_review=not issue,
+        session_id="new",  # its own session: a review's one-off agent never becomes the document's (the next review's)
+        **agent_fields(item.get("agent_config"))))
     if issue:
         from . import issue_watch
 
         issue_watch.register_analysis(ctx, f"{full}#{number}", job_id=r["job_id"], thread_id=r["thread_id"], workspace_id=rt.id,
                                       doc_path=data["doc_path"], auto=bool(item.get("auto")), updated_at=found.get("updated_at"))
     return r["job_id"]
+
+
+def agent_fields(action: dict[str, Any] | None) -> dict[str, Any]:
+    """The ThreadCreateIn fields of the agent chosen for a review (an analysis): the discussion resolves it over the
+    preferences of its feature ("review" for a PR's review, "root_cause" for an issue's analysis)."""
+    action = review_agents.clean(action)
+    return {"agent_config": action} if action else {}
 
 
 async def _wait_job(ctx: Any, job_id: str) -> None:

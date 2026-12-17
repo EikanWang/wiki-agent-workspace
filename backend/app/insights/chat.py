@@ -66,7 +66,15 @@ def discussion_doc(ctx: Any, repo: str, key: str) -> dict[str, Any] | None:
         p = chat_snapshot_path(rt.docs.snapshots_dir, rt.id, d.path) if d is not None else None
         if d is None or d.hidden or p is None or not p.is_file():
             return None
-        return {"path": d.path, "document_id": d.id, "workspace_id": rt.id}
+        return {"path": d.path, "document_id": d.id, "workspace_id": rt.id, "default_session_id": d.default_session_id}
+
+
+def discussion_lookup(ctx: Any, repo: str, key: str) -> dict[str, Any]:
+    """The material's discussion document (null before the first one) and the wiki folder its discussions run in (the
+    project of their agent preferences): the document's, else the primary one a new discussion goes to."""
+    doc = discussion_doc(ctx, repo, key)
+    primary = ctx.workspaces.primary.id if ctx.workspaces is not None else None
+    return {"discussion": doc, "workspace_id": doc["workspace_id"] if doc else primary}
 
 
 def mark_discussion(ctx: Any, repo: str, key: str, workspace_id: str, norm: str) -> None:

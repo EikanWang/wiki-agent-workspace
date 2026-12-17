@@ -43,6 +43,7 @@ from pydantic import BaseModel
 from .errors import ApiError
 from .github_hub import require_owner, require_owner_mutating
 from .kv import kv_get, kv_put
+from .review_agents import AgentConfig
 
 if TYPE_CHECKING:
     from .deps import AppContext
@@ -113,6 +114,8 @@ def clean_settings(patch: dict[str, Any], cur: dict[str, Any]) -> dict[str, Any]
         if mode not in ("agent", "api"):
             raise ApiError(400, "INVALID_SETTING", "model.mode must be agent or api")
         out["model"] = {"mode": mode, **{k: (str(m[k]).strip()[:300] or None) if m.get(k) else None for k in ("provider", "model", "variant")}}
+        if isinstance(m.get("instructions"), str) and m["instructions"].strip():
+            out["model"]["instructions"] = m["instructions"][:20000]
     return out
 
 
@@ -547,16 +550,37 @@ def parse_json(text: str) -> Any:
     return None
 
 
-async def ask_model(ctx: AppContext, prompt: str, title: str) -> str:
-    """One read-only turn of the model chosen for review learning: the app's agent or the Repo Insights endpoint."""
+async def ask_model(ctx: AppContext, prompt: str, title: str, *, action: dict[str, Any] | None = None,
+                    receipt: dict[str, Any] | None = None) -> str:
+    """One read-only turn of the model chosen for review learning: the app's agent (the learning defaults, the
+    settings' choice over them, `action` over both) or the Repo Insights endpoint. `receipt`: what ran."""
     m = load_settings(ctx)["model"]
-    if m["mode"] == "api":
+    if m["mode"] == "api" and not action:
+        if receipt is not None:
+            receipt.clear()
+            receipt.update({"endpoint": "insights"})
         from .insights.llm import complete
 
         return await complete(ctx, "review_learning", prompt, as_json=True)
+    from . import review_agents
     from .review_priority import run_turn
 
-    return await run_turn(ctx, m, prompt, title)
+    choice = over(review_agents.clean({k: v for k, v in m.items() if k != "mode"}), review_agents.clean(action))
+    return await run_turn(ctx, choice, prompt, title, feature="learning", receipt=receipt)
+
+
+def over(saved: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+    """The action's choice over the settings' one, as two preference layers: a model and level belong to the agent
+    they were chosen with, so an action naming another agent (or clearing it) drops the saved model and level, and
+    an action naming another model drops the saved level."""
+    out = dict(saved)
+    if "provider" in action and (action["provider"] or None) != (saved.get("provider") or None):
+        out.pop("model", None)
+        out.pop("variant", None)
+    elif "model" in action and (action["model"] or None) != (saved.get("model") or None):
+        out.pop("variant", None)
+    out.update(action)
+    return {k: v for k, v in out.items() if v not in (None, "")} | {k: v for k, v in action.items() if v == ""}
 
 
 def _norm(t: str) -> str:
@@ -638,7 +662,7 @@ def apply_changes(ctx: AppContext, repo: str, changes: Any, case_ids: list[str])
     return done
 
 
-async def distill(ctx: AppContext) -> dict[str, Any]:
+async def distill(ctx: AppContext, action: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read the cases not distilled yet (per repository) and propose lesson changes; one run at a time. Called while
     a run is going, it asks that run for another pass, so cases recorded meanwhile are not left waiting."""
     global _again
@@ -648,7 +672,7 @@ async def distill(ctx: AppContext) -> dict[str, Any]:
     async with _lock:
         _failed.clear()
         run: dict[str, Any] = {"totals": {"cases": 0, "added": 0, "revised": 0, "confirmed": 0, "contradicted": 0, "classified": 0},
-                               "errors": {}}
+                               "errors": {}, "action": action or None, "agent_config": None}
         await _distill_once(ctx, run)
         while _again and pending_cases(ctx, exclude_failed=True):
             await _distill_once(ctx, run)
@@ -679,7 +703,12 @@ async def _distill_once(ctx: AppContext, run: dict[str, Any]) -> None:
         try:
             with ctx.db.read() as s:
                 ls = [lesson_dict(r, _pred(s, r)) for r in s.query(ReviewLesson).filter(ReviewLesson.scope.in_([repo, "*"]))]
-            data = parse_json(await ask_model(ctx, distill_prompt(repo, cs, ls), f"Review learning: {repo}"))
+            receipt: dict[str, Any] = {}
+            try:
+                answer = await ask_model(ctx, distill_prompt(repo, cs, ls), f"Review learning: {repo}", action=run.get("action"), receipt=receipt)
+            finally:
+                run["agent_config"] = receipt or run["agent_config"]
+            data = parse_json(answer)
             if data is None:
                 raise ApiError(502, "BAD_ANSWER", "the model did not answer with JSON")
             got = apply_changes(ctx, repo, data.get("changes") if isinstance(data, dict) else data, [c["id"] for c in cs])
@@ -694,7 +723,7 @@ async def _distill_once(ctx: AppContext, run: dict[str, Any]) -> None:
             errors[repo] = msg
             _failed.add(repo)
     state = {"error": "; ".join(f"{r}: {m}" for r, m in errors.items()) or None, "errors": errors,
-             "last_run": _iso(_now()), "last": totals}
+             "last_run": _iso(_now()), "last": totals, "agent_config": run.get("agent_config")}
     kv_put(ctx, STATE_KEY, state)
 
 
@@ -799,6 +828,11 @@ class TeachDraftIn(BaseModel):
     path: str = ""
     line_text: str = ""
     author: str | None = None
+    agent_config: AgentConfig | None = None  # the agent that words it (empty: the learning settings / defaults)
+
+
+class DistillIn(BaseModel):
+    agent_config: AgentConfig | None = None  # the agent for this run (empty: the learning settings / defaults)
 
 
 def _scope(v: str) -> str:
@@ -877,11 +911,13 @@ def put_settings(body: SettingsIn, auth: tuple[AppContext, str] = Depends(requir
 
 
 @router.post("/review-learning/distill")
-async def post_distill(auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+async def post_distill(body: DistillIn | None = None, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    from . import review_agents
+
     ctx = auth[0]
     if not pending_cases(ctx):
         return {**load_state(ctx), "nothing": True}
-    t = asyncio.get_running_loop().create_task(distill(ctx))
+    t = asyncio.get_running_loop().create_task(distill(ctx, review_agents.clean(body.agent_config if body else None) or None))
     _tasks.add(t)
     t.add_done_callback(_tasks.discard)
     await asyncio.sleep(0)
@@ -1041,11 +1077,15 @@ async def teach_draft(body: TeachDraftIn, auth: tuple[AppContext, str] = Depends
         f"Comment:\n{body.body[:4000]}",
         'Reply with ONLY a JSON object: {"text": "<the lesson>"}',
     ])
-    data = parse_json(await ask_model(auth[0], prompt, f"Review learning: {body.repo}"))
+    from . import review_agents
+
+    receipt: dict[str, Any] = {}
+    data = parse_json(await ask_model(auth[0], prompt, f"Review learning: {body.repo}", action=review_agents.clean(body.agent_config) or None,
+                                      receipt=receipt))
     text = str((data or {}).get("text") or "").strip() if isinstance(data, dict) else ""
     if not text:
         raise ApiError(502, "BAD_ANSWER", "the model did not suggest a lesson")
-    return {"text": text[:1000]}
+    return {"text": text[:1000], "agent_config": receipt or None}
 
 
 # ---------------------------------------------------------------------- enforcement

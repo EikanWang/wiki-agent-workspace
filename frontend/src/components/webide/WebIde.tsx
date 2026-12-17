@@ -6,6 +6,8 @@ import monaco from "./monaco";
 import type * as M from "monaco-editor";
 import { AgentSession, ApiError, DevWorkspace, Thread, get, post, put, subscribeGlobal } from "../../api";
 import ModelChoice, { ModelChoiceValue } from "../ModelChoice";
+import { AgentPicker, type AgentConfig } from "../AgentPreferences";
+import { agentConfigOf, syncedChoice } from "../agentChoice";
 import { CodeAnchor, EditorFiles, FileRef, FileScope, anchorOf, scopeFiles } from "../DevAgentPanel";
 import { CORE_LSP, LSP_LANGS, LspClient, LspStatus } from "./lsp";
 import UmlDiagram from "./UmlDiagram";
@@ -49,7 +51,7 @@ const NAV_MIN_LINES = 5; // a cursor move this far (by a jump, not typing) is a 
 
 const isDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches;
 
-export interface AgentRequest { kind: string; text: string; context: Record<string, unknown>; anchor?: CodeAnchor; threadId?: string; image?: string; modelChoice?: ModelChoiceValue | null; images?: string[]; answerFormat?: AnswerFormat }
+export interface AgentRequest { kind: string; text: string; context: Record<string, unknown>; anchor?: CodeAnchor; threadId?: string; image?: string; modelChoice?: ModelChoiceValue | null; images?: string[]; answerFormat?: AnswerFormat; agentConfig?: AgentConfig }
 
 /** image: a picture that goes with the question (a PDF page / area); label: what it shows */
 interface DiscussBox { anchor: CodeAnchor | null; top: number; left: number; image?: string | null; label?: string }
@@ -510,11 +512,11 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
   }, [currentAnchor]);
   const openDiscussRef = useRef(openDiscuss);
   openDiscussRef.current = openDiscuss;
-  const sendDiscuss = async (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat) => {
+  const sendDiscuss = async (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat, agentConfig?: AgentConfig) => {
     const anchor = discuss?.anchor ?? undefined;
     await saveAll();
     const filesOf = scopeFiles(scope, filesNow());
-    await askRef.current({ kind, text, anchor, image: discuss?.image ?? undefined, modelChoice, images, answerFormat,
+    await askRef.current({ kind, text, anchor, image: discuss?.image ?? undefined, modelChoice, images, answerFormat, agentConfig,
       context: { ...(anchor ? {} : agentContext(kind)), ...(discuss?.label ? { page: discuss.label } : {}),
         ...(anchor && !anchor.start_line && anchor.quote ? { page_text: anchor.quote } : {}), ...(filesOf.length ? { files: filesOf } : {}) } });
     setDiscuss(null);
@@ -1419,12 +1421,14 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
   files: EditorFiles;
   onCancel: () => void;
   /** `answerFormat`: the form of the new discussion's answers */
-  onSend: (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat) => Promise<void>;
+  onSend: (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
 }) {
   const [text, setText] = useState("");
   const pics = usePictures();
   const [kind, setKind] = useState("ask");
   const [modelChoice, setModelChoice] = useState<ModelChoiceValue | null>(null);
+  const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
+  const pickers = syncedChoice(setModelChoice, setAgentCfg); // one choice of agent / model between the two pickers
   const [answerFormat, setAnswerFormat] = useConversationFormat(null);
   const [scope, setScope] = useState<FileScope>(box.anchor ? "none" : files.selected.length ? "selected" : "current");
   const [busy, setBusy] = useState(false);
@@ -1435,7 +1439,7 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
     setBusy(true);
     setErr(null);
     try {
-      await onSend(q, kind, scope, modelChoice, pics.urls, answerFormat);
+      await onSend(q, kind, scope, modelChoice, pics.urls, answerFormat, agentConfigOf(agentCfg));
     } catch (e) {
       setErr((e as ApiError).message);
       setBusy(false);
@@ -1467,7 +1471,7 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
         <span className="spacer" />
         <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || busy} onClick={() => void send()} data-testid="webide-discuss-send">{busy ? "Sending…" : "Send"}</button>
       </div>
-      <div className="row nowrap"><ModelChoice value={modelChoice} onChange={setModelChoice} session={session ?? null} /><AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} /></div>
+      <div className="row nowrap"><ModelChoice value={modelChoice} onChange={pickers.onModelChoice} session={session ?? null} /><AgentPicker feature="development" sessionId={session?.id} value={agentCfg} onChange={pickers.onAgentConfig} disabled={busy} /><AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} /></div>
       {err && <div className="error-text small">{err}</div>}
       <div className="muted small">Enter sends · Shift+Enter new line · the answer appears in the agent panel</div>
     </div>

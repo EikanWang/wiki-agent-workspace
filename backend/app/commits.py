@@ -18,6 +18,8 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from . import agent_actions
+from .agent_prefs import AgentConfig
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict
 from .gitinfo import git_info, git_run
@@ -147,16 +149,12 @@ class CommitService:
         assert self.ctx.providers and self.ctx.jobs
         svc = SessionService(self.ctx)
         if body.session_id:
+            # the chosen session drafts it, in its own conversation; an agent chosen for this draft alone runs only
+            # this turn (agent_dispatch), the session keeps its agent, model and history
             sess = svc.get(body.session_id)
+            agent = agent_actions.on_session(self.ctx, "commit", sess, body.agent_config)
         else:
-            provider = self.ctx.providers.default_provider()
-            if not provider:
-                raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
-            sess = await svc.create_for_provider(provider, "Commit messages")
-            with self.ctx.db.write() as s:
-                r = s.get(type(sess), sess.id)
-                if r:
-                    r.origin = "commit"
+            sess, agent = await agent_actions.fresh_session(self.ctx, "commit", "Commit messages", "commit", action=body.agent_config)
         prompt = (
             "Write a Git commit message for the following changes to a Markdown wiki / repository.\n"
             "Rules: first line is a concise imperative subject of at most 72 characters; then a blank line; then a short "
@@ -167,8 +165,9 @@ class CommitService:
             + "```diff\n" + shown + "\n```"
         )
         job_id = self.ctx.jobs.enqueue_turn(session_id=sess.id, thread_id=None, prompt=prompt,
-                                            context={"commit_draft": True, "paths": rels}, agent_message_id=None, kind="commit_draft")
-        return {"job_id": job_id, "session_id": sess.id, "files": rels, "diff_chars": len(diff), "truncated": truncated}
+                                            context={"commit_draft": True, "paths": rels, **agent}, agent_message_id=None, kind="commit_draft")
+        return {"job_id": job_id, "session_id": sess.id, "files": rels, "diff_chars": len(diff), "truncated": truncated,
+                "agent_config": agent["_agent_effective"]}
 
     # ------------------------------------------------------------------ commit
     def commit(self, body: "CommitIn") -> dict[str, Any]:
@@ -301,6 +300,7 @@ def _gh_logged_in(gh: str) -> bool:
 class DraftIn(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=400)
     session_id: str | None = None
+    agent_config: AgentConfig | None = None
 
 
 class CommitIn(BaseModel):

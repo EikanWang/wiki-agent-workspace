@@ -178,7 +178,10 @@ def clean_agent(agent: Any) -> dict[str, Any]:
 
     def choice(c: Any) -> dict[str, Any]:
         c = c if isinstance(c, dict) else {}
-        return {k: (str(c[k]).strip()[:300] or None) if c.get(k) else None for k in ("provider", "model", "variant")}
+        out = {k: (str(c[k]).strip()[:300] or None) if c.get(k) else None for k in ("provider", "model", "variant")}
+        if isinstance(c.get("instructions"), str) and c["instructions"].strip():  # added to the background turns' prompt
+            out["instructions"] = c["instructions"][:20000]
+        return out
     return {"enabled": bool(agent.get("enabled")), "summary": choice(agent.get("summary")), "decision": choice(agent.get("decision"))}
 
 
@@ -443,13 +446,46 @@ _workers: list[asyncio.Task] = []
 _state: dict[str, Any] = {"last_run": None, "classified": 0, "files_summarizing": 0, "errors": 0}
 
 
-def fingerprint(item: dict[str, Any], prefs: dict[str, Any]) -> str:
+def agent_cfg(ctx: Any, choice: dict[str, Any] | None) -> dict[str, Any]:
+    """The configuration a background turn of `choice` runs with (resolved over the background preferences: agent,
+    model, level, instructions)."""
+    from . import review_agents
+
+    act = {k: v for k, v in review_agents.clean(choice or {}).items() if k != "system_id"}
+    cfg = review_agents.safe_resolve(ctx, "background", action=act or None) if ctx is not None else None
+    return _key_fields(cfg if cfg is not None else act)
+
+
+def _key_fields(cfg: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in cfg.items() if v not in (None, "") and k in ("provider", "model", "variant", "instructions")}
+
+
+def cfg_key(cfg: dict[str, Any] | None) -> str:
+    """A short key of a configuration (agent_cfg, or the receipt of a turn: what its job was dispatched with)."""
+    return hashlib.sha256(json.dumps(_key_fields(cfg or {}), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def agent_key(ctx: Any, choice: dict[str, Any] | None) -> str:
+    """A short key of agent_cfg, so cached answers follow a change of any of its fields."""
+    return cfg_key(agent_cfg(ctx, choice))
+
+
+def agents_key(ctx: Any, prefs: dict[str, Any]) -> str:
+    """The key of both agents a classification runs: the decision's and the file summaries' (a level decided from
+    summaries of another configuration is decided again)."""
+    agent = prefs["priority_agent"]
+    return agent_key(ctx, agent["decision"]) + ":" + agent_key(ctx, agent.get("summary"))
+
+
+def fingerprint(item: dict[str, Any], prefs: dict[str, Any], decision: str | None = None) -> str:
+    """decision: agents_key of the turns (else the saved decision and summary choices as they are)."""
     desc = json.dumps([[lv["id"], lv["name"], lv["descriptions"]] for lv in prefs["priority_levels"]], ensure_ascii=False)
     pr = json.dumps([item.get("updated_at"), item.get("title"), item.get("draft"), sorted(lb["name"] for lb in item.get("labels") or []),
                      item.get("additions"), item.get("deletions"),
                      *([item.get("requested_by"), item.get("requested_by_roles"), item.get("author_roles")] if item.get("requested_by_roles") or item.get("author_roles") else [])],
                     ensure_ascii=False)
-    return hashlib.sha256((pr + "\0" + desc + "\0" + json.dumps(prefs["priority_agent"]["decision"])).encode()).hexdigest()[:20]
+    agent = decision if decision is not None else json.dumps([prefs["priority_agent"]["decision"], prefs["priority_agent"].get("summary")])
+    return hashlib.sha256((pr + "\0" + desc + "\0" + agent).encode()).hexdigest()[:20]
 
 
 def results(ctx: Any) -> dict[str, dict[str, Any]]:
@@ -465,7 +501,7 @@ def _save_result(ctx: Any, key: str, res: dict[str, Any]) -> None:
     kv_put(ctx, RESULTS_KEY, allres)
 
 
-def needs_agent(item: dict[str, Any], prefs: dict[str, Any], res: dict[str, Any] | None) -> bool:
+def needs_agent(item: dict[str, Any], prefs: dict[str, Any], res: dict[str, Any] | None, decision: str | None = None) -> bool:
     agent = prefs["priority_agent"]
     if not agent.get("enabled") or not any(lv["descriptions"] for lv in prefs["priority_levels"]):
         return False
@@ -477,17 +513,18 @@ def needs_agent(item: dict[str, Any], prefs: dict[str, Any], res: dict[str, Any]
         return False  # already the most urgent: the agent cannot raise it
     if key in _forced:
         return True
-    return not res or res.get("fingerprint") != fingerprint(item, prefs)
+    return not res or res.get("fingerprint") != fingerprint(item, prefs, decision)
 
 
 def schedule(ctx: Any, items: list[dict[str, Any]], prefs: dict[str, Any]) -> int:
     """Queue the PRs that need the agent; start the workers. Returns how many are queued or running."""
     allres = results(ctx)
+    decision = agents_key(ctx, prefs) if prefs["priority_agent"].get("enabled") else None
     for it in items:
         key = pr_key(it)
         if key in _running or key in _queue:
             continue
-        if needs_agent(it, prefs, allres.get(key)):
+        if needs_agent(it, prefs, allres.get(key), decision):
             _items[key] = it
             _queue.append(key)
     alive = [w for w in _workers if not w.done()]
@@ -528,18 +565,30 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def run_turn(ctx: Any, choice: dict[str, Any], prompt: str, title: str) -> str:
-    """One read-only agent turn in a fresh session (hidden from session pickers); its final text."""
+async def run_turn(ctx: Any, choice: dict[str, Any], prompt: str, title: str, *, feature: str | None = None,
+                   receipt: dict[str, Any] | None = None) -> str:
+    """One read-only agent turn in a fresh session (hidden from session pickers); its final text.
+
+    feature ("background", "learning"): `choice` is that feature's action, resolved over its saved defaults (and
+    the job records what ran in `receipt`). Without one (Insights) the turn runs exactly the given choice."""
+    from . import review_agents
     from .models import AgentSession, Job, JobEvent
     from .sessions import ModelChoiceIn, SessionService
 
     if ctx.jobs is None or ctx.providers is None:
         raise ApiError(503, "PROVIDER_UNAVAILABLE", "agents are not available")
-    sess = await SessionService(ctx).session_for_model(None, ModelChoiceIn(**{k: choice.get(k) for k in ("provider", "model", "variant")}), title)
-    with ctx.db.write() as s:
-        row = s.get(AgentSession, sess.id)
-        if row is not None:
-            row.origin = "priority"
+    extra: dict[str, Any] = {}
+    if feature:
+        from .agent_actions import fresh_session
+
+        action = {k: v for k, v in review_agents.clean(choice).items() if k != "system_id"}  # (no teams here)
+        sess, extra = await fresh_session(ctx, feature, title, "priority", action=action or None)
+    else:
+        sess = await SessionService(ctx).session_for_model(None, ModelChoiceIn(**{k: choice.get(k) for k in ("provider", "model", "variant")}), title)
+        with ctx.db.write() as s:
+            row = s.get(AgentSession, sess.id)
+            if row is not None:
+                row.origin = "priority"
     work = Path(ctx.settings.state_dir) / "priority-work"
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
     done: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -556,8 +605,11 @@ async def run_turn(ctx: Any, choice: dict[str, Any], prompt: str, title: str) ->
             else:
                 done.set_exception(ApiError(502, "AGENT_FAILED", msg or f"the agent's turn ended: {st}"))
 
-    ctx.jobs.enqueue_turn(session_id=sess.id, thread_id=None, prompt=prompt, context={"_cwd": str(work), "_read_only": True},
-                          agent_message_id=None, kind="priority", on_complete=on_complete)
+    job_id = ctx.jobs.enqueue_turn(session_id=sess.id, thread_id=None, prompt=prompt, context={"_cwd": str(work), "_read_only": True, **extra},
+                                   agent_message_id=None, kind="priority", on_complete=on_complete)
+    if receipt is not None:  # what the dispatch runs (recorded when it was queued)
+        receipt.clear()
+        receipt.update(review_agents.job_config(ctx, job_id) or (extra.get("_agent_effective") or {}))
     return await asyncio.wait_for(done, TURN_TIMEOUT)
 
 
@@ -580,10 +632,21 @@ async def _fetch_pr(ctx: Any, item: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-async def summarize_files(ctx: Any, pr: dict[str, Any], files: list[dict[str, Any]], choice: dict[str, Any]) -> dict[str, str]:
-    """file hash → summary, from the cache or new summarization turns (≤ BATCH_CHARS each; a big file in parts)."""
-    cache: dict[str, str] = kv_get(ctx, SUMMARIES_KEY, {})
-    out = {h: cache[h] for f in files if (h := file_hash(f)) in cache}
+async def summarize_files(ctx: Any, pr: dict[str, Any], files: list[dict[str, Any]], choice: dict[str, Any],
+                          receipt: dict[str, Any] | None = None) -> dict[str, str]:
+    """file hash → summary, from the cache or new summarization turns (≤ BATCH_CHARS each; a big file in parts). The
+    cache is per summary configuration (agent_key): another agent, model, level or instructions summarizes again.
+    `receipt`: what summarized them (the turns run now, else what wrote the cached summaries). The configuration is
+    resolved once, here: every turn of the pass runs it (each field fixed, an unset one explicitly cleared), so
+    preferences changed midway never mix models under one receipt or one cache key."""
+    cache: dict[str, Any] = kv_get(ctx, SUMMARIES_KEY, {})
+    frozen = agent_cfg(ctx, choice)
+    pinned = {k: frozen.get(k, "") for k in ("provider", "model", "variant", "instructions") if k in frozen or k != "provider"}
+    ak = cfg_key(frozen)
+    ck = lambda h: f"{ak}:{h}"  # noqa: E731
+    text = lambda v: v.get("text") if isinstance(v, dict) else v  # noqa: E731
+    out = {h: text(cache[ck(h)]) for f in files if ck(h := file_hash(f)) in cache}
+    cached_by = next((v.get("agent_config") for f in files if isinstance(v := cache.get(ck(file_hash(f))), dict) and v.get("agent_config")), None)
     todo = [f for f in files if file_hash(f) not in out]
     items: list[tuple[str, str, str]] = []
     parts_of: dict[str, list[str]] = {}
@@ -598,7 +661,8 @@ async def summarize_files(ctx: Any, pr: dict[str, Any], files: list[dict[str, An
     _state["files_summarizing"] += len(todo)
     try:
         for batch in batches(items):
-            text = await run_turn(ctx, choice, summary_prompt(batch, pr), f"PR priority: summaries of {pr['repo']}#{pr['number']}")
+            text = await run_turn(ctx, pinned, summary_prompt(batch, pr), f"PR priority: summaries of {pr['repo']}#{pr['number']}",
+                                  feature="background", receipt=receipt)
             data = parse_json(text)
             for x in data.get("files") or []:
                 if isinstance(x, dict) and x.get("id"):
@@ -610,11 +674,13 @@ async def summarize_files(ctx: Any, pr: dict[str, Any], files: list[dict[str, An
         s = texts[0] if len(ids) == 1 else " ".join(f"(part {n + 1}) {t}" for n, t in enumerate(texts) if t)
         if s:
             out[h] = s
-            cache[h] = s
+            cache[ck(h)] = {"text": s, "agent_config": dict(receipt) if receipt else frozen}
     if len(cache) > 4000:
         for k in list(cache)[: len(cache) - 4000]:
             cache.pop(k, None)
     kv_put(ctx, SUMMARIES_KEY, cache)
+    if receipt is not None and not receipt and out:  # every summary from the cache
+        receipt.update(cached_by or frozen)
     return out
 
 
@@ -623,22 +689,27 @@ async def classify(ctx: Any, item: dict[str, Any]) -> dict[str, Any]:
 
     prefs = load_prefs(ctx)
     agent = prefs["priority_agent"]
+    # what the result is kept under: the configurations its turns were dispatched with (their receipts), else (no
+    # turn of that kind: a small diff's summaries) the one in force now, before anything is awaited
+    keys = {"decision": agent_key(ctx, agent["decision"]), "summary": agent_key(ctx, agent.get("summary"))}
     data = await _fetch_pr(ctx, item)
     pr, files = data["pr"], data["files"]
     total = sum(len(f.get("unified") or "") for f in files)
     shown: list[dict[str, Any]] = []
+    summary_receipt: dict[str, Any] = {}
+    receipt: dict[str, Any] = {}
     if total <= SMALL_DIFF:
         diff, summaries = "".join(f.get("unified") or "" for f in files), None
         shown = [{"path": f["path"], "additions": f.get("additions", 0), "deletions": f.get("deletions", 0), "summary": None,
                   "note": "small change: read in full" if f.get("unified") else "binary or too large"} for f in files]
     else:
         todo, named = plan_files(files)
-        sums = await summarize_files(ctx, pr, todo, agent["summary"])
+        sums = await summarize_files(ctx, pr, todo, agent["summary"], summary_receipt)
         summaries = [{"path": f["path"], "summary": sums.get(file_hash(f)), "additions": f.get("additions", 0), "deletions": f.get("deletions", 0)} for f in todo] + \
             [{"path": f["path"], "summary": None, "note": f["note"], "additions": f.get("additions", 0), "deletions": f.get("deletions", 0)} for f in named]
         diff, shown = None, summaries
     text = await run_turn(ctx, agent["decision"], decision_prompt(pr, item, prefs, files, diff, summaries),
-                          f"PR priority: {pr['repo']}#{pr['number']}")
+                          f"PR priority: {pr['repo']}#{pr['number']}", feature="background", receipt=receipt)
     order = [lv["id"] for lv in prefs["priority_levels"]]
     ans = parse_json(text)
     level = ans.get("level")
@@ -649,7 +720,9 @@ async def classify(ctx: Any, item: dict[str, Any]) -> dict[str, Any]:
         if level is None:
             raise ValueError(f"the agent chose an unknown level {ans.get('level')!r}")
     res = {"level": level, "reason": str(ans.get("reason") or "").strip()[:500], "matched": str(ans.get("matched") or "").strip()[:300],
-           "fingerprint": fingerprint(item, prefs), "at": _now(), "model": agent["decision"].get("model"),
+           "fingerprint": fingerprint(item, prefs, (cfg_key(receipt) if receipt else keys["decision"]) + ":"
+                                      + (cfg_key(summary_receipt) if summary_receipt else keys["summary"])), "at": _now(), "model": receipt.get("model") or agent["decision"].get("model"),
+           "agent_config": receipt or None, "summary_agent_config": summary_receipt or None,
            "mode": "diff" if diff is not None else "summaries", "files": shown[:200]}
     _save_result(ctx, pr_key(item), res)
     _state["classified"] += 1

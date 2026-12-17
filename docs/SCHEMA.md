@@ -180,7 +180,10 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 
 | Key | Value |
 | --- | --- |
-| `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. |
+| `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. Also the provider / model / variant of the global layer of agent preferences. |
+| `agent_prefs` | Agent preferences (`agent_prefs.py`): `{global: {system_id?, instructions?}, features: {<feature>: config}}`. A config is a partial `{provider, model, variant, system_id, instructions}` (strings; a missing field is inherited, `""` clears it; a model / variant is only stored with its provider). `<feature>` is one of `discussion`, `chat`, `local`, `machine`, `review`, `development`, `root_cause`, `diff`, `commit`, `preview`, `rendering`, `learning`, `analysis`, `background`, `studio`. |
+| `agent_prefs:project:<project>` | Per-project agent preferences `{<feature>: config}`; `<project>` defaults to a `workspaces.id`. |
+| `agent_prefs:session:<session>` | Per-session agent preferences `{<feature>: config}` (`<session>`: usually an `agent_sessions.id`). |
 | `agent_key_files` | API key files added to the key pool in the app (full paths, after `[agents] key_files`; never their content). |
 | `agent_key_auto_switch` | Automatic failover for API key files and environment scripts (boolean, defaults to `true`). |
 | `answer_format_default:<identity>` | The form new conversations of that sign-in start with: `"markdown"` (unset) or `"html"` (`html_answers.py`; `<identity>` is `token`, `github:<login>` or `google:<email>`). |
@@ -387,14 +390,14 @@ a rendering. At most one row per message and form; the message's own form has no
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `id` | UUID, PK | Job id (used by `GET /jobs/{id}/events`). |
-| `session_id` | FK `agent_sessions.id` | Session the turn runs in; jobs on the same session are serialized. |
+| `session_id` | FK `agent_sessions.id` | Session the turn runs in; single-agent jobs on the same session are serialized (by the session lock). A team job (`agent_config.dispatch` `"team"`), an `agentsys-answer` job and a job with `_agent_error` do not take the session's lock. |
 | `thread_id` | FK `threads.id`, nullable | Discussion (NULL for jobs that belong to none, e.g. previews). |
 | `kind` | `turn` \| `preview` \| `review` \| `commit_draft` \| `dev_draft` \| `priority` \| `render` \| `agentsys` \| `agentsys-answer` | Discussion turn, isolated preview run, triage of a submitted review, commit message draft, PR Development draft, PR Review priority turn, an answer rewritten in the other form (`message_renderings`; its thread is the answer's, so it goes with the discussion), a turn of an agent of an agent system's run, a discussion's answer given by an agent system's run (no CLI of its own: it relays the run's progress and result, does not take the session's lock, and stopping it stops the run). |
 | `status` | `queued` \| `running` \| `waiting_provider_permission` \| `completed` \| `failed` \| `cancelled` \| `interrupted` | `interrupted` = server stopped while the job was unfinished; never auto-retried. |
 | `error_code` | nullable | Stable code (`PROVIDER_AUTH_REQUIRED`, `SESSION_NOT_FOUND`, `SESSION_BUSY`, `PROVIDER_UNAVAILABLE`, `CANCELLED`, `INTERRUPTED`, …). |
 | `error_message` | nullable | Provider's actual error text (never secrets). |
-| `prompt` | TEXT | Exact prompt sent to the provider (question + verbatim quote + document context). |
-| `context_json` | JSON | `document_id`, `document_path`, `sha256`, `quote`, optional `preview_id`, `_cwd` for previews. |
+| `prompt` | TEXT | Stored base prompt (question + verbatim quote + document context). The extra instructions of the job's `agent_config` are not stored here: they are appended after this prompt when the turn runs. |
+| `context_json` | JSON | `document_id`, `document_path`, `sha256`, `quote`, optional `preview_id`, `_cwd` for previews. `agent_config`: the agent configuration resolved when the job was queued (`agent_dispatch.prepare`; provider, model, variant, system_id, instructions, team overrides, `dispatch: "team"` for a team run), the receipt results show; a retry copying it keeps it. `_agent_error`: `{code, message}` when the preferences could not be resolved; the job then fails without running any agent. |
 | `agent_message_id` | UUID, nullable (soft ref → `messages.id`) | Agent message this job fills in. |
 | `pending_permission_json` | JSON, nullable | The provider's open permission request while `waiting_provider_permission`. |
 | `created_at`, `started_at`, `finished_at` | DATETIME | Lifecycle. |
@@ -1692,7 +1695,7 @@ it.
 | `project_id` | TEXT FK → `project` | Project. |
 | `def_id` | TEXT FK → `definition` | The workflow the conversation is about (the Designer it was started in). |
 | `title` | TEXT | Title (`Discussion · <workflow>`; a v9 thread's `Copilot · <workflow>` reads as `Discussion · <workflow>`). |
-| `provider` | TEXT | The agent of the last answer (empty: none yet; the next message uses the app's default unless it chooses one). A v9 thread's answers continue with it. |
+| `provider` | TEXT | The agent of the last answer (empty: none yet; the next message uses the *Agent Studio* agent preferences, else the app's default, unless it chooses one). A v9 thread's answers continue with it. |
 | `model` | TEXT | The model of the last answer (empty: the agent's default). |
 | `variant` | TEXT | The reasoning level of the last answer (`011_copilot_variant`; empty: the model's default). A thread made before it continues with the level it saved. |
 | `created_by` | TEXT | Principal that started it (a thread is listed to its author only). |
@@ -1716,7 +1719,7 @@ One message of a Designer discussion: the author's, then the agent's answer to i
 | `error` | TEXT NULL | Why an answer failed. |
 | `proposal` | TEXT (JSON) NULL | A propose answer's design, its base working copy and digest, the base revisions of the Agents it changes, the diff, the diagnostics, the callers and the other users of a changed Agent. |
 | `proposal_status` | TEXT NULL | `open`, `applied` or `discarded`. |
-| `meta` | TEXT (JSON) | The base working copy of a pending answer; `choice` (`{provider, model, variant}` the answer runs with), `session` (the agent session), `job` (the running job, removed when it ends), `at` (when it was asked), `errorCode` (`CANCELLED` or `FAILED`); the questions and assumptions of the reply, whether it was ready to design, each attempt's observed provider, model and variant (`attempts`), and what Apply froze. |
+| `meta` | TEXT (JSON) | The base working copy of a pending answer; `choice` (`{provider, model, variant}` the answer runs with), `session` (the agent session), `job` (the running job, removed when it ends), `at` (when it was asked), `errorCode` (`CANCELLED` or `FAILED`), `agent_config` (the configuration the answer ran with, agent preferences feature `studio`: provider, model, variant, instructions; replaced by the runner's record when it ends) and `agent_action` (the message's own agent choice, reused by a retry); the questions and assumptions of the reply, whether it was ready to design, each attempt's observed provider, model and variant (`attempts`), and what Apply froze. |
 | `created_seq` | INTEGER | Clock value. |
 
 ### `planner_thread`

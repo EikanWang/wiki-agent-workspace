@@ -62,6 +62,7 @@ TIMEOUT = 600.0
 # the messages a turn of this process is answering now: a pending message not in it was interrupted (a restart)
 RUNNING: set[str] = set()
 ANSWERER = "copilot"  # the stored role of the agent's messages (the v9 table's value)
+FEATURE = "studio"  # agent_prefs feature of the discussion's turns
 
 
 def _now_iso() -> str:
@@ -185,6 +186,8 @@ def _message_view(row, t=None) -> dict[str, Any]:
             "job_id": meta.get("job") if out["status"] == "pending" else None, "session_id": meta.get("session"),
             "error_code": meta.get("errorCode") or ("FAILED" if out["status"] == "failed" else None),
             "error_message": out["error"], "choice": choice or None,
+            # what the answer ran with (agent_prefs "studio"): the runner's record, else what it was asked to run with
+            "agent_config": (meta.get("agent_config") or None) if out["role"] == "agent" else None,
             "turn_model": ({"model": seen.get("model") or choice.get("model"), "variant": seen.get("variant") or choice.get("variant"),
                             "reported": bool(seen.get("reported"))} if out["role"] == "agent" and (seen or choice) else None)}
     return out
@@ -308,7 +311,7 @@ def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[
             mid = "cm_" + service.new_id()[:14]
             meta = {"at": _now_iso(), "choice": pick}
             if role == ANSWERER:
-                meta |= {"base": base, "session": choice.get("session")}
+                meta |= {"base": base, "session": choice.get("session"), **_agent_meta(choice)}
             db.execute("INSERT INTO copilot_message(msg_id,thread_id,seq,role,mode,text,target,status,meta,created_seq) "
                        "VALUES(?,?,?,?,?,?,?,?,?,?)", (mid, thread_id, n + 1 + i, role, mode, txt, target, status,
                                                        service.canonical(meta), seq))
@@ -318,6 +321,16 @@ def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[
         return {"thread": t["thread_id"], "author": ids[0], "answer": ids[1]}
     return service.receipt(db, actor, "discussion.turn:" + thread_id, body.get("requestId"),
                            {**service.strip_key(body), "workflow": service.digest_of(base)}, make)
+
+
+def _agent_meta(choice: dict[str, Any]) -> dict[str, Any]:
+    """The agent configuration of an answer kept in its meta: the action's own choice and the resolved one."""
+    out: dict[str, Any] = {}
+    if isinstance(choice.get("agent"), dict):
+        out["agent_config"] = choice["agent"]
+    if choice.get("action"):
+        out["agent_action"] = choice["action"]
+    return out
 
 
 def _failed(db, actor: str, msg_id: str):
@@ -337,8 +350,11 @@ def check_retry(db, actor: str, msg_id: str) -> dict[str, Any]:
     row, t = _failed(db, actor, msg_id)
     meta = loads(row["meta"]) or {}
     c = meta.get("choice")
+    ran = meta.get("agent_config")
+    # the instructions it was asked with (its receipt: "" when none applied), for an answer that recorded them
+    said = {"instructions": ran.get("instructions") or ""} if isinstance(ran, dict) else {}
     if c and c.get("provider"):
-        return {"last": {**c, "session": meta.get("session")}}
+        return {"last": {**c, "session": meta.get("session"), "action": meta.get("agent_action") or {}, **said}}
     msgs = [_message_view(r) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
                                                  (row["thread_id"],))]
     return {"last": _last_choice(msgs, t)}
@@ -350,7 +366,7 @@ def retry_turn(db, actor: str, msg_id: str, choice: dict[str, Any]) -> dict[str,
     row, _ = _failed(db, actor, msg_id)
     pick = {k: choice.get(k) for k in ("provider", "model", "variant")}
     meta = {k: v for k, v in (loads(row["meta"]) or {}).items() if k in ("base",)}
-    meta |= {"at": _now_iso(), "choice": pick, "session": choice.get("session")}
+    meta |= {"at": _now_iso(), "choice": pick, "session": choice.get("session"), **_agent_meta(choice)}
     db.execute("UPDATE copilot_message SET status='pending', text='', error=NULL, proposal=NULL, proposal_status=NULL, "
                "meta=? WHERE msg_id=?", (service.canonical(meta), msg_id))
     db.execute("UPDATE copilot_thread SET updated_seq=?, provider=?, model=?, variant=? WHERE thread_id=?",
@@ -744,7 +760,9 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
     parts += ["", "The author's message:", words]
     meta = loads(ans["meta"]) or {}
     return "\n".join(parts), {"thread": dict(t), "base": base, "mode": ans["mode"], "agents": agents,
-                              "targets": targets, "choice": {**(meta.get("choice") or {}), "session": meta.get("session")}}
+                              "targets": targets, "choice": {**(meta.get("choice") or {}), "session": meta.get("session")},
+                              "agent": {"_agent_feature": FEATURE, "_agent_action": meta.get("agent_action") or {},
+                                        **({"_agent_effective": meta["agent_config"]} if isinstance(meta.get("agent_config"), dict) else {})}}
 
 
 def _node_at(body: dict[str, Any], path: str) -> Any:
@@ -1209,11 +1227,90 @@ class _savepoint:
 
 
 # --------------------------------------------------------------------------- one turn
-async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str) -> dict[str, Any]:
-    """The agent session that answers a message: `body` is the message's `model_choice` ({provider, model, variant};
-    none: the discussion's last session, else its last choice, else the app's default agent). The same session while
-    the choice is the same, a new one otherwise (`SessionService.session_for_model`, so other discussions keep
-    theirs). Refused as in any discussion: an agent the app does not enable or cannot start now, a malformed model."""
+def _action(agent: Any) -> dict[str, str]:
+    """The message's own agent choice (agent_config: provider, model, variant, instructions; a single agent)."""
+    from .. import agent_prefs
+
+    if agent is None:
+        return {}
+    if not isinstance(agent, dict):
+        raise bad("agent_config is {provider, model, variant, instructions}", location="agent_config")
+    try:
+        cfg = agent_prefs.AgentConfig(**agent)
+    except Exception:  # noqa: BLE001 - pydantic's own message is about its fields
+        raise bad("agent_config is {provider, model, variant, instructions} (short identifiers)", location="agent_config") from None
+    act = agent_prefs.config_dict(cfg)
+    if act.get("system_id"):  # refused, not dropped: the Designer's discussion is answered by a single agent
+        raise bad("the Designer's discussion is answered by a single agent, not an agent system", location="agent_config.system_id")
+    act.pop("system_id", None)
+    return act
+
+
+def _effective(ctx: Any, action: dict[str, str], session_id: str | None) -> dict[str, str]:
+    from .. import agent_prefs
+
+    eff = agent_prefs.resolve(ctx, FEATURE, session_id=session_id, action=action or None)
+    return {k: v for k, v in eff.items() if k != "system_id"}
+
+
+MODEL_KEYS = ("provider", "model", "variant")
+
+
+async def _exact_session(svc: Any, base: Any, target: dict[str, Any], title: str) -> Any:
+    """A session running exactly `target` (a resolved configuration or a choice an answer ran with): `base` when it
+    already does, else a new one. A model or reasoning level `target` leaves out is the provider's own default, never
+    filled in with the app's default model (that is `session_for_model`'s "default" of the legacy model picker)."""
+    from ..errors import ApiError
+    from ..sessions import clean_model
+
+    provider = target.get("provider") or (base.provider if base is not None else None) or svc.ctx.providers.default_provider()
+    if not provider:
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
+    svc.ctx.providers.get(provider)
+    model, variant = clean_model(target.get("model") or None, target.get("variant") or None)
+    if base is not None and (base.provider, base.model or None, base.variant or None) == (provider, model, variant):
+        return base
+    row = await svc._create_for_provider(provider, title or (base.display_name if base is not None else None))
+    return svc.set_model(row.id, model, variant)
+
+
+def _starting_point(base: Any, last: dict[str, Any] | None, prefs: dict[str, str]) -> dict[str, Any]:
+    """The choice an answer starts from: the discussion's session, else the choice it last ran with, else the
+    preferences."""
+    if base is not None:
+        return {"provider": base.provider, "model": base.model, "variant": base.variant}
+    if last and last.get("provider"):
+        return {k: last.get(k) for k in MODEL_KEYS}
+    return {k: prefs.get(k) for k in MODEL_KEYS}
+
+
+def kept_choice(start: dict[str, Any], action: dict[str, str]) -> dict[str, str]:
+    """What of the starting point (the session's agent / model / level) a partial action keeps: the agent unless the
+    action names another one (naming the same one changes nothing); the model too unless the action names a model;
+    the level too unless the action names a model or a level. A model or level the session runs without stays cleared
+    (""), never the one the preferences would give a new session."""
+    p = start.get("provider")
+    if not p or action.get("provider", p) != p:
+        return {}
+    if "model" in action:
+        return {"provider": p}
+    # kept as the session has them, "" for none (cleared: the preferences' model / level are not filled in again)
+    kept = {"provider": p, "model": start.get("model") or ""}
+    return kept | ({} if "variant" in action else {"variant": start.get("variant") or ""})
+
+
+async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str, *, agent: Any = None) -> dict[str, Any]:
+    """The agent session that answers a message.
+
+    `body` is the message's `model_choice` ({provider, model, variant}, the legacy picker) and `agent` its agent_config
+    (agent_prefs "studio": provider / model / variant and extra instructions, for this answer only). Only one of them
+    may choose the agent or model (both: refused, so that neither is silently ignored). With neither: the discussion's
+    last session, else the choice it last ran with, else the "studio" preferences. A retry (`last` from check_retry)
+    keeps the choice and instructions the failed answer was asked with unless the request replaces them: its saved
+    action never overrides an explicit model_choice, and an action that names only a model keeps the original agent.
+    The same session while the choice is the same, a new one otherwise (other discussions keep theirs). Refused as in
+    any discussion: an agent the app does not enable or cannot start now, a malformed model.
+    -> the choice, with `agent` (the configuration the turn runs with) and `action` (the one recorded with it)."""
     from ..agents.base import ProviderError
     from ..errors import ApiError
     from ..models import AgentSession
@@ -1222,9 +1319,21 @@ async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str) -
     if body is not None and not isinstance(body, dict):
         raise bad("model_choice is {provider, model, variant}", location="model_choice")
     try:
-        pick = ModelChoiceIn(**{k: body.get(k) for k in ("provider", "model", "variant") if body.get(k)}) if body else None
+        pick = ModelChoiceIn(**{k: body.get(k) for k in MODEL_KEYS if body.get(k)}) if body else None
     except Exception:  # noqa: BLE001 - pydantic's own message is about its fields
         raise bad("model_choice is {provider, model, variant} (short identifiers)", location="model_choice") from None
+    explicit = agent is not None
+    action = _action(agent) if explicit else dict((last or {}).get("action") or {})
+    names_model = any(k in action for k in MODEL_KEYS)
+    if explicit and names_model and pick is not None:
+        raise bad("choose the agent and model either in model_choice or in agent_config, not in both", location="agent_config")
+    if not explicit and (pick is not None or names_model):
+        # a retry with another model_choice: the saved action's agent / model no longer apply (its instructions do)
+        action = {k: v for k, v in action.items() if k not in MODEL_KEYS}
+        names_model = False
+    if last and "instructions" in last and "instructions" not in action:
+        # a retry: the instructions the failed answer ran with (its receipt), unless this request clears or replaces them
+        action["instructions"] = last["instructions"]
     svc = SessionService(ctx)
     base = None
     if last and last.get("session"):
@@ -1233,12 +1342,19 @@ async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str) -
         except ApiError:
             base = None
     try:
-        if pick is None and base is not None:
+        if names_model:
+            # this message's agent / model: what it names replaces the starting point; "" clears (the provider's default)
+            start = _starting_point(base, last, _effective(ctx, {}, None))
+            target = _effective(ctx, {**kept_choice(start, action), **action}, None)
+            sess = await _exact_session(svc, base, target, title)
+        elif pick is not None:
+            sess = await svc.session_for_model(base, pick, title)
+        elif base is not None:
             sess = base
         else:
-            if pick is None and last and last.get("provider"):
-                pick = ModelChoiceIn(provider=last["provider"], model=last.get("model"), variant=last.get("variant"))
-            sess = await svc.session_for_model(base, pick or ModelChoiceIn(), title)
+            # a new session for the choice the discussion last ran with (as it ran: a model it left out stays the
+            # provider's default), else for a discussion's first answer the agent of the preferences
+            sess = await _exact_session(svc, None, _starting_point(None, last, _effective(ctx, {}, None)), title)
         caps = await ctx.providers.capabilities(sess.provider)
     except ProviderError as exc:
         raise ApiError(409, "provider_unavailable", exc.message, location="model_choice.provider") from None
@@ -1250,7 +1366,12 @@ async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str) -
             row = s.get(AgentSession, sess.id)
             if row is not None:
                 row.origin = "agentsys"  # (design turns: not offered in the app's session pickers)
-    return {"provider": sess.provider, "model": sess.model, "variant": sess.variant, "session": sess.id}
+    # what the turn runs with: the session's agent and model (they are the choice), the action's / preferences' rest
+    eff = {k: v for k, v in _effective(ctx, {k: v for k, v in action.items() if k not in MODEL_KEYS}, sess.id).items()
+           if k not in MODEL_KEYS}
+    eff |= {k: v for k, v in (("provider", sess.provider), ("model", sess.model), ("variant", sess.variant)) if v}
+    return {"provider": sess.provider, "model": sess.model, "variant": sess.variant, "session": sess.id,
+            "agent": eff, "action": action}
 
 
 def _scratch(ctx: Any, thread_id: str) -> Path:
@@ -1259,7 +1380,8 @@ def _scratch(ctx: Any, thread_id: str) -> Path:
     return cwd
 
 
-async def _ask(ctx: Any, session: Any, msg_id: str, sid: str, prompt: str, cwd: Path) -> tuple[str, dict[str, Any]]:
+async def _ask(ctx: Any, session: Any, msg_id: str, sid: str, prompt: str, cwd: Path,
+               agent: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """One turn of the discussion's session, as an ordinary job of the app's agent runner (streamed on
     /jobs/{id}/events, cancelled with /jobs/{id}/cancel, its permission requests relayed): its answer and who answered."""
     from ..models import Job, JobEvent
@@ -1279,7 +1401,7 @@ async def _ask(ctx: Any, session: Any, msg_id: str, sid: str, prompt: str, cwd: 
             done.set_result(res)
 
     jid = ctx.jobs.enqueue_turn(session_id=sid, thread_id=None, prompt=prompt, agent_message_id=None, kind="turn",
-                                context={"_cwd": str(cwd), "_read_only": True, "_skill_list": []},
+                                context={"_cwd": str(cwd), "_read_only": True, "_skill_list": [], **(agent or {})},
                                 on_complete=on_complete)
     await asyncio.to_thread(session.write, _note, msg_id, {"job": jid})
     try:
@@ -1289,6 +1411,13 @@ async def _ask(ctx: Any, session: Any, msg_id: str, sid: str, prompt: str, cwd: 
         raise RuntimeError(f"the agent took longer than {int(TIMEOUT)} s") from None
     if status == "cancelled":
         raise Cancelled(msg or "cancelled")
+    from ..review_agents import job_config
+
+    ran = job_config(ctx, jid)  # the configuration the runner recorded (the receipt of the answer)
+    if ran:
+        # (json_patch semantics: a field the run did not use is removed, not kept from what it was asked with)
+        await asyncio.to_thread(session.write, _note, msg_id, {"agent_config": {
+            k: ran.get(k) for k in ("provider", "model", "variant", "system_id", "instructions", *ran)}})
     if status != "completed":
         raise RuntimeError(f"{code}: {msg}" if code and msg else msg or f"the agent turn {status}")
     return text, {**HostAgentModel(ctx, cwd)._observed(jid), "job": jid}
@@ -1329,7 +1458,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
     attempts: list[dict[str, Any]] = []
     ask = prompt
     for attempt in range(REPAIRS + 2):
-        text, seen = await _ask(ctx, session, msg_id, choice["session"], ask, cwd)
+        text, seen = await _ask(ctx, session, msg_id, choice["session"], ask, cwd, info.get("agent"))
         got = _parse(text)
         attempts.append({"at": _now_iso(), "job": seen.get("job"),
                          "observed": {k: seen.get(k) for k in ("provider", "model", "variant", "reported")}})

@@ -15,6 +15,7 @@ import { CommentStyle, CommentStyleContext, DraftBox, GhDraft, GhThread, PrFile,
 import DefinitionPeek, { DefRequest } from "./DefinitionPeek";
 import { refreshLearningSummary } from "./ReviewLearning";
 import { SelectionPopover } from "./Reader";
+import { AgentConfig, AgentPicker, AgentReceipt } from "./AgentPreferences";
 import SelectionAsk from "./SelectionAsk";
 import ContextFolders from "./ContextFolders";
 import GhUser from "./GhUser";
@@ -54,7 +55,7 @@ export interface PrData {
 const FOLD_LINES = 400; // longer diffs start folded
 
 
-interface AgentReviewRun { job_id: string; thread_id: string; state: "running" | "done" | "failed"; added: number; replaced?: number; problem: string | null; started_at: string; lessons?: { id: string; text: string }[] }
+interface AgentReviewRun { job_id: string; thread_id: string; state: "running" | "done" | "failed"; added: number; replaced?: number; problem: string | null; started_at: string; lessons?: { id: string; text: string }[]; agent_config?: AgentConfig | null }
 interface Review { threads: GhThread[]; conversation: TlItem[]; drafts: GhDraft[]; pending_on_github: number | null; older_hidden: number; agent_reviews?: AgentReviewRun[];
   /** GitHub's timeline (comments, reviews, commits, events; "more": the hidden middle) and the side column's details */
   timeline?: TlItem[]; details?: ConvDetails;
@@ -86,7 +87,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   docReady: boolean;
   /** data loaded and a wiki is chosen: open the PR's discussion document in that folder */
   onReady: (workspaceId: string, docPath: string, title: string) => void;
-  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat) => Promise<void>;
+  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
   sessions: AgentSession[];
   defaultSessionId: string | null;
   defaultProvider: string | null;
@@ -94,6 +95,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const [data, setData] = useState<PrData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = usePersistentState<"overview" | "files">(`pr.tab.${repo}#${number}`, "overview");
+  const [reviewSheet, setReviewSheet] = useState<{ question: string; agent: AgentConfig; busy?: boolean; error?: string } | null>(null);
   const [sheet, setSheet] = useState<(SelectionAnchor & { pr_review?: boolean; about?: string }) | null>(null);
   const [pick, setPick] = useState("");
   const [layout, setLayout] = useState<"unified" | "split">(() => (localStorage.getItem("waw.prDiffLayout") as "unified" | "split") || "unified");
@@ -357,7 +359,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
               Open in Development
             </button>
           )}
-          <LocalRepo repo={p.repo} apiBase={apiBase} onOpenChat={onOpenChat} />
+          <LocalRepo repo={p.repo} apiBase={apiBase} wikiId={data.wiki_workspace_id} onOpenChat={onOpenChat} />
           {data.wiki_workspace_id && (
             <span className="muted small" title="The agent works in this wiki for this repository's pull requests">
               Agent wiki:{" "}
@@ -375,7 +377,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
               {prFolders.map((f) => <option key={f} value={f}>{f.endsWith("/") ? `📁 ${f}` : f}</option>)}
             </select>
           )}
-          <button className="btn small" disabled={!docReady || reviewing} onClick={() => setSheet({ ...wholeDocument(), pr_review: true })}
+          <button className="btn small" disabled={!docReady || reviewing} onClick={() => setReviewSheet({ question: AGENT_REVIEW_QUESTION, agent: {} })}
             title={docReady ? "The agent reviews the PR; its line comments appear in Files as suggestions you apply or discard (nothing is posted until you finish the review)" : "Choose the agent's wiki first"} data-testid="pr-agent-review">
             {reviewing ? "Agent reviewing…" : "Agent review"}
           </button>
@@ -437,6 +439,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
         <div className="banner" data-testid="pr-agent-review-done">
           The agent suggested {lastRun.added} comment(s){lastRun.replaced ? `, replacing ${lastRun.replaced} earlier undecided one(s)` : ""}{undecided !== lastRun.added ? ` (${undecided} undecided)` : ""}: open <button className="link-btn" onClick={() => setTab("files")}>Files</button>{generalDrafts.length > 0 && <> (general comments: <button className="link-btn" onClick={() => setTab("overview")}>Overview</button>)</>} and choose <b>Apply</b> or <b>Discard</b> for each; only applied ones are published with your review. <b>Details</b> on a comment shows its finding and evidence. {deleteAgentBtn("banner")}
           {lastRun.problem && <div className="muted small">Note: {lastRun.problem}</div>}
+          <AgentReceipt config={lastRun.agent_config} />
         </div>
       )}
       {lastRun && lastRun.state === "failed" && <div className="banner warn" data-testid="pr-agent-review-failed">Agent review: {lastRun.problem}</div>}
@@ -447,7 +450,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
           <ul>{lastRun.lessons!.map((l) => <li key={l.id}>{l.text}</li>)}</ul>
         </details>
       )}
-      {reviewing && <div className="banner small" data-testid="pr-agent-reviewing">The agent is reviewing this PR (follow it in the discussion panel); its comments appear in Files when it is done.</div>}
+      {reviewing && <div className="banner small" data-testid="pr-agent-reviewing">The agent is reviewing this PR (follow it in the discussion panel); its comments appear in Files when it is done. <AgentReceipt config={lastRun?.agent_config} /></div>}
       {notice && <div className="banner" data-testid="pr-notice">{notice} <a href={`${p.url}/files`} target="_blank" rel="noreferrer">See it on GitHub</a> <button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss">×</button></div>}
       {tab === "overview" ? (
         <div className="pr-body" data-testid="pr-overview" ref={overviewScroll}>
@@ -511,11 +514,36 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
           <DefinitionPeek key={apiBase} apiBase={apiBase} request={defReq} onClose={closeDef} />
         </div>
       )}
+      {reviewSheet && (
+        <div className="sheet-backdrop" onClick={() => setReviewSheet(null)}>
+          <div className="sheet popover" onClick={(e) => e.stopPropagation()} data-testid="pr-agent-review-sheet">
+            <b>Agent review</b>
+            <textarea rows={4} value={reviewSheet.question} onChange={(e) => setReviewSheet({ ...reviewSheet, question: e.target.value })} data-testid="pr-agent-review-question" />
+            <AgentPicker feature="review" project={data.wiki_workspace_id ?? undefined} value={reviewSheet.agent} onChange={(agent) => setReviewSheet({ ...reviewSheet, agent })} disabled={reviewSheet.busy} />
+            {reviewSheet.error && <div className="banner warn small">{reviewSheet.error}</div>}
+            <div className="row">
+              <button className="btn small primary" disabled={reviewSheet.busy || !reviewSheet.question.trim()} data-testid="pr-agent-review-start"
+                onClick={async () => {
+                  setReviewSheet({ ...reviewSheet, busy: true, error: undefined });
+                  try {
+                    await post(`/github/pr/${p.repo}/${p.number}/agent-review`, { question: reviewSheet.question, workspace_id: data.wiki_workspace_id, agent_config: reviewSheet.agent });
+                    setReviewSheet(null);
+                    await loadComments();
+                  } catch (e) {
+                    setReviewSheet({ ...reviewSheet, busy: false, error: e instanceof ApiError ? e.message : String(e) });
+                  }
+                }}>Start review</button>
+              <button className="btn small" onClick={() => setReviewSheet(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
       {sheet && (
         <div className="sheet-backdrop" onClick={() => setSheet(null)}>
           <div onClick={(e) => e.stopPropagation()}>
             <SelectionPopover anchor={sheet} style={{}} sessions={sessions} initialQuestion={sheet.pr_review ? AGENT_REVIEW_QUESTION : sheet.about ? `About ${sheet.about.endsWith("/") ? "the folder" : "the file"} \`${sheet.about}\` of this PR (its changes and the code around them): ` : undefined} defaultSessionId={defaultSessionId} defaultProvider={defaultProvider} className="sheet"
-              onSend={async (q, sid, mc, images, fmt) => { await onSend(sheet, q, sid, mc, images, fmt); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
+              agentProject={data.wiki_workspace_id ?? undefined}
+              onSend={async (q, sid, mc, images, fmt, agent) => { await onSend(sheet, q, sid, mc, images, fmt, agent); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
           </div>
         </div>
       )}
@@ -666,6 +694,7 @@ function PrDefer({ repo, number }: { repo: string; number: number }) {
 function AgentView({ repo, number }: { repo: string; number: number }) {
   const { queue } = useReviews();
   const [res, setRes] = useState<{ level: string | null; reason: string; matched: string; at: string; mode: string; error?: string;
+    agent_config?: AgentConfig | null; summary_agent_config?: AgentConfig | null;
     files?: { path: string; summary: string | null; note?: string; additions: number; deletions: number }[] } | null>(null);
   const on = !!queue?.prefs?.priority_agent?.enabled;
   const stamp = queue?.fetched_at;
@@ -679,6 +708,8 @@ function AgentView({ repo, number }: { repo: string; number: number }) {
       <summary className="small">🤖 Agent's view of the changes — {res.error ? `failed: ${res.error}` : `${res.level ?? "no level"}: ${res.reason}`}{res.at ? ` · ${utc8(res.at)}` : ""}</summary>
       {res.matched && <div className="small muted">Matches your description “{res.matched}”.</div>}
       {res.mode === "diff" && <div className="small muted">A small change: the agent read the whole diff.</div>}
+      {res.agent_config && <div className="small muted" data-testid="pr-agent-view-decision">Decided by <AgentReceipt config={res.agent_config} /></div>}
+      {res.summary_agent_config && <div className="small muted" data-testid="pr-agent-view-summary">Files summarized by <AgentReceipt config={res.summary_agent_config} /></div>}
       <ul className="pr-agent-files">
         {(res.files ?? []).map((f) => (
           <li key={f.path} className="small" data-testid="pr-agent-file"><code>{f.path}</code> <span className="add">+{f.additions}</span> <span className="del">−{f.deletions}</span>
@@ -743,6 +774,7 @@ function IssueView({ repo, number, workspaces, docReady, onReady }: {
   const available = workspaces.filter((w) => w.available);
   const [pick, setPick] = useState("");
   const shown = useRef("");
+  const [agent, setAgent] = useState<AgentConfig>({});
   const load = async (first = false) => {
     try {
       const r = await get<IssueData>(first ? `${base}?cached=true` : base);
@@ -776,13 +808,16 @@ function IssueView({ repo, number, workspaces, docReady, onReady }: {
     const t = setInterval(() => void get<IssueData>(`${base}?cached=true`).then((r) => setD((x) => (x ? { ...x, analysis: r.analysis } : r))).catch(() => undefined), 4000);
     return () => clearInterval(t);
   }, [analysing, base]);
+  // the wiki the analysis runs in (its preferences are the run's): the repository's, else the one chosen here
+  const targetWiki = d?.wiki_workspace_id || pick || available[0]?.id || undefined;
   const analyze = async () => {
-    const wiki = d?.wiki_workspace_id || pick || available[0]?.id;
+    const wiki = targetWiki;
     if (!d || !wiki) return;
     setBusy(true);
     try {
       if (!d.wiki_workspace_id) await put("/github/repo-wiki", { repo: d.repo, workspace_id: wiki });
-      await post(`${base}/analyze`, { workspace_id: wiki });
+      await post(`${base}/analyze`, { workspace_id: wiki, agent_config: agent });
+      setAgent({}); // a one-off choice: the next analysis starts from the defaults again
       await load();
     } catch (e) {
       setErr((e as ApiError).message);
@@ -842,10 +877,15 @@ function IssueView({ repo, number, workspaces, docReady, onReady }: {
             </select>
           )}
           {d.analysis && <span className={`git-badge ${d.analysis.state === "failed" ? "warn" : d.analysis.state === "done" ? "clean" : ""}`} title={d.analysis.error ?? (d.analysis.auto ? "Started by itself (Reviews → Issues)" : undefined)} data-testid="issue-analysis-state">{ANALYSIS_LABEL[d.analysis.state] ?? d.analysis.state}</span>}
+          {d.analysis?.agent_config && <AgentReceipt config={d.analysis.agent_config} />}
           <button className="btn small primary" disabled={busy || !!analysing || (!d.wiki_workspace_id && available.length === 0)} onClick={() => void analyze()}
             title={`The agent looks into the issue and the code in a discussion of this issue (nothing is posted to GitHub)${docReady ? "" : "; its wiki is chosen first"}`} data-testid="issue-analyze">
             {d.analysis ? "Analyze again" : "Analyze root cause"}
           </button>
+          <details className="small" data-testid="issue-analyze-agent">
+            <summary>Agent</summary>
+            <AgentPicker feature="root_cause" project={targetWiki} value={agent} onChange={setAgent} disabled={busy || !!analysing} />
+          </details>
           {checking && <span className="muted small" data-testid="issue-checking">from the local copy · checking GitHub…</span>}
           <CopyLink url={d.url} title={d.title} label={`${d.repo}#${d.number}`} testId="issue-copy-link" />
           <a className="btn small" href={d.url} target="_blank" rel="noreferrer">Open on GitHub</a>

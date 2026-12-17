@@ -469,11 +469,11 @@ def discussion_thread(name: str, thread_id: str, request: Request, ctx: AppConte
 async def discussion_message(name: str, thread_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                              ctx: AppContext = Depends(require_auth_mutating)):
     """The author's message ({text, mode: discuss | propose, target?, workflow: the working copy, model_choice?:
-    {provider, model, variant}}); the agent answers in the background, as a job of the app's agent runner (the
+    {provider, model, variant}, agent_config?: {provider, model, variant, instructions}}); the agent answers in the background, as a job of the app's agent runner (the
     answer's `job_id` streams on /jobs/{id}/events until it is no longer pending)."""
     h, actor = await _host_actor(ctx, name, request)
     got = await asyncio.to_thread(h.session.read, discussion.check_turn, actor, thread_id, body)
-    choice = await discussion.choose(ctx, got["last"], body.get("model_choice"), "Studio discussion")
+    choice = await discussion.choose(ctx, got["last"], body.get("model_choice"), "Studio discussion", agent=body.get("agent_config"))
     got = await asyncio.to_thread(h.session.write, discussion.add_turn, actor, thread_id, body, choice)
     if not got.get("replayed"):
         discussion.RUNNING.add(got["answer"])
@@ -489,7 +489,7 @@ async def discussion_retry(name: str, msg_id: str, request: Request, body: dict[
     h, actor = await _host_actor(ctx, name, request)
     got = await asyncio.to_thread(h.session.read, discussion.check_retry, actor, msg_id)
     last = got["last"] and ({**got["last"], "session": None} if body.get("session") == "new" else got["last"])
-    choice = await discussion.choose(ctx, last, body.get("model_choice"), "Studio discussion")
+    choice = await discussion.choose(ctx, last, body.get("model_choice"), "Studio discussion", agent=body.get("agent_config"))
     got = await asyncio.to_thread(h.session.write, discussion.retry_turn, actor, msg_id, choice)
     discussion.RUNNING.add(got["answer"])
     _spawn(ctx, discussion.answer(ctx, h.session, actor, got["answer"]))
@@ -521,9 +521,14 @@ def planner_status(name: str, request: Request, ctx: AppContext = Depends(requir
 @router.post("/stores/{name}/planner/threads", status_code=201)
 def planner_thread_new(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                        ctx: AppContext = Depends(require_auth_mutating)):
-    """Start a conversation about a new project with the agent CLI the author chose ({provider, model})."""
+    """Start a conversation about a new project with the agent CLI the author chose ({provider, model}, or `agent`:
+    a choice over the Studio agent preferences, instructions included)."""
     h = _host(ctx, name)
-    return h.session.write(planner.create_thread, _actor(request, h), body)
+    agent = planner.agent_choice(ctx, body)
+    got = h.session.write(planner.create_thread, _actor(request, h), body, agent)
+    if agent is not None and not got.get("replayed"):
+        planner.keep_instructions(ctx, got["thread"], agent["instructions"])
+    return got
 
 
 @router.get("/stores/{name}/planner/threads/{thread_id}")

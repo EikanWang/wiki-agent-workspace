@@ -15,7 +15,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import agent_systems
+from . import agent_actions, agent_dispatch, agent_prefs, agent_systems
+from .agent_prefs import AgentConfig
 from .discussion_evidence import saved_links
 from .studio import discussions as studio_discussions
 from . import anchors as anchoring
@@ -25,7 +26,7 @@ from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict, not_found, DOCUMENT_VERSION_CONFLICT, INVALID_ANCHOR
 from .models import AgentSession, AnchorHistory, Document, Job, JobEvent, Message, Thread
-from .sessions import ModelChoiceIn, SessionService
+from .sessions import ModelChoiceIn, SessionService, clean_model
 from .chats import action_message, build_chat_prompt, build_side_prompt, check_action, folder_name, is_chat_path
 from .development import is_dev_path
 from .documents import is_issue_path, is_pr_path
@@ -38,6 +39,8 @@ router = APIRouter()
 # ---------------------------------------------------------------------- prompt building
 
 PR_INLINE_CHARS = 60_000
+# the job context of a turn's agent configuration (agent_prefs; the shared dispatch records context["agent_config"])
+AGENT_KEYS = ("_agent_feature", "_agent_action", "_agent_new", "_agent_effective")
 
 
 def build_pr_prompt(*, question: str, quote: str, copy_text: str, copy_path: str, wiki_root: str, target: dict[str, Any] | None,
@@ -358,6 +361,8 @@ def thread_dict(s: Session, t: Thread, messages: list[Message], jobs_by_message:
                 "images": images.get(m.id, []),
                 "turn_model": models.get(m.job_id) if m.role == "agent" else None,
                 "agent_system": systems_.get(m.job_id) if m.role == "agent" and m.job_id else None,
+                # the agent configuration the answer actually ran with (agent_prefs), for its receipt
+                "agent_config": agent_actions.job_config(jobs_by_message.get(m.id)) if m.role == "agent" else None,
                 **forms.get(m.id, {}),
             }
             for m in messages
@@ -448,7 +453,9 @@ class ThreadService:
         return sess
 
     # ------------------------------------------------------------------ create
-    async def create_thread(self, doc_id: str, body: "ThreadCreateIn") -> dict[str, Any]:
+    async def create_thread(self, doc_id: str, body: "ThreadCreateIn", *, feature: str | None = None) -> dict[str, Any]:
+        """A new discussion and its first turn. `feature`: the agent_prefs feature whose preferences apply (default:
+        that of the document, _agent_feature)."""
         doc = self.docs.get_document(doc_id)
         model, sha = self._model(doc)
         if sha != body.version_sha256:
@@ -501,13 +508,42 @@ class ThreadService:
             body.start, body.end = res.start, res.end
             body.prefix = res.prefix if res.prefix is not None else body.prefix
             body.suffix = res.suffix if res.suffix is not None else body.suffix
+        # the agent: an explicit model / team / session choice, else this message's action (agent_config), else the
+        # side question's chat's team, else the preferences (agent_prefs) — an existing session keeps its own model
+        feature = feature or self._agent_feature(doc, pr_review=body.pr_review)
+        explicit_sess = body.session_id not in (None, "new")
+        base = self._base_session(doc, body.session_id)
+        action, eff = self._agent_resolve(feature, body.agent_config, base)
+        self._one_choice(body.model_choice, action)
         sys_id = body.model_choice.agent_system if body.model_choice is not None else None
-        if not sys_id and target is not None and target["kind"] == "side" and body.model_choice is None and body.side_of:
-            main_sys = agent_systems.thread_system(self.ctx, body.side_of)  # a side question of a chat a system answers
-            sys_id = main_sys["system_id"] if main_sys else None
-        workflow = await self._answerer(doc, sys_id, body.pr_review, bool(image or pasted))
+        soft = False  # a team of the preferences: skipped where it cannot answer
+        if body.model_choice is None and action.get("system_id"):
+            sys_id = action["system_id"]
+        elif body.model_choice is None and "system_id" not in action:
+            # (an inherited team stays unless the action clears it: the action's agent / model are then the team's
+            # overrides, agent_prefs team_provider / team_model / team_variant)
+            if target is not None and target["kind"] == "side" and body.side_of and not self._picks_model(action):
+                main_sys = agent_systems.thread_system(self.ctx, body.side_of)  # a side question of a chat a system answers
+                sys_id = main_sys["system_id"] if main_sys else None
+            if not sys_id and not explicit_sess and eff.get("system_id") and (feature == "review" or self._system_fits(doc, body.pr_review)):
+                sys_id, soft = eff["system_id"], True
+        # a PR review's team runs as the review job itself (JobManager's shared team dispatch, agent_dispatch): the
+        # job, its registration and its completion (the suggestions) are those of a single agent's review
+        shared_team = bool(sys_id) and feature == "review"
+        if shared_team:
+            self._check_shared_team(str(sys_id))
+            workflow = None
+        else:
+            try:
+                workflow = await self._answerer(doc, sys_id, body.pr_review, bool(image or pasted))
+            except ApiError:
+                if not soft:
+                    raise
+                sys_id, workflow = None, None
         if sys_id:
             sess = await self._session_for_new_thread(doc, None if body.session_id == "new" else body.session_id)
+        elif body.model_choice is None and self._wants_model(feature, action, base):
+            sess = await self._agent_session(doc, eff, base, temporary=self._picks_model(action))
         elif body.model_choice is not None:
             # a model chosen for this discussion: the session it starts from, if it already runs that model, else a new one
             base = None
@@ -633,9 +669,10 @@ class ThreadService:
         context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
         context |= self._instructions_ctx(doc, context)
         context |= self._skills_choice_ctx(doc, context)
+        context |= self._agent_ctx(feature, action, eff, sess, sys_id, fresh=base is None or base.id != sess.id)
         if workflow:
             job_id = self._workflow_answer(workflow, body.question, context, sess, thread_id, agent_msg_id, model.text, [])
-        elif sys_id:
+        elif sys_id and not shared_team:
             job_id = self._system_answer(sys_id, prompt, context, title=body.question, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id,
                                          workdir=self._chat_workdir(doc, dev_extra), side=target is not None and target["kind"] == "side")
         else:
@@ -652,7 +689,10 @@ class ThreadService:
         return {"thread_id": thread_id, "job_id": job_id, "session_id": sess.id, "message_id": user_msg_id, "agent_message_id": agent_msg_id}
 
     # ------------------------------------------------------------------ reply
-    async def add_message(self, thread_id: str, body: "MessageIn") -> dict[str, Any]:
+    async def add_message(self, thread_id: str, body: "MessageIn", *, feature: str | None = None,
+                          same_session: str | None = None) -> dict[str, Any]:
+        """A reply. `same_session` (a retry): the session the failed answer ran in, in place of the discussion's last
+        (not an explicit choice: the discussion's team still goes on)."""
         with self.ctx.db.read() as s:
             t = s.get(Thread, thread_id)
             if t is None:
@@ -662,24 +702,59 @@ class ThreadService:
         assert doc is not None
         prior = html_answers.trim_prior(said)  # (an HTML answer's page is for the user: the agent gets its summary)
         pasted = decode_pasted(body.images)
+        # a discussion the shared team dispatch answered (a PR review's, a diff question's team) goes on as that task
+        shared_prev = self._shared_team_of(thread_id)
+        feature = feature or (shared_prev[1] if shared_prev else None) or self._agent_feature(doc, thread=t)
         if body.session_id == "new":
-            sess = await self._new_default_session_for_thread(doc, t.last_session_id)
+            # a new session of this discussion: the feature's / project's agent and model when they name one (as a new
+            # discussion's), else the model of the discussion's current session
+            action, eff = self._agent_resolve(feature, body.agent_config, None)
+            if body.model_choice is None and self._wants_model(feature, action, None):
+                sess = await self._agent_session(doc, eff, None, temporary=True)
+            else:
+                sess = await self._new_default_session_for_thread(doc, t.last_session_id)
         elif body.session_id:
             sess = self.sessions.get(body.session_id)
-        elif t.last_session_id:
-            sess = self.sessions.get(t.last_session_id)
+        elif same_session or t.last_session_id:
+            sess = self.sessions.get(same_session or t.last_session_id)
         else:
             sess = await self._session_for_new_thread(doc, None)
-        # an agent system: chosen now, or the one that answered this discussion (unless another agent is chosen now)
-        mapped = agent_systems.thread_system(self.ctx, thread_id)
+        base = sess
+        action, eff = self._agent_resolve(feature, body.agent_config, sess)
+        self._one_choice(body.model_choice, action)
+        # the team: chosen now (model picker or this message's action; an empty action team clears it), else the one
+        # that answered this discussion, else the preferences' (feature, project or this session's) — not when a
+        # session, a model (model picker) or a distill / update is chosen for this message
+        shared = feature in ("review", "diff")  # tasks whose team runs as the job itself (agent_dispatch.TEAM_FEATURES)
+        mapped = None if shared else agent_systems.thread_system(self.ctx, thread_id)
         sys_id = body.model_choice.agent_system if body.model_choice is not None else None
-        if not sys_id and mapped and body.model_choice is None and not body.session_id and body.chat_action is None:
+        soft = False
+        inherit = body.model_choice is None and not body.session_id and body.chat_action is None and "system_id" not in action
+        if not sys_id and body.model_choice is None and body.chat_action is None and action.get("system_id"):
+            sys_id = action["system_id"]  # a team chosen for this message
+        elif inherit and mapped:  # (the action's agent / model: overrides for the team's agents)
             sys_id = mapped["system_id"]
+        elif inherit and shared and shared_prev:
+            sys_id = shared_prev[0]
+        elif inherit and eff.get("system_id") and (shared or self._system_fits(doc, False)):
+            sys_id, soft = eff["system_id"], not shared
         resume = mapped["run_id"] if mapped and sys_id == mapped["system_id"] else None
-        workflow = await self._answerer(doc, sys_id, False, bool(pasted or body.chat_action))
+        shared_team = bool(sys_id) and shared
+        if shared_team:
+            self._check_shared_team(str(sys_id))
+            workflow = None
+        else:
+            try:
+                workflow = await self._answerer(doc, sys_id, False, bool(pasted or body.chat_action))
+            except ApiError:
+                if not soft:
+                    raise
+                sys_id, workflow = None, None
         evidence = self._model(doc)[0].text if workflow and not is_chat_path(doc.path) else ""
         if not sys_id and body.model_choice is not None:
             sess = await self.sessions.session_for_model(sess, body.model_choice, self._session_title(doc))
+        elif not sys_id and self._wants_model(feature, action, sess):
+            sess = await self._agent_session(doc, eff, sess, temporary=self._picks_model(action))
         sess = await self._session_where(doc, sess, explicit=bool(body.session_id))
         self._check_chat_session(doc, sess)
         try:
@@ -795,6 +870,7 @@ class ThreadService:
             context |= self._skills_choice_ctx(doc, context)
         if body.chat_action is not None:  # (a retry asks for the same action again: retry())
             context["_chat_action"] = {"action": body.chat_action, "target": target, "workspace": dest.id if dest is not None else None, "note": body.text}
+        context |= self._agent_ctx(feature, action, eff, sess, sys_id, fresh=body.session_id == "new" or sess.id != base.id)
         # (not for PR Development, whose turns carry the editor's current file / selection, nor for chats that add
         # fresh data every turn: Control Center and Repo Insights)
         fresh_data = bool(trend) or (is_chat_path(doc.path) and not local and self._chat_scope(doc) != "wiki")
@@ -808,7 +884,7 @@ class ThreadService:
         context["answer_format"] = fmt
         if workflow:
             job_id = self._workflow_answer(workflow, shown, context, sess, thread_id, agent_msg_id, evidence, prior)
-        elif sys_id:
+        elif sys_id and not shared_team:
             job_id = self._system_answer(sys_id, prompt, context, title=shown, sess=sess, thread_id=thread_id, agent_msg_id=agent_msg_id, resume=resume,
                                          workdir=self._chat_workdir(doc, dev_extra), side=side is not None)
         else:
@@ -820,6 +896,136 @@ class ThreadService:
             if m:
                 m.job_id = job_id
         return {"message_id": user_msg_id, "job_id": job_id, "session_id": sess.id, "agent_message_id": agent_msg_id}
+
+    # ------------------------------------------------------------------ agent preferences
+    MODEL_KEYS = ("provider", "model", "variant")
+
+    def _agent_feature(self, doc: Document, thread: Thread | None = None, pr_review: bool = False) -> str:
+        """The agent_prefs feature of a discussion: a diff comment, PR Development, an agent review, an issue's analysis,
+        a Local / machine chat, a folder chat (with its side questions) or a document discussion."""
+        if thread is not None and thread.diff_json:
+            return "diff"
+        if is_dev_path(doc.path):
+            return "development"
+        if pr_review and is_pr_path(doc.path) and not is_issue_path(doc.path):
+            return "review"
+        if is_issue_path(doc.path):
+            return "root_cause"
+        local = self._local(doc)
+        if local:
+            return "machine" if local.get("machine") or local.get("drive") else "local"
+        return "chat" if is_chat_path(doc.path) else "discussion"
+
+    def _agent_resolve(self, feature: str, cfg: Any, base: AgentSession | None) -> tuple[dict[str, str], dict[str, str]]:
+        """(this message's own choice, the effective configuration over the preferences and `base`'s own model)."""
+        action = agent_prefs.config_dict(cfg)
+        eff = agent_prefs.resolve(self.ctx, feature, session_id=base.id if base is not None else None, action=action or None)
+        return action, dict(eff)
+
+    def _base_session(self, doc: Document, requested: str | None) -> AgentSession | None:
+        """The existing session a new discussion would start from (None: a new one), as _session_for_new_thread."""
+        if requested == "new":
+            return None
+        if requested:
+            return self.sessions.get(requested)
+        return self._session_or_none(doc.default_session_id)
+
+    def _one_choice(self, choice: ModelChoiceIn | None, action: dict[str, str]) -> None:
+        """The legacy model picker (model_choice) and the agent picker (agent_config) do not both choose the agent,
+        model or team of one message: one of them would be ignored."""
+        if choice is not None and (self._picks_model(action) or "system_id" in action):
+            raise bad_request("choose the agent, model or team of this message in one picker: model_choice or agent_config "
+                              "(agent_config's instructions may go with either)", "AGENT_CHOICE_CONFLICT")
+
+    def _picks_model(self, action: dict[str, str]) -> bool:
+        return any(k in action for k in self.MODEL_KEYS)
+
+    def _wants_model(self, feature: str, action: dict[str, str], base: AgentSession | None) -> bool:
+        """Whether the agent / model comes from this message or the preferences rather than the session in use: the
+        message's own choice; for an existing session its session preference; for a new one the feature's or
+        project's preference (unconfigured: the session is chosen as before)."""
+        if self._picks_model(action):
+            return True
+        ls = agent_prefs.layers(self.ctx, feature, agent_prefs.project_id(self.ctx) or None, base.id if base is not None else None)
+        names = ("session",) if base is not None else ("feature", "project")
+        return any(k in ls[n] for n in names for k in self.MODEL_KEYS)
+
+    async def _agent_session(self, doc: Document, eff: dict[str, str], base: AgentSession | None, *, temporary: bool = False) -> AgentSession:
+        """A session running the effective agent / model: `base` when it already does, else a new one. The resolved
+        configuration is taken as it is: a model or reasoning level it leaves out (or a layer / the action cleared) is
+        the provider's own default, never filled in again with the app's default (sessions.session_for_model's
+        "default" of the legacy model picker)."""
+        assert self.ctx.providers is not None
+        provider = eff.get("provider") or (base.provider if base else None) or self.ctx.providers.default_provider()
+        if not provider:
+            raise ApiError(503, "PROVIDER_UNAVAILABLE", "no default agent provider configured")
+        self.ctx.providers.get(provider)
+        model, variant = clean_model(eff.get("model"), eff.get("variant"))
+        if base is not None and (base.provider, base.model or None, base.variant or None) == (provider, model, variant):
+            sess = base
+        else:
+            row = await self.sessions._create_for_provider(provider, self._session_title(doc) or (base.display_name if base else None))
+            sess = self.sessions.set_model(row.id, model, variant)
+        if temporary:  # this message's own agent / model: its discussion goes on with it, other discussions do not
+            return sess
+        with self.ctx.db.write() as s:
+            d = s.get(Document, doc.id)
+            if d and d.default_session_id is None:
+                d.default_session_id = sess.id
+        return sess
+
+    def _shared_team_of(self, thread_id: str) -> tuple[str, str] | None:
+        """(team, feature) of the discussion's last turn when the shared team dispatch ran it, else None."""
+        with self.ctx.db.read() as s:
+            last = s.query(Job).filter(Job.thread_id == thread_id, Job.kind == "turn").order_by(Job.created_at.desc()).first()
+            job_id = last.id if last is not None else None
+        ctx = self._job_context(job_id)
+        cfg = agent_dispatch.config_of(ctx) or {}
+        if cfg.get("dispatch") != "team" or not cfg.get("system_id"):
+            return None
+        feature = str(cfg.get("feature") or ctx.get("_agent_feature") or "")
+        return (str(cfg["system_id"]), feature) if feature in ("review", "diff") else None
+
+    def _team_of(self, action: dict[str, str], eff: dict[str, Any]) -> str | None:
+        """The team of a task its job runs through the shared team dispatch: the action's (an empty one clears the
+        inherited team), else the preferences'."""
+        if "system_id" in action:
+            return action["system_id"] or None
+        return eff.get("system_id") or None
+
+    def _check_shared_team(self, sys_id: str) -> None:
+        """A team the shared dispatch (agent_dispatch.team_spec) can run, checked before the job is queued."""
+        if sys_id.startswith("studio:"):
+            raise bad_request("Studio workflows answer wiki discussions and Wiki chats only.", "WORKFLOW_NOT_HERE")
+        agent_systems.prepare(self.ctx, sys_id)
+
+    def _system_fits(self, doc: Document, pr_review: bool) -> bool:
+        try:
+            self._check_system_here(doc, pr_review, None)
+        except ApiError:
+            return False
+        return True
+
+    def _agent_ctx(self, feature: str, action: dict[str, str], eff: dict[str, str], sess: AgentSession, sys_id: str | None,
+                   *, fresh: bool) -> dict[str, Any]:
+        """The job context of a turn's agent configuration: the final one (which wins) is what actually runs — the
+        team, or the session's agent and model — with the effective instructions."""
+        final: dict[str, str] = {k: v for k, v in eff.items() if v and k == "instructions"}
+        if sys_id:
+            final["system_id"] = sys_id
+            # the overrides for the team's agents (agent_dispatch.team_spec): those resolved with the team (preferences at
+            # or above it, and this message's agent / model), else — another team, a conversation's own — the action's
+            # (an explicit empty override is kept: it clears the members' own model / reasoning level)
+            if eff.get("system_id") == sys_id:
+                final |= {f"team_{k}": eff[f"team_{k}"] for k in self.MODEL_KEYS if f"team_{k}" in eff}
+            else:
+                final |= {f"team_{k}": action[k] for k in self.MODEL_KEYS if k in action}
+        else:
+            final |= {k: v for k, v in (("provider", sess.provider), ("model", sess.model), ("variant", sess.variant)) if v}
+        out: dict[str, Any] = {"_agent_feature": feature, "_agent_action": action, "_agent_effective": final}
+        if fresh:
+            out["_agent_new"] = True
+        return out
 
     async def _answerer(self, doc, sid, pr_review, non_text):
         if not sid:
@@ -845,7 +1051,8 @@ class ThreadService:
                                          evidence=lambda: collect(self.docs.root, path, question, source, prior, about),
                                          format_answer=with_sources,
                                          session_id=sess.id, thread_id=thread_id, message_id=message_id,
-                                         context={k: context.get(k) for k in ("document_id", "document_path", "sha256", "answer_format")})
+                                         context={**{k: context.get(k) for k in ("document_id", "document_path", "sha256", "answer_format")},
+                                                  **{k: context[k] for k in AGENT_KEYS if k in context}})
 
     def _check_system_here(self, doc: Document, pr_review: bool, tree: dict[str, Any] | None) -> None:
         """Agent systems answer wiki page / passage discussions, folder chats and Local / machine chats (with their side
@@ -888,10 +1095,19 @@ class ThreadService:
                        agent_msg_id: str, resume: str | None = None, workdir: dict[str, Any] | None = None, side: bool = False) -> str:
         """The question answered by a run of the agent system (agent_systems.answer): its job."""
         keep = ("document_id", "document_path", "sha256", "quote", "answer_format")
+        final = context.get("_agent_effective") or {}
+        extra: dict[str, Any] = {k: context[k] for k in AGENT_KEYS if k in context}
+        if final:
+            extra["agent_config"] = final  # (a team's run does not go through the turn dispatch: its receipt is set here)
+
+        prompt = agent_dispatch.with_instructions(prompt, final)
+        kw: dict[str, Any] = {}
+        if agent_dispatch.team_overrides(final) and not sys_id.startswith("studio:"):  # this run's model overrides for the team's agents
+            kw["tree"] = agent_dispatch.team_spec(self.ctx, {**final, "system_id": sys_id})["tree"]
         return agent_systems.answer(self.ctx, sys_id, prompt, title=title, session_id=sess.id, thread_id=thread_id,
                                     agent_message_id=agent_msg_id, document_path=str(context.get("document_path") or ""),
-                                    attachments=list(context.get("attachments") or []), context={k: context.get(k) for k in keep}, resume=resume,
-                                    workdir=workdir, side=side)
+                                    attachments=list(context.get("attachments") or []), context={**{k: context.get(k) for k in keep}, **extra},
+                                    resume=resume, workdir=workdir, side=side, **kw)
 
     def _chat_scope(self, doc: Document) -> str:
         from .chats import chat_scope
@@ -916,6 +1132,8 @@ class ThreadService:
             prev = json.loads(ctx_json or "{}")
         except ValueError:
             return False
+        if (agent_dispatch.config_of(prev) or {}).get("dispatch") == "team":
+            return False  # a team answered it (in its members' sessions): this session's conversation does not hold it
         return bool(sha) and prev.get("sha256") == sha and all(prev.get(k) == v for k, v in (same or {}).items())
 
     def _handoff_hook(self, dev_extra: dict[str, Any], agent_msg_id: str):
@@ -1200,7 +1418,8 @@ class ThreadService:
             return s.get(AgentSession, session_id)
 
     # ------------------------------------------------------------------ retry
-    async def retry(self, thread_id: str, message_id: str, session_id: str | None, answer_format: str | None = None) -> dict[str, Any]:
+    async def retry(self, thread_id: str, message_id: str, session_id: str | None, answer_format: str | None = None,
+                    agent_config: AgentConfig | None = None) -> dict[str, Any]:
         """Explicit retry: a new job attached to the same discussion for a failed/cancelled/interrupted agent message."""
         with self.ctx.db.read() as s:
             t = s.get(Thread, thread_id)
@@ -1217,10 +1436,33 @@ class ThreadService:
         if user is None:
             raise conflict("MESSAGE_NOT_RETRYABLE", "no user question found for this message")
         again = self._chat_action_of(target.job_id)
+        if agent_config is None:  # the agent the failed turn was asked for (its action), over the preferences of now
+            prev = self._job_context(target.job_id).get("_agent_action")
+            prev = agent_prefs.config_dict(prev) if isinstance(prev, dict) else {}
+            if session_id:  # a session chosen for the retry: its agent answers (the replayed action keeps its instructions)
+                prev = {k: v for k, v in prev.items() if k not in (*self.MODEL_KEYS, "system_id")}
+            agent_config = AgentConfig(**prev) if prev else None
+        # (a distill's answer ran in a session of the folder it went into: the chat goes on in its own)
+        ran = None if session_id or again else self._session_or_none(target.session_id)
+        same = ran.id if ran is not None and ran.workspace_id == self.docs.workspace_id else None
         if again:  # a distill / update: the action itself (its page, its folder, its checks), not its message as a question
             return await self.add_message(thread_id, MessageIn(text=str(again.get("note") or "-"), chat_action=again.get("action"), target_path=again.get("target"),
-                                                               target_workspace=again.get("workspace"), session_id=session_id, answer_format=answer_format))
-        return await self.add_message(thread_id, MessageIn(text=user.content, session_id=session_id, answer_format=answer_format))
+                                                               target_workspace=again.get("workspace"), session_id=session_id, answer_format=answer_format,
+                                                               agent_config=agent_config), same_session=same)
+        return await self.add_message(thread_id, MessageIn(text=user.content, session_id=session_id, answer_format=answer_format, agent_config=agent_config),
+                                      same_session=same)
+
+    def _job_context(self, job_id: str | None) -> dict[str, Any]:
+        if not job_id:
+            return {}
+        with self.ctx.db.read() as s:
+            job = s.get(Job, job_id)
+            ctx_json = job.context_json if job is not None else None
+        try:
+            found = json.loads(ctx_json or "{}")
+        except ValueError:
+            return {}
+        return found if isinstance(found, dict) else {}
 
     def _chat_action_of(self, job_id: str | None) -> dict[str, Any] | None:
         """The distill / update a turn was (what add_message kept in its context)."""
@@ -1299,6 +1541,8 @@ class TargetIn(BaseModel):
 
 class ThreadCreateIn(BaseModel):
     model_choice: ModelChoiceIn | None = None  # another model / reasoning level for this discussion
+    # this message's agent action (agent_prefs): agent, model, level, team, additional instructions over the preferences
+    agent_config: AgentConfig | None = None
     version_sha256: str
     quote: str = Field("", max_length=20000)
     prefix: str = Field("", max_length=80)
@@ -1333,6 +1577,7 @@ class ThreadCreateIn(BaseModel):
 
 class MessageIn(BaseModel):
     model_choice: ModelChoiceIn | None = None  # continue with another model / reasoning level
+    agent_config: AgentConfig | None = None  # this message's agent action (see ThreadCreateIn)
     text: str = Field(min_length=1, max_length=100000)
     session_id: str | None = None
     # folder chats: turn the conversation into wiki content — distill (into target_path) or update the source pages;
@@ -1363,6 +1608,7 @@ class AnchorUpdateIn(BaseModel):
 class RetryIn(BaseModel):
     message_id: str
     session_id: str | None = None
+    agent_config: AgentConfig | None = None  # None: the action of the turn retried
     answer_format: Literal["markdown", "html"] | None = None
 
 
@@ -1449,7 +1695,7 @@ async def add_message(thread_id: str, body: MessageIn, ctx: AppContext = Depends
 async def retry_message(thread_id: str, body: RetryIn, ctx: AppContext = Depends(require_auth_mutating)):
     svc = ThreadService(ctx)
     with _on_machine(svc, thread_id=thread_id):
-        return await svc.retry(thread_id, body.message_id, body.session_id, body.answer_format)
+        return await svc.retry(thread_id, body.message_id, body.session_id, body.answer_format, body.agent_config)
 
 
 @router.put("/threads/{thread_id}/anchor")
@@ -1465,7 +1711,11 @@ def get_anchor_history(thread_id: str, ctx: AppContext = Depends(require_auth)):
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, ctx: AppContext = Depends(require_auth)):
     assert ctx.jobs
-    return ctx.jobs.get(job_id)
+    out = ctx.jobs.get(job_id)
+    if "agent_config" not in out:  # the configuration the job ran with (its receipt)
+        with ctx.db.read() as s:
+            out = {**out, "agent_config": agent_actions.job_config(s.get(Job, job_id))}
+    return out
 
 
 @router.get("/jobs/{job_id}/events")

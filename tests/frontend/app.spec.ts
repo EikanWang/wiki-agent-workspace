@@ -906,10 +906,22 @@ test("Diff review of a folder with line comments that become discussions", async
   await page.getByTestId("tree-diff-root").click();
   const guideFile = page.locator('[data-testid="diff-file"][data-path="docs/guide.md"]');
   await guideFile.getByTestId("diff-ask-file").click();
+  const box = guideFile.getByTestId("diff-ask-file-box");
+  const pick = box.getByTestId("agent-picker-button");
+  await pick.click();
+  await page.getByTestId("agent-picker-edit-instructions").fill("Abandoned draft");
+  await box.getByTestId("diff-ask-file-text").click();
+  await box.getByRole("button", { name: "Cancel", exact: true }).click();
+  await guideFile.getByTestId("diff-ask-file").click();
+  await pick.click();
+  await expect(page.getByTestId("agent-picker-edit-instructions")).toHaveValue("");
+  await page.getByTestId("agent-picker-edit-instructions").fill("Check for removed examples.");
+  await box.getByTestId("diff-ask-file-text").click();
   await guideFile.getByTestId("diff-ask-file-text").fill("Does this change lose anything?");
   await guideFile.getByTestId("diff-ask-file-send").click();
   const fileThread = guideFile.locator(".diff-file-comment");
   await expect(fileThread.locator('[data-testid="diff-msg-agent"][data-status="completed"]')).toContainText("Does this change lose anything?", { timeout: 20000 });
+  await expect(fileThread.getByTestId("agent-receipt-instructions")).toHaveAttribute("title", "Check for removed examples.");
 });
 
 test("flat discussion mode shows all threads as one stream; Enter sends, Ctrl+Enter inserts a paragraph", async ({ page }) => {
@@ -3304,9 +3316,22 @@ test("GitHub PR tab: agent review → suggested comments in the diff; discuss, a
   await expect(page.getByTestId("pr-wiki-select")).toBeVisible({ timeout: 10000 });
   const before = (await (await page.request.get("/fake-github/posted")).json()).length;
   await page.getByTestId("pr-agent-review").click();
-  await expect(page.getByTestId("selection-question")).toHaveValue(/Review this pull request/);
-  await page.getByTestId("selection-send").click();
+  await expect(page.getByTestId("pr-agent-review-question")).toHaveValue(/Review this pull request/);
+  const reviewPicker = page.getByTestId("pr-agent-review-sheet").getByTestId("agent-picker");
+  await reviewPicker.getByTestId("agent-picker-button").click();
+  await page.getByTestId("agent-picker-edit-provider").selectOption("opencode");
+  await page.getByTestId("agent-picker-edit-model").selectOption("fake/beta");
+  await page.getByTestId("agent-picker-edit-instructions").fill("Check the examples too.");
+  await page.getByTestId("pr-agent-review-question").click();
+  await page.getByTestId("pr-agent-review-start").click();
   await expect(page.getByTestId("pr-agent-review-done")).toContainText("suggested 2 comment(s)", { timeout: 25000 });
+  const receipt = page.getByTestId("pr-agent-review-done").getByTestId("agent-receipt");
+  await expect(receipt.getByTestId("agent-receipt-model")).toHaveAttribute("title", "fake/beta");
+  await expect(receipt.getByTestId("agent-receipt-instructions")).toHaveAttribute("title", "Check the examples too.");
+  // In list mode the review conversation opens from its thread; flat mode shows the message inline.
+  const reviewThread = page.getByTestId("thread-item").filter({ hasText: "Review this pull request" }).last();
+  await expect(reviewThread.or(page.getByTestId("message-agent").last()).first()).toBeVisible();
+  if (await reviewThread.isVisible()) await reviewThread.click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText(/2 suggested comment\(s\) were added to the diff|added to the diff \(Files\) as suggestions/);
   await expect(page.locator('[data-testid="message-agent"]').last()).not.toContainText("is this guard needed"); // the JSON is not shown
   await page.getByTestId("pr-tab-files").click();
@@ -3385,7 +3410,7 @@ test("review learning: severity, edits and discard reasons are learned; you acce
   if (await page.getByTestId("pr-wiki-use").isVisible()) await page.getByTestId("pr-wiki-use").click();
   await expect(page.getByTestId("pr-wiki-select")).toBeVisible({ timeout: 10000 });
   await page.getByTestId("pr-agent-review").click();
-  await page.getByTestId("selection-send").click();
+  await page.getByTestId("pr-agent-review-start").click();
   await expect(page.getByTestId("pr-agent-review-done")).toContainText("suggested 2 comment(s)", { timeout: 25000 });
   await page.getByTestId("pr-tab-files").click();
   const agent = page.locator('[data-testid="pr-draft"][data-origin="agent"]');
@@ -3440,7 +3465,7 @@ test("review learning: severity, edits and discard reasons are learned; you acce
   await page.getByTestId("reviews-settings").click();
   // the next agent review uses them
   await page.getByTestId("pr-agent-review").click();
-  await page.getByTestId("selection-send").click();
+  await page.getByTestId("pr-agent-review-start").click();
   await expect(page.getByTestId("pr-agent-review-done")).toBeVisible({ timeout: 25000 });
   await expect(page.getByTestId("pr-agent-review-lessons")).toContainText(/used [2-9] lesson\(s\) from your earlier reviews/);
   await page.getByTestId("pr-agent-review-lessons").locator("summary").click();
@@ -5590,6 +5615,28 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   await expect(dayRow.getByTestId("insights-new-count")).toHaveText("🆕 1");
   await dayView.getByTestId("insights-new-all-unread").click();
   await expect(dayRow.getByTestId("insights-new-count")).toHaveText("🆕 2");
+  // the agent of one Make: sent with that run only (a clear too), then the picker is as in the settings again
+  const runs: any[] = [];
+  await page.route("**/api/v1/insights/run", async (route) => {
+    runs.push(route.request().postDataJSON());
+    await route.fulfill({ status: 202, contentType: "application/json",
+      body: JSON.stringify({ id: "e2e-run", kind: "daily", repo: "acme/proj", status: "done", step: "done", error: null, log: [], agent_configs: {} }) });
+  });
+  const runAgent = page.locator(".insights-items").getByTestId("insights-run-agent"); // (the daily list's, not the report form's)
+  await runAgent.getByTestId("agent-picker-button").click();
+  await runAgent.getByTestId("agent-picker-edit-system_id").selectOption("");
+  await runAgent.getByTestId("agent-picker-edit-provider").selectOption("codex");
+  await page.keyboard.press("Escape");
+  await expect(runAgent.getByTestId("agent-picker-button")).toHaveClass(/overridden/);
+  await page.getByTestId("insights-run-daily").click();
+  await expect.poll(() => runs.length).toBe(1);
+  expect(runs[0].agent_config).toEqual({ system_id: "", provider: "codex" });
+  await expect(runAgent.getByTestId("agent-picker-button")).not.toHaveClass(/overridden/);
+  await expect(runAgent.getByTestId("insights-run-agent-reset")).toHaveCount(0);
+  await page.getByTestId("insights-run-daily").click();
+  await expect.poll(() => runs.length).toBe(2);
+  expect(runs[1].agent_config).toBeUndefined(); // the next Make: as in the settings
+  await page.unroute("**/api/v1/insights/run");
   // select a whole year (or the whole list) and mark it read at once; the open summary follows
   await y2026.getByTestId("insights-year-pick").check();
   await expect(dayRow.getByTestId("insights-day-pick")).toBeChecked();
@@ -5857,10 +5904,21 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   await task("report").getByTestId("insights-task-mode").selectOption("agent");
   await task("daily").getByTestId("insights-task-mode").selectOption("agent");
   await expect(task("report").getByTestId("insights-task-mode")).toHaveValue("agent");
-  await expect(task("report").getByTestId("model-choice")).toBeVisible();
+  await expect(task("report").getByTestId("agent-picker")).toBeVisible();
   await expect.poll(async () => { const x = (await (await page.request.get("/api/v1/insights/settings")).json()).llm; return `${x.report.mode} ${x.daily.mode}`; }).toBe("agent agent");
-  await task("report").getByTestId("model-choice-provider").selectOption("codex");
+  await task("report").getByTestId("agent-picker-button").click();
+  await task("report").getByTestId("agent-picker-edit-provider").selectOption("codex");
   await expect.poll(async () => (await (await page.request.get("/api/v1/insights/settings")).json()).llm.report.provider).toBe("codex");
+  // an explicit clear is kept as one (not "as the preferences say"): one agent, not the preferences' agent system
+  await task("report").getByTestId("agent-picker-edit-system_id").selectOption("");
+  await expect.poll(async () => (await (await page.request.get("/api/v1/insights/settings")).json()).llm.report.system_id).toBe("");
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await page.getByTestId("insights-settings-open").click();
+  await task("report").getByTestId("agent-picker-button").click();
+  await expect(task("report").getByTestId("agent-picker-edit-system_id")).toHaveValue("");
+  await expect(task("report").getByTestId("agent-picker-edit-provider")).toHaveValue("codex");
+  await page.keyboard.press("Escape");
   for (const t of ["report", "daily"]) await task(t).getByTestId("insights-task-mode").selectOption("api");
   await expect.poll(async () => { const x = (await (await page.request.get("/api/v1/insights/settings")).json()).llm; return `${x.report.mode} ${x.daily.mode}`; }).toBe("api api");
   const vllm = page.locator('[data-testid="insights-repo-cfg"][data-repo="vllm-project/vllm"]');
@@ -5901,7 +5959,9 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   await vllmDaily.getByTestId("insights-repo-task-mode").selectOption("agent");
   const ownOf = async () => (await (await page.request.get("/api/v1/insights/settings")).json()).repos.find((r: any) => r.repo === "vllm-project/vllm").llm;
   await expect.poll(async () => (await ownOf()).daily?.mode).toBe("agent");
-  await vllmDaily.getByTestId("model-choice-provider").selectOption("codex");
+  await vllmDaily.getByTestId("agent-picker-button").click();
+  await vllmDaily.getByTestId("agent-picker-edit-provider").selectOption("codex");
+  await page.keyboard.press("Escape");
   await expect.poll(async () => (await ownOf()).daily?.provider).toBe("codex");
   expect(Object.keys(await ownOf())).toEqual(["daily"]);
   // other repositories keep the settings' choice

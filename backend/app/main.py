@@ -419,6 +419,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import agent_systems
 
     api.include_router(agent_systems.router)
+    from . import agent_prefs
+
+    api.include_router(agent_prefs.router)
     from . import instructions
 
     api.include_router(instructions.router)

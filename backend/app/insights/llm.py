@@ -1,5 +1,5 @@
-"""Model requests: an OpenAI-compatible chat endpoint (default: DeepSeek) or the app's agents (OpenCode / Codex),
-chosen per task. Long material is split into parts of ≤ max_chars (agent_max_chars for a task on the agent) and each
+"""Model requests: an OpenAI-compatible chat endpoint (default: DeepSeek) or the app's agents (OpenCode / Codex, on
+the agent preferences: insights.agents), chosen per task. Long material is split into parts of ≤ max_chars (agent_max_chars for a task on the agent) and each
 part answered (the caller combines). The parts' answers are kept on disk until the summary is whole (a retry asks only
 for what is missing), and a part the provider's safety filter refuses is halved until the texts it refuses are found.
 Tests replace the whole thing with ctx.extra["insights_llm"] = callable(task, prompt, json) -> str."""
@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from ..errors import ApiError
+from . import agents
 from . import settings as st
 
 log = logging.getLogger("waw.insights")
@@ -32,10 +33,10 @@ async def complete(ctx: Any, task: str, prompt: str, *, as_json: bool = False, t
         out = fake(task, prompt, as_json)
         return await out if asyncio.iscoroutine(out) else out
     cfg = cfg or st.task_cfg(ctx, task, repo)
-    if cfg.get("mode") == "agent":
-        from ..review_priority import run_turn
-
-        return await run_turn(ctx, cfg, prompt + ("\n\nReply with ONLY a JSON object." if as_json else ""), f"{'' if task.startswith('AI Radar') else 'Insights: '}{task}")
+    eff = agents.plan(ctx, cfg)
+    agents.record(task, eff)
+    if eff["mode"] == "agent":
+        return await agents.turn(ctx, eff, prompt + ("\n\nReply with ONLY a JSON object." if as_json else ""), f"{'' if task.startswith('AI Radar') else 'Insights: '}{task}")
     sec = st.secrets(ctx).get("llm") or {}
     key = sec.get("api_key")
     if not key:
@@ -101,7 +102,7 @@ def pack(texts: list[str], instruction: str, max_chars: int, sep: str = "\n") ->
 def request_chars(ctx: Any, task: str, repo: str | None = None) -> int:
     """The characters one request of the task may have: the agent's limit when the task runs on the agent."""
     s = st.load(ctx)
-    agent = st.task_cfg(ctx, task, repo, s).get("mode") == "agent"
+    agent = agents.on_agent(st.task_cfg(ctx, task, repo, s))
     return int(s["agent_max_chars"]) if agent else int(s["max_chars"])
 
 
@@ -117,15 +118,25 @@ def blocked(exc: ApiError) -> bool:
 
 async def _kept(ctx: Any, task: str, prompt: str, used: list[Path], repo: str | None = None) -> str:
     """`complete`, with the answer kept on disk (by the request) until the summary it belongs to is whole: a summary
-    that failed at a later part does not pay for the earlier ones again when it is made anew."""
-    p = st.data_dir(ctx) / "parts" / (hashlib.sha256(f"{task}\0{prompt}".encode()).hexdigest()[:32] + ".md")
+    that failed at a later part does not pay for the earlier ones again when it is made anew. The answer is kept for
+    the configuration that wrote it: another endpoint model, agent, model or instructions asks again; a team's answer
+    is not kept (the team may be edited in between)."""
+    eff = None if ctx.extra.get("insights_llm") is not None else agents.plan(ctx, st.task_cfg(ctx, task, repo))
+    if not agents.cacheable(eff):
+        return await complete(ctx, task, prompt, repo=repo)
+    who = agents.cache_key(eff) if eff else ""
+    p = st.data_dir(ctx) / "parts" / (hashlib.sha256(f"{task}\0{who}\0{prompt}".encode()).hexdigest()[:32] + ".md")
     again = p in used  # the same request twice in one summary is asked twice
     used.append(p)
     if not again:
         try:
-            return p.read_text(encoding="utf-8")
+            out = p.read_text(encoding="utf-8")
         except OSError:
             pass
+        else:
+            if eff:
+                agents.record(task, eff)  # (written with this same configuration)
+            return out
     out = await complete(ctx, task, prompt, repo=repo)
     if out.strip():
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +188,7 @@ async def summarize(ctx: Any, task: str, texts: list[str], instruction: str, com
     async def part(g: list[tuple[int, str]], retry: int = 0) -> list[str]:
         nonlocal refused
         prompt = f"{instruction}\n\n" + "\n".join(t for _, t in g)
+        n = len(used)
         try:
             answer = await _kept(ctx, task, prompt, used, repo)
         except ApiError as exc:
@@ -196,7 +208,8 @@ async def summarize(ctx: Any, task: str, texts: list[str], instruction: str, com
             return [answer]
         # Never reuse a clipped response on the next scheduled attempt. If most of the batch
         # vanished, discard the entire reply (often an explanation that the list was cut off).
-        used[-1].unlink(missing_ok=True)
+        if len(used) > n:  # (this request's kept answer; a team's is not kept: nothing to remove)
+            used[n].unlink(missing_ok=True)
         if retry >= 2:
             raise ApiError(502, "INCOMPLETE_SUMMARY", f"Daily summary incomplete: the model omitted {len(missing)} of "
                            f"{len(g)} issue/PR links after retries. Try a smaller request limit or another model.")

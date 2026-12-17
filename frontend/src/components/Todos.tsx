@@ -243,7 +243,7 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
           </div>
         </>} main={
           <div className="insights-main" data-testid="todo-main">
-            {open ? <TodoDetail key={open.id} t={open} owner={owner} onSource={onSource} flushRef={flushRef} onAsk={() => disc.ask({})} onDeleted={() => onNav({ ...nav, id: null })} />
+            {open ? <TodoDetail key={open.id} t={open} owner={owner} onSource={onSource} flushRef={flushRef} onAsk={() => disc.ask({})} agent={disc.picker} onDeleted={() => onNav({ ...nav, id: null })} />
               : <div className="muted pad">{nav.id && todos !== null ? "This to-do is not in the list any more." : "Choose a to-do."}</div>}
           </div>} />
       </div>
@@ -273,7 +273,7 @@ function writeDraft(id: string, d: Draft) {
   tabSet(`waw.todo.draft.${id}`, empty ? null : JSON.stringify(d), false);
 }
 
-function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Todo; owner: boolean; onSource: (t: Todo) => void; onAsk: () => Promise<void>; onDeleted: () => void;
+function TodoDetail({ t, owner, onSource, onAsk, agent, onDeleted, flushRef }: { t: Todo; owner: boolean; onSource: (t: Todo) => void; onAsk: () => Promise<void>; agent?: React.ReactNode; onDeleted: () => void;
   flushRef: React.MutableRefObject<Flush> }) {
   const [draft] = useState(() => {
     const d = readDraft(t.id);
@@ -394,6 +394,7 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
           aria-label="Title" data-testid="todo-title" />
         <button className="btn small" disabled={busy} onClick={() => void guarded(onAsk)}
           title="Ask the agent how to follow it up (it reads the to-do and where it came from): a new discussion in the panel on the right" data-testid="todo-ask">💬 Ask the agent</button>
+        {agent}
         <button className="icon-btn small" title={t.issue_state === "pending" ? "Its GitHub issue is being made: delete it once GitHub has answered" : "Delete this to-do"}
           disabled={t.issue_state === "pending"} data-testid="todo-delete" onClick={async () => {
           if (!(await confirmAction({ title: "Delete this to-do?", message: t.title, confirmLabel: "Delete" }))) return;

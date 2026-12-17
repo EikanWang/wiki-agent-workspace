@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, del, get, post, put } from "../api";
+import { AgentConfig, AgentPicker } from "./AgentPreferences";
 import { confirmAction } from "./Confirm";
 import FolderPicker from "./FolderPicker";
 
@@ -12,14 +13,23 @@ interface Sync { state: "none" | "idle" | "running" | "done" | "failed"; sha?: s
  */
 type Period = "day" | "week" | "month" | "quarter" | "year";
 
-export default function LocalRepo({ repo, apiBase, onSynced, onOpenChat }: {
+export default function LocalRepo({ repo, apiBase, wikiId, onSynced, onOpenChat }: {
   repo: string; apiBase: string; onSynced?: () => void;
+  /** the repository's agent wiki: the project whose preferences the summary's chat runs with */
+  wikiId?: string | null;
   /** a change summary was started: open its chat (folder id, chat path) */
   onOpenChat?: (workspaceId: string, path: string) => void;
 }) {
   const [period, setPeriod] = useState<Period>("week");
   const [end, setEnd] = useState("");
   const [focus, setFocus] = useState("");
+  // the agent of the next summary only (another repository starts from the preferences again)
+  const [agent, setAgent] = useState<AgentConfig>({});
+  const [agentFor, setAgentFor] = useState(repo);
+  if (agentFor !== repo) {
+    setAgentFor(repo);
+    setAgent({});
+  }
   const [link, setLink] = useState<Link | null | undefined>(undefined);
   const [sync, setSync] = useState<Sync | null>(null);
   const [open, setOpen] = useState(false);
@@ -90,8 +100,10 @@ export default function LocalRepo({ repo, apiBase, onSynced, onOpenChat }: {
     setBusy(true);
     setErr(null);
     try {
-      const r = await post<{ workspace_id: string; path: string }>("/github/repo-summary", { repo, period, end: end || undefined, focus });
+      const r = await post<{ workspace_id: string; path: string }>("/github/repo-summary", { repo, period, end: end || undefined, focus,
+        ...(Object.keys(agent).length ? { agent_config: agent } : {}) });
       setOpen(false);
+      setAgent({});
       onOpenChat?.(r.workspace_id, r.path);
     } catch (e) {
       setErr((e as ApiError).message);
@@ -140,7 +152,10 @@ export default function LocalRepo({ repo, apiBase, onSynced, onOpenChat }: {
                 <label className="small muted">ending <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} data-testid="repo-summary-end" /></label>
               </div>
               <input value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="Optional focus, e.g. XPU, inductor, distributed" data-testid="repo-summary-focus" />
-              <button className="btn small primary" disabled={busy} onClick={() => void summarize()} data-testid="repo-summary-run">{busy ? "Reading the git log…" : `Summarize the ${period}`}</button>
+              <div className="row">
+                <button className="btn small primary" disabled={busy} onClick={() => void summarize()} data-testid="repo-summary-run">{busy ? "Reading the git log…" : `Summarize the ${period}`}</button>
+                <AgentPicker feature="chat" project={wikiId ?? undefined} value={agent} onChange={setAgent} disabled={busy || !wikiId} />
+              </div>
             </div>
           )}
           {err && <div className="small del" role="alert" data-testid="pr-local-repo-error">{err}</div>}

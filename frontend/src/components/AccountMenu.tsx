@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, get } from "../api";
 import { UserIcon } from "./Icons";
 import AgentDefaultsDialog from "./AgentDefaultsDialog";
+import AgentPreferencesDialog from "./AgentPreferences";
 import { type AnswerFormat, forgetAnswerFormats, setAccountAnswerFormat, useAccountAnswerFormat } from "../answerFormat";
 
 interface SetupInfo {
@@ -17,6 +18,7 @@ interface SetupInfo {
 export default function AccountMenu({ identity, onSignOut, onNotify }: { identity: string | null | undefined; onSignOut: () => void; onNotify: (m: string) => void }) {
   const [open, setOpen] = useState(false);
   const [agentDefaults, setAgentDefaults] = useState(false);
+  const [agentPrefs, setAgentPrefs] = useState(false);
   const [info, setInfo] = useState<SetupInfo | null>(null);
   const box = useRef<HTMLSpanElement>(null);
   const [via, who] = identity?.includes(":") ? [identity.split(":")[0], identity.slice(identity.indexOf(":") + 1)] : ["token", ""];
@@ -89,11 +91,13 @@ export default function AccountMenu({ identity, onSignOut, onNotify }: { identit
             <span className="muted">default for new conversations</span>
           </div>
           <button className="ws-menu-new" onClick={() => { setOpen(false); setAgentDefaults(true); }} data-testid="agent-defaults" title="The agent and model every new agent session starts with">Default agent and model…</button>
+          <button className="ws-menu-new" onClick={() => { setOpen(false); setAgentPrefs(true); }} data-testid="agent-preferences" title="The agent, model, reasoning level and instructions of each feature, per project">Agent preferences…</button>
           <a className="ws-menu-new" href="/api/v1/export" download title="Download a backup of the SQLite database and document snapshots" data-testid="backup">Download backup</a>
           <button className="ws-menu-new" onClick={() => { forgetAnswerFormats(); onSignOut(); }} data-testid="sign-out">{provider ? `Sign out ${who}` : "Sign out"}</button>
         </div>
       )}
       {agentDefaults && <AgentDefaultsDialog onClose={() => setAgentDefaults(false)} />}
+      {agentPrefs && <AgentPreferencesDialog onClose={() => setAgentPrefs(false)} />}
     </span>
   );
 }

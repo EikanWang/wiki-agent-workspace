@@ -93,7 +93,7 @@ def _view(db, row) -> dict[str, Any]:
     return {**_summary(row), "version": row["version"], "generation": row["generation"],
             "forceVersion": row["force_version"],
             "stale": _stale(row, generation, _force(lib, row["force_id"])),
-            "busy": _busy(db, row["thread_id"]),
+            "busy": _busy(db, row["thread_id"]), "instructions": body.get("instructions") or "",
             "messages": body.get("messages") or [], "drafts": body.get("drafts") or []}
 
 
@@ -200,14 +200,18 @@ def _validated(force: dict[str, Any], objective: Any, tasks: Any) -> dict[str, A
 
 
 # ====================================================================== create
-def create(db, actor: str, project: str, body: Any) -> dict[str, Any]:
-    """A new discussion about force `forceId` (library `generation`) answered by {provider, model, variant}."""
+def create(db, actor: str, project: str, body: Any, agent: dict[str, str] | None = None) -> dict[str, Any]:
+    """A new discussion about force `forceId` (library `generation`) answered by {provider, model, variant}, or by
+    `agent`, the choice resolved over the Studio preferences (`planner.agent_choice`: its instructions are kept
+    with the discussion)."""
     runtime.require(db, actor, project, "run")
     _key(body)
     force_id = body.get("forceId")
     if not (isinstance(force_id, str) and ID.fullmatch(force_id)):
         raise bad("Choose a saved task force.", location="forceId")
-    provider, model, variant = body.get("provider"), body.get("model") or "", body.get("variant") or ""
+    src = agent if agent is not None else body
+    provider, model, variant = src.get("provider"), src.get("model") or "", src.get("variant") or ""
+    instructions = (agent or {}).get("instructions") or ""
     if not isinstance(provider, str) or not provider or len(provider) > 40:
         raise bad("Choose the agent CLI that answers (provider).", location="provider")
     if not isinstance(model, str) or len(model) > 120 or any(c.isspace() for c in model):
@@ -231,7 +235,8 @@ def create(db, actor: str, project: str, body: Any) -> dict[str, Any]:
         db.execute("INSERT INTO force_idea(thread_id,project_id,created_by,force_id,force_version,title,provider,model,"
                    "variant,generation,version,created,updated,body) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
                    (tid, project, actor, force_id, force["version"], "New discussion", provider, model, variant or "",
-                    generation, t, t, canonical({"messages": [], "drafts": []})))
+                    generation, t, t, canonical({"messages": [], "drafts": [],
+                                                 **({"instructions": instructions} if instructions else {})})))
         return {"id": tid}
 
     ref = service.receipt(db, actor, "force-idea:" + project, body.get("requestId"),
@@ -320,8 +325,11 @@ def _record(db, actor: str, project: str, tid: str, body: dict[str, Any], action
         generation, force = _current(db, project, body, row["force_id"])
         reply, new = _answer_of(got, action, force)
         stored = json.loads(row["body"])
+        used = {"provider": row["provider"], "model": row["model"], "variant": row["variant"],
+                "instructions": stored.get("instructions") or ""}
         messages = (stored.get("messages") or []) + [
-            {"role": "user", "text": words or PLAN_WORDS}, {"role": "assistant", "text": reply}]
+            {"role": "user", "text": words or PLAN_WORDS},
+            {"role": "assistant", "text": reply, "agent": {k: v for k, v in used.items() if v}}]
         drafts = stored.get("drafts") or []
         cols: dict[str, Any] = {}
         if action == "plan":
