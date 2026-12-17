@@ -376,12 +376,15 @@ def _note(db, msg_id: str, meta: dict[str, Any]) -> None:
 
 
 # --------------------------------------------------------------------------- the prompt
-GUIDE = """You help the author design a workflow in Agent Studio's Designer. The author describes in their own words what they want an
+GUIDE_INTRO = """You help the author design a workflow in Agent Studio's Designer. The author describes in their own words what they want an
 automated workflow to do. They need not know any of Studio's terms (nodes, ports, handlers, data, JSON): never ask
 them for those. You translate their words into a design that works, discuss what is ambiguous in plain language, and
 remember what they told you earlier in this conversation (it is below).
 
-What a workflow here can and cannot do — say so plainly whenever it matters:
+"""
+
+# what a workflow can do (shared with the Project Agent, planner.py)
+LIMITS = """What a workflow here can and cannot do — say so plainly whenever it matters:
 - It runs Agents. Each Agent is one model call with written instructions. It sees only the data the workflow passes
   it and answers with typed outputs. Agents have NO tools: they cannot search, browse, open files, read a document
   store or a repository, or remember earlier runs. Whatever they need (documents, excerpts, page texts, a ticket) must be an
@@ -394,6 +397,7 @@ What a workflow here can and cannot do — say so plainly whenever it matters:
   result (one End).
 - It never runs by itself: the author reviews what you propose, applies it to the draft, then freezes and runs it.
 """
+GUIDE = GUIDE_INTRO + LIMITS
 
 DISCUSS = """MODE: discuss. Talk with the author; do not produce a design. Answer their message, point out what is
 unclear, impossible (see the limits above) or missing, and ask at most 3 short, plain questions. When their request is
@@ -406,7 +410,7 @@ Answer with exactly one JSON object and nothing else:
 # the node kind that joins the cases of a Branch into one value (named as the grammar names it)
 PICK = next(k for k, keys in grammar.NODE_KEYS.items() if "cases" in keys and "branch" in keys)
 
-PROPOSE = """MODE: propose. Produce the design now: the complete workflow as it must be after this change (never a
+PROPOSE_HEAD = """MODE: propose. Produce the design now: the complete workflow as it must be after this change (never a
 fragment), and every Agent it needs. Where something is still unclear, make a sensible assumption and list it.
 Answer with exactly one JSON object and nothing else:
 {"reply": "<what you designed in plain language: the steps, who checks what, what happens when a check fails, what
@@ -417,7 +421,10 @@ Only when there is nothing you can design at all, answer {"reply": "...", "quest
 Everything "reply" says the workflow does must be in the design: do not promise a revision, a retry, a check or an
 approval the graph does not contain, and do not add one the author did not ask for.
 
-<Agent>: an Agent to create, or a project Agent to change (same name):
+"""
+
+# how to write Agents and the graph (shared with the Project Agent, planner.py; %(pick)s is PICK)
+GRAMMAR = """<Agent>: an Agent to create, or a project Agent to change (same name):
   {"name": "<1-80 letters, digits, spaces>", "instructions": "<what it does, as you would brief a colleague>",
    "interface": {"inputs": {"<port>": "<Type>"}, "outputs": {"<port>": "<Type>"},
                  "outcomes": {"<outcome>": ["<output port written by it>"]}}}
@@ -491,7 +498,9 @@ Loops (only when the author wants steps repeated, e.g. "revise until it passes",
   in every round, and "feedback" gives, for every node a "repeat" route targets, the body data that becomes "current"
   in the next round. Every slot has a feedback entry for every repeat target, and that data must be there on every
   path that repeats. Never let a step read data that a later step of the same round writes.
+"""
 
+CHANGING = """
 Changing an existing workflow: "The workflow now" below is what the author has. Return it whole with only the asked
 change made and keep everything else as it is: the same node ids, data ids, run input names, handlers and pins
 (agent:<Name>@r<N> included), routes and End ports. Workflows that call this one depend on its run inputs, its End's
@@ -500,6 +509,7 @@ its name and only the fields that change; when its ports or outcomes change, upd
 not rename, remove or rebuild steps the author did not mention. When the change needs another structure (a revision
 round needs a Loop), restructure only what it needs and say what moved.
 """
+PROPOSE = PROPOSE_HEAD + GRAMMAR + CHANGING
 
 
 def _pattern(agents: list[dict[str, Any]], workflow: dict[str, Any]) -> dict[str, Any]:

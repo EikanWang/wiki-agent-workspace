@@ -21,6 +21,7 @@ import { StudioLibrary } from "./studio/StudioCatalog";
 import StudioDesigner from "./studio/StudioDesigner";
 import ComponentEditor from "./studio/StudioEditors";
 import { ProjectPanel } from "./studio/StudioComposition";
+import StudioProjectAgent from "./studio/StudioProjectAgent";
 import "./AgentStudio.css";
 
 export interface StudioNav { store: string | null; project: string | null; item: string | null }
@@ -117,6 +118,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const [renamed, setRenamed] = useState<{ id: string; name: string; at: number } | null>(null);
   const teams = section === "teams";
   const [naming, setNaming] = useState(false);
+  const [planning, setPlanning] = useState(false);
   const [library, setLibrary] = usePersistentState("studio.library", false);
   const navigation = useRef(0);
   useEffect(() => () => { navigation.current++; }, []);
@@ -190,6 +192,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     navigation.current++;
     setMsg(null);
     setNaming(false);
+    setPlanning(false);
     setSettings(false);
     setLibrary(false);
     if (next.project !== project) setWorkflow(null);
@@ -267,6 +270,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     if (section === "packages" && !(await leaveSkillPackage())) return;
     setSettings(false);
     setNaming(false);
+    setPlanning(false);
     setDiscussion(null);
     setSection(next);
   };
@@ -306,7 +310,10 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
                 {projects?.map((p) => <option key={p.project} value={p.project} data-testid="as-project" data-name={p.name} data-project={p.project}>{p.name}</option>)}
               </select>
             </label>
-            <button className="btn small" disabled={!st?.ready || creating} aria-expanded={naming} onClick={() => { setSettings(false); setNaming(!naming); }} data-testid="as-project-new">New project</button>
+            <button className="btn small" disabled={!st?.ready || creating} aria-expanded={naming} onClick={() => { setSettings(false); setPlanning(false); setNaming(!naming); }} data-testid="as-project-new">New project</button>
+            <button className="btn small as-two-line" disabled={!st?.ready} aria-expanded={planning} onClick={() => { setSettings(false); setNaming(false); setPlanning(!planning); }}
+              data-testid="as-project-agent" title="Describe a project in your own words: an agent asks what is unclear, then plans its workflows for you to review and create"
+              aria-label="New Project / Agent"><span>New Project</span><span>Agent</span></button>
           </div>
           {projectName && <nav className="ncv-seg" aria-label="Project views">
             <button className="btn small" aria-pressed={!library && !!workflow} disabled={!workflow} data-testid="as-tab-designer"
@@ -315,7 +322,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
               onClick={() => { setSettings(false); setNaming(false); setLibrary(true); }}>Library</button>
           </nav>}
           <button ref={settingsButton} className="btn small" disabled={!stores} aria-expanded={settings} aria-controls="studio-settings"
-            onClick={() => { setNaming(false); setSettings(!settings); }} data-testid="as-settings">Settings</button>
+            onClick={() => { setNaming(false); setPlanning(false); setSettings(!settings); }} data-testid="as-settings">Settings</button>
           </>}
         </div>
         {naming && <form className="as-row as-project-form" onSubmit={(e) => { e.preventDefault(); void newProject(); }} onKeyDown={(e) => { if (e.key === "Escape") setNaming(false); }}>
@@ -323,6 +330,9 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           <button className="btn small primary" disabled={creating || !name.trim()} data-testid="as-new-project-go">Create</button>
           <button type="button" className="btn small" onClick={() => setNaming(false)}>Close</button>
         </form>}
+        {planning && inProject && store && st?.ready && <StudioProjectAgent key={store} store={store} onClose={() => setPlanning(false)}
+          onCreated={(c) => { refresh(); navigate({ store, project: c.project, item: c.first }); setMsg({ text: `Project ${c.name} created with ${c.workflows.length} workflow${c.workflows.length === 1 ? "" : "s"}` }); }}
+          onOpen={(id) => { refresh(); openProject(id); }} />}
         {settings && <StudioSettings key={store} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
           selected={selected} empty={projects?.length === 0 && !listFailed} onRemoved={removed}
           onReset={(target, status) => {
@@ -372,7 +382,11 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
             </> : !projects ? <span data-testid="as-opening">Opening {label}…</span> : <>
               <strong>{projects.length ? "Open a project" : "Start your first project"}</strong>
               <span className="muted">{projects.length ? "Choose a project above, or start a new one with a blank workflow." : "A project holds your workflows and their components. It starts with a blank workflow."}</span>
-              <button className="btn primary" disabled={creating} data-testid="as-start-project" onClick={() => { setSettings(false); setNaming(true); }}>New project</button>
+              <div className="as-row">
+                <button className="btn primary" disabled={creating} data-testid="as-start-project" onClick={() => { setSettings(false); setPlanning(false); setNaming(true); }}>New project</button>
+                <button className="btn as-two-line" data-testid="as-start-project-agent" aria-label="New Project / Agent" title="Describe a project in your own words and let an agent plan its workflows"
+                  onClick={() => { setSettings(false); setNaming(false); setPlanning(true); }}><span>New Project</span><span>Agent</span></button>
+              </div>
             </>}
             <span className="muted small">Teams, Workflows, Skill packages and the Component library are shared by every workspace.</span>
             <button className="btn" onClick={() => void switchSection("teams")}>Open Teams</button>

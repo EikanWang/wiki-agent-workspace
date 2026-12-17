@@ -1982,6 +1982,26 @@ which close with Escape.
   run it. Use **New** for another workflow in this project or **Open…** to switch workflows. The **Project**
   picker opens the project's matching workflow, or its first available workflow. The picker and **New project**
   are available even with the main sidebar hidden.
+- **New Project / Agent: describe a project and let an agent plan it.** The two-line **New Project / Agent** button
+  beside **New project** (also on the welcome screen; workspace admins) opens the Project Agent. Choose the agent CLI
+  that answers (and a model and reasoning level) and select **Start**; nothing is sent before. By starting, you agree
+  that each message goes to that CLI on this host, together with the conversation so far and what Studio's workflows
+  can do. Describe what you need in your own words, then:
+  - **Discuss**: the agent answers, says what is unclear or not possible, and asks a few questions. Each question
+    offers answers to choose from (one, or several where it says so) and a field to type your own answer instead or as
+    well. **Send answers** sends what you chose and typed (unanswered questions are left to the agent); **Send answers
+    and plan** also asks for the plan. You can always write freely in the message box instead.
+  - **Plan project** asks for the plan of the whole project: its name and summary, each workflow with what you give
+    it, what you get back and its steps, and the Agents with their instructions. Studio checks the plan before you see
+    it and sends problems back to the agent to fix; a plan that still has errors shows them, with **Ask the agent to
+    fix**. Nothing is created yet.
+  - **Create project** (after you check or change the project name, and choose whether the new Agents answer with
+    the chosen CLI or the local test model) creates the project: its Agents are frozen and every workflow is saved as
+    a draft. The Designer opens the first one; freeze and run each as usual. **Discard** closes a plan.
+
+  The conversation is kept in the workspace: reopening New Project / Agent continues your latest open conversation,
+  **New conversation** starts another, and **Earlier conversations** lists them (one that created its project offers
+  **Open project**). A workspace made by an older version needs an update in Settings first.
 - **Coming back.** After a reload, Agent Studio opens the same workspace, project and component again, and a workflow
   keeps its selection and viewport.
 - **Inspecting IDs.** Studio shows names and revision numbers for components and numbers each run in its history.

@@ -1024,7 +1024,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…011` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…012` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`; the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1578,6 +1578,44 @@ One message of a Designer discussion: the author's, then the agent's answer to i
 | `proposal` | TEXT (JSON) NULL | A propose answer's design, its base working copy and digest, the base revisions of the Agents it changes, the diff, the diagnostics, the callers and the other users of a changed Agent. |
 | `proposal_status` | TEXT NULL | `open`, `applied` or `discarded`. |
 | `meta` | TEXT (JSON) | The base working copy of a pending answer; `choice` (`{provider, model, variant}` the answer runs with), `session` (the agent session), `job` (the running job, removed when it ends), `at` (when it was asked), `errorCode` (`CANCELLED` or `FAILED`); the questions and assumptions of the reply, whether it was ready to design, each attempt's observed provider, model and variant (`attempts`), and what Apply froze. |
+| `created_seq` | INTEGER | Clock value. |
+
+### `planner_thread`
+
+A conversation with the Project Agent, New Project / Agent (`012_project_agent`; see
+[AGENT_STUDIO.md](AGENT_STUDIO.md#project-agent)). It belongs to the workspace (there is no project yet), names the
+agent CLI the author chose to answer it and, once the author created a project from one of its plans, that project.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `thread_id` | TEXT PK | Thread id (`pt_…`). |
+| `title` | TEXT | Title (the start of the first message; `New project` before it). |
+| `provider` | TEXT | The agent CLI that answers (one the host enables). |
+| `model` | TEXT | The model identifier asked for (empty: the provider's default). |
+| `variant` | TEXT | The reasoning level asked for (empty: the model's default). |
+| `project_id` | TEXT FK → `project` NULL | The project created from one of its plans (then no more messages are taken). |
+| `created_by` | TEXT | Principal that started it (a thread is listed to its author only). |
+| `created_seq` | INTEGER | Clock value. |
+| `updated_seq` | INTEGER | Clock value of the last message. |
+
+### `planner_message`
+
+One message of a Project Agent thread: the author's (requirements, words and/or answers to the agent's questions),
+then the agent's answer to it (pending while the CLI answers).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `msg_id` | TEXT PK | Message id (`pm_…`). |
+| `thread_id` | TEXT FK → `planner_thread` | Thread. |
+| `seq` | INTEGER | Position in the thread (UNIQUE with the thread). |
+| `role` | TEXT | `author` or `agent`. |
+| `mode` | TEXT | `discuss` (an answer in words, with clarifying questions) or `propose` (an answer with a plan of the project). |
+| `text` | TEXT | The author's words (answers written out as `question → choices; own answer`), or the agent's reply. |
+| `status` | TEXT | `pending`, `done` or `failed` (a pending answer no task answers any more reads as failed: interrupted). |
+| `error` | TEXT NULL | Why an answer failed. |
+| `plan` | TEXT (JSON) NULL | A propose answer's plan: the design (project, Agents, workflows), the CLI it was made with, whether it is valid, its diagnostics and its preview (project name and summary, Agents, each workflow's inputs, outputs, steps and diagnostics). |
+| `plan_status` | TEXT NULL | `open`, `created`, `discarded` or `superseded` (another plan of the thread was created). |
+| `meta` | TEXT (JSON) | The author's structured answers (`answers: {to, items: [{question, choices, custom}]}`); the agent's questions (`{id, question, choices, multiple}`), assumptions, whether it was ready to plan, each attempt's observed provider and model, a plan that could not be realised with its problems (`unrealised`, `design`, `diagnostics`) and what Create made (`created`). |
 | `created_seq` | INTEGER | Clock value. |
 
 ### `workflow_machine`

@@ -166,7 +166,7 @@ backend/app/
                    routes.py (/workflows API; lifespan start / stop, 30 s tick, merge polling), __main__.py (CLI)
   studio/          Agent Studio (docs/AGENT_STUDIO.md; reuse map docs/studio/ms1/REUSE.md): a thin V15.4 layer over
                    workflows/. store.py (one SQLite file per store, <state>/agent-studio/<store>.sqlite3: WAW's Alembic
-                   schema for the reused engine plus the Studio ledger migrations/001-009, STRICT, digest-pinned; status,
+                   schema for the reused engine plus the Studio ledger migrations/001-012, STRICT, digest-pinned; status,
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
                    discussion.py (the Designer's agent discussion: threads whose discuss / propose turns are jobs of
@@ -175,6 +175,10 @@ backend/app/
                    behaviour, hostcli.behaviour), a
                    design realised and validated in a rolled-back savepoint and repaired from its diagnostics, Apply
                    against the working copy's digest and the Agent identities the preview saw, replayable),
+                   planner.py (New Project / Agent: workspace-level threads with the host's agent CLI, clarifying
+                   questions with choices, a plan of a whole project (its workflows and Agents) previewed in a
+                   rolled-back savepoint and repaired like Discussion proposals, created as one project with frozen Agents
+                   and workflow drafts, replayable),
                    quickagent.py (the Designer's ＋ New Agent and its inspector's Apply: a project Agent, its
                    generated Skill and the shared local Model, or the live host-cli Model the author chose, frozen
                    in one request; marked revision notes, so an author's edits and drafts are never overwritten), machine.py (a workflow's machine assignment, frozen into a run at launch; machine.Remote runs a task's commands on it over development/targets after its env script and records each in machine_call, blocked when it is missing or unreachable; impls/hostcli runs a live turn with the machine's CLI), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
@@ -684,6 +688,7 @@ frontend/src/
                    DiscussionPanel's MessageView, ModelChoice, useJobStream),
                    StudioDebugPanes for a selected run and contextual component editors; Edit child nests a
                    child workflow's own Designer in place of the caller, which stays mounted, with a caller bar),
+                   StudioProjectAgent (New Project / Agent, with AgentCliChoice for the planning CLI),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
                    TypeEditor, StudioData (the data inspector: DataEditor's ValueEditor on value versions, attachments,
                    projection preview, type impact, row exposure), StudioCatalog (Library.tsx's LibraryView through

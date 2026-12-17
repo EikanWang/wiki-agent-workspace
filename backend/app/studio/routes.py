@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import access, debug, discussion, forks, machine, observations, quickagent, release, runs, service, store
+from . import access, debug, discussion, forks, machine, observations, planner, quickagent, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -466,6 +466,54 @@ def discussion_apply(name: str, msg_id: str, request: Request, body: dict[str, A
 def discussion_discard(name: str, msg_id: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
     h = _host(ctx, name)
     return h.session.write(discussion.discard, _actor(request, h), msg_id)
+
+
+# --------------------------------------------------------------------------- New Project / Agent
+@router.get("/stores/{name}/planner")
+def planner_status(name: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    """Whether the Project Agent can answer on this host, and the author's conversations (newest first)."""
+    h = _host(ctx, name)
+    return {**planner.availability(ctx), **h.session.read(planner.list_threads, _actor(request, h))}
+
+
+@router.post("/stores/{name}/planner/threads", status_code=201)
+def planner_thread_new(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                       ctx: AppContext = Depends(require_auth_mutating)):
+    """Start a conversation about a new project with the agent CLI the author chose ({provider, model})."""
+    h = _host(ctx, name)
+    return h.session.write(planner.create_thread, _actor(request, h), body)
+
+
+@router.get("/stores/{name}/planner/threads/{thread_id}")
+def planner_thread(name: str, thread_id: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(planner.thread_view, _actor(request, h), thread_id)
+
+
+@router.post("/stores/{name}/planner/threads/{thread_id}/messages", status_code=202)
+async def planner_message(name: str, thread_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                          ctx: AppContext = Depends(require_auth_mutating)):
+    """The author's requirements, words or answers ({text, mode: discuss | propose, answers?}); the agent answers in
+    the background (read the thread until the answer is no longer pending)."""
+    h, actor = await _host_actor(ctx, name, request)
+    got = await asyncio.to_thread(h.session.write, planner.add_turn, actor, thread_id, body)
+    if not got.get("replayed"):
+        _spawn(ctx, planner.answer(ctx, h.session, actor, got["answer"]))
+    return got
+
+
+@router.post("/stores/{name}/planner/messages/{msg_id}/create", status_code=201)
+def planner_create(name: str, msg_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                   ctx: AppContext = Depends(require_auth_mutating)):
+    """Create the project of a plan: its Agents frozen and its workflows saved as drafts ({name?, agents?})."""
+    h = _host(ctx, name)
+    return h.session.write(planner.create, _actor(request, h), msg_id, body)
+
+
+@router.post("/stores/{name}/planner/messages/{msg_id}/discard")
+def planner_discard(name: str, msg_id: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(planner.discard, _actor(request, h), msg_id)
 
 
 # --------------------------------------------------------------------------- drafts and revisions

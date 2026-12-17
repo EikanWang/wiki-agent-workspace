@@ -291,6 +291,34 @@
 .as-dc-proposal { margin-top: 6px; border-top: 1px dashed var(--border, #ccc); padding-top: 6px; }
 .as-dc-proposal ul { margin: 2px 0 6px 18px; padding: 0; }
 
+/* New Project / Agent (StudioProjectAgent.tsx) */
+.as-two-line { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+.as-two-line.small { padding-block: 0; font-size: 10.5px; line-height: 10.5px; }
+.as-two-line > span:last-child { font-weight: 600; }
+.as-pa { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); max-height: 78vh; overflow: auto; }
+.as-pa-head { justify-content: space-between; }
+.as-pa-head > strong { margin-inline-end: auto; }
+.as-pa p { margin: 0; max-width: 90ch; }
+.as-pa-choose label { min-width: 0; max-width: 100%; }
+.as-pa-choose select { max-width: min(42ch, 100%); }
+.as-pa-log { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow: auto; }
+.as-pa-msg { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 6px 8px; }
+.as-pa-msg.author { align-self: flex-end; max-width: 80%; background: var(--bg-soft, rgba(127, 127, 127, 0.08)); }
+.as-pa-msg.agent { align-self: flex-start; max-width: 95%; }
+.as-pa-text { white-space: pre-wrap; }
+.as-pa-proposal { margin-top: 6px; border-top: 1px dashed var(--border, #ccc); padding-top: 6px; }
+.as-pa-proposal ul { margin: 2px 0 6px 18px; padding: 0; }
+.as-pa-compose { display: flex; flex-direction: column; gap: 4px; }
+.as-pa-compose textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.as-pa-questions { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.as-pa-questions fieldset { display: flex; flex-direction: column; gap: 3px; min-width: 0; margin: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.as-pa-questions legend { font-weight: 600; }
+.as-pa-questions input:not([type=checkbox],[type=radio]) { max-width: 60ch; }
+.as-pa-choice { display: flex; gap: 6px; align-items: baseline; }
+.as-pa-plan ol { margin: 2px 0 6px 18px; padding: 0; }
+.as-pa-plan li { margin-bottom: 4px; }
+.as-pa-create { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+
 /* Technical details (studio/TechDetails.tsx): machine ids and raw data, closed by default */
 .as-tech { margin: 4px 0; }
 .as-tech > summary { cursor: pointer; color: var(--muted, inherit); width: fit-content; }

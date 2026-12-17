@@ -503,6 +503,43 @@ All routes are under `/api/v1/studio/stores/{s}`.
   nothing else changing; a v9 thread continues as it is (`test_studio_discussion_upgrade.py`). `POST
   discussions/messages/{m}/discard` closes a proposal.
 
+### Project Agent
+
+**New Project / Agent** (`backend/app/studio/planner.py`, `frontend/src/components/studio/StudioProjectAgent.tsx`,
+the two-line button beside **New project**) plans a whole new project from the author's requirements through one of
+the host's agent CLIs, using the workflow grammar from [Designer discussion](#designer-discussion). The conversation is the
+`planner_thread` / `planner_message` tables ([SCHEMA.md](SCHEMA.md)). Creating projects requires `admin` on `local`.
+
+- **Availability and opt-in.** `GET /stores/{s}/planner` reports live model availability, enabled providers, their permissions and the author's
+  `threads` (newest first). `POST /stores/{s}/planner/threads {provider, model, variant}` starts one (`400` at `provider`,
+  `409 live_off` / `provider_unavailable`, `403` without `admin`).
+- **Turns.** `POST …/planner/threads/{t}/messages {text, mode: discuss|propose, answers?}` stores the author's message
+  and a pending answer (`202`; `409 planner_busy` while one is answered, `409 project_created` once the thread created
+  its project) and answers in the background, in a fresh CLI session in an empty folder (`planner._ask`). `answers`
+  is `{to: <the agent's last answer>, items: [{question: q<N>, choices: [...], custom}]}`: each choice must be one the
+  question offered (one only unless `multiple`), `custom` is the author's own answer; answering an older answer's
+  questions is `409 stale_questions`. The answers are written into the message as `question → choices; own answer`.
+  The prompt is the workflow limits (`discussion.LIMITS`), the release's actions, Waits, Ends and types
+  (read on a project made in a rolled-back savepoint), and the last 24 messages with each question asked and its
+  choices. The author's first message (the brief) is always included whole, and their newest words whole up to
+  48000 characters (older ones shortened). Discuss answers `{reply, questions: [{question, choices, multiple}], ready}` (at most 5 questions of at most
+  6 choices; a plain string is an open question). Propose adds the shared grammar of Agents and graphs
+  (`discussion.GRAMMAR`, `discussion.PATTERNS`) and answers `{reply, assumptions, project: {name, summary}, agents,
+  workflows: [{name, purpose, workflow}]}` (1–6 workflows with unique names; every Agent of the project listed once).
+- **Preview and repair.** In a savepoint it rolls back, the server creates the project, then one workflow draft per
+  planned workflow and realises each graph with `discussion.realise` (the Agents made on the first). While there are
+  errors (a missing or duplicate name, an Agent without interface, a graph the validator rejects; paths
+  `project.name`, `agents.<i>`, `workflows.<i>.workflow.<path>`) it sends them back to the CLI (at most `REPAIRS` =
+  2 times). The plan keeps the design, each workflow's inputs, outputs, steps (the diff in words) and diagnostics.
+  A plan that could not be realised at all is kept in `meta` (`unrealised`) and cannot be created.
+- **Create.** `POST …/planner/messages/{m}/create {name?, agents: live|local}` realises the plan again for real in
+  one transaction: the project (named `name`, else the plan's), its Agents frozen at revision 1 (on the thread's CLI
+  or the local test Model) and each workflow saved as a draft holding its graph (not frozen, not run). It returns
+  `{project, name, workflows, agents, first}` and the UI opens `first` in the Designer. A plan with errors now is
+  `422 invalid` and nothing is created; asked again it returns the same project with `replayed` (`meta.created`); a
+  discarded plan, or one superseded when another plan of the thread was created, is `409 plan_closed`. `POST …/discard` closes a plan. A store of schema 11 gets these tables at
+  `init` (Initialize).
+
 ## Composition
 
 `backend/app/studio/compose.py` (routes in `compose_routes.py`) reuses the composition previews of
