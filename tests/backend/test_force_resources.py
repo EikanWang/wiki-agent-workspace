@@ -129,3 +129,10 @@ async def test_reserve_on_registered_machine_and_no_fallback(running_app, settin
     reserved = await asyncio.to_thread(force_runner.launch, ctx, host, m, task, attempt("a2", "dev"))
     assert reserved["workspace"] == ""
     assert machine.of_run(host, reserved["run"])["name"] == "lab"
+    definition = host.session.read(lambda db: db.execute("SELECT def_id FROM revision WHERE rev_id=?", (work,)).fetchone()[0])
+    fields = dict(envScript="/lab/env.sh", workDir="/lab/jobs", timeoutSeconds=321)
+    for aid, assigned in [("a3", "lab"), ("a4", "other")]:
+        host.session.write(machine.set_assignment, service.OWNER, definition, dict(machine=assigned, **fields))
+        reserved = await asyncio.to_thread(force_runner.launch, ctx, host, m, task, attempt(aid, "dev"))
+        expected = fields if assigned == "lab" else dict(envScript="", workDir="", timeoutSeconds=machine.DEFAULT_TIMEOUT)
+        assert machine.of_run(host, reserved["run"]) == dict(name="lab", **expected)

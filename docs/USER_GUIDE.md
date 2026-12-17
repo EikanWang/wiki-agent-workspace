@@ -2681,6 +2681,8 @@ expand **Resources at launch** under each worker to check the assignments, inclu
 - **Run on a machine** explicitly selects a registered machine for that worker's workflow. Use a scratch
   workspace. A worker can have one execution machine; exclude an inherited selection before adding another.
   Without a resource selection, the workflow keeps its usual machine assignment, if any.
+  Selecting the same machine keeps the workflow's environment script, working directory and command timeout.
+  Selecting another machine uses that machine's default working directory and the default timeout, with no script.
 - **Include a file** from a frozen project Source for a wiki or knowledge base. Specify a relative path within
   the Source, such as `guide/setup.md`. The Source's file filters still apply. The Source revision fixes the
   folder settings; the file itself is read when the attempt starts. Changing the file can affect a later retry.

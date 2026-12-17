@@ -222,7 +222,7 @@ export function ResourceEditor({ scope, slot, title, note, own, setOwn, inherite
                         </select>
                         {!machines.length && <span className="small muted">No machines yet (add one in Machines).</span>}
                         {unknown && <span className="small warn" data-testid="tf-res-machine-unknown">This machine is not registered here; an attempt fails until it is.</span>}
-                        {r.machine && <span className="small muted">Overrides the workflow's machine assignment for this worker; it works in a scratch folder on the machine.</span>}
+                        {r.machine && <span className="small muted">Runs in a scratch folder. The workflow's environment script, work directory and timeout apply only if it is assigned to this same machine.</span>}
                         <Err list={issues} path={`${p}.machine`} />
                       </label>
                     )}

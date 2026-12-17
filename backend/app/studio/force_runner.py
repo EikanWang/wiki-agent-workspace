@@ -250,7 +250,7 @@ def launch(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, att
     if named is not None and mode != "scratch":
         raise rejected(f"a machine resource runs this worker on {named}: only a scratch workspace is possible there",
                        "workspace_unsupported", location="resources")
-    on = h.session.read(machine.for_launch, ctx, revision, {} if named is None else {"machine": named})
+    on = h.session.read(lambda db: machine.for_launch(db, ctx, revision, {}, resource=named))
     ws = workspace(ctx, h, m, task, attempt, remote=on is not None)
     prompt = attempt.get("prompt") if task is None else _work_prompt(m, task, attempt)
     if not (isinstance(prompt, str) and prompt.strip()):

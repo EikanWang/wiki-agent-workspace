@@ -101,9 +101,11 @@ def clear_assignment(db: Any, actor: str, def_id: str) -> dict[str, Any]:
     return {"definition": def_id, "assignment": None}
 
 
-def for_launch(db: Any, ctx: Any, rev_id: Any, body: dict[str, Any]) -> dict[str, Any] | None:
+def for_launch(db: Any, ctx: Any, rev_id: Any, body: dict[str, Any], *,
+               resource: str | None = None) -> dict[str, Any] | None:
     """The machine a launch of revision `rev_id` runs on: the launch's `machine` (a name, or an object with name,
     envScript, workDir and timeoutSeconds; null: this server) when it gives one, else the workflow's assignment.
+    A Task Force resource selects the host but retains workflow settings specific to that same host.
     The machine must be one of this server's now."""
     if "machine" in body:
         m = body["machine"]
@@ -117,6 +119,8 @@ def for_launch(db: Any, ctx: Any, rev_id: Any, body: dict[str, Any]) -> dict[str
         return snap
     row = db.execute("SELECT wm.* FROM workflow_machine wm JOIN revision r ON r.def_id=wm.def_id WHERE r.rev_id=?",
                      (rev_id,)).fetchone() if isinstance(rev_id, str) else None
+    if resource is not None and (row is None or row["machine"] != resource):
+        return {"name": check_name(ctx, resource, "machine.name"), **_fields({})}
     if row is None:
         return None
     return {"name": check_name(ctx, row["machine"], "machine"), "envScript": row["env_script"],

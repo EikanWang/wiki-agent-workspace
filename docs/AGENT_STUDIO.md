@@ -116,6 +116,8 @@ Each resource has `id`, `name`, `kind` (`machine`, `docs`, `knowledge`, `hardwar
 To include text from a project Source, set `source` to a revision id from the catalog's `sources` and `path`
 to a relative file name. For example, a slot can use `{"remove":["default-host"],"add":[{"id":"build-host",
 "kind":"machine","name":"Build server","machine":"builder"}]}`. References alone trigger no reads or routing.
+At dispatch, a resource selecting the workflow's assigned machine retains its `envScript`, `workDir` and
+`timeoutSeconds`. A different target gets the defaults for a new assignment. Each run freezes those settings.
 
 The discussion and manager prompts group worker slots by resource names, kinds and capabilities. Long lists
 can shorten the descriptions of these groups. Workers receive their own assignments at dispatch, including
